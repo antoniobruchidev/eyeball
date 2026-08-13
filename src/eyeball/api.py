@@ -1,13 +1,49 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import config, store
 from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
+
+POLL_SECONDS = 2.0
+
+
+async def _event_stream(db_path: Path, poll_seconds: float = POLL_SECONDS):
+    """Poll `store.change_token` and push an SSE frame whenever it moves.
+
+    The MCP server that agents use is a *separate OS process* writing
+    directly to the same SQLite file — the web server can never receive an
+    in-process signal when an agent files a task. So instead of an event bus
+    or a file watcher, we poll a cheap fingerprint of the tasks table on an
+    interval and push an event when it changes. The browser still gets push
+    semantics; agent-filed tasks appear with up to one `poll_seconds` delay.
+    `poll_seconds` is injectable so tests can drive this in milliseconds
+    instead of waiting on real wall-clock seconds.
+    """
+    last_token = None
+    keepalive_ticks = 0
+    while True:
+        conn = store.connect(db_path)
+        try:
+            token = store.change_token(conn)
+        finally:
+            conn.close()
+
+        if token != last_token:
+            last_token = token
+            keepalive_ticks = 0
+            yield f'event: tasks\ndata: {{"token": "{token}"}}\n\n'
+        else:
+            keepalive_ticks += 1
+            if keepalive_ticks >= 7:  # ~15s at a 2s poll
+                keepalive_ticks = 0
+                yield ": keepalive\n\n"
+        await asyncio.sleep(poll_seconds)
 
 
 class VerdictBody(BaseModel):
@@ -97,6 +133,10 @@ def create_app(eyeball_dir: Path) -> FastAPI:
     def put_config(body: ConfigBody):
         values = {k: v for k, v in body.model_dump().items() if v is not None}
         return config.save(eyeball_dir, values)
+
+    @app.get("/api/events")
+    async def events():
+        return StreamingResponse(_event_stream(db), media_type="text/event-stream")
 
     _mount_static(app)
     return app

@@ -307,3 +307,11 @@ def counts(conn: sqlite3.Connection) -> dict:
     for row in conn.execute("SELECT status, count(*) AS n FROM tasks GROUP BY status"):
         out[row["status"]] = row["n"]
     return out
+
+
+def change_token(conn: sqlite3.Connection) -> str:
+    """Cheap fingerprint of table state, for cross-process change detection."""
+    row = conn.execute(
+        "SELECT count(*) AS n, coalesce(max(updated_at), '') AS m FROM tasks"
+    ).fetchone()
+    return f"{row['n']}:{row['m']}"

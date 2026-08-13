@@ -1,0 +1,124 @@
+import asyncio
+import json
+import time
+
+from fastapi.responses import StreamingResponse
+
+from eyeball import api, config, store
+
+
+def test_change_token_moves_when_a_task_is_created(conn):
+    before = store.change_token(conn)
+    store.create_task(conn, title="a", path="/a", what_to_check="w")
+    assert store.change_token(conn) != before
+
+
+def test_change_token_moves_when_a_verdict_is_recorded(conn):
+    t = store.create_task(conn, title="a", path="/a", what_to_check="w")
+    before = store.change_token(conn)
+    store.set_verdict(conn, t["id"], "pass", actor="human")
+    assert store.change_token(conn) != before
+
+
+def test_change_token_is_stable_without_writes(conn):
+    store.create_task(conn, title="a", path="/a", what_to_check="w")
+    assert store.change_token(conn) == store.change_token(conn)
+
+
+# NOTE on coverage: live SSE over real HTTP is not exercised here. FastAPI's
+# TestClient (and httpx's ASGITransport underneath it) fully buffer an ASGI
+# app's response body before returning anything to the caller, so a request
+# against a never-ending generator like `_event_stream` hangs the test
+# process forever rather than failing — confirmed by direct experiment
+# against this repo's installed fastapi/starlette/httpx versions. The tests
+# below instead drive `_event_stream` directly as a plain async generator,
+# with every wait bounded by `asyncio.wait_for` so a regression is a
+# failure, never a hang. The wire format (that a task filed while the
+# dashboard is open appears without a refresh) is verified by hand during
+# Task 16's manual check instead.
+
+
+async def _next_frame(gen, timeout=1.0):
+    return await asyncio.wait_for(gen.__anext__(), timeout=timeout)
+
+
+def test_first_frame_is_immediate_and_carries_a_token(db_path):
+    store.init_db(db_path)
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01)
+        try:
+            t0 = time.monotonic()
+            frame = await _next_frame(gen)
+            elapsed = time.monotonic() - t0
+        finally:
+            await gen.aclose()
+        return frame, elapsed
+
+    frame, elapsed = asyncio.run(run())
+    assert frame.startswith("event: tasks\n")
+    payload = json.loads(frame.split("data: ", 1)[1].strip())
+    assert "token" in payload
+    # Proves the sleep sits at the end of the loop body, not the start: if it
+    # were first, this would take a full poll_seconds before yielding.
+    assert elapsed < api.POLL_SECONDS
+
+
+def test_a_write_produces_a_new_frame_with_a_changed_token(db_path):
+    store.init_db(db_path)
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01)
+        try:
+            first = await _next_frame(gen)
+            conn = store.connect(db_path)
+            try:
+                store.create_task(conn, title="a", path="/a", what_to_check="w")
+            finally:
+                conn.close()
+            second = await _next_frame(gen)
+        finally:
+            await gen.aclose()
+        return first, second
+
+    first, second = asyncio.run(run())
+    first_token = json.loads(first.split("data: ", 1)[1].strip())["token"]
+    second_token = json.loads(second.split("data: ", 1)[1].strip())["token"]
+    assert first_token != second_token
+
+
+def test_keepalive_fires_when_nothing_changes(db_path):
+    store.init_db(db_path)
+
+    # keepalive fires after 7 unchanged ticks; pull frames until we see one.
+    async def run_until_keepalive():
+        gen = api._event_stream(db_path, poll_seconds=0.01)
+        try:
+            await _next_frame(gen)  # initial "tasks" frame
+            for _ in range(10):
+                chunk = await _next_frame(gen)
+                if chunk == ": keepalive\n\n":
+                    return chunk
+            raise AssertionError("no keepalive frame seen")
+        finally:
+            await gen.aclose()
+
+    chunk = asyncio.run(run_until_keepalive())
+    assert chunk == ": keepalive\n\n"
+
+
+def test_events_route_is_wired_as_a_streaming_sse_response(tmp_path):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    app = api.create_app(d)
+
+    route = next(r for r in app.routes if getattr(r, "path", None) == "/api/events")
+    assert "GET" in route.methods
+
+    async def call_endpoint():
+        return await asyncio.wait_for(route.endpoint(), timeout=1.0)
+
+    response = asyncio.run(call_endpoint())
+    assert isinstance(response, StreamingResponse)
+    assert response.media_type == "text/event-stream"
