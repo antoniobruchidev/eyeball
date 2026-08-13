@@ -17,6 +17,14 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  // Set just before the refresh that follows a verdict or an archive: that
+  // task is done with, so the queue should move on to the next pending one.
+  // Any other refresh (the SSE tick, an agent filing a task) must leave the
+  // selection exactly where it is — including on a passed task the human
+  // deliberately opened from the Verified zone. Deciding by status alone
+  // cannot tell those two apart, because a passed task is still in the list.
+  const advancing = useRef(false)
+
   const refresh = useCallback(async () => {
     try {
       const body = await api.fetchTasks(ALL_ACTIVE)
@@ -24,8 +32,13 @@ export default function App() {
       setCounts(body.counts)
       setError(null)
       setSelectedId(current => {
+        const nextPending = body.tasks.find(t => t.status === 'pending')?.id ?? null
+        if (advancing.current) {
+          advancing.current = false
+          return nextPending
+        }
         if (current != null && body.tasks.some(t => t.id === current)) return current
-        return body.tasks.find(t => t.status === 'pending')?.id ?? null
+        return nextPending
       })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'failed to load tasks')
@@ -60,6 +73,7 @@ export default function App() {
     async (verdict: 'pass' | 'fail', note?: string) => {
       if (selectedId === null) return
       await api.setVerdict(selectedId, verdict, note)
+      advancing.current = true
       await refresh()
     },
     [selectedId, refresh],
@@ -123,7 +137,12 @@ export default function App() {
           </>
         ) : (
           <div className="stage-empty">
-            <p>Nothing to eyeball. {pending.length === 0 && 'Queue is clear.'}</p>
+            <p>
+              Nothing to eyeball.{' '}
+              {pending.length === 0 && counts.failed > 0
+                ? `${counts.failed} awaiting a fix from the agent.`
+                : 'Queue is clear.'}
+            </p>
           </div>
         )}
       </main>
