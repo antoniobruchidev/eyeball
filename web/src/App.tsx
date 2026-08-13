@@ -1,0 +1,170 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { PreviewPane } from './components/PreviewPane'
+import { QueueRail } from './components/QueueRail'
+import { VerdictPanel } from './components/VerdictPanel'
+import * as api from './lib/api'
+import { nextSelection } from './lib/queue'
+import type { Config, Counts, Task } from './types'
+import './styles.css'
+
+const ALL_ACTIVE = 'pending,failed,passed'
+
+export default function App() {
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [counts, setCounts] = useState<Counts>({
+    pending: 0, passed: 0, failed: 0, archived: 0,
+  })
+  const [config, setConfig] = useState<Config | null>(null)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  // Set just before the refresh that follows a verdict or an archive: that
+  // task is done with, so the queue should move on to the next pending one.
+  // Any other refresh (the SSE tick, an agent filing a task) must leave the
+  // selection exactly where it is — including on a passed task the human
+  // deliberately opened from the Verified zone. Deciding by status alone
+  // cannot tell those two apart, because a passed task is still in the list.
+  const advancing = useRef(false)
+
+  const refresh = useCallback(async () => {
+    try {
+      const body = await api.fetchTasks(ALL_ACTIVE)
+      setTasks(body.tasks)
+      setCounts(body.counts)
+      setError(null)
+      // Read and clear the flag out here, never inside the updater. React
+      // may invoke a state updater more than once for a single update —
+      // StrictMode does it deliberately — so an updater that cleared the ref
+      // itself would clear it on the first pass and fall straight through on
+      // the second, silently restoring the bug with every test still green.
+      const advance = advancing.current
+      advancing.current = false
+      setSelectedId(current => nextSelection(body.tasks, current, advance))
+    } catch (e) {
+      // The refresh never reached the updater, so the pending advance would
+      // otherwise sit armed and fire on the next unrelated SSE tick, moving
+      // the selection off whatever the human is reading.
+      advancing.current = false
+      setError(e instanceof Error ? e.message : 'failed to load tasks')
+    }
+  }, [])
+
+  useEffect(() => {
+    refresh()
+    api.getConfig()
+      .then(setConfig)
+      .catch(e => setError(e instanceof Error ? e.message : 'failed to load config'))
+    return api.subscribe(refresh)
+  }, [refresh])
+
+  const selected = tasks.find(t => t.id === selectedId) ?? null
+
+  const saveBaseUrl = useCallback(async () => {
+    if (!config) return
+    try {
+      await api.putConfig({ base_url: config.base_url })
+      setError(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'failed to save base URL')
+    }
+  }, [config])
+
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+
+  const pending = tasks.filter(t => t.status === 'pending')
+
+  const handleVerdict = useCallback(
+    async (verdict: 'pass' | 'fail', note?: string) => {
+      if (selectedId === null) return
+      await api.setVerdict(selectedId, verdict, note)
+      advancing.current = true
+      await refresh()
+    },
+    [selectedId, refresh],
+  )
+
+  const handleArchive = useCallback(
+    async (reason: string) => {
+      if (selectedId === null) return
+      await api.archive(selectedId, reason)
+      advancing.current = true
+      await refresh()
+    },
+    [selectedId, refresh],
+  )
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target as HTMLElement
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
+
+      const order = tasks.map(t => t.id)
+      const index = selectedId === null ? -1 : order.indexOf(selectedId)
+
+      if (event.key === 'j' && index < order.length - 1) {
+        setSelectedId(order[index + 1])
+      } else if (event.key === 'k' && index > 0) {
+        setSelectedId(order[index - 1])
+      } else if (event.key === 'p') {
+        handleVerdict('pass').catch(e => {
+          setError(e instanceof Error ? e.message : 'could not record verdict')
+        })
+      } else if (event.key === 'f') {
+        event.preventDefault()
+        noteRef.current?.focus()
+      } else if (event.key === 'o' && selected && config) {
+        window.open(config.base_url.replace(/\/$/, '') + selected.path, '_blank')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [tasks, selectedId, selected, config, handleVerdict])
+
+  return (
+    <div className="app">
+      <header className="header">
+        <h1>Eyeball</h1>
+        {config && (
+          <input
+            className="base-url"
+            value={config.base_url}
+            onChange={e => setConfig({ ...config, base_url: e.target.value })}
+            onBlur={saveBaseUrl}
+            aria-label="dev server base URL"
+          />
+        )}
+        {error && <span className="error">{error}</span>}
+      </header>
+
+      <QueueRail
+        tasks={tasks}
+        counts={counts}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+      />
+
+      <main className="stage">
+        {selected && config ? (
+          <>
+            <PreviewPane baseUrl={config.base_url} path={selected.path} />
+            <VerdictPanel
+              task={selected}
+              onVerdict={handleVerdict}
+              onArchive={handleArchive}
+              noteRef={noteRef}
+            />
+          </>
+        ) : (
+          <div className="stage-empty">
+            <p>
+              Nothing to eyeball.{' '}
+              {pending.length === 0 && counts.failed > 0
+                ? `${counts.failed} awaiting a fix from the agent.`
+                : 'Queue is clear.'}
+            </p>
+          </div>
+        )}
+      </main>
+    </div>
+  )
+}

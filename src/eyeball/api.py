@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
+
+from . import config, store
+from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
+
+logger = logging.getLogger("eyeball")
+
+POLL_SECONDS = 2.0
+
+DASHBOARD_HEADER = "X-Eyeball-Dashboard"
+
+
+def _from_the_dashboard(
+    x_eyeball_dashboard: str | None = Header(default=None),
+) -> None:
+    """Refuse mutating requests that no browser could have made deliberately.
+
+    `eyeball serve` binds a well-known localhost port with no CORS
+    middleware, so any page you visit while it runs can POST to it: a body
+    of type `Blob` with an empty type sends no Content-Type, which makes it
+    a CORS-simple request needing no preflight, and FastAPI happily parses
+    a bodied request with no content-type as JSON. Enumerate ids and you
+    can pass or archive someone's queue from a drive-by page or a
+    DNS-rebound host.
+
+    Requiring a header that is not on the CORS-safelist forces a preflight
+    for any cross-origin caller, and the preflight fails because we send no
+    Access-Control-Allow-Origin. The dashboard sets the header itself, so
+    it costs the real client nothing.
+
+    This is not a defence against an agent with a shell — nothing served
+    over loopback can be. What stops that is that no MCP tool reaches here
+    and the skill forbids it.
+    """
+    if x_eyeball_dashboard is None:
+        raise PermissionDenied(
+            f"this endpoint is the human's dashboard surface: send the "
+            f"{DASHBOARD_HEADER} header. If you are an agent, stop — "
+            f"recording a verdict is the human's act, not yours."
+        )
+
+
+async def _event_stream(db_path: Path, poll_seconds: float = POLL_SECONDS):
+    """Poll `store.change_token` and push an SSE frame whenever it moves.
+
+    The MCP server that agents use is a *separate OS process* writing
+    directly to the same SQLite file — the web server can never receive an
+    in-process signal when an agent files a task. So instead of an event bus
+    or a file watcher, we poll a cheap fingerprint of the tasks table on an
+    interval and push an event when it changes. The browser still gets push
+    semantics; agent-filed tasks appear with up to one `poll_seconds` delay.
+    `poll_seconds` is injectable so tests can drive this in milliseconds
+    instead of waiting on real wall-clock seconds.
+    """
+    last_token = None
+    keepalive_ticks = 0
+    while True:
+        conn = store.connect(db_path)
+        try:
+            token = store.change_token(conn)
+        finally:
+            conn.close()
+
+        if token != last_token:
+            last_token = token
+            keepalive_ticks = 0
+            yield f"event: tasks\ndata: {json.dumps({'token': token})}\n\n"
+        else:
+            keepalive_ticks += 1
+            if keepalive_ticks >= 7:  # ~15s at a 2s poll
+                keepalive_ticks = 0
+                yield ": keepalive\n\n"
+        await asyncio.sleep(poll_seconds)
+
+
+class VerdictBody(BaseModel):
+    verdict: str
+    note: str | None = None
+
+
+class ArchiveBody(BaseModel):
+    reason: str
+
+
+class ConfigBody(BaseModel):
+    base_url: str | None = None
+    port: int | None = None
+
+
+def create_app(eyeball_dir: Path) -> FastAPI:
+    eyeball_dir = Path(eyeball_dir)
+    db = config.db_path(eyeball_dir)
+    app = FastAPI(title="Eyeball Tracker")
+
+    def with_conn():
+        return store.connect(db)
+
+    @app.exception_handler(NotFound)
+    async def _not_found(_: Request, exc: NotFound):
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(ValidationError)
+    async def _invalid(_: Request, exc: ValidationError):
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @app.exception_handler(TransitionError)
+    async def _transition(_: Request, exc: TransitionError):
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @app.exception_handler(PermissionDenied)
+    async def _denied(_: Request, exc: PermissionDenied):
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    @app.get("/api/tasks")
+    def list_tasks(
+        status: str | None = None,
+        feature: str | None = None,
+        path_prefix: str | None = None,
+        file_prefix: str | None = None,
+    ):
+        conn = with_conn()
+        try:
+            return {
+                "tasks": store.list_tasks(
+                    conn,
+                    status=status.split(",") if status else None,
+                    feature=feature,
+                    path_prefix=path_prefix,
+                    file_prefix=file_prefix,
+                ),
+                "counts": store.counts(conn),
+            }
+        finally:
+            conn.close()
+
+    @app.post(
+        "/api/tasks/{task_id}/verdict", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def set_verdict(task_id: int, body: VerdictBody):
+        conn = with_conn()
+        try:
+            # The dashboard is the only human-facing surface in the system.
+            return store.set_verdict(
+                conn, task_id, body.verdict, body.note, actor=store.HUMAN
+            )
+        finally:
+            conn.close()
+
+    @app.post(
+        "/api/tasks/{task_id}/archive", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def archive(task_id: int, body: ArchiveBody):
+        conn = with_conn()
+        try:
+            return store.archive_task(conn, task_id, body.reason)
+        finally:
+            conn.close()
+
+    @app.get("/api/config")
+    def get_config():
+        return config.load(eyeball_dir)
+
+    @app.put("/api/config")
+    def put_config(body: ConfigBody):
+        values = {k: v for k, v in body.model_dump().items() if v is not None}
+        return config.save(eyeball_dir, values)
+
+    @app.get("/api/events")
+    async def events():
+        return StreamingResponse(_event_stream(db), media_type="text/event-stream")
+
+    _mount_static(app)
+    return app
+
+
+def _mount_static(app: FastAPI) -> None:
+    """Serve the built dashboard if it exists. Absent during backend-only dev."""
+    from fastapi.staticfiles import StaticFiles
+
+    static_dir = Path(__file__).parent / "static"
+    if not (static_dir / "index.html").exists():
+        # Without this the server starts, prints its URL, and 404s at / with
+        # no clue why — the symptom of a wheel built before the dashboard.
+        logger.warning(
+            "no built dashboard at %s: the API works but / will 404. "
+            "Build it with `npm run build` in web/, or reinstall a wheel "
+            "built with the dashboard included.",
+            static_dir,
+        )
+        return
+    app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="dashboard")

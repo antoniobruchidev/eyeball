@@ -1,0 +1,78 @@
+# Eyeball Tracker
+
+A per-repo queue of things a human needs to look at in a browser, shared
+between coding agents and the person reviewing their work.
+
+An agent finishes a feature it cannot see. It files an eyeball task: a page
+to open, one thing to check, and why. You clear the queue whenever you like
+— no AI session required. When you fail something, your note becomes a
+scoped bug report the agent reads at the start of its next session.
+
+## Install
+
+Eyeball is installed **once per machine**, not once per project. The repos
+you track are mostly not Python projects, and none of them should carry a
+dev tool in their dependencies to be looked at.
+
+```bash
+# 1. from a clone of this repo — build the dashboard, then install the tool
+git clone <this repo> eyeball_tracker && cd eyeball_tracker
+(cd web && npm ci && npm run build)     # the dashboard is not checked in
+uv tool install .                       # puts `eyeball` on your PATH
+```
+
+If your shell cannot find `eyeball` afterwards, run `uv tool update-shell`
+and open a new shell — `uv` installs tool executables to `~/.local/bin`.
+
+```bash
+# 2. in each repo you want to track
+cd ~/code/my-app
+eyeball init
+eyeball serve                           # dashboard on http://localhost:7317
+```
+
+`init` creates `.eyeball/`, installs the agent skill into
+`.claude/skills/eyeball/`, registers the MCP server in `.mcp.json` as
+`eyeball mcp`, and adds a SessionStart hook that tells every new agent
+session what is outstanding. It merges into existing config files, and
+skips — loudly — any it cannot parse. Safe to re-run.
+
+To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `eyeball serve` | Dashboard. Reads `port` from `.eyeball/config.json`. |
+| `eyeball mcp` | MCP stdio server. Started by your agent, not by you. |
+| `eyeball digest` | Prints outstanding eyeballs. Always exits 0. |
+| `eyeball init` | Sets up a repo. Safe to re-run. |
+
+## The one guarantee
+
+**Nothing an agent is given can mark its own work verified.** There is no
+MCP tool that sets a task to `passed` and no MCP-reachable argument that
+does, `store.set_verdict` refuses any actor that is not a human, and the
+installed skill forbids agents from reaching the dashboard's HTTP endpoint
+by any other route. Agents file tasks, read verdicts, and reopen tasks
+after fixing them. Closing the loop is yours.
+
+What that does *not* claim: an agent with a shell can `curl` the dashboard,
+and no design can stop it — a token in the page is a token it can read. The
+guarantee is that nothing hands it that capability and the skill tells it
+not to, which is the same footing as every other thing you trust an agent
+not to do. The mutating endpoints do require a non-safelisted header, which
+closes the drive-by case: a page you happen to have open cannot clear your
+queue on a well-known localhost port.
+
+## Development
+
+Work on eyeball itself from a clone of this repo, where `uv sync` gives you
+the dev environment and `uv run eyeball …` runs the working tree:
+
+```bash
+uv sync
+uv run pytest              # backend
+cd web && npm test         # frontend logic
+cd web && npm run build    # rebuild the dashboard into src/eyeball/static/
+```

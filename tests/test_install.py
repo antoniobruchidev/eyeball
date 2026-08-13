@@ -1,0 +1,175 @@
+import json
+
+from eyeball import config
+from eyeball.install import setup
+
+
+def test_init_creates_db_and_config(tmp_path):
+    setup.run_init(tmp_path)
+    assert config.db_path(tmp_path / ".eyeball").exists()
+    assert (tmp_path / ".eyeball" / "config.json").exists()
+
+
+def test_init_installs_the_skill(tmp_path):
+    setup.run_init(tmp_path)
+    skill = tmp_path / ".claude" / "skills" / "eyeball" / "SKILL.md"
+    assert skill.exists()
+    assert "one checkable claim" in skill.read_text()
+
+
+def test_init_registers_the_mcp_server(tmp_path):
+    setup.run_init(tmp_path)
+    mcp = json.loads((tmp_path / ".mcp.json").read_text())
+    assert mcp["mcpServers"]["eyeball"] == {"command": "eyeball", "args": ["mcp"]}
+
+
+def test_init_preserves_existing_mcp_servers(tmp_path):
+    (tmp_path / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"other": {"command": "x"}}})
+    )
+    setup.run_init(tmp_path)
+    mcp = json.loads((tmp_path / ".mcp.json").read_text())
+    assert set(mcp["mcpServers"]) == {"other", "eyeball"}
+
+
+def test_init_installs_the_session_start_hook(tmp_path):
+    setup.run_init(tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    hooks = settings["hooks"]["SessionStart"]
+    commands = [h["command"] for entry in hooks for h in entry["hooks"]]
+    assert any("eyeball digest" in c for c in commands)
+
+
+def test_init_does_not_duplicate_the_hook_on_rerun(tmp_path):
+    setup.run_init(tmp_path)
+    setup.run_init(tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    hooks = settings["hooks"]["SessionStart"]
+    commands = [h["command"] for entry in hooks for h in entry["hooks"]]
+    assert len([c for c in commands if "eyeball digest" in c]) == 1
+
+
+def test_init_preserves_other_hooks(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [
+            {"hooks": [{"type": "command", "command": "echo hi"}]}
+        ]}})
+    )
+    setup.run_init(tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    commands = [
+        h["command"]
+        for entry in settings["hooks"]["SessionStart"]
+        for h in entry["hooks"]
+    ]
+    assert "echo hi" in commands
+
+
+def test_init_gitignores_the_state_dir(tmp_path):
+    setup.run_init(tmp_path)
+    assert ".eyeball/" in (tmp_path / ".gitignore").read_text()
+
+
+def test_init_does_not_clobber_an_existing_config(tmp_path):
+    setup.run_init(tmp_path)
+    config.save(tmp_path / ".eyeball", {"base_url": "http://localhost:5173"})
+    setup.run_init(tmp_path)
+    assert config.load(tmp_path / ".eyeball")["base_url"] == "http://localhost:5173"
+
+
+def test_init_survives_malformed_hooks_value(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": "oops"})
+    )
+    actions = setup.run_init(tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    hooks = settings["hooks"]["SessionStart"]
+    commands = [h["command"] for entry in hooks for h in entry["hooks"]]
+    assert any("eyeball digest" in c for c in commands)
+    assert any("malformed" in a and "hooks" in a for a in actions)
+
+
+def test_init_survives_malformed_session_start_value(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"SessionStart": {"nope": True}}})
+    )
+    actions = setup.run_init(tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    hooks = settings["hooks"]["SessionStart"]
+    commands = [h["command"] for entry in hooks for h in entry["hooks"]]
+    assert any("eyeball digest" in c for c in commands)
+    assert any("malformed" in a and "SessionStart" in a for a in actions)
+
+
+def test_init_survives_malformed_mcp_servers_value(tmp_path):
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": ["nope"]}))
+    actions = setup.run_init(tmp_path)
+    mcp = json.loads((tmp_path / ".mcp.json").read_text())
+    assert mcp["mcpServers"]["eyeball"] == {"command": "eyeball", "args": ["mcp"]}
+    assert any("malformed" in a and "mcpServers" in a for a in actions)
+
+
+def test_init_survives_non_object_mcp_json(tmp_path):
+    (tmp_path / ".mcp.json").write_text(json.dumps([1, 2, 3]))
+    setup.run_init(tmp_path)
+    mcp = json.loads((tmp_path / ".mcp.json").read_text())
+    assert mcp["mcpServers"]["eyeball"] == {"command": "eyeball", "args": ["mcp"]}
+
+
+def test_init_reports_mcp_server_already_registered_on_rerun(tmp_path):
+    setup.run_init(tmp_path)
+    actions = setup.run_init(tmp_path)
+    assert any("already registered" in a for a in actions)
+
+
+UNPARSEABLE_SETTINGS = """{
+  // a comment, which JSON does not allow
+  "permissions": { "allow": ["Bash(ls:*)"] },
+}
+"""
+
+
+def test_init_leaves_an_unparseable_settings_file_byte_for_byte(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.write_text(UNPARSEABLE_SETTINGS)
+
+    actions = setup.run_init(tmp_path)
+
+    assert settings.read_text() == UNPARSEABLE_SETTINGS
+    assert any("SKIPPED .claude/settings.json" in a for a in actions)
+    assert any("re-run `eyeball init`" in a for a in actions)
+
+
+def test_init_leaves_an_unparseable_mcp_file_byte_for_byte(tmp_path):
+    mcp = tmp_path / ".mcp.json"
+    original = '{"mcpServers": {"other": {"command": "x"},}}\n'
+    mcp.write_text(original)
+
+    actions = setup.run_init(tmp_path)
+
+    assert mcp.read_text() == original
+    assert any("SKIPPED .mcp.json" in a for a in actions)
+
+
+def test_init_completes_its_other_steps_when_one_file_is_unreadable(tmp_path):
+    """One bad file must not cost the user the independent steps."""
+    (tmp_path / ".mcp.json").write_text("{oops")
+
+    setup.run_init(tmp_path)
+
+    assert (tmp_path / ".claude" / "skills" / "eyeball" / "SKILL.md").exists()
+    assert config.db_path(tmp_path / ".eyeball").exists()
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    assert settings["hooks"]["SessionStart"]
+
+
+def test_init_gitignore_does_not_false_positive_on_substring(tmp_path):
+    (tmp_path / ".gitignore").write_text("build/.eyeball/cache\n")
+    setup.run_init(tmp_path)
+    text = (tmp_path / ".gitignore").read_text()
+    assert "build/.eyeball/cache" in text
+    assert any(line.strip() == ".eyeball/" for line in text.splitlines())
