@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
+import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
 import type { Config, Counts, Task } from './types'
 import './styles.css'
@@ -50,6 +52,44 @@ export default function App() {
     }
   }, [config])
 
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+
+  const pending = tasks.filter(t => t.status === 'pending')
+
+  const handleVerdict = useCallback(
+    async (verdict: 'pass' | 'fail', note?: string) => {
+      if (selectedId === null) return
+      await api.setVerdict(selectedId, verdict, note)
+      await refresh()
+    },
+    [selectedId, refresh],
+  )
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const target = event.target as HTMLElement
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
+
+      const order = tasks.map(t => t.id)
+      const index = selectedId === null ? -1 : order.indexOf(selectedId)
+
+      if (event.key === 'j' && index < order.length - 1) {
+        setSelectedId(order[index + 1])
+      } else if (event.key === 'k' && index > 0) {
+        setSelectedId(order[index - 1])
+      } else if (event.key === 'p') {
+        handleVerdict('pass').catch(() => {})
+      } else if (event.key === 'f') {
+        event.preventDefault()
+        noteRef.current?.focus()
+      } else if (event.key === 'o' && selected && config) {
+        window.open(config.base_url.replace(/\/$/, '') + selected.path, '_blank')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [tasks, selectedId, selected, config, handleVerdict])
+
   return (
     <div className="app">
       <header className="header">
@@ -74,8 +114,16 @@ export default function App() {
       />
 
       <main className="stage">
-        {/* PreviewPane and VerdictPanel arrive in Task 16 */}
-        {selected && <pre>{selected.what_to_check}</pre>}
+        {selected && config ? (
+          <>
+            <PreviewPane baseUrl={config.base_url} path={selected.path} />
+            <VerdictPanel task={selected} onVerdict={handleVerdict} noteRef={noteRef} />
+          </>
+        ) : (
+          <div className="stage-empty">
+            <p>Nothing to eyeball. {pending.length === 0 && 'Queue is clear.'}</p>
+          </div>
+        )}
       </main>
     </div>
   )
