@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -71,6 +72,32 @@ def init_db(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+@contextmanager
+def _writing(conn: sqlite3.Connection):
+    """Run a read-then-write sequence inside one write transaction.
+
+    Every status change here reads the current row, computes a new value
+    from it, and writes it back. The MCP server is a *separate OS process*
+    on the same SQLite file, so without a transaction another writer can
+    land between our read and our write and have its change silently
+    overwritten — for `note` that means losing the human's failure report,
+    which is the product of this tool.
+
+    `BEGIN IMMEDIATE` takes the write lock before the read, so the row we
+    read cannot change under us. Bodies must stay short: the dashboard's
+    SSE loop polls every couple of seconds, and a long-held write lock
+    would surface as SQLITE_BUSY over there. Anything that can be validated
+    without reading the row is validated *before* the transaction opens.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
 
 
 def _row_to_task(row: sqlite3.Row) -> dict:
@@ -213,12 +240,6 @@ def set_verdict(
     if verdict not in ("pass", "fail"):
         raise ValidationError(f"verdict must be 'pass' or 'fail', got {verdict!r}")
 
-    current = get_task(conn, task_id)
-    if current["status"] == ARCHIVED:
-        raise TransitionError(
-            f"task {task_id} is archived and cannot be re-verdicted"
-        )
-
     if verdict == "fail":
         if not isinstance(note, str) or not note.strip():
             raise ValidationError(
@@ -228,14 +249,20 @@ def set_verdict(
     else:
         new_status, new_note = PASSED, None
 
-    now = _now()
-    conn.execute(
-        "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
-        "WHERE id = ?",
-        (new_status, new_note, now, now, task_id),
-    )
-    conn.commit()
-    return get_task(conn, task_id)
+    with _writing(conn):
+        current = get_task(conn, task_id)
+        if current["status"] == ARCHIVED:
+            raise TransitionError(
+                f"task {task_id} is archived and cannot be re-verdicted"
+            )
+        now = _now()
+        conn.execute(
+            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
+            "WHERE id = ?",
+            (new_status, new_note, now, now, task_id),
+        )
+        result = get_task(conn, task_id)
+    return result
 
 
 _EDITABLE = ("title", "path", "what_to_check", "feature", "priority", "files")
@@ -249,37 +276,41 @@ def _append_note(current_note: str | None, entry: str) -> str:
 
 def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
     reason = _require_text(reason, "reason")
-    current = get_task(conn, task_id)
-    if current["status"] == ARCHIVED:
-        raise TransitionError(f"task {task_id} is archived and cannot be reopened")
-    if current["status"] == PENDING:
-        return current
+    with _writing(conn):
+        current = get_task(conn, task_id)
+        if current["status"] == ARCHIVED:
+            raise TransitionError(f"task {task_id} is archived and cannot be reopened")
+        if current["status"] == PENDING:
+            return current
 
-    note = _append_note(current["note"], f"reopened: {reason}")
-    conn.execute(
-        "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = NULL "
-        "WHERE id = ?",
-        (PENDING, note, _now(), task_id),
-    )
-    conn.commit()
-    return get_task(conn, task_id)
+        note = _append_note(current["note"], f"reopened: {reason}")
+        conn.execute(
+            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = NULL "
+            "WHERE id = ?",
+            (PENDING, note, _now(), task_id),
+        )
+        result = get_task(conn, task_id)
+    return result
 
 
 def archive_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
     reason = _require_text(reason, "reason")
-    current = get_task(conn, task_id)
-    if current["status"] == ARCHIVED:
-        raise TransitionError(f"task {task_id} is archived and cannot be archived again")
+    with _writing(conn):
+        current = get_task(conn, task_id)
+        if current["status"] == ARCHIVED:
+            raise TransitionError(
+                f"task {task_id} is archived and cannot be archived again"
+            )
 
-    note = _append_note(current["note"], f"archived: {reason}")
-    now = _now()
-    conn.execute(
-        "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
-        "WHERE id = ?",
-        (ARCHIVED, note, now, now, task_id),
-    )
-    conn.commit()
-    return get_task(conn, task_id)
+        note = _append_note(current["note"], f"archived: {reason}")
+        now = _now()
+        conn.execute(
+            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
+            "WHERE id = ?",
+            (ARCHIVED, note, now, now, task_id),
+        )
+        result = get_task(conn, task_id)
+    return result
 
 
 def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
@@ -289,12 +320,6 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
             f"cannot update {unknown!r}; editable fields are {list(_EDITABLE)}. "
             "Status and notes change only through verdicts, reopen, or archive."
         )
-    current = get_task(conn, task_id)
-    if current["status"] == ARCHIVED:
-        raise TransitionError(f"task {task_id} is archived and cannot be edited")
-    if not fields:
-        return current
-
     sets, params = [], []
     for key, value in fields.items():
         if key in ("title", "path", "what_to_check"):
@@ -307,11 +332,19 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
         sets.append(f"{key} = ?")
         params.append(value)
 
-    sets.append("updated_at = ?")
-    params.extend([_now(), task_id])
-    conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", params)
-    conn.commit()
-    return get_task(conn, task_id)
+    with _writing(conn):
+        current = get_task(conn, task_id)
+        if current["status"] == ARCHIVED:
+            raise TransitionError(f"task {task_id} is archived and cannot be edited")
+        if not fields:
+            return current
+
+        conn.execute(
+            f"UPDATE tasks SET {', '.join(sets)}, updated_at = ? WHERE id = ?",
+            [*params, _now(), task_id],
+        )
+        result = get_task(conn, task_id)
+    return result
 
 
 def counts(conn: sqlite3.Connection) -> dict:
