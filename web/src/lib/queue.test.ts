@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupByFeature, partition, search } from './queue'
+import { groupByFeature, nextSelection, partition, search } from './queue'
 import type { Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
@@ -70,5 +70,37 @@ describe('search', () => {
   it('requires every term, across title and path together', () => {
     expect(search([cart, login], 'error /cart').map(t => t.id)).toEqual([2])
     expect(search([cart, login], 'error /checkout')).toEqual([])
+  })
+})
+
+describe('nextSelection', () => {
+  // The list the server returns after a pass: the cleared task is still in
+  // it, sorted to the head of the passed block.
+  const afterPass = [
+    mk(1, { status: 'passed' }), mk(2), mk(3),
+  ]
+
+  it('advances past the task just cleared, even though it is still listed', () => {
+    expect(nextSelection(afterPass, 1, true)).toBe(2)
+  })
+
+  it('holds a deliberately opened passed task when not advancing', () => {
+    expect(nextSelection(afterPass, 1, false)).toBe(1)
+  })
+
+  it('falls forward when the selected task has left the list', () => {
+    expect(nextSelection(afterPass, 99, false)).toBe(2)
+  })
+
+  it('selects nothing when no task is pending', () => {
+    expect(nextSelection([mk(1, { status: 'failed' })], null, true)).toBe(null)
+    expect(nextSelection([], 1, true)).toBe(null)
+  })
+
+  it('gives the same answer when React invokes it twice (StrictMode)', () => {
+    // The updater must be pure: a second invocation with the same arguments
+    // cannot see a flag the first one consumed.
+    expect(nextSelection(afterPass, 1, true)).toBe(nextSelection(afterPass, 1, true))
+    expect(nextSelection(afterPass, 1, false)).toBe(nextSelection(afterPass, 1, false))
   })
 })

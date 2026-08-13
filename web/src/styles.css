@@ -67,7 +67,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
   text-decoration: none; white-space: nowrap; }
 .preview-open:hover { color: var(--accent); }
 .preview { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; }
-.muted { color: var(--muted); font-size: 13px; }
 
 .verdict { border-top: 1px solid var(--line); padding: 14px 20px 18px; }
 .verdict-title { font-size: 15px; font-weight: 600; margin: 0 0 6px; }

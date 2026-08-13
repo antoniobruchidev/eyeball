@@ -3,6 +3,7 @@ import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
+import { nextSelection } from './lib/queue'
 import type { Config, Counts, Task } from './types'
 import './styles.css'
 
@@ -31,16 +32,19 @@ export default function App() {
       setTasks(body.tasks)
       setCounts(body.counts)
       setError(null)
-      setSelectedId(current => {
-        const nextPending = body.tasks.find(t => t.status === 'pending')?.id ?? null
-        if (advancing.current) {
-          advancing.current = false
-          return nextPending
-        }
-        if (current != null && body.tasks.some(t => t.id === current)) return current
-        return nextPending
-      })
+      // Read and clear the flag out here, never inside the updater. React
+      // may invoke a state updater more than once for a single update —
+      // StrictMode does it deliberately — so an updater that cleared the ref
+      // itself would clear it on the first pass and fall straight through on
+      // the second, silently restoring the bug with every test still green.
+      const advance = advancing.current
+      advancing.current = false
+      setSelectedId(current => nextSelection(body.tasks, current, advance))
     } catch (e) {
+      // The refresh never reached the updater, so the pending advance would
+      // otherwise sit armed and fire on the next unrelated SSE tick, moving
+      // the selection off whatever the human is reading.
+      advancing.current = false
       setError(e instanceof Error ? e.message : 'failed to load tasks')
     }
   }, [])
