@@ -13,7 +13,10 @@ dependencies = [
 eyeball = "eyeball.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "httpx>=0.28"]
+dev = [
+    "pytest>=8.0",
+    "httpx2>=2.10.0",
+]
 
 [build-system]
 requires = ["hatchling"]
