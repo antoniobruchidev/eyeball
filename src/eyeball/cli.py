@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import config, digest as digest_mod, store
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="eyeball")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    serve = sub.add_parser("serve", help="run the dashboard web server")
+    serve.add_argument("--port", type=int, default=None)
+    serve.add_argument("--host", default="127.0.0.1")
+
+    sub.add_parser("mcp", help="run the MCP stdio server")
+    sub.add_parser("digest", help="print outstanding eyeballs (always exits 0)")
+    sub.add_parser("init", help="set up eyeball in this repository")
+    return parser
+
+
+def cmd_digest(_: argparse.Namespace) -> int:
+    """Never fails. A broken tracker must not break session startup."""
+    try:
+        eyeball_dir = config.find_dir(Path.cwd())
+        if eyeball_dir is None:
+            return 0
+        db = config.db_path(eyeball_dir)
+        if not db.exists():
+            return 0
+        conn = store.connect(db)
+        try:
+            text = digest_mod.render(conn)
+        finally:
+            conn.close()
+        if text:
+            print(text)
+    except Exception:
+        return 0
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from . import api
+
+    eyeball_dir = config.require_dir(Path.cwd())
+    store.init_db(config.db_path(eyeball_dir))
+    settings = config.load(eyeball_dir)
+    port = args.port or settings["port"]
+    app = api.create_app(eyeball_dir)
+    print(f"Eyeball dashboard on http://{args.host}:{port}")
+    try:
+        uvicorn.run(app, host=args.host, port=port, log_level="warning")
+    except OSError as exc:
+        print(
+            f"could not bind port {port}: {exc}. "
+            f"Change \"port\" in {eyeball_dir}/config.json or pass --port.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def cmd_mcp(_: argparse.Namespace) -> int:
+    from . import mcp_server
+
+    eyeball_dir = config.require_dir(Path.cwd())
+    store.init_db(config.db_path(eyeball_dir))
+    mcp_server.build_server(eyeball_dir.parent).run()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    handlers = {
+        "serve": cmd_serve,
+        "mcp": cmd_mcp,
+        "digest": cmd_digest,
+    }
+    handler = handlers.get(args.command)
+    if handler is None:
+        print(f"command not implemented: {args.command}", file=sys.stderr)
+        return 1
+    return handler(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

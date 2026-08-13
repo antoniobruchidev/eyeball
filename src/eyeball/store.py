@@ -47,10 +47,18 @@ def _now() -> str:
 
 def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=5.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA foreign_keys=ON")
+    except Exception:
+        # PRAGMA setup can fail on a corrupt or non-database file. Close the
+        # connection we just opened rather than leaking its file handle —
+        # otherwise it lingers until GC finalizes it, which raises a
+        # ResourceWarning ("unclosed database") at an arbitrary later point.
+        conn.close()
+        raise
     return conn
 
 
