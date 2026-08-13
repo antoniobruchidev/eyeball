@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -10,6 +11,8 @@ from pydantic import BaseModel
 
 from . import config, store
 from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
+
+logger = logging.getLogger("eyeball")
 
 POLL_SECONDS = 2.0
 
@@ -148,7 +151,14 @@ def _mount_static(app: FastAPI) -> None:
     from fastapi.staticfiles import StaticFiles
 
     static_dir = Path(__file__).parent / "static"
-    if (static_dir / "index.html").exists():
-        app.mount(
-            "/", StaticFiles(directory=str(static_dir), html=True), name="dashboard"
+    if not (static_dir / "index.html").exists():
+        # Without this the server starts, prints its URL, and 404s at / with
+        # no clue why — the symptom of a wheel built before the dashboard.
+        logger.warning(
+            "no built dashboard at %s: the API works but / will 404. "
+            "Build it with `npm run build` in web/, or reinstall a wheel "
+            "built with the dashboard included.",
+            static_dir,
         )
+        return
+    app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="dashboard")
