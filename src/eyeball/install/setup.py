@@ -84,7 +84,11 @@ def _install_mcp(root: Path, actions: list[str]) -> None:
         servers = {}
     data["mcpServers"] = servers
 
-    desired = {"command": "uv", "args": ["run", "eyeball", "mcp"]}
+    # `uv run eyeball mcp` would only resolve if the *tracked* repo depended on
+    # eyeball, which it does not and should not — most of them are not even
+    # Python projects. eyeball is installed once per machine with
+    # `uv tool install`, so the command agents run is the bare executable.
+    desired = {"command": "eyeball", "args": ["mcp"]}
     if servers.get("eyeball") == desired:
         actions.append("eyeball MCP server already registered in .mcp.json")
         return

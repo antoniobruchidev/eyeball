@@ -10,15 +10,34 @@ scoped bug report the agent reads at the start of its next session.
 
 ## Install
 
+Eyeball is installed **once per machine**, not once per project. The repos
+you track are mostly not Python projects, and none of them should carry a
+dev tool in their dependencies to be looked at.
+
 ```bash
-uv sync
-uv run eyeball init      # in the repo you want to track
-uv run eyeball serve     # dashboard on http://localhost:7317
+# 1. from a clone of this repo — build the dashboard, then install the tool
+git clone <this repo> eyeball_tracker && cd eyeball_tracker
+(cd web && npm ci && npm run build)     # the dashboard is not checked in
+uv tool install .                       # puts `eyeball` on your PATH
+```
+
+If your shell cannot find `eyeball` afterwards, run `uv tool update-shell`
+and open a new shell — `uv` installs tool executables to `~/.local/bin`.
+
+```bash
+# 2. in each repo you want to track
+cd ~/code/my-app
+eyeball init
+eyeball serve                           # dashboard on http://localhost:7317
 ```
 
 `init` creates `.eyeball/`, installs the agent skill into
-`.claude/skills/eyeball/`, registers the MCP server in `.mcp.json`, and adds
-a SessionStart hook that tells every new agent session what is outstanding.
+`.claude/skills/eyeball/`, registers the MCP server in `.mcp.json` as
+`eyeball mcp`, and adds a SessionStart hook that tells every new agent
+session what is outstanding. It merges into existing config files, and
+skips — loudly — any it cannot parse. Safe to re-run.
+
+To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 
 ## Commands
 
@@ -38,7 +57,11 @@ is yours alone.
 
 ## Development
 
+Work on eyeball itself from a clone of this repo, where `uv sync` gives you
+the dev environment and `uv run eyeball …` runs the working tree:
+
 ```bash
+uv sync
 uv run pytest              # backend
 cd web && npm test         # frontend logic
 cd web && npm run build    # rebuild the dashboard into src/eyeball/static/

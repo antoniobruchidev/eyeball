@@ -20,7 +20,7 @@ def test_init_installs_the_skill(tmp_path):
 def test_init_registers_the_mcp_server(tmp_path):
     setup.run_init(tmp_path)
     mcp = json.loads((tmp_path / ".mcp.json").read_text())
-    assert mcp["mcpServers"]["eyeball"]["args"] == ["run", "eyeball", "mcp"]
+    assert mcp["mcpServers"]["eyeball"] == {"command": "eyeball", "args": ["mcp"]}
 
 
 def test_init_preserves_existing_mcp_servers(tmp_path):
@@ -108,7 +108,7 @@ def test_init_survives_malformed_mcp_servers_value(tmp_path):
     (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": ["nope"]}))
     actions = setup.run_init(tmp_path)
     mcp = json.loads((tmp_path / ".mcp.json").read_text())
-    assert mcp["mcpServers"]["eyeball"]["args"] == ["run", "eyeball", "mcp"]
+    assert mcp["mcpServers"]["eyeball"] == {"command": "eyeball", "args": ["mcp"]}
     assert any("malformed" in a and "mcpServers" in a for a in actions)
 
 
@@ -116,7 +116,7 @@ def test_init_survives_non_object_mcp_json(tmp_path):
     (tmp_path / ".mcp.json").write_text(json.dumps([1, 2, 3]))
     setup.run_init(tmp_path)
     mcp = json.loads((tmp_path / ".mcp.json").read_text())
-    assert mcp["mcpServers"]["eyeball"]["args"] == ["run", "eyeball", "mcp"]
+    assert mcp["mcpServers"]["eyeball"] == {"command": "eyeball", "args": ["mcp"]}
 
 
 def test_init_reports_mcp_server_already_registered_on_rerun(tmp_path):
