@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+.eyeball/
+src/eyeball/static/
+web/node_modules/
+web/dist/
+.pytest_cache/
