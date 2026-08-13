@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from . import store
+from .store import Connection
 
 MAX_LINES = 10
 
 
-def render(conn: "sqlite3.Connection") -> str:
+def render(conn: Connection) -> str:
     tasks = store.list_tasks(conn)  # failed first, then pending
     if not tasks:
         return ""

@@ -92,7 +92,7 @@ def test_only_store_imports_sqlite3():
     src_dir = Path(store.__file__).parent
     offenders = [
         p.name
-        for p in src_dir.glob("*.py")
+        for p in src_dir.rglob("*.py")
         if p.name != "store.py" and "import sqlite3" in p.read_text()
     ]
     assert offenders == [], f"only store.py may import sqlite3, found: {offenders}"

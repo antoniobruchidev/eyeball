@@ -1,3 +1,5 @@
+import typing
+
 from eyeball import digest, store
 
 
@@ -45,3 +47,11 @@ def test_digest_truncates_a_long_queue(conn):
         store.create_task(conn, title=f"t{i}", path="/p", what_to_check="w")
     out = digest.render(conn)
     assert "…and 2 more" in out
+
+
+def test_render_annotation_resolves_cleanly():
+    """`conn`'s annotation must be a real, resolvable name, not a dangling
+    forward reference — get_type_hints is what a static type checker (and
+    any runtime introspection) actually needs to succeed."""
+    hints = typing.get_type_hints(digest.render)
+    assert hints["conn"] is store.Connection

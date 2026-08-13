@@ -7,6 +7,10 @@ from pathlib import Path
 
 from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
 
+# Re-exported so other modules can annotate a connection parameter without
+# importing sqlite3 themselves — store.py is the only module permitted to.
+Connection = sqlite3.Connection
+
 PENDING = "pending"
 PASSED = "passed"
 FAILED = "failed"
