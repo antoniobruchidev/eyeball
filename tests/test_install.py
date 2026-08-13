@@ -76,3 +76,58 @@ def test_init_does_not_clobber_an_existing_config(tmp_path):
     config.save(tmp_path / ".eyeball", {"base_url": "http://localhost:5173"})
     setup.run_init(tmp_path)
     assert config.load(tmp_path / ".eyeball")["base_url"] == "http://localhost:5173"
+
+
+def test_init_survives_malformed_hooks_value(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": "oops"})
+    )
+    actions = setup.run_init(tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    hooks = settings["hooks"]["SessionStart"]
+    commands = [h["command"] for entry in hooks for h in entry["hooks"]]
+    assert any("eyeball digest" in c for c in commands)
+    assert any("malformed" in a and "hooks" in a for a in actions)
+
+
+def test_init_survives_malformed_session_start_value(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"SessionStart": {"nope": True}}})
+    )
+    actions = setup.run_init(tmp_path)
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    hooks = settings["hooks"]["SessionStart"]
+    commands = [h["command"] for entry in hooks for h in entry["hooks"]]
+    assert any("eyeball digest" in c for c in commands)
+    assert any("malformed" in a and "SessionStart" in a for a in actions)
+
+
+def test_init_survives_malformed_mcp_servers_value(tmp_path):
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": ["nope"]}))
+    actions = setup.run_init(tmp_path)
+    mcp = json.loads((tmp_path / ".mcp.json").read_text())
+    assert mcp["mcpServers"]["eyeball"]["args"] == ["run", "eyeball", "mcp"]
+    assert any("malformed" in a and "mcpServers" in a for a in actions)
+
+
+def test_init_survives_non_object_mcp_json(tmp_path):
+    (tmp_path / ".mcp.json").write_text(json.dumps([1, 2, 3]))
+    setup.run_init(tmp_path)
+    mcp = json.loads((tmp_path / ".mcp.json").read_text())
+    assert mcp["mcpServers"]["eyeball"]["args"] == ["run", "eyeball", "mcp"]
+
+
+def test_init_reports_mcp_server_already_registered_on_rerun(tmp_path):
+    setup.run_init(tmp_path)
+    actions = setup.run_init(tmp_path)
+    assert any("already registered" in a for a in actions)
+
+
+def test_init_gitignore_does_not_false_positive_on_substring(tmp_path):
+    (tmp_path / ".gitignore").write_text("build/.eyeball/cache\n")
+    setup.run_init(tmp_path)
+    text = (tmp_path / ".gitignore").read_text()
+    assert "build/.eyeball/cache" in text
+    assert any(line.strip() == ".eyeball/" for line in text.splitlines())

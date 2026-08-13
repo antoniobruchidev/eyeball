@@ -46,8 +46,22 @@ def _install_skill(root: Path, actions: list[str]) -> None:
 def _install_mcp(root: Path, actions: list[str]) -> None:
     path = root / ".mcp.json"
     data = _read_json(path)
-    servers = data.setdefault("mcpServers", {})
-    servers["eyeball"] = {"command": "uv", "args": ["run", "eyeball", "mcp"]}
+
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        if "mcpServers" in data:
+            actions.append(
+                "replaced a malformed 'mcpServers' value in .mcp.json"
+            )
+        servers = {}
+    data["mcpServers"] = servers
+
+    desired = {"command": "uv", "args": ["run", "eyeball", "mcp"]}
+    if servers.get("eyeball") == desired:
+        actions.append("eyeball MCP server already registered in .mcp.json")
+        return
+
+    servers["eyeball"] = desired
     _write_json(path, data)
     actions.append("registered the eyeball MCP server in .mcp.json")
 
@@ -55,13 +69,31 @@ def _install_mcp(root: Path, actions: list[str]) -> None:
 def _install_hook(root: Path, actions: list[str]) -> None:
     path = root / ".claude" / "settings.json"
     data = _read_json(path)
-    hooks = data.setdefault("hooks", {})
-    session_start = hooks.setdefault("SessionStart", [])
+
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        if "hooks" in data:
+            actions.append(
+                "replaced a malformed 'hooks' value in .claude/settings.json"
+            )
+        hooks = {}
+    data["hooks"] = hooks
+
+    session_start = hooks.get("SessionStart")
+    if not isinstance(session_start, list):
+        if "SessionStart" in hooks:
+            actions.append(
+                "replaced a malformed 'SessionStart' value in .claude/settings.json"
+            )
+        session_start = []
+    hooks["SessionStart"] = session_start
 
     already = any(
         HOOK_COMMAND in h.get("command", "")
         for entry in session_start
+        if isinstance(entry, dict)
         for h in entry.get("hooks", [])
+        if isinstance(h, dict)
     )
     if already:
         actions.append("SessionStart hook already present")
@@ -85,7 +117,7 @@ def _install_hook(root: Path, actions: list[str]) -> None:
 def _install_gitignore(root: Path, actions: list[str]) -> None:
     path = root / ".gitignore"
     existing = path.read_text() if path.exists() else ""
-    if ".eyeball/" in existing:
+    if any(line.strip() == ".eyeball/" for line in existing.splitlines()):
         return
     prefix = "" if existing.endswith("\n") or not existing else "\n"
     path.write_text(f"{existing}{prefix}.eyeball/\n")
