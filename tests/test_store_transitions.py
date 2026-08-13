@@ -42,6 +42,20 @@ def test_archive_is_terminal(conn, task):
         store.reopen_task(conn, task["id"], reason="never mind")
 
 
+def test_archive_requires_a_reason(conn, task):
+    with pytest.raises(ValidationError):
+        store.archive_task(conn, task["id"], reason="  ")
+
+
+def test_archive_rejects_an_already_archived_task(conn, task):
+    archived = store.archive_task(conn, task["id"], reason="feature removed")
+    with pytest.raises(TransitionError):
+        store.archive_task(conn, task["id"], reason="again")
+    reloaded = store.get_task(conn, task["id"])
+    assert reloaded["note"] == archived["note"]
+    assert reloaded["updated_at"] == archived["updated_at"]
+
+
 def test_update_edits_allowed_fields(conn, task):
     out = store.update_task(
         conn, task["id"], title="new title", priority="high", files=["src/a.tsx"]

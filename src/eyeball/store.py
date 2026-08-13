@@ -229,6 +229,12 @@ def set_verdict(
 _EDITABLE = ("title", "path", "what_to_check", "feature", "priority", "files")
 
 
+def _append_note(current_note: str | None, entry: str) -> str:
+    if current_note:
+        return f"{current_note}\n{entry}"
+    return entry
+
+
 def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
     reason = _require_text(reason, "reason")
     current = get_task(conn, task_id)
@@ -237,9 +243,7 @@ def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
     if current["status"] == PENDING:
         return current
 
-    note = f"reopened: {reason}"
-    if current["note"]:
-        note = f"{current['note']}\nreopened: {reason}"
+    note = _append_note(current["note"], f"reopened: {reason}")
     conn.execute(
         "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = NULL "
         "WHERE id = ?",
@@ -252,9 +256,10 @@ def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
 def archive_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
     reason = _require_text(reason, "reason")
     current = get_task(conn, task_id)
-    note = f"archived: {reason}"
-    if current["note"]:
-        note = f"{current['note']}\narchived: {reason}"
+    if current["status"] == ARCHIVED:
+        raise TransitionError(f"task {task_id} is archived and cannot be archived again")
+
+    note = _append_note(current["note"], f"archived: {reason}")
     now = _now()
     conn.execute(
         "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "

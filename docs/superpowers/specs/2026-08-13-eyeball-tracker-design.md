@@ -115,7 +115,7 @@ CREATE INDEX idx_tasks_feature ON tasks(feature);
 | `pending` | `failed` | Human only | Note required, non-empty |
 | `failed` | `pending` | Agent (`reopen_eyeball`) | "I fixed it, look again"; reason recorded |
 | `passed` | `pending` | Agent (`reopen_eyeball`) | "I changed this area" |
-| any | `archived` | Agent or human | Task obsolete (feature removed, misfiled) |
+| any non-archived | `archived` | Agent or human | Task obsolete (feature removed, misfiled) |
 
 Any other transition is rejected by `store.py` with a clear error. `archived` is terminal and hidden from all default queries.
 
