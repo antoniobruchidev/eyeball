@@ -79,6 +79,16 @@ export default function App() {
     [selectedId, refresh],
   )
 
+  const handleArchive = useCallback(
+    async (reason: string) => {
+      if (selectedId === null) return
+      await api.archive(selectedId, reason)
+      advancing.current = true
+      await refresh()
+    },
+    [selectedId, refresh],
+  )
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target as HTMLElement
@@ -133,7 +143,12 @@ export default function App() {
         {selected && config ? (
           <>
             <PreviewPane baseUrl={config.base_url} path={selected.path} />
-            <VerdictPanel task={selected} onVerdict={handleVerdict} noteRef={noteRef} />
+            <VerdictPanel
+              task={selected}
+              onVerdict={handleVerdict}
+              onArchive={handleArchive}
+              noteRef={noteRef}
+            />
           </>
         ) : (
           <div className="stage-empty">

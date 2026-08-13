@@ -73,7 +73,20 @@ body { margin: 0; background: var(--bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 4px; color: var(--text);
   font: inherit; font-size: 14px; padding: 8px 10px; resize: vertical; }
 .verdict-note:focus { border-color: var(--accent); outline: none; }
-.verdict-actions { display: flex; gap: 10px; margin-top: 12px; }
+.verdict-actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+
+.link-button { margin-left: auto; background: none; border: 0; color: var(--muted);
+  font: inherit; font-size: 13px; padding: 4px 2px; cursor: pointer; }
+.link-button:hover { color: var(--text); }
+.link-button:disabled { opacity: .5; cursor: default; }
+
+.archive-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.archive-row .link-button { margin-left: 0; }
+.archive-reason { flex: 1; max-width: 44ch; background: var(--bg-rail);
+  border: 1px solid var(--line); border-radius: 4px; color: var(--text);
+  font: inherit; font-size: 13px; padding: 6px 10px; }
+.archive-reason:focus { border-color: var(--accent); outline: none; }
+.archive-reason::placeholder { color: var(--muted); }
 
 .button { background: var(--bg-rail); border: 1px solid var(--line);
   border-radius: 4px; color: var(--text); font: inherit; font-size: 14px;
