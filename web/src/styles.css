@@ -52,9 +52,16 @@ body { margin: 0; background: var(--bg); color: var(--text);
 
 .stage { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 
+.preview-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.preview-bar { display: flex; align-items: baseline; gap: 12px;
+  padding: 6px 12px 6px 16px; border-bottom: 1px solid var(--line); }
+.preview-url { color: var(--muted); font-family: var(--mono); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-hint { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.preview-open { margin-left: auto; color: var(--muted); font-size: 12px;
+  text-decoration: none; white-space: nowrap; }
+.preview-open:hover { color: var(--accent); }
 .preview { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; }
-.preview--blocked { display: flex; flex-direction: column; align-items: center;
-  justify-content: center; gap: 8px; background: var(--bg); text-align: center; }
 .muted { color: var(--muted); font-size: 13px; }
 
 .verdict { border-top: 1px solid var(--line); padding: 14px 20px 18px; }
