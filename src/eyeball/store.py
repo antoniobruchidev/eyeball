@@ -220,7 +220,6 @@ def _like_prefix(prefix: str) -> str:
 
 
 HUMAN = "human"
-AGENT = "agent"
 
 
 def set_verdict(
