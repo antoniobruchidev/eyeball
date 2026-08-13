@@ -123,3 +123,58 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict:
     if row is None:
         raise NotFound(f"no eyeball task with id {task_id}")
     return _row_to_task(row)
+
+
+_PRIORITY_RANK = "CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END"
+_STATUS_RANK = f"CASE status WHEN '{FAILED}' THEN 0 WHEN '{PENDING}' THEN 1 " \
+               f"WHEN '{PASSED}' THEN 2 ELSE 3 END"
+
+
+def list_tasks(
+    conn: sqlite3.Connection,
+    *,
+    status: str | list[str] | None = None,
+    feature: str | None = None,
+    path_prefix: str | None = None,
+    file_prefix: str | None = None,
+) -> list[dict]:
+    where: list[str] = []
+    params: list[object] = []
+
+    if status is None:
+        statuses = [FAILED, PENDING]
+    elif isinstance(status, str):
+        statuses = [status]
+    else:
+        statuses = list(status)
+    for s in statuses:
+        if s not in STATUSES:
+            raise ValidationError(f"unknown status {s!r}")
+    where.append(f"status IN ({','.join('?' * len(statuses))})")
+    params.extend(statuses)
+
+    if feature is not None:
+        where.append("feature = ?")
+        params.append(feature)
+    if path_prefix is not None:
+        where.append("path LIKE ? ESCAPE '\\'")
+        params.append(_like_prefix(path_prefix))
+    if file_prefix is not None:
+        # files is a JSON array; match any element starting with the prefix.
+        where.append(
+            "EXISTS (SELECT 1 FROM json_each(tasks.files) "
+            "WHERE json_each.value LIKE ? ESCAPE '\\')"
+        )
+        params.append(_like_prefix(file_prefix))
+
+    sql = (
+        "SELECT * FROM tasks WHERE "
+        + " AND ".join(where)
+        + f" ORDER BY {_STATUS_RANK}, {_PRIORITY_RANK}, created_at, id"
+    )
+    return [_row_to_task(r) for r in conn.execute(sql, params)]
+
+
+def _like_prefix(prefix: str) -> str:
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "%"
