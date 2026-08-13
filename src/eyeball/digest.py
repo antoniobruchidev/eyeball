@@ -1,0 +1,32 @@
+"""Render the SessionStart digest. Never raises for callers that catch nothing."""
+
+from __future__ import annotations
+
+import sqlite3
+
+from . import store
+
+MAX_LINES = 10
+
+
+def render(conn: sqlite3.Connection) -> str:
+    tasks = store.list_tasks(conn)  # failed first, then pending
+    if not tasks:
+        return ""
+
+    c = store.counts(conn)
+    lines = [
+        f"Eyeball: {c['failed']} FAILED awaiting fix, "
+        f"{c['pending']} pending review."
+    ]
+    for task in tasks[:MAX_LINES]:
+        line = f"  #{task['id']} {task['path']}  \"{task['title']}\""
+        if task["status"] == store.FAILED and task["note"]:
+            first_note_line = task["note"].splitlines()[0]
+            line += f" — \"{first_note_line}\""
+        lines.append(line)
+
+    remaining = len(tasks) - MAX_LINES
+    if remaining > 0:
+        lines.append(f"  …and {remaining} more")
+    return "\n".join(lines)

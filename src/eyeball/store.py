@@ -300,3 +300,10 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
     conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", params)
     conn.commit()
     return get_task(conn, task_id)
+
+
+def counts(conn: sqlite3.Connection) -> dict:
+    out = {s: 0 for s in STATUSES}
+    for row in conn.execute("SELECT status, count(*) AS n FROM tasks GROUP BY status"):
+        out[row["status"]] = row["n"]
+    return out
