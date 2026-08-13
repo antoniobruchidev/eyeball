@@ -65,3 +65,17 @@ def test_status_accepts_a_list(conn):
     got = {t["title"] for t in store.list_tasks(conn, status=["pending", "failed"])}
     assert got == {"p", "f"}
     assert p["status"] == "pending"
+
+
+def test_path_prefix_escapes_underscore_wildcard(conn):
+    mk(conn, title="exact", path="/a_b")
+    mk(conn, title="leaks_if_unescaped", path="/axb")
+    got = [t["title"] for t in store.list_tasks(conn, path_prefix="/a_b")]
+    assert got == ["exact"]
+
+
+def test_path_prefix_escapes_percent_wildcard(conn):
+    mk(conn, title="exact", path="/100%")
+    mk(conn, title="leaks_if_unescaped", path="/100pct")
+    got = [t["title"] for t in store.list_tasks(conn, path_prefix="/100%")]
+    assert got == ["exact"]

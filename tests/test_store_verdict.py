@@ -20,6 +20,9 @@ def test_agent_cannot_pass_a_task(conn, task):
 def test_agent_cannot_fail_a_task_either(conn, task):
     with pytest.raises(PermissionDenied):
         store.set_verdict(conn, task["id"], "fail", note="x", actor="agent")
+    reloaded = store.get_task(conn, task["id"])
+    assert reloaded["status"] == store.PENDING
+    assert reloaded["note"] is None
 
 
 def test_human_pass_sets_passed_and_resolved_at(conn, task):
@@ -60,3 +63,14 @@ def test_cannot_verdict_an_archived_task(conn, task):
 def test_unknown_verdict_rejected(conn, task):
     with pytest.raises(ValidationError):
         store.set_verdict(conn, task["id"], "maybe", actor="human")
+
+
+def test_fail_note_is_stripped_of_surrounding_whitespace(conn, task):
+    out = store.set_verdict(
+        conn,
+        task["id"],
+        "fail",
+        note="  badge only updates after refresh  ",
+        actor="human",
+    )
+    assert out["note"] == "badge only updates after refresh"

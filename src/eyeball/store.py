@@ -224,3 +224,74 @@ def set_verdict(
     )
     conn.commit()
     return get_task(conn, task_id)
+
+
+_EDITABLE = ("title", "path", "what_to_check", "feature", "priority", "files")
+
+
+def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
+    reason = _require_text(reason, "reason")
+    current = get_task(conn, task_id)
+    if current["status"] == ARCHIVED:
+        raise TransitionError(f"task {task_id} is archived and cannot be reopened")
+    if current["status"] == PENDING:
+        return current
+
+    note = f"reopened: {reason}"
+    if current["note"]:
+        note = f"{current['note']}\nreopened: {reason}"
+    conn.execute(
+        "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = NULL "
+        "WHERE id = ?",
+        (PENDING, note, _now(), task_id),
+    )
+    conn.commit()
+    return get_task(conn, task_id)
+
+
+def archive_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
+    reason = _require_text(reason, "reason")
+    current = get_task(conn, task_id)
+    note = f"archived: {reason}"
+    if current["note"]:
+        note = f"{current['note']}\narchived: {reason}"
+    now = _now()
+    conn.execute(
+        "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
+        "WHERE id = ?",
+        (ARCHIVED, note, now, now, task_id),
+    )
+    conn.commit()
+    return get_task(conn, task_id)
+
+
+def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
+    unknown = [k for k in fields if k not in _EDITABLE]
+    if unknown:
+        raise ValidationError(
+            f"cannot update {unknown!r}; editable fields are {list(_EDITABLE)}. "
+            "Status and notes change only through verdicts, reopen, or archive."
+        )
+    current = get_task(conn, task_id)
+    if current["status"] == ARCHIVED:
+        raise TransitionError(f"task {task_id} is archived and cannot be edited")
+    if not fields:
+        return current
+
+    sets, params = [], []
+    for key, value in fields.items():
+        if key in ("title", "path", "what_to_check"):
+            value = _require_text(value, key)
+        elif key == "priority":
+            if value not in PRIORITIES:
+                raise ValidationError(f"priority must be one of {PRIORITIES}")
+        elif key == "files":
+            value = _validate_files(value)
+        sets.append(f"{key} = ?")
+        params.append(value)
+
+    sets.append("updated_at = ?")
+    params.extend([_now(), task_id])
+    conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", params)
+    conn.commit()
+    return get_task(conn, task_id)
