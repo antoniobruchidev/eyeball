@@ -22,7 +22,7 @@ export default function App() {
       setCounts(body.counts)
       setError(null)
       setSelectedId(current => {
-        if (current && body.tasks.some(t => t.id === current)) return current
+        if (current != null && body.tasks.some(t => t.id === current)) return current
         return body.tasks.find(t => t.status === 'pending')?.id ?? null
       })
     } catch (e) {
@@ -32,11 +32,23 @@ export default function App() {
 
   useEffect(() => {
     refresh()
-    api.getConfig().then(setConfig).catch(() => {})
+    api.getConfig()
+      .then(setConfig)
+      .catch(e => setError(e instanceof Error ? e.message : 'failed to load config'))
     return api.subscribe(refresh)
   }, [refresh])
 
   const selected = tasks.find(t => t.id === selectedId) ?? null
+
+  const saveBaseUrl = useCallback(async () => {
+    if (!config) return
+    try {
+      await api.putConfig({ base_url: config.base_url })
+      setError(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'failed to save base URL')
+    }
+  }, [config])
 
   return (
     <div className="app">
@@ -47,7 +59,7 @@ export default function App() {
             className="base-url"
             value={config.base_url}
             onChange={e => setConfig({ ...config, base_url: e.target.value })}
-            onBlur={() => config && api.putConfig({ base_url: config.base_url })}
+            onBlur={saveBaseUrl}
             aria-label="dev server base URL"
           />
         )}

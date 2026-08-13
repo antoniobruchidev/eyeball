@@ -12,7 +12,7 @@ interface Props {
 
 export function QueueRail({ tasks, counts, selectedId, onSelect }: Props) {
   const zones = partition(tasks)
-  const [showFailed, setShowFailed] = useState(true)
+  const [showFailed, setShowFailed] = useState(false)
   const [showPassed, setShowPassed] = useState(false)
 
   return (
