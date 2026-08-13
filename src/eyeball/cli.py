@@ -85,6 +85,15 @@ def cmd_mcp(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_init(_: argparse.Namespace) -> int:
+    from .install import setup
+
+    for action in setup.run_init(Path.cwd()):
+        print(f"  {action}")
+    print("\nNext: run `eyeball serve` and open http://localhost:7317")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     try:
@@ -96,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         "serve": cmd_serve,
         "mcp": cmd_mcp,
         "digest": cmd_digest,
+        "init": cmd_init,
     }
     handler = handlers.get(args.command)
     if handler is None:
