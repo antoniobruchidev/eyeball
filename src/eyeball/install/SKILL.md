@@ -16,6 +16,13 @@ Say what you built and that it is waiting to be eyeballed. There is no MCP
 tool that marks a task passed, and that is deliberate — only the human's
 own eyes close that loop.
 
+**Never reach the dashboard's HTTP endpoints from a shell.** No `curl`, no
+script, no test harness that POSTs to `/api/tasks/{id}/verdict` or
+`/api/tasks/{id}/archive`. The dashboard is the human's hands; a verdict
+recorded by you is a lie about what a person saw, and the whole queue is
+worthless the moment one of them is. If you think a task should be cleared,
+say so and leave it pending.
+
 ## Writing a task
 
 **One task = one checkable claim.** A task a person can answer yes or no to

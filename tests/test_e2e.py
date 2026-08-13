@@ -23,7 +23,9 @@ def test_init_to_verdict_to_digest(tmp_path, monkeypatch, capsys):
     )
 
     # 3. The human sees it in the dashboard and fails it.
-    client = TestClient(api.create_app(tmp_path / ".eyeball"))
+    client = TestClient(
+        api.create_app(tmp_path / ".eyeball"), headers={api.DASHBOARD_HEADER: "1"}
+    )
     listed = client.get("/api/tasks").json()
     assert [t["id"] for t in listed["tasks"]] == [task["id"]]
 

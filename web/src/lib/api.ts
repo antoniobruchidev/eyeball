@@ -1,5 +1,16 @@
 import type { Config, Counts, Task } from '../types'
 
+/** Marks a request as coming from the dashboard itself.
+ *
+ * Not a secret and not authentication — a custom header is simply not on
+ * the CORS-safelist, so a cross-origin page cannot send one without a
+ * preflight, and the server answers no preflight. That is what keeps a
+ * random page you visit from passing tasks on a well-known localhost port. */
+const DASHBOARD_HEADERS = {
+  'content-type': 'application/json',
+  'x-eyeball-dashboard': '1',
+}
+
 async function json<T>(responsePromise: Promise<Response>): Promise<T> {
   const response = await responsePromise
   if (!response.ok) {
@@ -18,7 +29,7 @@ export function setVerdict(id: number, verdict: 'pass' | 'fail', note?: string) 
   return json<Task>(
     fetch(`/api/tasks/${id}/verdict`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: DASHBOARD_HEADERS,
       body: JSON.stringify({ verdict, note: note ?? null }),
     }),
   )
@@ -28,7 +39,7 @@ export function archive(id: number, reason: string) {
   return json<Task>(
     fetch(`/api/tasks/${id}/archive`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: DASHBOARD_HEADERS,
       body: JSON.stringify({ reason }),
     }),
   )

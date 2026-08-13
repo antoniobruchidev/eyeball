@@ -5,7 +5,7 @@ import json
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -15,6 +15,38 @@ from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
 logger = logging.getLogger("eyeball")
 
 POLL_SECONDS = 2.0
+
+DASHBOARD_HEADER = "X-Eyeball-Dashboard"
+
+
+def _from_the_dashboard(
+    x_eyeball_dashboard: str | None = Header(default=None),
+) -> None:
+    """Refuse mutating requests that no browser could have made deliberately.
+
+    `eyeball serve` binds a well-known localhost port with no CORS
+    middleware, so any page you visit while it runs can POST to it: a body
+    of type `Blob` with an empty type sends no Content-Type, which makes it
+    a CORS-simple request needing no preflight, and FastAPI happily parses
+    a bodied request with no content-type as JSON. Enumerate ids and you
+    can pass or archive someone's queue from a drive-by page or a
+    DNS-rebound host.
+
+    Requiring a header that is not on the CORS-safelist forces a preflight
+    for any cross-origin caller, and the preflight fails because we send no
+    Access-Control-Allow-Origin. The dashboard sets the header itself, so
+    it costs the real client nothing.
+
+    This is not a defence against an agent with a shell — nothing served
+    over loopback can be. What stops that is that no MCP tool reaches here
+    and the skill forbids it.
+    """
+    if x_eyeball_dashboard is None:
+        raise PermissionDenied(
+            f"this endpoint is the human's dashboard surface: send the "
+            f"{DASHBOARD_HEADER} header. If you are an agent, stop — "
+            f"recording a verdict is the human's act, not yours."
+        )
 
 
 async def _event_stream(db_path: Path, poll_seconds: float = POLL_SECONDS):
@@ -110,7 +142,9 @@ def create_app(eyeball_dir: Path) -> FastAPI:
         finally:
             conn.close()
 
-    @app.post("/api/tasks/{task_id}/verdict")
+    @app.post(
+        "/api/tasks/{task_id}/verdict", dependencies=[Depends(_from_the_dashboard)]
+    )
     def set_verdict(task_id: int, body: VerdictBody):
         conn = with_conn()
         try:
@@ -121,7 +155,9 @@ def create_app(eyeball_dir: Path) -> FastAPI:
         finally:
             conn.close()
 
-    @app.post("/api/tasks/{task_id}/archive")
+    @app.post(
+        "/api/tasks/{task_id}/archive", dependencies=[Depends(_from_the_dashboard)]
+    )
     def archive(task_id: int, body: ArchiveBody):
         conn = with_conn()
         try:

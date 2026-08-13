@@ -50,10 +50,20 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 
 ## The one guarantee
 
-**No agent can mark its own work verified.** There is no MCP tool for it and
-`store.set_verdict` refuses any actor that is not a human. Agents can file
-tasks, read verdicts, and reopen tasks after fixing them. Closing the loop
-is yours alone.
+**Nothing an agent is given can mark its own work verified.** There is no
+MCP tool that sets a task to `passed` and no MCP-reachable argument that
+does, `store.set_verdict` refuses any actor that is not a human, and the
+installed skill forbids agents from reaching the dashboard's HTTP endpoint
+by any other route. Agents file tasks, read verdicts, and reopen tasks
+after fixing them. Closing the loop is yours.
+
+What that does *not* claim: an agent with a shell can `curl` the dashboard,
+and no design can stop it — a token in the page is a token it can read. The
+guarantee is that nothing hands it that capability and the skill tells it
+not to, which is the same footing as every other thing you trust an agent
+not to do. The mutating endpoints do require a non-safelisted header, which
+closes the drive-by case: a page you happen to have open cannot clear your
+queue on a well-known localhost port.
 
 ## Development
 

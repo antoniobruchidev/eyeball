@@ -34,11 +34,13 @@ Eyeball Tracker is a per-repo local app plus MCP server that turns those chat ex
 
 ### The central invariant
 
-**The agent has no code path to set a task to `passed`.** There is no MCP tool, and no MCP-reachable argument, that marks a task verified. Only the human, through the dashboard, can do that.
+**Nothing the agent is given can set a task to `passed`.** There is no MCP tool, and no MCP-reachable argument, that marks a task verified; `store.set_verdict` rejects any actor that is not `"human"`, and `api.py` — the dashboard's own surface — is its only caller.
 
 This is not a permissions nicety — it is the reason the tool is trustworthy. An agent able to mark its own work eyeballed would produce a queue that says everything is fine while nothing has been looked at.
 
-A corollary the skill must enforce: **creating an eyeball task is not verification.** The agent may not report a feature as working on the strength of having filed a task about it.
+The honest boundary: an agent with a shell can POST to the dashboard's verdict endpoint, and nothing served over loopback can prevent that — any secret the page holds is a secret the agent can read. So the invariant is scoped to what it can actually hold: **no capability handed to the agent reaches a passing verdict**, and the skill states the prohibition explicitly, the same footing as everything else an agent is trusted not to do. The mutating POST routes require a non-safelisted `X-Eyeball-Dashboard` header, which is not a defence against the shell but does close the drive-by browser case: with no CORS middleware on a well-known localhost port, a Content-Type-less POST from any page you visit would otherwise be a CORS-simple request that FastAPI parses as JSON.
+
+A corollary the skill must enforce: **creating an eyeball task is not verification.** The agent may not report a feature as working on the strength of having filed a task about it. The skill carries the endpoint prohibition alongside it.
 
 ## Architecture
 

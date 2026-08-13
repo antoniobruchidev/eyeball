@@ -12,8 +12,17 @@ def eyeball_dir(tmp_path):
     return d
 
 
+DASHBOARD = {api.DASHBOARD_HEADER: "1"}
+
+
 @pytest.fixture
 def client(eyeball_dir):
+    return TestClient(api.create_app(eyeball_dir), headers=DASHBOARD)
+
+
+@pytest.fixture
+def drive_by(eyeball_dir):
+    """A client that is not the dashboard: same server, no dashboard header."""
     return TestClient(api.create_app(eyeball_dir))
 
 
@@ -67,6 +76,23 @@ def test_archive_endpoint(client, task):
     r = client.post(f"/api/tasks/{task['id']}/archive", json={"reason": "removed"})
     assert r.status_code == 200
     assert r.json()["status"] == "archived"
+
+
+def test_verdict_without_the_dashboard_header_is_refused(drive_by, client, task):
+    """Closes the drive-by: a POST carrying a Blob body of empty type sends
+    no Content-Type, which is CORS-simple and needs no preflight, and FastAPI
+    parses it as JSON. Any page open in the same browser could otherwise pass
+    or archive tasks by enumerating ids."""
+    r = drive_by.post(f"/api/tasks/{task['id']}/verdict", json={"verdict": "pass"})
+    assert r.status_code == 403
+    assert api.DASHBOARD_HEADER in r.json()["detail"]
+    assert client.get("/api/tasks").json()["tasks"][0]["status"] == "pending"
+
+
+def test_archive_without_the_dashboard_header_is_refused(drive_by, client, task):
+    r = drive_by.post(f"/api/tasks/{task['id']}/archive", json={"reason": "drive-by"})
+    assert r.status_code == 403
+    assert client.get("/api/tasks").json()["tasks"][0]["status"] == "pending"
 
 
 def test_config_round_trip(client):
