@@ -22,7 +22,7 @@ export function PreviewPane({ baseUrl, path }: { baseUrl: string; path: string }
           <code>{baseUrl}</code>.
         </p>
         <a className="button" href={src} target="_blank" rel="noreferrer">
-          Open {path} in a new tab ↗
+          Open <code>{path}</code> in a new tab ↗
         </a>
       </div>
     )

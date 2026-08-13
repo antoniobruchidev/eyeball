@@ -19,6 +19,7 @@ export function VerdictPanel({ task, onVerdict, noteRef }: Props) {
   }, [task.id])
 
   async function submit(verdict: 'pass' | 'fail') {
+    setError(null)
     if (verdict === 'fail' && !note.trim()) {
       setError('Say what is wrong — the agent reads this as the bug report.')
       noteRef.current?.focus()
@@ -48,7 +49,7 @@ export function VerdictPanel({ task, onVerdict, noteRef }: Props) {
         className="verdict-note"
         value={note}
         onChange={e => setNote(e.target.value)}
-        placeholder="What went wrong? (required to fail)"
+        placeholder="What went wrong? The agent reads this as the bug report."
         rows={2}
       />
 

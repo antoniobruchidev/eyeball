@@ -78,7 +78,9 @@ export default function App() {
       } else if (event.key === 'k' && index > 0) {
         setSelectedId(order[index - 1])
       } else if (event.key === 'p') {
-        handleVerdict('pass').catch(() => {})
+        handleVerdict('pass').catch(e => {
+          setError(e instanceof Error ? e.message : 'could not record verdict')
+        })
       } else if (event.key === 'f') {
         event.preventDefault()
         noteRef.current?.focus()
