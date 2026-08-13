@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { groupByFeature, partition } from '../lib/queue'
+import { groupByFeature, partition, search } from '../lib/queue'
 import type { Counts, Task } from '../types'
 
 interface Props {
@@ -14,6 +14,8 @@ export function QueueRail({ tasks, counts, selectedId, onSelect }: Props) {
   const zones = partition(tasks)
   const [showFailed, setShowFailed] = useState(false)
   const [showPassed, setShowPassed] = useState(false)
+  const [query, setQuery] = useState('')
+  const found = search(zones.passed, query)
 
   return (
     <nav className="rail">
@@ -30,13 +32,27 @@ export function QueueRail({ tasks, counts, selectedId, onSelect }: Props) {
         <Groups tasks={zones.failed} selectedId={selectedId} onSelect={onSelect} />
       </Zone>
 
+      {/* The one zone that grows without bound, so it is the one that has to
+          be searchable — the design calls it a collapsed, searchable archive. */}
       <Zone
         title="Verified"
         count={counts.passed}
         open={showPassed}
         onToggle={() => setShowPassed(v => !v)}
       >
-        <Groups tasks={zones.passed} selectedId={selectedId} onSelect={onSelect} />
+        <input
+          className="zone-filter"
+          value={query}
+          placeholder="Filter by title or path"
+          aria-label="filter verified tasks"
+          onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Escape') setQuery('') }}
+        />
+        {query && !found.length ? (
+          <p className="zone-empty">No verified task matches “{query}”.</p>
+        ) : (
+          <Groups tasks={found} selectedId={selectedId} onSelect={onSelect} />
+        )}
       </Zone>
     </nav>
   )

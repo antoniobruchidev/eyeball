@@ -35,6 +35,11 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .zone-head:disabled { cursor: default; }
 .zone-count { font-variant-numeric: tabular-nums; }
 .zone-empty { color: var(--muted); font-size: 13px; padding: 0 16px 12px; margin: 0; }
+.zone-filter { width: calc(100% - 32px); margin: 0 16px 8px; background: transparent;
+  border: 1px solid var(--line); border-radius: 4px; color: var(--text);
+  font: inherit; font-size: 13px; padding: 5px 8px; }
+.zone-filter::placeholder { color: var(--muted); }
+.zone-filter:focus { border-color: var(--accent); outline: none; }
 
 .group-head { color: var(--muted); font-size: 12px; font-weight: 500;
   padding: 8px 16px 4px; margin: 0; }

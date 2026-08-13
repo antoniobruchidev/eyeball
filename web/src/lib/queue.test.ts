@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupByFeature, partition } from './queue'
+import { groupByFeature, partition, search } from './queue'
 import type { Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
@@ -47,5 +47,28 @@ describe('groupByFeature', () => {
 
   it('returns nothing for an empty list', () => {
     expect(groupByFeature([])).toEqual([])
+  })
+})
+
+describe('search', () => {
+  const cart = mk(1, { title: 'Cart badge updates', path: '/cart' })
+  const login = mk(2, { title: 'Error state', path: '/login?next=/cart' })
+
+  it('returns everything for an empty or whitespace query', () => {
+    expect(search([cart, login], '').map(t => t.id)).toEqual([1, 2])
+    expect(search([cart, login], '   ').map(t => t.id)).toEqual([1, 2])
+  })
+
+  it('matches on title, case-insensitively', () => {
+    expect(search([cart, login], 'BADGE').map(t => t.id)).toEqual([1])
+  })
+
+  it('matches on path', () => {
+    expect(search([cart, login], '/login').map(t => t.id)).toEqual([2])
+  })
+
+  it('requires every term, across title and path together', () => {
+    expect(search([cart, login], 'error /cart').map(t => t.id)).toEqual([2])
+    expect(search([cart, login], 'error /checkout')).toEqual([])
   })
 })

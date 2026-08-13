@@ -35,3 +35,17 @@ export function groupByFeature(tasks: Task[]): FeatureGroup[] {
   if (unlabelled.length) groups.push({ feature: null, tasks: unlabelled })
   return groups
 }
+
+/** Filter for the Verified zone: the archive that grows without bound.
+ *
+ * Every whitespace-separated term must appear in the title or the path,
+ * case-insensitively, so "cart badge" finds a task titled "Badge" at
+ * /cart without caring about order. */
+export function search(tasks: Task[], query: string): Task[] {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return tasks
+  return tasks.filter(task => {
+    const haystack = `${task.title} ${task.path}`.toLowerCase()
+    return terms.every(term => haystack.includes(term))
+  })
+}
