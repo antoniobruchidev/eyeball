@@ -27,3 +27,4 @@ packages = ["src/eyeball"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["error::ResourceWarning"]
