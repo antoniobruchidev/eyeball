@@ -1,0 +1,109 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from eyeball import config, mcp_server, store
+
+
+@pytest.fixture
+def project(tmp_path):
+    def run(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    run("init", "-b", "main")
+    run("config", "user.email", "t@example.com")
+    run("config", "user.name", "Test")
+    (tmp_path / "a.txt").write_text("hello")
+    run("add", "-A")
+    run("commit", "-m", "first")
+    (tmp_path / ".eyeball").mkdir()
+    store.init_db(config.db_path(tmp_path / ".eyeball"))
+    return tmp_path
+
+
+@pytest.fixture
+def tools(project):
+    server = mcp_server.build_server(project)
+    return {name: fn for name, fn in mcp_server.TOOL_IMPLS.items()}, project
+
+
+def test_exposes_exactly_the_six_tools(project):
+    mcp_server.build_server(project)
+    assert set(mcp_server.TOOL_IMPLS) == {
+        "create_eyeball", "list_eyeballs", "get_eyeball",
+        "reopen_eyeball", "update_eyeball", "archive_eyeball",
+    }
+
+
+def test_no_tool_can_set_passed(project):
+    src = Path(mcp_server.__file__).read_text()
+    assert "set_verdict" not in src, "the MCP layer must never call store.set_verdict"
+
+
+def test_create_captures_git_context(tools):
+    impls, project = tools
+    task = impls["create_eyeball"](
+        project,
+        title="Cart badge",
+        path="/cart",
+        what_to_check="Badge updates without a refresh",
+    )
+    assert task["branch"] == "main"
+    assert len(task["commit_sha"]) == 40
+    assert task["status"] == "pending"
+
+
+def test_create_works_outside_a_git_repo(tmp_path):
+    (tmp_path / ".eyeball").mkdir()
+    store.init_db(config.db_path(tmp_path / ".eyeball"))
+    mcp_server.build_server(tmp_path)
+    task = mcp_server.TOOL_IMPLS["create_eyeball"](
+        tmp_path, title="t", path="/p", what_to_check="w"
+    )
+    assert task["branch"] is None
+
+
+def test_list_defaults_to_failed_then_pending(tools):
+    impls, project = tools
+    impls["create_eyeball"](project, title="a", path="/a", what_to_check="w")
+    assert [t["title"] for t in impls["list_eyeballs"](project)] == ["a"]
+
+
+def test_reopen_returns_a_failed_task_to_pending(tools):
+    impls, project = tools
+    task = impls["create_eyeball"](project, title="a", path="/a", what_to_check="w")
+    conn = store.connect(config.db_path(project / ".eyeball"))
+    store.set_verdict(conn, task["id"], "fail", note="broken", actor="human")
+    conn.close()
+    out = impls["reopen_eyeball"](project, task["id"], reason="fixed it")
+    assert out["status"] == "pending"
+
+
+def test_missing_eyeball_dir_names_the_fix(tmp_path):
+    from eyeball.errors import NotFound
+
+    mcp_server.build_server(tmp_path)
+    with pytest.raises(NotFound, match="eyeball init"):
+        mcp_server.TOOL_IMPLS["list_eyeballs"](tmp_path)
+
+
+def test_only_store_imports_sqlite3():
+    src_dir = Path(store.__file__).parent
+    offenders = [
+        p.name
+        for p in src_dir.glob("*.py")
+        if p.name != "store.py" and "import sqlite3" in p.read_text()
+    ]
+    assert offenders == [], f"only store.py may import sqlite3, found: {offenders}"
+
+
+def test_exposed_tool_names_are_exactly_the_six():
+    import asyncio
+
+    server = mcp_server.build_server(Path("."))
+    tool_names = {t.name for t in asyncio.run(server.list_tools())}
+    assert tool_names == {
+        "create_eyeball", "list_eyeballs", "get_eyeball",
+        "reopen_eyeball", "update_eyeball", "archive_eyeball",
+    }
