@@ -178,3 +178,49 @@ def list_tasks(
 def _like_prefix(prefix: str) -> str:
     escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return escaped + "%"
+
+
+HUMAN = "human"
+AGENT = "agent"
+
+
+def set_verdict(
+    conn: sqlite3.Connection,
+    task_id: int,
+    verdict: str,
+    note: str | None = None,
+    *,
+    actor: str,
+) -> dict:
+    """Record a human's verdict. Agents are structurally barred from this path."""
+    if actor != HUMAN:
+        raise PermissionDenied(
+            "only a human can record an eyeball verdict; "
+            "agents may call reopen_task or archive_task"
+        )
+    if verdict not in ("pass", "fail"):
+        raise ValidationError(f"verdict must be 'pass' or 'fail', got {verdict!r}")
+
+    current = get_task(conn, task_id)
+    if current["status"] == ARCHIVED:
+        raise TransitionError(
+            f"task {task_id} is archived and cannot be re-verdicted"
+        )
+
+    if verdict == "fail":
+        if not isinstance(note, str) or not note.strip():
+            raise ValidationError(
+                "failing a task requires a note explaining what is wrong"
+            )
+        new_status, new_note = FAILED, note.strip()
+    else:
+        new_status, new_note = PASSED, None
+
+    now = _now()
+    conn.execute(
+        "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
+        "WHERE id = ?",
+        (new_status, new_note, now, now, task_id),
+    )
+    conn.commit()
+    return get_task(conn, task_id)
