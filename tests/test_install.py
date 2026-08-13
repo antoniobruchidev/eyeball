@@ -125,6 +125,48 @@ def test_init_reports_mcp_server_already_registered_on_rerun(tmp_path):
     assert any("already registered" in a for a in actions)
 
 
+UNPARSEABLE_SETTINGS = """{
+  // a comment, which JSON does not allow
+  "permissions": { "allow": ["Bash(ls:*)"] },
+}
+"""
+
+
+def test_init_leaves_an_unparseable_settings_file_byte_for_byte(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.write_text(UNPARSEABLE_SETTINGS)
+
+    actions = setup.run_init(tmp_path)
+
+    assert settings.read_text() == UNPARSEABLE_SETTINGS
+    assert any("SKIPPED .claude/settings.json" in a for a in actions)
+    assert any("re-run `eyeball init`" in a for a in actions)
+
+
+def test_init_leaves_an_unparseable_mcp_file_byte_for_byte(tmp_path):
+    mcp = tmp_path / ".mcp.json"
+    original = '{"mcpServers": {"other": {"command": "x"},}}\n'
+    mcp.write_text(original)
+
+    actions = setup.run_init(tmp_path)
+
+    assert mcp.read_text() == original
+    assert any("SKIPPED .mcp.json" in a for a in actions)
+
+
+def test_init_completes_its_other_steps_when_one_file_is_unreadable(tmp_path):
+    """One bad file must not cost the user the independent steps."""
+    (tmp_path / ".mcp.json").write_text("{oops")
+
+    setup.run_init(tmp_path)
+
+    assert (tmp_path / ".claude" / "skills" / "eyeball" / "SKILL.md").exists()
+    assert config.db_path(tmp_path / ".eyeball").exists()
+    settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    assert settings["hooks"]["SessionStart"]
+
+
 def test_init_gitignore_does_not_false_positive_on_substring(tmp_path):
     (tmp_path / ".gitignore").write_text("build/.eyeball/cache\n")
     setup.run_init(tmp_path)

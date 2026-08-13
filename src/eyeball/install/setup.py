@@ -9,14 +9,36 @@ HOOK_COMMAND = "eyeball digest"
 HOOK_TIMEOUT = 5
 
 
+class Unreadable(Exception):
+    """The file is there but we could not read it, so we must not rewrite it."""
+
+
 def _read_json(path: Path) -> dict:
+    """Existing JSON object, or `{}` if the file is absent.
+
+    "Absent" and "unreadable" are different answers and must not collapse
+    into the same one. Every caller merges into what it gets back and
+    writes the whole file, so returning `{}` for a file we failed to parse
+    would replace the user's settings — every permission, env var and hook
+    — with ours, exactly when they can least afford it. A trailing comma is
+    enough to trigger it. Unreadable raises; the caller skips its step.
+    """
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return {}
+    except json.JSONDecodeError as exc:
+        raise Unreadable(f"it is not valid JSON ({exc.msg}, line {exc.lineno})") from exc
+    except OSError as exc:
+        raise Unreadable(f"it could not be read ({exc.strerror or exc})") from exc
     return data if isinstance(data, dict) else {}
+
+
+def _skipped(path_label: str, exc: Unreadable, consequence: str) -> str:
+    return (
+        f"SKIPPED {path_label}: {exc}. Left it untouched — {consequence} "
+        f"Fix or move the file, then re-run `eyeball init`."
+    )
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -45,7 +67,13 @@ def _install_skill(root: Path, actions: list[str]) -> None:
 
 def _install_mcp(root: Path, actions: list[str]) -> None:
     path = root / ".mcp.json"
-    data = _read_json(path)
+    try:
+        data = _read_json(path)
+    except Unreadable as exc:
+        actions.append(
+            _skipped(".mcp.json", exc, "the eyeball MCP server is NOT registered.")
+        )
+        return
 
     servers = data.get("mcpServers")
     if not isinstance(servers, dict):
@@ -68,7 +96,18 @@ def _install_mcp(root: Path, actions: list[str]) -> None:
 
 def _install_hook(root: Path, actions: list[str]) -> None:
     path = root / ".claude" / "settings.json"
-    data = _read_json(path)
+    try:
+        data = _read_json(path)
+    except Unreadable as exc:
+        actions.append(
+            _skipped(
+                ".claude/settings.json",
+                exc,
+                "the SessionStart digest hook is NOT installed, so new agent "
+                "sessions will not be told what is outstanding.",
+            )
+        )
+        return
 
     hooks = data.get("hooks")
     if not isinstance(hooks, dict):
