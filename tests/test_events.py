@@ -44,9 +44,10 @@ async def _next_frame(gen, timeout=1.0):
 
 def test_first_frame_is_immediate_and_carries_a_token(db_path):
     store.init_db(db_path)
+    poll_seconds = 0.01
 
     async def run():
-        gen = api._event_stream(db_path, poll_seconds=0.01)
+        gen = api._event_stream(db_path, poll_seconds=poll_seconds)
         try:
             t0 = time.monotonic()
             frame = await _next_frame(gen)
@@ -60,8 +61,12 @@ def test_first_frame_is_immediate_and_carries_a_token(db_path):
     payload = json.loads(frame.split("data: ", 1)[1].strip())
     assert "token" in payload
     # Proves the sleep sits at the end of the loop body, not the start: if it
-    # were first, this would take a full poll_seconds before yielding.
-    assert elapsed < api.POLL_SECONDS
+    # were first, the first frame would take a full poll_seconds to arrive.
+    # Bounded against the interval this test actually configured (not the
+    # production POLL_SECONDS constant), with margin for scheduling jitter
+    # but well short of a full poll interval, so a sleep-first regression
+    # genuinely fails this assertion instead of coasting under a slack bound.
+    assert elapsed < poll_seconds / 2
 
 
 def test_a_write_produces_a_new_frame_with_a_changed_token(db_path):

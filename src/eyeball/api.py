@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -37,7 +38,7 @@ async def _event_stream(db_path: Path, poll_seconds: float = POLL_SECONDS):
         if token != last_token:
             last_token = token
             keepalive_ticks = 0
-            yield f'event: tasks\ndata: {{"token": "{token}"}}\n\n'
+            yield f"event: tasks\ndata: {json.dumps({'token': token})}\n\n"
         else:
             keepalive_ticks += 1
             if keepalive_ticks >= 7:  # ~15s at a 2s poll
