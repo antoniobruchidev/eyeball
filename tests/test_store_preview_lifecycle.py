@@ -81,3 +81,33 @@ def test_verdict_on_a_task_without_previews_pins_nothing(conn):
     task = store.create_task(conn, title="t", path="/p", what_to_check="w")
     passed = store.set_verdict(conn, task["id"], "pass", actor="human")
     assert passed["verdict_preview_id"] is None
+
+
+# --- change_token: the SSE loop reads only the tasks table, so any publish
+# path that leaves tasks.updated_at untouched is invisible to the dashboard. ---
+
+
+def test_republishing_to_a_pending_task_moves_the_change_token(conn):
+    task = store.create_task(
+        conn, title="t", path="/p", what_to_check="w", html="<h1>v1</h1>"
+    )
+    before = store.change_token(conn)
+    # reopen_task's already-pending branch runs no UPDATE tasks of its own;
+    # the token must still move when a new document lands there.
+    store.reopen_task(conn, task["id"], reason="new attempt", html="<h1>v2</h1>")
+    assert store.change_token(conn) != before
+
+
+def test_publish_preview_moves_the_change_token(conn):
+    task = store.create_task(conn, title="t", path="/p", what_to_check="w")
+    before = store.change_token(conn)
+    store.publish_preview(conn, task["id"], "<h1>v1</h1>")
+    assert store.change_token(conn) != before
+
+
+def test_create_task_with_html_moves_the_change_token(conn):
+    before = store.change_token(conn)
+    store.create_task(
+        conn, title="t", path="/p", what_to_check="w", html="<h1>v1</h1>"
+    )
+    assert store.change_token(conn) != before

@@ -450,7 +450,15 @@ def _validate_html(html: object) -> str:
 
 
 def _insert_preview(conn: sqlite3.Connection, task_id: int, html: str) -> int:
-    """Append a preview version. Caller must already hold a transaction."""
+    """Append a preview version. Caller must already hold a transaction.
+
+    Also bumps the parent task's updated_at. change_token() — what the SSE
+    loop polls to decide whether to push a dashboard refresh — reads only
+    the tasks table, so a preview insert that left it untouched would be
+    invisible to a human already looking at the task (e.g. republishing
+    onto an already-pending task, whose reopen_task branch runs no UPDATE
+    tasks of its own).
+    """
     html = _validate_html(html)
     get_task(conn, task_id)  # raises NotFound for an unknown task
     row = conn.execute(
@@ -460,6 +468,9 @@ def _insert_preview(conn: sqlite3.Connection, task_id: int, html: str) -> int:
     cur = conn.execute(
         "INSERT INTO previews (task_id, version, html, created_at) VALUES (?, ?, ?, ?)",
         (task_id, row["v"] + 1, html, _now()),
+    )
+    conn.execute(
+        "UPDATE tasks SET updated_at = ? WHERE id = ?", (_now(), task_id)
     )
     return cur.lastrowid
 
