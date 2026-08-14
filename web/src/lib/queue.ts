@@ -1,4 +1,4 @@
-import type { Task } from '../types'
+import type { Config, Task } from '../types'
 
 export interface FeatureGroup {
   feature: string | null
@@ -69,4 +69,28 @@ export function nextSelection(
   if (advance) return nextPending
   if (current != null && tasks.some(t => t.id === current)) return current
   return nextPending
+}
+
+/** Check if a task has any preview versions. */
+export function hasPreview(task: Task): boolean {
+  return task.previews.length > 0
+}
+
+/** Get the highest version number from a task's previews, or null if none. */
+export function latestVersion(task: Task): number | null {
+  if (!task.previews.length) return null
+  return task.previews.reduce((max, p) => (p.version > max ? p.version : max), 0)
+}
+
+/** Where the preview pane should point for this task. */
+export function frameSrc(
+  task: Task,
+  config: Config,
+  version?: number | null,
+): string {
+  if (hasPreview(task)) {
+    const v = version ?? latestVersion(task)
+    return `http://localhost:${config.preview_port}/p/${task.id}/${v}`
+  }
+  return config.base_url.replace(/\/$/, '') + task.path
 }
