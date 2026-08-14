@@ -55,6 +55,28 @@ rendering.
 Do not file tasks for logic you can cover with an automated test. Write the
 test instead.
 
+## Hosted previews
+
+Sometimes there is no URL to point at. `create_eyeball` takes an optional
+`html` argument — a complete, self-contained HTML document — and the
+companion hosts it, so the task points at something that always renders.
+
+Reach for it when:
+
+- the thing is not wired into a route yet (a component, a layout, an email)
+- the app sets `X-Frame-Options` or a `frame-ancestors` CSP, so the real
+  page cannot be shown in the dashboard's preview pane
+- reaching the page needs a login the human would have to perform first
+
+Write one self-contained document: inline your CSS and JS. External
+stylesheets, fonts and scripts from a CDN will load, but the document
+cannot make network calls of its own, so do not fetch data — inline the
+state you want shown.
+
+When you fix a failed preview task, pass the corrected document to
+`reopen_eyeball(id, reason, html=...)`. It is stored as a new version and
+the human can compare it against the one they rejected.
+
 ## Before you change a UI area
 
 Call `list_eyeballs` with `file_prefix` set to the directory you are about
