@@ -126,3 +126,24 @@ def test_tasks_without_previews_get_an_empty_list(client, task):
 
 def test_config_exposes_the_preview_port(client):
     assert client.get("/api/config").json()["preview_port"] == 7318
+
+
+def test_preview_port_round_trip(client):
+    """PUT a different preview_port, GET and assert it comes back changed.
+    Also assert merge behavior: writing only preview_port leaves other fields untouched."""
+    # Set base_url first
+    client.put("/api/config", json={"base_url": "http://localhost:5173"})
+    initial = client.get("/api/config").json()
+    assert initial["base_url"] == "http://localhost:5173"
+    assert initial["port"] == 7317
+    assert initial["preview_port"] == 7318
+
+    # Write only preview_port
+    r = client.put("/api/config", json={"preview_port": 9999})
+    assert r.status_code == 200
+
+    # Verify preview_port changed and other fields were preserved
+    updated = client.get("/api/config").json()
+    assert updated["preview_port"] == 9999
+    assert updated["base_url"] == "http://localhost:5173"  # unchanged
+    assert updated["port"] == 7317  # unchanged
