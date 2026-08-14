@@ -61,6 +61,53 @@ def test_serve_reports_a_real_port_conflict(tmp_path, monkeypatch, capsys):
     assert str(port) in err
 
 
+def test_serve_reports_which_port_conflicted(tmp_path, monkeypatch, capsys):
+    import socket
+
+    from eyeball import config, store
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    # Bind the preview port for real. Mocking uvicorn would prove nothing —
+    # the whole reason this code catches SystemExit is that real uvicorn
+    # does not raise the OSError we might expect.
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen(1)
+    preview_port = taken.getsockname()[1]
+    try:
+        free = socket.socket()
+        free.bind(("127.0.0.1", 0))
+        dashboard_port = free.getsockname()[1]
+        free.close()
+
+        code = cli.main(
+            ["serve", "--port", str(dashboard_port),
+             "--preview-port", str(preview_port)]
+        )
+        assert code == 1
+        out = capsys.readouterr()
+        assert str(preview_port) in (out.out + out.err)
+    finally:
+        taken.close()
+
+
+def test_serve_accepts_a_preview_port_override(tmp_path, monkeypatch):
+    from eyeball import config, store
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    config.save(d, {"preview_port": 7999})
+    monkeypatch.chdir(tmp_path)
+    parser = cli._build_parser()
+    args = parser.parse_args(["serve", "--preview-port", "8123"])
+    assert args.preview_port == 8123
+
+
 def test_connect_does_not_leak_a_connection_on_a_corrupt_db(tmp_path):
     """Regression test for the ResourceWarning fixed alongside Task 12: a
     PRAGMA failure during connect() must close the Connection it opened
