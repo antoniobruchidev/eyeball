@@ -43,7 +43,26 @@ def create_preview_app(eyeball_dir: Path, dashboard_port: int) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     csp = build_csp(dashboard_port)
-    app = FastAPI(title="Eyeball Previews", docs_url=None, redoc_url=None)
+    # openapi_url=None (alongside docs_url/redoc_url=None) keeps the raw
+    # schema route from existing at all — not just hidden behind a UI. A
+    # machine-readable listing of everything on this origin is precisely
+    # what an app with nothing worth reaching must not have.
+    app = FastAPI(
+        title="Eyeball Previews", docs_url=None, redoc_url=None, openapi_url=None
+    )
+
+    # Headers are stamped here, once, for every response this app returns —
+    # success, 404, or anything added later — rather than being something
+    # each handler has to remember to opt into. That is what let
+    # /openapi.json ship unhardened before this fix: hardening was
+    # per-instance, not per-class.
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = csp
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound):
@@ -55,14 +74,7 @@ def create_preview_app(eyeball_dir: Path, dashboard_port: int) -> FastAPI:
             preview = store.get_preview(conn, task_id, version)
         finally:
             conn.close()
-        return HTMLResponse(
-            preview["html"],
-            headers={
-                "Content-Security-Policy": csp,
-                "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store",
-            },
-        )
+        return HTMLResponse(preview["html"])
 
     @app.get("/p/{task_id}", response_class=HTMLResponse)
     def latest(task_id: int):

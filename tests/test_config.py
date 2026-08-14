@@ -44,3 +44,20 @@ def test_save_rejects_unknown_keys(tmp_path):
 def test_save_rejects_a_non_integer_port(tmp_path):
     with pytest.raises(ValidationError):
         config.save(tmp_path, {"port": "seven"})
+
+
+def test_save_rejects_a_non_integer_preview_port(tmp_path):
+    with pytest.raises(ValidationError):
+        config.save(tmp_path, {"preview_port": "seven"})
+
+
+def test_save_rejects_a_boolean_port(tmp_path):
+    # bool is an int subclass, so isinstance(True, int) is True — a check
+    # that only tests isinstance(..., int) would silently accept this.
+    with pytest.raises(ValidationError):
+        config.save(tmp_path, {"port": True})
+
+
+def test_save_rejects_a_boolean_preview_port(tmp_path):
+    with pytest.raises(ValidationError):
+        config.save(tmp_path, {"preview_port": True})

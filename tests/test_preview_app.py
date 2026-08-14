@@ -83,6 +83,25 @@ def test_nosniff_is_set(client, task):
 def test_the_preview_app_exposes_no_api_routes(eyeball_dir):
     app = preview_app.create_preview_app(eyeball_dir, dashboard_port=7317)
     paths = {r.path for r in app.routes if hasattr(r, "path")}
-    assert not [p for p in paths if p.startswith("/api")]
-    # Only the two preview routes, plus whatever FastAPI registers by default.
-    assert {"/p/{task_id}", "/p/{task_id}/{version}"} <= paths
+    # An allowlist, not a "doesn't start with /api" blocklist: anything new
+    # that shows up here — including FastAPI's own /openapi.json — has to be
+    # deliberately added to this set by someone who thought about it.
+    assert paths == {"/p/{task_id}", "/p/{task_id}/{version}"}
+
+
+def test_openapi_route_is_disabled(client):
+    # docs_url/redoc_url=None hide the UI but leave the raw schema route
+    # live unless openapi_url is also disabled — and a machine-readable
+    # enumeration of everything on this origin is exactly the kind of
+    # listing route this app exists to not have.
+    assert client.get("/openapi.json").status_code == 404
+
+
+def test_404_response_carries_the_security_headers_too(client):
+    # Headers must be stamped by the app, not opted into per-handler, so
+    # that a 404 (or any future route) cannot ship unhardened.
+    r = client.get("/p/999")
+    assert r.status_code == 404
+    assert "connect-src 'none'" in r.headers["content-security-policy"]
+    assert "form-action 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-content-type-options"] == "nosniff"
