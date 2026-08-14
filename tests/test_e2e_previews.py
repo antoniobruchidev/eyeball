@@ -108,6 +108,47 @@ def test_publish_verdict_republish_keeps_the_verified_version(tmp_path):
     assert "one" in previews.get(f"/p/{task['id']}/1").text
 
 
+def test_passing_while_viewing_an_older_version_records_that_version(tmp_path):
+    """The fix loop, with the human comparing against what they rejected.
+
+    Two versions exist, the human is looking at v1 in the version bar, and
+    they pass. The dashboard sends the version it is showing, so the
+    archive records v1 — the document that was actually on screen — not the
+    newest one the agent happened to publish.
+    """
+    setup.run_init(tmp_path)
+    eyeball_dir = tmp_path / ".eyeball"
+
+    task = mcp_server.TOOL_IMPLS["create_eyeball"](
+        tmp_path, title="t", path=None, what_to_check="w", html="<h1>one</h1>"
+    )
+    mcp_server.TOOL_IMPLS["reopen_eyeball"](
+        tmp_path, task["id"], reason="tried something else", html="<h1>two</h1>"
+    )
+
+    # What the human is looking at, served by the preview app.
+    previews = TestClient(
+        preview_app.create_preview_app(eyeball_dir, dashboard_port=7317)
+    )
+    assert "one" in previews.get(f"/p/{task['id']}/1").text
+
+    dashboard = TestClient(api.create_app(eyeball_dir))
+    r = dashboard.post(
+        f"/api/tasks/{task['id']}/verdict",
+        json={"verdict": "pass", "preview_version": 1},
+        headers={api.DASHBOARD_HEADER: "1"},
+    )
+    assert r.status_code == 200
+
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        pinned = store.get_preview(conn, task["id"], 1)
+        assert r.json()["verdict_preview_id"] == pinned["id"]
+        assert "one" in pinned["html"]
+    finally:
+        conn.close()
+
+
 def test_no_mcp_tool_can_pass_a_hosted_preview_task(tmp_path):
     setup.run_init(tmp_path)
     mcp_server.build_server(tmp_path)
