@@ -132,13 +132,33 @@ describe('frameSrc', () => {
   })
 
   it('honours an explicitly selected version', () => {
-    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 1))
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, undefined, 1))
       .toBe('http://localhost:7318/p/4/1')
   })
 
   it('ignores base_url entirely for a preview task', () => {
     const odd = { ...cfg, base_url: 'http://example.test' }
     expect(frameSrc(withPreviews(4, [1]), odd)).toContain('localhost:7318')
+  })
+
+  it('uses 127.0.0.1 hostname when provided', () => {
+    expect(frameSrc(withPreviews(4, [2]), cfg, '127.0.0.1'))
+      .toBe('http://127.0.0.1:7318/p/4/2')
+  })
+
+  it('respects hostname parameter over default localhost', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '192.168.1.1'))
+      .toBe('http://192.168.1.1:7318/p/4/2')
+  })
+
+  it('uses hostname with explicit version selection', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '127.0.0.1', 1))
+      .toBe('http://127.0.0.1:7318/p/4/1')
+  })
+
+  it('keeps using base_url hostname for normal tasks regardless of hostname parameter', () => {
+    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, '127.0.0.1'))
+      .toBe('http://localhost:3000/cart')
   })
 })
 
@@ -149,7 +169,7 @@ describe('hasPreview / latestVersion', () => {
   })
 
   it('reports the highest version, not the last in the array', () => {
-    const shuffled = withPreviews(4, [2, 1, 3])
+    const shuffled = withPreviews(4, [2, 3, 1])
     expect(latestVersion(shuffled)).toBe(3)
   })
 

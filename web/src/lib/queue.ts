@@ -86,11 +86,13 @@ export function latestVersion(task: Task): number | null {
 export function frameSrc(
   task: Task,
   config: Config,
+  hostname?: string,
   version?: number | null,
 ): string {
   if (hasPreview(task)) {
     const v = version ?? latestVersion(task)
-    return `http://localhost:${config.preview_port}/p/${task.id}/${v}`
+    const host = hostname ?? 'localhost'
+    return `http://${host}:${config.preview_port}/p/${task.id}/${v}`
   }
   return config.base_url.replace(/\/$/, '') + task.path
 }
