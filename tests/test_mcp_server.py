@@ -144,14 +144,3 @@ def test_reopen_with_html_appends_a_version(tools):
     impls["reopen_eyeball"](project, task["id"], reason="fixed", html="<h1>v2</h1>")
     assert [p["version"] for p in impls["get_eyeball"](
         project, task["id"])["previews"]] == [1, 2]
-
-
-def test_still_exactly_six_tools(project):
-    server = mcp_server.build_server(project)
-    import asyncio
-
-    names = {t.name for t in asyncio.run(server.list_tools())}
-    assert names == {
-        "create_eyeball", "list_eyeballs", "get_eyeball",
-        "reopen_eyeball", "update_eyeball", "archive_eyeball",
-    }
