@@ -62,9 +62,11 @@ you passed or failed stays pinned to your verdict — so "Verified" keeps meanin
 you looked at *that* document.
 
 Hosted documents are isolated from the dashboard: a separate origin, a
-sandboxed iframe, and a Content-Security-Policy that blocks every outbound
-call. They can load images, fonts and scripts from a CDN; they cannot call
-anything, including this tool's own API.
+sandboxed iframe, and a Content-Security-Policy. Stylesheets, fonts, images
+and scripts still load from a CDN — a preview has to be able to look like
+the real thing — but the document cannot make network calls of its own: no
+`fetch`, `XMLHttpRequest`, WebSocket, `EventSource`, `sendBeacon` or form
+submission, and so no way to reach this tool's API.
 
 ## The one guarantee
 
