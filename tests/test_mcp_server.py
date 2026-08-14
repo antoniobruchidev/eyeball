@@ -107,3 +107,40 @@ def test_exposed_tool_names_are_exactly_the_six():
         "create_eyeball", "list_eyeballs", "get_eyeball",
         "reopen_eyeball", "update_eyeball", "archive_eyeball",
     }
+
+
+def test_create_with_html_publishes_version_one(tools):
+    impls, project = tools
+    task = impls["create_eyeball"](
+        project,
+        title="Isolated badge component",
+        path=None,
+        what_to_check="Badge renders at 24px with the count centred",
+        html="<!doctype html><h1>badge</h1>",
+    )
+    assert task["path"] == "(hosted preview)"
+    assert [p["version"] for p in impls["get_eyeball"](
+        project, task["id"])["previews"]] == [1]
+
+
+def test_create_without_html_still_requires_a_path(tools):
+    impls, project = tools
+    from eyeball.errors import ValidationError
+
+    with pytest.raises(ValidationError):
+        impls["create_eyeball"](
+            project, title="t", path=None, what_to_check="w"
+        )
+
+
+def test_reopen_with_html_appends_a_version(tools):
+    impls, project = tools
+    task = impls["create_eyeball"](
+        project, title="t", path=None, what_to_check="w", html="<h1>v1</h1>"
+    )
+    conn = store.connect(config.db_path(project / ".eyeball"))
+    store.set_verdict(conn, task["id"], "fail", note="wrong", actor="human")
+    conn.close()
+    impls["reopen_eyeball"](project, task["id"], reason="fixed", html="<h1>v2</h1>")
+    assert [p["version"] for p in impls["get_eyeball"](
+        project, task["id"])["previews"]] == [1, 2]

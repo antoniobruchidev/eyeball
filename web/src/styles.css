@@ -60,12 +60,18 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .preview-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .preview-bar { display: flex; align-items: baseline; gap: 12px;
   padding: 6px 12px 6px 16px; border-bottom: 1px solid var(--line); }
+/* .link-button normally carries margin-left: auto to push itself (and
+   everything after it) to the right — fine with one such button per row,
+   as everywhere else it's used. The preview bar has two (Source, Open), and
+   two auto margins in one row split the leftover space between them instead
+   of clustering both right. Zero the margin on whichever one follows
+   another .link-button, so only the first of the pair absorbs the leftover
+   space and the second sits flush beside it — the same "don't let a
+   redundant auto margin misplace things" fix as .archive-row, adapted
+   because preview-bar has no flex-growing sibling doing the push for it. */
+.preview-bar .link-button + .link-button { margin-left: 0; }
 .preview-url { color: var(--muted); font-family: var(--mono); font-size: 12px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preview-hint { color: var(--muted); font-size: 12px; white-space: nowrap; }
-.preview-open { margin-left: auto; color: var(--muted); font-size: 12px;
-  text-decoration: none; white-space: nowrap; }
-.preview-open:hover { color: var(--accent); }
 .preview { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; }
 
 .verdict { border-top: 1px solid var(--line); padding: 14px 20px 18px; }
@@ -102,3 +108,16 @@ body { margin: 0; background: var(--bg); color: var(--text);
 
 .stage-empty { display: flex; align-items: center; justify-content: center;
   flex: 1; color: var(--muted); }
+
+.versions { display: flex; gap: 4px; }
+.version { background: none; border: 1px solid var(--line); border-radius: 3px;
+  color: var(--muted); font: inherit; font-size: 12px; padding: 2px 8px;
+  cursor: pointer; }
+.version:hover { border-color: var(--muted); }
+.version--on { border-color: var(--accent); color: var(--accent); }
+.version--judged::after { content: '✓'; margin-left: 5px; opacity: .7; }
+.preview-source { flex: 1; margin: 0; overflow: auto; background: var(--bg-rail);
+  color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.55;
+  padding: 14px 16px; white-space: pre-wrap; word-break: break-word; }
+.preview-hint { color: var(--muted); font-size: 13px; margin: 0; padding: 6px 16px;
+  border-top: 1px solid var(--line); }

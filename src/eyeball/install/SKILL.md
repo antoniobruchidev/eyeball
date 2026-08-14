@@ -55,6 +55,31 @@ rendering.
 Do not file tasks for logic you can cover with an automated test. Write the
 test instead.
 
+## Hosted previews
+
+**Sometimes there is no URL to point at.** `create_eyeball` takes an optional
+`html` argument — a complete, self-contained HTML document — and the
+companion hosts it, so the task points at something that always renders.
+
+Reach for it when:
+
+- the thing is not wired into a route yet (a component, a layout, an email)
+- the app sets `X-Frame-Options` or a `frame-ancestors` CSP, so the real
+  page cannot be shown in the dashboard's preview pane
+- reaching the page needs a login the human would have to perform first
+
+Write one self-contained document: inline your CSS and JS. External
+stylesheets, fonts and scripts from a CDN will load, but **the document
+cannot make network calls of its own, so do not fetch data — inline the
+state you want shown.** If you fetch anyway, the failure is a silently
+blank pane: no console error and no network error, because the CSP blocks
+the request outright rather than the server rejecting it. Neither you nor
+the human will have anything to diagnose it from.
+
+**When you fix a failed preview task, pass the corrected document to
+`reopen_eyeball(id, reason, html=...)`.** It is stored as a new version and
+the human can compare it against the one they rejected.
+
 ## Before you change a UI area
 
 Call `list_eyeballs` with `file_prefix` set to the directory you are about
@@ -78,10 +103,10 @@ thing being checked. A new task loses it.
 
 | Tool | Use |
 |---|---|
-| `create_eyeball(title, path, what_to_check, feature?, priority?, files?)` | File a task. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, path?, feature?, priority?, files?, html?)` | File a task. `path` is required unless `html` is given — pass a self-contained document to host a preview instead of a route. Branch and commit are captured automatically. |
 | `list_eyeballs(status?, feature?, path_prefix?, file_prefix?)` | No args: failed then pending. |
-| `get_eyeball(id)` | Read one task in full. |
-| `reopen_eyeball(id, reason)` | After fixing a failure, or after changing previously-passed code. |
+| `get_eyeball(id)` | Read one task in full, including its preview history. |
+| `reopen_eyeball(id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
 | `update_eyeball(id, ...)` | Fix a badly-worded task. Cannot touch status. |
 | `archive_eyeball(id, reason)` | The feature is gone; the task no longer applies. |
 

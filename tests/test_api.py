@@ -100,3 +100,194 @@ def test_config_round_trip(client):
     r = client.put("/api/config", json={"base_url": "http://localhost:5173"})
     assert r.status_code == 200
     assert client.get("/api/config").json()["base_url"] == "http://localhost:5173"
+
+
+def test_tasks_carry_preview_metadata(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    conn.close()
+
+    body = client.get("/api/tasks").json()
+    hosted = [x for x in body["tasks"] if x["id"] == t["id"]][0]
+    assert [p["version"] for p in hosted["previews"]] == [1, 2]
+    # The document itself must never ride along in the list payload.
+    assert "html" not in hosted["previews"][0]
+
+
+def test_tasks_without_previews_get_an_empty_list(client, task):
+    body = client.get("/api/tasks").json()
+    plain = [x for x in body["tasks"] if x["id"] == task["id"]][0]
+    assert plain["previews"] == []
+
+
+def test_config_exposes_the_preview_port(client):
+    assert client.get("/api/config").json()["preview_port"] == 7318
+
+
+def test_preview_source_returns_the_right_version(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    conn.close()
+
+    r1 = client.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r1.status_code == 200
+    assert r1.text == "<h1>one</h1>"
+
+    r2 = client.get(f"/api/tasks/{t['id']}/preview/2")
+    assert r2.status_code == 200
+    assert r2.text == "<h1>two</h1>"
+
+
+def test_preview_source_is_hardened(client, eyeball_dir):
+    """Agent-authored bytes on the protected origin get the cheap mitigations.
+
+    The header guard already stops a browser being navigated here, and
+    text/plain is not sniffed into HTML — but this is the one route in the
+    design where agent HTML touches the dashboard's own origin, so it does
+    not rely on that alone.
+    """
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<script>alert(1)</script>",
+    )
+    conn.close()
+
+    r = client.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    csp = r.headers["content-security-policy"]
+    assert "default-src 'none'" in csp
+    assert "sandbox" in csp
+    assert r.headers["content-type"].startswith("text/plain")
+
+
+def test_nosniff_is_stamped_app_wide(client, task):
+    # App-wide, not per-handler: opt-in hardening is what let the Source
+    # route ship without it in the first place.
+    assert client.get("/api/tasks").headers["x-content-type-options"] == "nosniff"
+    assert client.get("/api/config").headers["x-content-type-options"] == "nosniff"
+
+
+def test_nosniff_is_stamped_on_an_error_response(drive_by, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+    r = drive_by.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r.status_code == 403
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_preview_source_unknown_task_is_404(client):
+    assert client.get("/api/tasks/999/preview/1").status_code == 404
+
+
+def test_preview_source_unknown_version_is_404(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+    assert client.get(f"/api/tasks/{t['id']}/preview/7").status_code == 404
+
+
+def test_preview_source_without_the_dashboard_header_is_refused(
+    drive_by, eyeball_dir
+):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+    r = drive_by.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r.status_code == 403
+    assert api.DASHBOARD_HEADER in r.json()["detail"]
+
+
+def test_verdict_pins_the_version_the_dashboard_was_showing(client, eyeball_dir):
+    """The dashboard sends the version on screen; the pin must follow it.
+
+    Without this the human can select v1 in the version bar, press `p`, and
+    have the record say they passed v2 — a version they never looked at.
+    """
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    v1_id = store.get_preview(conn, t["id"], 1)["id"]
+    conn.close()
+
+    r = client.post(
+        f"/api/tasks/{t['id']}/verdict",
+        json={"verdict": "pass", "preview_version": 1},
+    )
+    assert r.status_code == 200
+    assert r.json()["verdict_preview_id"] == v1_id
+
+
+def test_verdict_with_an_unknown_version_is_404_and_changes_nothing(
+    client, eyeball_dir
+):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+
+    r = client.post(
+        f"/api/tasks/{t['id']}/verdict",
+        json={"verdict": "pass", "preview_version": 9},
+    )
+    assert r.status_code == 404
+    listed = [x for x in client.get("/api/tasks").json()["tasks"] if x["id"] == t["id"]]
+    assert listed[0]["status"] == "pending"
+
+
+def test_verdict_without_a_version_still_pins_the_latest(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    v2_id = store.get_preview(conn, t["id"], 2)["id"]
+    conn.close()
+
+    r = client.post(f"/api/tasks/{t['id']}/verdict", json={"verdict": "pass"})
+    assert r.json()["verdict_preview_id"] == v2_id
+
+
+def test_preview_port_round_trip(client):
+    """PUT a different preview_port, GET and assert it comes back changed.
+    Also assert merge behavior: writing only preview_port leaves other fields untouched."""
+    # Set base_url first
+    client.put("/api/config", json={"base_url": "http://localhost:5173"})
+    initial = client.get("/api/config").json()
+    assert initial["base_url"] == "http://localhost:5173"
+    assert initial["port"] == 7317
+    assert initial["preview_port"] == 7318
+
+    # Write only preview_port
+    r = client.put("/api/config", json={"preview_port": 9999})
+    assert r.status_code == 200
+
+    # Verify preview_port changed and other fields were preserved
+    updated = client.get("/api/config").json()
+    assert updated["preview_port"] == 9999
+    assert updated["base_url"] == "http://localhost:5173"  # unchanged
+    assert updated["port"] == 7317  # unchanged

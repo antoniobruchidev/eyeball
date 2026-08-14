@@ -6,8 +6,9 @@ import logging
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.datastructures import MutableHeaders
 
 from . import config, store
 from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
@@ -85,6 +86,9 @@ async def _event_stream(db_path: Path, poll_seconds: float = POLL_SECONDS):
 class VerdictBody(BaseModel):
     verdict: str
     note: str | None = None
+    # The preview version the dashboard had on screen when the human decided.
+    # Absent (an older client, or a task with no previews) means "the latest".
+    preview_version: int | None = None
 
 
 class ArchiveBody(BaseModel):
@@ -94,12 +98,53 @@ class ArchiveBody(BaseModel):
 class ConfigBody(BaseModel):
     base_url: str | None = None
     port: int | None = None
+    preview_port: int | None = None
+
+
+# The Source route returns agent-authored bytes from the dashboard's own
+# origin. text/plain is not sniffed into HTML by any current browser, but
+# `sandbox` puts the response in an opaque origin if one ever renders it,
+# and `default-src 'none'` means nothing in it can load or run.
+SOURCE_CSP = "default-src 'none'; sandbox"
+
+
+class _NosniffMiddleware:
+    """Stamp `X-Content-Type-Options: nosniff` on every response, app-wide.
+
+    Written as raw ASGI rather than `@app.middleware("http")` on purpose:
+    BaseHTTPMiddleware sits between the app and an infinite generator, and
+    /api/events is exactly that. Rewriting one header on
+    http.response.start leaves the SSE stream untouched.
+
+    App-wide because per-handler hardening is what let the Source route ship
+    without it — the preview app already learned that lesson. The CSP stays
+    per-route: `default-src 'none'` app-wide would forbid the dashboard's
+    own script and stylesheet.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_hardened(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message).setdefault(
+                    "x-content-type-options", "nosniff"
+                )
+            await send(message)
+
+        await self.app(scope, receive, send_hardened)
 
 
 def create_app(eyeball_dir: Path) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     app = FastAPI(title="Eyeball Tracker")
+    app.add_middleware(_NosniffMiddleware)
 
     def with_conn():
         return store.connect(db)
@@ -129,16 +174,18 @@ def create_app(eyeball_dir: Path) -> FastAPI:
     ):
         conn = with_conn()
         try:
-            return {
-                "tasks": store.list_tasks(
-                    conn,
-                    status=status.split(",") if status else None,
-                    feature=feature,
-                    path_prefix=path_prefix,
-                    file_prefix=file_prefix,
-                ),
-                "counts": store.counts(conn),
-            }
+            tasks = store.list_tasks(
+                conn,
+                status=status.split(",") if status else None,
+                feature=feature,
+                path_prefix=path_prefix,
+                file_prefix=file_prefix,
+            )
+            # One extra query for the whole page rather than one per task.
+            grouped = store.previews_for(conn, [t["id"] for t in tasks])
+            for task in tasks:
+                task["previews"] = grouped.get(task["id"], [])
+            return {"tasks": tasks, "counts": store.counts(conn)}
         finally:
             conn.close()
 
@@ -150,7 +197,12 @@ def create_app(eyeball_dir: Path) -> FastAPI:
         try:
             # The dashboard is the only human-facing surface in the system.
             return store.set_verdict(
-                conn, task_id, body.verdict, body.note, actor=store.HUMAN
+                conn,
+                task_id,
+                body.verdict,
+                body.note,
+                actor=store.HUMAN,
+                preview_version=body.preview_version,
             )
         finally:
             conn.close()
@@ -162,6 +214,38 @@ def create_app(eyeball_dir: Path) -> FastAPI:
         conn = with_conn()
         try:
             return store.archive_task(conn, task_id, body.reason)
+        finally:
+            conn.close()
+
+    @app.get(
+        "/api/tasks/{task_id}/preview/{version}",
+        dependencies=[Depends(_from_the_dashboard)],
+    )
+    def get_preview_source(task_id: int, version: int):
+        """The raw document for the Source view, read from our own store.
+
+        Deliberately separate from the preview origin (`/p/{task_id}/...`)
+        that the iframe points at: `fetch` is subject to CORS, and that
+        origin sends no Access-Control-Allow-Origin on purpose, so a
+        cross-origin fetch against it is blocked by the browser. Serving the
+        same bytes from here, same-origin with the dashboard, sidesteps that
+        without loosening the preview origin at all. Guarded the same as the
+        mutating routes: the custom header forces a preflight, and the
+        preflight fails for anyone but the dashboard itself.
+
+        This is the one place in the design where agent-authored HTML
+        crosses onto the protected origin, so the response is hardened even
+        though the header guard already keeps a browser from being navigated
+        here: nosniff (stamped app-wide) plus a CSP that permits nothing and
+        sandboxes the document if anything ever does render it.
+        """
+        conn = with_conn()
+        try:
+            preview = store.get_preview(conn, task_id, version)
+            return PlainTextResponse(
+                preview["html"],
+                headers={"Content-Security-Policy": SOURCE_CSP},
+            )
         finally:
             conn.close()
 

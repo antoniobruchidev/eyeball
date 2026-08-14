@@ -6,7 +6,11 @@ from pathlib import Path
 from .errors import NotFound, ValidationError
 
 DIRNAME = ".eyeball"
-DEFAULTS = {"base_url": "http://localhost:3000", "port": 7317}
+DEFAULTS = {
+    "base_url": "http://localhost:3000",
+    "port": 7317,
+    "preview_port": 7318,
+}
 
 
 def find_dir(start: Path) -> Path | None:
@@ -53,8 +57,11 @@ def save(eyeball_dir: Path, values: dict) -> dict:
     unknown = [k for k in values if k not in DEFAULTS]
     if unknown:
         raise ValidationError(f"unknown config keys {unknown!r}")
-    if "port" in values and not isinstance(values["port"], int):
-        raise ValidationError("port must be an integer")
+    for key in ("port", "preview_port"):
+        if key in values and (
+            not isinstance(values[key], int) or isinstance(values[key], bool)
+        ):
+            raise ValidationError(f"{key} must be an integer")
     if "base_url" in values and not str(values["base_url"]).strip():
         raise ValidationError("base_url must be non-empty")
 

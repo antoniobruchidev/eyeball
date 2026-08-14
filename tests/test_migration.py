@@ -1,0 +1,120 @@
+import sqlite3
+
+from eyeball import store
+
+# The exact v0.1 schema, reproduced so the test does not drift when the
+# current schema changes. A migration must be tested against the shape it
+# actually has to upgrade, not against today's shape.
+V1_SCHEMA = """
+CREATE TABLE tasks (
+  id            INTEGER PRIMARY KEY,
+  title         TEXT NOT NULL,
+  path          TEXT NOT NULL,
+  what_to_check TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  note          TEXT,
+  feature       TEXT,
+  priority      TEXT NOT NULL DEFAULT 'normal',
+  branch        TEXT,
+  commit_sha    TEXT,
+  files         TEXT NOT NULL DEFAULT '[]',
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  resolved_at   TEXT
+);
+CREATE INDEX idx_tasks_status  ON tasks(status);
+CREATE INDEX idx_tasks_feature ON tasks(feature);
+"""
+
+
+def _make_v1_db(path):
+    conn = sqlite3.connect(str(path))
+    conn.executescript(V1_SCHEMA)
+    conn.execute(
+        "INSERT INTO tasks (title, path, what_to_check, status, note, feature,"
+        " priority, branch, commit_sha, files, created_at, updated_at, resolved_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("Cart badge", "/cart", "Badge updates live", "failed",
+         "only updates after refresh", "cart", "high", "main", "abc123",
+         '["src/cart/Badge.tsx"]', "2026-08-01T10:00:00+00:00",
+         "2026-08-01T11:00:00+00:00", "2026-08-01T11:00:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_fresh_database_is_stamped_at_current_version(db_path):
+    store.init_db(db_path)
+    conn = store.connect(db_path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
+    conn.close()
+
+
+def test_migration_creates_previews_table_and_column(tmp_path):
+    db = tmp_path / "db.sqlite"
+    _make_v1_db(db)
+    store.init_db(db)
+    conn = store.connect(db)
+    tables = {r["name"] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "previews" in tables
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+    assert "verdict_preview_id" in cols
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    conn.close()
+
+
+def test_migration_preserves_every_existing_row_byte_for_byte(tmp_path):
+    db = tmp_path / "db.sqlite"
+    _make_v1_db(db)
+
+    before = sqlite3.connect(str(db))
+    before.row_factory = sqlite3.Row
+    original = dict(before.execute("SELECT * FROM tasks").fetchone())
+    before.close()
+
+    store.init_db(db)
+
+    conn = store.connect(db)
+    after = dict(conn.execute("SELECT * FROM tasks").fetchone())
+    conn.close()
+
+    # The new column is expected; everything that existed before must be identical.
+    assert after.pop("verdict_preview_id") is None
+    assert after == original
+
+
+def test_migration_is_idempotent(tmp_path):
+    db = tmp_path / "db.sqlite"
+    _make_v1_db(db)
+    store.init_db(db)
+    store.init_db(db)
+    store.init_db(db)
+    conn = store.connect(db)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"] == 1
+    conn.close()
+
+
+def test_previews_table_enforces_one_row_per_task_and_version(db_path):
+    store.init_db(db_path)
+    conn = store.connect(db_path)
+    task = store.create_task(
+        conn, title="t", path="/p", what_to_check="w"
+    )
+    conn.execute(
+        "INSERT INTO previews (task_id, version, html, created_at)"
+        " VALUES (?,?,?,?)", (task["id"], 1, "<h1>a</h1>", "2026-08-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    try:
+        conn.execute(
+            "INSERT INTO previews (task_id, version, html, created_at)"
+            " VALUES (?,?,?,?)",
+            (task["id"], 1, "<h1>b</h1>", "2026-08-01T00:00:00+00:00"),
+        )
+        raise AssertionError("expected a UNIQUE violation on (task_id, version)")
+    except sqlite3.IntegrityError:
+        pass
+    finally:
+        conn.close()

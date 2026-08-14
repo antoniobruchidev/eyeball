@@ -1,4 +1,4 @@
-import type { Task } from '../types'
+import type { Config, Task } from '../types'
 
 export interface FeatureGroup {
   feature: string | null
@@ -69,4 +69,37 @@ export function nextSelection(
   if (advance) return nextPending
   if (current != null && tasks.some(t => t.id === current)) return current
   return nextPending
+}
+
+/** Check if a task has any preview versions. */
+export function hasPreview(task: Task): boolean {
+  return task.previews.length > 0
+}
+
+/** Get the highest version number from a task's previews, or null if none. */
+export function latestVersion(task: Task): number | null {
+  if (!task.previews.length) return null
+  return task.previews.reduce((max, p) => (p.version > max ? p.version : max), 0)
+}
+
+/** Where the preview pane should point for this task.
+ *
+ * `hostname` is required on purpose: the companion server binds to
+ * 127.0.0.1 by default, but "localhost" can resolve to ::1, giving a
+ * healthy server, a well-formed URL, and a blank iframe with nothing in
+ * any log. A default that silently reintroduces that mismatch would be
+ * the wrong default, so callers must say which host they mean — in
+ * practice, `window.location.hostname`, so the frame shares the parent
+ * page's hostname by construction. */
+export function frameSrc(
+  task: Task,
+  config: Config,
+  hostname: string,
+  version?: number | null,
+): string {
+  if (hasPreview(task)) {
+    const v = version ?? latestVersion(task)
+    return `http://${hostname}:${config.preview_port}/p/${task.id}/${v}`
+  }
+  return config.base_url.replace(/\/$/, '') + task.path
 }

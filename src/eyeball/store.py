@@ -41,6 +41,19 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
+_SCHEMA_VERSION = 2
+
+_PREVIEWS_TABLE = """
+CREATE TABLE IF NOT EXISTS previews (
+  id         INTEGER PRIMARY KEY,
+  task_id    INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  version    INTEGER NOT NULL,
+  html       TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(task_id, version)
+)
+"""
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -70,6 +83,7 @@ def init_db(db_path: Path) -> None:
     try:
         conn.executescript(_SCHEMA)
         conn.commit()
+        _migrate(conn)
     finally:
         conn.close()
 
@@ -94,6 +108,47 @@ def _writing(conn: sqlite3.Connection):
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring a database up to _SCHEMA_VERSION in place.
+
+    A fresh database and a v0.1 database both arrive here at user_version 0,
+    so there is one code path rather than a special case for each.
+    """
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= _SCHEMA_VERSION:
+        return
+
+    # executescript() would issue an implicit COMMIT, so every statement is
+    # run individually inside one explicit transaction.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if version < 2:
+            conn.execute(_PREVIEWS_TABLE)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_previews_task ON previews(task_id)"
+            )
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "verdict_preview_id" not in columns:
+                # No ON DELETE action on purpose. This column *is* the
+                # provenance record — which document the human actually
+                # looked at — so a future `eyeball prune` hitting a
+                # constraint violation is the right outcome; the correct
+                # prune skips pinned previews. ON DELETE SET NULL would
+                # instead erase the evidence silently, which is the failure
+                # versioning exists to prevent. Do not relax this: SQLite
+                # cannot alter a foreign key in place, so changing it later
+                # costs a full table rebuild.
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN verdict_preview_id INTEGER "
+                    "REFERENCES previews(id)"
+                )
+        conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
         raise
@@ -133,6 +188,7 @@ def create_task(
     files: list[str] | None = None,
     branch: str | None = None,
     commit_sha: str | None = None,
+    html: str | None = None,
 ) -> dict:
     title = _require_text(title, "title")
     path = _require_text(path, "path")
@@ -140,21 +196,29 @@ def create_task(
     if priority not in PRIORITIES:
         raise ValidationError(f"priority must be one of {PRIORITIES}, got {priority!r}")
     files_json = _validate_files(files)
+    if html is not None:
+        _validate_html(html)
 
     now = _now()
-    cur = conn.execute(
-        """
-        INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
-                           branch, commit_sha, files, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            title, path, what_to_check, PENDING, feature, priority,
-            branch, commit_sha, files_json, now, now,
-        ),
-    )
-    conn.commit()
-    return get_task(conn, cur.lastrowid)
+    with _writing(conn):
+        cur = conn.execute(
+            """
+            INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
+                               branch, commit_sha, files, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                title, path, what_to_check, PENDING, feature, priority,
+                branch, commit_sha, files_json, now, now,
+            ),
+        )
+        task_id = cur.lastrowid
+        if html is not None:
+            # Same transaction: a task must never exist without the document
+            # the agent published with it.
+            _insert_preview(conn, task_id, html)
+        result = get_task(conn, task_id)
+    return result
 
 
 def get_task(conn: sqlite3.Connection, task_id: int) -> dict:
@@ -229,8 +293,21 @@ def set_verdict(
     note: str | None = None,
     *,
     actor: str,
+    preview_version: int | None = None,
 ) -> dict:
-    """Record a human's verdict. Agents are structurally barred from this path."""
+    """Record a human's verdict. Agents are structurally barred from this path.
+
+    `preview_version` is the preview version the human was actually looking
+    at — the dashboard sends whatever its version bar has selected. It is
+    what `verdict_preview_id` records, and that record is the whole point of
+    versioning: a Verified task must mean someone looked at *that* document.
+    Defaulting to the latest version would silently pin v3 when the human
+    reviewed v1, and would also lose a race against an agent republishing
+    inside the SSE poll window between the last render and the click.
+
+    An unknown version is refused rather than falling back to the latest: a
+    stale client should fail loudly, not record a quiet lie.
+    """
     if actor != HUMAN:
         raise PermissionDenied(
             "only a human can record an eyeball verdict; "
@@ -254,11 +331,30 @@ def set_verdict(
             raise TransitionError(
                 f"task {task_id} is archived and cannot be re-verdicted"
             )
+        if preview_version is None:
+            row = conn.execute(
+                "SELECT id FROM previews WHERE task_id = ? "
+                "ORDER BY version DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
+            verdict_preview_id = row["id"] if row else None
+        else:
+            row = conn.execute(
+                "SELECT id FROM previews WHERE task_id = ? AND version = ?",
+                (task_id, preview_version),
+            ).fetchone()
+            if row is None:
+                raise NotFound(
+                    f"task {task_id} has no preview at version "
+                    f"{preview_version}; the dashboard may be showing a "
+                    f"stale version list — reload it and look again"
+                )
+            verdict_preview_id = row["id"]
         now = _now()
         conn.execute(
-            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
-            "WHERE id = ?",
-            (new_status, new_note, now, now, task_id),
+            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ?, "
+            "verdict_preview_id = ? WHERE id = ?",
+            (new_status, new_note, now, now, verdict_preview_id, task_id),
         )
         result = get_task(conn, task_id)
     return result
@@ -273,13 +369,25 @@ def _append_note(current_note: str | None, entry: str) -> str:
     return entry
 
 
-def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
+def reopen_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    reason: str,
+    html: str | None = None,
+) -> dict:
     reason = _require_text(reason, "reason")
+    if html is not None:
+        _validate_html(html)
     with _writing(conn):
         current = get_task(conn, task_id)
         if current["status"] == ARCHIVED:
             raise TransitionError(f"task {task_id} is archived and cannot be reopened")
         if current["status"] == PENDING:
+            # Already pending, so there is no status change to make — but a
+            # supplied document is still new work and must not be dropped.
+            if html is not None:
+                _insert_preview(conn, task_id, html)
+                return get_task(conn, task_id)
             return current
 
         note = _append_note(current["note"], f"reopened: {reason}")
@@ -288,6 +396,8 @@ def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
             "WHERE id = ?",
             (PENDING, note, _now(), task_id),
         )
+        if html is not None:
+            _insert_preview(conn, task_id, html)
         result = get_task(conn, task_id)
     return result
 
@@ -359,3 +469,118 @@ def change_token(conn: sqlite3.Connection) -> str:
         "SELECT count(*) AS n, coalesce(max(updated_at), '') AS m FROM tasks"
     ).fetchone()
     return f"{row['n']}:{row['m']}"
+
+
+MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+
+
+def _validate_html(html: object) -> str:
+    if not isinstance(html, str) or not html.strip():
+        raise ValidationError("html must be a non-empty document")
+    size = len(html.encode("utf-8"))
+    if size > MAX_PREVIEW_BYTES:
+        raise ValidationError(
+            f"preview html is {size} bytes; the limit is {MAX_PREVIEW_BYTES}"
+        )
+    return html
+
+
+def _insert_preview(conn: sqlite3.Connection, task_id: int, html: str) -> int:
+    """Append a preview version. Caller must already hold a transaction.
+
+    Also bumps the parent task's updated_at. change_token() — what the SSE
+    loop polls to decide whether to push a dashboard refresh — reads only
+    the tasks table, so a preview insert that left it untouched would be
+    invisible to a human already looking at the task (e.g. republishing
+    onto an already-pending task, whose reopen_task branch runs no UPDATE
+    tasks of its own).
+    """
+    html = _validate_html(html)
+    get_task(conn, task_id)  # raises NotFound for an unknown task
+    row = conn.execute(
+        "SELECT coalesce(max(version), 0) AS v FROM previews WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    cur = conn.execute(
+        "INSERT INTO previews (task_id, version, html, created_at) VALUES (?, ?, ?, ?)",
+        (task_id, row["v"] + 1, html, _now()),
+    )
+    conn.execute(
+        "UPDATE tasks SET updated_at = ? WHERE id = ?", (_now(), task_id)
+    )
+    return cur.lastrowid
+
+
+def publish_preview(conn: sqlite3.Connection, task_id: int, html: str) -> dict:
+    # Validate before opening a write transaction so a rejected document
+    # never takes the write lock.
+    _validate_html(html)
+    with _writing(conn):
+        preview_id = _insert_preview(conn, task_id, html)
+        result = _get_preview_by_id(conn, preview_id)
+    return result
+
+
+def _get_preview_by_id(conn: sqlite3.Connection, preview_id: int) -> dict:
+    row = conn.execute("SELECT * FROM previews WHERE id = ?", (preview_id,)).fetchone()
+    if row is None:
+        raise NotFound(f"no preview with id {preview_id}")
+    return dict(row)
+
+
+def get_preview(
+    conn: sqlite3.Connection, task_id: int, version: int | None = None
+) -> dict:
+    """Fetch one preview including its html. version=None means the latest."""
+    if version is None:
+        row = conn.execute(
+            "SELECT * FROM previews WHERE task_id = ? ORDER BY version DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM previews WHERE task_id = ? AND version = ?",
+            (task_id, version),
+        ).fetchone()
+    if row is None:
+        # The dashboard shows this message to a human staring at a blank
+        # pane, so it has to distinguish the three ways to get here rather
+        # than making them go and read the database.
+        get_task(conn, task_id)  # raises NotFound naming the task
+        versions = [p["version"] for p in list_previews(conn, task_id)]
+        if not versions:
+            raise NotFound(f"task {task_id} has no previews")
+        raise NotFound(
+            f"task {task_id} has no preview at version {version}; "
+            f"it has {versions}"
+        )
+    return dict(row)
+
+
+def list_previews(conn: sqlite3.Connection, task_id: int) -> list[dict]:
+    """Preview metadata for one task, oldest first. Never includes html."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            "SELECT id, task_id, version, created_at FROM previews "
+            "WHERE task_id = ? ORDER BY version",
+            (task_id,),
+        )
+    ]
+
+
+def previews_for(
+    conn: sqlite3.Connection, task_ids: list[int]
+) -> dict[int, list[dict]]:
+    """Preview metadata for many tasks in one query. Never includes html."""
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" * len(task_ids))
+    grouped: dict[int, list[dict]] = {task_id: [] for task_id in task_ids}
+    for row in conn.execute(
+        f"SELECT id, task_id, version, created_at FROM previews "
+        f"WHERE task_id IN ({placeholders}) ORDER BY task_id, version",
+        list(task_ids),
+    ):
+        grouped[row["task_id"]].append(dict(row))
+    return grouped

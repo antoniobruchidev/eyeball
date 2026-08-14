@@ -3,7 +3,7 @@ import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
-import { nextSelection } from './lib/queue'
+import { frameSrc, latestVersion, nextSelection } from './lib/queue'
 import type { Config, Counts, Task } from './types'
 import './styles.css'
 
@@ -17,6 +17,10 @@ export default function App() {
   const [config, setConfig] = useState<Config | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
+
+  // A version choice belongs to the task it was made on.
+  useEffect(() => { setSelectedVersion(null) }, [selectedId])
 
   // Set just before the refresh that follows a verdict or an archive: that
   // task is done with, so the queue should move on to the next pending one.
@@ -73,14 +77,21 @@ export default function App() {
 
   const pending = tasks.filter(t => t.status === 'pending')
 
+  // The version on screen — the same value the frame is showing — so a
+  // verdict pins what the human actually looked at rather than whatever
+  // happens to be newest by the time the request lands.
+  const displayedVersion = selected
+    ? selectedVersion ?? latestVersion(selected)
+    : null
+
   const handleVerdict = useCallback(
     async (verdict: 'pass' | 'fail', note?: string) => {
       if (selectedId === null) return
-      await api.setVerdict(selectedId, verdict, note)
+      await api.setVerdict(selectedId, verdict, note, displayedVersion)
       advancing.current = true
       await refresh()
     },
-    [selectedId, refresh],
+    [selectedId, displayedVersion, refresh],
   )
 
   const handleArchive = useCallback(
@@ -113,12 +124,19 @@ export default function App() {
         event.preventDefault()
         noteRef.current?.focus()
       } else if (event.key === 'o' && selected && config) {
-        window.open(config.base_url.replace(/\/$/, '') + selected.path, '_blank')
+        // Same URL the frame and Open ↗ use, including the selected
+        // version. Rebuilding base_url + path here opened
+        // "/(hosted preview)" — the literal label a hosted-preview task
+        // carries as its path — which is a 404 on the dev server.
+        window.open(
+          frameSrc(selected, config, window.location.hostname, selectedVersion),
+          '_blank',
+        )
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tasks, selectedId, selected, config, handleVerdict])
+  }, [tasks, selectedId, selected, selectedVersion, config, handleVerdict])
 
   return (
     <div className="app">
@@ -146,7 +164,12 @@ export default function App() {
       <main className="stage">
         {selected && config ? (
           <>
-            <PreviewPane baseUrl={config.base_url} path={selected.path} />
+            <PreviewPane
+              src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
+              task={selected}
+              selectedVersion={displayedVersion}
+              onSelectVersion={setSelectedVersion}
+            />
             <VerdictPanel
               task={selected}
               onVerdict={handleVerdict}

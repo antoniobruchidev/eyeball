@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { groupByFeature, nextSelection, partition, search } from './queue'
-import type { Task } from '../types'
+import { frameSrc, groupByFeature, hasPreview, latestVersion, nextSelection, partition, search } from './queue'
+import type { Config, Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
   id, title: `t${id}`, path: '/p', what_to_check: 'w', status: 'pending',
   note: null, feature: null, priority: 'normal', branch: null,
   commit_sha: null, files: [], created_at: '', updated_at: '',
-  resolved_at: null, ...over,
+  resolved_at: null, previews: [], verdict_preview_id: null, ...over,
 })
 
 describe('partition', () => {
@@ -102,5 +102,78 @@ describe('nextSelection', () => {
     // cannot see a flag the first one consumed.
     expect(nextSelection(afterPass, 1, true)).toBe(nextSelection(afterPass, 1, true))
     expect(nextSelection(afterPass, 1, false)).toBe(nextSelection(afterPass, 1, false))
+  })
+})
+
+const cfg: Config = { base_url: 'http://localhost:3000', port: 7317, preview_port: 7318 }
+
+const withPreviews = (id: number, versions: number[]): Task => ({
+  ...mk(id),
+  path: '(hosted preview)',
+  previews: versions.map(v => ({
+    id: id * 100 + v, task_id: id, version: v, created_at: '',
+  })),
+})
+
+describe('frameSrc', () => {
+  it('joins base_url and path for a normal task', () => {
+    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, 'localhost')).toBe('http://localhost:3000/cart')
+  })
+
+  it('strips a trailing slash from base_url', () => {
+    const slashed = { ...cfg, base_url: 'http://localhost:3000/' }
+    expect(frameSrc({ ...mk(1), path: '/cart' }, slashed, 'localhost'))
+      .toBe('http://localhost:3000/cart')
+  })
+
+  it('points a preview task at the preview port, latest version', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost'))
+      .toBe('http://localhost:7318/p/4/2')
+  })
+
+  it('honours an explicitly selected version', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost', 1))
+      .toBe('http://localhost:7318/p/4/1')
+  })
+
+  it('ignores base_url entirely for a preview task', () => {
+    const odd = { ...cfg, base_url: 'http://example.test' }
+    expect(frameSrc(withPreviews(4, [1]), odd, 'localhost')).toContain('localhost:7318')
+  })
+
+  it('uses 127.0.0.1 hostname when provided', () => {
+    expect(frameSrc(withPreviews(4, [2]), cfg, '127.0.0.1'))
+      .toBe('http://127.0.0.1:7318/p/4/2')
+  })
+
+  it('respects hostname parameter over default localhost', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '192.168.1.1'))
+      .toBe('http://192.168.1.1:7318/p/4/2')
+  })
+
+  it('uses hostname with explicit version selection', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '127.0.0.1', 1))
+      .toBe('http://127.0.0.1:7318/p/4/1')
+  })
+
+  it('keeps using base_url hostname for normal tasks regardless of hostname parameter', () => {
+    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, '127.0.0.1'))
+      .toBe('http://localhost:3000/cart')
+  })
+})
+
+describe('hasPreview / latestVersion', () => {
+  it('detects a preview task', () => {
+    expect(hasPreview(withPreviews(4, [1]))).toBe(true)
+    expect(hasPreview(mk(1))).toBe(false)
+  })
+
+  it('reports the highest version, not the last in the array', () => {
+    const shuffled = withPreviews(4, [2, 3, 1])
+    expect(latestVersion(shuffled)).toBe(3)
+  })
+
+  it('reports null when there are no previews', () => {
+    expect(latestVersion(mk(1))).toBeNull()
   })
 })

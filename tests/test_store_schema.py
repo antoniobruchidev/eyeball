@@ -8,7 +8,7 @@ def test_init_db_creates_tasks_table(db_path):
     assert cols == {
         "id", "title", "path", "what_to_check", "status", "note",
         "feature", "priority", "branch", "commit_sha", "files",
-        "created_at", "updated_at", "resolved_at",
+        "created_at", "updated_at", "resolved_at", "verdict_preview_id",
     }
     c.close()
 

@@ -25,12 +25,28 @@ export function fetchTasks(status?: string) {
   return json<{ tasks: Task[]; counts: Counts }>(fetch(`/api/tasks${query}`))
 }
 
-export function setVerdict(id: number, verdict: 'pass' | 'fail', note?: string) {
+/** Record a verdict.
+ *
+ * `previewVersion` is the version the pane was showing when the human
+ * decided. The server pins it as `verdict_preview_id`, so passing the
+ * displayed version — not letting the server guess "latest" — is what keeps
+ * a Verified record meaning "someone looked at *that* document". Null for a
+ * task with no previews; the server then pins nothing. */
+export function setVerdict(
+  id: number,
+  verdict: 'pass' | 'fail',
+  note?: string,
+  previewVersion?: number | null,
+) {
   return json<Task>(
     fetch(`/api/tasks/${id}/verdict`, {
       method: 'POST',
       headers: DASHBOARD_HEADERS,
-      body: JSON.stringify({ verdict, note: note ?? null }),
+      body: JSON.stringify({
+        verdict,
+        note: note ?? null,
+        preview_version: previewVersion ?? null,
+      }),
     }),
   )
 }
@@ -43,6 +59,24 @@ export function archive(id: number, reason: string) {
       body: JSON.stringify({ reason }),
     }),
   )
+}
+
+/** The raw document for the Source view, read from the dashboard's own
+ * origin rather than the preview origin the iframe uses.
+ *
+ * The preview server sends no Access-Control-Allow-Origin — it exists to be
+ * unreachable from anywhere else, dashboard included — so `fetch`ing it
+ * directly is blocked by CORS even though `<iframe src>` navigation to the
+ * same URL works fine (navigation is not subject to CORS). This route
+ * serves the same bytes same-origin instead, so Source keeps working
+ * without widening the preview origin at all. */
+export function getPreviewSource(taskId: number, version: number) {
+  return fetch(`/api/tasks/${taskId}/preview/${version}`, {
+    headers: DASHBOARD_HEADERS,
+  }).then(r => {
+    if (!r.ok) throw new Error('could not load the document')
+    return r.text()
+  })
 }
 
 export function getConfig() {

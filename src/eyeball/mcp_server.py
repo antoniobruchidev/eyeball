@@ -29,16 +29,23 @@ def _open(start: Path):
         conn.close()
 
 
+PREVIEW_PATH_LABEL = "(hosted preview)"
+
+
 def create_eyeball(
     start: Path,
     title: str,
-    path: str,
+    path: str | None,
     what_to_check: str,
     feature: str | None = None,
     priority: str = "normal",
     files: list[str] | None = None,
+    html: str | None = None,
 ) -> dict:
     branch, commit_sha = gitctx.capture(start)
+    if path is None and html is not None:
+        # A hosted preview is not reached by a route, so path becomes a label.
+        path = PREVIEW_PATH_LABEL
     with _open(start) as conn:
         return store.create_task(
             conn,
@@ -50,6 +57,7 @@ def create_eyeball(
             files=files,
             branch=branch,
             commit_sha=commit_sha,
+            html=html,
         )
 
 
@@ -72,12 +80,16 @@ def list_eyeballs(
 
 def get_eyeball(start: Path, task_id: int) -> dict:
     with _open(start) as conn:
-        return store.get_task(conn, task_id)
+        task = store.get_task(conn, task_id)
+        task["previews"] = store.list_previews(conn, task_id)
+        return task
 
 
-def reopen_eyeball(start: Path, task_id: int, reason: str) -> dict:
+def reopen_eyeball(
+    start: Path, task_id: int, reason: str, html: str | None = None
+) -> dict:
     with _open(start) as conn:
-        return store.reopen_task(conn, task_id, reason)
+        return store.reopen_task(conn, task_id, reason, html=html)
 
 
 def update_eyeball(start: Path, task_id: int, **fields) -> dict:
@@ -113,23 +125,31 @@ def build_server(start: Path) -> FastMCP:
     @mcp.tool(name="create_eyeball")
     def create_eyeball_tool(
         title: str,
-        path: str,
         what_to_check: str,
+        path: str | None = None,
         feature: str | None = None,
         priority: str = "normal",
         files: list[str] | None = None,
+        html: str | None = None,
     ) -> dict:
         """File a visual-verification task for the human to eyeball in a browser.
 
         title: short name for the thing being checked
-        path: URL path to navigate to, including any query needed to reach it
         what_to_check: one observable outcome, stated so a non-author can judge it
+        path: URL path on the running dev server, including any query needed
+              to reach it. Omit only when supplying html.
+        html: a complete, self-contained HTML document to host instead of
+              pointing at the dev server. Use this when the thing is not
+              routable yet, when the app refuses to be framed, or when
+              reaching the page needs a login the human would have to do
+              first. External CSS/fonts/scripts load; the document cannot
+              make network calls of its own.
         feature: optional grouping label shared by related tasks
         priority: high | normal | low
         files: repo-relative paths this task covers
         """
         return create_eyeball(
-            start, title, path, what_to_check, feature, priority, files
+            start, title, path, what_to_check, feature, priority, files, html
         )
 
     @mcp.tool(name="list_eyeballs")
@@ -152,13 +172,19 @@ def build_server(start: Path) -> FastMCP:
         return get_eyeball(start, task_id)
 
     @mcp.tool(name="reopen_eyeball")
-    def reopen_eyeball_tool(task_id: int, reason: str) -> dict:
+    def reopen_eyeball_tool(
+        task_id: int, reason: str, html: str | None = None
+    ) -> dict:
         """Return a failed or passed task to pending after changing the code.
 
         Use this after fixing a failure rather than filing a new task, so the
         history of what was wrong stays attached to the thing being checked.
+
+        html: for a hosted-preview task, the corrected document. It is stored
+              as a new version; the version the human already verdicted is
+              kept, so they can compare the fix against what they rejected.
         """
-        return reopen_eyeball(start, task_id, reason)
+        return reopen_eyeball(start, task_id, reason, html)
 
     @mcp.tool(name="update_eyeball")
     def update_eyeball_tool(

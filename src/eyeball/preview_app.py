@@ -1,0 +1,142 @@
+"""Serves agent-authored HTML documents, and nothing else.
+
+This app deliberately exposes no API routes. Everything it returns was
+written by a coding agent, so it runs on its own origin with a CSP that
+forbids outbound calls — an agent must not be able to reach the dashboard
+API from inside a document a human opened in order to look at it.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse
+
+from . import config, store
+from .errors import NotFound
+
+# A hostname we are willing to echo back inside a response header: a DNS name
+# or IPv4 literal, or a bracketed IPv6 literal. Anything else — whitespace,
+# a slash, a stray control character — would either build a directive the
+# browser silently drops or smuggle something into the header, so it is
+# refused and the literal loopback pair is used instead.
+_SAFE_HOST = re.compile(r"^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])$")
+
+
+def hostname_of(host_header: str | None) -> str | None:
+    """The hostname part of a `Host` header, or None if it is unusable.
+
+    The preview server's own port is stripped: the caller pairs the
+    hostname with the *dashboard* port, which is the origin doing the
+    framing.
+    """
+    if not host_header:
+        return None
+    host = host_header.strip()
+    if host.startswith("["):  # [::1]:7318
+        end = host.find("]")
+        if end == -1:
+            return None
+        hostname, rest = host[: end + 1], host[end + 1:]
+        if rest and not rest.startswith(":"):
+            return None
+    else:
+        hostname, _, port = host.partition(":")
+        if ":" in port:  # more colons than a host:port can have
+            return None
+    return hostname if _SAFE_HOST.match(hostname) else None
+
+
+def build_csp(dashboard_port: int, host_header: str | None = None) -> str:
+    """Content-Security-Policy for a preview response.
+
+    connect-src blocks fetch/XHR/WebSocket/EventSource/sendBeacon.
+    form-action blocks the submission path connect-src does NOT cover.
+
+    frame-ancestors is built from the configured dashboard port and from the
+    hostname this very request was made to, because `eyeball serve --host`
+    can bind both servers to something that is neither `localhost` nor
+    `127.0.0.1`. Browsing the dashboard at http://192.168.1.5:7317 then
+    frames http://192.168.1.5:7318/p/…, and a hardcoded loopback pair makes
+    the browser refuse to render it: blank pane, healthy server, nothing in
+    any log.
+
+    Deriving it from `Host` is safe because a browser sets that header from
+    the URL it fetched, not from the framing page: an attacker page framing
+    http://127.0.0.1:7318/p/1 still produces
+    `frame-ancestors http://127.0.0.1:7317`, which excludes them. A missing
+    or malformed header falls back to the loopback pair rather than emitting
+    a broken directive.
+    """
+    ancestors = [f"http://localhost:{dashboard_port}",
+                 f"http://127.0.0.1:{dashboard_port}"]
+    hostname = hostname_of(host_header)
+    if hostname is not None:
+        origin = f"http://{hostname}:{dashboard_port}"
+        if origin not in ancestors:
+            ancestors.insert(0, origin)
+    return "; ".join(
+        (
+            "default-src 'self' https: data:",
+            "script-src 'unsafe-inline' 'unsafe-eval' https: data:",
+            "style-src 'unsafe-inline' https: data:",
+            "img-src https: data: blob:",
+            "font-src https: data:",
+            "connect-src 'none'",
+            "form-action 'none'",
+            "frame-ancestors " + " ".join(ancestors),
+        )
+    )
+
+
+def create_preview_app(eyeball_dir: Path, dashboard_port: int) -> FastAPI:
+    eyeball_dir = Path(eyeball_dir)
+    db = config.db_path(eyeball_dir)
+    # openapi_url=None (alongside docs_url/redoc_url=None) keeps the raw
+    # schema route from existing at all — not just hidden behind a UI. A
+    # machine-readable listing of everything on this origin is precisely
+    # what an app with nothing worth reaching must not have.
+    app = FastAPI(
+        title="Eyeball Previews", docs_url=None, redoc_url=None, openapi_url=None
+    )
+
+    # Headers are stamped here, once, for every response this app returns —
+    # success, 404, or anything added later — rather than being something
+    # each handler has to remember to opt into. That is what let
+    # /openapi.json ship unhardened before this fix: hardening was
+    # per-instance, not per-class.
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        # Per request, not per app: frame-ancestors depends on the hostname
+        # this request was made to, which --host makes variable.
+        response.headers["Content-Security-Policy"] = build_csp(
+            dashboard_port, request.headers.get("host")
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(NotFound)
+    async def _not_found(_: Request, exc: NotFound):
+        return PlainTextResponse(str(exc), status_code=404)
+
+    def _render(task_id: int, version: int | None) -> HTMLResponse:
+        conn = store.connect(db)
+        try:
+            preview = store.get_preview(conn, task_id, version)
+        finally:
+            conn.close()
+        return HTMLResponse(preview["html"])
+
+    @app.get("/p/{task_id}", response_class=HTMLResponse)
+    def latest(task_id: int):
+        return _render(task_id, None)
+
+    @app.get("/p/{task_id}/{version}", response_class=HTMLResponse)
+    def at_version(task_id: int, version: int):
+        return _render(task_id, version)
+
+    return app

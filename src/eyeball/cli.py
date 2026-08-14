@@ -13,6 +13,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="run the dashboard web server")
     serve.add_argument("--port", type=int, default=None)
+    serve.add_argument("--preview-port", type=int, default=None)
     serve.add_argument("--host", default="127.0.0.1")
 
     sub.add_parser("mcp", help="run the MCP stdio server")
@@ -43,36 +44,144 @@ def cmd_digest(_: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    import asyncio
+    import signal
+
     import uvicorn
 
-    from . import api
+    from . import api, preview_app
 
     eyeball_dir = config.require_dir(Path.cwd())
     store.init_db(config.db_path(eyeball_dir))
     settings = config.load(eyeball_dir)
     port = args.port if args.port is not None else settings["port"]
-    app = api.create_app(eyeball_dir)
-    print(f"Eyeball dashboard on http://{args.host}:{port}")
-    try:
-        uvicorn.run(app, host=args.host, port=port, log_level="warning")
-    except SystemExit as exc:
-        # uvicorn.run() does not raise OSError on a bind failure: Server's
-        # startup catches it internally, logs it, and calls
-        # sys.exit(STARTUP_FAILURE) (3) itself. A clean shutdown (Ctrl+C)
-        # returns normally with no SystemExit, so any SystemExit reaching
-        # here means startup failed — uvicorn uses the same exit code for
-        # every startup failure, so we can name the likely cause (the port)
-        # without asserting it's the only possible one.
-        code = exc.code
-        if code in (0, None):
-            return 0
-        print(
-            f"eyeball dashboard could not start on port {port} "
-            f"(it may already be in use). "
-            f"Change \"port\" in {eyeball_dir}/config.json or pass --port.",
-            file=sys.stderr,
+    preview_port = (
+        args.preview_port
+        if args.preview_port is not None
+        else settings["preview_port"]
+    )
+
+    dashboard = uvicorn.Server(
+        uvicorn.Config(
+            api.create_app(eyeball_dir),
+            host=args.host,
+            port=port,
+            log_level="warning",
         )
-        return 1
+    )
+    previews = uvicorn.Server(
+        uvicorn.Config(
+            preview_app.create_preview_app(eyeball_dir, dashboard_port=port),
+            host=args.host,
+            port=preview_port,
+            log_level="warning",
+        )
+    )
+
+    print(f"Eyeball dashboard on http://{args.host}:{port}")
+    print(f"Previews served on   http://{args.host}:{preview_port}")
+
+    async def _serve_catching_exit(server: uvicorn.Server) -> SystemExit | None:
+        # uvicorn.Server.startup() calls sys.exit() on a bind failure, i.e.
+        # raises SystemExit from inside this coroutine. asyncio.Task treats
+        # SystemExit/KeyboardInterrupt specially: if one escapes a task's
+        # coroutine uncaught, Task.__step re-raises it into the running
+        # event loop instead of just recording it as the task's result —
+        # verified empirically, this crashes asyncio.run() immediately,
+        # *before* asyncio.gather/wait ever gets a chance to run and tell
+        # the sibling server to shut down. The other server's listening
+        # socket is then torn down by asyncio.run()'s implicit task
+        # cancellation, which skips uvicorn's Server.shutdown() (no
+        # try/finally around it in uvicorn's main_loop) and leaks the
+        # socket — a real "unclosed socket" ResourceWarning was observed
+        # this way. Catching SystemExit here, inside the coroutine, keeps
+        # it from ever reaching Task.__step as an uncaught exception, so it
+        # becomes ordinary task *data* we can act on below instead.
+        try:
+            await server.serve()
+        except SystemExit as exc:
+            return exc
+        return None
+
+    async def run_both() -> None:
+        dashboard_task = asyncio.create_task(_serve_catching_exit(dashboard))
+        previews_task = asyncio.create_task(_serve_catching_exit(previews))
+        tasks = {dashboard_task, previews_task}
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            # Ask the survivor to shut down gracefully — this is what makes
+            # it take uvicorn's normal Server.shutdown() path (closing its
+            # listening socket) instead of being cancelled out from under
+            # it once we're done here.
+            (dashboard if task is dashboard_task else previews).should_exit = True
+        if pending:
+            more_done, _ = await asyncio.wait(pending)
+            done |= more_done
+        for task in (dashboard_task, previews_task):
+            result = task.result()
+            if isinstance(result, SystemExit):
+                raise result
+
+    def _absorb_signal(signum, frame) -> None:
+        # Each uvicorn Server wraps its own serve() in capture_signals(),
+        # which does `signal.signal(sig, self.handle_exit)` and restores
+        # whatever handler was previously registered when it's done. With
+        # two servers, that nests: the second server's "previous handler"
+        # is the first server's handle_exit, and the first server's
+        # "previous handler" is whatever was registered before either of
+        # them touched signal.signal() — this function. On a real SIGINT
+        # or SIGTERM, only ONE server's handle_exit is actually invoked by
+        # the OS (whichever registered last); when it finishes shutting
+        # down and its context manager exits, it calls
+        # signal.raise_signal() to hand the signal to the handler it
+        # restored, cascading the same signal synchronously through the
+        # other server's handle_exit, and finally landing here once both
+        # have shut down cleanly (confirmed by checking that both ports
+        # are rebindable immediately afterward). Without this handler
+        # installed first, that final re-raise would hit Python's true
+        # default disposition instead: signal.default_int_handler for
+        # SIGINT, which raises an uncaught KeyboardInterrupt out of
+        # asyncio.run(), or SIG_DFL for SIGTERM, which kills the process
+        # outright before any of our code — including the except blocks
+        # below — gets a chance to run. Both were verified against a real
+        # subprocess. This handler simply needs to exist and return
+        # normally to stop that cascade here, once there's nothing left
+        # to shut down.
+        pass
+
+    handled_signals = (signal.SIGINT, signal.SIGTERM)
+    previous_handlers = {
+        sig: signal.signal(sig, _absorb_signal) for sig in handled_signals
+    }
+    try:
+        try:
+            asyncio.run(run_both())
+        except KeyboardInterrupt:
+            # Defense in depth: _absorb_signal above should make this
+            # unreachable for a single Ctrl+C, but asyncio.Runner raises
+            # KeyboardInterrupt directly on a second SIGINT while a
+            # cancellation from the first is still in flight, which is a
+            # path _absorb_signal cannot intercept.
+            return 0
+        except SystemExit as exc:
+            # uvicorn catches the bind OSError itself and calls sys.exit,
+            # so this is the real failure path. Name both ports: the
+            # caller cannot tell from uvicorn's own log which server gave
+            # up.
+            if exc.code in (0, None):
+                return 0
+            print(
+                f"could not start the servers on ports {port} (dashboard) "
+                f"and {preview_port} (previews); one may already be in "
+                f'use. Change "port" or "preview_port" in '
+                f"{eyeball_dir}/config.json, or pass --port / "
+                f"--preview-port.",
+                file=sys.stderr,
+            )
+            return 1
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
     return 0
 
 
