@@ -43,10 +43,28 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 
 | Command | What it does |
 |---|---|
-| `eyeball serve` | Dashboard. Reads `port` from `.eyeball/config.json`. |
+| `eyeball serve` | Starts two servers: the dashboard (`port`) and the preview host (`preview_port`), both from `.eyeball/config.json`. |
 | `eyeball mcp` | MCP stdio server. Started by your agent, not by you. |
 | `eyeball digest` | Prints outstanding eyeballs. Always exits 0. |
 | `eyeball init` | Sets up a repo. Safe to re-run. |
+
+## Hosted previews
+
+Sometimes there is no URL to point at — the component is not routed yet, the
+app refuses to be framed, or the page is behind a login. An agent can hand
+over a complete HTML document instead:
+
+    create_eyeball(title=…, what_to_check=…, html="<!doctype html>…")
+
+The companion serves it on its own port (`preview_port`, default 7318) and the
+dashboard frames it. Every republish is kept as a new version, and the version
+you passed or failed stays pinned to your verdict — so "Verified" keeps meaning
+you looked at *that* document.
+
+Hosted documents are isolated from the dashboard: a separate origin, a
+sandboxed iframe, and a Content-Security-Policy that blocks every outbound
+call. They can load images, fonts and scripts from a CDN; they cannot call
+anything, including this tool's own API.
 
 ## The one guarantee
 
