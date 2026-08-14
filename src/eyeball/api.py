@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import config, store
@@ -165,6 +165,29 @@ def create_app(eyeball_dir: Path) -> FastAPI:
         conn = with_conn()
         try:
             return store.archive_task(conn, task_id, body.reason)
+        finally:
+            conn.close()
+
+    @app.get(
+        "/api/tasks/{task_id}/preview/{version}",
+        dependencies=[Depends(_from_the_dashboard)],
+    )
+    def get_preview_source(task_id: int, version: int):
+        """The raw document for the Source view, read from our own store.
+
+        Deliberately separate from the preview origin (`/p/{task_id}/...`)
+        that the iframe points at: `fetch` is subject to CORS, and that
+        origin sends no Access-Control-Allow-Origin on purpose, so a
+        cross-origin fetch against it is blocked by the browser. Serving the
+        same bytes from here, same-origin with the dashboard, sidesteps that
+        without loosening the preview origin at all. Guarded the same as the
+        mutating routes: the custom header forces a preflight, and the
+        preflight fails for anyone but the dashboard itself.
+        """
+        conn = with_conn()
+        try:
+            preview = store.get_preview(conn, task_id, version)
+            return PlainTextResponse(preview["html"])
         finally:
             conn.close()
 

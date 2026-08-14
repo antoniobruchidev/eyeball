@@ -45,6 +45,24 @@ export function archive(id: number, reason: string) {
   )
 }
 
+/** The raw document for the Source view, read from the dashboard's own
+ * origin rather than the preview origin the iframe uses.
+ *
+ * The preview server sends no Access-Control-Allow-Origin — it exists to be
+ * unreachable from anywhere else, dashboard included — so `fetch`ing it
+ * directly is blocked by CORS even though `<iframe src>` navigation to the
+ * same URL works fine (navigation is not subject to CORS). This route
+ * serves the same bytes same-origin instead, so Source keeps working
+ * without widening the preview origin at all. */
+export function getPreviewSource(taskId: number, version: number) {
+  return fetch(`/api/tasks/${taskId}/preview/${version}`, {
+    headers: DASHBOARD_HEADERS,
+  }).then(r => {
+    if (!r.ok) throw new Error('could not load the document')
+    return r.text()
+  })
+}
+
 export function getConfig() {
   return json<Config>(fetch('/api/config'))
 }

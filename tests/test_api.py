@@ -128,6 +128,52 @@ def test_config_exposes_the_preview_port(client):
     assert client.get("/api/config").json()["preview_port"] == 7318
 
 
+def test_preview_source_returns_the_right_version(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    conn.close()
+
+    r1 = client.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r1.status_code == 200
+    assert r1.text == "<h1>one</h1>"
+
+    r2 = client.get(f"/api/tasks/{t['id']}/preview/2")
+    assert r2.status_code == 200
+    assert r2.text == "<h1>two</h1>"
+
+
+def test_preview_source_unknown_task_is_404(client):
+    assert client.get("/api/tasks/999/preview/1").status_code == 404
+
+
+def test_preview_source_unknown_version_is_404(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+    assert client.get(f"/api/tasks/{t['id']}/preview/7").status_code == 404
+
+
+def test_preview_source_without_the_dashboard_header_is_refused(
+    drive_by, eyeball_dir
+):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+    r = drive_by.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r.status_code == 403
+    assert api.DASHBOARD_HEADER in r.json()["detail"]
+
+
 def test_preview_port_round_trip(client):
     """PUT a different preview_port, GET and assert it comes back changed.
     Also assert merge behavior: writing only preview_port leaves other fields untouched."""

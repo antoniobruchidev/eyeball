@@ -60,6 +60,16 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .preview-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .preview-bar { display: flex; align-items: baseline; gap: 12px;
   padding: 6px 12px 6px 16px; border-bottom: 1px solid var(--line); }
+/* .link-button normally carries margin-left: auto to push itself (and
+   everything after it) to the right — fine with one such button per row,
+   as everywhere else it's used. The preview bar has two (Source, Open), and
+   two auto margins in one row split the leftover space between them instead
+   of clustering both right. Zero the margin on whichever one follows
+   another .link-button, so only the first of the pair absorbs the leftover
+   space and the second sits flush beside it — the same "don't let a
+   redundant auto margin misplace things" fix as .archive-row, adapted
+   because preview-bar has no flex-growing sibling doing the push for it. */
+.preview-bar .link-button + .link-button { margin-left: 0; }
 .preview-url { color: var(--muted); font-family: var(--mono); font-size: 12px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preview { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; }

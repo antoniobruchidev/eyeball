@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import * as api from '../lib/api'
 import { hasPreview, latestVersion } from '../lib/queue'
 import type { Task } from '../types'
 
@@ -30,6 +31,15 @@ interface Props {
  * would hand agent-authored JavaScript a real origin back, letting that
  * document reach the dashboard API and mark its own task verified — so
  * that combination is never added, no matter how convenient.
+ *
+ * Source reads through `api.getPreviewSource`, a dashboard-origin route,
+ * rather than `fetch(src)` against the preview origin directly: the
+ * preview server sends no Access-Control-Allow-Origin (it exists to be
+ * unreachable from anywhere, dashboard included), so a cross-origin fetch
+ * against it is silently blocked by the browser even though the iframe's
+ * `src` navigation to that same URL works fine. It always asks for
+ * `selectedVersion` — the version currently on screen — so Source and the
+ * iframe never disagree about which version they're showing.
  */
 export function PreviewPane({ src, task, selectedVersion, onSelectVersion }: Props) {
   const [slow, setSlow] = useState(false)
@@ -50,13 +60,16 @@ export function PreviewPane({ src, task, selectedVersion, onSelectVersion }: Pro
 
   useEffect(() => {
     if (!showSource || source !== null) return
+    if (selectedVersion == null) {
+      setSource('could not load the document')
+      return
+    }
     let cancelled = false
-    fetch(src)
-      .then(r => r.text())
+    api.getPreviewSource(task.id, selectedVersion)
       .then(t => { if (!cancelled) setSource(t) })
       .catch(() => { if (!cancelled) setSource('could not load the document') })
     return () => { cancelled = true }
-  }, [showSource, src, source])
+  }, [showSource, source, task.id, selectedVersion])
 
   return (
     <div className="preview-wrap">
