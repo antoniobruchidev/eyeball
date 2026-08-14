@@ -100,3 +100,29 @@ def test_config_round_trip(client):
     r = client.put("/api/config", json={"base_url": "http://localhost:5173"})
     assert r.status_code == 200
     assert client.get("/api/config").json()["base_url"] == "http://localhost:5173"
+
+
+def test_tasks_carry_preview_metadata(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    conn.close()
+
+    body = client.get("/api/tasks").json()
+    hosted = [x for x in body["tasks"] if x["id"] == t["id"]][0]
+    assert [p["version"] for p in hosted["previews"]] == [1, 2]
+    # The document itself must never ride along in the list payload.
+    assert "html" not in hosted["previews"][0]
+
+
+def test_tasks_without_previews_get_an_empty_list(client, task):
+    body = client.get("/api/tasks").json()
+    plain = [x for x in body["tasks"] if x["id"] == task["id"]][0]
+    assert plain["previews"] == []
+
+
+def test_config_exposes_the_preview_port(client):
+    assert client.get("/api/config").json()["preview_port"] == 7318

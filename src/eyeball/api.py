@@ -94,6 +94,7 @@ class ArchiveBody(BaseModel):
 class ConfigBody(BaseModel):
     base_url: str | None = None
     port: int | None = None
+    preview_port: int | None = None
 
 
 def create_app(eyeball_dir: Path) -> FastAPI:
@@ -129,16 +130,18 @@ def create_app(eyeball_dir: Path) -> FastAPI:
     ):
         conn = with_conn()
         try:
-            return {
-                "tasks": store.list_tasks(
-                    conn,
-                    status=status.split(",") if status else None,
-                    feature=feature,
-                    path_prefix=path_prefix,
-                    file_prefix=file_prefix,
-                ),
-                "counts": store.counts(conn),
-            }
+            tasks = store.list_tasks(
+                conn,
+                status=status.split(",") if status else None,
+                feature=feature,
+                path_prefix=path_prefix,
+                file_prefix=file_prefix,
+            )
+            # One extra query for the whole page rather than one per task.
+            grouped = store.previews_for(conn, [t["id"] for t in tasks])
+            for task in tasks:
+                task["previews"] = grouped.get(task["id"], [])
+            return {"tasks": tasks, "counts": store.counts(conn)}
         finally:
             conn.close()
 
