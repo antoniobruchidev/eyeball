@@ -405,3 +405,100 @@ def change_token(conn: sqlite3.Connection) -> str:
         "SELECT count(*) AS n, coalesce(max(updated_at), '') AS m FROM tasks"
     ).fetchone()
     return f"{row['n']}:{row['m']}"
+
+
+MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+
+
+def _validate_html(html: object) -> str:
+    if not isinstance(html, str) or not html.strip():
+        raise ValidationError("html must be a non-empty document")
+    size = len(html.encode("utf-8"))
+    if size > MAX_PREVIEW_BYTES:
+        raise ValidationError(
+            f"preview html is {size} bytes; the limit is {MAX_PREVIEW_BYTES}"
+        )
+    return html
+
+
+def _insert_preview(conn: sqlite3.Connection, task_id: int, html: str) -> int:
+    """Append a preview version. Caller must already hold a transaction."""
+    html = _validate_html(html)
+    get_task(conn, task_id)  # raises NotFound for an unknown task
+    row = conn.execute(
+        "SELECT coalesce(max(version), 0) AS v FROM previews WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    cur = conn.execute(
+        "INSERT INTO previews (task_id, version, html, created_at) VALUES (?, ?, ?, ?)",
+        (task_id, row["v"] + 1, html, _now()),
+    )
+    return cur.lastrowid
+
+
+def publish_preview(conn: sqlite3.Connection, task_id: int, html: str) -> dict:
+    # Validate before opening a write transaction so a rejected document
+    # never takes the write lock.
+    _validate_html(html)
+    with _writing(conn):
+        preview_id = _insert_preview(conn, task_id, html)
+        result = _get_preview_by_id(conn, preview_id)
+    return result
+
+
+def _get_preview_by_id(conn: sqlite3.Connection, preview_id: int) -> dict:
+    row = conn.execute("SELECT * FROM previews WHERE id = ?", (preview_id,)).fetchone()
+    if row is None:
+        raise NotFound(f"no preview with id {preview_id}")
+    return dict(row)
+
+
+def get_preview(
+    conn: sqlite3.Connection, task_id: int, version: int | None = None
+) -> dict:
+    """Fetch one preview including its html. version=None means the latest."""
+    if version is None:
+        row = conn.execute(
+            "SELECT * FROM previews WHERE task_id = ? ORDER BY version DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM previews WHERE task_id = ? AND version = ?",
+            (task_id, version),
+        ).fetchone()
+    if row is None:
+        raise NotFound(
+            f"no preview for task {task_id}"
+            + ("" if version is None else f" at version {version}")
+        )
+    return dict(row)
+
+
+def list_previews(conn: sqlite3.Connection, task_id: int) -> list[dict]:
+    """Preview metadata for one task, oldest first. Never includes html."""
+    return [
+        dict(r)
+        for r in conn.execute(
+            "SELECT id, task_id, version, created_at FROM previews "
+            "WHERE task_id = ? ORDER BY version",
+            (task_id,),
+        )
+    ]
+
+
+def previews_for(
+    conn: sqlite3.Connection, task_ids: list[int]
+) -> dict[int, list[dict]]:
+    """Preview metadata for many tasks in one query. Never includes html."""
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" * len(task_ids))
+    grouped: dict[int, list[dict]] = {task_id: [] for task_id in task_ids}
+    for row in conn.execute(
+        f"SELECT id, task_id, version, created_at FROM previews "
+        f"WHERE task_id IN ({placeholders}) ORDER BY task_id, version",
+        list(task_ids),
+    ):
+        grouped[row["task_id"]].append(dict(row))
+    return grouped
