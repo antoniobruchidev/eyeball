@@ -76,6 +76,70 @@ def test_frame_ancestors_follows_a_changed_dashboard_port(eyeball_dir, task):
     assert "7317" not in csp
 
 
+def test_frame_ancestors_covers_a_non_loopback_host(client, task):
+    """`eyeball serve --host 0.0.0.0` is a supported way to run this.
+
+    The dashboard is then browsed at http://192.168.1.5:7317 and frames
+    http://192.168.1.5:7318/p/… — an embedding origin a hardcoded loopback
+    pair does not list, so the browser refuses to render the frame and
+    leaves a blank pane with nothing in any log.
+    """
+    csp = client.get(
+        f"/p/{task['id']}", headers={"host": "192.168.1.5:7318"}
+    ).headers["content-security-policy"]
+    assert "http://192.168.1.5:7317" in csp
+    # The loopback pair stays, so nothing that worked before regresses.
+    assert "http://localhost:7317" in csp
+    assert "http://127.0.0.1:7317" in csp
+
+
+def test_frame_ancestors_pairs_the_host_with_the_dashboard_port(client, task):
+    # The preview port must never appear as an ancestor: the framing origin
+    # is the dashboard, not this server.
+    csp = client.get(
+        f"/p/{task['id']}", headers={"host": "dev.local:7318"}
+    ).headers["content-security-policy"]
+    ancestors = csp.split("frame-ancestors ")[1]
+    assert "dev.local:7317" in ancestors
+    assert "7318" not in ancestors
+
+
+def test_frame_ancestors_does_not_repeat_a_loopback_host(client, task):
+    csp = client.get(
+        f"/p/{task['id']}", headers={"host": "127.0.0.1:7318"}
+    ).headers["content-security-policy"]
+    ancestors = csp.split("frame-ancestors ")[1]
+    assert ancestors.count("http://127.0.0.1:7317") == 1
+
+
+def test_frame_ancestors_handles_a_bracketed_ipv6_host(client, task):
+    csp = client.get(
+        f"/p/{task['id']}", headers={"host": "[::1]:7318"}
+    ).headers["content-security-policy"]
+    assert "http://[::1]:7317" in csp
+
+
+@pytest.mark.parametrize("host", ["", "not a host", "a/b:1", "host:1:2"])
+def test_a_malformed_host_falls_back_to_the_loopback_pair(client, task, host):
+    # A broken directive would be worse than a narrow one: browsers drop the
+    # whole thing and the pane goes blank for reasons nobody can see.
+    csp = client.get(
+        f"/p/{task['id']}", headers={"host": host}
+    ).headers["content-security-policy"]
+    ancestors = csp.split("frame-ancestors ")[1]
+    assert ancestors == "http://localhost:7317 http://127.0.0.1:7317"
+
+
+def test_a_framing_attacker_is_still_excluded(client, task):
+    """The Host header is set by the browser from the URL it fetched, not by
+    the page doing the framing — so an evil.com page framing the loopback
+    preview URL still produces a loopback-only ancestor list."""
+    csp = client.get(
+        f"/p/{task['id']}", headers={"host": "127.0.0.1:7318"}
+    ).headers["content-security-policy"]
+    assert "evil.com" not in csp
+
+
 def test_nosniff_is_set(client, task):
     assert client.get(f"/p/{task['id']}").headers["x-content-type-options"] == "nosniff"
 
