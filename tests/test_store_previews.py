@@ -46,6 +46,32 @@ def test_get_preview_raises_when_task_has_none(conn, task):
         store.get_preview(conn, task["id"])
 
 
+# The dashboard surfaces these messages to a human debugging a blank pane,
+# so each of the three ways to miss has to say which one it was.
+
+
+def test_missing_preview_says_the_task_does_not_exist(conn):
+    with pytest.raises(NotFound) as exc:
+        store.get_preview(conn, 999, 1)
+    assert "no eyeball task with id 999" in str(exc.value)
+
+
+def test_missing_preview_says_the_task_has_none(conn, task):
+    with pytest.raises(NotFound) as exc:
+        store.get_preview(conn, task["id"], 1)
+    assert "has no previews" in str(exc.value)
+
+
+def test_missing_preview_names_the_versions_that_do_exist(conn, task):
+    store.publish_preview(conn, task["id"], HTML)
+    store.publish_preview(conn, task["id"], HTML)
+    with pytest.raises(NotFound) as exc:
+        store.get_preview(conn, task["id"], 9)
+    message = str(exc.value)
+    assert "version 9" in message
+    assert "[1, 2]" in message
+
+
 def test_publish_rejects_an_unknown_task(conn):
     with pytest.raises(NotFound):
         store.publish_preview(conn, 999, HTML)

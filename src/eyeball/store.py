@@ -534,9 +534,16 @@ def get_preview(
             (task_id, version),
         ).fetchone()
     if row is None:
+        # The dashboard shows this message to a human staring at a blank
+        # pane, so it has to distinguish the three ways to get here rather
+        # than making them go and read the database.
+        get_task(conn, task_id)  # raises NotFound naming the task
+        versions = [p["version"] for p in list_previews(conn, task_id)]
+        if not versions:
+            raise NotFound(f"task {task_id} has no previews")
         raise NotFound(
-            f"no preview for task {task_id}"
-            + ("" if version is None else f" at version {version}")
+            f"task {task_id} has no preview at version {version}; "
+            f"it has {versions}"
         )
     return dict(row)
 
