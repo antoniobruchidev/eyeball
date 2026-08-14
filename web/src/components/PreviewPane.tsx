@@ -86,9 +86,14 @@ export function PreviewPane({ src, task, selectedVersion, onSelectVersion }: Pro
                   (p.version === selectedVersion ? ' version--on' : '') +
                   (p.id === task.verdict_preview_id ? ' version--judged' : '')
                 }
+                /* Neutral on purpose. The pin outlives the status: after
+                   an agent reopens with a new version — the normal fix
+                   loop — status is 'pending', so reading the verdict off
+                   it would label a version the human passed as one they
+                   failed. */
                 title={
                   p.id === task.verdict_preview_id
-                    ? `you ${task.status === 'passed' ? 'passed' : 'failed'} this version`
+                    ? 'this is the version you reviewed'
                     : undefined
                 }
                 onClick={() => onSelectVersion(p.version === newest ? null : p.version)}
