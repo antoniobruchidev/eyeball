@@ -179,6 +179,7 @@ def create_task(
     files: list[str] | None = None,
     branch: str | None = None,
     commit_sha: str | None = None,
+    html: str | None = None,
 ) -> dict:
     title = _require_text(title, "title")
     path = _require_text(path, "path")
@@ -186,21 +187,29 @@ def create_task(
     if priority not in PRIORITIES:
         raise ValidationError(f"priority must be one of {PRIORITIES}, got {priority!r}")
     files_json = _validate_files(files)
+    if html is not None:
+        _validate_html(html)
 
     now = _now()
-    cur = conn.execute(
-        """
-        INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
-                           branch, commit_sha, files, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            title, path, what_to_check, PENDING, feature, priority,
-            branch, commit_sha, files_json, now, now,
-        ),
-    )
-    conn.commit()
-    return get_task(conn, cur.lastrowid)
+    with _writing(conn):
+        cur = conn.execute(
+            """
+            INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
+                               branch, commit_sha, files, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                title, path, what_to_check, PENDING, feature, priority,
+                branch, commit_sha, files_json, now, now,
+            ),
+        )
+        task_id = cur.lastrowid
+        if html is not None:
+            # Same transaction: a task must never exist without the document
+            # the agent published with it.
+            _insert_preview(conn, task_id, html)
+        result = get_task(conn, task_id)
+    return result
 
 
 def get_task(conn: sqlite3.Connection, task_id: int) -> dict:
@@ -300,11 +309,16 @@ def set_verdict(
             raise TransitionError(
                 f"task {task_id} is archived and cannot be re-verdicted"
             )
+        latest = conn.execute(
+            "SELECT id FROM previews WHERE task_id = ? ORDER BY version DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        verdict_preview_id = latest["id"] if latest else None
         now = _now()
         conn.execute(
-            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ? "
-            "WHERE id = ?",
-            (new_status, new_note, now, now, task_id),
+            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ?, "
+            "verdict_preview_id = ? WHERE id = ?",
+            (new_status, new_note, now, now, verdict_preview_id, task_id),
         )
         result = get_task(conn, task_id)
     return result
@@ -319,13 +333,25 @@ def _append_note(current_note: str | None, entry: str) -> str:
     return entry
 
 
-def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
+def reopen_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    reason: str,
+    html: str | None = None,
+) -> dict:
     reason = _require_text(reason, "reason")
+    if html is not None:
+        _validate_html(html)
     with _writing(conn):
         current = get_task(conn, task_id)
         if current["status"] == ARCHIVED:
             raise TransitionError(f"task {task_id} is archived and cannot be reopened")
         if current["status"] == PENDING:
+            # Already pending, so there is no status change to make — but a
+            # supplied document is still new work and must not be dropped.
+            if html is not None:
+                _insert_preview(conn, task_id, html)
+                return get_task(conn, task_id)
             return current
 
         note = _append_note(current["note"], f"reopened: {reason}")
@@ -334,6 +360,8 @@ def reopen_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
             "WHERE id = ?",
             (PENDING, note, _now(), task_id),
         )
+        if html is not None:
+            _insert_preview(conn, task_id, html)
         result = get_task(conn, task_id)
     return result
 
