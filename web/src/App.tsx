@@ -77,14 +77,21 @@ export default function App() {
 
   const pending = tasks.filter(t => t.status === 'pending')
 
+  // The version on screen — the same value the frame is showing — so a
+  // verdict pins what the human actually looked at rather than whatever
+  // happens to be newest by the time the request lands.
+  const displayedVersion = selected
+    ? selectedVersion ?? latestVersion(selected)
+    : null
+
   const handleVerdict = useCallback(
     async (verdict: 'pass' | 'fail', note?: string) => {
       if (selectedId === null) return
-      await api.setVerdict(selectedId, verdict, note)
+      await api.setVerdict(selectedId, verdict, note, displayedVersion)
       advancing.current = true
       await refresh()
     },
-    [selectedId, refresh],
+    [selectedId, displayedVersion, refresh],
   )
 
   const handleArchive = useCallback(
@@ -153,7 +160,7 @@ export default function App() {
             <PreviewPane
               src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
               task={selected}
-              selectedVersion={selectedVersion ?? latestVersion(selected)}
+              selectedVersion={displayedVersion}
               onSelectVersion={setSelectedVersion}
             />
             <VerdictPanel

@@ -1,7 +1,7 @@
 import pytest
 
 from eyeball import store
-from eyeball.errors import ValidationError
+from eyeball.errors import NotFound, ValidationError
 
 
 def test_create_task_with_html_publishes_version_one(conn):
@@ -81,6 +81,51 @@ def test_verdict_on_a_task_without_previews_pins_nothing(conn):
     task = store.create_task(conn, title="t", path="/p", what_to_check="w")
     passed = store.set_verdict(conn, task["id"], "pass", actor="human")
     assert passed["verdict_preview_id"] is None
+
+
+def test_verdict_pins_the_version_the_human_selected_not_the_latest(conn):
+    """The version bar exists so the human can review an older version.
+
+    Selecting v1 and passing must record v1 — recording v3 would mark the
+    task Verified against markup nobody looked at, which is exactly the
+    failure the versioning design exists to prevent.
+    """
+    task = store.create_task(
+        conn, title="t", path="/p", what_to_check="w", html="<h1>v1</h1>"
+    )
+    v1 = store.get_preview(conn, task["id"], 1)
+    store.publish_preview(conn, task["id"], "<h1>v2</h1>")
+    store.publish_preview(conn, task["id"], "<h1>v3</h1>")
+
+    passed = store.set_verdict(
+        conn, task["id"], "pass", actor="human", preview_version=1
+    )
+    assert passed["verdict_preview_id"] == v1["id"]
+
+
+def test_verdict_without_a_version_still_pins_the_latest(conn):
+    task = store.create_task(
+        conn, title="t", path="/p", what_to_check="w", html="<h1>v1</h1>"
+    )
+    store.publish_preview(conn, task["id"], "<h1>v2</h1>")
+    v2 = store.get_preview(conn, task["id"], 2)
+    passed = store.set_verdict(conn, task["id"], "pass", actor="human")
+    assert passed["verdict_preview_id"] == v2["id"]
+
+
+def test_verdict_rejects_a_version_that_does_not_exist(conn):
+    """A stale client must fail loudly rather than record a quiet lie."""
+    task = store.create_task(
+        conn, title="t", path="/p", what_to_check="w", html="<h1>v1</h1>"
+    )
+    with pytest.raises(NotFound):
+        store.set_verdict(
+            conn, task["id"], "pass", actor="human", preview_version=9
+        )
+    # And the rejected verdict left no trace at all.
+    unchanged = store.get_task(conn, task["id"])
+    assert unchanged["status"] == store.PENDING
+    assert unchanged["verdict_preview_id"] is None
 
 
 # --- change_token: the SSE loop reads only the tasks table, so any publish

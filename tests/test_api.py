@@ -174,6 +174,62 @@ def test_preview_source_without_the_dashboard_header_is_refused(
     assert api.DASHBOARD_HEADER in r.json()["detail"]
 
 
+def test_verdict_pins_the_version_the_dashboard_was_showing(client, eyeball_dir):
+    """The dashboard sends the version on screen; the pin must follow it.
+
+    Without this the human can select v1 in the version bar, press `p`, and
+    have the record say they passed v2 — a version they never looked at.
+    """
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    v1_id = store.get_preview(conn, t["id"], 1)["id"]
+    conn.close()
+
+    r = client.post(
+        f"/api/tasks/{t['id']}/verdict",
+        json={"verdict": "pass", "preview_version": 1},
+    )
+    assert r.status_code == 200
+    assert r.json()["verdict_preview_id"] == v1_id
+
+
+def test_verdict_with_an_unknown_version_is_404_and_changes_nothing(
+    client, eyeball_dir
+):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+
+    r = client.post(
+        f"/api/tasks/{t['id']}/verdict",
+        json={"verdict": "pass", "preview_version": 9},
+    )
+    assert r.status_code == 404
+    listed = [x for x in client.get("/api/tasks").json()["tasks"] if x["id"] == t["id"]]
+    assert listed[0]["status"] == "pending"
+
+
+def test_verdict_without_a_version_still_pins_the_latest(client, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    store.publish_preview(conn, t["id"], "<h1>two</h1>")
+    v2_id = store.get_preview(conn, t["id"], 2)["id"]
+    conn.close()
+
+    r = client.post(f"/api/tasks/{t['id']}/verdict", json={"verdict": "pass"})
+    assert r.json()["verdict_preview_id"] == v2_id
+
+
 def test_preview_port_round_trip(client):
     """PUT a different preview_port, GET and assert it comes back changed.
     Also assert merge behavior: writing only preview_port leaves other fields untouched."""

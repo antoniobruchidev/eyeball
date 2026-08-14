@@ -85,6 +85,9 @@ async def _event_stream(db_path: Path, poll_seconds: float = POLL_SECONDS):
 class VerdictBody(BaseModel):
     verdict: str
     note: str | None = None
+    # The preview version the dashboard had on screen when the human decided.
+    # Absent (an older client, or a task with no previews) means "the latest".
+    preview_version: int | None = None
 
 
 class ArchiveBody(BaseModel):
@@ -153,7 +156,12 @@ def create_app(eyeball_dir: Path) -> FastAPI:
         try:
             # The dashboard is the only human-facing surface in the system.
             return store.set_verdict(
-                conn, task_id, body.verdict, body.note, actor=store.HUMAN
+                conn,
+                task_id,
+                body.verdict,
+                body.note,
+                actor=store.HUMAN,
+                preview_version=body.preview_version,
             )
         finally:
             conn.close()

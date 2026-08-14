@@ -284,8 +284,21 @@ def set_verdict(
     note: str | None = None,
     *,
     actor: str,
+    preview_version: int | None = None,
 ) -> dict:
-    """Record a human's verdict. Agents are structurally barred from this path."""
+    """Record a human's verdict. Agents are structurally barred from this path.
+
+    `preview_version` is the preview version the human was actually looking
+    at — the dashboard sends whatever its version bar has selected. It is
+    what `verdict_preview_id` records, and that record is the whole point of
+    versioning: a Verified task must mean someone looked at *that* document.
+    Defaulting to the latest version would silently pin v3 when the human
+    reviewed v1, and would also lose a race against an agent republishing
+    inside the SSE poll window between the last render and the click.
+
+    An unknown version is refused rather than falling back to the latest: a
+    stale client should fail loudly, not record a quiet lie.
+    """
     if actor != HUMAN:
         raise PermissionDenied(
             "only a human can record an eyeball verdict; "
@@ -309,11 +322,25 @@ def set_verdict(
             raise TransitionError(
                 f"task {task_id} is archived and cannot be re-verdicted"
             )
-        latest = conn.execute(
-            "SELECT id FROM previews WHERE task_id = ? ORDER BY version DESC LIMIT 1",
-            (task_id,),
-        ).fetchone()
-        verdict_preview_id = latest["id"] if latest else None
+        if preview_version is None:
+            row = conn.execute(
+                "SELECT id FROM previews WHERE task_id = ? "
+                "ORDER BY version DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
+            verdict_preview_id = row["id"] if row else None
+        else:
+            row = conn.execute(
+                "SELECT id FROM previews WHERE task_id = ? AND version = ?",
+                (task_id, preview_version),
+            ).fetchone()
+            if row is None:
+                raise NotFound(
+                    f"task {task_id} has no preview at version "
+                    f"{preview_version}; the dashboard may be showing a "
+                    f"stale version list — reload it and look again"
+                )
+            verdict_preview_id = row["id"]
         now = _now()
         conn.execute(
             "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ?, "

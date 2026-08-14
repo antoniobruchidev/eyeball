@@ -25,12 +25,28 @@ export function fetchTasks(status?: string) {
   return json<{ tasks: Task[]; counts: Counts }>(fetch(`/api/tasks${query}`))
 }
 
-export function setVerdict(id: number, verdict: 'pass' | 'fail', note?: string) {
+/** Record a verdict.
+ *
+ * `previewVersion` is the version the pane was showing when the human
+ * decided. The server pins it as `verdict_preview_id`, so passing the
+ * displayed version — not letting the server guess "latest" — is what keeps
+ * a Verified record meaning "someone looked at *that* document". Null for a
+ * task with no previews; the server then pins nothing. */
+export function setVerdict(
+  id: number,
+  verdict: 'pass' | 'fail',
+  note?: string,
+  previewVersion?: number | null,
+) {
   return json<Task>(
     fetch(`/api/tasks/${id}/verdict`, {
       method: 'POST',
       headers: DASHBOARD_HEADERS,
-      body: JSON.stringify({ verdict, note: note ?? null }),
+      body: JSON.stringify({
+        verdict,
+        note: note ?? null,
+        preview_version: previewVersion ?? null,
+      }),
     }),
   )
 }
