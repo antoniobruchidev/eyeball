@@ -135,6 +135,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
             )
             columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
             if "verdict_preview_id" not in columns:
+                # No ON DELETE action on purpose. This column *is* the
+                # provenance record — which document the human actually
+                # looked at — so a future `eyeball prune` hitting a
+                # constraint violation is the right outcome; the correct
+                # prune skips pinned previews. ON DELETE SET NULL would
+                # instead erase the evidence silently, which is the failure
+                # versioning exists to prevent. Do not relax this: SQLite
+                # cannot alter a foreign key in place, so changing it later
+                # costs a full table rebuild.
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN verdict_preview_id INTEGER "
                     "REFERENCES previews(id)"
