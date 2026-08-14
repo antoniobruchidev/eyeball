@@ -45,6 +45,7 @@ def cmd_digest(_: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     import asyncio
+    import signal
 
     import uvicorn
 
@@ -121,22 +122,66 @@ def cmd_serve(args: argparse.Namespace) -> int:
             if isinstance(result, SystemExit):
                 raise result
 
+    def _absorb_signal(signum, frame) -> None:
+        # Each uvicorn Server wraps its own serve() in capture_signals(),
+        # which does `signal.signal(sig, self.handle_exit)` and restores
+        # whatever handler was previously registered when it's done. With
+        # two servers, that nests: the second server's "previous handler"
+        # is the first server's handle_exit, and the first server's
+        # "previous handler" is whatever was registered before either of
+        # them touched signal.signal() — this function. On a real SIGINT
+        # or SIGTERM, only ONE server's handle_exit is actually invoked by
+        # the OS (whichever registered last); when it finishes shutting
+        # down and its context manager exits, it calls
+        # signal.raise_signal() to hand the signal to the handler it
+        # restored, cascading the same signal synchronously through the
+        # other server's handle_exit, and finally landing here once both
+        # have shut down cleanly (confirmed by checking that both ports
+        # are rebindable immediately afterward). Without this handler
+        # installed first, that final re-raise would hit Python's true
+        # default disposition instead: signal.default_int_handler for
+        # SIGINT, which raises an uncaught KeyboardInterrupt out of
+        # asyncio.run(), or SIG_DFL for SIGTERM, which kills the process
+        # outright before any of our code — including the except blocks
+        # below — gets a chance to run. Both were verified against a real
+        # subprocess. This handler simply needs to exist and return
+        # normally to stop that cascade here, once there's nothing left
+        # to shut down.
+        pass
+
+    handled_signals = (signal.SIGINT, signal.SIGTERM)
+    previous_handlers = {
+        sig: signal.signal(sig, _absorb_signal) for sig in handled_signals
+    }
     try:
-        asyncio.run(run_both())
-    except SystemExit as exc:
-        # uvicorn catches the bind OSError itself and calls sys.exit, so this
-        # is the real failure path. Name both ports: the caller cannot tell
-        # from uvicorn's own log which server gave up.
-        if exc.code in (0, None):
+        try:
+            asyncio.run(run_both())
+        except KeyboardInterrupt:
+            # Defense in depth: _absorb_signal above should make this
+            # unreachable for a single Ctrl+C, but asyncio.Runner raises
+            # KeyboardInterrupt directly on a second SIGINT while a
+            # cancellation from the first is still in flight, which is a
+            # path _absorb_signal cannot intercept.
             return 0
-        print(
-            f"could not start the servers on ports {port} (dashboard) and "
-            f"{preview_port} (previews); one may already be in use. "
-            f'Change "port" or "preview_port" in {eyeball_dir}/config.json, '
-            f"or pass --port / --preview-port.",
-            file=sys.stderr,
-        )
-        return 1
+        except SystemExit as exc:
+            # uvicorn catches the bind OSError itself and calls sys.exit,
+            # so this is the real failure path. Name both ports: the
+            # caller cannot tell from uvicorn's own log which server gave
+            # up.
+            if exc.code in (0, None):
+                return 0
+            print(
+                f"could not start the servers on ports {port} (dashboard) "
+                f"and {preview_port} (previews); one may already be in "
+                f'use. Change "port" or "preview_port" in '
+                f"{eyeball_dir}/config.json, or pass --port / "
+                f"--preview-port.",
+                file=sys.stderr,
+            )
+            return 1
+    finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
     return 0
 
 

@@ -1,9 +1,76 @@
 import gc
+import signal
 import socket
+import subprocess
+import sys
+import time
 import warnings
 from pathlib import Path
 
 from eyeball import cli, config, store
+
+
+def _wait_until_listening(port, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
+def _run_serve_as_subprocess_and_signal(tmp_path, sig):
+    """Launch `eyeball serve` for real, wait until both servers are
+    actually accepting connections, then send a real OS signal — the only
+    way to exercise uvicorn's Server.capture_signals() at all, since it
+    installs its handler with plain signal.signal(), not anything a mock
+    or an in-process call could trigger.
+    """
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+
+    free1 = socket.socket()
+    free1.bind(("127.0.0.1", 0))
+    dashboard_port = free1.getsockname()[1]
+    free1.close()
+    free2 = socket.socket()
+    free2.bind(("127.0.0.1", 0))
+    preview_port = free2.getsockname()[1]
+    free2.close()
+
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "eyeball.cli", "serve",
+            "--port", str(dashboard_port),
+            "--preview-port", str(preview_port),
+        ],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert _wait_until_listening(dashboard_port), "dashboard never started"
+        assert _wait_until_listening(preview_port), "previews never started"
+        proc.send_signal(sig)
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise AssertionError(
+                f"process did not exit after {sig!r}; "
+                f"stdout={out!r} stderr={err!r}"
+            )
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+    return proc.returncode, out, err, dashboard_port, preview_port
 
 
 def test_digest_exits_zero_with_no_eyeball_dir(tmp_path, monkeypatch, capsys):
@@ -93,6 +160,71 @@ def test_serve_reports_which_port_conflicted(tmp_path, monkeypatch, capsys):
         assert str(preview_port) in (out.out + out.err)
     finally:
         taken.close()
+
+    # The dashboard bound its port successfully before previews failed.
+    # asyncio.gather(dashboard.serve(), previews.serve()) would let
+    # asyncio.run()'s cleanup *cancel* the dashboard task instead of
+    # shutting it down, and uvicorn's main_loop has no try/finally around
+    # Server.shutdown(), so cancellation skips closing its listening
+    # socket. That leak isn't visible from the exit code or message alone
+    # — the socket stays open (and bound) inside the still-running
+    # process, so the only direct way to catch a regression is to prove
+    # the port is immediately rebindable once cli.main() has returned.
+    rebind = socket.socket()
+    try:
+        rebind.bind(("127.0.0.1", dashboard_port))
+    finally:
+        rebind.close()
+
+
+def test_serve_shuts_down_cleanly_on_sigint(tmp_path):
+    """A single Ctrl+C must stop both servers and exit 0 with no traceback.
+
+    Each uvicorn Server wraps its own serve() in capture_signals(), which
+    registers a SIGINT handler with plain signal.signal() and re-raises the
+    signal once it has shut down so whatever handler it replaced still
+    runs. With two servers in one process that cascades: only one of them
+    receives the real OS signal, and when it finishes shutting down it
+    hands the same signal to the other server's handler, which then hands
+    it to Python's true default disposition once both are done —
+    signal.default_int_handler, which raises an uncaught KeyboardInterrupt
+    straight out of asyncio.run(). A mock can't reproduce this; it depends
+    on signal.signal() actually being called twice, in nested fashion, by
+    two independent uvicorn.Server instances in the same process.
+    """
+    rc, out, err, dashboard_port, preview_port = _run_serve_as_subprocess_and_signal(
+        tmp_path, signal.SIGINT
+    )
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+    assert "Traceback" not in err, err
+
+    for port in (dashboard_port, preview_port):
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", port))
+        finally:
+            s.close()
+
+
+def test_serve_shuts_down_cleanly_on_sigterm(tmp_path):
+    """Same as SIGINT above, but SIGTERM's default disposition (SIG_DFL)
+    kills the process outright with no Python code running at all once the
+    signal cascades past both servers — there's no exception to catch,
+    so the fix has to stop the cascade from ever reaching that default
+    handler in the first place.
+    """
+    rc, out, err, dashboard_port, preview_port = _run_serve_as_subprocess_and_signal(
+        tmp_path, signal.SIGTERM
+    )
+    assert rc == 0, f"stdout={out!r} stderr={err!r}"
+    assert "Traceback" not in err, err
+
+    for port in (dashboard_port, preview_port):
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", port))
+        finally:
+            s.close()
 
 
 def test_serve_accepts_a_preview_port_override(tmp_path, monkeypatch):
