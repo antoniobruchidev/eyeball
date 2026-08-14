@@ -117,28 +117,28 @@ const withPreviews = (id: number, versions: number[]): Task => ({
 
 describe('frameSrc', () => {
   it('joins base_url and path for a normal task', () => {
-    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg)).toBe('http://localhost:3000/cart')
+    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, 'localhost')).toBe('http://localhost:3000/cart')
   })
 
   it('strips a trailing slash from base_url', () => {
     const slashed = { ...cfg, base_url: 'http://localhost:3000/' }
-    expect(frameSrc({ ...mk(1), path: '/cart' }, slashed))
+    expect(frameSrc({ ...mk(1), path: '/cart' }, slashed, 'localhost'))
       .toBe('http://localhost:3000/cart')
   })
 
   it('points a preview task at the preview port, latest version', () => {
-    expect(frameSrc(withPreviews(4, [1, 2]), cfg))
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost'))
       .toBe('http://localhost:7318/p/4/2')
   })
 
   it('honours an explicitly selected version', () => {
-    expect(frameSrc(withPreviews(4, [1, 2]), cfg, undefined, 1))
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost', 1))
       .toBe('http://localhost:7318/p/4/1')
   })
 
   it('ignores base_url entirely for a preview task', () => {
     const odd = { ...cfg, base_url: 'http://example.test' }
-    expect(frameSrc(withPreviews(4, [1]), odd)).toContain('localhost:7318')
+    expect(frameSrc(withPreviews(4, [1]), odd, 'localhost')).toContain('localhost:7318')
   })
 
   it('uses 127.0.0.1 hostname when provided', () => {

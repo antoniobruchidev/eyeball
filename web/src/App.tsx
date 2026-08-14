@@ -3,7 +3,7 @@ import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
-import { nextSelection } from './lib/queue'
+import { frameSrc, latestVersion, nextSelection } from './lib/queue'
 import type { Config, Counts, Task } from './types'
 import './styles.css'
 
@@ -17,6 +17,10 @@ export default function App() {
   const [config, setConfig] = useState<Config | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
+
+  // A version choice belongs to the task it was made on.
+  useEffect(() => { setSelectedVersion(null) }, [selectedId])
 
   // Set just before the refresh that follows a verdict or an archive: that
   // task is done with, so the queue should move on to the next pending one.
@@ -146,7 +150,12 @@ export default function App() {
       <main className="stage">
         {selected && config ? (
           <>
-            <PreviewPane baseUrl={config.base_url} path={selected.path} />
+            <PreviewPane
+              src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
+              task={selected}
+              selectedVersion={selectedVersion ?? latestVersion(selected)}
+              onSelectVersion={setSelectedVersion}
+            />
             <VerdictPanel
               task={selected}
               onVerdict={handleVerdict}

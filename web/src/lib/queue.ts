@@ -82,17 +82,24 @@ export function latestVersion(task: Task): number | null {
   return task.previews.reduce((max, p) => (p.version > max ? p.version : max), 0)
 }
 
-/** Where the preview pane should point for this task. */
+/** Where the preview pane should point for this task.
+ *
+ * `hostname` is required on purpose: the companion server binds to
+ * 127.0.0.1 by default, but "localhost" can resolve to ::1, giving a
+ * healthy server, a well-formed URL, and a blank iframe with nothing in
+ * any log. A default that silently reintroduces that mismatch would be
+ * the wrong default, so callers must say which host they mean — in
+ * practice, `window.location.hostname`, so the frame shares the parent
+ * page's hostname by construction. */
 export function frameSrc(
   task: Task,
   config: Config,
-  hostname?: string,
+  hostname: string,
   version?: number | null,
 ): string {
   if (hasPreview(task)) {
     const v = version ?? latestVersion(task)
-    const host = hostname ?? 'localhost'
-    return `http://${host}:${config.preview_port}/p/${task.id}/${v}`
+    return `http://${hostname}:${config.preview_port}/p/${task.id}/${v}`
   }
   return config.base_url.replace(/\/$/, '') + task.path
 }
