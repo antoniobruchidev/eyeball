@@ -124,12 +124,19 @@ export default function App() {
         event.preventDefault()
         noteRef.current?.focus()
       } else if (event.key === 'o' && selected && config) {
-        window.open(config.base_url.replace(/\/$/, '') + selected.path, '_blank')
+        // Same URL the frame and Open ↗ use, including the selected
+        // version. Rebuilding base_url + path here opened
+        // "/(hosted preview)" — the literal label a hosted-preview task
+        // carries as its path — which is a 404 on the dev server.
+        window.open(
+          frameSrc(selected, config, window.location.hostname, selectedVersion),
+          '_blank',
+        )
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tasks, selectedId, selected, config, handleVerdict])
+  }, [tasks, selectedId, selected, selectedVersion, config, handleVerdict])
 
   return (
     <div className="app">
