@@ -1,7 +1,56 @@
+import asyncio
+
 from fastapi.testclient import TestClient
 
 from eyeball import api, config, mcp_server, preview_app, store
 from eyeball.install import setup
+
+
+def test_calling_the_registered_tool_files_the_task_you_asked_for(tmp_path):
+    """Goes through FastMCP's own dispatch, not TOOL_IMPLS.
+
+    `create_eyeball_tool` reorders its parameters for the agent-facing
+    signature (title, what_to_check, path=None, …) and forwards them
+    *positionally* to `create_eyeball(start, title, path, what_to_check, …)`.
+    Nothing else in the suite invokes a registered tool, so a future
+    reordering would swap two arguments with every test still green — the
+    gap between "the registry has the right names" and "calling those names
+    does the right thing".
+    """
+    setup.run_init(tmp_path)
+    server = mcp_server.build_server(tmp_path)
+
+    result = asyncio.run(
+        server.call_tool(
+            "create_eyeball",
+            {
+                "title": "Isolated badge",
+                "what_to_check": "Badge renders at 24px with the count centred",
+                "html": "<!doctype html><h1>badge</h1>",
+                "feature": "checkout",
+                "priority": "high",
+                "files": ["web/src/Badge.tsx"],
+            },
+        )
+    )
+    task = result.structured_content
+
+    # Each field asserted against the value it was given: a positional swap
+    # between title, what_to_check and path is exactly what this catches.
+    assert task["title"] == "Isolated badge"
+    assert task["what_to_check"] == "Badge renders at 24px with the count centred"
+    assert task["path"] == mcp_server.PREVIEW_PATH_LABEL
+    assert task["feature"] == "checkout"
+    assert task["priority"] == "high"
+    assert task["files"] == ["web/src/Badge.tsx"]
+    assert task["status"] == store.PENDING
+
+    conn = store.connect(config.db_path(tmp_path / ".eyeball"))
+    try:
+        assert [p["version"] for p in store.list_previews(conn, task["id"])] == [1]
+        assert "badge" in store.get_preview(conn, task["id"])["html"]
+    finally:
+        conn.close()
 
 
 def test_publish_verdict_republish_keeps_the_verified_version(tmp_path):
