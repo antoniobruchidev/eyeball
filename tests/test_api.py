@@ -146,6 +146,48 @@ def test_preview_source_returns_the_right_version(client, eyeball_dir):
     assert r2.text == "<h1>two</h1>"
 
 
+def test_preview_source_is_hardened(client, eyeball_dir):
+    """Agent-authored bytes on the protected origin get the cheap mitigations.
+
+    The header guard already stops a browser being navigated here, and
+    text/plain is not sniffed into HTML — but this is the one route in the
+    design where agent HTML touches the dashboard's own origin, so it does
+    not rely on that alone.
+    """
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<script>alert(1)</script>",
+    )
+    conn.close()
+
+    r = client.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    csp = r.headers["content-security-policy"]
+    assert "default-src 'none'" in csp
+    assert "sandbox" in csp
+    assert r.headers["content-type"].startswith("text/plain")
+
+
+def test_nosniff_is_stamped_app_wide(client, task):
+    # App-wide, not per-handler: opt-in hardening is what let the Source
+    # route ship without it in the first place.
+    assert client.get("/api/tasks").headers["x-content-type-options"] == "nosniff"
+    assert client.get("/api/config").headers["x-content-type-options"] == "nosniff"
+
+
+def test_nosniff_is_stamped_on_an_error_response(drive_by, eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    t = store.create_task(
+        conn, title="hosted", path="(hosted preview)", what_to_check="w",
+        html="<h1>one</h1>",
+    )
+    conn.close()
+    r = drive_by.get(f"/api/tasks/{t['id']}/preview/1")
+    assert r.status_code == 403
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
 def test_preview_source_unknown_task_is_404(client):
     assert client.get("/api/tasks/999/preview/1").status_code == 404
 
