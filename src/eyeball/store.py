@@ -41,6 +41,19 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
+_SCHEMA_VERSION = 2
+
+_PREVIEWS_TABLE = """
+CREATE TABLE IF NOT EXISTS previews (
+  id         INTEGER PRIMARY KEY,
+  task_id    INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  version    INTEGER NOT NULL,
+  html       TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(task_id, version)
+)
+"""
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -70,6 +83,7 @@ def init_db(db_path: Path) -> None:
     try:
         conn.executescript(_SCHEMA)
         conn.commit()
+        _migrate(conn)
     finally:
         conn.close()
 
@@ -94,6 +108,38 @@ def _writing(conn: sqlite3.Connection):
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring a database up to _SCHEMA_VERSION in place.
+
+    A fresh database and a v0.1 database both arrive here at user_version 0,
+    so there is one code path rather than a special case for each.
+    """
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= _SCHEMA_VERSION:
+        return
+
+    # executescript() would issue an implicit COMMIT, so every statement is
+    # run individually inside one explicit transaction.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if version < 2:
+            conn.execute(_PREVIEWS_TABLE)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_previews_task ON previews(task_id)"
+            )
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "verdict_preview_id" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN verdict_preview_id INTEGER "
+                    "REFERENCES previews(id)"
+                )
+        conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
         raise
