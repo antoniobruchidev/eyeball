@@ -3,7 +3,6 @@ import json
 import os
 import signal
 import subprocess
-import subprocess as sp
 import sys
 import time
 from pathlib import Path
@@ -1218,26 +1217,100 @@ def test_stop_escalates_to_the_group_kill_when_we_own_a_live_pid(eyeball_dir):
 
 
 def test_stop_signals_nothing_when_we_own_nothing(eyeball_dir):
-    """The rule this design rests on: no pid, no signal, ever."""
-    stranger = sp.Popen(["sleep", "60"], start_new_session=True)
+    """The rule this design rests on: no pid, no signal, ever.
+
+    The decoy's own pid and pgid are written into the state file, the
+    same way `test_stop_sends_no_signal_when_the_signature_no_longer_matches`
+    plants its decoy — so it is the exact thing `stop()` would signal if
+    the ownership check were weakened from `owned()` (verifies the
+    signature) down to `record()` (trusts the file on disk). An unrelated
+    stranger process, reachable by no code path `stop()` could take,
+    would "survive" identically whether that check holds or is deleted —
+    which proves nothing. This one is genuinely at risk.
+
+    The failure assertion is the other half: it proves the stop step
+    actually ran even though the service is not owned. Ownership gates
+    only the group-kill escalation — moving the stop-steps block to run
+    after that gate (so it never fires for a service we don't own) would
+    leave `s.failure("web")` as None here, which is exactly the container
+    regression this task exists to prevent: `docker compose down` never
+    firing.
+    """
+    decoy = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
+        state = {
+            "web": {
+                "name": "web",
+                "pid": decoy.pid,
+                "pgid": decoy.pid,
+                "started_at": "2020-01-01T00:00:00+00:00",
+                "signature": "not-the-real-signature",
+                "command": "sleep 60",
+            }
+        }
+        (eyeball_dir / sup.STATE_FILENAME).write_text(json.dumps(state))
+
         service = Service(
             name="web",
-            start=(Step(cmd="true"),),        # returns, so we own nothing
+            start=(Step(cmd="sleep 30"),),
             stop=(Step(cmd="exit 9"),),       # and its stop fails
         )
 
         async def go(s):
-            await s.start(service)
-            assert await wait_until(lambda: s.exit_code("web") == 0)
+            assert s.owned("web") is None  # signature mismatch: not ours
             await s.stop("web", service)
+            return s.failure("web")
 
-        drive(eyeball_dir, go)
+        failure = drive(eyeball_dir, go)
 
-        assert stranger.poll() is None, "something was signalled with nothing owned"
+        assert alive(decoy.pid), "something was signalled with nothing owned"
+        assert failure.exit_code == 9, "the stop step did not run for a service we don't own"
     finally:
-        stranger.terminate()
-        stranger.wait(timeout=5)
+        decoy.terminate()
+        decoy.wait(timeout=5)
+
+
+def test_stop_creates_the_logs_directory_for_a_never_started_service(eyeball_dir):
+    """The exact case this feature exists for: eyeball adopting a
+    container it did not launch. Its first-ever Stop must not crash just
+    because `start()`'s own `logs_dir.mkdir()` never ran — there was no
+    start() call to run it.
+    """
+    service = Service(
+        name="web",
+        start=(Step(cmd="true"),),
+        stop=(Step(cmd="true"),),
+    )
+
+    async def go(s):
+        await s.stop("web", service)  # must not raise FileNotFoundError
+
+    drive(eyeball_dir, go)
+
+    assert (eyeball_dir / "logs" / "web.log").exists()
+
+
+def test_only_the_first_stop_failure_is_recorded(eyeball_dir):
+    """Two failing stop steps: the recorded failure must be the root
+    cause (the first one), not whichever ran last — a human debugging a
+    stuck container needs to see step 1's exit code, not step 2's, which
+    likely only failed because step 1 already left things half torn down.
+    """
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 30"),),
+        stop=(Step(cmd="exit 3"), Step(cmd="exit 4")),
+    )
+
+    async def go(s):
+        await s.start(service)
+        await s.stop("web", service)
+        return s.failure("web")
+
+    failure = drive(eyeball_dir, go)
+
+    assert failure.index == 1
+    assert failure.exit_code == 3
 
 
 def test_stop_without_steps_still_kills_the_group(eyeball_dir):

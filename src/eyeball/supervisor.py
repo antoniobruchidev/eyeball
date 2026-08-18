@@ -671,6 +671,13 @@ class Supervisor:
                 self._phase[name] = "stop"
                 total = len(service.stop)
                 try:
+                    # A service the dashboard never started (the exact
+                    # case this feature exists for: eyeball adopting a
+                    # container it did not launch) has never run start()'s
+                    # own mkdir, so without this, the first Stop anyone
+                    # ever issues raises FileNotFoundError before a single
+                    # stop step runs.
+                    self.logs_dir.mkdir(parents=True, exist_ok=True)
                     with self.log_path(name).open("a") as handle:
                         for number, step in enumerate(service.stop, start=1):
                             self._progress[name] = StepProgress(number, total, step.cmd)
