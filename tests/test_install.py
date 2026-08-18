@@ -173,3 +173,21 @@ def test_init_gitignore_does_not_false_positive_on_substring(tmp_path):
     text = (tmp_path / ".gitignore").read_text()
     assert "build/.eyeball/cache" in text
     assert any(line.strip() == ".eyeball/" for line in text.splitlines())
+
+
+def test_init_writes_an_empty_services_file(tmp_path):
+    setup.run_init(tmp_path)
+
+    written = json.loads((tmp_path / ".eyeball" / "services.json").read_text())
+
+    assert written == {"services": []}
+
+
+def test_init_leaves_an_existing_services_file_alone(tmp_path):
+    setup.run_init(tmp_path)
+    path = tmp_path / ".eyeball" / "services.json"
+    path.write_text('{"services": [{"name": "web", "start": "npm run dev"}]}')
+
+    setup.run_init(tmp_path)
+
+    assert "npm run dev" in path.read_text()

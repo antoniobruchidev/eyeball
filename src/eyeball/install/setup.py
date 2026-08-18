@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .. import config, store
+from .. import config, services as services_mod, store
 
 HOOK_COMMAND = "eyeball digest"
 HOOK_TIMEOUT = 5
@@ -55,6 +55,10 @@ def _install_state(root: Path, actions: list[str]) -> None:
     if not (eyeball_dir / "config.json").exists():
         config.save(eyeball_dir, {})
         actions.append("wrote .eyeball/config.json")
+    services_file = services_mod.path(eyeball_dir)
+    if not services_file.exists():
+        services_file.write_text(json.dumps({"services": []}, indent=2) + "\n")
+        actions.append("wrote .eyeball/services.json")
 
 
 def _install_skill(root: Path, actions: list[str]) -> None:
