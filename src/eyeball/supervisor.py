@@ -18,6 +18,17 @@ KILL_GRACE_SECONDS = 5.0
 DEFAULT_TAIL_LINES = 200
 MAX_TAIL_LINES = 2000
 
+# Decided once, at import time, rather than per call. A missing
+# /proc/<pid> (this pid just is not running) and a missing /proc
+# filesystem (this platform never has one, e.g. macOS) both raise
+# FileNotFoundError from the same read, but they call for different
+# fallbacks: the former means "no such process" and should stop right
+# there. Without this, every status poll for a dead-but-still-recorded
+# service — the steady state after a crash, not an edge case — would
+# fork a synchronous `ps` with a 2-second timeout, on the event loop,
+# once per poll.
+_HAS_PROC = Path("/proc").is_dir()
+
 
 @dataclass(frozen=True)
 class Owned:
@@ -55,10 +66,16 @@ def process_signature(pid: int) -> str | None:
     are not allowed to see — indistinguishable and, for our purposes,
     equivalent: we could not signal it either.
     """
+    if not _HAS_PROC:
+        return _signature_via_ps(pid)
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except FileNotFoundError:
-        return _signature_via_ps(pid)
+        # /proc exists on this platform but this pid does not: simply no
+        # such process. The `ps` fallback is for platforms with no /proc
+        # at all, not for this — falling through to it here would fork
+        # a process for an answer we already have.
+        return None
     except OSError:
         return None
     _, _, rest = stat.rpartition(")")
@@ -85,6 +102,25 @@ def _signature_via_ps(pid: int) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout.strip() or None
+
+
+# Processes a Supervisor stopped tracking while they were still alive —
+# `aclose()` on a service nobody asked to stop, e.g. `eyeball serve`
+# shutting down. Kept at module scope, not on the Supervisor instance,
+# because the instance is exactly what is about to disappear: an
+# `asyncio.subprocess.Process` wraps a `subprocess.Popen`, and
+# `Popen.__del__` raises `ResourceWarning: subprocess N is still running`
+# (asyncio's own transport raises its own "unclosed transport" warning
+# right alongside it) the instant it is garbage collected with no exit
+# code recorded — which `filterwarnings = ["error::ResourceWarning"]`
+# turns into a test failure, and which is a real warning in a long-lived
+# server the moment nothing else references the Supervisor that started
+# it. Calling `.close()` on the transport to silence it is not an option
+# either: on a still-running child it calls `Popen.kill()`, which is
+# exactly what "detached" is supposed to prevent. Holding the reference
+# here for the life of the interpreter costs nothing a still-running
+# orphaned child process was not already going to cost anyway.
+_left_running: set[asyncio.subprocess.Process] = set()
 
 
 class Supervisor:
@@ -134,10 +170,22 @@ class Supervisor:
         return records
 
     def _write_state(self, records: dict[str, Owned]) -> None:
+        """Write via a temp file and `os.replace`, not a direct write.
+
+        A direct `write_text` truncates the file before writing the new
+        bytes; a crash or a kill -9 mid-write leaves a zero-length or
+        half-written file. `_read_state` treats unparseable JSON as "no
+        services recorded" — silently orphaning every process this
+        Supervisor still owns, not a loud failure. `os.replace` is
+        atomic on the same filesystem, so a reader only ever sees the
+        old complete file or the new complete one.
+        """
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(
+        tmp_path = self.state_path.with_name(self.state_path.name + ".tmp")
+        tmp_path.write_text(
             json.dumps({n: asdict(r) for n, r in records.items()}, indent=2) + "\n"
         )
+        os.replace(tmp_path, self.state_path)
 
     def record(self, name: str) -> Owned | None:
         """What we last recorded, alive or not. `exited` is read from this."""
@@ -169,6 +217,29 @@ class Supervisor:
     def _lock(self, name: str) -> asyncio.Lock:
         return self._locks.setdefault(name, asyncio.Lock())
 
+    async def _settle_reaper(self, name: str) -> None:
+        """Drain whatever reaper is currently registered for `name`.
+
+        Both `start()` (before spawning a replacement process) and
+        `stop()` (on every exit path, not just the group-kill one) need
+        this. A reaper that outlives the bookkeeping it exists to update
+        is the root cause: left running, it eventually wakes on
+        `proc.wait()` and writes an exit code for `name` — but by then
+        `name` may already belong to a different, live process, or to a
+        service the human was already told is stopped. Popping it here,
+        before awaiting, also makes `_reap`'s own identity check trip:
+        once popped, that reaper is no longer "the registered reaper for
+        `name`", so its write is a no-op even if this method's own
+        cleanup below did not run first.
+        """
+        reaper = self._reapers.pop(name, None)
+        if reaper is not None:
+            try:
+                await reaper
+            except asyncio.CancelledError:
+                pass
+        self._exit_codes.pop(name, None)
+
     async def start(self, service: Service) -> None:
         """Spawn the service, or do nothing if it is already ours and alive.
 
@@ -178,6 +249,15 @@ class Supervisor:
         async with self._lock(service.name):
             if self.owned(service.name) is not None:
                 return
+
+            # A previous process under this name may have exited without
+            # its reaper having run yet: `start()` running and a reaper
+            # completing are both ready callbacks, and the event loop is
+            # free to run them in either order. Settling it now — before
+            # the new child exists — means whatever exit code it
+            # eventually produces cannot land on the process spawned
+            # below.
+            await self._settle_reaper(service.name)
 
             self.logs_dir.mkdir(parents=True, exist_ok=True)
             with self.log_path(service.name).open("a") as handle:
@@ -227,6 +307,14 @@ class Supervisor:
         code — the honest answer, and its log file still holds the reason.
         """
         code = await proc.wait()
+        if self._reapers.get(name) is not asyncio.current_task():
+            # No longer the registered reaper for this name — `start()`
+            # or `stop()` already popped and settled us (see
+            # `_settle_reaper`). This exit code belongs to a process this
+            # Supervisor stopped calling `name` before we got here;
+            # writing it now would corrupt whatever — possibly live —
+            # process holds that name today.
+            return
         self._exit_codes[name] = code
         self._procs.pop(name, None)
 
@@ -240,12 +328,21 @@ class Supervisor:
         async with self._lock(name):
             record = self.owned(name)
             if record is None:
+                # Already gone — a natural exit that beat us here, or
+                # nothing this Supervisor ever started. A reaper may
+                # still be pending for it either way (owned() reads a
+                # zombie's signature as None before that reaper has had
+                # a chance to run); settle it before forgetting, or it
+                # writes a stale exit code onto whatever `name` means
+                # next.
+                await self._settle_reaper(name)
                 self._forget(name)
                 return
 
             try:
                 os.killpg(record.pgid, signal.SIGTERM)
             except ProcessLookupError:
+                await self._settle_reaper(name)
                 self._forget(name)
                 return
 
@@ -263,26 +360,36 @@ class Supervisor:
             except ProcessLookupError:
                 pass
 
-            reaper = self._reapers.pop(name, None)
-            if reaper is not None:
-                # Await the reaper rather than proc.wait() directly: both
-                # would wake on the same exit, and whichever ran second
-                # would race _forget. Awaiting it makes the order certain.
-                await reaper
+            # Settle rather than await proc.wait() directly: both would
+            # wake on the same exit, and whichever ran second would race
+            # _forget. Draining the reaper through the same helper every
+            # exit path in this method uses makes the order certain.
+            await self._settle_reaper(name)
             self._forget(name)
 
     async def aclose(self) -> None:
-        """Let the reapers finish. Does not stop anything.
+        """Cancel every pending reaper. Does not stop anything.
 
-        `eyeball serve` exiting must leave the human's services running —
-        this only settles our own bookkeeping so the loop closes without
-        pending tasks.
+        `eyeball serve` exiting must leave the human's services running,
+        so a reaper for a service nobody stopped is cancelled rather than
+        awaited to completion — awaiting it would hang this coroutine on
+        a `sleep 30` nobody asked to end. Before cancelling, each such
+        process is moved into the module-level `_left_running` set:
+        cancelling drops this Supervisor's own reference to it, and once
+        this Supervisor itself is dropped, letting the *last* reference
+        to a still-running `Process` disappear is exactly what raises the
+        ResourceWarnings `_left_running`'s docstring describes. This only
+        settles our own bookkeeping so the loop closes without pending
+        tasks — it never signals anything.
         """
-        reapers = list(self._reapers.values())
+        reapers = list(self._reapers.items())
         self._reapers.clear()
-        for reaper in reapers:
+        for name, reaper in reapers:
+            proc = self._procs.get(name)
+            if proc is not None and proc.returncode is None:
+                _left_running.add(proc)
             reaper.cancel()
-        for reaper in reapers:
+        for _, reaper in reapers:
             try:
                 await reaper
             except asyncio.CancelledError:
