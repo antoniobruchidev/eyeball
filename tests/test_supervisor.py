@@ -632,6 +632,16 @@ def test_probe_calls_a_refused_connection_down():
     assert asyncio.run(sup.probe("http://127.0.0.1:1/")) is False
 
 
+def test_probe_calls_a_malformed_url_down_rather_than_raising():
+    # `urllib.request.Request(url, ...)` itself raises ValueError for a
+    # string with no recognizable scheme — a nonsense `url` field an agent
+    # could write into services.json, with nothing upstream validating it
+    # as a URL. That construction happens before the request is ever sent,
+    # so it must be guarded the same as a connection failure: unreachable
+    # is unreachable, not an exception the caller has to survive.
+    assert asyncio.run(sup.probe("not a url")) is False
+
+
 def test_a_service_with_no_url_is_up_as_soon_as_it_is_running(eyeball_dir):
     service = Service(name="worker", start="sleep 30")
 

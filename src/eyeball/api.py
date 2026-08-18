@@ -65,14 +65,21 @@ async def _event_stream(
 
     Two of them now: the tasks table, written by a separate MCP process,
     and the services status, which mixes process liveness with an HTTP
-    probe. Both live on the same tick so there is exactly one prober no
-    matter how many browser tabs are open — a per-tab poll would hit the
-    human's dev server once every two seconds per tab.
+    probe. Both live on the same tick, so within one connection a tab
+    polls once rather than twice — the services fingerprint rides the
+    tick the tasks fingerprint already needed instead of running its own
+    interval alongside it.
 
     `services_snapshot` is an async callable returning a fingerprint
     string, or None, in which case this behaves exactly as it did before
-    services existed. `poll_seconds` stays injectable so tests drive it in
-    milliseconds instead of waiting on wall-clock seconds.
+    services existed. The `/api/events` route's closure already makes its
+    own snapshot total, but this generator also treats a raise from
+    `services_snapshot()` as just another fingerprint (`"error:<message>"`)
+    rather than letting it escape: a stream that dies on a bad probe would
+    silently kill the tasks half too, and a browser tab does not get to
+    stop updating just because one caller forgot that contract.
+    `poll_seconds` stays injectable so tests drive it in milliseconds
+    instead of waiting on wall-clock seconds.
     """
     last_token = None
     last_services = None
@@ -91,7 +98,13 @@ async def _event_stream(
             yield f"event: tasks\ndata: {json.dumps({'token': token})}\n\n"
 
         if services_snapshot is not None:
-            snapshot = await services_snapshot()
+            try:
+                snapshot = await services_snapshot()
+            except Exception as exc:
+                # Must not kill the stream: see docstring above. A raise here
+                # becomes just another fingerprint, so the strip can show
+                # the failure and the tasks half keeps updating regardless.
+                snapshot = f"error:{exc}"
             if snapshot != last_services:
                 last_services = snapshot
                 pushed = True
@@ -297,13 +310,26 @@ def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
     @app.get("/api/events")
     async def events():
         async def services_snapshot() -> str:
+            """Total by contract: `_event_stream` needs a fingerprint, never a raise.
+
+            A `services.json` an agent just edited, or a `url` in it that is
+            not a valid URL, is data this closure does not control — and one
+            bad probe killing the whole SSE connection (tasks included, for
+            every open tab) would be a worse failure than a stale dot in the
+            services strip. `probe()` already turns a malformed url into
+            "down" rather than raising, but the broad except below is the
+            backstop for whatever else `supervisor.status` might someday do.
+            """
             try:
                 declared = services_mod.load(eyeball_dir)
             except services_mod.Invalid as exc:
                 # A file that just became unparseable is itself a change
                 # the strip needs to hear about.
                 return f"invalid:{exc}"
-            return supervisor_mod.fingerprint(await supervisor.status(declared))
+            try:
+                return supervisor_mod.fingerprint(await supervisor.status(declared))
+            except Exception as exc:
+                return f"error:{exc}"
 
         return StreamingResponse(
             _event_stream(db, services_snapshot=services_snapshot),

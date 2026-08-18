@@ -205,3 +205,40 @@ def test_the_stream_is_unchanged_without_a_services_snapshot(db_path):
 
     assert first.startswith("event: tasks\n")
     assert second.startswith(":")
+
+
+def test_a_raising_services_snapshot_does_not_kill_the_stream(db_path):
+    """A bad probe must not take the tasks half of the connection down with it.
+
+    Without a guard, an exception from `services_snapshot()` propagates
+    straight out of the generator on `await`, so the whole SSE connection
+    dies — every open tab silently stops hearing about new tasks too, not
+    just services. The proof this survived is a *tasks* frame arriving
+    after the raise, not just that the call didn't blow up the test.
+    """
+    store.init_db(db_path)
+
+    async def snapshot():
+        raise RuntimeError("boom")
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, services_snapshot=snapshot)
+        try:
+            first = await _next_frame(gen)  # tasks
+            second = await _next_frame(gen)  # services, encodes the failure
+            conn = store.connect(db_path)
+            try:
+                store.create_task(conn, title="a", path="/a", what_to_check="w")
+            finally:
+                conn.close()
+            third = await _next_frame(gen)  # tasks again: stream is still alive
+        finally:
+            await gen.aclose()
+        return first, second, third
+
+    first, second, third = asyncio.run(run())
+
+    assert first.startswith("event: tasks\n")
+    assert second.startswith("event: services\n")
+    assert json.loads(second.split("data: ", 1)[1])["token"].startswith("error:")
+    assert third.startswith("event: tasks\n")

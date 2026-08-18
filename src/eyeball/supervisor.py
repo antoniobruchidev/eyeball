@@ -78,8 +78,8 @@ async def probe(url: str, timeout: float = PROBE_TIMEOUT) -> bool:
     """
 
     def check() -> bool:
-        request = urllib.request.Request(url, method="HEAD")
         try:
+            request = urllib.request.Request(url, method="HEAD")
             with urllib.request.urlopen(request, timeout=timeout):
                 return True
         except urllib.error.HTTPError as error:
