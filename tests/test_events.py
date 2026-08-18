@@ -127,3 +127,81 @@ def test_events_route_is_wired_as_a_streaming_sse_response(tmp_path):
     response = asyncio.run(call_endpoint())
     assert isinstance(response, StreamingResponse)
     assert response.media_type == "text/event-stream"
+
+
+def test_a_services_frame_follows_the_tasks_frame(db_path):
+    store.init_db(db_path)
+
+    async def snapshot():
+        return "steady"
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, services_snapshot=snapshot)
+        try:
+            return await _next_frame(gen), await _next_frame(gen)
+        finally:
+            await gen.aclose()
+
+    tasks_frame, services_frame = asyncio.run(run())
+
+    assert tasks_frame.startswith("event: tasks\n")
+    assert services_frame.startswith("event: services\n")
+    assert json.loads(services_frame.split("data: ", 1)[1])["token"] == "steady"
+
+
+def test_a_services_frame_is_pushed_when_the_status_moves(db_path):
+    store.init_db(db_path)
+    current = {"value": "down"}
+
+    async def snapshot():
+        return current["value"]
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, services_snapshot=snapshot)
+        try:
+            await _next_frame(gen)   # tasks
+            await _next_frame(gen)   # services, first time
+            current["value"] = "up"
+            return await _next_frame(gen)
+        finally:
+            await gen.aclose()
+
+    frame = asyncio.run(run())
+
+    assert frame.startswith("event: services\n")
+    assert json.loads(frame.split("data: ", 1)[1])["token"] == "up"
+
+
+def test_a_steady_status_does_not_push_every_tick(db_path):
+    """Otherwise uptime alone would make this a two-second heartbeat."""
+    store.init_db(db_path)
+
+    async def snapshot():
+        return "steady"
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, services_snapshot=snapshot)
+        try:
+            await _next_frame(gen)   # tasks
+            await _next_frame(gen)   # services
+            return await _next_frame(gen, timeout=2.0)
+        finally:
+            await gen.aclose()
+
+    assert asyncio.run(run()).startswith(":")
+
+
+def test_the_stream_is_unchanged_without_a_services_snapshot(db_path):
+    store.init_db(db_path)
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01)
+        try:
+            return await _next_frame(gen), await _next_frame(gen, timeout=2.0)
+        finally:
+            await gen.aclose()
+
+    first, second = asyncio.run(run())
+
+    assert first.startswith("event: tasks\n")
+    assert second.startswith(":")
