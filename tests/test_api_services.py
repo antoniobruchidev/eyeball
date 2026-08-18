@@ -186,6 +186,8 @@ def test_stop_conflicts_only_when_there_is_nothing_to_do(client, stub):
     response = client.post("/api/services/worker/stop")   # no stop steps declared
 
     assert response.status_code == 409
+    assert "did not start" in response.json()["detail"]
+    assert "no stop steps" in response.json()["detail"]
     assert stub.stopped == []
 
 

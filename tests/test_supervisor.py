@@ -1402,26 +1402,111 @@ def test_a_service_reports_starting_the_moment_it_is_launched(eyeball_dir):
     assert drive(eyeball_dir, go) == "start"
 
 
-def test_a_double_started_service_does_not_pin_the_phase_at_start(eyeball_dir):
-    """`start()`'s own early `if self.owned(...) is not None: return` —
-    the double-click-Start path its docstring names as the expected
-    case — sits before its `try`/`finally`. `start_in_background` sets
-    the phase synchronously before that return is ever reached, and
-    nothing on this path clears it again unless `_finish_start`'s own
-    backstop does: without it, an already-owned, already-alive service
-    reads `starting` forever.
+def test_starting_an_already_owned_service_is_a_no_op_that_never_touches_phase(
+    eyeball_dir,
+):
+    """This used to depend on `start()`'s own early `if self.owned(...)
+    is not None: return` — the double-click-Start path its docstring
+    names as the expected case — running *after* `start_in_background`
+    had already set `_phase` synchronously, relying on `_finish_start`'s
+    backstop to clear it again.
+
+    `start_in_background` now checks ownership itself, before minting an
+    epoch or setting `_phase` at all, and returns `None` without
+    creating a task: a 202 body must not claim `starting` for a service
+    that is, factually, `up`. Testing that the phase never gets set in
+    the first place, not just that something eventually clears it.
     """
     service = svc()
 
     async def go(s):
         await s.start(service)
-        task = s.start_in_background(service)
-        await task
+        result = s.start_in_background(service)
         phase = s.phase("web")
         await s.stop("web")
-        return phase
+        return result, phase
 
-    assert drive(eyeball_dir, go) is None
+    result, phase = drive(eyeball_dir, go)
+    assert result is None
+    assert phase is None
+
+
+def test_a_second_start_in_background_does_not_orphan_the_first(eyeball_dir):
+    """`start_in_background` used to have no in-flight check at all: a
+    second click while a multi-step sequence was still running
+    overwrote `_sequences[name]` with a new task, orphaning the first
+    one. The first task's subprocess kept right on running, but
+    `cancel_sequence`/`stop()` could only ever find the second
+    (freshly created, not-yet-started) one -- so cancelling it was
+    instant, and then `stop()` blocked on the per-name lock the
+    orphaned first task still held, for as long as its own sequence
+    took to run on its own. That defeats "Stop can interrupt a start",
+    the property task 5 exists for.
+
+    Reachable as the ordinary case, not an edge case, once /start
+    answers 202 immediately: the strip's own busy guard clears the
+    moment that response lands, long before the sequence it launched
+    has actually finished, so two or three clicks before the first
+    settles is normal rather than exotic.
+    """
+    service = Service(name="web", start=(Step(cmd="sleep 5"), Step(cmd="sleep 30")))
+
+    async def go(s):
+        first = s.start_in_background(service)
+        second = s.start_in_background(service)
+        assert second is first, "a second click must not create a new task"
+        assert s._sequences["web"] is first, "the first task must stay tracked"
+
+        started = time.monotonic()
+        await s.stop("web", service)
+        return time.monotonic() - started
+
+    elapsed = drive(eyeball_dir, go)
+    assert elapsed < 2.0, (
+        f"stop took {elapsed:.2f}s to interrupt an in-flight start — "
+        f"the first start was orphaned and stop() blocked on its lock"
+    )
+
+
+def test_the_start_epoch_never_walks_backwards(eyeball_dir):
+    """`_finish_start`'s epoch guard (task 6's follow-up fix,
+    19ecd3f) only protects a live attempt if the counter it reads never
+    regresses. It used to: `start()`'s commit-time write,
+    `self._start_epoch[name] = _epoch`, was unconditional, so a task
+    stamped *early* by `start_in_background`'s synchronous pre-stamp but
+    committing *late* (after real `await`s inside its own sequence)
+    could silently reset the counter down to its own, older number --
+    even after a second, later stamp had already moved it forward. The
+    very next stamp after that then collides with the still-pending
+    second attempt's number, and `_finish_start`'s guard
+    (`_start_epoch.get(name) == epoch`) cannot tell that attempt apart
+    from a third one that has genuinely superseded it.
+
+    Reproduced directly against the counter's own two entry points
+    rather than through `start_in_background`'s public in-flight guard
+    (the fix directly above, for `test_a_second_start_in_background_...`):
+    that guard only prevents two *background* stamps from overlapping
+    through that one call, and a guard whose correctness depends on
+    another guard's presence is one refactor from being wrong again --
+    the counter must hold this invariant on its own regardless of what
+    called it.
+    """
+
+    async def go(s):
+        epoch_a = s._next_start_epoch("web")       # A stamped first
+        epoch_b = s._next_start_epoch("web")       # B stamped second
+        assert (epoch_a, epoch_b) == (1, 2)
+
+        s._reaffirm_start_epoch("web", epoch_a)    # A commits late
+        after_a = s._start_epoch["web"]
+
+        epoch_c = s._next_start_epoch("web")       # the next click
+        return epoch_b, after_a, epoch_c
+
+    epoch_b, after_a, epoch_c = drive(eyeball_dir, go)
+
+    assert after_a == epoch_b, "A's late commit must not walk the counter back below B's"
+    assert epoch_c != epoch_b, "B and C must not collide on the same epoch"
 
 
 def test_a_start_cancelled_while_settling_a_reaper_does_not_pin_the_phase(
@@ -1507,7 +1592,7 @@ def test_a_stale_backgrounds_callback_cannot_clobber_a_concurrent_directs_phase(
     ordering the docstring above claims, not just the final state.
     """
     stale = Service(name="web", start=(Step(cmd="false"), Step(cmd="sleep 30")))
-    live = Service(name="web", start=(Step(cmd="sleep 0.5"), Step(cmd="sleep 30")))
+    live = Service(name="web", start=(Step(cmd="sleep 3"), Step(cmd="sleep 30")))
 
     async def go(s):
         s.start_in_background(stale)
@@ -1519,6 +1604,9 @@ def test_a_stale_backgrounds_callback_cannot_clobber_a_concurrent_directs_phase(
 
             # Every chance for the stale task's own callback to run before
             # checking: this is exactly the interleaving that used to lose.
+            # The live start's own first step (3s) leaves a wide margin
+            # before its own `finally` would clear this legitimately,
+            # well clear of this short wait.
             await asyncio.sleep(0.2)
             return s.phase("web")
         finally:
@@ -1553,6 +1641,49 @@ def test_a_background_start_that_raises_records_a_visible_failure(eyeball_dir):
 
     assert failure.phase == "start"
     assert row["state"] == "exited", "a swallowed exception must not read as a silent down"
+
+
+def test_a_background_stop_that_raises_records_a_visible_failure(eyeball_dir, monkeypatch):
+    """`stop_in_background`'s done-callback used to only pop `_stop_tasks`
+    — an exception `stop()` itself raises (an `OSError` from
+    `logs_dir.mkdir`, a spawn failure, an unguarded `killpg` error) had
+    no caller left to see it: backgrounded, nothing ever awaits the
+    task directly, so it would otherwise vanish into asyncio's own
+    "Task exception was never retrieved" log line at GC while the human
+    looks at a 202 and a strip that shows nothing wrong. Exactly the
+    failure shape `_finish_start`'s own docstring argues at length the
+    start side must not have — now true of the stop side too.
+
+    Probed the way the reviewer did: `sequence.spawn` made to raise
+    while running a declared stop step.
+    """
+    service = Service(
+        name="web", start=(Step(cmd="sleep 30"),), stop=(Step(cmd="true"),)
+    )
+
+    async def go(s):
+        await s.start(service)
+
+        def boom(cmd, cwd, log_handle):
+            raise OSError("spawn boom")
+
+        monkeypatch.setattr(sup.sequence, "spawn", boom)
+        s.stop_in_background("web", service)
+        assert await wait_until(lambda: s.failure("web") is not None)
+        failure = s.failure("web")
+
+        # The mocked spawn means stop() raised before ever reaching its
+        # kill escalation, so the owned "sleep 30" is still running.
+        # Undo the mock and stop it for real so this test does not leak
+        # a subprocess into aclose()'s "leave a running service running"
+        # behaviour.
+        monkeypatch.undo()
+        await s.stop("web", service)
+        return failure
+
+    failure = drive(eyeball_dir, go)
+
+    assert failure.phase == "stop"
 
 
 def test_aclose_kills_a_stop_step_still_running_in_the_background(eyeball_dir):

@@ -506,17 +506,79 @@ class Supervisor:
 
         self._exit_codes.pop(name, None)
 
-    def start_in_background(self, service: Service) -> asyncio.Task:
-        """Launch a start sequence and return at once.
+    def _next_start_epoch(self, name: str) -> int:
+        """Mint a fresh epoch for `name`, strictly greater than any minted so far.
+
+        Called only from spots that have not yet committed to running a
+        sequence (`start_in_background`'s synchronous pre-stamp, and
+        `start()`'s own commit point when nothing pre-stamped it) — so
+        "current plus one" is always the right next number here. See
+        `_reaffirm_start_epoch` for the other half of the pair, used
+        where a number was already minted earlier and must not be re-
+        minted.
+        """
+        epoch = self._start_epoch.get(name, 0) + 1
+        self._start_epoch[name] = epoch
+        return epoch
+
+    def _reaffirm_start_epoch(self, name: str, epoch: int) -> None:
+        """Record `epoch` as current for `name`, but never move the counter backwards.
+
+        `start_in_background` mints a number synchronously, before its
+        task has even had a first turn on the event loop; `start()`
+        reaffirms that same number, unconditionally, once the task
+        actually commits — and a genuine `await` gap sits between those
+        two moments. A second, later start for the same name (another
+        background click, or a direct caller) can mint and even commit
+        a *higher* number in that gap. Writing this one back over it
+        unconditionally would walk the counter backwards and let a
+        still-later attempt mint a number that collides with the one
+        already in flight — exactly the collision
+        `_finish_start`'s epoch guard exists to prevent, reopened by the
+        write meant to feed it. `max` is what keeps this monotonic
+        regardless of what else has happened to `name` in between.
+        """
+        if epoch > self._start_epoch.get(name, 0):
+            self._start_epoch[name] = epoch
+
+    def start_in_background(self, service: Service) -> asyncio.Task | None:
+        """Launch a start sequence and return at once, or do nothing if one already is.
 
         The phase is set here, synchronously, rather than inside the
         coroutine: the HTTP route returns as soon as this call does, and a
         202 whose body said `down` for a service that is starting would be
         wrong on the one field the human is watching.
+
+        Two early-outs, both returning without touching `_phase` or
+        minting an epoch:
+
+        A sequence already in flight for `name` (`_sequences` still holds
+        a live task) returns that same task rather than creating a
+        second one. Without this, a second click while a multi-minute
+        sequence is still running would overwrite `_sequences[name]`,
+        orphaning the first task: its subprocess keeps running, but
+        `cancel_sequence`/`stop()` can no longer find it, so Stop stops
+        being able to interrupt a start — the exact property Task 5
+        exists for — and would instead block for however long the
+        orphaned sequence takes to finish on its own. The 202 returning
+        instantly (this task's whole point) is what makes a second click
+        the normal case rather than a rare one: the strip's own busy
+        guard clears the moment the first 202 lands, well before the
+        sequence it launched is actually done.
+
+        A service already owned returns `None`: `start()` would no-op
+        on its own early `owned(...) is not None` check regardless, but
+        setting `_phase[name] = "start"` here first would still make the
+        202 body claim `starting` for a service that is, factually, `up`
+        and whose task is about to do nothing.
         """
+        in_flight = self._sequences.get(service.name)
+        if in_flight is not None and not in_flight.done():
+            return in_flight
+        if self.owned(service.name) is not None:
+            return None
         self._phase[service.name] = "start"
-        epoch = self._start_epoch.get(service.name, 0) + 1
-        self._start_epoch[service.name] = epoch
+        epoch = self._next_start_epoch(service.name)
         task = asyncio.create_task(self.start(service, _epoch=epoch))
         self._sequences[service.name] = task
         task.add_done_callback(
@@ -614,14 +676,48 @@ class Supervisor:
         """
         task = asyncio.create_task(self.stop(name, service))
         self._stop_tasks[name] = task
-        task.add_done_callback(
-            lambda t, n=name: (
-                self._stop_tasks.pop(n, None)
-                if self._stop_tasks.get(n) is t
-                else None
-            )
-        )
+        task.add_done_callback(lambda t, n=name: self._finish_stop(n, t))
         return task
+
+    def _finish_stop(self, name: str, task: asyncio.Task) -> None:
+        """Pop `_stop_tasks` and retrieve a backgrounded stop's exception.
+
+        The same reasoning `_finish_start`'s own docstring argues at
+        length for the start side applies here: an `OSError` from
+        `logs_dir.mkdir`, a spawn failure, or an unguarded `killpg`
+        error would otherwise have no caller left to see it, since
+        nothing ever awaits a backgrounded task directly. Awaited
+        synchronously that would surface as a 500; backgrounded it would
+        vanish into asyncio's own "Task exception was never retrieved"
+        log line at GC, while the human is looking at a 202 and a strip
+        that shows nothing wrong.
+
+        No epoch guard here unlike `_finish_start`: nothing pre-stamps
+        bookkeeping for `name` before this task's first turn the way
+        `start_in_background` does for `_phase`, so there is no
+        live, differently-sourced attempt this callback could clobber by
+        writing `_failure` a moment too late. The identity check below
+        plays the same role `_finish_start`'s does for `_sequences` —
+        only removing this task from `_stop_tasks` while it is still the
+        one registered there.
+
+        `stop()`'s own step loop already records the first *step*
+        failure it sees and deliberately keeps running the rest (a
+        failing stop step is not fatal — a later one may still manage
+        it). `name not in self._failure` here preserves that: a raise
+        happening after a step already failed must not paper over the
+        more specific record with this generic one.
+        """
+        if self._stop_tasks.get(name) is task:
+            self._stop_tasks.pop(name, None)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None and name not in self._failure:
+            self._failure[name] = StepFailure(
+                phase="stop", index=0, cmd=f"{type(exc).__name__}: {exc}",
+                exit_code=None,
+            )
 
     async def cancel_sequence(self, name: str) -> None:
         """Abandon an in-flight start.
@@ -687,8 +783,9 @@ class Supervisor:
             self._failure.pop(service.name, None)
             self._phase[service.name] = "start"
             if _epoch is None:
-                _epoch = self._start_epoch.get(service.name, 0) + 1
-            self._start_epoch[service.name] = _epoch
+                self._next_start_epoch(service.name)
+            else:
+                self._reaffirm_start_epoch(service.name, _epoch)
             try:
                 if not service.start:
                     # services.load() rejects an empty "start" outright, so
