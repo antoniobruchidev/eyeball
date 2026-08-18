@@ -903,18 +903,25 @@ def test_status_reports_the_absolute_working_directory(eyeball_dir):
     row = drive(eyeball_dir, go)
 
     assert row["cwd_abs"] == str((eyeball_dir.parent / "apps" / "web").resolve())
-    # status() passes the sequence straight through unshaped — the
-    # per-step "phase"/"step" projection for the API is a later task.
-    assert [step.cmd for step in row["start"]] == ["sleep 30"]
+    # Each step in the row carries its own absolute cwd, computed here
+    # rather than left for the dashboard to re-derive from step_cwd's
+    # inheritance rule.
+    assert [step["cmd"] for step in row["start"]] == ["sleep 30"]
+    assert row["start"][0]["cwd_abs"] == str(
+        (eyeball_dir.parent / "apps" / "web").resolve()
+    )
 
 
 def test_the_fingerprint_ignores_the_uptime_but_not_the_state():
     a = [{"name": "web", "state": "up", "ours": True, "exit_code": None,
-          "pid": 1, "started_at": "2026-08-18T00:00:00+00:00"}]
+          "pid": 1, "started_at": "2026-08-18T00:00:00+00:00",
+          "phase": None, "step": None, "failure": None}]
     b = [{"name": "web", "state": "up", "ours": True, "exit_code": None,
-          "pid": 2, "started_at": "2026-08-18T09:00:00+00:00"}]
+          "pid": 2, "started_at": "2026-08-18T09:00:00+00:00",
+          "phase": None, "step": None, "failure": None}]
     c = [{"name": "web", "state": "down", "ours": False, "exit_code": None,
-          "pid": None, "started_at": None}]
+          "pid": None, "started_at": None,
+          "phase": None, "step": None, "failure": None}]
 
     assert sup.fingerprint(a) == sup.fingerprint(b)
     assert sup.fingerprint(a) != sup.fingerprint(c)
@@ -1012,3 +1019,134 @@ def test_a_step_runs_in_its_own_directory(eyeball_dir):
         await s.stop("web")
 
     drive(eyeball_dir, go)
+
+
+def test_a_running_sequence_reports_which_step_it_is_on(eyeball_dir):
+    service = Service(name="web", start=(
+        Step(cmd="sleep 1.5"), Step(cmd="sleep 30"),
+    ))
+
+    async def go(s):
+        task = asyncio.create_task(s.start(service))
+        assert await wait_until(lambda: s.progress("web") is not None)
+        seen = s.progress("web")
+        [row] = await s.status([service])
+        await task
+        await s.stop("web")
+        return seen, row
+
+    seen, row = drive(eyeball_dir, go)
+
+    assert (seen.index, seen.total) == (1, 2)
+    assert seen.cmd == "sleep 1.5"
+    assert row["state"] == "starting", "a sequence in flight is starting, not down"
+    assert row["phase"] == "start"
+    assert row["step"] == {"index": 1, "total": 2, "cmd": "sleep 1.5"}
+
+
+def test_a_failed_step_is_recorded_with_its_index_and_code(eyeball_dir):
+    # The failing step must NOT be the last one: the last step of a
+    # sequence is spawned unwaited (see start()'s docstring), so a
+    # failure planted there would never be observed by the setup loop
+    # this test means to exercise. A trailing step that would prove the
+    # abort worked ("sleep 30" never runs) keeps this honest the same
+    # way test_a_failing_setup_step_aborts_the_sequence does.
+    service = Service(name="web", start=(
+        Step(cmd="true"), Step(cmd="exit 4"), Step(cmd="sleep 30"),
+    ))
+
+    async def go(s):
+        await s.start(service)
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "exited"
+    assert row["failure"] == {
+        "phase": "start", "index": 2, "cmd": "exit 4", "exit_code": 4,
+    }
+    assert row["phase"] is None
+    assert row["step"] is None
+
+
+def test_a_timed_out_step_is_recorded_with_no_exit_code(eyeball_dir):
+    # Same reason as above: a timeout on the LAST step is never enforced
+    # (start()'s docstring: "a timeout only means something for a step
+    # this method waits on, and this one it never does"), and a lone
+    # `sleep 30` promoted to "final" would also leak as an unstopped
+    # process for the rest of the test run. A trailing step makes the
+    # timeout step a setup step, which is awaited and killed on overrun.
+    service = Service(name="web", start=(
+        Step(cmd="sleep 30", timeout=1), Step(cmd="sleep 30"),
+    ))
+
+    async def go(s):
+        await s.start(service)
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["failure"]["exit_code"] is None
+    assert row["failure"]["index"] == 1
+
+
+def test_a_last_step_that_exits_zero_is_starting_not_exited(eyeball_dir):
+    """`docker compose up -d` returns. That is success, not a crash."""
+    service = Service(name="web", start=(Step(cmd="true"),),
+                      url="http://127.0.0.1:1/")
+
+    async def go(s):
+        await s.start(service)
+        assert await wait_until(lambda: s.exit_code("web") == 0)
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "starting"
+    assert row["ours"] is False
+
+
+def test_a_last_step_that_exits_zero_becomes_up_once_something_answers(
+    eyeball_dir, answering_url
+):
+    service = Service(name="web", start=(Step(cmd="true"),), url=answering_url)
+
+    async def go(s):
+        await s.start(service)
+        assert await wait_until(lambda: s.exit_code("web") == 0)
+        [row] = await s.status([service])
+        return row
+
+    assert drive(eyeball_dir, go)["state"] == "up"
+
+
+def test_a_failure_is_cleared_by_the_next_start(eyeball_dir):
+    failing = Service(name="web", start=(Step(cmd="exit 4"), Step(cmd="sleep 30")))
+    working = Service(name="web", start=(Step(cmd="sleep 30"),))
+
+    async def go(s):
+        await s.start(failing)
+        assert s.failure("web") is not None
+        await s.start(working)
+        after = s.failure("web")
+        await s.stop("web")
+        return after
+
+    assert drive(eyeball_dir, go) is None
+
+
+def test_the_fingerprint_moves_on_progress_and_failure():
+    idle = [{"name": "web", "state": "down", "ours": False, "exit_code": None,
+             "phase": None, "step": None, "failure": None}]
+    running = [{"name": "web", "state": "starting", "ours": False, "exit_code": None,
+                "phase": "start", "step": {"index": 1, "total": 2, "cmd": "a"},
+                "failure": None}]
+    later = [{"name": "web", "state": "starting", "ours": False, "exit_code": None,
+              "phase": "start", "step": {"index": 2, "total": 2, "cmd": "b"},
+              "failure": None}]
+
+    assert sup.fingerprint(idle) != sup.fingerprint(running)
+    assert sup.fingerprint(running) != sup.fingerprint(later)

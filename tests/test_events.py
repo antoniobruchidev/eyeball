@@ -257,6 +257,7 @@ class _StubSupervisor:
             "instructions": s.instructions,
             "state": self.state, "ours": self.state == "up",
             "pid": None, "started_at": None, "exit_code": None,
+            "phase": None, "step": None, "failure": None,
         } for s in services]
 
 
@@ -318,5 +319,5 @@ def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatc
     assert second.startswith("event: services\n")
     down = json.loads(json.loads(first.split("data: ", 1)[1])["token"])
     up = json.loads(json.loads(second.split("data: ", 1)[1])["token"])
-    assert down == [["web", "down", False, None]]
-    assert up == [["web", "up", True, None]]
+    assert down == [["web", "down", False, None, None, None, None]]
+    assert up == [["web", "up", True, None, None, None, None]]

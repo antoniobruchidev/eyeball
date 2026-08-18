@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import sequence
-from .services import Service, resolved_cwd, step_cwd
+from .services import Service, Step, resolved_cwd, step_cwd
 
 STATE_FILENAME = "services.state.json"
 LOGS_DIRNAME = "logs"
@@ -64,6 +64,28 @@ class Owned:
     started_at: str
     signature: str
     command: str
+
+
+@dataclass(frozen=True)
+class StepProgress:
+    index: int
+    total: int
+    cmd: str
+
+
+@dataclass(frozen=True)
+class StepFailure:
+    """The first step that failed in the most recent sequence.
+
+    `exit_code is None` means the step was killed at its timeout rather
+    than finishing — there is no status the command produced, and
+    inventing one would read as its own answer.
+    """
+
+    phase: str
+    index: int
+    cmd: str
+    exit_code: int | None
 
 
 def _now() -> str:
@@ -118,7 +140,15 @@ def fingerprint(status: list[dict]) -> str:
     would push an event every two seconds forever.
     """
     return json.dumps(
-        [[r["name"], r["state"], r["ours"], r["exit_code"]] for r in status],
+        [
+            [
+                r["name"], r["state"], r["ours"], r["exit_code"],
+                r["phase"],
+                None if r["step"] is None else r["step"]["index"],
+                None if r["failure"] is None else r["failure"]["exit_code"],
+            ]
+            for r in status
+        ],
         sort_keys=True,
     )
 
@@ -231,6 +261,9 @@ class Supervisor:
         # notices the same exit a poll later and writes an exit code back
         # onto a service the human deliberately stopped.
         self._reapers: dict[str, asyncio.Task] = {}
+        self._phase: dict[str, str] = {}
+        self._progress: dict[str, StepProgress] = {}
+        self._failure: dict[str, StepFailure] = {}
 
     # ---- paths -------------------------------------------------------
 
@@ -315,6 +348,15 @@ class Supervisor:
 
     def exit_code(self, name: str) -> int | None:
         return self._exit_codes.get(name)
+
+    def phase(self, name: str) -> str | None:
+        return self._phase.get(name)
+
+    def progress(self, name: str) -> StepProgress | None:
+        return self._progress.get(name)
+
+    def failure(self, name: str) -> StepFailure | None:
+        return self._failure.get(name)
 
     def _forget(self, name: str) -> None:
         records = self._read_state()
@@ -461,82 +503,107 @@ class Supervisor:
             # below.
             await self._settle_reaper(service.name)
 
-            if not service.start:
-                # services.load() rejects an empty "start" outright, so
-                # this is unreachable through the normal config path — it
-                # only fires for a Service built by hand (an embedder, or
-                # a future caller) that skipped that validation. Without
-                # this, `*setup, final = ()` below raises a bare
-                # ValueError from inside the lock, after the log file is
-                # already open: a 500 with no hint what was wrong.
-                raise ValueError(f'service "{service.name}" has no start steps')
+            # A fresh sequence starts with a clean verdict: whatever the
+            # previous start/stop cycle failed on must not keep reading as
+            # today's failure, and "starting" begins the moment we commit
+            # to running the sequence, not once something is owned — see
+            # the resolution order in status() for why that distinction
+            # matters.
+            self._failure.pop(service.name, None)
+            self._phase[service.name] = "start"
+            try:
+                if not service.start:
+                    # services.load() rejects an empty "start" outright, so
+                    # this is unreachable through the normal config path —
+                    # it only fires for a Service built by hand (an
+                    # embedder, or a future caller) that skipped that
+                    # validation. Without this, `*setup, final = ()` below
+                    # raises a bare ValueError from inside the lock, after
+                    # the log file is already open: a 500 with no hint
+                    # what was wrong.
+                    raise ValueError(f'service "{service.name}" has no start steps')
 
-            self.logs_dir.mkdir(parents=True, exist_ok=True)
-            total = len(service.start)
-            with self.log_path(service.name).open("a") as handle:
-                *setup, final = service.start
+                self.logs_dir.mkdir(parents=True, exist_ok=True)
+                total = len(service.start)
+                with self.log_path(service.name).open("a") as handle:
+                    *setup, final = service.start
 
-                for number, step in enumerate(setup, start=1):
-                    handle.write(
-                        f"\n=== eyeball start step {number}/{total} "
-                        f"{_now()}: {step.cmd} ===\n"
-                    )
-                    handle.flush()
-                    proc = sequence.spawn(
-                        step.cmd, step_cwd(step, service, self.repo_root), handle
-                    )
-                    outcome = await sequence.wait_for(
-                        proc, step.timeout or sequence.DEFAULT_STEP_TIMEOUT
-                    )
-                    if outcome.exit_code != 0:
-                        # Nothing is undone: eyeball never reverses
-                        # something it was not told how to reverse. The
-                        # human's Stop is what runs the cleanup steps.
+                    for number, step in enumerate(setup, start=1):
+                        self._progress[service.name] = StepProgress(
+                            number, total, step.cmd
+                        )
                         handle.write(
-                            f"=== eyeball start aborted at step {number}/{total}: "
-                            f"{'timed out' if outcome.timed_out else f'exit {outcome.exit_code}'} ===\n"
+                            f"\n=== eyeball start step {number}/{total} "
+                            f"{_now()}: {step.cmd} ===\n"
                         )
                         handle.flush()
-                        return
+                        proc = sequence.spawn(
+                            step.cmd, step_cwd(step, service, self.repo_root), handle
+                        )
+                        outcome = await sequence.wait_for(
+                            proc, step.timeout or sequence.DEFAULT_STEP_TIMEOUT
+                        )
+                        if outcome.exit_code != 0:
+                            # Nothing is undone: eyeball never reverses
+                            # something it was not told how to reverse. The
+                            # human's Stop is what runs the cleanup steps.
+                            self._failure[service.name] = StepFailure(
+                                phase="start", index=number, cmd=step.cmd,
+                                exit_code=outcome.exit_code,
+                            )
+                            handle.write(
+                                f"=== eyeball start aborted at step {number}/{total}: "
+                                f"{'timed out' if outcome.timed_out else f'exit {outcome.exit_code}'} ===\n"
+                            )
+                            handle.flush()
+                            return
 
-                handle.write(
-                    f"\n=== eyeball start step {total}/{total} "
-                    f"{_now()}: {final.cmd} ===\n"
+                    self._progress[service.name] = StepProgress(total, total, final.cmd)
+                    handle.write(
+                        f"\n=== eyeball start step {total}/{total} "
+                        f"{_now()}: {final.cmd} ===\n"
+                    )
+                    handle.flush()
+                    # Not waited on. That asymmetry is the whole mechanism: a
+                    # dev server stays alive and is owned from here, while
+                    # `docker compose up -d` exits and leaves the probe to say
+                    # when the service is up. `final.timeout`, if declared, is
+                    # parsed and validated by services.py but deliberately
+                    # unused here: a timeout only means something for a step
+                    # this method waits on, and this one it never does. Left
+                    # silent on purpose rather than rejected at load time, so
+                    # that reordering a sequence — promoting some other step to
+                    # last — cannot turn a previously-valid field into an
+                    # error.
+                    proc = sequence.spawn(
+                        final.cmd, step_cwd(final, service, self.repo_root), handle
+                    )
+
+                self._procs[service.name] = proc
+                self._exit_codes.pop(service.name, None)
+                records = self._read_state()
+                records[service.name] = Owned(
+                    name=service.name,
+                    pid=proc.pid,
+                    # start_new_session makes the child a session and group
+                    # leader, so its pgid is its pid.
+                    pgid=proc.pid,
+                    started_at=_now(),
+                    signature=process_signature(proc.pid) or "",
+                    command=final.cmd,
                 )
-                handle.flush()
-                # Not waited on. That asymmetry is the whole mechanism: a
-                # dev server stays alive and is owned from here, while
-                # `docker compose up -d` exits and leaves the probe to say
-                # when the service is up. `final.timeout`, if declared, is
-                # parsed and validated by services.py but deliberately
-                # unused here: a timeout only means something for a step
-                # this method waits on, and this one it never does. Left
-                # silent on purpose rather than rejected at load time, so
-                # that reordering a sequence — promoting some other step to
-                # last — cannot turn a previously-valid field into an
-                # error.
-                proc = sequence.spawn(
-                    final.cmd, step_cwd(final, service, self.repo_root), handle
+                self._write_state(records)
+
+                self._reapers[service.name] = asyncio.create_task(
+                    self._reap(service.name, proc)
                 )
-
-            self._procs[service.name] = proc
-            self._exit_codes.pop(service.name, None)
-            records = self._read_state()
-            records[service.name] = Owned(
-                name=service.name,
-                pid=proc.pid,
-                # start_new_session makes the child a session and group
-                # leader, so its pgid is its pid.
-                pgid=proc.pid,
-                started_at=_now(),
-                signature=process_signature(proc.pid) or "",
-                command=final.cmd,
-            )
-            self._write_state(records)
-
-            self._reapers[service.name] = asyncio.create_task(
-                self._reap(service.name, proc)
-            )
+            finally:
+                # However the sequence ended — finished, aborted, or
+                # raised — nothing is "in flight" once this method is
+                # about to return, so nothing should keep reading
+                # `starting` off a phase/progress a raise left behind.
+                self._phase.pop(service.name, None)
+                self._progress.pop(service.name, None)
 
     async def _reap(self, name: str, proc: subprocess.Popen) -> None:
         """Wait on the child so it never becomes a zombie.
@@ -631,17 +698,32 @@ class Supervisor:
             await self._settle_reaper(name)
             self._forget(name)
 
+    def _step_row(self, step: Step, service: Service) -> dict:
+        return {
+            "cmd": step.cmd,
+            "cwd": step.cwd,
+            "cwd_abs": str(step_cwd(step, service, self.repo_root)),
+            "timeout": step.timeout,
+        }
+
     async def status(self, services: list[Service]) -> list[dict]:
         """One row per declared service, in declaration order.
 
-        The resolution rule, in one place: **the probe outranks the
-        process.** A service whose process exited while something else
-        still answers its url is `up` with `ours: false` — the port is
-        held, so the page is there to look at, and the useful affordance is
-        the stop-by-hand command rather than a Start button that will fail
-        to bind. `exited` is reserved for "nothing is answering and the
-        thing we started is gone", and the exit code stays visible either
-        way.
+        The resolution rule, in one place, in the order it is decided:
+
+        1. the probe outranks everything — if something answers, the
+           human can look at the page, whatever we think we know
+        2. a sequence in flight owns nothing and serves nothing yet, so
+           without this a multi-step start would read `down` while
+           actively running
+        3. only a START failure is a crash; a stop step that failed
+           leaves a service that is, factually, still up
+        4. what we currently own decides it next
+        5. a nonzero exit is a crash
+        6. a zero exit is NOT a crash — `docker compose up -d` returns,
+           and calling that `exited 0` would flash a failure at the
+           moment it worked — so a record with no failing code means "we
+           ran it, and nothing answers yet"
         """
         answers = await asyncio.gather(
             *(probe(s.url) if s.url else _no_url() for s in services)
@@ -652,20 +734,27 @@ class Supervisor:
             owned = self.owned(service.name)
             record = self.record(service.name)
             code = self.exit_code(service.name)
+            failure = self._failure.get(service.name)
 
             if answered is True:
                 state = "up"
+            elif self._phase.get(service.name) == "start":
+                state = "starting"
+            elif failure is not None and failure.phase == "start":
+                state = "exited"
             elif owned is not None:
                 state = "starting" if service.url else "up"
-            elif record is not None or code is not None:
+            elif code is not None and code != 0:
                 state = "exited"
+            elif record is not None or code == 0:
+                state = "starting"
             else:
                 state = "down"
 
             rows.append({
                 "name": service.name,
-                "start": service.start,
-                "stop": service.stop,
+                "start": [self._step_row(st, service) for st in service.start],
+                "stop": [self._step_row(st, service) for st in service.stop],
                 "cwd": service.cwd,
                 "cwd_abs": str(resolved_cwd(service, self.repo_root)),
                 "url": service.url,
@@ -675,6 +764,16 @@ class Supervisor:
                 "pid": owned.pid if owned else None,
                 "started_at": owned.started_at if owned else None,
                 "exit_code": code,
+                "phase": self._phase.get(service.name),
+                "step": (
+                    {"index": p.index, "total": p.total, "cmd": p.cmd}
+                    if (p := self._progress.get(service.name)) else None
+                ),
+                "failure": (
+                    {"phase": failure.phase, "index": failure.index,
+                     "cmd": failure.cmd, "exit_code": failure.exit_code}
+                    if failure else None
+                ),
             })
         return rows
 
