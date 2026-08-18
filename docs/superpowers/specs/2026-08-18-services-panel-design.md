@@ -223,7 +223,10 @@ collapsible, starts expanded, and remembers its state in `localStorage`.
   halves:
   - **Status half** — state pill (`up`, `starting`, `down`, `exited 1`),
     whether eyeball owns it, the url as a link, pid and uptime, and a Logs
-    disclosure showing the tail, refreshed on the SSE tick while open.
+    disclosure showing the tail, re-read every two seconds while open. Not
+    on the SSE tick: that only fires when the status fingerprint moves, and
+    a log that is merely growing under a service sitting at `up` moves
+    nothing — the pane would freeze on the startup banner.
   - **Instructions half** — the `instructions` prose, then the exact
     commands as code with copy buttons: `cd <abs cwd> && <start>` and the
     stop line. For a service that is up but not ours, the stop line is the

@@ -7,6 +7,10 @@ import type { Service } from '../types'
 
 const COLLAPSE_KEY = 'eyeball.services.open'
 
+// Matches the server's SSE poll cadence, so an open log pane is never
+// more stale than the status dot beside it.
+const LOG_REFRESH_MS = 2000
+
 // `localStorage` throws rather than returning null/no-oping in some
 // browsers and privacy modes (Safari private browsing historically, or any
 // context where storage is blocked by policy). Reading it in a useState
@@ -78,17 +82,31 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
     if (active?.state === 'exited') setShowLogs(true)
   }, [active?.name, active?.state])
 
-  // `services` is in the dependency list so the tail refreshes whenever the
-  // status snapshot does — which is what the SSE tick gives us — without a
-  // timer of its own.
+  // Reads once on open and then on its own two-second timer. The SSE tick
+  // cannot drive this: `event: services` is pushed only when the status
+  // fingerprint MOVES, and the fingerprint deliberately excludes everything
+  // that changes continuously — so a service that has settled at `up` emits
+  // no frames at all, and a log driven by them would freeze on the startup
+  // banner for as long as the server keeps running. Watching a live dev
+  // server's log while you click around is the thing this pane is for.
+  //
+  // The interval is cleared when the disclosure closes, when the selected
+  // service changes, and on unmount — all three fall out of the dependency
+  // list plus the cleanup. `services` is deliberately NOT a dependency: it
+  // would tear down and rebuild the timer on every snapshot for no gain.
   useEffect(() => {
     if (!showLogs || !active) return
+    const name = active.name
     let cancelled = false
-    api.fetchServiceLogs(active.name)
-      .then(text => { if (!cancelled) setLogs(text || '(nothing logged yet)') })
-      .catch(() => { if (!cancelled) setLogs('could not load the log') })
-    return () => { cancelled = true }
-  }, [showLogs, active?.name, services])
+    const read = () => {
+      api.fetchServiceLogs(name)
+        .then(text => { if (!cancelled) setLogs(text || '(nothing logged yet)') })
+        .catch(() => { if (!cancelled) setLogs('could not load the log') })
+    }
+    read()
+    const timer = window.setInterval(read, LOG_REFRESH_MS)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [showLogs, active?.name])
 
   async function copy(text: string, key: string) {
     try {
@@ -113,7 +131,11 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
         )
         return
       }
-      await copy(command, `stop:${service.name}`)
+      // Keyed `row-stop:`, not `stop:` — the instructions pane has its own
+      // Copy button for the same command, and a shared key made clicking
+      // that one relabel this service's ROW button to `Copied`, which
+      // reads as "I stopped it".
+      await copy(command, `row-stop:${service.name}`)
       return
     }
     // Defense in depth alongside the `disabled` attribute on the button
@@ -138,7 +160,7 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   }
 
   return (
-    <section className={'services' + (open ? '' : ' services--closed')}>
+    <section className="services">
       <div className="services-head">
         <button className="link-button" onClick={() => setOpen(v => !v)}>
           {open ? 'Hide services' : `Services (${services.length})`}
@@ -146,7 +168,10 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
         {failure && <span className="error">{failure}</span>}
       </div>
 
-      {open && error && <p className="services-broken">{error}</p>}
+      {/* Not gated on `open`: collapsed is a persisted preference, and a
+          collapsed strip with a broken services.json would otherwise read
+          as `Services (0)` — identical to a repo that declared none. */}
+      {error && <p className="services-broken">{error}</p>}
 
       {open && !error && services.length === 0 && (
         <p className="services-empty">
@@ -175,7 +200,9 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
                   disabled={busy === service.name}
                   onClick={() => toggle(service)}
                 >
-                  {copied === `stop:${service.name}` ? 'Copied' : toggleLabel(service)}
+                  {copied === `row-stop:${service.name}`
+                    ? 'Copied'
+                    : toggleLabel(service)}
                 </button>
               </li>
             ))}
