@@ -10,8 +10,14 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 
-from . import config, store
-from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
+from . import config, services as services_mod, store, supervisor as supervisor_mod
+from .errors import (
+    Conflict,
+    NotFound,
+    PermissionDenied,
+    TransitionError,
+    ValidationError,
+)
 
 logger = logging.getLogger("eyeball")
 
@@ -140,11 +146,19 @@ class _NosniffMiddleware:
         await self.app(scope, receive, send_hardened)
 
 
-def create_app(eyeball_dir: Path) -> FastAPI:
+def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     app = FastAPI(title="Eyeball Tracker")
     app.add_middleware(_NosniffMiddleware)
+
+    # Injectable for the same reason `_event_stream`'s poll interval is:
+    # the tests for these routes are about guards and status codes, and
+    # they should not spawn processes to exercise them.
+    if supervisor is None:
+        supervisor = supervisor_mod.Supervisor(eyeball_dir)
+        supervisor.adopt()
+    app.state.supervisor = supervisor
 
     def with_conn():
         return store.connect(db)
@@ -164,6 +178,10 @@ def create_app(eyeball_dir: Path) -> FastAPI:
     @app.exception_handler(PermissionDenied)
     async def _denied(_: Request, exc: PermissionDenied):
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    @app.exception_handler(Conflict)
+    async def _conflict(_: Request, exc: Conflict):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @app.get("/api/tasks")
     def list_tasks(
@@ -261,6 +279,62 @@ def create_app(eyeball_dir: Path) -> FastAPI:
     @app.get("/api/events")
     async def events():
         return StreamingResponse(_event_stream(db), media_type="text/event-stream")
+
+    def _require_service(name: str) -> services_mod.Service:
+        for service in services_mod.load(eyeball_dir):
+            if service.name == name:
+                return service
+        raise NotFound(f"no service named {name!r} in .eyeball/services.json")
+
+    @app.get("/api/services")
+    async def list_services():
+        """Every declared service with its live status.
+
+        A broken services file comes back as `error` with an empty list
+        rather than a 4xx: the dashboard asked a perfectly good question,
+        and the useful answer is the parse error rendered in the strip
+        where the services would have been.
+        """
+        try:
+            declared = services_mod.load(eyeball_dir)
+        except services_mod.Invalid as exc:
+            return {"services": [], "error": str(exc)}
+        return {"services": await supervisor.status(declared), "error": None}
+
+    @app.post(
+        "/api/services/{name}/start", dependencies=[Depends(_from_the_dashboard)]
+    )
+    async def start_service(name: str):
+        """Start a declared service.
+
+        Takes no request body, and that is the point: the browser names a
+        service, and the command comes from `.eyeball/services.json` on
+        disk. A route that accepted a command would make this a remote
+        shell on a well-known localhost port.
+        """
+        service = _require_service(name)
+        await supervisor.start(service)
+        return (await supervisor.status([service]))[0]
+
+    @app.post(
+        "/api/services/{name}/stop", dependencies=[Depends(_from_the_dashboard)]
+    )
+    async def stop_service(name: str):
+        service = _require_service(name)
+        if supervisor.owned(name) is None:
+            raise Conflict(
+                f"eyeball did not start {name!r}, so it will not stop it — "
+                f"run its stop command yourself."
+            )
+        await supervisor.stop(name)
+        return (await supervisor.status([service]))[0]
+
+    @app.get(
+        "/api/services/{name}/logs", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def service_logs(name: str, lines: int = supervisor_mod.DEFAULT_TAIL_LINES):
+        _require_service(name)
+        return PlainTextResponse(supervisor.tail(name, lines))
 
     _mount_static(app)
     return app

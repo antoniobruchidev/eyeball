@@ -16,3 +16,12 @@ class TransitionError(EyeballError):
 
 class PermissionDenied(EyeballError):
     """The actor is not allowed to perform this transition."""
+
+
+class Conflict(EyeballError):
+    """Well-formed request, wrong state of the world.
+
+    Distinct from ValidationError because the caller did nothing wrong:
+    asking eyeball to stop a service it never started is a reasonable
+    request with an answer of "not mine to stop".
+    """
