@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
+import { ServicesStrip } from './components/ServicesStrip'
 import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { frameSrc, latestVersion, nextSelection } from './lib/queue'
-import type { Config, Counts, Task } from './types'
+import type { Config, Counts, Service, Task } from './types'
 import './styles.css'
 
 const ALL_ACTIVE = 'pending,failed,passed'
@@ -18,6 +19,20 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
+  const [services, setServices] = useState<Service[]>([])
+  const [servicesError, setServicesError] = useState<string | null>(null)
+
+  const refreshServices = useCallback(async () => {
+    try {
+      const body = await api.fetchServices()
+      setServices(body.services)
+      setServicesError(body.error)
+    } catch {
+      // A dashboard that cannot reach its own API has a louder problem,
+      // already shown by the task refresh. Do not stack a second banner.
+      setServicesError(null)
+    }
+  }, [])
 
   // A version choice belongs to the task it was made on.
   useEffect(() => { setSelectedVersion(null) }, [selectedId])
@@ -55,11 +70,12 @@ export default function App() {
 
   useEffect(() => {
     refresh()
+    refreshServices()
     api.getConfig()
       .then(setConfig)
       .catch(e => setError(e instanceof Error ? e.message : 'failed to load config'))
-    return api.subscribe(refresh)
-  }, [refresh])
+    return api.subscribe({ tasks: refresh, services: refreshServices })
+  }, [refresh, refreshServices])
 
   const selected = tasks.find(t => t.id === selectedId) ?? null
 
@@ -153,6 +169,12 @@ export default function App() {
         )}
         {error && <span className="error">{error}</span>}
       </header>
+
+      <ServicesStrip
+        services={services}
+        error={servicesError}
+        onChanged={refreshServices}
+      />
 
       <QueueRail
         tasks={tasks}
