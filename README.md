@@ -50,9 +50,9 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 
 ## Hosted previews
 
-Sometimes there is no URL to point at — the component is not routed yet, the
-app refuses to be framed, or the page is behind a login. An agent can hand
-over a complete HTML document instead:
+Sometimes there is no URL to point at — the component is not routed yet, or
+the page is behind a login. An agent can hand over a complete HTML document
+instead:
 
     create_eyeball(title=…, what_to_check=…, html="<!doctype html>…")
 
@@ -67,6 +67,40 @@ and scripts still load from a CDN — a preview has to be able to look like
 the real thing — but the document cannot make network calls of its own: no
 `fetch`, `XMLHttpRequest`, WebSocket, `EventSource`, `sendBeacon` or form
 submission, and so no way to reach this tool's API.
+
+## Services
+
+The dashboard can bring the app under review up and down. A repo declares
+its services in `.eyeball/services.json`, which the coding agent writes:
+
+    {
+      "services": [
+        {
+          "name": "web",
+          "start": "npm run dev",
+          "stop": "",
+          "cwd": "apps/web",
+          "url": "http://localhost:3000",
+          "instructions": "Vite dev server. First run needs `npm ci`."
+        }
+      ]
+    }
+
+The strip under the dashboard header gives each service a button, a status,
+and the commands to run it by hand. Status comes from an HTTP probe of
+`url` — anything answering, including a 500, counts as up, because an app
+that is up and broken is the thing you are about to look at.
+
+Services are started detached and survive `eyeball serve` restarting: the
+buttons keep working, because eyeball re-adopts them by pid **and** by
+recorded start time, so a recycled pid can never be signalled by mistake.
+Quitting eyeball leaves them running, and says which ones.
+
+Eyeball never stops a process it did not start. A service you launched in
+your own terminal shows as up, and its button hands you the stop command
+instead of killing it.
+
+Logs go to `.eyeball/logs/<name>.log`, tailed in the panel.
 
 ## The one guarantee
 
@@ -84,6 +118,14 @@ not to, which is the same footing as every other thing you trust an agent
 not to do. The mutating endpoints do require a non-safelisted header, which
 closes the drive-by case: a page you happen to have open cannot clear your
 queue on a well-known localhost port.
+
+Nor does it claim that clicking Start is free of trust. That button runs a
+command an agent wrote into `.eyeball/services.json`. This grants no new
+capability — an agent with a shell can already run anything, and `.mcp.json`
+already makes you trust an agent-touched file that executes — but the click
+is yours, so the panel shows the exact command next to the button rather
+than hiding it behind a label. Read it before you press it, the same way
+you would read a PR that touches CI.
 
 ## Development
 

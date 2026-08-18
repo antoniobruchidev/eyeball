@@ -30,6 +30,7 @@ describe('TaskPane', () => {
 
     expect(markup).toContain('href="http://localhost:3000/cart"')
     expect(markup).toContain('target="_blank"')
+    expect(markup).toContain('rel="noreferrer"')
   })
 
   it('lists the files the agent named, so you know what changed', () => {

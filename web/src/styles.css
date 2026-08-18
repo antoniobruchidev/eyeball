@@ -119,8 +119,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .preview-source { flex: 1; margin: 0; overflow: auto; background: var(--bg-rail);
   color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.55;
   padding: 14px 16px; white-space: pre-wrap; word-break: break-word; }
-.preview-hint { color: var(--muted); font-size: 13px; margin: 0; padding: 6px 16px;
-  border-top: 1px solid var(--line); }
 
 .services { grid-column: 1 / -1; border-bottom: 1px solid var(--line);
   background: var(--bg-rail); max-height: 42vh; overflow-y: auto; }
