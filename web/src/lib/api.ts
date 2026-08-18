@@ -1,4 +1,4 @@
-import type { Config, Counts, Task } from '../types'
+import type { Config, Counts, Service, Task } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
  *
@@ -93,9 +93,54 @@ export function putConfig(values: Partial<Config>) {
   )
 }
 
-/** Subscribe to server-pushed change notifications. Returns an unsubscribe fn. */
-export function subscribe(onChange: () => void): () => void {
+export function fetchServices() {
+  return json<{ services: Service[]; error: string | null }>(fetch('/api/services'))
+}
+
+/** Start a declared service.
+ *
+ * No body, deliberately: the server takes the command from
+ * `.eyeball/services.json`, and a request that could carry one would make
+ * the dashboard a remote shell. */
+export function startService(name: string) {
+  return json<Service>(
+    fetch(`/api/services/${encodeURIComponent(name)}/start`, {
+      method: 'POST',
+      headers: DASHBOARD_HEADERS,
+    }),
+  )
+}
+
+export function stopService(name: string) {
+  return json<Service>(
+    fetch(`/api/services/${encodeURIComponent(name)}/stop`, {
+      method: 'POST',
+      headers: DASHBOARD_HEADERS,
+    }),
+  )
+}
+
+export function fetchServiceLogs(name: string, lines = 200) {
+  return fetch(
+    `/api/services/${encodeURIComponent(name)}/logs?lines=${lines}`,
+    { headers: DASHBOARD_HEADERS },
+  ).then(r => {
+    if (!r.ok) throw new Error('could not load the log')
+    return r.text()
+  })
+}
+
+/** Subscribe to server-pushed change notifications. Returns an unsubscribe fn.
+ *
+ * Two event names on one stream: `tasks` when the queue moves, `services`
+ * when a service's status does. One EventSource, because the server pushes
+ * both off the same tick. */
+export function subscribe(handlers: {
+  tasks?: () => void
+  services?: () => void
+}): () => void {
   const source = new EventSource('/api/events')
-  source.addEventListener('tasks', () => onChange())
+  if (handlers.tasks) source.addEventListener('tasks', handlers.tasks)
+  if (handlers.services) source.addEventListener('services', handlers.services)
   return () => source.close()
 }

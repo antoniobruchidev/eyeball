@@ -39,3 +39,21 @@ export interface Config {
   port: number
   preview_port: number
 }
+
+export type ServiceState = 'down' | 'starting' | 'up' | 'exited'
+
+export interface Service {
+  name: string
+  start: string
+  stop: string
+  cwd: string
+  cwd_abs: string
+  url: string
+  instructions: string
+  state: ServiceState
+  /** True only while eyeball holds a verified live pid for this service. */
+  ours: boolean
+  pid: number | null
+  started_at: string | null
+  exit_code: number | null
+}
