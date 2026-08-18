@@ -43,6 +43,22 @@ def cmd_digest(_: argparse.Namespace) -> int:
     return 0
 
 
+def _still_running_notice(names: list[str]) -> str | None:
+    """What to say on the way out.
+
+    Eyeball deliberately leaves services running when it exits — the human
+    was mid-review and their dev server should outlive a Ctrl+C on the
+    dashboard. Saying so is the difference between that and a leak.
+    """
+    if not names:
+        return None
+    return (
+        "Still running: "
+        + ", ".join(names)
+        + " — eyeball does not stop services when it exits."
+    )
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import asyncio
     import signal
@@ -61,9 +77,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
         else settings["preview_port"]
     )
 
+    dashboard_app = api.create_app(eyeball_dir)
     dashboard = uvicorn.Server(
         uvicorn.Config(
-            api.create_app(eyeball_dir),
+            dashboard_app,
             host=args.host,
             port=port,
             log_level="warning",
@@ -182,6 +199,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
+        # adopt() re-verifies every recorded pid, so this reports what is
+        # genuinely still up rather than what we once started.
+        notice = _still_running_notice(dashboard_app.state.supervisor.adopt())
+        if notice:
+            print(notice)
     return 0
 
 

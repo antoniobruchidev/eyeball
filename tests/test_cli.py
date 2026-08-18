@@ -259,3 +259,14 @@ def test_connect_does_not_leak_a_connection_on_a_corrupt_db(tmp_path):
     assert not any(
         issubclass(w.category, ResourceWarning) for w in caught
     ), [str(w.message) for w in caught]
+
+
+def test_no_notice_when_nothing_is_running():
+    assert cli._still_running_notice([]) is None
+
+
+def test_the_notice_names_what_survives_and_says_it_was_deliberate():
+    notice = cli._still_running_notice(["web", "worker"])
+
+    assert "web" in notice and "worker" in notice
+    assert "does not stop" in notice
