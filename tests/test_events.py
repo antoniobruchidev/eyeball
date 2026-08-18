@@ -242,3 +242,81 @@ def test_a_raising_services_snapshot_does_not_kill_the_stream(db_path):
     assert second.startswith("event: services\n")
     assert json.loads(second.split("data: ", 1)[1])["token"].startswith("error:")
     assert third.startswith("event: tasks\n")
+
+
+class _StubSupervisor:
+    """Enough of a Supervisor for `/api/events` to fingerprint. Spawns nothing."""
+
+    def __init__(self):
+        self.state = "down"
+
+    async def status(self, services):
+        return [{
+            "name": s.name, "start": s.start, "stop": s.stop, "cwd": s.cwd,
+            "cwd_abs": f"/abs/{s.cwd}", "url": s.url,
+            "instructions": s.instructions,
+            "state": self.state, "ours": self.state == "up",
+            "pid": None, "started_at": None, "exit_code": None,
+        } for s in services]
+
+
+def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatch):
+    """The route-to-snapshot seam, driven end to end.
+
+    Every other test here hand-builds a `services_snapshot` and passes it
+    to `_event_stream` itself, so all of them stay green if the route
+    stops passing its own closure — deleting `services_snapshot=` from
+    the `StreamingResponse` call was verified to break nothing. This one
+    takes frames off the `StreamingResponse` the real route actually
+    returns, so the only thing that can produce a `services` frame here
+    is the route having wired its closure in.
+
+    Frames are pulled from `response.body_iterator` rather than through
+    `TestClient` for the reason the NOTE at the top of this file gives:
+    a buffering client against a never-ending generator hangs instead of
+    failing. Every wait is bounded, so a regression is a failure.
+
+    `_event_stream` is wrapped only to shorten the tick — `poll_seconds`
+    is already the injectable knob its docstring describes, but the route
+    takes the default and this test needs a second tick without a
+    two-second wall-clock wait. The generator, the route, and the
+    closure are all the production ones.
+    """
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    (d / "services.json").write_text(
+        json.dumps({"services": [{"name": "web", "start": "npm run dev"}]})
+    )
+    stub = _StubSupervisor()
+
+    real_stream = api._event_stream
+    monkeypatch.setattr(
+        api,
+        "_event_stream",
+        lambda db_path, **kw: real_stream(db_path, poll_seconds=0.01, **kw),
+    )
+
+    app = api.create_app(d, supervisor=stub)
+    route = next(r for r in app.routes if getattr(r, "path", None) == "/api/events")
+
+    async def run():
+        response = await asyncio.wait_for(route.endpoint(), timeout=1.0)
+        frames = response.body_iterator
+        try:
+            await _next_frame(frames)  # tasks
+            first = await _next_frame(frames)
+            stub.state = "up"
+            second = await _next_frame(frames)
+        finally:
+            await frames.aclose()
+        return first, second
+
+    first, second = asyncio.run(run())
+
+    assert first.startswith("event: services\n")
+    assert second.startswith("event: services\n")
+    down = json.loads(json.loads(first.split("data: ", 1)[1])["token"])
+    up = json.loads(json.loads(second.split("data: ", 1)[1])["token"])
+    assert down == [["web", "down", False, None]]
+    assert up == [["web", "up", True, None]]
