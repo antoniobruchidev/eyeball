@@ -1356,6 +1356,30 @@ def test_stop_interrupts_a_running_start_and_skips_the_rest(eyeball_dir):
     assert ran_stop, "cancelling a start must still run the stop steps"
 
 
+def test_stop_in_background_still_interrupts_an_in_flight_start(eyeball_dir):
+    """`stop_in_background`'s own in-flight check (added alongside the
+    orphaning fix below) is scoped to `_stop_tasks` only, not
+    `_sequences`: a Stop that exists to interrupt a start genuinely in
+    flight must still be able to start, since interrupting a start is
+    the property Stop exists for at all. Nothing pre-populates
+    `_stop_tasks` merely because a start is running, so this must not
+    be blocked by a guard meant only to dedupe a second, overlapping
+    Stop. The direct-call shape of this same scenario is covered by
+    `test_stop_interrupts_a_running_start_and_skips_the_rest`; this is
+    the same property reached through `stop_in_background` instead.
+    """
+    service = Service(name="web", start=(Step(cmd="sleep 30"), Step(cmd="sleep 30")))
+
+    async def go(s):
+        s.start_in_background(service)
+        assert await wait_until(lambda: s.progress("web") is not None)
+        task = s.stop_in_background("web", service)
+        await task
+        return s.owned("web")
+
+    assert drive(eyeball_dir, go) is None
+
+
 def test_a_cancelled_start_leaves_no_step_running(eyeball_dir):
     service = Service(name="web", start=(Step(cmd="sleep 60"), Step(cmd="sleep 60")))
     seen = {}
@@ -1466,6 +1490,53 @@ def test_a_second_start_in_background_does_not_orphan_the_first(eyeball_dir):
         f"stop took {elapsed:.2f}s to interrupt an in-flight start — "
         f"the first start was orphaned and stop() blocked on its lock"
     )
+
+
+def test_a_second_stop_in_background_does_not_orphan_the_first(eyeball_dir):
+    """The mirror of the bug just above, on the stop side.
+    `stop_in_background` had no in-flight check either, so a second
+    Stop while declared stop steps were still running overwrote
+    `_stop_tasks[name]`, leaving the first task's subprocess untracked —
+    unreachable by `aclose()`'s own sweep (`for name in
+    self._stop_tasks: ...`), which can only ever find whatever the
+    *last* click registered, and by the second click's own caller, who
+    would believe a fresh stop had launched when the one actually
+    running was silently orphaned instead. Two Stop clicks are the
+    normal case for exactly the reason two Start clicks are: the 202
+    returns instantly and the button comes right back before the
+    sequence it launched is done.
+
+    Deliberately does not route this through `aclose()` cutting the
+    stop short mid-step, unlike
+    `test_aclose_kills_a_stop_step_still_running_in_the_background`
+    (which proves a different thing — that `aclose()` itself can find a
+    tracked stop task): that pattern leaves the owned process for
+    `aclose()` to abandon by design, which is an honest, already-
+    documented source of a delayed `ResourceWarning` at interpreter
+    shutdown (`aclose()`'s own docstring), not a bug, but not this
+    test's concern either. Letting the one, deduplicated task run to
+    genuine completion is a stronger proof anyway: `_stop_tasks` must
+    still point at something correct, not merely something structurally
+    equal.
+    """
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 30"),),
+        stop=(Step(cmd="sleep 0.3"),),
+    )
+
+    async def go(s):
+        await s.start(service)
+        first = s.stop_in_background("web", service)
+        second = s.stop_in_background("web", service)
+        assert second is first, "a second click must not create a new task"
+        assert s._stop_tasks["web"] is first, "the first task must stay tracked"
+
+        assert await wait_until(lambda: s.progress("web") is not None)
+        await first
+        return s.owned("web")
+
+    assert drive(eyeball_dir, go) is None, "the tracked stop task must have actually run"
 
 
 def test_the_start_epoch_never_walks_backwards(eyeball_dir):
@@ -1684,6 +1755,68 @@ def test_a_background_stop_that_raises_records_a_visible_failure(eyeball_dir, mo
     failure = drive(eyeball_dir, go)
 
     assert failure.phase == "stop"
+
+
+def test_a_stale_stops_exception_cannot_land_on_a_later_stops_failure(
+    eyeball_dir, monkeypatch
+):
+    """`_finish_stop`'s pop was identity-guarded against `_stop_tasks`;
+    the `_failure` write, right below it, was not — on the mistaken
+    claim in its own docstring that no live, differently-sourced
+    attempt could still be running to clobber. False the moment two
+    backgrounded stops for the same name can overlap: `stop()`'s own
+    lock release wakes a second, queued attempt *before* the first's
+    done-callback runs (the same lock-release-wakes-a-waiter-before-the-
+    callback ordering behind the start-side epoch fix, 19ecd3f), so a
+    later stop can commit — even finish successfully — before a stale
+    first one's exception is ever retrieved.
+
+    `stop_in_background`'s own in-flight guard (added alongside this
+    fix, `test_a_second_stop_in_background_does_not_orphan_the_first`)
+    closes the specific two-`stop_in_background`-calls shape the
+    reviewer reproduced this with — so this test constructs the second
+    attempt one level below that guard instead, the same way
+    `test_the_start_epoch_never_walks_backwards` exercises the epoch
+    invariant beneath `start_in_background`'s own guard: a guard whose
+    correctness depends on another guard's presence is one refactor
+    from being wrong again, and `_finish_stop`'s identity check must
+    hold on its own.
+    """
+    stale_service = Service(
+        name="web", start=(Step(cmd="sleep 30"),), stop=(Step(cmd="anything"),)
+    )
+    live_service = Service(name="web", start=(Step(cmd="sleep 30"),), stop=())
+
+    async def go(s):
+        await s.start(stale_service)
+
+        def boom(cmd, cwd, log_handle):
+            raise OSError("spawn boom")
+
+        monkeypatch.setattr(sup.sequence, "spawn", boom)
+        stale = s.stop_in_background("web", stale_service)
+
+        # A later, genuinely different stop attempt for the same name —
+        # registered into `_stop_tasks` directly, exactly what a second
+        # `stop_in_background` call used to do before its own in-flight
+        # guard existed, since testing this identity check must not
+        # depend on that guard refusing to let a second one through.
+        live = asyncio.create_task(s.stop("web", live_service))
+        s._stop_tasks["web"] = live
+        live.add_done_callback(lambda t, n="web": s._finish_stop(n, t))
+
+        assert await wait_until(lambda: live.done())
+        assert s.failure("web") is None, "the later stop succeeded"
+
+        assert await wait_until(lambda: stale.done())
+        # Whichever callback actually ran first, give the stale one
+        # every remaining chance to run before reading the final state.
+        await asyncio.sleep(0.1)
+        return s.failure("web")
+
+    failure = drive(eyeball_dir, go)
+
+    assert failure is None, "a stale stop's exception must not land on a stop that succeeded"
 
 
 def test_aclose_kills_a_stop_step_still_running_in_the_background(eyeball_dir):

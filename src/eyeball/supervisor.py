@@ -669,11 +669,36 @@ class Supervisor:
             )
 
     def stop_in_background(self, name: str, service: Service | None) -> asyncio.Task:
-        """Run stop() in the background and return at once.
+        """Run stop() in the background and return at once, or do nothing if one already is.
 
         Tracked in `_stop_tasks`, the stop-side counterpart to
         `_sequences` — see that dict's own comment in `__init__`.
+
+        Mirrors `start_in_background`'s in-flight no-op: a second Stop
+        while declared stop steps are still running used to overwrite
+        `_stop_tasks[name]`, leaving the first task's subprocess
+        untracked — invisible to `aclose()`'s own sweep, which can only
+        ever find whatever the *last* click registered, and to a later
+        `cancel_sequence`/`stop()` call reasoning about what is
+        currently in flight for `name`. Two Stop clicks are the normal
+        case for exactly the reason two Start clicks are: the 202
+        returns instantly and the button comes right back before the
+        sequence it launched is done.
+
+        Scoped to `_stop_tasks` only, deliberately not `_sequences`: a
+        Stop that exists to interrupt a start genuinely in flight must
+        still be able to start, so this must not refuse just because
+        `_sequences` has an entry for `name` — nothing pre-populates
+        `_stop_tasks` merely because a start is running. And returning
+        the existing task rather than raising means a second click
+        while stop steps are genuinely running is accepted, not wrongly
+        rejected — the same "worse than the bug" shape `start_in_background`
+        already avoids by returning its own in-flight task instead of an
+        error.
         """
+        in_flight = self._stop_tasks.get(name)
+        if in_flight is not None and not in_flight.done():
+            return in_flight
         task = asyncio.create_task(self.stop(name, service))
         self._stop_tasks[name] = task
         task.add_done_callback(lambda t, n=name: self._finish_stop(n, t))
@@ -692,14 +717,21 @@ class Supervisor:
         log line at GC, while the human is looking at a 202 and a strip
         that shows nothing wrong.
 
-        No epoch guard here unlike `_finish_start`: nothing pre-stamps
-        bookkeeping for `name` before this task's first turn the way
-        `start_in_background` does for `_phase`, so there is no
-        live, differently-sourced attempt this callback could clobber by
-        writing `_failure` a moment too late. The identity check below
-        plays the same role `_finish_start`'s does for `_sequences` —
-        only removing this task from `_stop_tasks` while it is still the
-        one registered there.
+        The identity check gates *both* actions below, not just the
+        pop. It used to gate only the pop, on the mistaken claim that no
+        live, differently-sourced attempt could still be running to
+        clobber — false the moment two backgrounded stops for the same
+        name can overlap: the first releases the per-name lock inside
+        `stop()` the instant it is done, which wakes a second, queued
+        one *before* the first's own done-callback runs (the same
+        lock-release-wakes-a-waiter-before-the-callback ordering
+        `_finish_start`'s own history documents on the start side). That
+        second stop can commit — even finish successfully — before this
+        stale callback ever fires. Without gating the `_failure` write
+        the same way the pop already is, the stale task's exception
+        would land on that live, later attempt regardless of how it
+        actually ended, surfacing a stop failure in the strip for a stop
+        that worked.
 
         `stop()`'s own step loop already records the first *step*
         failure it sees and deliberately keeps running the rest (a
@@ -708,12 +740,13 @@ class Supervisor:
         happening after a step already failed must not paper over the
         more specific record with this generic one.
         """
-        if self._stop_tasks.get(name) is task:
+        is_current = self._stop_tasks.get(name) is task
+        if is_current:
             self._stop_tasks.pop(name, None)
         if task.cancelled():
             return
         exc = task.exception()
-        if exc is not None and name not in self._failure:
+        if exc is not None and is_current and name not in self._failure:
             self._failure[name] = StepFailure(
                 phase="stop", index=0, cmd=f"{type(exc).__name__}: {exc}",
                 exit_code=None,
