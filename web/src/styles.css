@@ -194,3 +194,15 @@ body { margin: 0; background: var(--bg); color: var(--text);
   border-radius: 4px; font-family: var(--mono); font-size: 12px;
   padding: 5px 8px; overflow-x: auto; white-space: pre; }
 .service-command .link-button { margin-left: 0; }
+
+.task-pane { flex: 1; display: flex; flex-direction: column; align-items: flex-start;
+  gap: 12px; padding: 28px 20px; overflow-y: auto; min-height: 0; }
+.task-open { font-size: 15px; padding: 10px 22px; }
+.task-url { color: var(--muted); font-family: var(--mono); font-size: 12px;
+  word-break: break-all; }
+.task-meta { font-size: 13px; }
+.task-meta-label { color: var(--muted); font-size: 12px; text-transform: uppercase;
+  letter-spacing: .08em; margin: 0 0 4px; }
+.task-meta ul { list-style: none; margin: 0; padding: 0; }
+.task-meta code { font-family: var(--mono); font-size: 12px; }
+.task-origin { color: var(--muted); font-size: 12px; margin: 0; }

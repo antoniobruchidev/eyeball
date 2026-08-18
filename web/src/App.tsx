@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { ServicesStrip } from './components/ServicesStrip'
+import { TaskPane } from './components/TaskPane'
 import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
-import { frameSrc, latestVersion, nextSelection } from './lib/queue'
+import { frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import type { Config, Counts, Service, Task } from './types'
 import './styles.css'
 
@@ -186,12 +187,19 @@ export default function App() {
       <main className="stage">
         {selected && config ? (
           <>
-            <PreviewPane
-              src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
-              task={selected}
-              selectedVersion={displayedVersion}
-              onSelectVersion={setSelectedVersion}
-            />
+            {hasPreview(selected) ? (
+              <PreviewPane
+                src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
+                task={selected}
+                selectedVersion={displayedVersion}
+                onSelectVersion={setSelectedVersion}
+              />
+            ) : (
+              <TaskPane
+                src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
+                task={selected}
+              />
+            )}
             <VerdictPanel
               task={selected}
               onVerdict={handleVerdict}

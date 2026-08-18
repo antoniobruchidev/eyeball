@@ -64,9 +64,14 @@ companion hosts it, so the task points at something that always renders.
 Reach for it when:
 
 - the thing is not wired into a route yet (a component, a layout, an email)
-- the app sets `X-Frame-Options` or a `frame-ancestors` CSP, so the real
-  page cannot be shown in the dashboard's preview pane
 - reaching the page needs a login the human would have to perform first
+- the state you need shown is awkward to reach by clicking — an error page,
+  an empty state, a rare combination of data
+
+The dashboard does not frame the running app: a task with a `path` opens in
+a real browser tab, and the dashboard can start the app for you if the repo
+declares its services. A hosted preview is still framed, because it is a
+document this tool served itself.
 
 Write one self-contained document: inline your CSS and JS. External
 stylesheets, fonts and scripts from a CDN will load, but **the document
