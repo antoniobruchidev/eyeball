@@ -73,6 +73,17 @@ async def terminate_group(proc: subprocess.Popen, grace: float = KILL_GRACE_SECO
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
+        # `poll()` before returning, like every other exit path here.
+        # ProcessLookupError means the step exited in the window between
+        # the check above and this signal — a genuine race, not a rarity,
+        # since the check exists precisely because steps end on their own
+        # — and returning without polling drops the `Popen` with
+        # `returncode is None`: an unreaped zombie, and a ResourceWarning
+        # at GC that this project's filters turn into a failure of
+        # whatever test happens to run next. Harmless in the
+        # PermissionError case, where poll() simply finds it still
+        # running.
+        proc.poll()
         return
 
     deadline = asyncio.get_running_loop().time() + grace

@@ -97,11 +97,15 @@ and the commands to run it by hand. Status comes from an HTTP probe of
 `url` — anything answering, including a 500, counts as up, because an app
 that is up and broken is the thing you are about to look at.
 
-Steps run in order and each must succeed before the next. The last start
-step is the only one allowed to keep running: a foreground dev server stays
-alive and eyeball holds it, while a command like `docker compose up -d`
-returns and the probe decides when the service is up. A last step that exits
-zero is success, not a crash.
+Start steps run in order and each must succeed before the next: one that
+fails aborts the sequence, and nothing already done is undone, because
+eyeball never reverses something it was not told how to reverse. Stop steps
+run in order too, but a failing one does **not** abort the rest — the point
+of a stop is to get the service down, and a later step may still manage it.
+The last start step is the only one allowed to keep running: a foreground
+dev server stays alive and eyeball holds it, while a command like
+`docker compose up -d` returns and the probe decides when the service is up.
+A last step that exits zero is success, not a crash.
 
 Services are started detached and survive `eyeball serve` restarting: the
 buttons keep working, because eyeball re-adopts them by pid **and** by
@@ -119,7 +123,8 @@ Eyeball signals only processes it started itself. It will, though, *stop*
 services it did not start: if the repo declares stop steps, clicking Stop
 runs them, which is the only way to stop a container and works just as well
 on something you launched in your own terminal. A service with no stop steps
-and no process of ours still hands you the command to run instead.
+and no process of ours gets no button at all: the row says to stop it where
+you started it, which is the whole of what eyeball honestly knows.
 
 When eyeball does hold a process of its own and the stop steps leave it
 alive, it escalates to killing that process's group — but only that one,

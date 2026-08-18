@@ -23,6 +23,10 @@ class StubSupervisor:
         self.stopped = []
         self.cancelled = []
         self.owned_names = set()
+        # What a sequence of eyeball's own is doing right now, per name —
+        # the third thing `stop_service` counts as something to do,
+        # alongside a pid we hold and declared stop steps.
+        self.phases = {}
         self.logs = ""
         self.tail_lines = None
 
@@ -31,6 +35,9 @@ class StubSupervisor:
 
     def owned(self, name):
         return name if name in self.owned_names else None
+
+    def phase(self, name):
+        return self.phases.get(name)
 
     def start_in_background(self, service):
         self.started.append(service)
@@ -189,6 +196,22 @@ def test_stop_conflicts_only_when_there_is_nothing_to_do(client, stub):
     assert "did not start" in response.json()["detail"]
     assert "no stop steps" in response.json()["detail"]
     assert stub.stopped == []
+
+
+def test_stop_aborts_a_sequence_in_flight_even_with_nothing_else_to_do(client, stub):
+    """Mid-start a service is not owned yet — the last step, the one
+    eyeball goes on to hold, has not spawned — so on the ownership test
+    alone a start still running its migrations answers 409 for a service
+    that declares no stop steps, and the one thing Stop most needs to
+    abort is the one thing it cannot. The strip offers Stop for the whole
+    duration of a sequence precisely so aborting is reachable.
+    """
+    stub.phases["worker"] = "start"
+
+    response = client.post("/api/services/worker/stop")
+
+    assert response.status_code == 202
+    assert [name for name, _ in stub.stopped] == ["worker"]
 
 
 def test_the_row_carries_the_whole_sequence(client):

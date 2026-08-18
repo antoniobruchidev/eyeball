@@ -56,10 +56,17 @@ export interface StepProgress { index: number; total: number; cmd: string }
 
 export interface StepFailure {
   phase: SequencePhase
+  /** 0 means no step failed — see `error`. Real step numbers start at 1. */
   index: number
   cmd: string
   /** Null means the step was killed at its timeout, so it produced none. */
   exit_code: number | null
+  /** Set only when the sequence itself failed outside any step (a spawn the
+   *  kernel refused, a log directory that could not be created). Then
+   *  `index` is 0, `cmd` is empty, `exit_code` is null for want of a step to
+   *  have produced one, and this text — the exception — is the only account
+   *  of what happened that reaches the human at all. */
+  error: string | null
 }
 
 export interface Service {

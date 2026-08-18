@@ -387,17 +387,34 @@ def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
         The ownership check is no longer the whole rule. A container-backed
         service is stopped by its command and eyeball owns no pid at all —
         so the refusal is now narrower and more honest: 409 only when there
-        is genuinely nothing to do, meaning we hold no pid AND the repo
-        declared no way to stop it. Signalling is still confined to a pid we
+        is genuinely nothing to do. Signalling is still confined to a pid we
         spawned ourselves.
+
+        Three things count as something to do, and the third is easy to
+        miss: a sequence of eyeball's own still in flight. Mid-start a
+        service is not owned yet — the last step, the one eyeball holds,
+        has not spawned — so a start that is still running its migrations
+        would answer 409 on the ownership test alone, and Stop would be
+        unable to abort the one thing Stop most needs to abort. The strip
+        offers Stop for the whole duration of a sequence precisely so that
+        abort is reachable; refusing it here would put the error banner
+        back in its place.
 
         Ordering trap, documented rather than fixed in this pass:
         `_require_service` runs FIRST, so a service deleted from
         `services.json` while eyeball was running it answers 404, not
-        "stopped".
+        "stopped". Eyeball is then holding a live detached process with
+        no UI left to stop it — the service has no row in the strip
+        either, since the strip lists what is declared. Recovering means
+        putting the entry back in `services.json` and clicking Stop, or
+        killing it by hand.
         """
         service = _require_service(name)
-        if supervisor.owned(name) is None and not service.stop:
+        if (
+            supervisor.owned(name) is None
+            and not service.stop
+            and supervisor.phase(name) is None
+        ):
             raise Conflict(
                 f"eyeball did not start {name!r} and no stop steps are "
                 f"declared for it, so there is nothing it can do — stop it "

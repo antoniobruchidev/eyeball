@@ -143,6 +143,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .service-row-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .service-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-toggle { font-size: 13px; padding: 4px 12px; }
+.service-hand-off { color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none;
   background: var(--muted); }

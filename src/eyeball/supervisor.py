@@ -75,17 +75,35 @@ class StepProgress:
 
 @dataclass(frozen=True)
 class StepFailure:
-    """The first step that failed in the most recent sequence.
+    """What went wrong in the most recent sequence — a step, or the sequence itself.
 
-    `exit_code is None` means the step was killed at its timeout rather
-    than finishing — there is no status the command produced, and
-    inventing one would read as its own answer.
+    Two shapes, told apart by `error`:
+
+    `error is None` is the ordinary one: `index` is the 1-based number of
+    the first step that failed and `cmd` is what it ran. `exit_code is
+    None` then means the step was killed at its timeout rather than
+    finishing — there is no status the command produced, and inventing
+    one would read as its own answer.
+
+    `error` set is the other: the sequence raised outside any step —
+    `logs_dir.mkdir` on a full disk, `sequence.spawn` refused by the
+    kernel, the empty-start-steps guard — so no step failed and none can
+    be named. `index` is 0 (real step numbers start at 1), `cmd` is
+    empty, and `error` carries the exception text, which is the only
+    evidence of it that exists anywhere the human can reach: a
+    backgrounded task's exception has no caller left to raise to. It is
+    deliberately NOT folded into the `exit_code is None` case above: a
+    reader who cannot tell "we killed it at its timeout" from "this
+    never ran at all" is told the wrong thing, and the dashboard was
+    rendering exactly that — `step 0 of 3 timed out` for a
+    `PermissionError`.
     """
 
     phase: str
     index: int
     cmd: str
     exit_code: int | None
+    error: str | None = None
 
 
 def _now() -> str:
@@ -145,7 +163,13 @@ def fingerprint(status: list[dict]) -> str:
                 r["name"], r["state"], r["ours"], r["exit_code"],
                 r["phase"],
                 None if r["step"] is None else r["step"]["index"],
-                None if r["failure"] is None else r["failure"]["exit_code"],
+                # `error` as well as the code: a sequence that raised has
+                # no exit code to report (StepFailure's second shape), so
+                # on the code alone a stop that blew up is
+                # indistinguishable from no failure at all, and the strip
+                # would never be told to render it.
+                None if r["failure"] is None
+                else [r["failure"]["exit_code"], r["failure"].get("error")],
             ]
             for r in status
         ],
@@ -265,15 +289,24 @@ class Supervisor:
         self._progress: dict[str, StepProgress] = {}
         self._failure: dict[str, StepFailure] = {}
         self._sequences: dict[str, asyncio.Task] = {}
-        # A per-name attempt counter, bumped every time `start()` commits
-        # to running a service — whether it was reached through
-        # `start_in_background`'s task or through a caller `await`ing
-        # `start()` directly. `_finish_start`'s identity guard against
-        # `_sequences` only ever catches a newer *background* start,
-        # because a direct call never touches `_sequences` at all; this
-        # is the guard that also catches a newer *direct* one. See
-        # `_finish_start`'s own docstring for the failure shape.
-        self._start_epoch: dict[str, int] = {}
+        # ONE per-name attempt counter covering both kinds of sequence,
+        # bumped every time `start()` or `stop()` commits to running one
+        # — whether reached through a `*_in_background` task or through a
+        # caller `await`ing the coroutine directly. Both done-callbacks
+        # compare against it to decide whether they still speak for the
+        # live attempt on this name.
+        #
+        # Shared rather than one counter per kind, because the two kinds
+        # supersede each other: a Stop clicked during a start makes that
+        # start stale, and a Start clicked during a stop makes that stop
+        # stale. Two per-kind guards — an epoch counted only over starts,
+        # task identity within `_stop_tasks` — each saw only their own
+        # kind, so a stale attempt's exception landed on the live attempt
+        # of the *other* kind. That lands late by construction: both
+        # `start()` and `stop()` clear `_failure` on the way in, so the
+        # stale write arrives after the live attempt cleared it and is
+        # the one the human ends up reading.
+        self._attempt: dict[str, int] = {}
         # The stop-side counterpart to `_sequences`. Without it, a
         # `stop_in_background` task is invisible to `aclose()`: a
         # declared stop step is an arbitrary command, same as a start
@@ -506,40 +539,41 @@ class Supervisor:
 
         self._exit_codes.pop(name, None)
 
-    def _next_start_epoch(self, name: str) -> int:
-        """Mint a fresh epoch for `name`, strictly greater than any minted so far.
+    def _next_attempt(self, name: str) -> int:
+        """Mint a fresh attempt number for `name`, greater than any minted so far.
 
         Called only from spots that have not yet committed to running a
-        sequence (`start_in_background`'s synchronous pre-stamp, and
-        `start()`'s own commit point when nothing pre-stamped it) — so
-        "current plus one" is always the right next number here. See
-        `_reaffirm_start_epoch` for the other half of the pair, used
-        where a number was already minted earlier and must not be re-
-        minted.
+        sequence (`start_in_background`/`stop_in_background`'s
+        synchronous pre-stamp, and `start()`/`stop()`'s own commit point
+        when nothing pre-stamped it) — so "current plus one" is always
+        the right next number here. See `_reaffirm_attempt` for the
+        other half of the pair, used where a number was already minted
+        earlier and must not be re-minted.
         """
-        epoch = self._start_epoch.get(name, 0) + 1
-        self._start_epoch[name] = epoch
-        return epoch
+        attempt = self._attempt.get(name, 0) + 1
+        self._attempt[name] = attempt
+        return attempt
 
-    def _reaffirm_start_epoch(self, name: str, epoch: int) -> None:
-        """Record `epoch` as current for `name`, but never move the counter backwards.
+    def _reaffirm_attempt(self, name: str, attempt: int) -> None:
+        """Record `attempt` as current for `name`, but never move the counter backwards.
 
         `start_in_background` mints a number synchronously, before its
         task has even had a first turn on the event loop; `start()`
         reaffirms that same number, unconditionally, once the task
         actually commits — and a genuine `await` gap sits between those
-        two moments. A second, later start for the same name (another
-        background click, or a direct caller) can mint and even commit
-        a *higher* number in that gap. Writing this one back over it
-        unconditionally would walk the counter backwards and let a
-        still-later attempt mint a number that collides with the one
-        already in flight — exactly the collision
-        `_finish_start`'s epoch guard exists to prevent, reopened by the
-        write meant to feed it. `max` is what keeps this monotonic
-        regardless of what else has happened to `name` in between.
+        two moments. `stop_in_background`/`stop()` are the same pair. A
+        second, later sequence for the same name — another background
+        click, a direct caller, or a stop superseding a start — can mint
+        and even commit a *higher* number in that gap. Writing this one
+        back over it unconditionally would walk the counter backwards
+        and let a still-later attempt mint a number that collides with
+        the one already in flight — exactly the collision the
+        done-callbacks' guard exists to prevent, reopened by the write
+        meant to feed it. `max` is what keeps this monotonic regardless
+        of what else has happened to `name` in between.
         """
-        if epoch > self._start_epoch.get(name, 0):
-            self._start_epoch[name] = epoch
+        if attempt > self._attempt.get(name, 0):
+            self._attempt[name] = attempt
 
     def start_in_background(self, service: Service) -> asyncio.Task | None:
         """Launch a start sequence and return at once, or do nothing if one already is.
@@ -550,7 +584,7 @@ class Supervisor:
         wrong on the one field the human is watching.
 
         Two early-outs, both returning without touching `_phase` or
-        minting an epoch:
+        minting an attempt number:
 
         A sequence already in flight for `name` (`_sequences` still holds
         a live task) returns that same task rather than creating a
@@ -578,15 +612,15 @@ class Supervisor:
         if self.owned(service.name) is not None:
             return None
         self._phase[service.name] = "start"
-        epoch = self._next_start_epoch(service.name)
-        task = asyncio.create_task(self.start(service, _epoch=epoch))
+        attempt = self._next_attempt(service.name)
+        task = asyncio.create_task(self.start(service, _attempt=attempt))
         self._sequences[service.name] = task
         task.add_done_callback(
-            lambda t, n=service.name, e=epoch: self._finish_start(n, t, e)
+            lambda t, n=service.name, a=attempt: self._finish_start(n, t, a)
         )
         return task
 
-    def _finish_start(self, name: str, task: asyncio.Task, epoch: int) -> None:
+    def _finish_start(self, name: str, task: asyncio.Task, attempt: int) -> None:
         """Release whatever `start_in_background` claimed for `name`, however the task ended.
 
         `start()`'s own `finally` only runs once its `try` is entered.
@@ -607,20 +641,28 @@ class Supervisor:
         newer attempt's bookkeeping.
 
         That guard alone used to be the whole check, and it was not
-        enough: a direct `await supervisor.start(service)` — still how
-        every caller other than the HTTP routes starts a service —
-        registers nothing in `_sequences` at all, so it never replaces
-        this task there and never trips the `is task` guard. Once the
-        routes moved to `start_in_background`, a stale background task's
-        callback and a live direct start for the same name could
-        genuinely coexist, and the stale one would clear `_phase` (or
-        write a stale `_failure`) out from under the live one. The
-        `epoch` check closes that gap: `start()` stamps every commit to
-        run — direct or background — with a fresh number, so a callback
+        enough, twice over. A direct `await supervisor.start(service)` —
+        still how every caller other than the HTTP routes starts a
+        service — registers nothing in `_sequences` at all, so it never
+        replaces this task there and never trips the `is task` guard.
+        And nothing about `_sequences`, nor about a counter kept over
+        starts alone, can see a *stop* that has since taken this name
+        over: a Stop clicked during a start is the ordinary way a start
+        stops being the live attempt, and it became the ordinary click
+        the moment the row started offering Stop for a sequence in
+        flight. Either way the stale callback would clear `_phase`, or
+        write a stale `_failure`, out from under a live attempt — and it
+        lands late by construction, because `start()` and `stop()` both
+        clear `_failure` on the way in, so the stale write is the one
+        the human ends up reading.
+
+        `attempt` closes both gaps with one number: `start()` and
+        `stop()` each stamp every commit to run — direct or background —
+        onto the same per-name counter (see `__init__`), so a callback
         whose number is not the current one belongs to an attempt that
-        something else has since superseded, background or direct, and
-        it backs off exactly like the `is task` guard already did for
-        the background-only case.
+        something else has since superseded, of either kind, and it
+        backs off exactly like the `is task` guard already did for the
+        background-start-only case.
 
         It is safe to also clear `_phase` here precisely because the
         normal path already cleared it via `start()`'s own `finally`, so
@@ -628,24 +670,25 @@ class Supervisor:
 
         The two guards are checked, and acted on, independently rather
         than as one combined bail-out. `_sequences` is popped whenever
-        this is still the registered task for `name`, epoch or no —
+        this is still the registered task for `name`, attempt or no —
         that bookkeeping is about which *task* `cancel_sequence`/
         `aclose()` should find for `name`, and it stays accurate
         regardless of which attempt currently owns `_phase`. Bailing out
-        of the whole method on a stale epoch would leave a finished
+        of the whole method on a stale attempt would leave a finished
         task sitting in `_sequences` until something else happened to
         overwrite it, and `cancel_sequence("name")` reading a `.done()`
         task there treats it as nothing being in flight.
 
         `task.exception()` is likewise always retrieved, even when the
-        epoch is stale and nothing downstream will act on it: leaving it
-        unretrieved is exactly the "Task exception was never retrieved"
-        log line at GC this method exists to prevent, epoch or no.
+        attempt is stale and nothing downstream will act on it: leaving
+        it unretrieved is exactly the "Task exception was never
+        retrieved" log line at GC this method exists to prevent,
+        attempt or no.
         """
         if self._sequences.get(name) is task:
             self._sequences.pop(name, None)
 
-        current_attempt = self._start_epoch.get(name) == epoch
+        current_attempt = self._attempt.get(name) == attempt
         if current_attempt:
             self._phase.pop(name, None)
 
@@ -658,14 +701,15 @@ class Supervisor:
             # synchronously it would surface as a 500, but backgrounded
             # it would otherwise vanish into asyncio's own "Task
             # exception was never retrieved" log line at GC while the
-            # human looks at a silent `down`. `index=0` is a sentinel —
-            # real step indices start at 1 — and `cmd` carries the
-            # exception itself, since there is no step command to report
-            # for a failure that happened outside the step loop entirely
-            # (e.g. the empty-start-steps guard, or `logs_dir.mkdir`).
+            # human looks at a silent `down`. Recorded in StepFailure's
+            # second shape — `error` set, `index` 0, `cmd` empty — since
+            # no step failed and none can be named: this happened outside
+            # the step loop entirely (the empty-start-steps guard, or
+            # `logs_dir.mkdir`). The text in `error` is the only account
+            # of it that survives, and the strip renders it verbatim.
             self._failure[name] = StepFailure(
-                phase="start", index=0, cmd=f"{type(exc).__name__}: {exc}",
-                exit_code=None,
+                phase="start", index=0, cmd="", exit_code=None,
+                error=f"{type(exc).__name__}: {exc}",
             )
 
     def stop_in_background(self, name: str, service: Service | None) -> asyncio.Task:
@@ -694,17 +738,51 @@ class Supervisor:
         while stop steps are genuinely running is accepted, not wrongly
         rejected — the same "worse than the bug" shape `start_in_background`
         already avoids by returning its own in-flight task instead of an
-        error.
+        error. That second click is not a no-op, though: it still cancels
+        any start queued behind the stop it is deduped into, which is the
+        one thing the human's click was actually asking for — see
+        `_cancel_queued_start`.
         """
         in_flight = self._stop_tasks.get(name)
         if in_flight is not None and not in_flight.done():
+            self._cancel_queued_start(name)
             return in_flight
-        task = asyncio.create_task(self.stop(name, service))
+        attempt = self._next_attempt(name)
+        task = asyncio.create_task(self.stop(name, service, _attempt=attempt))
         self._stop_tasks[name] = task
-        task.add_done_callback(lambda t, n=name: self._finish_stop(n, t))
+        task.add_done_callback(
+            lambda t, n=name, a=attempt: self._finish_stop(n, t, a)
+        )
         return task
 
-    def _finish_stop(self, name: str, task: asyncio.Task) -> None:
+    def _cancel_queued_start(self, name: str) -> None:
+        """Cancel a start sequence for `name` without waiting for it to end.
+
+        Every Stop that actually reaches `stop()` does this through
+        `cancel_sequence`, before taking the lock. A *deduped* Stop never
+        reaches `stop()` at all — it returns the stop already in flight —
+        so without this, a Start clicked while stop steps were running
+        would sit queued on the per-name lock and then bring the service
+        back up the moment that stop released it, with the human's second
+        Stop click having done nothing about it.
+
+        That was tolerable only while a second Stop was a rare click. It
+        is the normal one now that a row offers Stop for the whole
+        duration of a sequence rather than only once a service is up.
+
+        Synchronous, unlike `cancel_sequence`: that method awaits the
+        cancelled task so its *caller* can then take the per-name lock
+        safely, and this caller takes no lock — the in-flight stop it is
+        about to return already holds it. Killing the step the cancelled
+        start was waiting on, clearing its phase and popping `_sequences`
+        all belong to that task and to `_finish_start`, neither of which
+        needs anyone to await them.
+        """
+        task = self._sequences.get(name)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _finish_stop(self, name: str, task: asyncio.Task, attempt: int) -> None:
         """Pop `_stop_tasks` and retrieve a backgrounded stop's exception.
 
         The same reasoning `_finish_start`'s own docstring argues at
@@ -717,21 +795,31 @@ class Supervisor:
         log line at GC, while the human is looking at a 202 and a strip
         that shows nothing wrong.
 
-        The identity check gates *both* actions below, not just the
-        pop. It used to gate only the pop, on the mistaken claim that no
-        live, differently-sourced attempt could still be running to
-        clobber — false the moment two backgrounded stops for the same
-        name can overlap: the first releases the per-name lock inside
+        The pop is identity-guarded, for the same reason
+        `_finish_start`'s is: that bookkeeping is about which *task*
+        `aclose()` and `stop_in_background`'s own in-flight check should
+        find for `name`, and a stale callback must not remove a newer
+        stop from under them.
+
+        The `_failure` write is gated on `attempt` instead — the shared
+        per-name counter both `start()` and `stop()` bump when they
+        commit (see `__init__`). Identity within `_stop_tasks` used to
+        be the whole guard here, and it can only ever see another
+        *stop*. It cannot see a live *start*, which is the interleaving
+        the dashboard now produces routinely: a Stop and a Start clicked
+        moments apart leave a start genuinely running while this stop's
+        exception surfaces, and `start()` cleared `_failure` on its way
+        in — so the stale write lands after that and is the one the
+        human reads, as a stop failure on a service that is, factually,
+        mid-start. `attempt` sees both kinds.
+
+        Superseding by another stop is still covered, and by the same
+        number: the first stop releases the per-name lock inside
         `stop()` the instant it is done, which wakes a second, queued
         one *before* the first's own done-callback runs (the same
         lock-release-wakes-a-waiter-before-the-callback ordering
-        `_finish_start`'s own history documents on the start side). That
-        second stop can commit — even finish successfully — before this
-        stale callback ever fires. Without gating the `_failure` write
-        the same way the pop already is, the stale task's exception
-        would land on that live, later attempt regardless of how it
-        actually ended, surfacing a stop failure in the strip for a stop
-        that worked.
+        `_finish_start`'s own history documents on the start side), and
+        that second stop bumps the counter when it commits.
 
         `stop()`'s own step loop already records the first *step*
         failure it sees and deliberately keeps running the rest (a
@@ -740,16 +828,21 @@ class Supervisor:
         happening after a step already failed must not paper over the
         more specific record with this generic one.
         """
-        is_current = self._stop_tasks.get(name) is task
-        if is_current:
+        if self._stop_tasks.get(name) is task:
             self._stop_tasks.pop(name, None)
         if task.cancelled():
             return
         exc = task.exception()
-        if exc is not None and is_current and name not in self._failure:
+        if (
+            exc is not None
+            and self._attempt.get(name) == attempt
+            and name not in self._failure
+        ):
+            # StepFailure's second shape — see `_finish_start` for why
+            # the exception goes in `error` rather than posing as a step.
             self._failure[name] = StepFailure(
-                phase="stop", index=0, cmd=f"{type(exc).__name__}: {exc}",
-                exit_code=None,
+                phase="stop", index=0, cmd="", exit_code=None,
+                error=f"{type(exc).__name__}: {exc}",
             )
 
     async def cancel_sequence(self, name: str) -> None:
@@ -781,18 +874,19 @@ class Supervisor:
         except asyncio.CancelledError:
             pass
 
-    async def start(self, service: Service, *, _epoch: int | None = None) -> None:
+    async def start(self, service: Service, *, _attempt: int | None = None) -> None:
         """Spawn the service, or do nothing if it is already ours and alive.
 
         A no-op rather than an error, because the thing that produces a
         second start is a human double-clicking one button.
 
-        `_epoch` is private, `start_in_background`-only plumbing: it
-        passes the number it already stamped into `_start_epoch` so this
-        call reaffirms that same number rather than minting a second one
-        for the one logical attempt a background start represents. A
-        direct caller never supplies it, so this call mints its own — see
-        `_finish_start`'s docstring for what that number protects.
+        `_attempt` is private, `start_in_background`-only plumbing: it
+        passes the number it already stamped onto the shared per-name
+        attempt counter so this call reaffirms that same number rather
+        than minting a second one for the one logical attempt a
+        background start represents. A direct caller never supplies it,
+        so this call mints its own — see `_finish_start`'s docstring for
+        what that number protects.
         """
         async with self._lock(service.name):
             if self.owned(service.name) is not None:
@@ -815,10 +909,10 @@ class Supervisor:
             # matters.
             self._failure.pop(service.name, None)
             self._phase[service.name] = "start"
-            if _epoch is None:
-                self._next_start_epoch(service.name)
+            if _attempt is None:
+                self._next_attempt(service.name)
             else:
-                self._reaffirm_start_epoch(service.name, _epoch)
+                self._reaffirm_attempt(service.name, _attempt)
             try:
                 if not service.start:
                     # services.load() rejects an empty "start" outright, so
@@ -959,7 +1053,9 @@ class Supervisor:
         self._exit_codes[name] = code
         self._procs.pop(name, None)
 
-    async def stop(self, name: str, service: Service | None = None) -> None:
+    async def stop(
+        self, name: str, service: Service | None = None, *, _attempt: int | None = None
+    ) -> None:
         """Run the declared stop steps, then SIGTERM the group and SIGKILL what is left of it.
 
         The group, not the process: `npm run dev` is a shell that spawns
@@ -974,13 +1070,42 @@ class Supervisor:
         wrong. If we hold no pid there is nothing to escalate to, and the
         stop steps' exit codes are the answer the human needs, not a
         reason to start signalling something we did not start.
+
+        `_attempt` is private, `stop_in_background`-only plumbing, and
+        the exact mirror of `start()`'s: the number that call already
+        stamped onto the shared per-name attempt counter, reaffirmed
+        here rather than re-minted. A direct caller never supplies it,
+        so this call mints its own — see `_finish_start`'s docstring for
+        what that number protects.
         """
         # Before the lock, deliberately: a start sequence holds this
         # service's lock for its whole duration, so a stop that merely
         # waited for it would block for as long as the start takes.
         await self.cancel_sequence(name)
         async with self._lock(name):
+            # A stop is a new sequence, so it takes this name over the
+            # way a start does. The attempt counter moves, which is what
+            # makes any earlier attempt's done-callback stale (see
+            # `_finish_start`); the previous verdict is cleared, because
+            # the rule is that a failure is cleared when the next
+            # sequence of ANY kind begins, and a stop that succeeds must
+            # not leave the strip still reading `exited` off the start
+            # that failed before it; and any phase a superseded start
+            # left behind stops reading as live.
+            #
+            # `_phase` is popped here rather than only in the `finally`
+            # below because that `finally` belongs to the declared-steps
+            # branch: a stop with no steps of its own never sets a phase,
+            # so it would never clear one either — and the start it just
+            # cancelled before that start's first turn on the loop never
+            # ran the `finally` that would have cleared it, leaving
+            # "start" pinned forever on a stopped service.
+            if _attempt is None:
+                self._next_attempt(name)
+            else:
+                self._reaffirm_attempt(name, _attempt)
             self._failure.pop(name, None)
+            self._phase.pop(name, None)
             if service is not None and service.stop:
                 self._phase[name] = "stop"
                 total = len(service.stop)
@@ -1036,7 +1161,17 @@ class Supervisor:
 
             try:
                 os.killpg(record.pgid, signal.SIGTERM)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
+                # The same pair `sequence.terminate_group` catches, and
+                # for the same reason: one idiom for one job. Lookup is
+                # the ordinary case (it exited between the ownership
+                # check and here) and permission the rare one (a service
+                # that changed uid, so nothing we send it will ever land
+                # again). Both mean the same thing here — this pid is no
+                # longer something eyeball can act on — and the answer to
+                # both is to stop claiming it, rather than to escape this
+                # coroutine as a background task's exception and surface
+                # as a stop failure through `_finish_stop`.
                 await self._settle_reaper(name)
                 self._forget(name)
                 return
@@ -1052,7 +1187,7 @@ class Supervisor:
                 # grandchild that ignored SIGTERM keeps the group alive,
                 # and it is the one still holding the port.
                 os.killpg(record.pgid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
 
             # Settle rather than polling proc.poll() directly here: both
@@ -1158,14 +1293,31 @@ class Supervisor:
                 ),
                 "failure": (
                     {"phase": failure.phase, "index": failure.index,
-                     "cmd": failure.cmd, "exit_code": failure.exit_code}
+                     "cmd": failure.cmd, "exit_code": failure.exit_code,
+                     "error": failure.error}
                     if failure else None
                 ),
             })
         return rows
 
     async def aclose(self) -> None:
-        """Cancel every pending reaper. Does not stop anything.
+        """Cancel every pending reaper, and every sequence still in flight.
+
+        It stops one thing, and only this one: a sequence — a start or a
+        stop — that is still running a step of its own. Cancelling those
+        tasks propagates into `sequence.wait_for`, which kills the step's
+        process group, so a `docker compose down` caught mid-run is
+        signalled by this method. That is the narrow, deliberate
+        exception to "eyeball signals only what it spawned": a step
+        process is one this Supervisor spawned moments ago and is still
+        holding open, and leaving it running would outlive the loop that
+        was supposed to own it.
+
+        What this method never signals is the service itself — the final
+        start step's process group, the thing eyeball owns and the human
+        is using. A stop cut off here therefore genuinely never finished
+        stopping it, which is the intended outcome: teardown must not
+        kill a service nobody asked to stop.
 
         Nothing in production calls this. It is an affordance for tests
         and for embedders: a suite that builds a Supervisor per test needs
@@ -1185,9 +1337,9 @@ class Supervisor:
         cancelling drops this Supervisor's own reference to it, and once
         this Supervisor itself is dropped, letting the *last* reference
         to a still-running `Popen` disappear is exactly what raises the
-        ResourceWarnings `_left_running`'s docstring describes. This only
-        settles our own bookkeeping so the loop closes without pending
-        tasks — it never signals anything.
+        ResourceWarnings `_left_running`'s docstring describes. Reapers
+        are only bookkeeping: cancelling one signals nothing, and the
+        service it was watching keeps running.
 
         One honest residual: `_left_running` protects against the warning
         firing *during* the process's life, the moment this Supervisor's

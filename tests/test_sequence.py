@@ -135,3 +135,34 @@ def test_terminate_group_is_a_no_op_on_a_finished_step(tmp_path, log):
         await seq.terminate_group(proc)   # must not raise
 
     asyncio.run(go())
+
+
+def test_a_step_that_ends_as_we_signal_it_is_still_reaped(tmp_path, log, monkeypatch):
+    """The early return on a failed `killpg` used to skip the `proc.poll()`
+    every other exit path here performs.
+
+    ProcessLookupError on that call is a genuine race, not a rarity: the
+    check above it exists precisely because steps end on their own, and one
+    that ends in the window between the check and the signal takes this
+    branch. Returning without polling drops the `Popen` with `returncode is
+    None` — an unreaped child, and a ResourceWarning at GC which this
+    project's filters turn into a failure of whatever test happens to run
+    next, far from the cause.
+
+    Forced rather than raced: `killpg` is stubbed to stall long enough for
+    the step to exit on its own before it reports the pid as gone.
+    """
+    async def go():
+        proc = seq.spawn("sleep 0.05", tmp_path, log)
+
+        def killpg(pgid, sig):
+            time.sleep(0.3)  # the step exits inside this window
+            raise ProcessLookupError(3, "No such process")
+
+        monkeypatch.setattr(seq.os, "killpg", killpg)
+        await seq.terminate_group(proc)
+        return proc.returncode
+
+    assert asyncio.run(go()) is not None, (
+        "a step we could not signal was dropped without being reaped"
+    )

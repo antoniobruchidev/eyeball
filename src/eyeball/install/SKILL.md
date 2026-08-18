@@ -119,17 +119,21 @@ directory. Write `.eyeball/services.json`:
       ]
     }
 
-`name` and a non-empty `start` are required. Steps run in order and each
-must succeed before the next begins; a step's `cwd` defaults to the
-service's, and may be absolute, which is how a step in another repository
-is expressed. The **last** start step is the one that may keep running — a
-dev server that stays in the foreground, or a command like
-`docker compose up -d` that returns and leaves the container serving.
-Either works, and you do not declare which.
+`name` and a non-empty `start` are required. Start steps run in order and
+each must succeed before the next begins — one that fails aborts the rest of
+the sequence. A step's `cwd` defaults to the service's, and may be absolute,
+which is how a step in another repository is expressed. The **last** start
+step is the one that may keep running — a dev server that stays in the
+foreground, or a command like `docker compose up -d` that returns and leaves
+the container serving. Either works, and you do not declare which.
 
 `stop` steps **are executed** when the human clicks Stop. That is the only
 way to stop a container, and it is why a service that eyeball did not start
-can still be stopped from the dashboard.
+can still be stopped from the dashboard. They run in order, but unlike start
+steps a failing one does **not** abort the ones after it — the point is to
+get the service down, and a later step may still manage it. So order them as
+independent teardown commands, and never rely on an earlier step failing to
+hold a later one back.
 
 **Ask the human. Do not write this file from inference alone.**
 

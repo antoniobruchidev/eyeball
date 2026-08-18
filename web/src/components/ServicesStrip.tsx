@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import * as api from '../lib/api'
 import {
-  allStepCommands, failureLabel, progressLabel, statusLabel, stepCommand,
-  toggleAction, toggleLabel,
+  allStepCommands, failureLabel, HAND_OFF_NOTE, progressLabel, statusLabel,
+  stepCommand, toggleAction, toggleLabel,
 } from '../lib/services'
 import type { Service } from '../types'
 
@@ -132,22 +132,10 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
     setSelected(service.name)
     setFailure(null)
     const action = toggleAction(service)
-    if (action === 'copy-stop') {
-      const command = allStepCommands(service.stop)
-      if (!command) {
-        setFailure(
-          `${service.name} is running but eyeball did not start it, and no ` +
-          `stop command is declared. Stop it where you started it.`,
-        )
-        return
-      }
-      // Keyed `row-stop:`, not `stop:` — the instructions pane has its own
-      // Copy button for the same command, and a shared key made clicking
-      // that one relabel this service's ROW button to `Copied`, which
-      // reads as "I stopped it".
-      await copy(command, `row-stop:${service.name}`)
-      return
-    }
+    // The row renders a note instead of a button in this case, so a click
+    // cannot normally arrive here — and there is nothing to send if one
+    // does. See `toggleAction`.
+    if (action === 'none') return
     // Defense in depth alongside the `disabled` attribute on the button
     // that dispatched this: React flushes that synchronously within a
     // discrete click handler, so a second click landing before it commits
@@ -193,34 +181,43 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
       {open && !error && services.length > 0 && (
         <div className="services-body">
           <ul className="services-list">
-            {services.map(service => (
-              <li key={service.name}>
-                <button
-                  className={
-                    'service-row' +
-                    (service.name === active?.name ? ' service-row--on' : '')
-                  }
-                  onClick={() => setSelected(service.name)}
-                >
-                  <span className={`dot dot--${service.state}`} aria-hidden="true" />
-                  <span className="service-row-info">
-                    <span className="service-name">{service.name}</span>
-                    {progressLabel(service) && (
-                      <span className="service-progress">{progressLabel(service)}</span>
-                    )}
-                  </span>
-                </button>
-                <button
-                  className="button service-toggle"
-                  disabled={busy === service.name}
-                  onClick={() => toggle(service)}
-                >
-                  {copied === `row-stop:${service.name}`
-                    ? 'Copied'
-                    : toggleLabel(service)}
-                </button>
-              </li>
-            ))}
+            {services.map(service => {
+              const label = toggleLabel(service)
+              return (
+                <li key={service.name}>
+                  <button
+                    className={
+                      'service-row' +
+                      (service.name === active?.name ? ' service-row--on' : '')
+                    }
+                    onClick={() => setSelected(service.name)}
+                  >
+                    <span className={`dot dot--${service.state}`} aria-hidden="true" />
+                    <span className="service-row-info">
+                      <span className="service-name">{service.name}</span>
+                      {progressLabel(service) && (
+                        <span className="service-progress">{progressLabel(service)}</span>
+                      )}
+                    </span>
+                  </button>
+                  {/* No button at all when there is nothing eyeball can do —
+                      the guidance goes in the row itself rather than behind a
+                      click, since a button that can only apologise is worse
+                      than none. */}
+                  {label === null ? (
+                    <span className="service-hand-off">{HAND_OFF_NOTE}</span>
+                  ) : (
+                    <button
+                      className="button service-toggle"
+                      disabled={busy === service.name}
+                      onClick={() => toggle(service)}
+                    >
+                      {label}
+                    </button>
+                  )}
+                </li>
+              )
+            })}
           </ul>
 
           {active && (

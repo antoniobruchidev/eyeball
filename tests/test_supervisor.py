@@ -1075,6 +1075,9 @@ def test_a_failed_step_is_recorded_with_its_index_and_code(eyeball_dir):
     assert row["state"] == "exited"
     assert row["failure"] == {
         "phase": "start", "index": 2, "cmd": "exit 4", "exit_code": 4,
+        # None: a step reported its own answer, so nothing about this
+        # failure happened outside the step loop.
+        "error": None,
     }
     assert row["phase"] is None
     assert row["step"] is None
@@ -1436,7 +1439,7 @@ def test_starting_an_already_owned_service_is_a_no_op_that_never_touches_phase(
     backstop to clear it again.
 
     `start_in_background` now checks ownership itself, before minting an
-    epoch or setting `_phase` at all, and returns `None` without
+    attempt number or setting `_phase` at all, and returns `None` without
     creating a task: a 202 body must not claim `starting` for a service
     that is, factually, `up`. Testing that the phase never gets set in
     the first place, not just that something eventually clears it.
@@ -1539,19 +1542,20 @@ def test_a_second_stop_in_background_does_not_orphan_the_first(eyeball_dir):
     assert drive(eyeball_dir, go) is None, "the tracked stop task must have actually run"
 
 
-def test_the_start_epoch_never_walks_backwards(eyeball_dir):
-    """`_finish_start`'s epoch guard (task 6's follow-up fix,
-    19ecd3f) only protects a live attempt if the counter it reads never
-    regresses. It used to: `start()`'s commit-time write,
-    `self._start_epoch[name] = _epoch`, was unconditional, so a task
-    stamped *early* by `start_in_background`'s synchronous pre-stamp but
-    committing *late* (after real `await`s inside its own sequence)
-    could silently reset the counter down to its own, older number --
-    even after a second, later stamp had already moved it forward. The
-    very next stamp after that then collides with the still-pending
-    second attempt's number, and `_finish_start`'s guard
-    (`_start_epoch.get(name) == epoch`) cannot tell that attempt apart
-    from a third one that has genuinely superseded it.
+def test_the_attempt_counter_never_walks_backwards(eyeball_dir):
+    """Both done-callbacks' guard (task 6's follow-up fix, 19ecd3f, since
+    widened to cover starts and stops with one counter) only protects a
+    live attempt if the counter it reads never regresses. It used to:
+    `start()`'s commit-time write was unconditional, so a task stamped
+    *early* by `start_in_background`'s synchronous pre-stamp but
+    committing *late* (after real `await`s inside its own sequence) could
+    silently reset the counter down to its own, older number -- even after
+    a second, later stamp had already moved it forward. The very next
+    stamp after that then collides with the still-pending second attempt's
+    number, and the guard (`_attempt.get(name) == attempt`) cannot tell
+    that attempt apart from a third one that has genuinely superseded it.
+    `stop_in_background`/`stop()` are the same pair of stamps on the same
+    counter, so the invariant now covers both kinds.
 
     Reproduced directly against the counter's own two entry points
     rather than through `start_in_background`'s public in-flight guard
@@ -1564,20 +1568,20 @@ def test_the_start_epoch_never_walks_backwards(eyeball_dir):
     """
 
     async def go(s):
-        epoch_a = s._next_start_epoch("web")       # A stamped first
-        epoch_b = s._next_start_epoch("web")       # B stamped second
-        assert (epoch_a, epoch_b) == (1, 2)
+        attempt_a = s._next_attempt("web")         # A stamped first
+        attempt_b = s._next_attempt("web")         # B stamped second
+        assert (attempt_a, attempt_b) == (1, 2)
 
-        s._reaffirm_start_epoch("web", epoch_a)    # A commits late
-        after_a = s._start_epoch["web"]
+        s._reaffirm_attempt("web", attempt_a)      # A commits late
+        after_a = s._attempt["web"]
 
-        epoch_c = s._next_start_epoch("web")       # the next click
-        return epoch_b, after_a, epoch_c
+        attempt_c = s._next_attempt("web")         # the next click
+        return attempt_b, after_a, attempt_c
 
-    epoch_b, after_a, epoch_c = drive(eyeball_dir, go)
+    attempt_b, after_a, attempt_c = drive(eyeball_dir, go)
 
-    assert after_a == epoch_b, "A's late commit must not walk the counter back below B's"
-    assert epoch_c != epoch_b, "B and C must not collide on the same epoch"
+    assert after_a == attempt_b, "A's late commit must not walk the counter back below B's"
+    assert attempt_c != attempt_b, "B and C must not collide on the same attempt number"
 
 
 def test_a_start_cancelled_while_settling_a_reaper_does_not_pin_the_phase(
@@ -1767,20 +1771,25 @@ def test_a_stale_stops_exception_cannot_land_on_a_later_stops_failure(
     backgrounded stops for the same name can overlap: `stop()`'s own
     lock release wakes a second, queued attempt *before* the first's
     done-callback runs (the same lock-release-wakes-a-waiter-before-the-
-    callback ordering behind the start-side epoch fix, 19ecd3f), so a
+    callback ordering behind the attempt-counter fix, 19ecd3f), so a
     later stop can commit — even finish successfully — before a stale
     first one's exception is ever retrieved.
+
+    Stop-superseded-by-stop, the direction covered here, is now guarded
+    by the same shared attempt counter that covers being superseded by a
+    start (`test_a_stale_stops_exception_cannot_land_on_a_live_start`),
+    since the later stop bumps that counter when it commits.
 
     `stop_in_background`'s own in-flight guard (added alongside this
     fix, `test_a_second_stop_in_background_does_not_orphan_the_first`)
     closes the specific two-`stop_in_background`-calls shape the
     reviewer reproduced this with — so this test constructs the second
     attempt one level below that guard instead, the same way
-    `test_the_start_epoch_never_walks_backwards` exercises the epoch
-    invariant beneath `start_in_background`'s own guard: a guard whose
-    correctness depends on another guard's presence is one refactor
-    from being wrong again, and `_finish_stop`'s identity check must
-    hold on its own.
+    `test_the_attempt_counter_never_walks_backwards` exercises the
+    counter's own invariant beneath `start_in_background`'s guard: a
+    guard whose correctness depends on another guard's presence is one
+    refactor from being wrong again, and `_finish_stop` must hold this
+    on its own.
     """
     stale_service = Service(
         name="web", start=(Step(cmd="sleep 30"),), stop=(Step(cmd="anything"),)
@@ -1864,3 +1873,347 @@ def test_aclose_kills_a_stop_step_still_running_in_the_background(eyeball_dir):
 
     assert done, "aclose() returned while a backgrounded stop task was still pending"
     assert not still_alive, "aclose() left a backgrounded stop's step process running"
+
+
+def test_a_stale_starts_exception_cannot_land_on_a_live_stop(eyeball_dir, monkeypatch):
+    """The two done-callbacks used to guard only their own kind of attempt:
+    `_finish_start` against a newer *start* (an epoch counted over starts
+    alone), `_finish_stop` against a newer *stop* (identity within
+    `_stop_tasks`). Neither could see a live attempt of the other kind, and
+    both `start()` and `stop()` clear `_failure` on the way in — so a stale
+    write landed *after* the live attempt had cleared it, and was the one
+    the human ended up reading.
+
+    This is that hazard in the start-to-stop direction, driven rather than
+    raced. `sequence.spawn` is made to refuse the start's own step, so the
+    background start ends with an exception on its very first turn — before
+    the stop, created in the same tick, has committed anything. The stop
+    then commits, clears `_failure`, runs its declared step and succeeds;
+    only afterwards does the dead start's callback finally run. It used to
+    stamp `phase="start"` onto that finished, successful stop, leaving the
+    service reading `exited` for a failure that had already been superseded
+    — after the stop steps ran and worked.
+    """
+    service = Service(
+        name="web", start=(Step(cmd="sleep 30"),), stop=(Step(cmd="true"),)
+    )
+
+    async def go(s):
+        real_spawn = sup.sequence.spawn
+        spawned = []
+
+        def spawn(cmd, cwd, log_handle):
+            spawned.append(cmd)
+            if len(spawned) == 1:
+                raise PermissionError(1, "start spawn refused")
+            return real_spawn(cmd, cwd, log_handle)
+
+        monkeypatch.setattr(sup.sequence, "spawn", spawn)
+        s.start_in_background(service)
+        stop_task = s.stop_in_background("web", service)
+        await stop_task
+        # Every remaining chance for the stale start's callback to run
+        # before the state is read.
+        await asyncio.sleep(0.1)
+        [row] = await s.status([service])
+        return s.failure("web"), row["state"], spawned
+
+    failure, state, spawned = drive(eyeball_dir, go)
+
+    assert spawned == ["sleep 30", "true"], "the stop step never ran"
+    assert failure is None, (
+        f"a dead start's exception landed on a stop that succeeded: {failure}"
+    )
+    assert state != "exited", "a successful stop must not read as a crash"
+
+
+def test_a_stale_stops_exception_cannot_land_on_a_live_start(eyeball_dir, monkeypatch):
+    """The same hazard in the stop-to-start direction, and the reason one
+    counter has to cover both kinds rather than two covering one each.
+
+    `_forget` is made to raise (a full disk in `_write_state` is the
+    reachable version) so a backgrounded stop ends with an exception. A
+    Start clicked while that stop is still running its step queues on the
+    per-name lock; releasing that lock wakes the start *before* the stop's
+    own done-callback runs, so the start commits, clears `_failure` and is
+    genuinely running its first step by the time the stale exception is
+    retrieved. Guarded only by identity within `_stop_tasks` — which cannot
+    see a start at all — that exception used to land on the live start,
+    which then spent the rest of its sequence reporting
+    `failure={'phase': 'stop', ...}`: a failure line in the strip, and the
+    log pane forced open, for a start that was running fine.
+    """
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 5"), Step(cmd="sleep 30")),
+        stop=(Step(cmd="sleep 0.3"),),
+    )
+
+    def full_disk(self, name):
+        raise OSError(28, "No space left on device")
+
+    async def go(s):
+        monkeypatch.setattr(sup.Supervisor, "_forget", full_disk)
+        stop_task = s.stop_in_background("web", service)
+        assert await wait_until(lambda: s.progress("web") is not None), (
+            "the stop step never started"
+        )
+
+        assert s.start_in_background(service) is not None
+        assert await wait_until(lambda: stop_task.done())
+        # True only once the start has actually committed and reached its
+        # own first step, which is the whole window this test is about.
+        assert await wait_until(
+            lambda: (p := s.progress("web")) is not None and p.cmd == "sleep 5"
+        ), "the start never got the lock the stop was holding"
+        await asyncio.sleep(0.1)  # every chance for the stale callback
+
+        [row] = await s.status([service])
+        failure = s.failure("web")
+        await s.cancel_sequence("web")
+        return failure, row["failure"]
+
+    failure, row_failure = drive(eyeball_dir, go)
+
+    assert failure is None, (
+        f"a dead stop's exception landed on a live start: {failure}"
+    )
+    assert row_failure is None, "the strip would render that as a failure line"
+
+
+def test_a_sequence_that_raises_is_recorded_as_itself_not_as_a_step(eyeball_dir):
+    """A raise outside the step loop has no step to name and no exit code.
+
+    It used to be recorded as `index=0, exit_code=None` with the exception
+    text hidden in `cmd` — but `exit_code is None` is documented, in both
+    this module and the dashboard's own types, to mean "killed at its
+    timeout", so the strip rendered a `PermissionError` as `step 0 of 3
+    timed out`: a step number that does not exist, a cause that is wrong,
+    and the one piece of evidence that existed shown nowhere at all.
+    `error` says which shape this is, and carries the text as far as the
+    row the strip renders from.
+    """
+    service = Service(name="web", start=())
+
+    async def go(s):
+        s.start_in_background(service)
+        assert await wait_until(lambda: s.failure("web") is not None)
+        [row] = await s.status([service])
+        return s.failure("web"), row["failure"]
+
+    failure, row_failure = drive(eyeball_dir, go)
+
+    assert failure.index == 0, "there is no step 0 — the sequence itself failed"
+    assert failure.cmd == "", "no step ran, so no command can be named"
+    assert failure.exit_code is None
+    assert "ValueError" in failure.error and "no start steps" in failure.error
+    assert row_failure["error"] == failure.error, (
+        "the exception must reach the row the strip renders, or the human "
+        "is told a step timed out and shown no reason"
+    )
+
+
+def test_a_start_clicked_during_a_cancel_finds_the_sequence_still_in_flight(eyeball_dir):
+    """`cancel_sequence` peeks `_sequences`; it must not pop.
+
+    Popping there and keeping the `await` passes every other test in this
+    suite, and reopens the orphaned-start bug verbatim: a Start clicked
+    while a cancel is in flight — the ordinary shape now that Stop is
+    offered throughout a sequence and both routes answer 202 instantly —
+    finds `_sequences` empty, believes nothing is running, and creates a
+    second task. The first one keeps running with nothing pointing at it,
+    so the next Stop cancels the wrong task and then blocks on the lock the
+    orphan still holds.
+
+    The removal is left to `_finish_start`'s own identity-guarded pop for a
+    second reason: two callers cancelling the same start concurrently must
+    both find the same task and both await its actual end, rather than the
+    second finding nothing and returning as if there were nothing left to
+    wait for.
+    """
+    service = Service(name="web", start=(Step(cmd="sleep 30"), Step(cmd="sleep 30")))
+
+    async def go(s):
+        first = s.start_in_background(service)
+        assert await wait_until(lambda: s.progress("web") is not None)
+
+        cancelling = asyncio.create_task(s.cancel_sequence("web"))
+        # One turn is enough to run cancel_sequence up to its own `await
+        # task`: the cancellation is issued, and the task it belongs to is
+        # still finishing off the step it was waiting on.
+        await asyncio.sleep(0)
+        assert not first.done(), "the test never caught the cancel in flight"
+
+        second = s.start_in_background(service)
+        await cancelling
+        return first, second
+
+    first, second = drive(eyeball_dir, go)
+
+    assert second is first, (
+        "a Start clicked during a cancel created a second sequence task and "
+        "orphaned the one being cancelled"
+    )
+
+
+def test_a_stop_clears_the_failure_the_previous_start_left(eyeball_dir):
+    """A failure is cleared when the next sequence of ANY kind begins.
+
+    The start half of that rule has a test of its own
+    (`test_a_failure_is_cleared_by_the_next_start`); the stop half had
+    none, and deleting `stop()`'s own `_failure.pop` passed the entire
+    suite. What it costs: a service whose start failed, then was stopped
+    successfully, keeps reading `exited` off the failure of a sequence that
+    is over — `status()` resolves a start-phase failure to `exited` ahead
+    of everything except the probe — and the strip goes on forcing the log
+    pane open for it.
+    """
+    service = Service(
+        name="web",
+        start=(Step(cmd="false"), Step(cmd="sleep 30")),
+        stop=(Step(cmd="true"),),
+    )
+
+    async def go(s):
+        await s.start(service)
+        assert s.failure("web") is not None, "the failing setup step was not recorded"
+        await s.stop("web", service)
+        [row] = await s.status([service])
+        return s.failure("web"), row["state"]
+
+    failure, state = drive(eyeball_dir, go)
+
+    assert failure is None, "the stop that succeeded left the old verdict standing"
+    assert state == "down", "a stopped service must not read as a crash"
+
+
+def test_a_steps_own_directory_reaches_the_api_row(eyeball_dir):
+    """`_step_row` computes each step's `cwd_abs` with `step_cwd`, not the
+    service's own `resolved_cwd` — the cross-repo capability this whole
+    feature exists for.
+
+    Swapping the two passes everything else: `test_api_services.py`'s stub
+    reimplements the rule rather than exercising it, `services.test.ts`
+    hand-writes `cwd_abs` values, and every other supervisor test uses
+    steps that declare no `cwd` of their own, for which the two functions
+    agree by definition. What the swap silently deletes is the per-step
+    override, so every copy button in the dashboard would paste a `cd` into
+    the wrong repository.
+    """
+    (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
+    (eyeball_dir.parent / "infra").mkdir()
+    service = Service(
+        name="web",
+        cwd="apps/web",
+        start=(Step(cmd="docker compose up -d db", cwd="infra"),
+               Step(cmd="npm run dev")),
+        stop=(Step(cmd="docker compose down", cwd="infra"),),
+    )
+
+    async def go(s):
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+    service_dir = str((eyeball_dir.parent / "apps" / "web").resolve())
+    infra_dir = str((eyeball_dir.parent / "infra").resolve())
+
+    assert row["cwd_abs"] == service_dir
+    assert row["start"][0]["cwd_abs"] == infra_dir, (
+        "a step's own cwd was dropped in favour of the service's"
+    )
+    assert row["start"][1]["cwd_abs"] == service_dir, (
+        "a step that declares no cwd inherits the service's, not the repo root"
+    )
+    assert row["stop"][0]["cwd_abs"] == infra_dir
+
+
+def test_a_deduped_stop_still_cancels_a_start_queued_behind_it(eyeball_dir):
+    """A second Stop is deduped into the stop already in flight — and used
+    to return before doing anything about a Start queued behind it.
+
+    The queued start is waiting on the per-name lock the stop holds, so the
+    moment the stop releases it the service comes straight back up, with
+    the human's second Stop click having done nothing at all. That was
+    tolerable while Stop-during-a-sequence was a rare click; it is the
+    normal one now that the row offers Stop for the whole duration of a
+    sequence, which is exactly when a stray Start is most likely to have
+    been clicked.
+    """
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 30"), Step(cmd="sleep 30")),
+        stop=(Step(cmd="sleep 0.5"),),
+    )
+
+    async def go(s):
+        s.start_in_background(service)
+        assert await wait_until(lambda: s.progress("web") is not None)
+
+        stopping = s.stop_in_background("web", service)
+        # Waits out the stop's own cancel of the start, so the Start below
+        # is a genuinely new sequence rather than the in-flight one handed
+        # back by `start_in_background`'s own dedupe.
+        assert await wait_until(lambda: s.phase("web") == "stop")
+
+        queued = s.start_in_background(service)
+        assert queued is not None, "the queued Start was never created"
+        again = s.stop_in_background("web", service)
+        assert again is stopping, "the second Stop must not create a second stop"
+
+        await stopping
+        # Long enough for the queued start to have taken the lock and run
+        # its first step, had it survived.
+        await asyncio.sleep(0.3)
+        result = queued.done(), s.phase("web"), _running_steps(s), s.owned("web")
+        await s.cancel_sequence("web")
+        return result
+
+    done, phase, running, owned = drive(eyeball_dir, go)
+
+    assert done, "the queued start is still pending — the Stop never reached it"
+    assert phase is None, f"a sequence is still in flight after Stop: {phase}"
+    assert not running, "the queued start ran a step after the human clicked Stop"
+    assert owned is None, "the service came back up after the human clicked Stop"
+
+
+def test_stop_survives_a_group_it_is_not_allowed_to_signal(eyeball_dir, monkeypatch):
+    """`stop()` caught only `ProcessLookupError` around its `killpg` calls,
+    while `sequence.terminate_group` catches `(ProcessLookupError,
+    PermissionError)` — two idioms for one job. EPERM is the reachable
+    difference: a service that changed uid can no longer be signalled by
+    the process that spawned it, and the error escaped `stop()` as a
+    background task's exception, which then fed straight into the stale-
+    failure hazard the two tests above cover.
+
+    Both mean the same thing to this method — this pid is not something
+    eyeball can act on any more — so both stop claiming it rather than
+    raising.
+    """
+    service = svc()
+
+    async def go(s):
+        await s.start(service)
+        proc = s._procs["web"]
+        real_killpg = os.killpg
+        signals = []
+
+        def killpg(pgid, sig):
+            signals.append(sig)
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(sup.os, "killpg", killpg)
+        await s.stop("web", service)  # must not raise
+        result = s.owned("web") is None, signals
+
+        # Nothing else will ever kill this child: stop() has forgotten it
+        # by design, and aclose() deliberately leaves what it does not own.
+        monkeypatch.undo()
+        real_killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        return result
+
+    forgotten, signals = drive(eyeball_dir, go)
+
+    assert signals == [signal.SIGTERM], "stop() never got as far as signalling"
+    assert forgotten, "a pid eyeball can no longer signal must not stay claimed"
