@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+import signal
 import subprocess
 import time
 
@@ -419,3 +421,95 @@ def test_aclose_leaves_a_still_running_service_running_without_warning(eyeball_d
     stop_via_a_fresh_supervisor()
 
     assert not alive(pid)
+
+
+def test_stop_returns_promptly_when_the_signature_does_not_match_a_live_child(
+    eyeball_dir, monkeypatch
+):
+    """A signature that never matches — as if the lookup start() itself
+    used to record it had failed, and the `or ""` in start() stored an
+    empty string — must not turn stop() into an unbounded wait. owned()
+    correctly refuses to touch a process it cannot verify; _settle_reaper
+    must not then hang awaiting that very process's own reaper just to
+    find out whether it is safe to leave alone.
+    """
+    service = Service(name="web", start="sleep 30")
+    real_signature = sup.process_signature
+
+    def broken_once(pid):
+        # Only the recording at start() time is corrupted — restore the
+        # real lookup immediately, so everything stop() itself checks
+        # afterward (e.g. via owned()) reflects the process's true,
+        # ordinary signature. That the two never match is the point.
+        monkeypatch.setattr(sup, "process_signature", real_signature)
+        return None
+
+    async def go(s):
+        monkeypatch.setattr(sup, "process_signature", broken_once)
+        await s.start(service)
+        assert s.owned("web") is None  # the recorded signature is ""
+
+        pid = s.record("web").pid
+        assert alive(pid)  # the child really is running
+
+        # A hard backstop against a true hang, but the real assertion is
+        # on elapsed time below: wait_for's own cancel-on-timeout can
+        # mask a swallowed CancelledError as "returned normally" rather
+        # than raising TimeoutError (that masking is exactly what the
+        # pre-fix bug did to the reviewer's own repro — "stop() returned
+        # normally after 3 seconds" — so a bare wait_for here would not
+        # actually distinguish fixed from broken).
+        started = time.monotonic()
+        await asyncio.wait_for(s.stop("web"), timeout=10.0)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 1.0, (
+            f"stop() took {elapsed:.2f}s — it must not await a live process's "
+            "own reaper just to decide it cannot verify ownership"
+        )
+        assert alive(pid), "stop() must not signal a process it could not verify it owned"
+        return pid
+
+    pid = drive(eyeball_dir, go)
+
+    # eyeball has genuinely lost track of this process now (the state
+    # record is gone — stop()'s "not verified" branch forgets it same as
+    # any other). Clean it up directly rather than leaving a 30-second
+    # sleep attached to the test session.
+    os.killpg(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and alive(pid):
+        time.sleep(0.02)
+    assert not alive(pid)
+
+
+def test_a_cancelled_stop_propagates_the_cancellation(eyeball_dir):
+    """A caller that cancels stop() — a request timeout, or eyeball's own
+    shutdown racing an in-flight call — must see that cancellation, not
+    have stop() swallow it and return as if nothing happened. That was
+    the second half of the hang bug: _settle_reaper used to catch *any*
+    CancelledError seen while awaiting a reaper, including one that
+    actually belonged to the caller being cancelled out from under it,
+    not one it raised by cancelling the reaper itself.
+
+    The reaper here is a stand-in, not a real subprocess: this targets
+    _settle_reaper's plain, unguarded `await reaper` specifically (the
+    branch for a process already known to have exited), and landing a
+    cancellation inside that exact await via real process timing would
+    be too narrow a window to hit reliably without flakiness.
+    """
+
+    async def go(s):
+        class _AlreadyExited:
+            returncode = 0
+
+        s._procs["web"] = _AlreadyExited()
+        s._reapers["web"] = asyncio.ensure_future(asyncio.sleep(10))
+
+        task = asyncio.ensure_future(s.stop("web"))
+        await asyncio.sleep(0.01)  # let stop() reach _settle_reaper's await
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    drive(eyeball_dir, go)

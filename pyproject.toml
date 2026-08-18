@@ -34,4 +34,4 @@ artifacts = ["/src/eyeball/static/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-filterwarnings = ["error::ResourceWarning"]
+filterwarnings = ["error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning"]

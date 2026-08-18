@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import uuid
 from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -179,13 +180,31 @@ class Supervisor:
         Supervisor still owns, not a loud failure. `os.replace` is
         atomic on the same filesystem, so a reader only ever sees the
         old complete file or the new complete one.
+
+        The temp name carries a fresh uuid4, not a fixed suffix: a fixed
+        name would just relocate the torn-file risk rather than remove
+        it — two names in this class share `_write_state` (`start`'s and
+        `_forget`'s) but not a single lock, since locking is per service
+        name, so two different services' calls can genuinely interleave
+        and each open the SAME fixed temp path, letting one's half-
+        written file be `os.replace`'d into place by the other. A unique
+        name per call means the only file that can ever land on
+        `state_path` is one this specific call finished writing — and
+        it is removed on any failure so a crash mid-write leaves nothing
+        behind either.
         """
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.state_path.with_name(self.state_path.name + ".tmp")
-        tmp_path.write_text(
-            json.dumps({n: asdict(r) for n, r in records.items()}, indent=2) + "\n"
+        tmp_path = self.state_path.with_name(
+            f"{self.state_path.name}.{uuid.uuid4().hex}.tmp"
         )
-        os.replace(tmp_path, self.state_path)
+        try:
+            tmp_path.write_text(
+                json.dumps({n: asdict(r) for n, r in records.items()}, indent=2) + "\n"
+            )
+            os.replace(tmp_path, self.state_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     def record(self, name: str) -> Owned | None:
         """What we last recorded, alive or not. `exited` is read from this."""
@@ -231,13 +250,50 @@ class Supervisor:
         once popped, that reaper is no longer "the registered reaper for
         `name`", so its write is a no-op even if this method's own
         cleanup below did not run first.
+
+        Whether it is safe to *await* that reaper depends on whether its
+        process has actually exited. `owned()` returning None for `name`
+        does not guarantee that: a stale or empty recorded signature
+        (`start()`'s `signature=process_signature(proc.pid) or ""`, if
+        that lookup ever fails) reads exactly the same as "not ours" even
+        while the process this Supervisor itself just spawned is still
+        very much alive. Awaiting an unbounded `proc.wait()` on a live
+        process here would hang this coroutine indefinitely — under the
+        per-name lock, so every other call for this name queues up
+        behind it too — and it would not even be a hang a caller could
+        time out: a `CancelledError` delivered at that await could too
+        easily be read as "the reaper I was told to settle finished by
+        being cancelled" and swallowed, when it was actually the
+        *caller* being cancelled out from under this call.
+
+        So: only await a reaper whose process is already known to have
+        exited (`proc.returncode is not None` — that read never blocks).
+        A still-running one gets exactly the treatment `aclose()` gives a
+        service deliberately left running: kept alive via
+        `_left_running` so dropping this Supervisor's own reference to
+        it later cannot raise a ResourceWarning, and its reaper is
+        cancelled — that cancellation is this method's own doing, so (as
+        in `aclose()`) it is safe to swallow. A `CancelledError` raised
+        from the *other* branch's plain `await reaper`, by contrast, is
+        never this method's doing, and is never caught here: it belongs
+        to whatever cancelled the caller, and must propagate.
         """
         reaper = self._reapers.pop(name, None)
-        if reaper is not None:
+        if reaper is None:
+            self._exit_codes.pop(name, None)
+            return
+
+        proc = self._procs.get(name)
+        if proc is not None and proc.returncode is None:
+            _left_running.add(proc)
+            reaper.cancel()
             try:
                 await reaper
             except asyncio.CancelledError:
                 pass
+        else:
+            await reaper
+
         self._exit_codes.pop(name, None)
 
     async def start(self, service: Service) -> None:
