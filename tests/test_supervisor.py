@@ -1400,3 +1400,147 @@ def test_a_service_reports_starting_the_moment_it_is_launched(eyeball_dir):
         return phase
 
     assert drive(eyeball_dir, go) == "start"
+
+
+def test_a_double_started_service_does_not_pin_the_phase_at_start(eyeball_dir):
+    """`start()`'s own early `if self.owned(...) is not None: return` —
+    the double-click-Start path its docstring names as the expected
+    case — sits before its `try`/`finally`. `start_in_background` sets
+    the phase synchronously before that return is ever reached, and
+    nothing on this path clears it again unless `_finish_start`'s own
+    backstop does: without it, an already-owned, already-alive service
+    reads `starting` forever.
+    """
+    service = svc()
+
+    async def go(s):
+        await s.start(service)
+        task = s.start_in_background(service)
+        await task
+        phase = s.phase("web")
+        await s.stop("web")
+        return phase
+
+    assert drive(eyeball_dir, go) is None
+
+
+def test_a_start_cancelled_while_settling_a_reaper_does_not_pin_the_phase(
+    eyeball_dir, monkeypatch
+):
+    """`await self._settle_reaper(...)` sits above `start()`'s own `try`
+    — reachable in production via a restart racing a previous reaper's
+    drain (that await can genuinely take up to ~0.5s, per
+    `_settle_reaper`'s own docstring). A cancellation landing exactly
+    there skips the `finally` that would otherwise clear the phase.
+
+    `_settle_reaper` is stubbed to a slow coroutine so the cancellation
+    is guaranteed to land in that exact window rather than depending on
+    real subprocess/reaper timing to hit a ~0.5s race reliably.
+    """
+    service = svc()
+
+    async def go(s):
+        started = asyncio.Event()
+
+        async def slow_settle(self, name):
+            started.set()
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(sup.Supervisor, "_settle_reaper", slow_settle)
+        s.start_in_background(service)
+        await started.wait()
+        await s.cancel_sequence("web")
+        return s.phase("web")
+
+    assert drive(eyeball_dir, go) is None
+
+
+def test_stopping_a_start_that_never_got_a_turn_clears_the_phase(eyeball_dir):
+    """`Task.cancel()` on a task that has not yet had its first turn on
+    the event loop throws into the coroutine before it runs a single
+    line — `start()`'s own `finally` never even begins to exist for such
+    a task. Reachable via `start_in_background` immediately followed by
+    `stop()` with no intervening await: the exact shape
+    `test_a_service_reports_starting_the_moment_it_is_launched` uses to
+    prove the phase gets set. This is the same shape, proving it is also
+    correctly cleared once the stop cancels a start that never ran.
+    """
+    service = Service(name="web", start=(Step(cmd="sleep 30"),))
+
+    async def go(s):
+        s.start_in_background(service)
+        await s.stop("web", service)  # no stop steps declared
+        return s.phase("web")
+
+    assert drive(eyeball_dir, go) is None
+
+
+def test_a_background_start_that_raises_records_a_visible_failure(eyeball_dir):
+    """`start()` can raise before spawning anything at all — an empty
+    `start` tuple (only reachable via a hand-built Service, since
+    `services.load()` rejects one) hits the `ValueError` its docstring
+    describes. Awaited directly, that surfaces to the caller as an
+    exception; backgrounded, nothing ever awaits the task, so without
+    `_finish_start` retrieving and recording it, the human would see a
+    silent `down` and asyncio would only ever log "Task exception was
+    never retrieved" at GC.
+    """
+    service = Service(name="web", start=())
+
+    async def go(s):
+        s.start_in_background(service)
+        assert await wait_until(lambda: s.failure("web") is not None)
+        [row] = await s.status([service])
+        return s.failure("web"), row
+
+    failure, row = drive(eyeball_dir, go)
+
+    assert failure.phase == "start"
+    assert row["state"] == "exited", "a swallowed exception must not read as a silent down"
+
+
+def test_aclose_kills_a_stop_step_still_running_in_the_background(eyeball_dir):
+    """`stop_in_background` tasks used to go into no dict at all — unlike
+    `start_in_background`'s `_sequences` — so `aclose()` had no way to
+    find one still mid-step (a declared stop step is an arbitrary
+    command, same as a start step) when the Supervisor was torn down.
+    Its subprocess simply outlived the loop that was supposed to own it.
+
+    Both assertions are read immediately after `await s.aclose()`
+    returns, inside the same coroutine `aclose()` ran in — not after
+    `drive()`'s outer `asyncio.run()` has finished. `asyncio.run()` on
+    its own way out cancels every task still pending, which would kill
+    this same subprocess regardless of whether `aclose()` itself did
+    anything, and reading the pid only after that outer cleanup would
+    make this test pass whether or not the fix under test exists.
+    """
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 30"),),
+        stop=(Step(cmd="sleep 30"),),
+    )
+
+    async def go(s):
+        await s.start(service)
+        task = s.stop_in_background("web", service)
+        assert await wait_until(lambda: s.progress("web") is not None)
+        [proc] = _running_steps(s)
+        pid = proc.pid
+        await s.aclose()
+        result = task.done(), pid, alive(pid)
+        # aclose() cancels the in-flight stop before it ever reaches its
+        # SIGTERM/SIGKILL escalation on the OWNED process (the one
+        # `start()` spawned) — by design, the same contract
+        # `test_aclose_leaves_a_still_running_service_running_without_warning`
+        # exercises directly: aclose() must not kill a service nobody told
+        # it to stop, and a stop cut off mid-flight genuinely never
+        # finished stopping it. Clean up for real here, or this test
+        # leaves a live `sleep 30` on the machine for the rest of its
+        # natural 30 seconds.
+        await s.stop("web")
+        return result
+
+    done, pid, still_alive = drive(eyeball_dir, go)
+
+    assert done, "aclose() returned while a backgrounded stop task was still pending"
+    assert not still_alive, "aclose() left a backgrounded stop's step process running"

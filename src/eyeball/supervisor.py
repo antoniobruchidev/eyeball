@@ -265,6 +265,13 @@ class Supervisor:
         self._progress: dict[str, StepProgress] = {}
         self._failure: dict[str, StepFailure] = {}
         self._sequences: dict[str, asyncio.Task] = {}
+        # The stop-side counterpart to `_sequences`. Without it, a
+        # `stop_in_background` task is invisible to `aclose()`: a
+        # declared stop step is an arbitrary command, same as a start
+        # step, and one still running when the Supervisor is torn down
+        # would otherwise never be signalled and would outlive the loop
+        # that was supposed to own it.
+        self._stop_tasks: dict[str, asyncio.Task] = {}
         # The step a sequence is waiting on right now. Distinct from
         # `_procs`, which holds only the final start step — the one eyeball
         # goes on to own. Without this, nothing can see or reason about a
@@ -501,28 +508,93 @@ class Supervisor:
         self._phase[service.name] = "start"
         task = asyncio.create_task(self.start(service))
         self._sequences[service.name] = task
+        task.add_done_callback(lambda t, n=service.name: self._finish_start(n, t))
+        return task
+
+    def _finish_start(self, name: str, task: asyncio.Task) -> None:
+        """Release whatever `start_in_background` claimed for `name`, however the task ended.
+
+        `start()`'s own `finally` only runs once its `try` is entered.
+        Three reachable paths never get that far: the early `if
+        self.owned(...) is not None: return` before the `try` — a human
+        double-clicking Start on a service that is already up, which
+        `start()`'s own docstring names as the expected case; a
+        cancellation landing in the unguarded `await
+        self._settle_reaper(...)` just above the `try`; and a
+        cancellation delivered before this task's first turn on the
+        event loop at all (`Task.cancel()` on a task that has not yet
+        run throws into it without ever executing a line of the body).
+        Every one of those would otherwise leave `_phase[name]` pinned
+        at "start" forever, since only `start_in_background` ever set it
+        and nothing downstream would clear it. The `is task` guard stops
+        a stale callback — this task already superseded by a newer start
+        for the same name — from clobbering that newer attempt's
+        bookkeeping; it is safe to also clear `_phase` here precisely
+        because the normal path already cleared it via `start()`'s own
+        `finally`, so this is strictly a backstop for the paths that
+        skip it.
+        """
+        if self._sequences.get(name) is not task:
+            return
+        self._sequences.pop(name, None)
+        self._phase.pop(name, None)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            # Backgrounded, nothing ever awaits this task directly, so an
+            # exception here has no caller left to see it: awaited
+            # synchronously it would surface as a 500, but backgrounded
+            # it would otherwise vanish into asyncio's own "Task
+            # exception was never retrieved" log line at GC while the
+            # human looks at a silent `down`. `index=0` is a sentinel —
+            # real step indices start at 1 — and `cmd` carries the
+            # exception itself, since there is no step command to report
+            # for a failure that happened outside the step loop entirely
+            # (e.g. the empty-start-steps guard, or `logs_dir.mkdir`).
+            self._failure[name] = StepFailure(
+                phase="start", index=0, cmd=f"{type(exc).__name__}: {exc}",
+                exit_code=None,
+            )
+
+    def stop_in_background(self, name: str, service: Service | None) -> asyncio.Task:
+        """Run stop() in the background and return at once.
+
+        Tracked in `_stop_tasks`, the stop-side counterpart to
+        `_sequences` — see that dict's own comment in `__init__`.
+        """
+        task = asyncio.create_task(self.stop(name, service))
+        self._stop_tasks[name] = task
         task.add_done_callback(
-            lambda t, n=service.name: (
-                self._sequences.pop(n, None)
-                if self._sequences.get(n) is t
+            lambda t, n=name: (
+                self._stop_tasks.pop(n, None)
+                if self._stop_tasks.get(n) is t
                 else None
             )
         )
         return task
-
-    def stop_in_background(self, name: str, service: Service | None) -> asyncio.Task:
-        return asyncio.create_task(self.stop(name, service))
 
     async def cancel_sequence(self, name: str) -> None:
         """Abandon an in-flight start.
 
         Cancelling propagates into `sequence.wait_for`, which kills the step
         currently running and re-raises — so the sequence cannot carry on to
-        its next step, and `start`'s own `finally` clears the phase. Awaiting
-        the task here is what makes the caller's next act safe: without it,
-        a stop would take the lock while a dying start still held it.
+        its next step, and `start`'s own `finally` clears the phase on the
+        path that reaches it (`_finish_start` backstops the paths that
+        don't — see its own docstring). Awaiting the task here is what
+        makes the caller's next act safe: without it, a stop would take
+        the lock while a dying start still held it.
+
+        Peeked from `_sequences`, not popped: popping here would race
+        `_finish_start`'s own identity-guarded pop, since that callback
+        needs `self._sequences[name]` to still be *this* task when it
+        runs, or it backs off rather than clobber a newer start. Leaving
+        the removal to that one callback also means two callers cancelling
+        the same in-flight start concurrently both find the same task and
+        both await its actual end, rather than the second finding nothing
+        and returning as if there were nothing left to wait for.
         """
-        task = self._sequences.pop(name, None)
+        task = self._sequences.get(name)
         if task is None or task.done():
             return
         task.cancel()
@@ -950,6 +1022,22 @@ class Supervisor:
         # below.
         for name in list(self._sequences):
             await self.cancel_sequence(name)
+
+        # A backgrounded stop can itself be mid-step — a declared stop
+        # step is an arbitrary command, same as a start step — when this
+        # Supervisor is torn down. `stop_in_background` tasks are tracked
+        # separately (`_stop_tasks`, not `_sequences`) precisely so this
+        # loop can find and cancel them here; cancelling kills the
+        # currently running step's process group via `sequence.wait_for`'s
+        # own cancellation handling, the same mechanism `cancel_sequence`
+        # relies on for a start.
+        for name, task in list(self._stop_tasks.items()):
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
         reapers = list(self._reapers.items())
         self._reapers.clear()
