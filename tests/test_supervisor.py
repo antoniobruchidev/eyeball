@@ -960,7 +960,11 @@ def test_a_failing_setup_step_aborts_the_sequence(eyeball_dir):
 
 
 def test_an_aborted_sequence_says_so_in_the_log(eyeball_dir):
-    service = Service(name="web", start=(Step(cmd="true"), Step(cmd="exit 4")))
+    service = Service(name="web", start=(
+        Step(cmd="true"),
+        Step(cmd="exit 4"),
+        Step(cmd="sleep 30"),
+    ))
 
     async def go(s):
         await s.start(service)
@@ -968,8 +972,15 @@ def test_an_aborted_sequence_says_so_in_the_log(eyeball_dir):
 
     log = drive(eyeball_dir, go)
 
-    assert "step 2" in log
+    # Not just "step 2" and "4": the pre-spawn banner for step 2 already
+    # contains both ("=== eyeball start step 2/3 ...: exit 4 ===") before
+    # its outcome is even known, so those two substrings alone are true
+    # whether or not the abort actually fires. The abort message itself,
+    # and the absence of the final step's own banner, are what only the
+    # abort path produces.
+    assert "aborted at step 2/3" in log
     assert "4" in log
+    assert "step 3/3" not in log, "the sequence kept going past the failure"
 
 
 def test_the_last_step_is_the_one_eyeball_owns(eyeball_dir):
