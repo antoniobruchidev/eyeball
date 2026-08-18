@@ -77,11 +77,17 @@ its services in `.eyeball/services.json`, which the coding agent writes:
       "services": [
         {
           "name": "web",
-          "start": "npm run dev",
-          "stop": "",
-          "cwd": "apps/web",
-          "url": "http://localhost:3000",
-          "instructions": "Vite dev server. First run needs `npm ci`."
+          "start": [
+            {"cmd": "docker compose up -d db", "cwd": "../infra"},
+            {"cmd": "python manage.py migrate"},
+            {"cmd": "daphne -p 8082 app.asgi:application"}
+          ],
+          "stop": [
+            {"cmd": "docker compose down", "cwd": "../infra"}
+          ],
+          "cwd": ".",
+          "url": "http://localhost:8082",
+          "instructions": "Django + channels. Needs the db container up."
         }
       ]
     }
@@ -90,6 +96,12 @@ The strip under the dashboard header gives each service a button, a status,
 and the commands to run it by hand. Status comes from an HTTP probe of
 `url` — anything answering, including a 500, counts as up, because an app
 that is up and broken is the thing you are about to look at.
+
+Steps run in order and each must succeed before the next. The last start
+step is the only one allowed to keep running: a foreground dev server stays
+alive and eyeball holds it, while a command like `docker compose up -d`
+returns and the probe decides when the service is up. A last step that exits
+zero is success, not a crash.
 
 Services are started detached and survive `eyeball serve` restarting: the
 buttons keep working, because eyeball re-adopts them by pid **and** by
@@ -103,9 +115,15 @@ watching for it on the way out, so whatever reaps that service next (init,
 or eyeball's own re-adoption on the next restart) has no code to report,
 just the log file and an "exited" status.
 
-Eyeball never stops a process it did not start. A service you launched in
-your own terminal shows as up, and its button hands you the stop command
-instead of killing it.
+Eyeball signals only processes it started itself. It will, though, *stop*
+services it did not start: if the repo declares stop steps, clicking Stop
+runs them, which is the only way to stop a container and works just as well
+on something you launched in your own terminal. A service with no stop steps
+and no process of ours still hands you the command to run instead.
+
+When eyeball does hold a process of its own and the stop steps leave it
+alive, it escalates to killing that process's group — but only that one,
+and only because it spawned it.
 
 Logs go to `.eyeball/logs/<name>.log`, tailed in the panel.
 

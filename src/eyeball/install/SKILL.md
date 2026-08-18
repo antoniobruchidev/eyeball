@@ -96,39 +96,62 @@ the human can compare it against the one they rejected.
 ## Declaring services
 
 The dashboard can start and stop the app the human is about to look at, but
-only if it knows how. Write `.eyeball/services.json`:
+only if it knows how. A service is an ordered sequence of commands — bring a
+database up, run migrations, then start the app — each with its own
+directory. Write `.eyeball/services.json`:
 
     {
       "services": [
         {
           "name": "web",
-          "start": "npm run dev",
-          "stop": "",
-          "cwd": "apps/web",
-          "url": "http://localhost:3000",
-          "instructions": "Vite dev server. First run needs `npm ci`."
+          "start": [
+            {"cmd": "docker compose up -d db", "cwd": "../infra"},
+            {"cmd": "python manage.py migrate"},
+            {"cmd": "daphne -p 8082 app.asgi:application"}
+          ],
+          "stop": [
+            {"cmd": "docker compose down", "cwd": "../infra"}
+          ],
+          "cwd": ".",
+          "url": "http://localhost:8082",
+          "instructions": "Django + channels. Needs the db container up."
         }
       ]
     }
 
-`name` and `start` are required. `cwd` is the directory the command runs in
-— **always write it explicitly**, repo-relative wherever the directory is
-inside the repo, so the file survives the repo being moved. `url` is what
-the dashboard probes to decide the service is up; leave it out for a
-service that serves nothing, like a queue worker. `stop` is shown to the
-human to run by hand, never executed for you.
+`name` and a non-empty `start` are required. Steps run in order and each
+must succeed before the next begins; a step's `cwd` defaults to the
+service's, and may be absolute, which is how a step in another repository
+is expressed. The **last** start step is the one that may keep running — a
+dev server that stays in the foreground, or a command like
+`docker compose up -d` that returns and leaves the container serving.
+Either works, and you do not declare which.
 
-**Only declare commands you have actually found in the repo** — a
-package.json script, a Makefile target, a Procfile line, a compose service.
-Never invent one, and never add a service the human did not ask about. A
-wrong command here is a button that does something surprising on someone
-else's machine.
+`stop` steps **are executed** when the human clicks Stop. That is the only
+way to stop a container, and it is why a service that eyeball did not start
+can still be stopped from the dashboard.
+
+**Ask the human. Do not write this file from inference alone.**
+
+1. Gather candidates from what is actually in the repo — package.json
+   scripts, Makefile targets, a Procfile, a compose file. Never invent a
+   command.
+2. **Show the human the proposed sequence before writing it**: each step's
+   command, the directory it runs in, and the order, as a numbered list.
+3. Ask about what you cannot see. The order steps must run in, any step
+   that lives in another repository, and the stop commands — which are
+   rarely discoverable from a repo at all.
+4. Write the file only once they have confirmed, and confirm the same way
+   whenever the commands change.
+
+A wrong command here is a button that does something surprising on someone
+else's machine, which is why the human confirms it once rather than
+confirming every click afterwards.
 
 Keep `instructions` to a sentence or two, written for the human: what this
 service is, and anything they need to have done once before it will start.
 
-Rewrite the file when the repo's commands change. The dashboard only reads
-it; you are the only writer.
+The dashboard only reads this file; you are the only writer.
 
 ## Before you change a UI area
 
