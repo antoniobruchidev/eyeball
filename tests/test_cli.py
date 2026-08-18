@@ -448,10 +448,16 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
                 "restart must re-adopt the still-running service"
             assert row2["pid"] == pid
 
-            stop_row = _dashboard_request(
+            # Just a 2xx and a body, not a settled state: /stop now answers
+            # 202 the moment the stop sequence is launched in the
+            # background, before SIGTERM has necessarily even reached the
+            # process — "starting" (the state module's own belt-and-braces
+            # fallback for "recorded but not currently verified as owned")
+            # is a legitimate answer here, not a bug. The poll loop below
+            # is what actually proves the Stop button worked.
+            _dashboard_request(
                 "POST", f"http://127.0.0.1:{dashboard_port2}/api/services/web/stop"
             )
-            assert stop_row["state"] in ("exited", "down")
 
             deadline = time.monotonic() + 5.0
             while (

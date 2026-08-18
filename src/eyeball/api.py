@@ -361,46 +361,52 @@ def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
         "/api/services/{name}/start", dependencies=[Depends(_from_the_dashboard)]
     )
     async def start_service(name: str):
-        """Start a declared service.
+        """Launch a service's start sequence and return at once.
 
-        Takes no request body, and that is the point: the browser names a
-        service, and the command comes from `.eyeball/services.json` on
-        disk. A route that accepted a command would make this a remote
-        shell on a well-known localhost port.
+        202, not 200: a sequence may bring a database up and run migrations
+        before anything serves, which can take minutes. The request cannot
+        hold that open, so the strip watches the rest over SSE.
+
+        Still no request body, and that remains the point: the browser
+        names a service, and the commands come from `.eyeball/services.json`
+        on disk. A route that accepted one would make this a remote shell
+        on a well-known localhost port.
         """
         service = _require_service(name)
-        await supervisor.start(service)
-        return (await supervisor.status([service]))[0]
+        supervisor.start_in_background(service)
+        return JSONResponse(
+            status_code=202, content=(await supervisor.status([service]))[0]
+        )
 
     @app.post(
         "/api/services/{name}/stop", dependencies=[Depends(_from_the_dashboard)]
     )
     async def stop_service(name: str):
-        """Stop a service, but only one eyeball is holding.
+        """Stop a service: run its declared stop steps, then escalate.
 
-        The ownership check is the branch's whole rule at the route
-        layer: eyeball never signals a process it did not start, because
-        the pid it would signal belongs to the human's terminal, not to
-        us. A service that is up but not ours gets a 409 telling the
-        human to run the stop command themselves, which is exactly what
-        the strip's button offers to copy.
+        The ownership check is no longer the whole rule. A container-backed
+        service is stopped by its command and eyeball owns no pid at all —
+        so the refusal is now narrower and more honest: 409 only when there
+        is genuinely nothing to do, meaning we hold no pid AND the repo
+        declared no way to stop it. Signalling is still confined to a pid we
+        spawned ourselves.
 
         Ordering trap, documented rather than fixed in this pass:
-        `_require_service` runs FIRST, so the answer for a service that
-        was deleted from `services.json` while eyeball was running it is
-        404, not "stopped". Eyeball is then holding a live detached
-        process with no UI left to stop it — the service has no row in
-        the strip either. Recovering means putting the entry back in
-        `services.json` and clicking Stop, or killing it by hand.
+        `_require_service` runs FIRST, so a service deleted from
+        `services.json` while eyeball was running it answers 404, not
+        "stopped".
         """
         service = _require_service(name)
-        if supervisor.owned(name) is None:
+        if supervisor.owned(name) is None and not service.stop:
             raise Conflict(
-                f"eyeball did not start {name!r}, so it will not stop it — "
-                f"run its stop command yourself."
+                f"eyeball did not start {name!r} and no stop steps are "
+                f"declared for it, so there is nothing it can do — stop it "
+                f"where you started it."
             )
-        await supervisor.stop(name)
-        return (await supervisor.status([service]))[0]
+        supervisor.stop_in_background(name, service)
+        return JSONResponse(
+            status_code=202, content=(await supervisor.status([service]))[0]
+        )
 
     @app.get(
         "/api/services/{name}/logs", dependencies=[Depends(_from_the_dashboard)]

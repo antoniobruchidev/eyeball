@@ -9,11 +9,19 @@ DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 
 
 class StubSupervisor:
-    """Records what the routes asked for. Spawns nothing."""
+    """Records what the routes asked for. Spawns nothing.
+
+    `start_in_background`/`stop_in_background` are plain methods, not
+    coroutines, on purpose: the real Supervisor's are too (they create the
+    task and return at once), and the routes call them without an
+    `await`. Making these `async def` here would silently produce an
+    un-awaited coroutine on every call instead of exercising anything.
+    """
 
     def __init__(self):
         self.started = []
         self.stopped = []
+        self.cancelled = []
         self.owned_names = set()
         self.logs = ""
         self.tail_lines = None
@@ -24,19 +32,30 @@ class StubSupervisor:
     def owned(self, name):
         return name if name in self.owned_names else None
 
-    async def start(self, service):
+    def start_in_background(self, service):
         self.started.append(service)
         self.owned_names.add(service.name)
 
-    async def stop(self, name):
-        self.stopped.append(name)
+    def stop_in_background(self, name, service):
+        self.stopped.append((name, service))
         self.owned_names.discard(name)
+
+    async def cancel_sequence(self, name):
+        self.cancelled.append(name)
 
     async def status(self, services):
         return [{
             "name": s.name,
-            "start": [{"cmd": st.cmd, "cwd": st.cwd, "timeout": st.timeout} for st in s.start],
-            "stop": [{"cmd": st.cmd, "cwd": st.cwd, "timeout": st.timeout} for st in s.stop],
+            "start": [
+                {"cmd": st.cmd, "cwd": st.cwd, "timeout": st.timeout,
+                 "cwd_abs": f"/abs/{st.cwd or s.cwd}"}
+                for st in s.start
+            ],
+            "stop": [
+                {"cmd": st.cmd, "cwd": st.cwd, "timeout": st.timeout,
+                 "cwd_abs": f"/abs/{st.cwd or s.cwd}"}
+                for st in s.stop
+            ],
             "cwd": s.cwd,
             "cwd_abs": f"/abs/{s.cwd}", "url": s.url,
             "instructions": s.instructions,
@@ -103,7 +122,7 @@ def test_list_is_readable_without_the_dashboard_header(drive_by):
 def test_start_runs_the_declared_command(client, stub):
     response = client.post("/api/services/web/start")
 
-    assert response.status_code == 200
+    assert response.status_code == 202
     assert [[st.cmd for st in s.start] for s in stub.started] == [["npm run dev"]]
     assert response.json()["state"] == "up"
 
@@ -130,16 +149,51 @@ def test_stop_refuses_a_caller_that_is_not_the_dashboard(drive_by, stub):
 def test_stop_stops_a_service_we_own(client, stub):
     stub.owned_names.add("web")
 
-    assert client.post("/api/services/web/stop").status_code == 200
-    assert stub.stopped == ["web"]
+    assert client.post("/api/services/web/stop").status_code == 202
+    assert [name for name, _ in stub.stopped] == ["web"]
 
 
-def test_stop_conflicts_on_a_service_we_did_not_start(client, stub):
+def test_start_returns_202_and_does_not_wait(client, stub):
+    response = client.post("/api/services/web/start")
+
+    assert response.status_code == 202
+    assert [s.name for s in stub.started] == ["web"]
+
+
+def test_start_still_ignores_any_command_in_the_body(client, stub):
+    client.post("/api/services/web/start", json={"cmd": "touch /tmp/pwned"})
+
+    assert [step.cmd for step in stub.started[0].start] == ["npm run dev"]
+
+
+def test_stop_returns_202_and_passes_the_declared_steps(client, stub):
+    stub.owned_names.add("web")
+
     response = client.post("/api/services/web/stop")
 
+    assert response.status_code == 202
+    assert stub.stopped[0][0] == "web"
+    assert [step.cmd for step in stub.stopped[0][1].stop] == ["pkill -f vite"]
+
+
+def test_stop_works_on_a_service_we_do_not_own_when_it_declares_steps(client, stub):
+    """The container case: nothing owned, but the repo says how to stop it."""
+    assert client.post("/api/services/web/stop").status_code == 202
+    assert stub.stopped
+
+
+def test_stop_conflicts_only_when_there_is_nothing_to_do(client, stub):
+    response = client.post("/api/services/worker/stop")   # no stop steps declared
+
     assert response.status_code == 409
-    assert "did not start" in response.json()["detail"]
     assert stub.stopped == []
+
+
+def test_the_row_carries_the_whole_sequence(client):
+    [web, _] = client.get("/api/services").json()["services"]
+
+    assert [step["cmd"] for step in web["start"]] == ["npm run dev"]
+    assert web["start"][0]["cwd_abs"].endswith(web["cwd"].lstrip("."))
 
 
 def test_an_unknown_service_is_a_404(client):
