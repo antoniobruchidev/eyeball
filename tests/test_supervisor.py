@@ -594,3 +594,148 @@ def test_adopt_survives_a_corrupt_state_file(eyeball_dir):
     (eyeball_dir / sup.STATE_FILENAME).write_text("{ not json")
 
     assert sup.Supervisor(eyeball_dir).adopt() == []
+
+
+import http.server
+import threading
+
+
+class _Answering(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.send_response(500)  # a 500 still means "the server is there"
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+@pytest.fixture
+def answering_url():
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Answering)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_probe_calls_any_http_answer_up_including_an_error(answering_url):
+    assert asyncio.run(sup.probe(answering_url)) is True
+
+
+def test_probe_calls_a_refused_connection_down():
+    # Port 1 on loopback: nothing binds it, so the connection is refused
+    # immediately rather than timing out.
+    assert asyncio.run(sup.probe("http://127.0.0.1:1/")) is False
+
+
+def test_a_service_with_no_url_is_up_as_soon_as_it_is_running(eyeball_dir):
+    service = Service(name="worker", start="sleep 30")
+
+    async def go(s):
+        await s.start(service)
+        [row] = await s.status([service])
+        pid = s.owned("worker").pid
+        # Stop it here, inside the loop that started it: killing the pid
+        # after drive() returns would land after aclose() has already
+        # closed the loop, and this project's warning filters turn that
+        # into a failure rather than a warning.
+        await s.stop("worker")
+        return row, pid
+
+    row, pid = drive(eyeball_dir, go)
+
+    assert row["state"] == "up"
+    assert row["ours"] is True
+    assert row["pid"] == pid
+
+
+def test_a_running_service_whose_url_is_silent_is_starting(eyeball_dir):
+    service = Service(name="web", start="sleep 30", url="http://127.0.0.1:1/")
+
+    async def go(s):
+        await s.start(service)
+        [row] = await s.status([service])
+        await s.stop("web")
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "starting"
+    assert row["ours"] is True
+
+
+def test_an_undeclared_service_that_was_never_started_is_down(eyeball_dir):
+    service = Service(name="web", start="sleep 30", url="http://127.0.0.1:1/")
+
+    async def go(s):
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "down"
+    assert row["ours"] is False
+    assert row["pid"] is None
+
+
+def test_a_service_that_died_reports_exited_with_its_code(eyeball_dir):
+    service = Service(name="web", start="exit 7")
+
+    async def go(s):
+        await s.start(service)
+        assert await wait_until(lambda: s.exit_code("web") is not None)
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "exited"
+    assert row["exit_code"] == 7
+    assert row["ours"] is False
+
+
+def test_the_probe_outranks_the_process(eyeball_dir, answering_url):
+    """Something else is holding the port. The page is there to look at."""
+    service = Service(name="web", start="exit 1", url=answering_url)
+
+    async def go(s):
+        await s.start(service)
+        assert await wait_until(lambda: s.exit_code("web") is not None)
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "up"
+    assert row["ours"] is False, "we do not own whatever is answering"
+    assert row["exit_code"] == 1, "the code stays visible alongside the probe"
+
+
+def test_status_reports_the_absolute_working_directory(eyeball_dir):
+    (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
+    service = Service(name="web", start="sleep 30", cwd="apps/web")
+
+    async def go(s):
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["cwd_abs"] == str((eyeball_dir.parent / "apps" / "web").resolve())
+    assert row["start"] == "sleep 30"
+
+
+def test_the_fingerprint_ignores_the_uptime_but_not_the_state():
+    a = [{"name": "web", "state": "up", "ours": True, "exit_code": None,
+          "pid": 1, "started_at": "2026-08-18T00:00:00+00:00"}]
+    b = [{"name": "web", "state": "up", "ours": True, "exit_code": None,
+          "pid": 2, "started_at": "2026-08-18T09:00:00+00:00"}]
+    c = [{"name": "web", "state": "down", "ours": False, "exit_code": None,
+          "pid": None, "started_at": None}]
+
+    assert sup.fingerprint(a) == sup.fingerprint(b)
+    assert sup.fingerprint(a) != sup.fingerprint(c)

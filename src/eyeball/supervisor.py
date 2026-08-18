@@ -5,6 +5,8 @@ import json
 import os
 import signal
 import subprocess
+import urllib.error
+import urllib.request
 import uuid
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -18,6 +20,7 @@ LOGS_DIRNAME = "logs"
 KILL_GRACE_SECONDS = 5.0
 DEFAULT_TAIL_LINES = 200
 MAX_TAIL_LINES = 2000
+PROBE_TIMEOUT = 1.0
 
 # Decided once, at import time, rather than per call. A missing
 # /proc/<pid> (this pid just is not running) and a missing /proc
@@ -51,6 +54,59 @@ class Owned:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+async def probe(url: str, timeout: float = PROBE_TIMEOUT) -> bool:
+    """Is anything answering HTTP at `url`?
+
+    Any answer counts, including a 404 or a 500 — an app that is up and
+    broken is exactly the thing the human is about to look at, and calling
+    it "down" would send them to restart a server that is already running.
+    HEAD rather than GET so a heavy page is not fetched every two seconds;
+    a server that answers 405 to HEAD is still, unambiguously, answering.
+
+    stdlib urllib rather than httpx: eyeball's runtime dependencies are
+    fastapi, uvicorn and fastmcp, and a status dot is not worth a fourth.
+    It blocks, so it runs in a thread.
+
+    `HTTPError` is itself an open response object (it wraps the socket
+    the same way `urlopen`'s return value does), not a plain exception —
+    leaving it unclosed on this path means its `__del__` fires a
+    ResourceWarning later, on whatever test happens to run next and
+    trigger garbage collection, since this project's `filterwarnings`
+    turns that into a failure far from its actual cause.
+    """
+
+    def check() -> bool:
+        request = urllib.request.Request(url, method="HEAD")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout):
+                return True
+        except urllib.error.HTTPError as error:
+            error.close()
+            return True
+        except Exception:
+            return False
+
+    return await asyncio.to_thread(check)
+
+
+async def _no_url() -> None:
+    """A service without a url has no probe answer — not a negative one."""
+    return None
+
+
+def fingerprint(status: list[dict]) -> str:
+    """Change token for the SSE stream.
+
+    Only the fields a human would notice changing. pid and started_at are
+    excluded deliberately: uptime moves on every tick, and including it
+    would push an event every two seconds forever.
+    """
+    return json.dumps(
+        [[r["name"], r["state"], r["ours"], r["exit_code"]] for r in status],
+        sort_keys=True,
+    )
 
 
 def process_signature(pid: int) -> str | None:
@@ -443,6 +499,53 @@ class Supervisor:
             # exit path in this method uses makes the order certain.
             await self._settle_reaper(name)
             self._forget(name)
+
+    async def status(self, services: list[Service]) -> list[dict]:
+        """One row per declared service, in declaration order.
+
+        The resolution rule, in one place: **the probe outranks the
+        process.** A service whose process exited while something else
+        still answers its url is `up` with `ours: false` — the port is
+        held, so the page is there to look at, and the useful affordance is
+        the stop-by-hand command rather than a Start button that will fail
+        to bind. `exited` is reserved for "nothing is answering and the
+        thing we started is gone", and the exit code stays visible either
+        way.
+        """
+        answers = await asyncio.gather(
+            *(probe(s.url) if s.url else _no_url() for s in services)
+        )
+
+        rows = []
+        for service, answered in zip(services, answers):
+            owned = self.owned(service.name)
+            record = self.record(service.name)
+            code = self.exit_code(service.name)
+
+            if answered is True:
+                state = "up"
+            elif owned is not None:
+                state = "starting" if service.url else "up"
+            elif record is not None or code is not None:
+                state = "exited"
+            else:
+                state = "down"
+
+            rows.append({
+                "name": service.name,
+                "start": service.start,
+                "stop": service.stop,
+                "cwd": service.cwd,
+                "cwd_abs": str(resolved_cwd(service, self.repo_root)),
+                "url": service.url,
+                "instructions": service.instructions,
+                "state": state,
+                "ours": owned is not None,
+                "pid": owned.pid if owned else None,
+                "started_at": owned.started_at if owned else None,
+                "exit_code": code,
+            })
+        return rows
 
     async def aclose(self) -> None:
         """Cancel every pending reaper. Does not stop anything.
