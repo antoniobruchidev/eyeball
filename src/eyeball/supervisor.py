@@ -351,16 +351,49 @@ class Supervisor:
         *caller* being cancelled out from under this call.
 
         So: only await a reaper whose process is already known to have
-        exited (`proc.returncode is not None` — that read never blocks).
-        A still-running one gets exactly the treatment `aclose()` gives a
-        service deliberately left running: kept alive via
-        `_left_running` so dropping this Supervisor's own reference to
-        it later cannot raise a ResourceWarning, and its reaper is
-        cancelled — that cancellation is this method's own doing, so (as
-        in `aclose()`) it is safe to swallow. A `CancelledError` raised
-        from the *other* branch's plain `await reaper`, by contrast, is
-        never this method's doing, and is never caught here: it belongs
-        to whatever cancelled the caller, and must propagate.
+        exited. That check must be `proc.poll() is None`, not
+        `proc.returncode is None` — `returncode` is a cached attribute
+        that only `_reap`'s own `poll()`/`wait()` calls ever write, so
+        reading it here would answer "has `_reap` noticed the exit yet",
+        not "has the process actually exited". Cancelling `_reap` on that
+        stale a "no" is exactly how a permanent zombie was introduced by
+        this design once (`_reap` was the only thing that ever polled the
+        pid, and cancelling it before its first poll — reachable the
+        moment `start()` is followed by an instant-exiting command and a
+        second call for the same name inside 0.5s — orphaned a zombie for
+        the rest of this Supervisor's life; unlike asyncio's own child
+        watcher, which used to reap independently of any task this module
+        controlled, nothing else here ever calls `waitpid` on that pid
+        again once its reaper is cancelled and it is parked in
+        `_left_running` with a permanent strong reference, so neither the
+        process exiting nor CPython's GC ever gets another chance to
+        reclaim it). `poll()` is itself a live, non-blocking read that
+        reaps the zombie the instant it is called, so using it as the
+        *check* has the same side effect `_reap`'s own poll loop relies
+        on — a truly-exited process gets reaped right here, in this
+        method, even if `_reap` itself never gets another turn.
+        A still-running one (poll() genuinely still None) gets exactly
+        the treatment `aclose()` gives a service deliberately left
+        running: kept alive via `_left_running` so dropping this
+        Supervisor's own reference to it later cannot raise a
+        ResourceWarning, and its reaper is cancelled — that cancellation
+        is this method's own doing, so (as in `aclose()`) it is safe to
+        swallow. A `CancelledError` raised from the *other* branch's
+        plain `await reaper`, by contrast, is never this method's doing,
+        and is never caught here: it belongs to whatever cancelled the
+        caller, and must propagate.
+
+        One deliberate consequence of checking `poll()` instead of the
+        cached `returncode`: that plain `await reaper` branch is no
+        longer guaranteed instant. If the process exited a moment ago and
+        `_reap`'s task is currently suspended inside its own
+        `asyncio.sleep(0.5)`, this method's `poll()` call above already
+        reaped it and set `returncode`, but the reaper task itself will
+        not wake up, notice, and return until that sleep's deadline — so
+        this await can take up to ~0.5s. That is bounded, and it is not
+        the unbounded hang the two branches above exist to prevent (a
+        live, indefinitely-running process), so it is an accepted
+        tradeoff rather than the bug this method exists to avoid.
         """
         reaper = self._reapers.pop(name, None)
         if reaper is None:
@@ -368,7 +401,7 @@ class Supervisor:
             return
 
         proc = self._procs.get(name)
-        if proc is not None and proc.returncode is None:
+        if proc is not None and proc.poll() is None:
             _left_running.add(proc)
             reaper.cancel()
             try:
@@ -603,7 +636,13 @@ class Supervisor:
         self._reapers.clear()
         for name, reaper in reapers:
             proc = self._procs.get(name)
-            if proc is not None and proc.returncode is None:
+            # poll(), not the cached returncode — same reasoning as
+            # _settle_reaper: a process that already exited but that
+            # _reap has not yet noticed must still be reaped here, or it
+            # is parked in _left_running with its reaper cancelled and
+            # nothing left to ever poll it again, i.e. a permanent
+            # zombie for whatever remains of this process's life.
+            if proc is not None and proc.poll() is None:
                 _left_running.add(proc)
             reaper.cancel()
         for _, reaper in reapers:

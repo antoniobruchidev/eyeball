@@ -393,7 +393,12 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
     )
     pid = None
     try:
+        # Both ports, matching _run_serve_as_subprocess_and_signal's own
+        # precondition: signalling the instant the dashboard alone is
+        # reachable races previews' own startup, which is real work this
+        # test does not need to race against to make its point.
         assert _wait_until_listening(dashboard_port), "dashboard never started"
+        assert _wait_until_listening(preview_port), "previews never started"
 
         row = _dashboard_request(
             "POST", f"http://127.0.0.1:{dashboard_port}/api/services/web/start"

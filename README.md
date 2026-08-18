@@ -94,11 +94,14 @@ that is up and broken is the thing you are about to look at.
 Services are started detached and survive `eyeball serve` restarting: the
 buttons keep working, because eyeball re-adopts them by pid **and** by
 recorded start time, so a recycled pid can never be signalled by mistake.
-Quitting eyeball leaves them running, and says which ones. SIGKILLing
-`eyeball serve` itself is fine for the services — nothing about their
-survival depends on how eyeball's own process ends — but a service that
-happens to exit during that exact window is reaped by init instead of by
-eyeball, so its exit code is lost.
+Quitting eyeball leaves them running, and says which ones. Nothing about
+their survival depends on how eyeball's own process ends — SIGKILLing
+`eyeball serve` itself is fine for the services. What is lost, on any
+exit including a clean one, is the exit code of a service that happens to
+die in the same narrow window eyeball itself is going down: eyeball stops
+watching for it on the way out, so whatever reaps that service next (init,
+or eyeball's own re-adoption on the next restart) has no code to report,
+just the log file and an "exited" status.
 
 Eyeball never stops a process it did not start. A service you launched in
 your own terminal shows as up, and its button hands you the stop command

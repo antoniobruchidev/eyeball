@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -43,13 +44,36 @@ def alive(pid: int) -> bool:
     return sup.process_signature(pid) is not None
 
 
+def _stat_state(pid: int) -> str | None:
+    """The raw state character from /proc/<pid>/stat, or None once the
+    pid has no /proc entry at all.
+
+    Unlike `process_signature`/`alive()`, which deliberately treat a
+    zombie ('Z') the same as "not running" — the correct behaviour for
+    ownership checks, since a zombie cannot be signalled either — this
+    tells the two apart. A permanent zombie (a pid slot nothing ever
+    calls waitpid on again) is invisible to every `alive()`-based
+    assertion in this file, which is exactly how the regression this
+    helper exists to catch went unnoticed: `alive(pid) is False` is true
+    for both a genuinely reaped pid and a zombie stuck at 'Z' forever.
+    """
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    _, _, rest = stat.rpartition(")")
+    fields = rest.split()
+    return fields[0] if fields else None
+
+
 async def wait_until(predicate, timeout=5.0):
     """Poll `predicate`, yielding to the event loop between checks.
 
     A plain `time.sleep()` busy-loop here would starve the loop for the
     whole call: this coroutine would never suspend, so nothing else —
-    including a Supervisor reaper task waiting on `proc.wait()` — would
-    get a turn to run until the loop regained control on our own return.
+    including a Supervisor reaper task polling for the child's exit —
+    would get a turn to run until the loop regained control on our own
+    return.
     `asyncio.sleep` hands control back each iteration the same way any
     other await does, so a service's exit code can actually arrive.
     """
@@ -306,6 +330,57 @@ def test_stop_settles_a_reaper_for_a_service_that_died_moments_before(eyeball_di
     assert code is None
 
 
+def test_settling_a_reaper_that_never_got_a_turn_still_reaps_the_zombie(eyeball_dir):
+    """Regression: `_settle_reaper` used to decide whether a reaper was
+    safe to cancel by reading `proc.returncode`, a cached attribute only
+    `_reap`'s own `poll()`/`wait()` calls ever write. If the reaper task
+    had not yet had a single turn on the event loop — reachable exactly
+    as in `test_stop_settles_a_reaper_for_a_service_that_died_moments_before`
+    above, a command that dies before anything yields back to the loop —
+    that read was stale, so the process looked "still running" even
+    though it had already exited. `_settle_reaper` would then cancel the
+    only task that would ever have polled it and park it in
+    `_left_running`, which holds a permanent strong reference: nothing
+    ever calls `waitpid` on that pid again for the rest of this
+    Supervisor's life, leaving a genuine, permanent zombie — not the
+    bounded, eventually-collected kind.
+
+    Both `alive()` and `process_signature()` are the wrong tool to catch
+    this: they treat a zombie exactly the same as a fully reaped pid by
+    design (see `process_signature`'s own docstring), which is exactly
+    why this went unnoticed by every other test in the file. `_stat_state`
+    tells the two apart directly from `/proc/<pid>/stat`'s raw state
+    character.
+    """
+    service = Service(name="web", start="exit 7")
+
+    async def go(s):
+        await s.start(service)
+        pid = s.record("web").pid
+
+        # Same non-yielding busy-wait as the reaper-race test above:
+        # confirm the child is a zombie at the OS level — not merely
+        # "process_signature says gone", which a zombie already satisfies
+        # — before `_reap`'s task has ever had a turn to poll() it.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if _stat_state(pid) == "Z":
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("service never became a zombie")
+
+        await s.stop("web")
+        return pid
+
+    pid = drive(eyeball_dir, go)
+
+    assert _stat_state(pid) is None, (
+        f"pid {pid} is still visible in /proc after stop() — a permanent "
+        "zombie, not a process actually reaped"
+    )
+
+
 def test_starting_again_after_an_unreaped_exit_does_not_orphan_the_new_process(
     eyeball_dir,
 ):
@@ -381,7 +456,7 @@ def test_aclose_leaves_a_still_running_service_running_without_warning(eyeball_d
     service the human never stopped is still up. That must not raise a
     ResourceWarning (which `filterwarnings = ["error::ResourceWarning"]`
     turns into a suite failure the moment the last reference to the
-    transport is dropped) and must not kill the process either — either
+    `Popen` is dropped) and must not kill the process either — either
     one would defeat "detached".
     """
     service = Service(name="web", start="sleep 30")
@@ -503,6 +578,12 @@ def test_a_cancelled_stop_propagates_the_cancellation(eyeball_dir):
     async def go(s):
         class _AlreadyExited:
             returncode = 0
+
+            def poll(self):
+                # Real Popen.poll() returns the cached returncode once
+                # known, same as here — _settle_reaper now reads poll(),
+                # not the bare attribute, so the stand-in must answer it.
+                return self.returncode
 
         s._procs["web"] = _AlreadyExited()
         s._reapers["web"] = asyncio.ensure_future(asyncio.sleep(10))
