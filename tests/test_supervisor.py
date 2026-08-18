@@ -1475,6 +1475,62 @@ def test_stopping_a_start_that_never_got_a_turn_clears_the_phase(eyeball_dir):
     assert drive(eyeball_dir, go) is None
 
 
+def test_a_stale_backgrounds_callback_cannot_clobber_a_concurrent_directs_phase(
+    eyeball_dir,
+):
+    """The hazard task 6 makes reachable: `_finish_start`'s old guard was
+    `_sequences[name] is task` alone, which only ever catches a *newer
+    background* start superseding an older one. A direct `await
+    start()` — still how every caller other than the HTTP routes starts
+    a service — registers nothing in `_sequences`, so it never trips
+    that guard at all.
+
+    Once the routes moved to `start_in_background`, a stale background
+    task and a live direct start for the same name can genuinely
+    coexist: releasing the per-name lock a finishing background attempt
+    held wakes any waiter — a concurrent direct start included — before
+    that attempt's own `_finish_start` callback ever runs. Asyncio
+    schedules the lock's wakeup, itself triggered inside the finishing
+    task's own `finally`, strictly before the callback scheduled once
+    the task is actually marked done; a small standalone check of that
+    ordering (not shown here) confirms it holds for a plain
+    `asyncio.Lock` too, so this is not specific to this class.
+
+    Reproduced by driving that exact interleaving rather than hoping to
+    race it: a background start whose first (setup) step fails hands the
+    lock to a genuinely separate direct start for the same name — one
+    whose own setup step runs long enough to hold a wide, unhurried
+    window — before its own callback fires. The wait_until predicate
+    below is true only once the direct start has actually committed: it
+    clears the background attempt's just-recorded failure at the same
+    instant it sets its own phase, so observing that also proves the
+    ordering the docstring above claims, not just the final state.
+    """
+    stale = Service(name="web", start=(Step(cmd="false"), Step(cmd="sleep 30")))
+    live = Service(name="web", start=(Step(cmd="sleep 0.5"), Step(cmd="sleep 30")))
+
+    async def go(s):
+        s.start_in_background(stale)
+        direct = asyncio.create_task(s.start(live))
+        try:
+            assert await wait_until(
+                lambda: s.phase("web") == "start" and s.failure("web") is None
+            ), "the direct start never got a chance to commit"
+
+            # Every chance for the stale task's own callback to run before
+            # checking: this is exactly the interleaving that used to lose.
+            await asyncio.sleep(0.2)
+            return s.phase("web")
+        finally:
+            direct.cancel()
+            try:
+                await direct
+            except asyncio.CancelledError:
+                pass
+
+    assert drive(eyeball_dir, go) == "start"
+
+
 def test_a_background_start_that_raises_records_a_visible_failure(eyeball_dir):
     """`start()` can raise before spawning anything at all — an empty
     `start` tuple (only reachable via a hand-built Service, since

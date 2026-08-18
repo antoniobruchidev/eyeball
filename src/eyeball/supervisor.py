@@ -265,6 +265,15 @@ class Supervisor:
         self._progress: dict[str, StepProgress] = {}
         self._failure: dict[str, StepFailure] = {}
         self._sequences: dict[str, asyncio.Task] = {}
+        # A per-name attempt counter, bumped every time `start()` commits
+        # to running a service — whether it was reached through
+        # `start_in_background`'s task or through a caller `await`ing
+        # `start()` directly. `_finish_start`'s identity guard against
+        # `_sequences` only ever catches a newer *background* start,
+        # because a direct call never touches `_sequences` at all; this
+        # is the guard that also catches a newer *direct* one. See
+        # `_finish_start`'s own docstring for the failure shape.
+        self._start_epoch: dict[str, int] = {}
         # The stop-side counterpart to `_sequences`. Without it, a
         # `stop_in_background` task is invisible to `aclose()`: a
         # declared stop step is an arbitrary command, same as a start
@@ -506,12 +515,16 @@ class Supervisor:
         wrong on the one field the human is watching.
         """
         self._phase[service.name] = "start"
-        task = asyncio.create_task(self.start(service))
+        epoch = self._start_epoch.get(service.name, 0) + 1
+        self._start_epoch[service.name] = epoch
+        task = asyncio.create_task(self.start(service, _epoch=epoch))
         self._sequences[service.name] = task
-        task.add_done_callback(lambda t, n=service.name: self._finish_start(n, t))
+        task.add_done_callback(
+            lambda t, n=service.name, e=epoch: self._finish_start(n, t, e)
+        )
         return task
 
-    def _finish_start(self, name: str, task: asyncio.Task) -> None:
+    def _finish_start(self, name: str, task: asyncio.Task, epoch: int) -> None:
         """Release whatever `start_in_background` claimed for `name`, however the task ended.
 
         `start()`'s own `finally` only runs once its `try` is entered.
@@ -527,21 +540,57 @@ class Supervisor:
         Every one of those would otherwise leave `_phase[name]` pinned
         at "start" forever, since only `start_in_background` ever set it
         and nothing downstream would clear it. The `is task` guard stops
-        a stale callback — this task already superseded by a newer start
-        for the same name — from clobbering that newer attempt's
-        bookkeeping; it is safe to also clear `_phase` here precisely
-        because the normal path already cleared it via `start()`'s own
-        `finally`, so this is strictly a backstop for the paths that
-        skip it.
+        a stale callback — this task already superseded by a newer
+        *background* start for the same name — from clobbering that
+        newer attempt's bookkeeping.
+
+        That guard alone used to be the whole check, and it was not
+        enough: a direct `await supervisor.start(service)` — still how
+        every caller other than the HTTP routes starts a service —
+        registers nothing in `_sequences` at all, so it never replaces
+        this task there and never trips the `is task` guard. Once the
+        routes moved to `start_in_background`, a stale background task's
+        callback and a live direct start for the same name could
+        genuinely coexist, and the stale one would clear `_phase` (or
+        write a stale `_failure`) out from under the live one. The
+        `epoch` check closes that gap: `start()` stamps every commit to
+        run — direct or background — with a fresh number, so a callback
+        whose number is not the current one belongs to an attempt that
+        something else has since superseded, background or direct, and
+        it backs off exactly like the `is task` guard already did for
+        the background-only case.
+
+        It is safe to also clear `_phase` here precisely because the
+        normal path already cleared it via `start()`'s own `finally`, so
+        this is strictly a backstop for the paths that skip it.
+
+        The two guards are checked, and acted on, independently rather
+        than as one combined bail-out. `_sequences` is popped whenever
+        this is still the registered task for `name`, epoch or no —
+        that bookkeeping is about which *task* `cancel_sequence`/
+        `aclose()` should find for `name`, and it stays accurate
+        regardless of which attempt currently owns `_phase`. Bailing out
+        of the whole method on a stale epoch would leave a finished
+        task sitting in `_sequences` until something else happened to
+        overwrite it, and `cancel_sequence("name")` reading a `.done()`
+        task there treats it as nothing being in flight.
+
+        `task.exception()` is likewise always retrieved, even when the
+        epoch is stale and nothing downstream will act on it: leaving it
+        unretrieved is exactly the "Task exception was never retrieved"
+        log line at GC this method exists to prevent, epoch or no.
         """
-        if self._sequences.get(name) is not task:
-            return
-        self._sequences.pop(name, None)
-        self._phase.pop(name, None)
+        if self._sequences.get(name) is task:
+            self._sequences.pop(name, None)
+
+        current_attempt = self._start_epoch.get(name) == epoch
+        if current_attempt:
+            self._phase.pop(name, None)
+
         if task.cancelled():
             return
         exc = task.exception()
-        if exc is not None:
+        if exc is not None and current_attempt:
             # Backgrounded, nothing ever awaits this task directly, so an
             # exception here has no caller left to see it: awaited
             # synchronously it would surface as a 500, but backgrounded
@@ -603,11 +652,18 @@ class Supervisor:
         except asyncio.CancelledError:
             pass
 
-    async def start(self, service: Service) -> None:
+    async def start(self, service: Service, *, _epoch: int | None = None) -> None:
         """Spawn the service, or do nothing if it is already ours and alive.
 
         A no-op rather than an error, because the thing that produces a
         second start is a human double-clicking one button.
+
+        `_epoch` is private, `start_in_background`-only plumbing: it
+        passes the number it already stamped into `_start_epoch` so this
+        call reaffirms that same number rather than minting a second one
+        for the one logical attempt a background start represents. A
+        direct caller never supplies it, so this call mints its own — see
+        `_finish_start`'s docstring for what that number protects.
         """
         async with self._lock(service.name):
             if self.owned(service.name) is not None:
@@ -630,6 +686,9 @@ class Supervisor:
             # matters.
             self._failure.pop(service.name, None)
             self._phase[service.name] = "start"
+            if _epoch is None:
+                _epoch = self._start_epoch.get(service.name, 0) + 1
+            self._start_epoch[service.name] = _epoch
             try:
                 if not service.start:
                     # services.load() rejects an empty "start" outright, so
