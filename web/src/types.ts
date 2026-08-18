@@ -42,10 +42,30 @@ export interface Config {
 
 export type ServiceState = 'down' | 'starting' | 'up' | 'exited'
 
+export interface Step {
+  cmd: string
+  /** Empty means "inherit the service's directory" — not "the repo root". */
+  cwd: string
+  cwd_abs: string
+  timeout: number | null
+}
+
+export type SequencePhase = 'start' | 'stop'
+
+export interface StepProgress { index: number; total: number; cmd: string }
+
+export interface StepFailure {
+  phase: SequencePhase
+  index: number
+  cmd: string
+  /** Null means the step was killed at its timeout, so it produced none. */
+  exit_code: number | null
+}
+
 export interface Service {
   name: string
-  start: string
-  stop: string
+  start: Step[]
+  stop: Step[]
   cwd: string
   cwd_abs: string
   url: string
@@ -56,4 +76,8 @@ export interface Service {
   pid: number | null
   started_at: string | null
   exit_code: number | null
+  /** What eyeball is doing, as distinct from what the service is doing. */
+  phase: SequencePhase | null
+  step: StepProgress | null
+  failure: StepFailure | null
 }
