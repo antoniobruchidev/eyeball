@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import sequence
-from .services import Service, Step, resolved_cwd, step_cwd
+from .services import Service, resolved_cwd, step_cwd
 
 STATE_FILENAME = "services.state.json"
 LOGS_DIRNAME = "logs"
@@ -461,6 +461,16 @@ class Supervisor:
             # below.
             await self._settle_reaper(service.name)
 
+            if not service.start:
+                # services.load() rejects an empty "start" outright, so
+                # this is unreachable through the normal config path — it
+                # only fires for a Service built by hand (an embedder, or
+                # a future caller) that skipped that validation. Without
+                # this, `*setup, final = ()` below raises a bare
+                # ValueError from inside the lock, after the log file is
+                # already open: a 500 with no hint what was wrong.
+                raise ValueError(f'service "{service.name}" has no start steps')
+
             self.logs_dir.mkdir(parents=True, exist_ok=True)
             total = len(service.start)
             with self.log_path(service.name).open("a") as handle:
@@ -497,7 +507,14 @@ class Supervisor:
                 # Not waited on. That asymmetry is the whole mechanism: a
                 # dev server stays alive and is owned from here, while
                 # `docker compose up -d` exits and leaves the probe to say
-                # when the service is up.
+                # when the service is up. `final.timeout`, if declared, is
+                # parsed and validated by services.py but deliberately
+                # unused here: a timeout only means something for a step
+                # this method waits on, and this one it never does. Left
+                # silent on purpose rather than rejected at load time, so
+                # that reordering a sequence — promoting some other step to
+                # last — cannot turn a previously-valid field into an
+                # error.
                 proc = sequence.spawn(
                     final.cmd, step_cwd(final, service, self.repo_root), handle
                 )

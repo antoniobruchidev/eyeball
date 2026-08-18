@@ -160,11 +160,15 @@ def _sequence(
 ) -> tuple[Step, ...]:
     if isinstance(raw, str):
         # The migration. An old file must say what to do, not fail with a
-        # type error three frames deep.
+        # type error three frames deep. json.dumps, not hand-built
+        # interpolation: a command containing a `"` or a `\` would
+        # otherwise produce a suggestion that is not itself valid JSON,
+        # handing the human a fix that fails the same way the original
+        # file did.
         raise Invalid(
             f'.eyeball/{FILENAME}: service "{name}" has a string "{field}"; it '
             f"must now be a list of steps. Rewrite it as "
-            f'[{{"cmd": "{raw}"}}].'
+            f"{json.dumps([{'cmd': raw}])}."
         )
     if raw is None and not required:
         return ()

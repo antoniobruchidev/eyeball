@@ -22,6 +22,66 @@ def test_absent_file_is_not_an_error(eyeball_dir):
     assert services.load(eyeball_dir) == []
 
 
+def test_a_valid_entry_becomes_a_service_with_defaults_filled(eyeball_dir):
+    (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "cwd": "apps/web",
+         "url": "http://localhost:3000"},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.name == "web"
+    assert [s.cmd for s in service.start] == ["npm run dev"]
+    assert service.url == "http://localhost:3000"
+    assert service.stop == ()
+    assert service.instructions == ""
+
+
+def test_cwd_defaults_to_the_repo_root(eyeball_dir):
+    write(eyeball_dir, {"services": [{"name": "api", "start": [{"cmd": "make run"}]}]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.cwd == "."
+    assert services.resolved_cwd(service, eyeball_dir.parent) == eyeball_dir.parent.resolve()
+
+
+def test_a_relative_service_cwd_resolves_against_the_repo_root(eyeball_dir):
+    (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "cwd": "apps/web"},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert services.resolved_cwd(service, eyeball_dir.parent) == (
+        eyeball_dir.parent / "apps" / "web"
+    ).resolve()
+
+
+def test_an_absolute_service_cwd_is_used_as_is(eyeball_dir, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "cwd": str(elsewhere)},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert services.resolved_cwd(service, eyeball_dir.parent) == elsewhere.resolve()
+
+
+def test_service_level_unknown_fields_are_ignored(eyeball_dir):
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "invented_later": {"a": 1}},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.name == "web"
+
+
 def test_a_sequence_becomes_steps_in_order(eyeball_dir):
     (eyeball_dir.parent / "infra").mkdir()
     write(eyeball_dir, {"services": [{
@@ -118,6 +178,38 @@ def test_a_string_stop_says_exactly_how_to_rewrite_it(eyeball_dir):
     assert '[{"cmd": "pkill -f vite"}]' in str(caught.value)
 
 
+def test_a_string_starts_rewrite_suggestion_is_valid_json_even_with_quotes(eyeball_dir):
+    """A hand-interpolated suggestion breaks the instant the legacy command
+    itself contains a `"` or a `\\` — exactly the kind of command this
+    migration message exists to help with. The suggested fragment must
+    round-trip through json.loads, not merely look plausible."""
+    raw = 'python -c "import app" && find . -name \\*.py'
+    write(eyeball_dir, {"services": [{"name": "web", "start": raw}]})
+
+    with pytest.raises(services.Invalid) as caught:
+        services.load(eyeball_dir)
+
+    message = str(caught.value)
+    start = message.index("[")
+    fragment = message[start:message.rindex("]") + 1]
+    assert json.loads(fragment) == [{"cmd": raw}]
+
+
+def test_a_string_stops_rewrite_suggestion_is_valid_json_even_with_quotes(eyeball_dir):
+    raw = 'pkill -f "vite --host"'
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "stop": raw},
+    ]})
+
+    with pytest.raises(services.Invalid) as caught:
+        services.load(eyeball_dir)
+
+    message = str(caught.value)
+    start = message.index("[")
+    fragment = message[start:message.rindex("]") + 1]
+    assert json.loads(fragment) == [{"cmd": raw}]
+
+
 def test_an_empty_start_is_rejected(eyeball_dir):
     write(eyeball_dir, {"services": [{"name": "web", "start": []}]})
 
@@ -193,6 +285,7 @@ def test_invalid_json_names_the_line(eyeball_dir):
         services.load(eyeball_dir)
 
     assert "line 3" in str(caught.value)
+    assert "services.json" in str(caught.value)
 
 
 def test_a_top_level_list_is_rejected(eyeball_dir):
