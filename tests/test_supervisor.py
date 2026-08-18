@@ -29,6 +29,16 @@ def svc(name="web", start="sleep 30", **kwargs):
     return Service(name=name, start=(Step(cmd=start),), **kwargs)
 
 
+def _running_steps(supervisor):
+    """The step process a sequence currently has open, if any.
+
+    Deliberately NOT `supervisor._procs`: that dict only ever holds the
+    FINAL step, the one eyeball owns. During step 1 of 2 it is empty, so a
+    test reading it would find nothing and pass while proving nothing.
+    """
+    return [p for p in supervisor._step_procs.values() if p.poll() is None]
+
+
 def run(coro_fn):
     """Drive one Supervisor through an event loop and always close it.
 
@@ -1323,3 +1333,70 @@ def test_stop_without_steps_still_kills_the_group(eyeball_dir):
         return pid
 
     assert not alive(drive(eyeball_dir, go))
+
+
+def test_stop_interrupts_a_running_start_and_skips_the_rest(eyeball_dir):
+    never = eyeball_dir.parent / "never.txt"
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 30"), Step(cmd=f"touch {never}; sleep 30")),
+        stop=(Step(cmd=f"echo stopped >> {eyeball_dir.parent / 'stop.txt'}"),),
+    )
+
+    async def go(s):
+        task = s.start_in_background(service)
+        assert await wait_until(lambda: s.progress("web") is not None)
+        await s.stop("web", service)
+        assert task.done()
+        return (eyeball_dir.parent / "stop.txt").exists()
+
+    ran_stop = drive(eyeball_dir, go)
+
+    assert not never.exists(), "the sequence carried on after being cancelled"
+    assert ran_stop, "cancelling a start must still run the stop steps"
+
+
+def test_a_cancelled_start_leaves_no_step_running(eyeball_dir):
+    service = Service(name="web", start=(Step(cmd="sleep 60"), Step(cmd="sleep 60")))
+    seen = {}
+
+    async def go(s):
+        s.start_in_background(service)
+        assert await wait_until(lambda: s.progress("web") is not None)
+        seen["pids"] = [p.pid for p in _running_steps(s)]
+        await s.cancel_sequence("web")
+
+    drive(eyeball_dir, go)
+
+    assert seen["pids"], "the test never caught a running step"
+    for pid in seen["pids"]:
+        assert not alive(pid)
+
+
+def test_a_service_reports_starting_the_moment_it_is_launched(eyeball_dir):
+    """The 202 response must not say `down` for a start that is running.
+
+    Read via `s.phase(...)` directly, with truly no `await` between the
+    call and the read — routing this through `await s.status(...)` does
+    NOT do that, despite reading like it on the page: `status()`'s own
+    `asyncio.gather` is itself a genuine suspension point, and once it
+    hands control to the loop, the loop runs the just-created background
+    task to completion right there (a single-step start has no internal
+    `await` of its own to stop it, and `start()` also sets this same
+    phase, redundantly, moments later regardless of where
+    `start_in_background` sets it) — before `status()` ever resumes. That
+    masks the exact race this test exists to catch: it fails identically
+    whether `start_in_background` sets the phase before creating the task
+    or a mutant version sets it from inside the coroutine, because by the
+    time `status()` reads anything, the task already ran far enough to
+    set (and, for a single-step start, immediately clear) it itself.
+    """
+    service = Service(name="web", start=(Step(cmd="sleep 30"),))
+
+    async def go(s):
+        s.start_in_background(service)
+        phase = s.phase("web")  # genuinely no await in between
+        await s.stop("web", service)
+        return phase
+
+    assert drive(eyeball_dir, go) == "start"

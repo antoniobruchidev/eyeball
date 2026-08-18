@@ -264,6 +264,12 @@ class Supervisor:
         self._phase: dict[str, str] = {}
         self._progress: dict[str, StepProgress] = {}
         self._failure: dict[str, StepFailure] = {}
+        self._sequences: dict[str, asyncio.Task] = {}
+        # The step a sequence is waiting on right now. Distinct from
+        # `_procs`, which holds only the final start step — the one eyeball
+        # goes on to own. Without this, nothing can see or reason about a
+        # setup step while it runs.
+        self._step_procs: dict[str, subprocess.Popen] = {}
 
     # ---- paths -------------------------------------------------------
 
@@ -484,6 +490,47 @@ class Supervisor:
 
         self._exit_codes.pop(name, None)
 
+    def start_in_background(self, service: Service) -> asyncio.Task:
+        """Launch a start sequence and return at once.
+
+        The phase is set here, synchronously, rather than inside the
+        coroutine: the HTTP route returns as soon as this call does, and a
+        202 whose body said `down` for a service that is starting would be
+        wrong on the one field the human is watching.
+        """
+        self._phase[service.name] = "start"
+        task = asyncio.create_task(self.start(service))
+        self._sequences[service.name] = task
+        task.add_done_callback(
+            lambda t, n=service.name: (
+                self._sequences.pop(n, None)
+                if self._sequences.get(n) is t
+                else None
+            )
+        )
+        return task
+
+    def stop_in_background(self, name: str, service: Service | None) -> asyncio.Task:
+        return asyncio.create_task(self.stop(name, service))
+
+    async def cancel_sequence(self, name: str) -> None:
+        """Abandon an in-flight start.
+
+        Cancelling propagates into `sequence.wait_for`, which kills the step
+        currently running and re-raises — so the sequence cannot carry on to
+        its next step, and `start`'s own `finally` clears the phase. Awaiting
+        the task here is what makes the caller's next act safe: without it,
+        a stop would take the lock while a dying start still held it.
+        """
+        task = self._sequences.pop(name, None)
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
     async def start(self, service: Service) -> None:
         """Spawn the service, or do nothing if it is already ours and alive.
 
@@ -540,6 +587,7 @@ class Supervisor:
                         proc = sequence.spawn(
                             step.cmd, step_cwd(step, service, self.repo_root), handle
                         )
+                        self._step_procs[service.name] = proc
                         outcome = await sequence.wait_for(
                             proc, step.timeout or sequence.DEFAULT_STEP_TIMEOUT
                         )
@@ -604,6 +652,7 @@ class Supervisor:
                 # `starting` off a phase/progress a raise left behind.
                 self._phase.pop(service.name, None)
                 self._progress.pop(service.name, None)
+                self._step_procs.pop(service.name, None)
 
     async def _reap(self, name: str, proc: subprocess.Popen) -> None:
         """Wait on the child so it never becomes a zombie.
@@ -665,6 +714,10 @@ class Supervisor:
         stop steps' exit codes are the answer the human needs, not a
         reason to start signalling something we did not start.
         """
+        # Before the lock, deliberately: a start sequence holds this
+        # service's lock for its whole duration, so a stop that merely
+        # waited for it would block for as long as the start takes.
+        await self.cancel_sequence(name)
         async with self._lock(name):
             self._failure.pop(name, None)
             if service is not None and service.stop:
@@ -689,6 +742,7 @@ class Supervisor:
                             proc = sequence.spawn(
                                 step.cmd, step_cwd(step, service, self.repo_root), handle
                             )
+                            self._step_procs[name] = proc
                             outcome = await sequence.wait_for(
                                 proc, step.timeout or sequence.DEFAULT_STEP_TIMEOUT
                             )
@@ -704,6 +758,7 @@ class Supervisor:
                 finally:
                     self._phase.pop(name, None)
                     self._progress.pop(name, None)
+                    self._step_procs.pop(name, None)
 
             record = self.owned(name)
             if record is None:
@@ -888,6 +943,14 @@ class Supervisor:
         Python's default warning filters. An honest warning beats a fake
         `returncode`.
         """
+        # Any start still in flight holds this service's lock and, if
+        # cancelled here, needs the same drain `stop()` gives it — otherwise
+        # its own reaper (once the final step spawns) could still be
+        # created after this method has already captured `self._reapers`
+        # below.
+        for name in list(self._sequences):
+            await self.cancel_sequence(name)
+
         reapers = list(self._reapers.items())
         self._reapers.clear()
         for name, reaper in reapers:
