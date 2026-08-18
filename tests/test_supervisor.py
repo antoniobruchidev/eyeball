@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import subprocess
+import subprocess as sp
 import sys
 import time
 from pathlib import Path
@@ -1158,3 +1159,94 @@ def test_the_fingerprint_moves_on_progress_and_failure():
     assert sup.fingerprint(idle) != sup.fingerprint(running)
     assert sup.fingerprint(running) != sup.fingerprint(later)
     assert sup.fingerprint(later) != sup.fingerprint(failed)
+
+
+def test_stop_runs_the_declared_steps_in_order(eyeball_dir):
+    order = eyeball_dir.parent / "stop-order.txt"
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 30"),),
+        stop=(Step(cmd=f"echo first >> {order}"), Step(cmd=f"echo second >> {order}")),
+    )
+
+    async def go(s):
+        await s.start(service)
+        await s.stop("web", service)
+        return order.read_text().split()
+
+    assert drive(eyeball_dir, go) == ["first", "second"]
+
+
+def test_a_failing_stop_step_does_not_abort_the_rest(eyeball_dir):
+    """A later step may still get the service down. That is the point."""
+    marker = eyeball_dir.parent / "second.txt"
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 30"),),
+        stop=(Step(cmd="exit 9"), Step(cmd=f"touch {marker}")),
+    )
+
+    async def go(s):
+        await s.start(service)
+        await s.stop("web", service)
+        return s.failure("web")
+
+    failure = drive(eyeball_dir, go)
+
+    assert marker.exists(), "a failing stop step stopped the sequence"
+    assert failure.phase == "stop"
+    assert failure.index == 1
+    assert failure.exit_code == 9
+
+
+def test_stop_escalates_to_the_group_kill_when_we_own_a_live_pid(eyeball_dir):
+    service = Service(
+        name="web",
+        start=(Step(cmd="sleep 60"),),
+        stop=(Step(cmd="true"),),   # declares a stop that does nothing
+    )
+
+    async def go(s):
+        await s.start(service)
+        pid = s.owned("web").pid
+        await s.stop("web", service)
+        return pid
+
+    pid = drive(eyeball_dir, go)
+
+    assert not alive(pid), "a stop command that did nothing was not escalated"
+
+
+def test_stop_signals_nothing_when_we_own_nothing(eyeball_dir):
+    """The rule this design rests on: no pid, no signal, ever."""
+    stranger = sp.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        service = Service(
+            name="web",
+            start=(Step(cmd="true"),),        # returns, so we own nothing
+            stop=(Step(cmd="exit 9"),),       # and its stop fails
+        )
+
+        async def go(s):
+            await s.start(service)
+            assert await wait_until(lambda: s.exit_code("web") == 0)
+            await s.stop("web", service)
+
+        drive(eyeball_dir, go)
+
+        assert stranger.poll() is None, "something was signalled with nothing owned"
+    finally:
+        stranger.terminate()
+        stranger.wait(timeout=5)
+
+
+def test_stop_without_steps_still_kills_the_group(eyeball_dir):
+    service = svc(start="sleep 60")
+
+    async def go(s):
+        await s.start(service)
+        pid = s.owned("web").pid
+        await s.stop("web", service)
+        return pid
+
+    assert not alive(drive(eyeball_dir, go))

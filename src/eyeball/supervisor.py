@@ -649,14 +649,55 @@ class Supervisor:
         self._exit_codes[name] = code
         self._procs.pop(name, None)
 
-    async def stop(self, name: str) -> None:
-        """SIGTERM the group, then SIGKILL what is left of it.
+    async def stop(self, name: str, service: Service | None = None) -> None:
+        """Run the declared stop steps, then SIGTERM the group and SIGKILL what is left of it.
 
         The group, not the process: `npm run dev` is a shell that spawns
         the server, and signalling only the leader leaves the real server
         holding the port with nothing pointing at it.
+
+        Escalation to the group kill happens if and only if we hold a
+        verified live pid: the ownership check just below is what makes
+        that true, since it returns early the moment we own nothing. Put
+        the stop steps before it — not after — and that early return does
+        the escalation gating for free, with no separate condition to get
+        wrong. If we hold no pid there is nothing to escalate to, and the
+        stop steps' exit codes are the answer the human needs, not a
+        reason to start signalling something we did not start.
         """
         async with self._lock(name):
+            self._failure.pop(name, None)
+            if service is not None and service.stop:
+                self._phase[name] = "stop"
+                total = len(service.stop)
+                try:
+                    with self.log_path(name).open("a") as handle:
+                        for number, step in enumerate(service.stop, start=1):
+                            self._progress[name] = StepProgress(number, total, step.cmd)
+                            handle.write(
+                                f"\n=== eyeball stop step {number}/{total} "
+                                f"{_now()}: {step.cmd} ===\n"
+                            )
+                            handle.flush()
+                            proc = sequence.spawn(
+                                step.cmd, step_cwd(step, service, self.repo_root), handle
+                            )
+                            outcome = await sequence.wait_for(
+                                proc, step.timeout or sequence.DEFAULT_STEP_TIMEOUT
+                            )
+                            # Unlike a start, a failing stop step does not
+                            # abort: the point of the sequence is to get the
+                            # service down, and a later step may still
+                            # manage it. Only the first failure is kept.
+                            if outcome.exit_code != 0 and name not in self._failure:
+                                self._failure[name] = StepFailure(
+                                    phase="stop", index=number, cmd=step.cmd,
+                                    exit_code=outcome.exit_code,
+                                )
+                finally:
+                    self._phase.pop(name, None)
+                    self._progress.pop(name, None)
+
             record = self.owned(name)
             if record is None:
                 # Already gone — a natural exit that beat us here, or
