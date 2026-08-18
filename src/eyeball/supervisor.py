@@ -13,7 +13,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .services import Service, resolved_cwd
+from . import sequence
+from .services import Service, Step, resolved_cwd, step_cwd
 
 STATE_FILENAME = "services.state.json"
 LOGS_DIRNAME = "logs"
@@ -461,25 +462,44 @@ class Supervisor:
             await self._settle_reaper(service.name)
 
             self.logs_dir.mkdir(parents=True, exist_ok=True)
+            total = len(service.start)
             with self.log_path(service.name).open("a") as handle:
-                handle.write(f"\n=== eyeball start {_now()}: {service.start} ===\n")
+                *setup, final = service.start
+
+                for number, step in enumerate(setup, start=1):
+                    handle.write(
+                        f"\n=== eyeball start step {number}/{total} "
+                        f"{_now()}: {step.cmd} ===\n"
+                    )
+                    handle.flush()
+                    proc = sequence.spawn(
+                        step.cmd, step_cwd(step, service, self.repo_root), handle
+                    )
+                    outcome = await sequence.wait_for(
+                        proc, step.timeout or sequence.DEFAULT_STEP_TIMEOUT
+                    )
+                    if outcome.exit_code != 0:
+                        # Nothing is undone: eyeball never reverses
+                        # something it was not told how to reverse. The
+                        # human's Stop is what runs the cleanup steps.
+                        handle.write(
+                            f"=== eyeball start aborted at step {number}/{total}: "
+                            f"{'timed out' if outcome.timed_out else f'exit {outcome.exit_code}'} ===\n"
+                        )
+                        handle.flush()
+                        return
+
+                handle.write(
+                    f"\n=== eyeball start step {total}/{total} "
+                    f"{_now()}: {final.cmd} ===\n"
+                )
                 handle.flush()
-                # subprocess.Popen, not asyncio.create_subprocess_exec: see
-                # _left_running's docstring above. Same arguments and
-                # semantics either way — this call still just forks+execs,
-                # it does not block on the child running.
-                proc = subprocess.Popen(
-                    ["/bin/sh", "-c", service.start],
-                    cwd=str(resolved_cwd(service, self.repo_root)),
-                    stdin=subprocess.DEVNULL,
-                    stdout=handle,
-                    stderr=subprocess.STDOUT,
-                    # Its own session, so it is a process-group leader and
-                    # `killpg` reaches everything `npm run dev` spawns.
-                    # DEVNULL on stdin because a dev server that tries to
-                    # read a terminal it does not have will otherwise stop
-                    # on SIGTTIN and look like a hang.
-                    start_new_session=True,
+                # Not waited on. That asymmetry is the whole mechanism: a
+                # dev server stays alive and is owned from here, while
+                # `docker compose up -d` exits and leaves the probe to say
+                # when the service is up.
+                proc = sequence.spawn(
+                    final.cmd, step_cwd(final, service, self.repo_root), handle
                 )
 
             self._procs[service.name] = proc
@@ -493,7 +513,7 @@ class Supervisor:
                 pgid=proc.pid,
                 started_at=_now(),
                 signature=process_signature(proc.pid) or "",
-                command=service.start,
+                command=final.cmd,
             )
             self._write_state(records)
 

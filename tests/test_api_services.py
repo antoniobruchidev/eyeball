@@ -34,7 +34,10 @@ class StubSupervisor:
 
     async def status(self, services):
         return [{
-            "name": s.name, "start": s.start, "stop": s.stop, "cwd": s.cwd,
+            "name": s.name,
+            "start": [{"cmd": st.cmd, "cwd": st.cwd, "timeout": st.timeout} for st in s.start],
+            "stop": [{"cmd": st.cmd, "cwd": st.cwd, "timeout": st.timeout} for st in s.stop],
+            "cwd": s.cwd,
             "cwd_abs": f"/abs/{s.cwd}", "url": s.url,
             "instructions": s.instructions,
             "state": "up" if s.name in self.owned_names else "down",
@@ -53,9 +56,10 @@ def eyeball_dir(tmp_path):
     d.mkdir()
     store.init_db(config.db_path(d))
     (d / "services.json").write_text(json.dumps({"services": [
-        {"name": "web", "start": "npm run dev", "stop": "pkill -f vite",
+        {"name": "web", "start": [{"cmd": "npm run dev"}],
+         "stop": [{"cmd": "pkill -f vite"}],
          "url": "http://localhost:3000", "instructions": "Vite."},
-        {"name": "worker", "start": "make worker"},
+        {"name": "worker", "start": [{"cmd": "make worker"}]},
     ]}))
     return d
 
@@ -100,7 +104,7 @@ def test_start_runs_the_declared_command(client, stub):
     response = client.post("/api/services/web/start")
 
     assert response.status_code == 200
-    assert [s.start for s in stub.started] == ["npm run dev"]
+    assert [[st.cmd for st in s.start] for s in stub.started] == [["npm run dev"]]
     assert response.json()["state"] == "up"
 
 
@@ -108,7 +112,7 @@ def test_start_ignores_any_command_in_the_request_body(client, stub):
     """The invariant: the browser names a service, never a command."""
     client.post("/api/services/web/start", json={"start": "touch /tmp/pwned"})
 
-    assert [s.start for s in stub.started] == ["npm run dev"]
+    assert [[st.cmd for st in s.start] for s in stub.started] == [["npm run dev"]]
 
 
 def test_start_refuses_a_caller_that_is_not_the_dashboard(drive_by, stub):

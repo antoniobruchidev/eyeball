@@ -376,7 +376,7 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
     d.mkdir()
     store.init_db(config.db_path(d))
     (d / "services.json").write_text(json.dumps({
-        "services": [{"name": "web", "start": "sleep 60"}]
+        "services": [{"name": "web", "start": [{"cmd": "sleep 60"}]}]
     }))
 
     dashboard_port, preview_port = _two_free_ports()

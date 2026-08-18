@@ -286,7 +286,7 @@ def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatc
     d.mkdir()
     store.init_db(config.db_path(d))
     (d / "services.json").write_text(
-        json.dumps({"services": [{"name": "web", "start": "npm run dev"}]})
+        json.dumps({"services": [{"name": "web", "start": [{"cmd": "npm run dev"}]}]})
     )
     stub = _StubSupervisor()
 

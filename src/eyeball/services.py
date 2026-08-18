@@ -15,7 +15,7 @@ FILENAME = "services.json"
 # could produce.
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 
-_OPTIONAL = ("stop", "cwd", "url", "instructions")
+_OPTIONAL = ("cwd", "url", "instructions")
 
 
 class Invalid(ValidationError):
@@ -30,10 +30,27 @@ class Invalid(ValidationError):
 
 
 @dataclass(frozen=True)
+class Step:
+    """One command in a service's start or stop sequence.
+
+    `cwd` is empty rather than "." when unset, so "inherit the service's
+    directory" is distinguishable from "the repo root" — a service whose
+    own cwd is `apps/web` must not have every step silently relocated to
+    the root.
+    """
+
+    cmd: str
+    cwd: str = ""
+    timeout: int | None = None
+
+
+@dataclass(frozen=True)
 class Service:
     name: str
-    start: str
-    stop: str = ""
+    # Tuples, not lists: the dataclass is frozen, and a mutable default
+    # would make two services share one sequence.
+    start: tuple[Step, ...]
+    stop: tuple[Step, ...] = ()
     cwd: str = "."
     url: str = ""
     instructions: str = ""
@@ -54,6 +71,19 @@ def resolved_cwd(service: Service, repo_root: Path) -> Path:
     `cwd` wins over the root by the ordinary rules of `Path.__truediv__`.
     """
     return (Path(repo_root) / service.cwd).resolve()
+
+
+def step_cwd(step: Step, service: Service, repo_root: Path) -> Path:
+    """Where this step runs.
+
+    Its own `cwd` when it declares one, otherwise the service's. A
+    cross-repo step declares an absolute path, which wins over the repo
+    root by the ordinary rules of `Path.__truediv__` — that is what makes
+    a sequence spanning two checkouts expressible at all.
+    """
+    if step.cwd:
+        return (Path(repo_root) / step.cwd).resolve()
+    return resolved_cwd(service, repo_root)
 
 
 def load(eyeball_dir: Path) -> list[Service]:
@@ -103,10 +133,6 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
         raise Invalid(f'.eyeball/{FILENAME}: two services are named "{name}"')
     seen.add(name)
 
-    start = entry.get("start")
-    if not isinstance(start, str) or not start.strip():
-        raise Invalid(f'.eyeball/{FILENAME}: service "{name}" needs a "start" command')
-
     values: dict[str, str] = {}
     for field in _OPTIONAL:
         value = entry.get(field, "")
@@ -115,15 +141,75 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
                 f'.eyeball/{FILENAME}: "{field}" of service "{name}" must be a string'
             )
         values[field] = value
-    # Unknown keys are deliberately not rejected: a newer agent writing a
-    # richer file must not break an older eyeball.
     if not values["cwd"]:
         values["cwd"] = "."
 
-    service = Service(name=name, start=start, **values)
-    if not resolved_cwd(service, root).is_dir():
+    if not (Path(root) / values["cwd"]).resolve().is_dir():
         raise Invalid(
-            f'.eyeball/{FILENAME}: service "{name}" has cwd "{service.cwd}", '
+            f'.eyeball/{FILENAME}: service "{name}" has cwd "{values["cwd"]}", '
             f"which is not a directory"
         )
-    return service
+
+    start = _sequence(entry.get("start"), name, "start", root, values["cwd"], required=True)
+    stop = _sequence(entry.get("stop"), name, "stop", root, values["cwd"], required=False)
+    return Service(name=name, start=start, stop=stop, **values)
+
+
+def _sequence(
+    raw: object, name: str, field: str, root: Path, service_cwd: str, required: bool
+) -> tuple[Step, ...]:
+    if isinstance(raw, str):
+        # The migration. An old file must say what to do, not fail with a
+        # type error three frames deep.
+        raise Invalid(
+            f'.eyeball/{FILENAME}: service "{name}" has a string "{field}"; it '
+            f"must now be a list of steps. Rewrite it as "
+            f'[{{"cmd": "{raw}"}}].'
+        )
+    if raw is None and not required:
+        return ()
+    if not isinstance(raw, list):
+        raise Invalid(
+            f'.eyeball/{FILENAME}: "{field}" of service "{name}" must be a list of steps'
+        )
+    if required and not raw:
+        raise Invalid(
+            f'.eyeball/{FILENAME}: service "{name}" needs at least one "{field}" step'
+        )
+    return tuple(
+        _step(entry, i, name, field, root, service_cwd) for i, entry in enumerate(raw)
+    )
+
+
+def _step(
+    entry: object, index: int, name: str, field: str, root: Path, service_cwd: str
+) -> Step:
+    where = f'"{field}"[{index}] of service "{name}"'
+    if not isinstance(entry, dict):
+        raise Invalid(f".eyeball/{FILENAME}: {where} must be an object")
+
+    cmd = entry.get("cmd")
+    if not isinstance(cmd, str) or not cmd.strip():
+        raise Invalid(f'.eyeball/{FILENAME}: {where} needs a non-empty "cmd"')
+
+    cwd = entry.get("cwd", "")
+    if not isinstance(cwd, str):
+        raise Invalid(f'.eyeball/{FILENAME}: "cwd" of {where} must be a string')
+
+    timeout = entry.get("timeout")
+    if timeout is not None and (
+        isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0
+    ):
+        raise Invalid(
+            f'.eyeball/{FILENAME}: "timeout" of {where} must be a positive integer'
+        )
+
+    where_dir = (Path(root) / (cwd or service_cwd)).resolve()
+    if not where_dir.is_dir():
+        raise Invalid(
+            f'.eyeball/{FILENAME}: {where} has cwd "{cwd or service_cwd}", '
+            f"which is not a directory"
+        )
+    # Unknown keys are deliberately not rejected: a newer agent writing a
+    # richer file must not break an older eyeball.
+    return Step(cmd=cmd, cwd=cwd, timeout=timeout)

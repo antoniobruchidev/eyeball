@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from eyeball import supervisor as sup
-from eyeball.services import Service
+from eyeball.services import Service, Step
 
 
 @pytest.fixture
@@ -18,6 +18,15 @@ def eyeball_dir(tmp_path):
     d = tmp_path / ".eyeball"
     d.mkdir()
     return d
+
+
+def svc(name="web", start="sleep 30", **kwargs):
+    """A one-step service, which is what almost every test here wants.
+
+    Written as a helper rather than repeated so that a change to the step
+    shape is one edit, not thirty.
+    """
+    return Service(name=name, start=(Step(cmd=start),), **kwargs)
 
 
 def run(coro_fn):
@@ -86,7 +95,7 @@ async def wait_until(predicate, timeout=5.0):
 
 
 def test_start_records_the_process_and_writes_a_log(eyeball_dir):
-    service = Service(name="web", start="echo hello-from-service; sleep 30")
+    service = svc(start="echo hello-from-service; sleep 30")
 
     async def go(s):
         await s.start(service)
@@ -103,14 +112,14 @@ def test_start_records_the_process_and_writes_a_log(eyeball_dir):
     pid, state = drive(eyeball_dir, go)
 
     assert state["web"]["pid"] == pid
-    assert state["web"]["command"] == service.start
+    assert state["web"]["command"] == service.start[-1].cmd
     assert not alive(pid)
 
 
 def test_the_command_runs_in_the_configured_cwd(eyeball_dir):
     workdir = eyeball_dir.parent / "apps" / "web"
     workdir.mkdir(parents=True)
-    service = Service(name="web", start="pwd; sleep 30", cwd="apps/web")
+    service = svc(start="pwd; sleep 30", cwd="apps/web")
 
     async def go(s):
         await s.start(service)
@@ -121,7 +130,7 @@ def test_the_command_runs_in_the_configured_cwd(eyeball_dir):
 
 
 def test_starting_twice_does_not_spawn_twice(eyeball_dir):
-    service = Service(name="web", start="sleep 30")
+    service = svc()
 
     async def go(s):
         await s.start(service)
@@ -138,10 +147,7 @@ def test_starting_twice_does_not_spawn_twice(eyeball_dir):
 
 def test_stop_kills_the_whole_process_group(eyeball_dir):
     marker = eyeball_dir.parent / "grandchild.pid"
-    service = Service(
-        name="web",
-        start=f"sleep 60 & echo $! > {marker}; sleep 60",
-    )
+    service = svc(start=f"sleep 60 & echo $! > {marker}; sleep 60")
 
     async def go(s):
         await s.start(service)
@@ -158,7 +164,7 @@ def test_stop_kills_the_whole_process_group(eyeball_dir):
 
 
 def test_stop_forgets_the_service_so_it_reads_as_down_not_crashed(eyeball_dir):
-    service = Service(name="web", start="sleep 30")
+    service = svc()
 
     async def go(s):
         await s.start(service)
@@ -172,7 +178,7 @@ def test_stop_forgets_the_service_so_it_reads_as_down_not_crashed(eyeball_dir):
 
 
 def test_a_service_that_dies_on_its_own_keeps_its_exit_code(eyeball_dir):
-    service = Service(name="web", start="exit 3")
+    service = svc(start="exit 3")
 
     async def go(s):
         await s.start(service)
@@ -186,7 +192,7 @@ def test_a_service_that_dies_on_its_own_keeps_its_exit_code(eyeball_dir):
 
 
 def test_the_tail_is_bounded(eyeball_dir):
-    service = Service(name="web", start="seq 1 500")
+    service = svc(start="seq 1 500")
 
     async def go(s):
         await s.start(service)
@@ -234,8 +240,8 @@ def test_process_signature_differs_between_two_processes(eyeball_dir):
     the only other coverage of process_signature uses a pid that does
     not exist at all, which never reaches this arithmetic.
     """
-    a = Service(name="a", start="sleep 30")
-    b = Service(name="b", start="sleep 30")
+    a = svc(name="a")
+    b = svc(name="b")
 
     async def go(s):
         await s.start(a)
@@ -297,7 +303,7 @@ def test_stop_settles_a_reaper_for_a_service_that_died_moments_before(eyeball_di
     itself, or it writes an exit code, out of nowhere, onto a service
     the human was already told is stopped.
     """
-    service = Service(name="web", start="exit 7")
+    service = svc(start="exit 7")
 
     async def go(s):
         await s.start(service)
@@ -352,7 +358,7 @@ def test_settling_a_reaper_that_never_got_a_turn_still_reaps_the_zombie(eyeball_
     tells the two apart directly from `/proc/<pid>/stat`'s raw state
     character.
     """
-    service = Service(name="web", start="exit 7")
+    service = svc(start="exit 7")
 
     async def go(s):
         await s.start(service)
@@ -391,7 +397,7 @@ def test_starting_again_after_an_unreaped_exit_does_not_orphan_the_new_process(
     short-circuits without ever signalling the process actually holding
     the port.
     """
-    dying = Service(name="web", start="exit 5")
+    dying = svc(start="exit 5")
 
     async def go(s):
         await s.start(dying)
@@ -409,7 +415,7 @@ def test_starting_again_after_an_unreaped_exit_does_not_orphan_the_new_process(
             pytest.fail("service never exited")
         assert s.exit_code("web") is None  # the reaper has not run yet
 
-        long_lived = Service(name="web", start="sleep 30")
+        long_lived = svc()
         await s.start(long_lived)
         new_pid = s.owned("web").pid
 
@@ -436,7 +442,7 @@ def test_tail_clamps_to_the_configured_bounds(eyeball_dir):
     not read more than that, and the default must be DEFAULT_TAIL_LINES
     when the caller does not ask for anything specific.
     """
-    service = Service(name="web", start="seq 1 3000")
+    service = svc(start="seq 1 3000")
 
     async def go(s):
         await s.start(service)
@@ -459,7 +465,7 @@ def test_aclose_leaves_a_still_running_service_running_without_warning(eyeball_d
     `Popen` is dropped) and must not kill the process either — either
     one would defeat "detached".
     """
-    service = Service(name="web", start="sleep 30")
+    service = svc()
 
     def start_then_close():
         # A local Supervisor, not `drive()`'s: this test needs `s` to
@@ -509,7 +515,7 @@ def test_stop_returns_promptly_when_the_signature_does_not_match_a_live_child(
     must not then hang awaiting that very process's own reaper just to
     find out whether it is safe to leave alone.
     """
-    service = Service(name="web", start="sleep 30")
+    service = svc()
     real_signature = sup.process_signature
 
     def broken_once(pid):
@@ -598,7 +604,7 @@ def test_a_cancelled_stop_propagates_the_cancellation(eyeball_dir):
 
 
 def test_a_fresh_supervisor_readopts_a_running_service(eyeball_dir):
-    service = Service(name="web", start="sleep 60")
+    service = svc(start="sleep 60")
 
     async def start_it(s):
         await s.start(service)
@@ -618,7 +624,7 @@ def test_a_fresh_supervisor_readopts_a_running_service(eyeball_dir):
 
 
 def test_adopt_drops_a_service_whose_process_is_gone(eyeball_dir):
-    service = Service(name="web", start="exit 0")
+    service = svc(start="exit 0")
 
     async def start_it(s):
         await s.start(service)
@@ -696,12 +702,12 @@ import asyncio
 import sys
 
 from eyeball import supervisor as sup
-from eyeball.services import Service
+from eyeball.services import Service, Step
 
 
 async def main():
     supervisor = sup.Supervisor(sys.argv[1])
-    service = Service(name="web", start="sleep 60")
+    service = Service(name="web", start=(Step(cmd="sleep 60"),))
     await supervisor.start(service)
     pid = supervisor.owned("web").pid
     await supervisor.aclose()
@@ -804,7 +810,7 @@ def test_probe_calls_a_malformed_url_down_rather_than_raising():
 
 
 def test_a_service_with_no_url_is_up_as_soon_as_it_is_running(eyeball_dir):
-    service = Service(name="worker", start="sleep 30")
+    service = svc(name="worker")
 
     async def go(s):
         await s.start(service)
@@ -825,7 +831,7 @@ def test_a_service_with_no_url_is_up_as_soon_as_it_is_running(eyeball_dir):
 
 
 def test_a_running_service_whose_url_is_silent_is_starting(eyeball_dir):
-    service = Service(name="web", start="sleep 30", url="http://127.0.0.1:1/")
+    service = svc(url="http://127.0.0.1:1/")
 
     async def go(s):
         await s.start(service)
@@ -840,7 +846,7 @@ def test_a_running_service_whose_url_is_silent_is_starting(eyeball_dir):
 
 
 def test_an_undeclared_service_that_was_never_started_is_down(eyeball_dir):
-    service = Service(name="web", start="sleep 30", url="http://127.0.0.1:1/")
+    service = svc(url="http://127.0.0.1:1/")
 
     async def go(s):
         [row] = await s.status([service])
@@ -854,7 +860,7 @@ def test_an_undeclared_service_that_was_never_started_is_down(eyeball_dir):
 
 
 def test_a_service_that_died_reports_exited_with_its_code(eyeball_dir):
-    service = Service(name="web", start="exit 7")
+    service = svc(start="exit 7")
 
     async def go(s):
         await s.start(service)
@@ -871,7 +877,7 @@ def test_a_service_that_died_reports_exited_with_its_code(eyeball_dir):
 
 def test_the_probe_outranks_the_process(eyeball_dir, answering_url):
     """Something else is holding the port. The page is there to look at."""
-    service = Service(name="web", start="exit 1", url=answering_url)
+    service = svc(start="exit 1", url=answering_url)
 
     async def go(s):
         await s.start(service)
@@ -888,7 +894,7 @@ def test_the_probe_outranks_the_process(eyeball_dir, answering_url):
 
 def test_status_reports_the_absolute_working_directory(eyeball_dir):
     (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
-    service = Service(name="web", start="sleep 30", cwd="apps/web")
+    service = svc(cwd="apps/web")
 
     async def go(s):
         [row] = await s.status([service])
@@ -897,7 +903,9 @@ def test_status_reports_the_absolute_working_directory(eyeball_dir):
     row = drive(eyeball_dir, go)
 
     assert row["cwd_abs"] == str((eyeball_dir.parent / "apps" / "web").resolve())
-    assert row["start"] == "sleep 30"
+    # status() passes the sequence straight through unshaped — the
+    # per-step "phase"/"step" projection for the API is a later task.
+    assert [step.cmd for step in row["start"]] == ["sleep 30"]
 
 
 def test_the_fingerprint_ignores_the_uptime_but_not_the_state():
@@ -910,3 +918,86 @@ def test_the_fingerprint_ignores_the_uptime_but_not_the_state():
 
     assert sup.fingerprint(a) == sup.fingerprint(b)
     assert sup.fingerprint(a) != sup.fingerprint(c)
+
+
+def test_setup_steps_run_in_order_before_the_last_one(eyeball_dir):
+    order = eyeball_dir.parent / "order.txt"
+    service = Service(name="web", start=(
+        Step(cmd=f"echo one >> {order}"),
+        Step(cmd=f"echo two >> {order}"),
+        Step(cmd=f"echo three >> {order}; sleep 30"),
+    ))
+
+    async def go(s):
+        await s.start(service)
+        assert await wait_until(lambda: order.exists() and
+                                len(order.read_text().split()) == 3)
+        result = order.read_text().split()
+        await s.stop("web")
+        return result
+
+    assert drive(eyeball_dir, go) == ["one", "two", "three"]
+
+
+def test_a_failing_setup_step_aborts_the_sequence(eyeball_dir):
+    """Step 3 must never run. Asserted with a file it would have created,
+    not by reading internal state."""
+    never = eyeball_dir.parent / "never.txt"
+    service = Service(name="web", start=(
+        Step(cmd="true"),
+        Step(cmd="exit 4"),
+        Step(cmd=f"touch {never}; sleep 30"),
+    ))
+
+    async def go(s):
+        await s.start(service)
+        return s.owned("web")
+
+    owned = drive(eyeball_dir, go)
+
+    assert owned is None, "nothing should be owned when the sequence aborted"
+    assert not never.exists(), "the step after the failure ran anyway"
+
+
+def test_an_aborted_sequence_says_so_in_the_log(eyeball_dir):
+    service = Service(name="web", start=(Step(cmd="true"), Step(cmd="exit 4")))
+
+    async def go(s):
+        await s.start(service)
+        return s.tail("web")
+
+    log = drive(eyeball_dir, go)
+
+    assert "step 2" in log
+    assert "4" in log
+
+
+def test_the_last_step_is_the_one_eyeball_owns(eyeball_dir):
+    service = Service(name="web", start=(Step(cmd="true"), Step(cmd="sleep 30")))
+
+    async def go(s):
+        await s.start(service)
+        record = s.record("web")
+        await s.stop("web")
+        return record
+
+    record = drive(eyeball_dir, go)
+
+    assert record is not None
+    assert record.command == "sleep 30"
+
+
+def test_a_step_runs_in_its_own_directory(eyeball_dir):
+    workdir = eyeball_dir.parent / "infra"
+    workdir.mkdir()
+    service = Service(
+        name="web",
+        start=(Step(cmd="pwd", cwd="infra"), Step(cmd="sleep 30")),
+    )
+
+    async def go(s):
+        await s.start(service)
+        assert await wait_until(lambda: str(workdir.resolve()) in s.tail("web"))
+        await s.stop("web")
+
+    drive(eyeball_dir, go)
