@@ -10,6 +10,8 @@ import urllib.request
 import warnings
 from pathlib import Path
 
+import pytest
+
 from eyeball import cli, config, store
 from eyeball import supervisor as sup
 
@@ -480,3 +482,68 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
                 os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_serve_exits_on_a_signal_while_a_dashboard_is_watching(tmp_path, sig):
+    """The bug this exists to prevent: an open dashboard made serve unkillable.
+
+    `/api/events` is an infinite generator by design — it is how the queue
+    updates without a refresh — so an open tab holds a connection that never
+    completes. Python 3.12 changed `asyncio.Server.wait_closed()` to wait for
+    every active connection to finish, and unlike uvicorn's own wait loops it
+    honours no force flag, so graceful shutdown could never finish. Ctrl+C, a
+    second Ctrl+C and SIGTERM all did nothing; only SIGKILL escaped. The tool
+    is unusable without that tab open, so this is the ordinary case, not an
+    edge one.
+
+    Driven as a real process with a real signal because that is the only way
+    to observe it: every in-process test closes a server without a client
+    attached, which is exactly the shape that hid this. Both signals are
+    covered — Ctrl+C sends SIGINT, and killing from a process viewer sends
+    SIGTERM, which is how this was actually hit.
+    """
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+
+    dashboard_port, preview_port = _two_free_ports()
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "eyeball.cli", "serve",
+            "--port", str(dashboard_port),
+            "--preview-port", str(preview_port),
+        ],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    stream = None
+    try:
+        assert _wait_until_listening(dashboard_port), "dashboard never started"
+        assert _wait_until_listening(preview_port), "previews never started"
+
+        # Exactly what an open dashboard tab does.
+        stream = urllib.request.urlopen(
+            f"http://127.0.0.1:{dashboard_port}/api/events", timeout=10
+        )
+        assert stream.readline(), "the SSE stream never delivered a frame"
+
+        proc.send_signal(sig)
+        try:
+            out, err = proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise AssertionError(
+                f"serve did not exit on {sig.name} with a client attached; "
+                f"stdout={out!r} stderr={err!r}"
+            )
+        assert proc.returncode == 0, f"stdout={out!r} stderr={err!r}"
+    finally:
+        if stream is not None:
+            stream.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()

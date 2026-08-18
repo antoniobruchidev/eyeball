@@ -86,6 +86,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
             log_level="warning",
         )
     )
+    # What makes Ctrl+C work. `/api/events` is an infinite stream, so an open
+    # dashboard holds a connection that never completes — and since Python
+    # 3.12 `asyncio.Server.wait_closed()` waits for every active connection
+    # and honours no force flag, uvicorn could never finish shutting down
+    # while a tab was open. Not even a second Ctrl+C or a SIGTERM; only
+    # SIGKILL. Handing the app a way to see `should_exit` lets the stream end
+    # itself, which lets the connection close, which lets the server exit.
+    # Set here rather than inside `create_app` because the Server that owns
+    # the flag does not exist until now.
+    dashboard_app.state.should_stop = lambda: dashboard.should_exit
+
     previews = uvicorn.Server(
         uvicorn.Config(
             preview_app.create_preview_app(eyeball_dir, dashboard_port=port),

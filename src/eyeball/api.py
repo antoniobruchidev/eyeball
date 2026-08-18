@@ -60,6 +60,7 @@ async def _event_stream(
     db_path: Path,
     poll_seconds: float = POLL_SECONDS,
     services_snapshot=None,
+    should_stop=None,
 ):
     """Poll cheap fingerprints and push a frame whenever one moves.
 
@@ -80,11 +81,29 @@ async def _event_stream(
     stop updating just because one caller forgot that contract.
     `poll_seconds` stays injectable so tests drive it in milliseconds
     instead of waiting on wall-clock seconds.
+
+    `should_stop` is a predicate this generator consults each tick, and it
+    is what makes Ctrl+C work. This stream is infinite by design, so the
+    connection an open dashboard holds never completes on its own — and
+    since Python 3.12 `asyncio.Server.wait_closed()` waits for every active
+    connection to finish and honours no force flag, uvicorn's graceful
+    shutdown could never get past it. A second Ctrl+C did not help, because
+    `force_exit` is checked by uvicorn's own wait loops and not by
+    `wait_closed()`; only SIGKILL escaped. Ending the stream ourselves is
+    what lets the connection close, so the server can. None means "run
+    forever", which is right for a caller driving this directly.
     """
     last_token = None
     last_services = None
     keepalive_ticks = 0
     while True:
+        if should_stop is not None and should_stop():
+            # Returning ends the response, which lets the connection close,
+            # which lets the server finish shutting down. Checked at the top
+            # of the tick rather than mid-sleep: one poll interval of delay
+            # on the way out is not worth a second timer to shave.
+            return
+
         conn = store.connect(db_path)
         try:
             token = store.change_token(conn)
@@ -331,8 +350,22 @@ def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
             except Exception as exc:
                 return f"error:{exc}"
 
+        def should_stop() -> bool:
+            """Has the server begun shutting down?
+
+            Read from `app.state` at request time rather than captured at
+            construction, because `create_app` runs before the
+            `uvicorn.Server` that owns the flag exists. Absent — anything
+            embedding this app without a server — means "never stop", which
+            is the old behaviour.
+            """
+            ask = getattr(app.state, "should_stop", None)
+            return ask is not None and ask()
+
         return StreamingResponse(
-            _event_stream(db, services_snapshot=services_snapshot),
+            _event_stream(
+                db, services_snapshot=services_snapshot, should_stop=should_stop
+            ),
             media_type="text/event-stream",
         )
 
