@@ -164,20 +164,27 @@ def _signature_via_ps(pid: int) -> str | None:
 # Processes a Supervisor stopped tracking while they were still alive —
 # `aclose()` on a service nobody asked to stop, e.g. `eyeball serve`
 # shutting down. Kept at module scope, not on the Supervisor instance,
-# because the instance is exactly what is about to disappear: an
-# `asyncio.subprocess.Process` wraps a `subprocess.Popen`, and
-# `Popen.__del__` raises `ResourceWarning: subprocess N is still running`
-# (asyncio's own transport raises its own "unclosed transport" warning
-# right alongside it) the instant it is garbage collected with no exit
-# code recorded — which `filterwarnings = ["error::ResourceWarning"]`
-# turns into a test failure, and which is a real warning in a long-lived
-# server the moment nothing else references the Supervisor that started
-# it. Calling `.close()` on the transport to silence it is not an option
-# either: on a still-running child it calls `Popen.kill()`, which is
-# exactly what "detached" is supposed to prevent. Holding the reference
-# here for the life of the interpreter costs nothing a still-running
-# orphaned child process was not already going to cost anyway.
-_left_running: set[asyncio.subprocess.Process] = set()
+# because the instance is exactly what is about to disappear: dropping the
+# last reference to a `Popen` with no exit code recorded raises
+# `ResourceWarning: subprocess N is still running` the instant it is
+# garbage collected — CPython refcounts, so that can happen immediately,
+# synchronously, the moment `aclose()`/`_settle_reaper()` pop it out of
+# `self._procs` — which `filterwarnings = ["error::ResourceWarning"]` turns
+# into a test failure, and which is a real warning in a long-lived server
+# the moment nothing else references the Supervisor that started it.
+# Holding the reference here for the life of the interpreter costs nothing
+# a still-running orphaned child process was not already going to cost
+# anyway.
+#
+# This module deliberately spawns with `subprocess.Popen`, not
+# `asyncio.create_subprocess_exec`: the latter wraps the `Popen` in an
+# `asyncio.subprocess.Process`/`BaseSubprocessTransport`, and that
+# transport's own `__del__` calls `Popen.kill()` on a still-running child —
+# exactly what "detached" is supposed to prevent, and the actual cause of
+# a clean `eyeball serve` exit (SIGTERM/SIGINT) SIGKILLing the service it
+# started. `Popen.__del__` only warns, never kills, which is the entire
+# reason this module uses it instead.
+_left_running: set[subprocess.Popen] = set()
 
 
 class Supervisor:
@@ -195,13 +202,13 @@ class Supervisor:
         self.repo_root = self.eyeball_dir.parent
         self.logs_dir = self.eyeball_dir / LOGS_DIRNAME
         self.state_path = self.eyeball_dir / STATE_FILENAME
-        self._procs: dict[str, asyncio.subprocess.Process] = {}
+        self._procs: dict[str, subprocess.Popen] = {}
         self._exit_codes: dict[str, int] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         # Keyed by name, not a bare set: `stop` has to await *this*
         # service's reaper before clearing its bookkeeping, or the reaper
-        # wakes from the same `proc.wait()` a moment later and writes an
-        # exit code back onto a service the human deliberately stopped.
+        # notices the same exit a poll later and writes an exit code back
+        # onto a service the human deliberately stopped.
         self._reapers: dict[str, asyncio.Task] = {}
 
     # ---- paths -------------------------------------------------------
@@ -319,8 +326,8 @@ class Supervisor:
         Both `start()` (before spawning a replacement process) and
         `stop()` (on every exit path, not just the group-kill one) need
         this. A reaper that outlives the bookkeeping it exists to update
-        is the root cause: left running, it eventually wakes on
-        `proc.wait()` and writes an exit code for `name` — but by then
+        is the root cause: left running, it eventually notices the exit
+        on its next poll and writes an exit code for `name` — but by then
         `name` may already belong to a different, live process, or to a
         service the human was already told is stopped. Popping it here,
         before awaiting, also makes `_reap`'s own identity check trip:
@@ -334,7 +341,7 @@ class Supervisor:
         (`start()`'s `signature=process_signature(proc.pid) or ""`, if
         that lookup ever fails) reads exactly the same as "not ours" even
         while the process this Supervisor itself just spawned is still
-        very much alive. Awaiting an unbounded `proc.wait()` on a live
+        very much alive. Awaiting that reaper's poll loop on a live
         process here would hang this coroutine indefinitely — under the
         per-name lock, so every other call for this name queues up
         behind it too — and it would not even be a hang a caller could
@@ -396,14 +403,16 @@ class Supervisor:
             with self.log_path(service.name).open("a") as handle:
                 handle.write(f"\n=== eyeball start {_now()}: {service.start} ===\n")
                 handle.flush()
-                proc = await asyncio.create_subprocess_exec(
-                    "/bin/sh",
-                    "-c",
-                    service.start,
+                # subprocess.Popen, not asyncio.create_subprocess_exec: see
+                # _left_running's docstring above. Same arguments and
+                # semantics either way — this call still just forks+execs,
+                # it does not block on the child running.
+                proc = subprocess.Popen(
+                    ["/bin/sh", "-c", service.start],
                     cwd=str(resolved_cwd(service, self.repo_root)),
-                    stdin=asyncio.subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
                     stdout=handle,
-                    stderr=asyncio.subprocess.STDOUT,
+                    stderr=subprocess.STDOUT,
                     # Its own session, so it is a process-group leader and
                     # `killpg` reaches everything `npm run dev` spawns.
                     # DEVNULL on stdin because a dev server that tries to
@@ -431,15 +440,28 @@ class Supervisor:
                 self._reap(service.name, proc)
             )
 
-    async def _reap(self, name: str, proc: asyncio.subprocess.Process) -> None:
+    async def _reap(self, name: str, proc: subprocess.Popen) -> None:
         """Wait on the child so it never becomes a zombie.
 
+        Polls rather than blocking on `Popen.wait()` directly: `Popen` has
+        no async wait, and running the blocking call in a thread
+        (`asyncio.to_thread(proc.wait)`) was tried and rejected — cancelling
+        the task does not unblock a thread stuck in `waitpid`, and
+        `asyncio.run()`'s own executor shutdown joins that thread, so
+        `eyeball serve` would hang on exit until the dev server itself
+        exits. `poll()` never blocks and reaps the zombie the moment it is
+        available, and `asyncio.sleep()` between calls means a `cancel()`
+        of this task is delivered immediately rather than after some
+        polling delay.
+
         This is also the only place an exit *code* is available. After an
-        eyeball restart there is no Process object left to ask, so a
-        service that died while eyeball was down reports `exited` with no
-        code — the honest answer, and its log file still holds the reason.
+        eyeball restart there is no Popen left to ask, so a service that
+        died while eyeball was down reports `exited` with no code — the
+        honest answer, and its log file still holds the reason.
         """
-        code = await proc.wait()
+        while proc.poll() is None:
+            await asyncio.sleep(0.5)
+        code = proc.returncode
         if self._reapers.get(name) is not asyncio.current_task():
             # No longer the registered reaper for this name — `start()`
             # or `stop()` already popped and settled us (see
@@ -493,10 +515,10 @@ class Supervisor:
             except ProcessLookupError:
                 pass
 
-            # Settle rather than await proc.wait() directly: both would
-            # wake on the same exit, and whichever ran second would race
-            # _forget. Draining the reaper through the same helper every
-            # exit path in this method uses makes the order certain.
+            # Settle rather than polling proc.poll() directly here: both
+            # would notice the same exit, and whichever ran second would
+            # race _forget. Draining the reaper through the same helper
+            # every exit path in this method uses makes the order certain.
             await self._settle_reaper(name)
             self._forget(name)
 
@@ -557,10 +579,25 @@ class Supervisor:
         process is moved into the module-level `_left_running` set:
         cancelling drops this Supervisor's own reference to it, and once
         this Supervisor itself is dropped, letting the *last* reference
-        to a still-running `Process` disappear is exactly what raises the
+        to a still-running `Popen` disappear is exactly what raises the
         ResourceWarnings `_left_running`'s docstring describes. This only
         settles our own bookkeeping so the loop closes without pending
         tasks — it never signals anything.
+
+        One honest residual: `_left_running` protects against the warning
+        firing *during* the process's life, the moment this Supervisor's
+        own references are dropped, but it cannot protect against it
+        firing at final interpreter shutdown, when module globals
+        (including `_left_running` itself) are cleared and the `Popen`
+        becomes unreachable while its child is still running. At that
+        point Python may print `ResourceWarning: subprocess N is still
+        running` to stderr. That is not fixable from here without lying
+        about the process's state (e.g. faking a `returncode`), it is
+        outside any test's reach (shutdown-time deallocator warnings run
+        after pytest's own per-test warning capture has nothing left to
+        catch them with), and it is invisible in production under
+        Python's default warning filters. An honest warning beats a fake
+        `returncode`.
         """
         reapers = list(self._reapers.items())
         self._reapers.clear()

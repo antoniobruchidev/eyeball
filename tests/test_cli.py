@@ -1,13 +1,17 @@
 import gc
+import json
+import os
 import signal
 import socket
 import subprocess
 import sys
 import time
+import urllib.request
 import warnings
 from pathlib import Path
 
 from eyeball import cli, config, store
+from eyeball import supervisor as sup
 
 
 def _wait_until_listening(port, timeout=10.0):
@@ -322,3 +326,146 @@ def test_a_failing_adopt_at_exit_does_not_crash_or_change_the_return_code(
     err = capsys.readouterr().err
     assert "Traceback" not in err
     assert str(port) in err
+
+
+def _two_free_ports():
+    ports = []
+    for _ in range(2):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        ports.append(s.getsockname()[1])
+        s.close()
+    return ports
+
+
+def _dashboard_request(method, url):
+    from eyeball import api as api_mod
+
+    headers = {api_mod.DASHBOARD_HEADER: "1"} if method == "POST" else {}
+    req = urllib.request.Request(
+        url, method=method, headers=headers, data=b"" if method == "POST" else None
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return json.loads(resp.read())
+
+
+def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
+    tmp_path,
+):
+    """Task 12's bug at the level a human actually hits it.
+
+    `eyeball serve` quits cleanly on a real SIGTERM (not `kill -9` — see
+    `_run_serve_as_subprocess_and_signal`'s docstring for why that would
+    not reproduce anything: no Python shutdown runs at all) while a
+    service it started is still up. Pre-fix, `cli.py`'s signal cascade
+    lets `python -m` raise a clean `SystemExit(0)`, interpreter shutdown
+    follows, and `BaseSubprocessTransport.__del__` SIGKILLs the recorded
+    pid on the way out. On restart, `adopt()` then correctly — but
+    unhelpfully — drops it, and the dashboard shows a running dev server
+    whose Stop button does nothing.
+
+    This is the e2e complement to
+    test_supervisor.py::test_a_clean_interpreter_exit_after_aclose_does_not_kill_the_service:
+    that one pins the bug at the Supervisor/aclose() level with a minimal
+    harness that bypasses `cmd_serve` entirely; this one goes through the
+    real signal handling (uvicorn's `capture_signals`, `_absorb_signal`,
+    the exit-time `adopt()` call) that the unit-shaped harness cannot
+    exercise.
+    """
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    (d / "services.json").write_text(json.dumps({
+        "services": [{"name": "web", "start": "sleep 60"}]
+    }))
+
+    dashboard_port, preview_port = _two_free_ports()
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "eyeball.cli", "serve",
+            "--port", str(dashboard_port),
+            "--preview-port", str(preview_port),
+        ],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    pid = None
+    try:
+        assert _wait_until_listening(dashboard_port), "dashboard never started"
+
+        row = _dashboard_request(
+            "POST", f"http://127.0.0.1:{dashboard_port}/api/services/web/start"
+        )
+        assert row["ours"] is True
+        pid = row["pid"]
+        assert pid is not None
+
+        proc.send_signal(signal.SIGTERM)
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise AssertionError(f"serve did not exit after SIGTERM; stderr={err!r}")
+        assert proc.returncode == 0, f"stdout={out!r} stderr={err!r}"
+
+        record = sup.Supervisor(d).record("web")
+        assert record is not None
+        assert record.pid == pid
+        assert sup.process_signature(record.pid) == record.signature, (
+            "SIGTERM'ing eyeball serve SIGKILLed the service it started"
+        )
+
+        # Restart, the way a human relaunching `eyeball serve` would.
+        dashboard_port2, preview_port2 = _two_free_ports()
+        proc2 = subprocess.Popen(
+            [
+                sys.executable, "-m", "eyeball.cli", "serve",
+                "--port", str(dashboard_port2),
+                "--preview-port", str(preview_port2),
+            ],
+            cwd=tmp_path,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert _wait_until_listening(dashboard_port2), \
+                "restarted dashboard never started"
+
+            body = _dashboard_request(
+                "GET", f"http://127.0.0.1:{dashboard_port2}/api/services"
+            )
+            [row2] = [r for r in body["services"] if r["name"] == "web"]
+            assert row2["ours"] is True, \
+                "restart must re-adopt the still-running service"
+            assert row2["pid"] == pid
+
+            stop_row = _dashboard_request(
+                "POST", f"http://127.0.0.1:{dashboard_port2}/api/services/web/stop"
+            )
+            assert stop_row["state"] in ("exited", "down")
+
+            deadline = time.monotonic() + 5.0
+            while (
+                time.monotonic() < deadline
+                and sup.process_signature(pid) is not None
+            ):
+                time.sleep(0.05)
+            assert sup.process_signature(pid) is None, \
+                "the Stop button must actually work"
+        finally:
+            if proc2.poll() is None:
+                proc2.kill()
+                proc2.communicate()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+        if pid is not None:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass

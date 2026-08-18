@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -594,6 +595,85 @@ def test_adopt_survives_a_corrupt_state_file(eyeball_dir):
     (eyeball_dir / sup.STATE_FILENAME).write_text("{ not json")
 
     assert sup.Supervisor(eyeball_dir).adopt() == []
+
+
+# Task 12's actual bug: `BaseSubprocessTransport.__del__` SIGKILLs the
+# recorded pid at *interpreter* shutdown, not loop shutdown. Every other
+# test in this file drives its Supervisor from inside this same pytest
+# process, where the transport stays reachable through the test's own
+# local variables (or, post-fix, is never created at all) until long after
+# the test itself has returned — none of them can reach the finalizer that
+# actually does the killing. Reproducing it needs a genuinely separate
+# interpreter that starts a service, calls aclose(), and then RETURNS
+# NORMALLY: a clean fall-off-the-end is load-bearing, because a killed
+# harness process never runs `Py_FinalizeEx` at all and the test would
+# pass vacuously (this is also why `_run_serve_as_subprocess_and_signal`
+# in test_cli.py sends a real SIGTERM/SIGINT rather than proc.kill() to
+# reproduce it end-to-end).
+_ACLOSE_THEN_EXIT_HARNESS = """
+import asyncio
+import sys
+
+from eyeball import supervisor as sup
+from eyeball.services import Service
+
+
+async def main():
+    supervisor = sup.Supervisor(sys.argv[1])
+    service = Service(name="web", start="sleep 60")
+    await supervisor.start(service)
+    pid = supervisor.owned("web").pid
+    await supervisor.aclose()
+    print(pid)
+
+
+asyncio.run(main())
+"""
+
+
+def test_a_clean_interpreter_exit_after_aclose_does_not_kill_the_service(eyeball_dir):
+    """Pre-fix, this fails: the harness's own interpreter shutdown SIGKILLs
+    the pid it just recorded, so `process_signature` no longer matches the
+    signature `start()` wrote down and `adopt()` correctly — but
+    unhelpfully — drops it.
+
+    The assertion that matters is on the signature, read from the RECORDED
+    pid in the state file the harness wrote, not on "something still
+    answers" or "a descendant survived": the grandchild (the real `sleep
+    60`, if `/bin/sh` were bash and execed into it) always survives here
+    since `/bin/sh` on this machine is dash and forks — asserting that
+    would be exactly the false comfort this bug produces. The leader pid
+    eyeball actually tracks is what must still be alive.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _ACLOSE_THEN_EXIT_HARNESS, str(eyeball_dir)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+    record = sup.Supervisor(eyeball_dir).record("web")
+    assert record is not None, "start() must have recorded the service before aclose()"
+
+    try:
+        assert sup.process_signature(record.pid) == record.signature, (
+            "the harness's own clean interpreter exit killed the recorded "
+            f"pid {record.pid} — BaseSubprocessTransport.__del__ struck again"
+        )
+
+        fresh = sup.Supervisor(eyeball_dir)
+        assert fresh.adopt() == ["web"]
+        assert fresh.owned("web") is not None
+        assert fresh.owned("web").pid == record.pid
+
+        asyncio.run(fresh.stop("web"))
+        assert not alive(record.pid)
+    finally:
+        try:
+            os.killpg(record.pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 import http.server
