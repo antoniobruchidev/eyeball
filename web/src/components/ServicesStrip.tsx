@@ -101,12 +101,6 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   }
 
   async function toggle(service: Service) {
-    // Defense in depth alongside the `disabled` attribute on the button
-    // that dispatched this: React flushes that synchronously within a
-    // discrete click handler, so a second click landing before it commits
-    // is very unlikely, but this is the most-clicked control in the strip
-    // and the supervisor's own per-name lock is one hop away.
-    if (busy) return
     setSelected(service.name)
     setFailure(null)
     const action = toggleAction(service)
@@ -122,6 +116,15 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
       await copy(command, `stop:${service.name}`)
       return
     }
+    // Defense in depth alongside the `disabled` attribute on the button
+    // that dispatched this: React flushes that synchronously within a
+    // discrete click handler, so a second click landing before it commits
+    // is very unlikely, but this is the most-clicked control in the strip
+    // and the supervisor's own per-name lock is one hop away. Scoped to
+    // this service's name, not busy-in-general — two services must stay
+    // independently controllable, and only start/stop are mutations worth
+    // gating; copy is never in flight so it has nothing to guard against.
+    if (busy === service.name) return
     setBusy(service.name)
     try {
       if (action === 'start') await api.startService(service.name)
