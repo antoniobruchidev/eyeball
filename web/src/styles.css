@@ -140,6 +140,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
   text-align: left; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
 .service-row:hover { background: #21212880; }
 .service-row--on { background: #26262e; }
+.service-row-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .service-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-toggle { font-size: 13px; padding: 4px 12px; }
 
@@ -185,15 +186,10 @@ body { margin: 0; background: var(--bg); color: var(--text);
   line-height: 1.5; padding: 8px 10px; white-space: pre-wrap; }
 
 .service-command-label { color: var(--muted); font-size: 12px;
-  text-transform: uppercase; letter-spacing: .08em; margin: 0 0 2px; }
-.service-command { display: flex; align-items: baseline; gap: 10px;
-  margin-bottom: 10px; }
-.service-command code { flex: 1; background: var(--bg); border: 1px solid var(--line);
-  border-radius: 4px; font-family: var(--mono); font-size: 12px;
-  padding: 5px 8px; overflow-x: auto; white-space: pre; }
-.service-command .link-button { margin-left: 0; }
+  text-transform: uppercase; letter-spacing: .08em; margin: 0 0 2px;
+  display: flex; align-items: baseline; gap: 8px; }
 
-.service-progress { display: block; color: var(--muted); font-family: var(--mono);
+.service-progress { color: var(--muted); font-family: var(--mono);
   font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-failure { color: var(--fail); font-size: 13px; margin: 0 0 8px; }
 .service-steps { list-style: decimal; margin: 0 0 10px; padding-left: 20px; }
@@ -203,7 +199,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
   font-family: var(--mono); font-size: 12px; padding: 4px 8px;
   overflow-x: auto; white-space: pre; vertical-align: middle; }
 .service-steps .link-button { margin-left: 4px; }
-.service-command-label { display: flex; align-items: baseline; gap: 8px; }
 
 .task-pane { flex: 1; display: flex; flex-direction: column; align-items: flex-start;
   gap: 12px; padding: 28px 20px; overflow-y: auto; min-height: 0; }

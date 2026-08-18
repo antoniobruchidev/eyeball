@@ -63,6 +63,14 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
 
   const active =
     services.find(s => s.name === selected) ?? services[0] ?? null
+  // A primitive stand-in for `active?.failure` in the effect below.
+  // `refreshServices` re-parses services.json on every SSE tick, so
+  // `active.failure` is a fresh object each time even when nothing about
+  // the failure changed — an object in a dependency array never satisfies
+  // `Object.is`, so the effect would re-run, and re-open a log the human
+  // just closed, on every unrelated services refresh while a failure sits
+  // active.
+  const activeFailed = !!active?.failure
 
   useEffect(() => {
     writeCollapsed(open)
@@ -81,8 +89,8 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   // above would slam shut a log the human opened, every time a status
   // changed underneath them.
   useEffect(() => {
-    if (active?.state === 'exited' || active?.failure) setShowLogs(true)
-  }, [active?.name, active?.state, active?.failure])
+    if (active?.state === 'exited' || activeFailed) setShowLogs(true)
+  }, [active?.name, active?.state, activeFailed])
 
   // Reads once on open and then on its own two-second timer. The SSE tick
   // cannot drive this: `event: services` is pushed only when the status
@@ -195,10 +203,12 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
                   onClick={() => setSelected(service.name)}
                 >
                   <span className={`dot dot--${service.state}`} aria-hidden="true" />
-                  <span className="service-name">{service.name}</span>
-                  {progressLabel(service) && (
-                    <span className="service-progress">{progressLabel(service)}</span>
-                  )}
+                  <span className="service-row-info">
+                    <span className="service-name">{service.name}</span>
+                    {progressLabel(service) && (
+                      <span className="service-progress">{progressLabel(service)}</span>
+                    )}
+                  </span>
                 </button>
                 <button
                   className="button service-toggle"

@@ -95,7 +95,7 @@ describe('ServicesStrip', () => {
       })]} error={null} onChanged={() => {}} />,
     )
 
-    expect(markup).toContain('Stop')
+    expect(markup).toContain('>Stop<')
     expect(markup).not.toContain('Copy stop command')
   })
 })
