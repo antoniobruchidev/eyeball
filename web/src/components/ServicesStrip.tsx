@@ -7,6 +7,31 @@ import type { Service } from '../types'
 
 const COLLAPSE_KEY = 'eyeball.services.open'
 
+// `localStorage` throws rather than returning null/no-oping in some
+// browsers and privacy modes (Safari private browsing historically, or any
+// context where storage is blocked by policy). Reading it in a useState
+// initialiser or writing it in an effect runs during render with no error
+// boundary around this component in App.tsx, so an unguarded call turns a
+// cosmetic "remember whether the strip is collapsed" preference into a
+// blank dashboard. A failure to read just means "start expanded"; a
+// failure to write just means the preference doesn't persist this session
+// — neither is worth surfacing to the human.
+function readCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(COLLAPSE_KEY) !== 'closed'
+  } catch {
+    return true
+  }
+}
+
+function writeCollapsed(open: boolean) {
+  try {
+    window.localStorage.setItem(COLLAPSE_KEY, open ? 'open' : 'closed')
+  } catch {
+    // Nothing to do — see the comment above readCollapsed.
+  }
+}
+
 interface Props {
   services: Service[]
   error: string | null
@@ -23,9 +48,7 @@ interface Props {
  * the logs of the thing you just clicked.
  */
 export function ServicesStrip({ services, error, onChanged }: Props) {
-  const [open, setOpen] = useState(
-    () => window.localStorage.getItem(COLLAPSE_KEY) !== 'closed',
-  )
+  const [open, setOpen] = useState(readCollapsed)
   const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -37,7 +60,7 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
     services.find(s => s.name === selected) ?? services[0] ?? null
 
   useEffect(() => {
-    window.localStorage.setItem(COLLAPSE_KEY, open ? 'open' : 'closed')
+    writeCollapsed(open)
   }, [open])
 
   // A log belongs to the service it was read from.
@@ -78,6 +101,12 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   }
 
   async function toggle(service: Service) {
+    // Defense in depth alongside the `disabled` attribute on the button
+    // that dispatched this: React flushes that synchronously within a
+    // discrete click handler, so a second click landing before it commits
+    // is very unlikely, but this is the most-clicked control in the strip
+    // and the supervisor's own per-name lock is one hop away.
+    if (busy) return
     setSelected(service.name)
     setFailure(null)
     const action = toggleAction(service)
