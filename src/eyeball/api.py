@@ -376,6 +376,23 @@ def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
         "/api/services/{name}/stop", dependencies=[Depends(_from_the_dashboard)]
     )
     async def stop_service(name: str):
+        """Stop a service, but only one eyeball is holding.
+
+        The ownership check is the branch's whole rule at the route
+        layer: eyeball never signals a process it did not start, because
+        the pid it would signal belongs to the human's terminal, not to
+        us. A service that is up but not ours gets a 409 telling the
+        human to run the stop command themselves, which is exactly what
+        the strip's button offers to copy.
+
+        Ordering trap, documented rather than fixed in this pass:
+        `_require_service` runs FIRST, so the answer for a service that
+        was deleted from `services.json` while eyeball was running it is
+        404, not "stopped". Eyeball is then holding a live detached
+        process with no UI left to stop it — the service has no row in
+        the strip either. Recovering means putting the entry back in
+        `services.json` and clicking Stop, or killing it by hand.
+        """
         service = _require_service(name)
         if supervisor.owned(name) is None:
             raise Conflict(
@@ -389,6 +406,19 @@ def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
         "/api/services/{name}/logs", dependencies=[Depends(_from_the_dashboard)]
     )
     def service_logs(name: str, lines: int = supervisor_mod.DEFAULT_TAIL_LINES):
+        """The tail of a declared service's log file, as plain text.
+
+        Declared, not owned: a log outlives the process that wrote it, and
+        the tail of a service that just died is the single most useful
+        thing on the panel — the strip opens this pane by itself on
+        `exited`. Reading it must not depend on eyeball still holding the
+        pid.
+
+        Behind the dashboard header like the mutating routes, even though
+        it only reads. A log is repo content — stack traces, env-shaped
+        strings, urls — and this one is served from a well-known
+        localhost port that any page in the browser can reach.
+        """
         _require_service(name)
         return PlainTextResponse(supervisor.tail(name, lines))
 

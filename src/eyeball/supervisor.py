@@ -31,6 +31,19 @@ PROBE_TIMEOUT = 1.0
 # service — the steady state after a crash, not an edge case — would
 # fork a synchronous `ps` with a 2-second timeout, on the event loop,
 # once per poll.
+#
+# That saving is Linux-only, and the honest version of this comment says
+# so. Where there is no /proc at all — macOS — `process_signature` has
+# nothing but `ps` to ask, so every call forks one: once per service per
+# status poll, and, worse, once per 50ms iteration of `stop()`'s grace
+# loop, up to a hundred forks over the five-second wait, all of them
+# blocking the event loop. A fork measured here costs ~13ms. This is a
+# known, unpaid cost, not a claim that it does not exist. Moving the call
+# to `asyncio.to_thread` is the fix, and it is deferred deliberately:
+# `process_signature` is synchronous and is called from synchronous
+# callers (`owned()`, `adopt()`), so making it awaitable ripples through
+# most of this module, and there is no machine here without /proc to
+# verify the result against.
 _HAS_PROC = Path("/proc").is_dir()
 
 
@@ -162,8 +175,15 @@ def _signature_via_ps(pid: int) -> str | None:
 
 
 # Processes a Supervisor stopped tracking while they were still alive —
-# `aclose()` on a service nobody asked to stop, e.g. `eyeball serve`
-# shutting down. Kept at module scope, not on the Supervisor instance,
+# `aclose()` on a service nobody asked to stop. In production this set
+# stays empty: nothing calls `aclose()`. `eyeball serve` tears down
+# through `asyncio.run`, which cancels the pending reapers itself and
+# then closes the loop, so the Supervisor and its `Popen` objects are
+# only dropped as the interpreter exits. The set earns its keep for the
+# callers that *do* call `aclose()` — the test suite, where a dropped
+# live `Popen` becomes a failure under `error::ResourceWarning`, and any
+# future embedder that builds and discards a Supervisor inside a
+# longer-lived process. Kept at module scope, not on the Supervisor instance,
 # because the instance is exactly what is about to disappear: dropping the
 # last reference to a `Popen` with no exit code recorded raises
 # `ResourceWarning: subprocess N is still running` the instant it is
@@ -252,9 +272,17 @@ class Supervisor:
         and each open the SAME fixed temp path, letting one's half-
         written file be `os.replace`'d into place by the other. A unique
         name per call means the only file that can ever land on
-        `state_path` is one this specific call finished writing — and
-        it is removed on any failure so a crash mid-write leaves nothing
-        behind either.
+        `state_path` is one this specific call finished writing, and the
+        `except` below removes it on any failure this process lives
+        through.
+
+        What the unique name costs is cleanup: a SIGKILL or a power cut
+        mid-write takes the `except` with it and leaves a
+        `services.state.json.<hex>.tmp` behind in `.eyeball/` for good.
+        Nothing ever reads one — `_read_state` opens `state_path` by name
+        — so they are litter rather than a correctness problem, and litter
+        is the right trade against a torn state file that would silently
+        orphan every service this Supervisor owns.
         """
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.state_path.with_name(
@@ -487,10 +515,21 @@ class Supervisor:
         of this task is delivered immediately rather than after some
         polling delay.
 
-        This is also the only place an exit *code* is available. After an
-        eyeball restart there is no Popen left to ask, so a service that
-        died while eyeball was down reports `exited` with no code — the
-        honest answer, and its log file still holds the reason.
+        This is also the only place an exit *code* is available, and it is
+        available only while this process lives. A service that died while
+        eyeball was down does not report `exited` at all: `adopt()` runs
+        before any status call and prunes a record whose pid no longer
+        carries its signature, so `status()` sees no record and no code and
+        reports plain `down`. Its log file still holds the reason, but
+        nothing in the status row says to go and read it.
+
+        Worth knowing because the dashboard's services strip auto-opens the
+        log on `state === 'exited'`: a human whose dev server crashed while
+        eyeball was down gets an ordinary `down` dot with no hint that
+        anything died. Distinguishing "never started" from "died while we
+        were away" would mean keeping the pruned record around as a
+        tombstone; that is a deliberate open question, not a decision this
+        docstring is describing.
         """
         while proc.poll() is None:
             await asyncio.sleep(0.5)
@@ -605,10 +644,20 @@ class Supervisor:
     async def aclose(self) -> None:
         """Cancel every pending reaper. Does not stop anything.
 
-        `eyeball serve` exiting must leave the human's services running,
-        so a reaper for a service nobody stopped is cancelled rather than
-        awaited to completion — awaiting it would hang this coroutine on
-        a `sleep 30` nobody asked to end. Before cancelling, each such
+        Nothing in production calls this. It is an affordance for tests
+        and for embedders: a suite that builds a Supervisor per test needs
+        the pending reapers gone before the loop closes, and anything that
+        creates and discards a Supervisor inside a longer-lived process
+        needs the same. `eyeball serve` instead tears down through
+        `asyncio.run`, which cancels every pending task and closes the
+        loop on its own — the same outcome for the reapers, reached
+        without threading a shutdown hook through the most delicate
+        function in the CLI.
+
+        Whichever route teardown takes, the human's services must survive
+        it, so a reaper for a service nobody stopped is cancelled rather
+        than awaited to completion — awaiting it would hang this coroutine
+        on a `sleep 30` nobody asked to end. Before cancelling, each such
         process is moved into the module-level `_left_running` set:
         cancelling drops this Supervisor's own reference to it, and once
         this Supervisor itself is dropped, letting the *last* reference

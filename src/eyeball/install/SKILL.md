@@ -23,6 +23,14 @@ recorded by you is a lie about what a person saw, and the whole queue is
 worthless the moment one of them is. If you think a task should be cleared,
 say so and leave it pending.
 
+That covers every route, not just the verdict ones. `/api/services/{name}/start`
+and `/api/services/{name}/stop` are the dashboard's buttons: a service you
+start through them is recorded as eyeball's, so the panel tells the human
+"started by eyeball" about a process no one clicked to start — and a stop
+they did not ask for kills the server they were reading. Run your own dev
+servers the ordinary way, in your own shell, and leave the panel to the
+person looking at it.
+
 ## Writing a task
 
 **One task = one checkable claim.** A task a person can answer yes or no to
