@@ -200,8 +200,22 @@ def cmd_serve(args: argparse.Namespace) -> int:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
         # adopt() re-verifies every recorded pid, so this reports what is
-        # genuinely still up rather than what we once started.
-        notice = _still_running_notice(dashboard_app.state.supervisor.adopt())
+        # genuinely still up rather than what we once started. This is
+        # pure bookkeeping on the way out, though, and adopt() can hit a
+        # real OSError (e.g. a failed _write_state when pruning a dead
+        # service) — that must never replace the exit code or error
+        # message this function is already returning/has already printed,
+        # so it is caught here rather than left to propagate.
+        try:
+            notice = _still_running_notice(dashboard_app.state.supervisor.adopt())
+        except Exception:
+            notice = None
+            print(
+                "eyeball could not confirm which services are still "
+                "running; it does not stop them on exit, so check "
+                "manually.",
+                file=sys.stderr,
+            )
         if notice:
             print(notice)
     return 0

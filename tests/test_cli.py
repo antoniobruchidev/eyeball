@@ -268,5 +268,57 @@ def test_no_notice_when_nothing_is_running():
 def test_the_notice_names_what_survives_and_says_it_was_deliberate():
     notice = cli._still_running_notice(["web", "worker"])
 
-    assert "web" in notice and "worker" in notice
-    assert "does not stop" in notice
+    assert notice == (
+        "Still running: web, worker — eyeball does not stop services "
+        "when it exits."
+    )
+
+
+def test_a_failing_adopt_at_exit_does_not_crash_or_change_the_return_code(
+    tmp_path, monkeypatch, capsys
+):
+    """The exit-time notice is bookkeeping, not the process's real result.
+
+    adopt() can hit a genuine OSError (e.g. a failed _write_state while
+    pruning a dead service) — that must never replace a pending return
+    value or an already-printed error message with an unrelated
+    traceback. Reuses the real bind-conflict path (like
+    test_serve_reports_a_real_port_conflict) so cmd_serve's `finally`
+    block is reached quickly without waiting on real servers, and wraps
+    the *real* create_app so its ASGI/lifespan behaviour is untouched —
+    only the second adopt() call, the one cmd_serve makes on the way out,
+    is broken.
+    """
+    from eyeball import api as api_mod
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    real_create_app = api_mod.create_app
+
+    def _create_app_with_broken_exit_adopt(eyeball_dir):
+        app = real_create_app(eyeball_dir)
+
+        def _broken_adopt():
+            raise OSError("disk full")
+
+        app.state.supervisor.adopt = _broken_adopt
+        return app
+
+    monkeypatch.setattr(api_mod, "create_app", _create_app_with_broken_exit_adopt)
+
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    port = blocker.getsockname()[1]
+    try:
+        rc = cli.main(["serve", "--port", str(port)])
+    finally:
+        blocker.close()
+
+    # The bind-conflict return code and message survive a broken adopt().
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert str(port) in err
