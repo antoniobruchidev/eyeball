@@ -513,3 +513,84 @@ def test_a_cancelled_stop_propagates_the_cancellation(eyeball_dir):
             await task
 
     drive(eyeball_dir, go)
+
+
+def test_a_fresh_supervisor_readopts_a_running_service(eyeball_dir):
+    service = Service(name="web", start="sleep 60")
+
+    async def start_it(s):
+        await s.start(service)
+        return s.owned("web").pid
+
+    pid = drive(eyeball_dir, start_it)
+
+    # A second Supervisor over the same directory is what an eyeball
+    # restart looks like: same state file, no Process objects at all.
+    fresh = sup.Supervisor(eyeball_dir)
+    assert fresh.adopt() == ["web"]
+    assert fresh.owned("web") is not None
+    assert fresh.owned("web").pid == pid
+
+    asyncio.run(fresh.stop("web"))
+    assert not alive(pid)
+
+
+def test_adopt_drops_a_service_whose_process_is_gone(eyeball_dir):
+    service = Service(name="web", start="exit 0")
+
+    async def start_it(s):
+        await s.start(service)
+        assert await wait_until(lambda: s.exit_code("web") is not None)
+
+    drive(eyeball_dir, start_it)
+
+    fresh = sup.Supervisor(eyeball_dir)
+    assert fresh.adopt() == []
+    assert fresh.record("web") is None
+
+
+def test_adopt_refuses_a_recycled_pid_and_never_signals_it(eyeball_dir):
+    """The failure this guard exists to prevent.
+
+    `test_stop_sends_no_signal_when_the_signature_no_longer_matches`
+    already proves stop() will not signal a stranger whose pid was
+    recycled. This test's distinct value is `adopt()` itself: a fresh
+    Supervisor — the shape of an `eyeball serve` restart, with no
+    Process objects and no prior `owned()` check to have already
+    refused the record — must DROP the stale record from the state file
+    outright, not merely decline to act on it. A pid outlives the
+    process that held it; if eyeball adopted a record on pid alone, a
+    restart could hand the Stop button a stranger who happens to have
+    inherited the pid of a long-dead dev server.
+    """
+    stranger = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        eyeball_dir.mkdir(parents=True, exist_ok=True)
+        (eyeball_dir / sup.STATE_FILENAME).write_text(json.dumps({
+            "web": {
+                "name": "web",
+                "pid": stranger.pid,
+                "pgid": stranger.pid,
+                "started_at": "2026-08-18T00:00:00+00:00",
+                "signature": "not-the-signature-this-pid-has",
+                "command": "npm run dev",
+            }
+        }))
+
+        s = sup.Supervisor(eyeball_dir)
+
+        assert s.adopt() == []
+        assert s.owned("web") is None
+        assert s.record("web") is None
+
+        asyncio.run(s.stop("web"))
+        assert stranger.poll() is None, "stop() signalled a process it did not start"
+    finally:
+        stranger.terminate()
+        stranger.wait(timeout=5)
+
+
+def test_adopt_survives_a_corrupt_state_file(eyeball_dir):
+    (eyeball_dir / sup.STATE_FILENAME).write_text("{ not json")
+
+    assert sup.Supervisor(eyeball_dir).adopt() == []

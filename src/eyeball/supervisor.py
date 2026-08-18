@@ -231,6 +231,27 @@ class Supervisor:
         self._exit_codes.pop(name, None)
         self._procs.pop(name, None)
 
+    def adopt(self) -> list[str]:
+        """Re-establish ownership of services still running from a past run.
+
+        Called once at startup. A record survives only if its pid exists
+        *and* carries the signature we wrote down: a pid is not an
+        identity, and adopting on pid alone would eventually point the Stop
+        button at a stranger who inherited the pid of a long-dead dev
+        server. Anything that fails either check is dropped, so its service
+        reports `down` — or `up` with `ours: false`, if a probe still
+        answers on its url — rather than pretending we can control it.
+        """
+        records = self._read_state()
+        kept = {
+            name: record
+            for name, record in records.items()
+            if process_signature(record.pid) == record.signature
+        }
+        if kept != records:
+            self._write_state(kept)
+        return sorted(kept)
+
     # ---- lifecycle ---------------------------------------------------
 
     def _lock(self, name: str) -> asyncio.Lock:
