@@ -193,6 +193,18 @@ body { margin: 0; background: var(--bg); color: var(--text);
   padding: 5px 8px; overflow-x: auto; white-space: pre; }
 .service-command .link-button { margin-left: 0; }
 
+.service-progress { display: block; color: var(--muted); font-family: var(--mono);
+  font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.service-failure { color: var(--fail); font-size: 13px; margin: 0 0 8px; }
+.service-steps { list-style: decimal; margin: 0 0 10px; padding-left: 20px; }
+.service-steps li { display: list-item; margin-bottom: 4px; }
+.service-steps code { display: inline-block; width: calc(100% - 48px);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+  font-family: var(--mono); font-size: 12px; padding: 4px 8px;
+  overflow-x: auto; white-space: pre; vertical-align: middle; }
+.service-steps .link-button { margin-left: 4px; }
+.service-command-label { display: flex; align-items: baseline; gap: 8px; }
+
 .task-pane { flex: 1; display: flex; flex-direction: column; align-items: flex-start;
   gap: 12px; padding: 28px 20px; overflow-y: auto; min-height: 0; }
 .task-open { font-size: 15px; padding: 10px 22px; }

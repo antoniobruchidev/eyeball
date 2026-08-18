@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import * as api from '../lib/api'
 import {
-  startCommand, statusLabel, stopCommand, toggleAction, toggleLabel,
+  allStepCommands, failureLabel, progressLabel, statusLabel, stepCommand,
+  toggleAction, toggleLabel,
 } from '../lib/services'
 import type { Service } from '../types'
 
@@ -73,14 +74,15 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
     setLogs(null)
   }, [active?.name])
 
-  // ...and it opens itself when a service dies. "exited 1" with the
-  // reason one click away is the case this panel exists for. Written as
-  // its own effect so it can only ever open the log — folding it into the
-  // reset above would slam shut a log the human opened, every time a
-  // status changed underneath them.
+  // ...and it opens itself when a service dies, or when a step in its
+  // sequence fails. "exited 1" or "step 2 of 3 failed" with the reason one
+  // click away is the case this panel exists for. Written as its own
+  // effect so it can only ever open the log — folding it into the reset
+  // above would slam shut a log the human opened, every time a status
+  // changed underneath them.
   useEffect(() => {
-    if (active?.state === 'exited') setShowLogs(true)
-  }, [active?.name, active?.state])
+    if (active?.state === 'exited' || active?.failure) setShowLogs(true)
+  }, [active?.name, active?.state, active?.failure])
 
   // Reads once on open and then on its own two-second timer. The SSE tick
   // cannot drive this: `event: services` is pushed only when the status
@@ -123,7 +125,7 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
     setFailure(null)
     const action = toggleAction(service)
     if (action === 'copy-stop') {
-      const command = stopCommand(service)
+      const command = allStepCommands(service.stop)
       if (!command) {
         setFailure(
           `${service.name} is running but eyeball did not start it, and no ` +
@@ -194,6 +196,9 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
                 >
                   <span className={`dot dot--${service.state}`} aria-hidden="true" />
                   <span className="service-name">{service.name}</span>
+                  {progressLabel(service) && (
+                    <span className="service-progress">{progressLabel(service)}</span>
+                  )}
                 </button>
                 <button
                   className="button service-toggle"
@@ -230,6 +235,9 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
               <div className="service-panes">
                 <div className="service-status">
                   <p className={`pill pill--${active.state}`}>{statusLabel(active)}</p>
+                  {failureLabel(active) && (
+                    <p className="service-failure">{failureLabel(active)}</p>
+                  )}
                   <dl className="service-facts">
                     <dt>started by</dt>
                     <dd>{active.ours ? 'eyeball' : 'not eyeball'}</dd>
@@ -266,29 +274,55 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
 
                 <div className="service-instructions">
                   {active.instructions && <p>{active.instructions}</p>}
-                  <p className="service-command-label">start</p>
-                  <div className="service-command">
-                    <code>{startCommand(active)}</code>
-                    <button
-                      className="link-button"
-                      onClick={() => copy(startCommand(active), `start:${active.name}`)}
-                    >
-                      {copied === `start:${active.name}` ? 'Copied' : 'Copy'}
-                    </button>
+                  <div className="service-sequence">
+                    <p className="service-command-label">
+                      start
+                      <button
+                        className="link-button"
+                        onClick={() => copy(allStepCommands(active.start), `start:${active.name}`)}
+                      >
+                        {copied === `start:${active.name}` ? 'Copied' : 'Copy all'}
+                      </button>
+                    </p>
+                    <ol className="service-steps">
+                      {active.start.map((s, i) => (
+                        <li key={i}>
+                          <code>{stepCommand(s)}</code>
+                          <button
+                            className="link-button"
+                            onClick={() => copy(stepCommand(s), `start:${active.name}:${i}`)}
+                          >
+                            {copied === `start:${active.name}:${i}` ? 'Copied' : 'Copy'}
+                          </button>
+                        </li>
+                      ))}
+                    </ol>
                   </div>
-                  {stopCommand(active) && (
-                    <>
-                      <p className="service-command-label">stop</p>
-                      <div className="service-command">
-                        <code>{stopCommand(active)}</code>
+                  {active.stop.length > 0 && (
+                    <div className="service-sequence">
+                      <p className="service-command-label">
+                        stop
                         <button
                           className="link-button"
-                          onClick={() => copy(stopCommand(active), `stop:${active.name}`)}
+                          onClick={() => copy(allStepCommands(active.stop), `stop:${active.name}`)}
                         >
-                          {copied === `stop:${active.name}` ? 'Copied' : 'Copy'}
+                          {copied === `stop:${active.name}` ? 'Copied' : 'Copy all'}
                         </button>
-                      </div>
-                    </>
+                      </p>
+                      <ol className="service-steps">
+                        {active.stop.map((s, i) => (
+                          <li key={i}>
+                            <code>{stepCommand(s)}</code>
+                            <button
+                              className="link-button"
+                              onClick={() => copy(stepCommand(s), `stop:${active.name}:${i}`)}
+                            >
+                              {copied === `stop:${active.name}:${i}` ? 'Copied' : 'Copy'}
+                            </button>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
                   )}
                 </div>
               </div>
