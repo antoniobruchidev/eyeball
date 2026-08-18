@@ -1147,6 +1147,14 @@ def test_the_fingerprint_moves_on_progress_and_failure():
     later = [{"name": "web", "state": "starting", "ours": False, "exit_code": None,
               "phase": "start", "step": {"index": 2, "total": 2, "cmd": "b"},
               "failure": None}]
+    # Differs from `later` in nothing but `failure`, so this is the only
+    # pair in this test that can catch fingerprint() dropping the
+    # failure's exit_code from the token — every other pair here also
+    # differs in `step`, which would mask that regression on its own.
+    failed = [{"name": "web", "state": "starting", "ours": False, "exit_code": None,
+               "phase": "start", "step": {"index": 2, "total": 2, "cmd": "b"},
+               "failure": {"phase": "start", "index": 2, "cmd": "b", "exit_code": 4}}]
 
     assert sup.fingerprint(idle) != sup.fingerprint(running)
     assert sup.fingerprint(running) != sup.fingerprint(later)
+    assert sup.fingerprint(later) != sup.fingerprint(failed)

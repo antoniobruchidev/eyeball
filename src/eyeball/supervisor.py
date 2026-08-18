@@ -699,6 +699,15 @@ class Supervisor:
             self._forget(name)
 
     def _step_row(self, step: Step, service: Service) -> dict:
+        """One step, shaped for the API — `cwd_abs` computed here, not by the caller.
+
+        `step_cwd`'s inheritance rule — an empty `cwd` means the *service's*
+        directory, not the repo root — is exactly the kind of thing two
+        implementations drift on. Computing the absolute path once, here,
+        server-side, means the dashboard's copy buttons paste exactly what
+        the step will actually run in without re-deriving that rule
+        themselves.
+        """
         return {
             "cmd": step.cmd,
             "cwd": step.cwd,
@@ -712,18 +721,24 @@ class Supervisor:
         The resolution rule, in one place, in the order it is decided:
 
         1. the probe outranks everything — if something answers, the
-           human can look at the page, whatever we think we know
+           human can look at the page, whatever we think we know. That is
+           true even for a service we do not own, or one that visibly
+           crashed: the port is held, so the page is
+           there to look at, and the useful affordance is the stop-by-hand
+           command, not a Start button that would fail to bind
         2. a sequence in flight owns nothing and serves nothing yet, so
            without this a multi-step start would read `down` while
            actively running
         3. only a START failure is a crash; a stop step that failed
            leaves a service that is, factually, still up
-        4. what we currently own decides it next
-        5. a nonzero exit is a crash
-        6. a zero exit is NOT a crash — `docker compose up -d` returns,
-           and calling that `exited 0` would flash a failure at the
-           moment it worked — so a record with no failing code means "we
-           ran it, and nothing answers yet"
+        4. what we own decides it next: an owned process with no url to
+           answer is `up` the moment it exists — only a declared url gets
+           to hold it at `starting` until something actually responds
+        5. the exit code decides everything else — a nonzero code is a
+           crash, a zero code is NOT: `docker compose up -d` returns, and
+           calling that `exited 0` would flash a failure at the moment it
+           worked — so a record with no failing code means "we ran it,
+           and nothing answers yet"
         """
         answers = await asyncio.gather(
             *(probe(s.url) if s.url else _no_url() for s in services)
@@ -747,6 +762,14 @@ class Supervisor:
             elif code is not None and code != 0:
                 state = "exited"
             elif record is not None or code == 0:
+                # `or code == 0` is belt-and-braces, not reachable on its
+                # own: `_reap` never clears the state-file record when it
+                # sets an exit code, and `_forget` is the only thing that
+                # ever clears either, always together — so `record is not
+                # None` is already true in every case `code == 0` is. Left
+                # in because the brief calls for it and it costs nothing;
+                # do not go looking for a test that can make it the
+                # deciding half of this `or`, because there is not one.
                 state = "starting"
             else:
                 state = "down"
