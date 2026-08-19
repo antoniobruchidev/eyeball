@@ -473,6 +473,36 @@ def test_a_file_that_is_not_an_env_file_is_rejected(eyeball_dir, name):
     assert name in str(caught.value)
 
 
+def test_the_name_shape_error_names_the_resolved_target_not_the_declared_field(
+    eyeball_dir,
+):
+    """Live repro: an undeclared `.env` symlinked to a file whose real name
+    is not env-shaped produced `service "other" has env_file "", which is
+    not an env file` — `service.env_file` is `""` for the undeclared
+    default, so the old message named nothing a human could act on.
+
+    The fixed message must name the path actually checked (the resolved
+    target, with the symlink followed) and say the check came from the
+    default, not a declared `env_file`. Built directly from a `Service`
+    rather than through `services.load`, so this test exercises only the
+    message and is not entangled with load-time-versus-use-time timing.
+    """
+    (eyeball_dir.parent / "apps" / "other").mkdir(parents=True)
+    (eyeball_dir.parent / "apps" / "other" / "notenv.txt").write_text("SECRET=1\n")
+    (eyeball_dir.parent / "apps" / "other" / ".env").symlink_to("notenv.txt")
+    service = services.Service(
+        name="other", start=(services.Step(cmd="true"),), cwd="apps/other",
+    )
+
+    with pytest.raises(services.Invalid) as caught:
+        services.env_file_path(service, eyeball_dir.parent)
+
+    message = str(caught.value)
+    assert "notenv.txt" in message
+    assert 'env_file ""' not in message
+    assert "default" in message
+
+
 def test_an_env_file_basename_ending_in_a_newline_is_rejected(eyeball_dir):
     """`$` matches just before a trailing newline, and a filename may
     legally contain one on Linux — `\\Z` is what keeps `x.env\\n` out."""

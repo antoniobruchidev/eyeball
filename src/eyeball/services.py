@@ -127,9 +127,21 @@ def _check_env_target(target: Path, service: Service, root: Path) -> None:
     exactly one rule rather than two copies that could drift.
     """
     if not ENV_NAME_RE.match(target.name):
+        # Name what was actually checked, not `service.env_file` — that is
+        # "" for the undeclared `<cwd>/.env` default, and interpolating it
+        # produced `has env_file "", which is not an env file`, naming
+        # nothing a human could act on. Saying whether the path was
+        # declared or defaulted tells them where to look: services.json
+        # for a declared one, the filesystem for a default that turned out
+        # to be a symlink to something oddly named.
+        origin = (
+            f'declared env_file "{service.env_file}", which resolves'
+            if service.env_file
+            else "its default env file (no env_file declared), which resolves"
+        )
         raise Invalid(
-            f'.eyeball/{FILENAME}: service "{service.name}" has env_file '
-            f'"{service.env_file}", which is not an env file — expected '
+            f'.eyeball/{FILENAME}: service "{service.name}" has {origin} '
+            f'to "{target}", which is not an env file — expected '
             f".env, .env.<something> or <something>.env"
         )
     # Everywhere this service legitimately runs, plus the repo itself.
