@@ -88,3 +88,20 @@ export interface Service {
   step: StepProgress | null
   failure: StepFailure | null
 }
+
+export interface EnvEntry {
+  key: string
+  value: string
+  /** False for a value the server will not rewrite — see `reason`. */
+  editable: boolean
+  reason: string
+}
+
+export interface EnvFile {
+  /** Absolute, and always shown: nobody should have to guess which file they edited. */
+  path: string
+  exists: boolean
+  /** SHA-256 of the bytes, or "absent". Sent back on every write. */
+  revision: string
+  entries: EnvEntry[]
+}

@@ -1,4 +1,4 @@
-import type { Config, Counts, Service, Task } from '../types'
+import type { Config, Counts, EnvFile, Service, Task } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
  *
@@ -128,6 +128,40 @@ export function fetchServiceLogs(name: string, lines = 200) {
     if (!r.ok) throw new Error('could not load the log')
     return r.text()
   })
+}
+
+export function fetchEnv(name: string) {
+  return json<EnvFile>(
+    fetch(`/api/services/${encodeURIComponent(name)}/env`, {
+      headers: DASHBOARD_HEADERS,
+    }),
+  )
+}
+
+/** Set one key.
+ *
+ * `revision` is what the server checks before writing: it refuses rather
+ * than clobbering a file that moved since the modal opened. */
+export function saveEnvValue(
+  name: string, revision: string, key: string, value: string,
+) {
+  return json<EnvFile>(
+    fetch(`/api/services/${encodeURIComponent(name)}/env`, {
+      method: 'PUT',
+      headers: DASHBOARD_HEADERS,
+      body: JSON.stringify({ revision, key, value }),
+    }),
+  )
+}
+
+export function deleteEnvKey(name: string, revision: string, key: string) {
+  const query = `?revision=${encodeURIComponent(revision)}`
+  return json<EnvFile>(
+    fetch(
+      `/api/services/${encodeURIComponent(name)}/env/${encodeURIComponent(key)}${query}`,
+      { method: 'DELETE', headers: DASHBOARD_HEADERS },
+    ),
+  )
 }
 
 /** Subscribe to server-pushed change notifications. Returns an unsubscribe fn.
