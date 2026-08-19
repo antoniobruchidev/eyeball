@@ -54,6 +54,13 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
     return () => opener?.focus?.()
   }, [])
 
+  // A null `file` only ever means "still fetching" — the strip mounts the
+  // modal before the request resolves. Rendered without this branch, a null
+  // file is indistinguishable from an existing, empty one: same blank path,
+  // same empty add-row, same '+' button, offering to "create" a file that
+  // may already hold real values.
+  const loading = file === null && !error
+
   const entries: EnvEntry[] = file?.entries ?? []
   // A file with nothing in it still offers one row to type into, so an
   // empty modal is usable rather than a dead end. Once anything has been
@@ -83,121 +90,127 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
       >
         <div className="modal-head">
           <h2 className="modal-title">Environment</h2>
-          <code className="modal-path">{file?.path ?? ''}</code>
+          {!loading && <code className="modal-path">{file?.path ?? ''}</code>}
           <button className="link-button" onClick={onClose}>Close</button>
         </div>
 
         {error && <p className="modal-error">{error}</p>}
         <p className="modal-note">{RESTART_NOTE}</p>
 
-        <ul className="env-rows">
-          {entries.map(entry => (
-            <li key={entry.key} className="env-row">
-              <code className="env-key">{entry.key}</code>
+        {loading ? (
+          <p className="modal-loading">Loading…</p>
+        ) : (
+          <>
+            <ul className="env-rows">
+              {entries.map(entry => (
+                <li key={entry.key} className="env-row">
+                  <code className="env-key">{entry.key}</code>
 
-              {!entry.editable ? (
-                <span className="env-locked">{entry.reason}</span>
-              ) : editing === entry.key ? (
-                <>
-                  <input
-                    className="env-value-input"
-                    value={draft}
-                    onChange={event => setDraft(event.target.value)}
-                    aria-label={`value of ${entry.key}`}
-                  />
-                  <button
-                    className="link-button"
-                    disabled={busy}
-                    onClick={() => { onSave(entry.key, draft); setEditing(null) }}
-                  >
-                    Save
-                  </button>
-                </>
-              ) : (
-                <>
-                  <code className="env-value">
-                    {revealed === entry.key ? entry.value : masked(entry.value)}
-                  </code>
-                  <button
-                    className="link-button"
-                    onClick={() =>
-                      setRevealed(revealed === entry.key ? null : entry.key)}
-                  >
-                    {revealed === entry.key ? 'Hide' : 'Reveal'}
-                  </button>
-                  <button className="link-button" onClick={() => startEdit(entry)}>
-                    Edit
-                  </button>
-                  {confirming === entry.key ? (
+                  {!entry.editable ? (
+                    <span className="env-locked">{entry.reason}</span>
+                  ) : editing === entry.key ? (
                     <>
+                      <input
+                        className="env-value-input"
+                        value={draft}
+                        onChange={event => setDraft(event.target.value)}
+                        aria-label={`value of ${entry.key}`}
+                      />
                       <button
                         className="link-button"
                         disabled={busy}
-                        onClick={() => { onDelete(entry.key); setConfirming(null) }}
+                        onClick={() => { onSave(entry.key, draft); setEditing(null) }}
                       >
-                        Delete {entry.key}?
-                      </button>
-                      <button className="link-button" onClick={() => setConfirming(null)}>
-                        Cancel
+                        Save
                       </button>
                     </>
                   ) : (
-                    <button
-                      className="link-button"
-                      onClick={() => setConfirming(entry.key)}
-                    >
-                      Delete
-                    </button>
+                    <>
+                      <code className="env-value">
+                        {revealed === entry.key ? entry.value : masked(entry.value)}
+                      </code>
+                      <button
+                        className="link-button"
+                        onClick={() =>
+                          setRevealed(revealed === entry.key ? null : entry.key)}
+                      >
+                        {revealed === entry.key ? 'Hide' : 'Reveal'}
+                      </button>
+                      <button className="link-button" onClick={() => startEdit(entry)}>
+                        Edit
+                      </button>
+                      {confirming === entry.key ? (
+                        <>
+                          <button
+                            className="link-button"
+                            disabled={busy}
+                            onClick={() => { onDelete(entry.key); setConfirming(null) }}
+                          >
+                            Delete {entry.key}?
+                          </button>
+                          <button className="link-button" onClick={() => setConfirming(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          className="link-button"
+                          onClick={() => setConfirming(entry.key)}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </>
                   )}
-                </>
-              )}
-            </li>
-          ))}
+                </li>
+              ))}
 
-          {newRows.map((row, index) => (
-            <li key={`new-${index}`} className="env-row">
-              <input
-                className="env-key-input"
-                placeholder="KEY"
-                value={row.key}
-                aria-label="new key"
-                onChange={event => setAdded(() => {
-                  const next = [...newRows]
-                  next[index] = { ...next[index], key: event.target.value }
-                  return next
-                })}
-              />
-              <input
-                className="env-value-input"
-                placeholder="value"
-                value={row.value}
-                aria-label="new value"
-                onChange={event => setAdded(() => {
-                  const next = [...newRows]
-                  next[index] = { ...next[index], value: event.target.value }
-                  return next
-                })}
-              />
-              <button
-                className="link-button"
-                disabled={busy || !isUsableKey(row.key)}
-                onClick={() => {
-                  onSave(row.key, row.value)
-                  setAdded(current => current.filter((_, i) => i !== index))
-                }}
-              >
-                Save
-              </button>
-            </li>
-          ))}
-        </ul>
+              {newRows.map((row, index) => (
+                <li key={`new-${index}`} className="env-row">
+                  <input
+                    className="env-key-input"
+                    placeholder="KEY"
+                    value={row.key}
+                    aria-label="new key"
+                    onChange={event => setAdded(current => {
+                      const next = [...(current.length ? current : newRows)]
+                      next[index] = { ...next[index], key: event.target.value }
+                      return next
+                    })}
+                  />
+                  <input
+                    className="env-value-input"
+                    placeholder="value"
+                    value={row.value}
+                    aria-label="new value"
+                    onChange={event => setAdded(current => {
+                      const next = [...(current.length ? current : newRows)]
+                      next[index] = { ...next[index], value: event.target.value }
+                      return next
+                    })}
+                  />
+                  <button
+                    className="link-button"
+                    disabled={busy || !isUsableKey(row.key)}
+                    onClick={() => {
+                      onSave(row.key, row.value)
+                      setAdded(current => current.filter((_, i) => i !== index))
+                    }}
+                  >
+                    Save
+                  </button>
+                </li>
+              ))}
+            </ul>
 
-        <button
-          className="link-button"
-          onClick={() => setAdded(current => [...current, { key: '', value: '' }])}
-        >
-          + Add a key
-        </button>
+            <button
+              className="link-button"
+              onClick={() => setAdded(current => [...current, { key: '', value: '' }])}
+            >
+              + Add a key
+            </button>
+          </>
+        )}
       </div>
     </div>
   )

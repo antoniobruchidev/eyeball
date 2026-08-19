@@ -58,7 +58,10 @@ describe('EnvModal', () => {
   it('offers an empty row when the file does not exist yet', () => {
     const markup = render({ exists: false, entries: [], revision: 'absent' })
     expect(markup).toContain('<input')
-    expect(markup).toContain('+')
+    // Discriminates the empty-file add-row from the populated state, where
+    // no key input is rendered at all (a bare '+' check cannot fail: the
+    // "+ Add a key" button renders in every state).
+    expect(markup).toContain('env-key-input')
   })
 
   it('explains a row it cannot edit instead of hiding it', () => {
@@ -69,10 +72,43 @@ describe('EnvModal', () => {
 
     expect(markup).toContain('PRIVATE_KEY')
     expect(markup).toContain('value spans multiple lines')
+
+    // Proves the locked row itself rendered, so the absence checks below
+    // cannot pass simply because nothing rendered at all.
+    expect(markup).toContain('env-locked')
+
+    // A locked row must never offer the controls that let you reveal, edit
+    // or delete a value the server will refuse to change. Checked as
+    // '>Word<' rather than a bare substring: the dialog's own
+    // aria-label="Edit environment file" contains "Edit", so a bare
+    // not.toContain('Edit') would always pass regardless of the row.
+    expect(markup).not.toContain('>Reveal<')
+    expect(markup).not.toContain('>Edit<')
+    expect(markup).not.toContain('>Delete<')
   })
 
   it('shows a server error where the human is looking', () => {
     const markup = render({}, { error: 'changed since you opened it' })
     expect(markup).toContain('changed since you opened it')
+  })
+
+  it('shows a loading state while the file has not arrived yet, not an editable empty file', () => {
+    const markup = render(null)
+
+    // Proves the loading branch itself rendered.
+    expect(markup).toContain('modal-loading')
+
+    // A null file must not look like an existing, empty file: no add-row
+    // inputs and no '+ Add a key' control offering to create one.
+    expect(markup).not.toContain('<input')
+    expect(markup).not.toContain('+ Add a key')
+  })
+
+  it('still offers the add-row controls for an existing, empty file', () => {
+    // Paired with the loading-state test above: together they prove the
+    // component tells "still loading" apart from "loaded and empty".
+    const markup = render({ exists: false, entries: [], revision: 'absent' })
+    expect(markup).toContain('<input')
+    expect(markup).toContain('+ Add a key')
   })
 })
