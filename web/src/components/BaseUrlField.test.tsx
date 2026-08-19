@@ -22,8 +22,20 @@ describe('BaseUrlField', () => {
     expect(render()).toContain('dev server')
   })
 
+  it('wraps the input in a real label, which is now its entire accessible name', () => {
+    // The mutation that motivated this test: swapping <label> for <div>
+    // left every other assertion green while leaving the input with no
+    // accessible name at all — worse than the aria-label it replaced,
+    // because the visible text alone gives a screen reader nothing.
+    expect(render()).toMatch(/<label\b[\s\S]*<input\b[\s\S]*<\/label>/)
+  })
+
   it('carries no aria-label that could drift from the visible text', () => {
-    expect(render()).not.toContain('aria-label')
+    const markup = render()
+    // Paired with a positive assertion: a bare `not.toContain` passes
+    // trivially if the component renders nothing at all.
+    expect(markup).toContain('<input')
+    expect(markup).not.toContain('aria-label')
   })
 
   it('says what it is for, for anyone who hovers it', () => {

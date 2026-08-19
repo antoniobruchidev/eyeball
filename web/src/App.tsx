@@ -19,10 +19,24 @@ export default function App() {
     pending: 0, passed: 0, failed: 0, archived: 0,
   })
   const [config, setConfig] = useState<Config | null>(null)
-  // What we believe the server holds. The field is compared against this
-  // rather than against itself, so a blur that changed nothing writes
-  // nothing — see `isEdited`.
-  const [savedBaseUrl, setSavedBaseUrl] = useState('')
+  // What the field holds and what we believe the server holds. Refs rather
+  // than state because nothing renders from them, and because they must be
+  // readable from an async continuation. State read
+  // inside a `.then` is whatever the closure captured when it was made,
+  // which is exactly the wrong question here: "has the human typed since I
+  // asked?" can only be answered by looking at now. Without this, a GET or
+  // a PUT resolving mid-word replaces the field under the cursor and marks
+  // the lost edit as saved — the same silent class as the bug this fixes.
+  // The field is compared against the saved value rather than against
+  // itself, so a blur that changed nothing writes nothing — see `isEdited`.
+  const baseUrlRef = useRef('')
+  const savedRef = useRef('')
+
+  const adoptServerConfig = useCallback((fresh: Config) => {
+    setConfig(fresh)
+    baseUrlRef.current = fresh.base_url
+    savedRef.current = fresh.base_url
+  }, [])
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
@@ -79,10 +93,10 @@ export default function App() {
     refresh()
     refreshServices()
     api.getConfig()
-      .then(fresh => { setConfig(fresh); setSavedBaseUrl(fresh.base_url) })
+      .then(adoptServerConfig)
       .catch(e => setError(e instanceof Error ? e.message : 'failed to load config'))
     return api.subscribe({ tasks: refresh, services: refreshServices })
-  }, [refresh, refreshServices])
+  }, [refresh, refreshServices, adoptServerConfig])
 
   const selected = tasks.find(t => t.id === selectedId) ?? null
 
@@ -93,36 +107,53 @@ export default function App() {
     // stale tab used to write its old value back over a newer one simply
     // for being clicked into and out of. Guarding here means no caller can
     // reintroduce that by wiring the event differently.
-    if (!isEdited(config.base_url, savedBaseUrl)) return
+    const sent = config.base_url
+    if (!isEdited(sent, savedRef.current)) return
     try {
       // Adopt what comes back rather than what we sent: the server strips a
       // trailing slash, so a field left holding the un-stripped text would
       // read as edited forever and re-write itself on every blur.
-      const merged = await api.putConfig({ base_url: config.base_url })
-      setConfig(merged)
-      setSavedBaseUrl(merged.base_url)
+      const merged = await api.putConfig({ base_url: sent })
       setError(null)
+      if (baseUrlRef.current === sent) {
+        adoptServerConfig(merged)
+      } else {
+        // Someone kept typing while the request was in flight. The server
+        // does hold `merged` now, so record that — but putting it on screen
+        // would throw away what they typed and call the loss a save.
+        savedRef.current = merged.base_url
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'failed to save base URL')
     }
-  }, [config, savedBaseUrl])
+  }, [config, adoptServerConfig])
 
   // A tab left open goes stale: nothing pushes config changes, and the SSE
   // stream deliberately carries only tasks and services. Re-read on focus so
   // returning to an old tab shows what is actually configured — but never
   // over an edit someone is halfway through.
+  // While a save is failing the field stays edited, so this refresh stays
+  // out of the way until the human reverts the text or a save succeeds —
+  // deliberate: their unsaved text is worth more than a fresher read.
   useEffect(() => {
     function refreshConfig() {
-      if (config && isEdited(config.base_url, savedBaseUrl)) return
+      if (isEdited(baseUrlRef.current, savedRef.current)) return
       api.getConfig()
-        .then(fresh => { setConfig(fresh); setSavedBaseUrl(fresh.base_url) })
+        .then(fresh => {
+          // Asked again on arrival. The check above answered at request
+          // time, and a GET resolving mid-word would otherwise replace what
+          // someone is typing and mark the loss as saved.
+          if (isEdited(baseUrlRef.current, savedRef.current)) return
+          adoptServerConfig(fresh)
+        })
         // A transient failure must leave the field alone rather than blank
         // it; the value on screen is still the best thing we know.
         .catch(() => {})
     }
     window.addEventListener('focus', refreshConfig)
     return () => window.removeEventListener('focus', refreshConfig)
-  }, [config, savedBaseUrl])
+    // Refs, so this attaches once instead of on every keystroke.
+  }, [adoptServerConfig])
 
   const noteRef = useRef<HTMLTextAreaElement>(null)
 
@@ -196,7 +227,10 @@ export default function App() {
         {config && (
           <BaseUrlField
             value={config.base_url}
-            onChange={value => setConfig({ ...config, base_url: value })}
+            onChange={value => {
+              setConfig({ ...config, base_url: value })
+              baseUrlRef.current = value
+            }}
             onSave={saveBaseUrl}
           />
         )}
