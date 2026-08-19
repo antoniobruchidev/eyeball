@@ -62,6 +62,22 @@ def test_an_existing_file_is_listed(client, env_path):
     assert [e["key"] for e in body["entries"]] == ["DB_HOST", "DB_PORT"]
     assert body["entries"][0]["value"] == "localhost"
     assert body["entries"][0]["editable"] is True
+    assert [e["line"] for e in body["entries"]] == [1, 2]
+
+
+def test_a_duplicate_key_reports_only_the_last_occurrence_as_editable(
+    client, env_path
+):
+    """Two rows that render identically must not both look editable — the
+    client needs a way to key rows by something unique (`line`), and a way
+    to know only one of them is live."""
+    env_path.write_text("DUPE=first\nDUPE=second\n")
+
+    body = read(client)
+
+    assert [e["editable"] for e in body["entries"]] == [False, True]
+    assert "overrides" in body["entries"][0]["reason"]
+    assert [e["line"] for e in body["entries"]] == [0, 1]
 
 
 def test_a_write_touches_only_its_own_line(client, env_path):

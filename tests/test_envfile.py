@@ -180,6 +180,31 @@ def test_the_last_occurrence_is_the_one_edited():
     assert after.splitlines() == ["DUPE=first", "DUPE=third"]
 
 
+def test_every_occurrence_but_the_last_is_marked_not_editable():
+    """A .env may legitimately assign the same key twice, and `set_value`
+    deliberately targets the last one (see the test above) — a loader
+    leaves that value in the environment. Nothing told the reader which
+    row was live, so a modal rendered two identical-looking rows and
+    editing the first silently rewrote the second. Marking every earlier
+    occurrence not editable, the same way a multi-line value already is,
+    makes the honest thing the default.
+    """
+    entries = envfile.parse("DUPE=first\nDUPE=second\nDUPE=third\n")
+
+    assert [e.editable for e in entries] == [False, False, True]
+    assert "overrides" in entries[0].reason
+    assert "overrides" in entries[1].reason
+    assert entries[2].reason == ""
+
+
+def test_a_non_duplicated_key_is_unaffected_by_the_duplicate_check():
+    entries = envfile.parse("DUPE=first\nDUPE=second\nSOLO=only\n")
+
+    by_key = {e.key: e for e in entries}
+    assert by_key["SOLO"].editable is True
+    assert by_key["SOLO"].reason == ""
+
+
 def test_parse_ignores_lines_that_are_not_assignments():
     assert envfile.parse("# just a comment\n\n   \nnot an assignment\n") == []
 

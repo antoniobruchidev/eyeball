@@ -627,7 +627,7 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
             "exists": True,
             "revision": _env_revision(raw),
             "entries": [
-                {"key": e.key, "value": e.value,
+                {"key": e.key, "value": e.value, "line": e.line,
                  "editable": e.editable, "reason": e.reason}
                 for e in envfile.parse(text)
             ],

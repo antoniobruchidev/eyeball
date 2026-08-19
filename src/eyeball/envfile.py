@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # The same shape a shell would accept, and the same one the API validates
 # against: a key is written into a line of a file, so anything outside this
@@ -11,16 +11,20 @@ KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 _ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
 _MULTILINE_REASON = "value spans multiple lines"
+_DUPLICATE_REASON = "a later assignment for this key overrides it"
 
 
 @dataclass(frozen=True)
 class Entry:
     """One assignment, and whether we are willing to rewrite it.
 
-    `editable` is False for a value we can read but cannot safely change —
-    today only a quoted value that runs past the end of its line. Reporting
-    it beats hiding it: the human sees the key exists, and sees why the
-    controls are missing, instead of wondering where it went.
+    `editable` is False for a value we can read but cannot safely change:
+    a quoted value that runs past the end of its line, or an earlier
+    occurrence of a key a later line reassigns (see
+    `_mark_shadowed_duplicates` — the last one is what a loader actually
+    leaves in the environment). Reporting it beats hiding it: the human
+    sees the key exists, and sees why the controls are missing, instead of
+    wondering where it went.
     """
 
     key: str
@@ -76,7 +80,31 @@ def parse(text: str) -> list[Entry]:
         # Skip the rest of the block so its contents are never mistaken for
         # assignments of their own — a PEM body can contain almost anything.
         index = _end_of_block(lines, index, quote)
-    return entries
+    return _mark_shadowed_duplicates(entries)
+
+
+def _mark_shadowed_duplicates(entries: list[Entry]) -> list[Entry]:
+    """An earlier occurrence of a key that a later one overrides.
+
+    A `.env` may legitimately assign the same key twice, and `set_value`
+    and `remove` deliberately target the *last* occurrence — that is the
+    value a loader leaves in the environment (see `_target`). But nothing
+    told a reader of `parse`'s output which row was live, so a consumer
+    could render two identical-looking rows and let an edit to the first
+    silently rewrite the second instead. Marking every earlier occurrence
+    not editable, the same way a multi-line value already is, makes the
+    honest answer the default rather than something only this module's
+    author knew.
+    """
+    last_index: dict[str, int] = {}
+    for position, entry in enumerate(entries):
+        last_index[entry.key] = position
+    return [
+        replace(entry, editable=False, reason=_DUPLICATE_REASON)
+        if entry.editable and last_index[entry.key] != position
+        else entry
+        for position, entry in enumerate(entries)
+    ]
 
 
 def _read_value(raw: str) -> tuple[str, str, bool, str]:
