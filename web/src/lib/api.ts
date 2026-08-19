@@ -15,7 +15,13 @@ async function json<T>(responsePromise: Promise<Response>): Promise<T> {
   const response = await responsePromise
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }))
-    throw new Error(body.detail ?? 'request failed')
+    // Every route sends `detail` as a string except the env routes' 409,
+    // which sends `{ message, entries, revision }` — an object stringifies
+    // to "[object Object]", so pull the message out when it is shaped that
+    // way rather than changing what every other caller sees.
+    const detail = body.detail
+    const message = typeof detail === 'object' && detail !== null ? detail.message : detail
+    throw new Error(message ?? 'request failed')
   }
   return response.json() as Promise<T>
 }

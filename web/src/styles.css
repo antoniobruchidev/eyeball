@@ -221,3 +221,34 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .task-meta ul { list-style: none; margin: 0; padding: 0; }
 .task-meta code { font-family: var(--mono); font-size: 12px; }
 .task-origin { color: var(--muted); font-size: 12px; margin: 0; }
+
+.service-env { margin-left: 0; font-size: 12px; white-space: nowrap; }
+
+.modal-backdrop { position: fixed; inset: 0; background: #000000a8;
+  display: flex; align-items: center; justify-content: center; z-index: 10; }
+.modal { background: var(--bg-rail); border: 1px solid var(--line);
+  border-radius: 6px; width: min(760px, 92vw); max-height: 80vh;
+  overflow-y: auto; padding: 16px 20px 20px; }
+.modal:focus { outline: none; }
+.modal-head { display: flex; align-items: baseline; gap: 12px; }
+.modal-title { font-size: 14px; font-weight: 600; margin: 0; }
+.modal-path { flex: 1; color: var(--muted); font-family: var(--mono);
+  font-size: 12px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; direction: rtl; text-align: left; }
+.modal-error { color: var(--fail); font-size: 13px; margin: 8px 0 0; }
+.modal-note { color: var(--muted); font-size: 12px; margin: 6px 0 14px; }
+
+.env-rows { list-style: none; margin: 0 0 12px; padding: 0; }
+.env-row { display: flex; align-items: center; gap: 10px; padding: 5px 0;
+  border-top: 1px solid var(--line); }
+.env-key { flex: 0 0 34%; font-family: var(--mono); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; }
+.env-value { flex: 1; color: var(--muted); font-family: var(--mono);
+  font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.env-locked { flex: 1; color: var(--muted); font-size: 12px; font-style: italic; }
+.env-key-input, .env-value-input { background: var(--bg);
+  border: 1px solid var(--line); border-radius: 4px; color: var(--text);
+  font-family: var(--mono); font-size: 12px; padding: 4px 8px; }
+.env-key-input { flex: 0 0 34%; }
+.env-value-input { flex: 1; }
+.env-row .link-button { margin-left: 0; }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { setVerdict } from './api'
+import { fetchEnv, setVerdict } from './api'
 
 /** Capture one fetch call. The module talks to the network and nothing else,
  * so a stubbed global is the whole harness it needs. */
@@ -39,5 +39,39 @@ describe('setVerdict', () => {
     await setVerdict(7, 'pass', undefined, 2)
     const headers = calls[0].init.headers as Record<string, string>
     expect(headers['x-eyeball-dashboard']).toBe('1')
+  })
+})
+
+describe('error responses', () => {
+  // Every other route in this client sends `detail` as a plain string —
+  // that behaviour must not change.
+  it('uses a string detail as the error message', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve({
+      ok: false,
+      statusText: 'Bad Request',
+      json: () => Promise.resolve({ detail: 'no such service' }),
+    } as Response))
+
+    await expect(fetchEnv('web')).rejects.toThrow('no such service')
+  })
+
+  // The env routes answer a 409 with `detail` as an object — `{ message,
+  // entries, revision }` — so stringifying `detail` directly used to hand
+  // the human the literal text "[object Object]" at the one moment the
+  // message mattered most: their open modal, changed underneath them.
+  it('uses detail.message when detail is an object', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve({
+      ok: false,
+      statusText: 'Conflict',
+      json: () => Promise.resolve({
+        detail: {
+          message: '.env changed since you opened it',
+          entries: [],
+          revision: 'abc123',
+        },
+      }),
+    } as Response))
+
+    await expect(fetchEnv('web')).rejects.toThrow('.env changed since you opened it')
   })
 })

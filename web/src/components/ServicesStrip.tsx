@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import * as api from '../lib/api'
+import { EnvModal } from './EnvModal'
 import {
   allStepCommands, failureLabel, HAND_OFF_NOTE, progressLabel, statusLabel,
   stepCommand, toggleAction, toggleLabel,
 } from '../lib/services'
-import type { Service } from '../types'
+import type { EnvFile, Service } from '../types'
 
 const COLLAPSE_KEY = 'eyeball.services.open'
 
@@ -60,6 +61,43 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   const [copied, setCopied] = useState<string | null>(null)
   const [showLogs, setShowLogs] = useState(false)
   const [logs, setLogs] = useState<string | null>(null)
+
+  // The strip owns the env file so the modal can stay presentational — a
+  // modal that fetched for itself would render nothing but a spinner to a
+  // static test, and there is no DOM environment here to drive it.
+  const [envFor, setEnvFor] = useState<string | null>(null)
+  const [envFile, setEnvFile] = useState<EnvFile | null>(null)
+  const [envError, setEnvError] = useState<string | null>(null)
+  const [envBusy, setEnvBusy] = useState(false)
+
+  async function openEnv(name: string) {
+    setEnvFor(name)
+    setEnvFile(null)
+    setEnvError(null)
+    try {
+      setEnvFile(await api.fetchEnv(name))
+    } catch (e) {
+      setEnvError(e instanceof Error ? e.message : 'could not read the env file')
+    }
+  }
+
+  async function writeEnv(action: () => Promise<EnvFile>) {
+    setEnvBusy(true)
+    setEnvError(null)
+    try {
+      // Every write answers with the fresh file, so the revision advances
+      // and a modal left open keeps working without a reload.
+      setEnvFile(await action())
+    } catch (e) {
+      setEnvError(e instanceof Error ? e.message : 'could not write the env file')
+      // Re-read so a refused write shows what is actually on disk now.
+      if (envFor) {
+        try { setEnvFile(await api.fetchEnv(envFor)) } catch { /* keep the error */ }
+      }
+    } finally {
+      setEnvBusy(false)
+    }
+  }
 
   const active =
     services.find(s => s.name === selected) ?? services[0] ?? null
@@ -215,6 +253,12 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
                       {label}
                     </button>
                   )}
+                  <button
+                    className="link-button service-env"
+                    onClick={() => openEnv(service.name)}
+                  >
+                    Edit .env
+                  </button>
                 </li>
               )
             })}
@@ -336,6 +380,21 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
             </div>
           )}
         </div>
+      )}
+
+      {envFor && (
+        <EnvModal
+          file={envFile}
+          error={envError}
+          busy={envBusy}
+          onSave={(key, value) => writeEnv(
+            () => api.saveEnvValue(envFor, envFile?.revision ?? 'absent', key, value),
+          )}
+          onDelete={key => writeEnv(
+            () => api.deleteEnvKey(envFor, envFile?.revision ?? 'absent', key),
+          )}
+          onClose={() => { setEnvFor(null); setEnvFile(null); setEnvError(null) }}
+        />
       )}
     </section>
   )
