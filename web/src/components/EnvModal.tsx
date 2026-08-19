@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { isUsableKey, masked } from '../lib/env'
+import { isUsableKey, masked, withAddedRow, type NewRow } from '../lib/env'
 import type { EnvEntry, EnvFile } from '../types'
 
 interface Props {
@@ -13,6 +13,11 @@ interface Props {
 
 const RESTART_NOTE =
   'A change here does not reach a running service until it restarts.'
+
+type PendingSave =
+  | { kind: 'edit'; line: number }
+  | { kind: 'add'; index: number }
+  | null
 
 /**
  * The dashboard's first modal, and its first screen that holds secrets.
@@ -29,20 +34,95 @@ const RESTART_NOTE =
  * there is no DOM environment here to drive it further.
  */
 export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props) {
-  const [revealed, setRevealed] = useState<string | null>(null)
-  const [editing, setEditing] = useState<string | null>(null)
+  // Rows are identified by line, not key: two entries can legitimately share
+  // a key (the server keeps the last one live and marks the rest
+  // `editable: false`), and `line` is the one thing that stays unique per
+  // row even then.
+  const [revealed, setRevealed] = useState<number | null>(null)
+  const [editing, setEditing] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
-  const [confirming, setConfirming] = useState<string | null>(null)
-  const [added, setAdded] = useState<{ key: string; value: string }[]>([])
+  const [confirming, setConfirming] = useState<number | null>(null)
+  const [added, setAdded] = useState<NewRow[]>([])
   const panel = useRef<HTMLDivElement>(null)
 
+  // A write in flight is tracked by which row asked for it, not by its
+  // content — `busy` and `error` are the only signal the strip gives back,
+  // so this is what lets the effect below tell "my save settled" from
+  // "some other save settled" and decide whether to drop the draft.
+  const [pendingSave, setPendingSave] = useState<PendingSave>(null)
+  const wasBusy = useRef(busy)
+
+  // A failed write must not discard what was typed: `editing`/`added` are
+  // only cleared here, once `busy` has gone from true back to false with no
+  // `error` — i.e. once the write is known to have succeeded. On a busy ->
+  // idle transition that carries an error, the row is left exactly as the
+  // human left it so they can retry or correct it.
   useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
+    const was = wasBusy.current
+    wasBusy.current = busy
+    if (!was || busy || !pendingSave) return
+    if (!error) {
+      if (pendingSave.kind === 'edit') {
+        setEditing(current => (current === pendingSave.line ? null : current))
+      } else {
+        setAdded(current => current.filter((_, i) => i !== pendingSave.index))
+      }
     }
+    setPendingSave(null)
+  }, [busy, error, pendingSave])
+
+  useEffect(() => {
+    function focusable(): HTMLElement[] {
+      const root = panel.current
+      if (!root) return []
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), ' +
+            'select:not([disabled]), textarea:not([disabled]), ' +
+            '[tabindex]:not([tabindex="-1"])',
+        ),
+      )
+    }
+
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        // Esc abandons whatever row is in progress rather than the whole
+        // modal — an edit draft or an add-row draft — and only closes the
+        // modal once there is nothing left to abandon.
+        if (editing !== null) { setEditing(null); return }
+        if (added.length > 0) { setAdded([]); return }
+        onClose()
+        return
+      }
+
+      if (event.key !== 'Tab') return
+
+      // Trap focus inside the panel: Tab/Shift+Tab past either end wraps
+      // to the other end instead of walking out into the page behind a
+      // panel that may be showing secrets.
+      const items = focusable()
+      if (items.length === 0) return
+      const first = items[0]
+      const last = items[items.length - 1]
+      const current = document.activeElement as HTMLElement | null
+      const inside = current !== null && items.includes(current)
+
+      if (event.shiftKey) {
+        if (!inside || current === first) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else {
+        if (!inside || current === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+    }
+
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, editing, added])
 
   // Focus moves into the panel so the keyboard is where the eye is and Esc
   // is heard without hunting for something to click first — and goes back
@@ -72,9 +152,9 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
       : []
 
   function startEdit(entry: EnvEntry) {
-    setEditing(entry.key)
+    setEditing(entry.line)
     setDraft(entry.value)
-    setRevealed(entry.key)   // you cannot edit what you cannot see
+    setRevealed(entry.line)   // you cannot edit what you cannot see
   }
 
   return (
@@ -103,12 +183,12 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
           <>
             <ul className="env-rows">
               {entries.map(entry => (
-                <li key={entry.key} className="env-row">
+                <li key={entry.line} className="env-row">
                   <code className="env-key">{entry.key}</code>
 
                   {!entry.editable ? (
                     <span className="env-locked">{entry.reason}</span>
-                  ) : editing === entry.key ? (
+                  ) : editing === entry.line ? (
                     <>
                       <input
                         className="env-value-input"
@@ -119,7 +199,10 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
                       <button
                         className="link-button"
                         disabled={busy}
-                        onClick={() => { onSave(entry.key, draft); setEditing(null) }}
+                        onClick={() => {
+                          onSave(entry.key, draft)
+                          setPendingSave({ kind: 'edit', line: entry.line })
+                        }}
                       >
                         Save
                       </button>
@@ -127,19 +210,19 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
                   ) : (
                     <>
                       <code className="env-value">
-                        {revealed === entry.key ? entry.value : masked(entry.value)}
+                        {revealed === entry.line ? entry.value : masked(entry.value)}
                       </code>
                       <button
                         className="link-button"
                         onClick={() =>
-                          setRevealed(revealed === entry.key ? null : entry.key)}
+                          setRevealed(revealed === entry.line ? null : entry.line)}
                       >
-                        {revealed === entry.key ? 'Hide' : 'Reveal'}
+                        {revealed === entry.line ? 'Hide' : 'Reveal'}
                       </button>
                       <button className="link-button" onClick={() => startEdit(entry)}>
                         Edit
                       </button>
-                      {confirming === entry.key ? (
+                      {confirming === entry.line ? (
                         <>
                           <button
                             className="link-button"
@@ -155,7 +238,7 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
                       ) : (
                         <button
                           className="link-button"
-                          onClick={() => setConfirming(entry.key)}
+                          onClick={() => setConfirming(entry.line)}
                         >
                           Delete
                         </button>
@@ -194,7 +277,7 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
                     disabled={busy || !isUsableKey(row.key)}
                     onClick={() => {
                       onSave(row.key, row.value)
-                      setAdded(current => current.filter((_, i) => i !== index))
+                      setPendingSave({ kind: 'add', index })
                     }}
                   >
                     Save
@@ -205,7 +288,7 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
 
             <button
               className="link-button"
-              onClick={() => setAdded(current => [...current, { key: '', value: '' }])}
+              onClick={() => setAdded(current => withAddedRow(current, newRows))}
             >
               + Add a key
             </button>

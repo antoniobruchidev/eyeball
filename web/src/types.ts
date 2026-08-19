@@ -95,6 +95,9 @@ export interface EnvEntry {
   /** False for a value the server will not rewrite — see `reason`. */
   editable: boolean
   reason: string
+  /** 1-based line number in the file. Unique per entry, even when two
+   *  entries share a key — that uniqueness is what rows are keyed on. */
+  line: number
 }
 
 export interface EnvFile {

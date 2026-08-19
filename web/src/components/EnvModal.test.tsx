@@ -11,8 +11,8 @@ function file(over: Partial<EnvFile> = {}): EnvFile {
     exists: true,
     revision: 'abc123',
     entries: [
-      { key: 'DB_HOST', value: 'localhost', editable: true, reason: '' },
-      { key: 'API_KEY', value: 's3cr3t', editable: true, reason: '' },
+      { key: 'DB_HOST', value: 'localhost', editable: true, reason: '', line: 1 },
+      { key: 'API_KEY', value: 's3cr3t', editable: true, reason: '', line: 2 },
     ],
     ...over,
   }
@@ -67,7 +67,7 @@ describe('EnvModal', () => {
   it('explains a row it cannot edit instead of hiding it', () => {
     const markup = render({ entries: [
       { key: 'PRIVATE_KEY', value: '"-----BEGIN', editable: false,
-        reason: 'value spans multiple lines' },
+        reason: 'value spans multiple lines', line: 1 },
     ] })
 
     expect(markup).toContain('PRIVATE_KEY')
@@ -110,5 +110,37 @@ describe('EnvModal', () => {
     const markup = render({ exists: false, entries: [], revision: 'absent' })
     expect(markup).toContain('<input')
     expect(markup).toContain('+ Add a key')
+  })
+
+  it('renders two entries that share a key as two distinct rows, each ' +
+    'showing its own data', () => {
+    // A server-confirmed real case: a .env with FOO assigned twice. The
+    // server marks every occurrence but the last `editable: false`, with a
+    // reason naming the line that overrides it.
+    //
+    // This does not cover the bug this fixture exists for: two rows
+    // sharing one row's `revealed`/`editing`/`confirming` state only
+    // manifests after a click, and renderToStaticMarkup fires no events
+    // and re-renders nothing — first paint looks identical whether rows
+    // are keyed (and gated) by `entry.key` or by the new `entry.line`.
+    // Confirmed by reverting `key={entry.line}` to `key={entry.key}`
+    // locally: this test still passed. What's below is honest regression
+    // coverage that duplicate-key entries render as two separate rows
+    // with their own data, not proof the state-collision bug is fixed.
+    const markup = render({ entries: [
+      { key: 'FOO', value: 'first', editable: false,
+        reason: 'line 5 assigns FOO again, which is what a write changes',
+        line: 3 },
+      { key: 'FOO', value: 'second', editable: true, reason: '', line: 5 },
+    ] })
+
+    // Both rows rendered — the map is over an array, not deduplicated by key.
+    expect(markup.split('>FOO<').length - 1).toBe(2)
+    // The overridden occurrence explains itself...
+    expect(markup).toContain('line 5 assigns FOO again')
+    // ...and only it is locked; the live occurrence still offers its
+    // controls, so the two rows are not sharing one row's rendering.
+    expect(markup.split('env-locked').length - 1).toBe(1)
+    expect(markup).toContain('>Edit<')
   })
 })
