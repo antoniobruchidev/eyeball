@@ -1,0 +1,154 @@
+import pytest
+
+from eyeball import envfile
+
+SAMPLE = """\
+# Database
+DB_HOST=localhost
+DB_PORT=5432
+
+# Secrets — do not commit
+export API_KEY="s3cr3t value"
+EMPTY=
+QUOTED='single'
+"""
+
+
+def test_parse_finds_every_assignment():
+    keys = [e.key for e in envfile.parse(SAMPLE)]
+
+    assert keys == ["DB_HOST", "DB_PORT", "API_KEY", "EMPTY", "QUOTED"]
+
+
+def test_parse_unwraps_quotes_and_records_the_style():
+    by_key = {e.key: e for e in envfile.parse(SAMPLE)}
+
+    assert by_key["API_KEY"].value == "s3cr3t value"
+    assert by_key["API_KEY"].quote == '"'
+    assert by_key["API_KEY"].export is True
+    assert by_key["QUOTED"].value == "single"
+    assert by_key["QUOTED"].quote == "'"
+    assert by_key["EMPTY"].value == ""
+    assert by_key["DB_HOST"].export is False
+
+
+def test_an_edit_leaves_every_other_line_byte_identical():
+    """The whole point: your file is yours, we touch one line."""
+    after = envfile.set_value(SAMPLE, "DB_PORT", "6543")
+
+    before_lines = SAMPLE.splitlines()
+    after_lines = after.splitlines()
+    assert len(before_lines) == len(after_lines)
+    for index, (was, now) in enumerate(zip(before_lines, after_lines)):
+        if index == 2:
+            assert now == "DB_PORT=6543"
+        else:
+            assert now == was, f"line {index} changed: {was!r} -> {now!r}"
+
+
+def test_an_export_prefix_survives_an_edit():
+    after = envfile.set_value(SAMPLE, "API_KEY", "new secret")
+
+    assert 'export API_KEY="new secret"' in after
+
+
+def test_a_single_quoted_value_keeps_its_style():
+    after = envfile.set_value(SAMPLE, "QUOTED", "still single")
+
+    assert "QUOTED='still single'" in after
+
+
+def test_a_value_is_quoted_only_when_it_has_to_be():
+    assert "DB_HOST=example.test" in envfile.set_value(SAMPLE, "DB_HOST", "example.test")
+    assert 'DB_HOST="two words"' in envfile.set_value(SAMPLE, "DB_HOST", "two words")
+    assert 'DB_HOST="has#hash"' in envfile.set_value(SAMPLE, "DB_HOST", "has#hash")
+
+
+def test_a_double_quote_inside_a_value_is_escaped():
+    after = envfile.set_value(SAMPLE, "DB_HOST", 'say "hi"')
+
+    assert r'DB_HOST="say \"hi\""' in after
+    assert envfile.parse(after)[0].value == 'say "hi"'
+
+
+def test_setting_an_absent_key_appends_it():
+    after = envfile.set_value(SAMPLE, "NEW_KEY", "value")
+
+    assert after.startswith(SAMPLE)
+    assert after.rstrip().endswith("NEW_KEY=value")
+
+
+def test_appending_to_a_file_with_no_trailing_newline_does_not_join_lines():
+    after = envfile.set_value("A=1", "B", "2")
+
+    assert after.splitlines() == ["A=1", "B=2"]
+
+
+def test_removing_a_key_drops_exactly_its_line():
+    after = envfile.remove(SAMPLE, "DB_PORT")
+
+    assert "DB_PORT" not in after
+    assert "# Database" in after
+    assert len(after.splitlines()) == len(SAMPLE.splitlines()) - 1
+
+
+def test_removing_an_absent_key_is_an_error():
+    with pytest.raises(KeyError):
+        envfile.remove(SAMPLE, "NOPE")
+
+
+MULTILINE = """\
+BEFORE=1
+PRIVATE_KEY="-----BEGIN KEY-----
+abc
+-----END KEY-----"
+AFTER=2
+"""
+
+
+def test_a_multiline_value_is_reported_but_not_editable():
+    """A line-based writer cannot touch this safely, so it says so."""
+    by_key = {e.key: e for e in envfile.parse(MULTILINE)}
+
+    assert by_key["PRIVATE_KEY"].editable is False
+    assert "multiple lines" in by_key["PRIVATE_KEY"].reason
+    assert by_key["BEFORE"].editable is True
+    assert by_key["AFTER"].editable is True, "parsing resumed after the block"
+
+
+def test_editing_around_a_multiline_value_leaves_it_byte_identical():
+    after = envfile.set_value(MULTILINE, "AFTER", "3")
+
+    assert '-----BEGIN KEY-----\nabc\n-----END KEY-----"' in after
+    assert after.splitlines()[0] == "BEFORE=1"
+
+
+def test_a_multiline_value_cannot_be_written_or_removed():
+    with pytest.raises(ValueError):
+        envfile.set_value(MULTILINE, "PRIVATE_KEY", "nope")
+    with pytest.raises(ValueError):
+        envfile.remove(MULTILINE, "PRIVATE_KEY")
+
+
+@pytest.mark.parametrize("key", ["1BAD", "has space", "has=equals", "", "a\nb"])
+def test_an_unusable_key_is_refused(key):
+    with pytest.raises(ValueError):
+        envfile.set_value(SAMPLE, key, "x")
+
+
+def test_a_newline_in_a_value_is_refused_rather_than_escaped():
+    with pytest.raises(ValueError):
+        envfile.set_value(SAMPLE, "DB_HOST", "one\ntwo")
+
+
+def test_the_last_occurrence_is_the_one_edited():
+    """It is the value the process ends up with, so it is the one that matters."""
+    text = "DUPE=first\nDUPE=second\n"
+
+    after = envfile.set_value(text, "DUPE", "third")
+
+    assert after.splitlines() == ["DUPE=first", "DUPE=third"]
+
+
+def test_parse_ignores_lines_that_are_not_assignments():
+    assert envfile.parse("# just a comment\n\n   \nnot an assignment\n") == []
