@@ -1,4 +1,7 @@
 import json
+import stat
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -188,3 +191,129 @@ def test_every_env_route_requires_the_dashboard_header(eyeball_dir, env_path):
         "revision": "x", "key": "A", "value": "1"}).status_code == 403
     assert drive_by.delete("/api/services/web/env/DB_HOST?revision=x").status_code == 403
     assert env_path.read_text() == SAMPLE
+
+
+def test_an_existing_0600_file_keeps_its_mode_after_an_edit(client, env_path):
+    """A `.env` holds secrets; a write must not widen who can read it."""
+    env_path.write_text(SAMPLE)
+    env_path.chmod(0o600)
+    revision = read(client)["revision"]
+
+    response = client.put("/api/services/web/env", json={
+        "revision": revision, "key": "DB_PORT", "value": "6543"})
+
+    assert response.status_code == 200
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+
+def test_an_existing_0644_file_keeps_its_mode_too(client, env_path):
+    """Pins that the write preserves whatever mode was already there rather
+    than clamping everything to 0600 — the human's own choice wins."""
+    env_path.write_text(SAMPLE)
+    env_path.chmod(0o644)
+    revision = read(client)["revision"]
+
+    response = client.put("/api/services/web/env", json={
+        "revision": revision, "key": "DB_PORT", "value": "6543"})
+
+    assert response.status_code == 200
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o644
+
+
+def test_a_newly_created_file_lands_at_0600(client, env_path):
+    """Eyeball is creating a secrets file on the human's behalf, so the
+    umask's usually-world-readable default is the wrong choice to make
+    silently for them."""
+    assert not env_path.exists()
+
+    response = client.put("/api/services/web/env", json={
+        "revision": api.ENV_ABSENT, "key": "NEW", "value": "1"})
+
+    assert response.status_code == 200
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+
+def test_concurrent_writes_from_the_same_revision_do_not_both_win(
+    client, env_path, monkeypatch
+):
+    """Two threads racing the guard-then-write window must not both succeed.
+
+    FastAPI dispatches sync routes to a threadpool, so two PUTs against the
+    same repo genuinely run concurrently — this is not a theoretical race.
+    A small sleep is monkeypatched into the write path (test-only) to widen
+    the window deterministically, so the race triggers reliably rather than
+    depending on scheduling luck. Without a lock held across the guard's
+    read-check and the write, both requests can read the same revision,
+    both pass the guard, and the loser's write lands last with no error to
+    either caller — the earlier writer's key is simply gone. Removing the
+    lock in `api.py` makes this test fail.
+    """
+    env_path.write_text(SAMPLE)
+    revision = read(client)["revision"]
+
+    real_write = api._write_env_atomically
+
+    def slow_write(path, text):
+        time.sleep(0.05)
+        real_write(path, text)
+
+    monkeypatch.setattr(api, "_write_env_atomically", slow_write)
+
+    barrier = threading.Barrier(2)
+    results = {}
+
+    def put(slot, key, value):
+        barrier.wait()
+        results[slot] = client.put("/api/services/web/env", json={
+            "revision": revision, "key": key, "value": value})
+
+    threads = [
+        threading.Thread(target=put, args=("first", "A", "1")),
+        threading.Thread(target=put, args=("second", "B", "2")),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    statuses = sorted(r.status_code for r in results.values())
+    assert statuses == [200, 409], "exactly one of the two writes should win the race"
+
+    won_first = results["first"].status_code == 200
+    winner_key, loser_key = ("A", "B") if won_first else ("B", "A")
+    loser = results["second"] if won_first else results["first"]
+
+    text = env_path.read_text()
+    assert f"{winner_key}=" in text
+    assert f"{loser_key}=" not in text, "the loser's write must not have landed at all"
+
+    # The loser is refused, not discarded: retried with the fresh revision
+    # the 409 handed back, its write succeeds and both keys end up on disk.
+    retry_revision = loser.json()["detail"]["revision"]
+    retry_value = "2" if loser_key == "B" else "1"
+    retry = client.put("/api/services/web/env", json={
+        "revision": retry_revision, "key": loser_key, "value": retry_value})
+
+    assert retry.status_code == 200
+    text_after_retry = env_path.read_text()
+    assert "A=" in text_after_retry
+    assert "B=" in text_after_retry
+
+
+def test_the_os_error_from_an_unreadable_file_keeps_its_cause(client, env_path):
+    """`raise ValidationError(...) from exc`, like every other translation
+    in this file, so the original OSError is not dropped from the chain."""
+    env_path.write_text(SAMPLE)
+    env_path.chmod(0o000)
+    try:
+        endpoint = next(
+            route.endpoint
+            for route in client.app.routes
+            if getattr(route, "path", None) == "/api/services/{name}/env"
+            and "GET" in getattr(route, "methods", ())
+        )
+        with pytest.raises(api.ValidationError) as exc_info:
+            endpoint(name="web")
+        assert isinstance(exc_info.value.__cause__, OSError)
+    finally:
+        env_path.chmod(0o600)

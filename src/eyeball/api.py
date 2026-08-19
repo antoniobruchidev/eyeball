@@ -5,6 +5,8 @@ import hashlib
 import json
 import logging
 import os
+import stat
+import threading
 import uuid
 from pathlib import Path
 
@@ -48,21 +50,51 @@ def _env_revision(text: str | None) -> str:
 
 
 def _write_env_atomically(path: Path, text: str) -> None:
-    """Replace the file in one step.
+    """Replace the file in one step, preserving who is allowed to read it.
 
     A half-written `.env` is worse than an unwritten one: it stops the
     service booting at all, and the human has no copy of what was there. The
     temp file is uuid-suffixed and sits in the same directory, so two writers
     cannot collide and `os.replace` stays on one filesystem.
+
+    This holds secrets, so the mode matters as much as the bytes.
+    `Path.write_text` creates the temp file at the process umask, and
+    without correction `os.replace` would carry that mode over whatever the
+    original file had — silently widening a `0600` file to whatever the
+    umask allows on every single edit. When the target already exists, its
+    mode is read and reapplied to the temp file before the replace, so an
+    edit can only ever preserve access, never loosen it. When it does not
+    exist yet, eyeball is creating a secrets file on the human's behalf, and
+    the umask's usual world-readable default is not eyeball's choice to make
+    silently for them — `0600` is, and a human who wants it more open can
+    chmod once.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         temp.write_text(text)
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            mode = 0o600
+        temp.chmod(mode)
         os.replace(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+# Serialises the guard's read-check against the write, for every service's
+# env file under one lock rather than one per path — saves are rare and
+# fast, so a single lock never becomes a bottleneck, and one lock has no
+# per-path cleanup to get wrong. This closes the case that actually
+# happens: two browser tabs open against the same `eyeball serve`, both
+# racing to save the same file. It does NOT close two separate `eyeball
+# serve` processes pointed at the same repo — reachable since port
+# fallback landed — because a `threading.Lock` is scoped to one process;
+# a second process's write can still race this one's guard-then-write
+# undetected. That gap is real and unclosed, not merely undocumented.
+_ENV_LOCK = threading.Lock()
 
 
 def _from_the_dashboard(
@@ -553,7 +585,7 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
             return None, {"path": str(path), "exists": False,
                           "revision": ENV_ABSENT, "entries": []}
         except OSError as exc:
-            raise ValidationError(f"could not read {path}: {exc.strerror or exc}")
+            raise ValidationError(f"could not read {path}: {exc.strerror or exc}") from exc
         return text, {
             "path": str(path),
             "exists": True,
@@ -586,6 +618,22 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
                             "revision": body["revision"]})
         return text or ""
 
+    def _guarded_write(path: Path, revision: str, mutate) -> dict:
+        """Guard, mutate, and write as one section, under one lock.
+
+        `_ENV_LOCK` is held across the whole sequence, not just the guard's
+        read: the race that loses a write is between one request's guard
+        check and another request's write landing, and only holding the
+        lock over both closes it. Centralised here, once, rather than
+        repeated at each of the two call sites below, so there is exactly
+        one place that could forget to take it.
+        """
+        with _ENV_LOCK:
+            text = _guard(path, revision)
+            updated = mutate(text)
+            _write_env_atomically(path, updated)
+        return _read_env(path)[1]
+
     @app.put(
         "/api/services/{name}/env", dependencies=[Depends(_from_the_dashboard)]
     )
@@ -601,13 +649,14 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
         redirect the write.
         """
         path = _env_file(name)
-        text = _guard(path, body.revision)
-        try:
-            updated = envfile.set_value(text, body.key, body.value)
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
-        _write_env_atomically(path, updated)
-        return _read_env(path)[1]
+
+        def mutate(text: str) -> str:
+            try:
+                return envfile.set_value(text, body.key, body.value)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+
+        return _guarded_write(path, body.revision, mutate)
 
     @app.delete(
         "/api/services/{name}/env/{key}", dependencies=[Depends(_from_the_dashboard)]
@@ -615,15 +664,16 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
     def delete_env(name: str, key: str, revision: str):
         """Remove one key. The path still comes from disk, not from the caller."""
         path = _env_file(name)
-        text = _guard(path, revision)
-        try:
-            updated = envfile.remove(text, key)
-        except KeyError:
-            raise NotFound(f"{path} has no key {key!r}") from None
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
-        _write_env_atomically(path, updated)
-        return _read_env(path)[1]
+
+        def mutate(text: str) -> str:
+            try:
+                return envfile.remove(text, key)
+            except KeyError:
+                raise NotFound(f"{path} has no key {key!r}") from None
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+
+        return _guarded_write(path, revision, mutate)
 
     _mount_static(app)
     return app
