@@ -419,13 +419,18 @@ def test_the_undeclared_default_env_file_gets_the_same_containment_check(
     eyeball_dir, tmp_path_factory
 ):
     """Leaving `env_file` out must not be a way around the check a declared
-    one is held to.
+    one is held to — but it must not become a way to fail every *other*
+    service's load either. See services.py's `_one`: only a *declared*
+    `env_file` is checked at load time now; the undeclared default is
+    judged by the exact same rule (`env_file_path`/`_check_env_target`),
+    just at use time instead, so `load()` itself must succeed here.
 
     Reproduced live: a service with `cwd: "apps/other"` and no `env_file`,
     where `apps/other/.env` is a symlink out of the repo, loaded fine and
     then served the symlink target's contents through the env route —
     while declaring the exact same path as `env_file` was refused with a
-    400. Both branches must be judged by the one rule.
+    400. Both branches must still be judged by the one rule, just not both
+    at load time.
     """
     (eyeball_dir.parent / "apps" / "other").mkdir(parents=True)
     outside = tmp_path_factory.mktemp("outside")
@@ -435,8 +440,10 @@ def test_the_undeclared_default_env_file_gets_the_same_containment_check(
         {"name": "web", "cwd": "apps/other", "start": [{"cmd": "npm run dev"}]},
     ]})
 
+    [service] = services.load(eyeball_dir)
+
     with pytest.raises(services.Invalid) as caught:
-        services.load(eyeball_dir)
+        services.env_file_path(service, eyeball_dir.parent)
 
     assert "web" in str(caught.value)
     assert str(outside) in str(caught.value)

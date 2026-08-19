@@ -233,10 +233,19 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
     stop = _sequence(entry.get("stop"), name, "stop", root, values["cwd"], required=False)
 
     service = Service(name=name, start=start, stop=stop, **values)
-    # Runs for every service, not just one that declared env_file: see
-    # env_file_path's docstring for why the undeclared default has to pass
-    # the exact same check.
-    env_file_path(service, root)
+    # Only a *declared* env_file is checked here, at load time — an agent
+    # that asserts something wrong in services.json should fail loudly,
+    # naming the file it wrote. The undeclared `<cwd>/.env` default is
+    # judged by the exact same rule (see env_file_path's docstring) but not
+    # here: a stray `.env` — a directory, a symlink out of the tree, a
+    # symlink to an oddly-named file — under one service's cwd must not be
+    # able to fail the whole file's load and take every service down with
+    # it. The env route in api.py validates the resolved target at use
+    # time instead, which is the only place that ever opens the file and
+    # so the only place that needs to, covering both branches without
+    # widening the blast radius of a default nobody declared.
+    if service.env_file:
+        env_file_path(service, root)
     return service
 
 

@@ -126,6 +126,54 @@ def test_list_is_readable_without_the_dashboard_header(drive_by):
     assert drive_by.get("/api/services").status_code == 200
 
 
+def test_a_bad_undeclared_default_env_file_does_not_break_the_list(client, eyeball_dir):
+    """A directory named `.env` — or a symlink out of the tree, or a
+    symlink to an oddly-named file — sitting under one service's cwd, with
+    no `env_file` declared for it, used to fail the whole services.json
+    load and empty the strip. Reproduced live: making `apps/other/.env` a
+    directory returned `{"services": [], "error": ...}` from
+    `/api/services`, with nothing wrong in services.json itself.
+
+    Two services with distinct cwds, so a failure specific to one's
+    undeclared default cannot be mistaken for a coincidence of them
+    sharing a directory.
+    """
+    (eyeball_dir.parent / "apps" / "good").mkdir(parents=True)
+    (eyeball_dir.parent / "apps" / "bad").mkdir(parents=True)
+    (eyeball_dir.parent / "apps" / "bad" / ".env").mkdir()
+    (eyeball_dir / "services.json").write_text(json.dumps({"services": [
+        {"name": "good", "cwd": "apps/good", "start": [{"cmd": "npm run dev"}]},
+        {"name": "bad", "cwd": "apps/bad", "start": [{"cmd": "npm run dev"}]},
+    ]}))
+
+    body = client.get("/api/services").json()
+
+    assert [s["name"] for s in body["services"]] == ["good", "bad"]
+    assert body["error"] is None
+
+
+def test_a_bad_undeclared_default_env_file_400s_only_its_own_route(client, eyeball_dir):
+    """The other half of the fix: the resolved target is still validated,
+    just at use time, in the env route — so the one service with the bad
+    default still 400s on its own env route, while its sibling's is
+    unaffected.
+    """
+    (eyeball_dir.parent / "apps" / "good").mkdir(parents=True)
+    (eyeball_dir.parent / "apps" / "bad").mkdir(parents=True)
+    (eyeball_dir.parent / "apps" / "bad" / ".env").mkdir()
+    (eyeball_dir / "services.json").write_text(json.dumps({"services": [
+        {"name": "good", "cwd": "apps/good", "start": [{"cmd": "npm run dev"}]},
+        {"name": "bad", "cwd": "apps/bad", "start": [{"cmd": "npm run dev"}]},
+    ]}))
+
+    good = client.get("/api/services/good/env")
+    bad = client.get("/api/services/bad/env")
+
+    assert good.status_code == 200
+    assert bad.status_code == 400
+    assert "bad" in bad.json()["detail"]
+
+
 def test_start_runs_the_declared_command(client, stub):
     response = client.post("/api/services/web/start")
 
