@@ -6,7 +6,7 @@ from dataclasses import dataclass
 # The same shape a shell would accept, and the same one the API validates
 # against: a key is written into a line of a file, so anything outside this
 # could inject a line of its own.
-KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 _ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
@@ -30,6 +30,11 @@ class Entry:
     export: bool
     editable: bool
     reason: str
+    # The trailing remainder of the line, verbatim (including the whitespace
+    # separating it from the value), right-stripped. An edit rewrites the
+    # key and value but has no opinion on this, so it must be carried along
+    # rather than silently dropped.
+    comment: str = ""
 
 
 def parse(text: str) -> list[Entry]:
@@ -48,11 +53,20 @@ def parse(text: str) -> list[Entry]:
             index += 1
             continue
         key, raw = match.group(1), match.group(2)
-        value, quote, closed = _read_value(raw)
+        value, quote, closed, comment = _read_value(raw)
         export = lines[index].lstrip().startswith("export ")
         if closed:
             entries.append(
-                Entry(key, value, index, quote, export, editable=True, reason="")
+                Entry(
+                    key,
+                    value,
+                    index,
+                    quote,
+                    export,
+                    editable=True,
+                    reason="",
+                    comment=comment,
+                )
             )
             index += 1
             continue
@@ -65,20 +79,33 @@ def parse(text: str) -> list[Entry]:
     return entries
 
 
-def _read_value(raw: str) -> tuple[str, str, bool]:
-    """The value, its quote style, and whether the quote closed on this line."""
+def _read_value(raw: str) -> tuple[str, str, bool, str]:
+    """The value, its quote style, whether the quote closed on this line, and
+    the verbatim remainder of the line past the value (usually a comment).
+
+    The remainder is returned rather than discarded so the caller can put it
+    back after rewriting the value — losing someone's annotation the first
+    time they edit a setting is exactly the fidelity failure this module
+    exists to prevent.
+    """
+    lead = len(raw) - len(raw.lstrip())
     stripped = raw.strip()
     if stripped[:1] in ('"', "'"):
         quote = stripped[0]
         body = stripped[1:]
         closing = _closing_index(body, quote)
         if closing is None:
-            return stripped, quote, False
-        return _unescape(body[:closing], quote), quote, True
+            return stripped, quote, False, ""
+        remainder = raw[lead + closing + 2 :].rstrip()
+        return _unescape(body[:closing], quote), quote, True, remainder
     # Unquoted: an inline comment starts at a hash that follows whitespace,
     # so a value may still contain one (a colour, a fragment) unspaced.
-    without_comment = re.split(r"\s#", stripped, maxsplit=1)[0]
-    return without_comment.strip(), "", True
+    match = re.search(r"\s#", stripped)
+    if match is None:
+        return stripped, "", True, ""
+    value = stripped[: match.start()].strip()
+    remainder = raw[lead + match.start() :].rstrip()
+    return value, "", True, remainder
 
 
 def _closing_index(body: str, quote: str) -> int | None:
@@ -158,7 +185,9 @@ def set_value(text: str, key: str, value: str) -> str:
     else:
         prefix = "export " if entry.export else ""
         indent = lines[entry.line][: len(lines[entry.line]) - len(lines[entry.line].lstrip())]
-        lines[entry.line] = f"{indent}{prefix}{key}={_render(value, entry.quote)}"
+        lines[entry.line] = (
+            f"{indent}{prefix}{key}={_render(value, entry.quote)}{entry.comment}"
+        )
     return "\n".join(lines) + "\n"
 
 

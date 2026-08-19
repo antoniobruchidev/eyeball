@@ -130,7 +130,9 @@ def test_a_multiline_value_cannot_be_written_or_removed():
         envfile.remove(MULTILINE, "PRIVATE_KEY")
 
 
-@pytest.mark.parametrize("key", ["1BAD", "has space", "has=equals", "", "a\nb"])
+@pytest.mark.parametrize(
+    "key", ["1BAD", "has space", "has=equals", "", "a\nb", "FOO\n"]
+)
 def test_an_unusable_key_is_refused(key):
     with pytest.raises(ValueError):
         envfile.set_value(SAMPLE, key, "x")
@@ -152,3 +154,36 @@ def test_the_last_occurrence_is_the_one_edited():
 
 def test_parse_ignores_lines_that_are_not_assignments():
     assert envfile.parse("# just a comment\n\n   \nnot an assignment\n") == []
+
+
+def test_an_inline_comment_on_an_unquoted_value_survives_an_edit():
+    text = "DB_HOST=localhost # local dev only\n"
+
+    after = envfile.set_value(text, "DB_HOST", "otherhost")
+
+    assert after == "DB_HOST=otherhost # local dev only\n"
+
+
+def test_an_inline_comment_on_a_quoted_value_survives_an_edit():
+    text = 'API_KEY="s3cr3t"  # rotate quarterly\n'
+
+    after = envfile.set_value(text, "API_KEY", "new secret")
+
+    assert after == 'API_KEY="new secret"  # rotate quarterly\n'
+
+
+def test_editing_a_line_with_no_comment_appends_nothing():
+    after = envfile.set_value(SAMPLE, "DB_PORT", "6543")
+
+    assert "DB_PORT=6543\n" in after
+    assert "DB_PORT=6543 " not in after
+
+
+def test_parse_set_value_parse_round_trips_the_comment():
+    text = "DB_HOST=localhost # local dev only\n"
+
+    after = envfile.set_value(text, "DB_HOST", "otherhost")
+    entry = envfile.parse(after)[0]
+
+    assert entry.value == "otherhost"
+    assert entry.comment == " # local dev only"
