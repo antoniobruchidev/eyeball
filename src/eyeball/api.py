@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
+import uuid
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Request
@@ -10,7 +13,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 
-from . import config, services as services_mod, store, supervisor as supervisor_mod
+from . import config, envfile, services as services_mod, store, supervisor as supervisor_mod
 from .errors import (
     Conflict,
     NotFound,
@@ -24,6 +27,42 @@ logger = logging.getLogger("eyeball")
 POLL_SECONDS = 2.0
 
 DASHBOARD_HEADER = "X-Eyeball-Dashboard"
+
+# The revision of a file that is not there yet. A real hash can never equal
+# it, which is what makes creation safe: two tabs that both opened an empty
+# modal both hold this, so the second to save finds a hash where it expected
+# the sentinel and is refused.
+ENV_ABSENT = "absent"
+
+
+class EnvWriteBody(BaseModel):
+    revision: str
+    key: str
+    value: str
+
+
+def _env_revision(text: str | None) -> str:
+    if text is None:
+        return ENV_ABSENT
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _write_env_atomically(path: Path, text: str) -> None:
+    """Replace the file in one step.
+
+    A half-written `.env` is worse than an unwritten one: it stops the
+    service booting at all, and the human has no copy of what was there. The
+    temp file is uuid-suffixed and sits in the same directory, so two writers
+    cannot collide and `os.replace` stays on one filesystem.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temp.write_text(text)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def _from_the_dashboard(
@@ -231,7 +270,8 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
 
     @app.exception_handler(Conflict)
     async def _conflict(_: Request, exc: Conflict):
-        return JSONResponse(status_code=409, content={"detail": str(exc)})
+        detail = exc.args[0] if exc.args else str(exc)
+        return JSONResponse(status_code=409, content={"detail": detail})
 
     @app.get("/api/tasks")
     def list_tasks(
@@ -501,6 +541,89 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
         """
         _require_service(name)
         return PlainTextResponse(supervisor.tail(name, lines))
+
+    def _env_file(name: str) -> Path:
+        return services_mod.env_file_path(_require_service(name), eyeball_dir.parent)
+
+    def _read_env(path: Path) -> tuple[str | None, dict]:
+        """The file's text and the body describing it, or None and an empty body."""
+        try:
+            text = path.read_text()
+        except FileNotFoundError:
+            return None, {"path": str(path), "exists": False,
+                          "revision": ENV_ABSENT, "entries": []}
+        except OSError as exc:
+            raise ValidationError(f"could not read {path}: {exc.strerror or exc}")
+        return text, {
+            "path": str(path),
+            "exists": True,
+            "revision": _env_revision(text),
+            "entries": [
+                {"key": e.key, "value": e.value,
+                 "editable": e.editable, "reason": e.reason}
+                for e in envfile.parse(text)
+            ],
+        }
+
+    @app.get(
+        "/api/services/{name}/env", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def read_env(name: str):
+        """The service's env file, listed.
+
+        Behind the dashboard header like every mutating route, even though
+        it only reads: this is the one response that carries secrets, and the
+        header is what makes a cross-origin page unable to read it.
+        """
+        return _read_env(_env_file(name))[1]
+
+    def _guard(path: Path, revision: str) -> str:
+        """The file's current text, or 409 if it moved since the caller looked."""
+        text, body = _read_env(path)
+        if body["revision"] != revision:
+            raise Conflict({"message": f"{path} changed since you opened it",
+                            "entries": body["entries"],
+                            "revision": body["revision"]})
+        return text or ""
+
+    @app.put(
+        "/api/services/{name}/env", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def write_env(name: str, body: EnvWriteBody):
+        """Set one key.
+
+        This route takes a body where `start` and `stop` refuse one, and the
+        difference is worth stating rather than discovering: a command must
+        come from disk because the browser has no business supplying one,
+        whereas a value is browser-originated by definition. The rule
+        underneath is unchanged — the browser names a service and a key, and
+        the *path* comes from `services.json`. Nothing in this body can
+        redirect the write.
+        """
+        path = _env_file(name)
+        text = _guard(path, body.revision)
+        try:
+            updated = envfile.set_value(text, body.key, body.value)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        _write_env_atomically(path, updated)
+        return _read_env(path)[1]
+
+    @app.delete(
+        "/api/services/{name}/env/{key}", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def delete_env(name: str, key: str, revision: str):
+        """Remove one key. The path still comes from disk, not from the caller."""
+        path = _env_file(name)
+        text = _guard(path, revision)
+        try:
+            updated = envfile.remove(text, key)
+        except KeyError:
+            raise NotFound(f"{path} has no key {key!r}") from None
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        _write_env_atomically(path, updated)
+        return _read_env(path)[1]
 
     _mount_static(app)
     return app
