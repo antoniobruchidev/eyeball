@@ -144,13 +144,29 @@ export function fetchEnv(name: string) {
   )
 }
 
+/** The revision sentinel for "no .env file exists yet". Mirrors
+ * `ENV_ABSENT` in src/eyeball/api.py — the server sends this as `revision`
+ * when there is nothing on disk yet, and expects it back unchanged to mean
+ * "write assuming the file is still absent". One named constant so client
+ * and server never drift apart on the literal. */
+export const ENV_ABSENT = 'absent'
+
 /** Set one key.
  *
  * `revision` is what the server checks before writing: it refuses rather
- * than clobbering a file that moved since the modal opened. */
-export function saveEnvValue(
-  name: string, revision: string, key: string, value: string,
-) {
+ * than clobbering a file that moved since the modal opened.
+ *
+ * Named fields, not positional `string` parameters: `key` and `value` sit
+ * next to each other and TypeScript cannot tell them apart by position, so
+ * a transposed call site used to compile, typecheck, and pass the whole
+ * suite while writing the value into the key field of a real `.env`. An
+ * object literal turns that swap into a compile error instead. */
+export function saveEnvValue({ name, revision, key, value }: {
+  name: string
+  revision: string
+  key: string
+  value: string
+}) {
   return json<EnvFile>(
     fetch(`/api/services/${encodeURIComponent(name)}/env`, {
       method: 'PUT',
@@ -160,7 +176,11 @@ export function saveEnvValue(
   )
 }
 
-export function deleteEnvKey(name: string, revision: string, key: string) {
+export function deleteEnvKey({ name, revision, key }: {
+  name: string
+  revision: string
+  key: string
+}) {
   const query = `?revision=${encodeURIComponent(revision)}`
   return json<EnvFile>(
     fetch(

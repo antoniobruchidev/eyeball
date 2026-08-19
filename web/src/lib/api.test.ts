@@ -74,4 +74,20 @@ describe('error responses', () => {
 
     await expect(fetchEnv('web')).rejects.toThrow('.env changed since you opened it')
   })
+
+  // An object `detail` with no `message` key at all — distinct from the
+  // case above, where `message` is present. `detail.message` is then
+  // `undefined`, and the `?? 'request failed'` fallback must catch that,
+  // not surface "undefined" as the error text.
+  it('falls back to a generic message when an object detail has no message key', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve({
+      ok: false,
+      statusText: 'Conflict',
+      json: () => Promise.resolve({
+        detail: { entries: [], revision: 'abc123' },
+      }),
+    } as Response))
+
+    await expect(fetchEnv('web')).rejects.toThrow('request failed')
+  })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as api from '../lib/api'
 import { EnvModal } from './EnvModal'
 import {
@@ -70,18 +70,41 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   const [envError, setEnvError] = useState<string | null>(null)
   const [envBusy, setEnvBusy] = useState(false)
 
+  // Mirrors `envFor`, but readable synchronously from inside an in-flight
+  // async call — a plain closure over `envFor` would only ever see the
+  // value from the render that started the request. Close is not disabled
+  // while busy, so opening service A, closing, then opening service B is
+  // reachable mid-fetch or mid-write; without this a late response for A
+  // would paint A's path and entries under B's name. Same shape as the
+  // start-epoch guard in supervisor.py: capture identity at the start of
+  // an attempt, compare it when the attempt resolves, drop the result if
+  // it no longer matches.
+  const envForRef = useRef<string | null>(null)
+
+  function closeEnv() {
+    envForRef.current = null
+    setEnvFor(null)
+    setEnvFile(null)
+    setEnvError(null)
+  }
+
   async function openEnv(name: string) {
+    envForRef.current = name
     setEnvFor(name)
     setEnvFile(null)
     setEnvError(null)
     try {
-      setEnvFile(await api.fetchEnv(name))
+      const file = await api.fetchEnv(name)
+      if (envForRef.current !== name) return // modal moved on to another service
+      setEnvFile(file)
     } catch (e) {
+      if (envForRef.current !== name) return
       setEnvError(e instanceof Error ? e.message : 'could not read the env file')
     }
   }
 
   async function writeEnv(action: () => Promise<EnvFile>) {
+    const name = envFor
     setEnvBusy(true)
     setEnvError(null)
     try {
@@ -91,8 +114,13 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
     } catch (e) {
       setEnvError(e instanceof Error ? e.message : 'could not write the env file')
       // Re-read so a refused write shows what is actually on disk now.
-      if (envFor) {
-        try { setEnvFile(await api.fetchEnv(envFor)) } catch { /* keep the error */ }
+      // Guarded the same way as `openEnv`: this can resolve after the
+      // modal has moved on to a different service.
+      if (name) {
+        try {
+          const file = await api.fetchEnv(name)
+          if (envForRef.current === name) setEnvFile(file)
+        } catch { /* keep the error */ }
       }
     } finally {
       setEnvBusy(false)
@@ -388,12 +416,16 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
           error={envError}
           busy={envBusy}
           onSave={(key, value) => writeEnv(
-            () => api.saveEnvValue(envFor, envFile?.revision ?? 'absent', key, value),
+            () => api.saveEnvValue({
+              name: envFor, revision: envFile?.revision ?? api.ENV_ABSENT, key, value,
+            }),
           )}
           onDelete={key => writeEnv(
-            () => api.deleteEnvKey(envFor, envFile?.revision ?? 'absent', key),
+            () => api.deleteEnvKey({
+              name: envFor, revision: envFile?.revision ?? api.ENV_ABSENT, key,
+            }),
           )}
-          onClose={() => { setEnvFor(null); setEnvFile(null); setEnvError(null) }}
+          onClose={closeEnv}
         />
       )}
     </section>
