@@ -70,60 +70,68 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   const [envError, setEnvError] = useState<string | null>(null)
   const [envBusy, setEnvBusy] = useState(false)
 
-  // Mirrors `envFor`, but readable synchronously from inside an in-flight
-  // async call — a plain closure over `envFor` would only ever see the
-  // value from the render that started the request. Close is not disabled
-  // while busy, so opening service A, closing, then opening service B is
-  // reachable mid-fetch or mid-write; without this a late response for A
-  // would paint A's path and entries under B's name. Same shape as the
-  // start-epoch guard in supervisor.py: capture identity at the start of
-  // an attempt, compare it when the attempt resolves, drop the result if
-  // it no longer matches.
-  const envForRef = useRef<string | null>(null)
+  // Which opening of the modal is the current one, readable synchronously
+  // from inside an in-flight async call — a plain closure over `envFor`
+  // would only ever see the value from the render that started the
+  // request. Close is not disabled while busy, so opening service A,
+  // closing, then opening service B is reachable mid-fetch or mid-write;
+  // without this a late response for A would paint A's path and entries
+  // under B's name. Same shape as the start-epoch guard in supervisor.py:
+  // capture identity at the start of an attempt, compare it when the
+  // attempt resolves, drop the result if it no longer matches.
+  //
+  // A counter rather than the service's name, because the name repeats:
+  // closing service A and reopening A while a write is still in flight
+  // would match on name and let the stale answer through.
+  const envEpochRef = useRef(0)
 
   function closeEnv() {
-    envForRef.current = null
+    envEpochRef.current += 1
     setEnvFor(null)
     setEnvFile(null)
     setEnvError(null)
+    setEnvBusy(false)
   }
 
   async function openEnv(name: string) {
-    envForRef.current = name
+    const epoch = (envEpochRef.current += 1)
     setEnvFor(name)
     setEnvFile(null)
     setEnvError(null)
+    setEnvBusy(false)
     try {
       const file = await api.fetchEnv(name)
-      if (envForRef.current !== name) return // modal moved on to another service
+      if (envEpochRef.current !== epoch) return // the modal moved on
       setEnvFile(file)
     } catch (e) {
-      if (envForRef.current !== name) return
+      if (envEpochRef.current !== epoch) return
       setEnvError(e instanceof Error ? e.message : 'could not read the env file')
     }
   }
 
-  async function writeEnv(action: () => Promise<EnvFile>) {
-    const name = envFor
+  async function writeEnv(name: string, action: () => Promise<EnvFile>) {
+    const epoch = envEpochRef.current
     setEnvBusy(true)
     setEnvError(null)
     try {
       // Every write answers with the fresh file, so the revision advances
       // and a modal left open keeps working without a reload.
-      setEnvFile(await action())
+      const file = await action()
+      if (envEpochRef.current !== epoch) return
+      setEnvFile(file)
     } catch (e) {
+      if (envEpochRef.current !== epoch) return
       setEnvError(e instanceof Error ? e.message : 'could not write the env file')
       // Re-read so a refused write shows what is actually on disk now.
-      // Guarded the same way as `openEnv`: this can resolve after the
-      // modal has moved on to a different service.
-      if (name) {
-        try {
-          const file = await api.fetchEnv(name)
-          if (envForRef.current === name) setEnvFile(file)
-        } catch { /* keep the error */ }
-      }
+      try {
+        const file = await api.fetchEnv(name)
+        if (envEpochRef.current === epoch) setEnvFile(file)
+      } catch { /* keep the error */ }
     } finally {
-      setEnvBusy(false)
+      // Guarded too: a write for the modal the human just closed must not
+      // clear the busy flag on the one they opened next. Closing and
+      // opening both reset it, so nothing is left stuck.
+      if (envEpochRef.current === epoch) setEnvBusy(false)
     }
   }
 
@@ -415,12 +423,12 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
           file={envFile}
           error={envError}
           busy={envBusy}
-          onSave={(key, value) => writeEnv(
+          onSave={(key, value) => writeEnv(envFor,
             () => api.saveEnvValue({
               name: envFor, revision: envFile?.revision ?? api.ENV_ABSENT, key, value,
             }),
           )}
-          onDelete={key => writeEnv(
+          onDelete={key => writeEnv(envFor,
             () => api.deleteEnvKey({
               name: envFor, revision: envFile?.revision ?? api.ENV_ABSENT, key,
             }),
