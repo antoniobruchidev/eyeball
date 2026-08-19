@@ -165,6 +165,28 @@ def test_a_newline_in_a_value_is_refused_rather_than_escaped(client, env_path):
     assert env_path.read_text() == SAMPLE
 
 
+@pytest.mark.parametrize("separator", ["\r", "\v", "\x85"], ids=["CR", "VT", "NEL"])
+def test_a_lone_cr_or_other_line_separator_in_a_value_is_refused(
+    client, env_path, separator
+):
+    """A bare `\\r` is not `"\\n"`, so the old guard (`"\\n" in value`) let
+    it through. `path.read_text()`'s universal-newline handling then turns
+    that `\\r` into a real `\\n` on the way back in — reproduced live: a PUT
+    of `one\\rINJECTED=pwned` returned 200 and, on the next unrelated edit,
+    `INJECTED=pwned` became a second exported line. Other Unicode line
+    separators (`\\v`, `\\x85`, ...) take the same path through
+    `splitlines()`, which is why they are refused here too, not just `\\r`.
+    """
+    env_path.write_text(SAMPLE)
+    revision = read(client)["revision"]
+
+    response = client.put("/api/services/web/env", json={
+        "revision": revision, "key": "DB_HOST", "value": f"one{separator}INJECTED=pwned"})
+
+    assert response.status_code == 400
+    assert env_path.read_text() == SAMPLE
+
+
 def test_the_body_cannot_name_a_file(client, env_path, tmp_path):
     """The invariant that survives these routes taking a body at all."""
     victim = tmp_path / "victim.env"

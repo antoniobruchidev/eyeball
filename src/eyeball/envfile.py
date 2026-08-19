@@ -154,10 +154,19 @@ def _check(key: str, value: str | None = None) -> None:
             f"{key!r} is not a usable key: letters, digits and underscores, "
             f"not starting with a digit"
         )
-    if value is not None and "\n" in value:
+    # `value.splitlines() != [value]` rather than `"\n" in value`: every line
+    # operation in this module goes through `splitlines()`, which splits on
+    # the full Unicode line-boundary set (\n, \r, \v, \f, \x1c-\x1e, \x85,
+    #  ,  ) — not just \n. `path.read_text()`'s universal-newline
+    # handling also turns a lone \r into \n on the way back in, so a value
+    # smuggled past a narrower guard here becomes a real second line the
+    # next time anything in this module rewrites the file. The empty string
+    # is the one case where the two disagree — `"".splitlines()` is `[]`,
+    # not `[""]` — so it is special-cased rather than rejected.
+    if value and value.splitlines() != [value]:
         raise ValueError(
-            "a value cannot contain a newline: a multi-line value is exactly "
-            "what this editor refuses to write"
+            "a value cannot contain a line separator: a multi-line value is "
+            "exactly what this editor refuses to write"
         )
 
 

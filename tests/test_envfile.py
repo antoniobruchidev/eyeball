@@ -143,6 +143,34 @@ def test_a_newline_in_a_value_is_refused_rather_than_escaped():
         envfile.set_value(SAMPLE, "DB_HOST", "one\ntwo")
 
 
+@pytest.mark.parametrize(
+    "separator",
+    ["\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", " ", " "],
+    ids=["CR", "VT", "FF", "FS", "GS", "RS", "NEL", "LS", "PS"],
+)
+def test_every_line_separator_splitlines_knows_about_is_refused(separator):
+    """The guard must name the same set `str.splitlines()` splits on.
+
+    `_check` used to reject only `"\\n"`, but every line operation in this
+    module goes through `splitlines()`, which splits on the full Unicode
+    set — and `path.read_text()`'s universal-newline handling turns a lone
+    `\\r` into `\\n` on the way back in. A value containing any of these
+    survives the old guard, then gets split into two lines the next time
+    anything in this module rewrites the file.
+    """
+    with pytest.raises(ValueError):
+        envfile.set_value(SAMPLE, "DB_HOST", f"one{separator}INJECTED=pwned")
+
+
+def test_an_empty_value_is_still_legal():
+    """The one case `splitlines()` disagrees with "one line": `"".splitlines()`
+    is `[]`, not `[""]` — the guard must special-case it rather than reject
+    every empty value."""
+    after = envfile.set_value(SAMPLE, "DB_HOST", "")
+
+    assert "DB_HOST=\n" in after
+
+
 def test_the_last_occurrence_is_the_one_edited():
     """It is the value the process ends up with, so it is the one that matters."""
     text = "DUPE=first\nDUPE=second\n"
