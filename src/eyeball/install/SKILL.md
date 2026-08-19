@@ -150,12 +150,21 @@ directory. Write `.eyeball/services.json`:
           ],
           "cwd": ".",
           "url": "http://localhost:8082",
+          "env_file": "config/.env.local",
           "instructions": "Django + channels. Needs the db container up."
         }
       ]
     }
 
-`name` and a non-empty `start` are required. Start steps run in order and
+`name` and a non-empty `start` are required. Everything else is optional:
+`cwd` is the directory the steps run in, `url` is what the status probe
+hits, `instructions` is a note to the human, and `env_file` is the file the
+dashboard's Edit .env button reads and writes — leave it out and that is
+`<cwd>/.env`, which is usually what you want. Read the rules on `env_file`
+below before you write one; it is the one field that needs its own
+question.
+
+Start steps run in order and
 each must succeed before the next begins — one that fails aborts the rest of
 the sequence. A step's `cwd` defaults to the service's, and may be absolute,
 which is how a step in another repository is expressed. The **last** start
@@ -201,9 +210,9 @@ the commands, quote the **absolute** path you intend to write, and say what
 declaring it enables. A path is far easier to wave through than a command,
 and the confirmation happens once while the button lives forever.
 
-`env_file` is optional. Leave it out and the dashboard uses `<cwd>/.env`,
-which is what you want unless the service genuinely keeps its configuration
-somewhere else.
+Leave `env_file` out unless the service genuinely keeps its configuration
+somewhere other than `<cwd>/.env` — writing the default explicitly gains
+nothing and is one more path to get wrong.
 
 A cross-repo step is not automatically suspicious: declaring a backend
 service that lives entirely in another repo, purely to get its start/stop

@@ -87,13 +87,14 @@ its services in `.eyeball/services.json`, which the coding agent writes:
           ],
           "cwd": ".",
           "url": "http://localhost:8082",
+          "env_file": "config/.env.local",
           "instructions": "Django + channels. Needs the db container up."
         }
       ]
     }
 
 The strip under the dashboard header gives each service a button, a status,
-and the commands to run it by hand. Status comes from an HTTP probe of
+the commands to run it by hand, and an Edit .env button. Status comes from an HTTP probe of
 `url` — anything answering, including a 500, counts as up, because an app
 that is up and broken is the thing you are about to look at.
 
@@ -106,6 +107,26 @@ The last start step is the only one allowed to keep running: a foreground
 dev server stays alive and eyeball holds it, while a command like
 `docker compose up -d` returns and the probe decides when the service is up.
 A last step that exits zero is success, not a crash.
+
+Each service also gets an **Edit .env** button, including one with no start
+or stop button at all — a backend in another repo, declared purely for this.
+It opens the file `env_file` names, or `<cwd>/.env` by default, as one row
+per assignment: the key, the value masked until you ask to see it, and edit
+and delete. A file that does not exist yet opens as one empty row, so the
+first thing you can do is create it.
+
+An edit rewrites exactly one line. Comments, blank lines, ordering, `export`
+prefixes, quoting style and line endings are all left as they were, because
+the writer never rebuilds the file from what it parsed. A value it cannot
+safely rewrite — one that spans lines, like a PEM key, or one a later
+assignment overrides — is shown with the reason rather than hidden or
+mangled. Writes keep the file's permissions, create at `0600`, and follow a
+symlink rather than replacing it.
+
+The path is never sent by the browser: the request names a service, and the
+file comes from `services.json`, confined to the repo root, the service's
+`cwd`, or a step's `cwd`. A change reaches a running service only when it
+restarts, and the modal says so.
 
 Services are started detached and survive `eyeball serve` restarting: the
 buttons keep working, because eyeball re-adopts them by pid **and** by
