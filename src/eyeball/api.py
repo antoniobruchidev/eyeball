@@ -74,7 +74,19 @@ def _write_env_atomically(path: Path, text: str) -> None:
     them — `0600` is, and a human who wants it more open can chmod once.
     Either way the temp file is never *more* permissive than intended at
     any point in its life, only ever less.
+
+    Resolved before anything else touches it: `os.replace(temp, path)`
+    writes onto `path` exactly as given, and a `.env -> .env.local` symlink
+    — or a monorepo's shared env file — is an ordinary setup, not an
+    attack. Writing to the symlink's own path would destroy it: the link
+    becomes a regular file holding a fork of the content, the real target
+    keeps its stale contents, and every other consumer of that file
+    silently stops seeing this write. Resolving first makes the edit land
+    on the file the symlink points at, leaving the symlink itself alone —
+    the file this function is asked to change keeps its identity, not just
+    its bytes.
     """
+    path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
         prefix=f"{path.name}.", suffix=".tmp", dir=path.parent

@@ -387,6 +387,30 @@ def test_concurrent_writes_from_the_same_revision_do_not_both_win(
     assert "B=" in text_after_retry
 
 
+def test_write_env_atomically_updates_a_symlinks_target_not_the_link(tmp_path):
+    """A `.env -> .env.local` symlink, or a monorepo's shared env file, is
+    an ordinary setup, not an attack. `os.replace(temp, path)` writes onto
+    the path exactly as given, so the first edit through the symlink used
+    to destroy it: the link became a regular file holding a fork of the
+    content, and the real target kept its stale contents forever after.
+
+    Calling `_write_env_atomically` with the symlink path itself (as
+    finding 2's fix means every caller now gets, since env_file_path()
+    always returns a resolved path) must land the write on the target,
+    leaving the symlink itself untouched.
+    """
+    real = tmp_path / ".env.local"
+    real.write_text("FOO=1\n")
+    link = tmp_path / ".env"
+    link.symlink_to(real)
+
+    api._write_env_atomically(link, "FOO=2\n")
+
+    assert link.is_symlink(), "the symlink itself must survive the write"
+    assert link.resolve() == real
+    assert real.read_text() == "FOO=2\n", "the write must land on the real target"
+
+
 def test_the_os_error_from_an_unreadable_file_keeps_its_cause(client, env_path):
     """`raise ValidationError(...) from exc`, like every other translation
     in this file, so the original OSError is not dropped from the chain."""
