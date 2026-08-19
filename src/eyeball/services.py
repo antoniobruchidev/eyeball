@@ -15,7 +15,14 @@ FILENAME = "services.json"
 # could produce.
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 
-_OPTIONAL = ("cwd", "url", "instructions")
+_OPTIONAL = ("cwd", "url", "instructions", "env_file")
+
+# `.env`, `.env.local`, `production.env`. The dashboard's button says
+# "Edit .env"; a name outside this shape means it is being pointed at
+# something that is not configuration. Anchored with `\Z`, not `$`: `$`
+# also matches just before a trailing newline, and a filename may
+# legally contain one on Linux, so `.env\n` would otherwise slip through.
+ENV_NAME_RE = re.compile(r"^(\.env(\..+)?|.+\.env)\Z")
 
 
 class Invalid(ValidationError):
@@ -54,6 +61,7 @@ class Service:
     cwd: str = "."
     url: str = ""
     instructions: str = ""
+    env_file: str = ""
 
 
 def path(eyeball_dir: Path) -> Path:
@@ -84,6 +92,19 @@ def step_cwd(step: Step, service: Service, repo_root: Path) -> Path:
     if step.cwd:
         return (Path(repo_root) / step.cwd).resolve()
     return resolved_cwd(service, repo_root)
+
+
+def env_file_path(service: Service, repo_root: Path) -> Path:
+    """The env file this service edits, always absolute.
+
+    Undeclared means `<service cwd>/.env` — computed here rather than
+    written into `services.json`, because that file has one writer and it
+    is not us. Resolved the same way a step's `cwd` is, so the schema has
+    one resolution rule rather than two.
+    """
+    if service.env_file:
+        return (Path(repo_root) / service.env_file).resolve()
+    return resolved_cwd(service, repo_root) / ".env"
 
 
 def load(eyeball_dir: Path) -> list[Service]:
@@ -152,6 +173,34 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
 
     start = _sequence(entry.get("start"), name, "start", root, values["cwd"], required=True)
     stop = _sequence(entry.get("stop"), name, "stop", root, values["cwd"], required=False)
+
+    if values["env_file"]:
+        target = (Path(root) / values["env_file"]).resolve()
+        if not ENV_NAME_RE.match(target.name):
+            raise Invalid(
+                f'.eyeball/{FILENAME}: service "{name}" has env_file '
+                f'"{values["env_file"]}", which is not an env file — expected '
+                f".env, .env.<something> or <something>.env"
+            )
+        # Everywhere this service legitimately runs, plus the repo itself.
+        # Resolved paths, so a symlink out of the tree has already been
+        # followed by the time it is judged.
+        allowed = {Path(root).resolve(), (Path(root) / values["cwd"]).resolve()}
+        for step in start + stop:
+            allowed.add((Path(root) / (step.cwd or values["cwd"])).resolve())
+        if not any(target == d or d in target.parents for d in allowed):
+            raise Invalid(
+                f'.eyeball/{FILENAME}: service "{name}" has env_file '
+                f'"{target}", which is outside this repo and every directory '
+                f"the service runs in. Declaring it would let the dashboard "
+                f"edit a file that has nothing to do with this service."
+            )
+        if target.is_dir():
+            raise Invalid(
+                f'.eyeball/{FILENAME}: service "{name}" has env_file '
+                f'"{target}", which is a directory'
+            )
+
     return Service(name=name, start=start, stop=stop, **values)
 
 

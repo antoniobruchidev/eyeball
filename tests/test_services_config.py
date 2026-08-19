@@ -333,3 +333,148 @@ def test_a_non_string_field_is_rejected(eyeball_dir):
 
     with pytest.raises(services.Invalid):
         services.load(eyeball_dir)
+
+
+def test_env_file_defaults_to_dot_env_in_the_service_directory(eyeball_dir):
+    (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
+    write(eyeball_dir, {"services": [
+        {"name": "web", "cwd": "apps/web", "start": [{"cmd": "npm run dev"}]},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.env_file == ""
+    assert services.env_file_path(service, eyeball_dir.parent) == (
+        eyeball_dir.parent / "apps" / "web" / ".env"
+    ).resolve()
+
+
+def test_a_declared_env_file_resolves_against_the_repo_root(eyeball_dir):
+    (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
+    write(eyeball_dir, {"services": [
+        {"name": "web", "cwd": "apps/web", "start": [{"cmd": "npm run dev"}],
+         "env_file": "apps/web/.env.local"},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert services.env_file_path(service, eyeball_dir.parent) == (
+        eyeball_dir.parent / "apps" / "web" / ".env.local"
+    ).resolve()
+
+
+def test_an_env_file_may_live_in_a_step_directory(eyeball_dir):
+    """The cross-repo case: the service runs a step over there, so its
+    configuration may live over there too."""
+    (eyeball_dir.parent / "infra").mkdir()
+    write(eyeball_dir, {"services": [
+        {"name": "api", "start": [{"cmd": "docker compose up -d", "cwd": "infra"}],
+         "env_file": "infra/.env"},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert services.env_file_path(service, eyeball_dir.parent).name == ".env"
+
+
+def test_an_env_file_outside_every_service_directory_is_rejected(eyeball_dir, tmp_path_factory):
+    """The rule that stops this becoming an editor for any file on disk.
+
+    `tmp_path_factory`, not `tmp_path`: `eyeball_dir`'s parent (the repo
+    root) *is* this test's `tmp_path`, so a directory made under `tmp_path`
+    would sit inside the repo root and be allowed — the opposite of what
+    this test means to check.
+    """
+    outside = tmp_path_factory.mktemp("elsewhere")
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}],
+         "env_file": str(outside / ".env")},
+    ]})
+
+    with pytest.raises(services.Invalid) as caught:
+        services.load(eyeball_dir)
+
+    assert "web" in str(caught.value)
+    assert str(outside) in str(caught.value)
+
+
+def test_a_symlink_pointing_out_of_the_tree_is_rejected(eyeball_dir, tmp_path_factory):
+    """Resolved before the check, so the link is followed and then judged.
+
+    `tmp_path_factory`, not `tmp_path`: see the comment on the outside-file
+    test above — `tmp_path` here is the repo root itself.
+    """
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / ".env").write_text("SECRET=1\n")
+    (eyeball_dir.parent / ".env").symlink_to(outside / ".env")
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "env_file": ".env"},
+    ]})
+
+    with pytest.raises(services.Invalid):
+        services.load(eyeball_dir)
+
+
+@pytest.mark.parametrize("name", ["config.json", "credentials", "envy", ".environment"])
+def test_a_file_that_is_not_an_env_file_is_rejected(eyeball_dir, name):
+    """The button says Edit .env; it must not become edit any file."""
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "env_file": name},
+    ]})
+
+    with pytest.raises(services.Invalid) as caught:
+        services.load(eyeball_dir)
+
+    assert name in str(caught.value)
+
+
+def test_an_env_file_basename_ending_in_a_newline_is_rejected(eyeball_dir):
+    """`$` matches just before a trailing newline, and a filename may
+    legally contain one on Linux — `\\Z` is what keeps `x.env\\n` out."""
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "env_file": ".env\n"},
+    ]})
+
+    with pytest.raises(services.Invalid):
+        services.load(eyeball_dir)
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "production.env"])
+def test_env_shaped_names_are_accepted(eyeball_dir, name):
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "env_file": name},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.env_file == name
+
+
+def test_an_env_file_that_is_a_directory_is_rejected(eyeball_dir):
+    (eyeball_dir.parent / ".env").mkdir()
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "env_file": ".env"},
+    ]})
+
+    with pytest.raises(services.Invalid):
+        services.load(eyeball_dir)
+
+
+def test_a_missing_env_file_is_not_an_error(eyeball_dir):
+    """It is created on the first save; declaring it early is normal."""
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "env_file": ".env"},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.env_file == ".env"
+
+
+def test_a_non_string_env_file_is_rejected(eyeball_dir):
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "env_file": 3},
+    ]})
+
+    with pytest.raises(services.Invalid):
+        services.load(eyeball_dir)
