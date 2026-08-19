@@ -31,6 +31,32 @@ they did not ask for kills the server they were reading. Run your own dev
 servers the ordinary way, in your own shell, and leave the panel to the
 person looking at it.
 
+## Two things you can file, and who asks for them
+
+They differ by *when*, which is how you pick without being told:
+
+**A task is for after.** You changed something with a surface you cannot see,
+so a human looks at it later. `create_eyeball(title, what_to_check, path=…)`.
+
+**A preview is for before.** Nothing is built yet, or nothing is routed yet,
+and you want the human to look at a shape before you commit to it.
+`create_eyeball(title, what_to_check, html=…)` — a self-contained document
+this tool hosts and the dashboard renders.
+
+The initiative rules are deliberately **not** symmetric:
+
+- **File tasks by default.** Proactively, without asking, for anything you
+  judge needs a human eye. Do not ask permission to file a task; that is the
+  whole point of the queue existing.
+- **Never publish a preview unprompted.** The human asks for one, or you
+  offer — "want me to show you the layout first?" — and wait for an answer.
+
+The asymmetry has a reason worth knowing: **a preview is not free.** It lands
+in the same queue a task does, with an id and a verdict the human has to
+spend attention on. A task you filed is work they asked for by starting the
+feature. A preview they did not ask for is you adding to their queue to show
+them something. One is doing your job; the other is interrupting.
+
 ## Writing a task
 
 **One task = one checkable claim.** A task a person can answer yes or no to
@@ -65,9 +91,13 @@ test instead.
 
 ## Hosted previews
 
-**Sometimes there is no URL to point at.** `create_eyeball` takes an optional
-`html` argument — a complete, self-contained HTML document — and the
-companion hosts it, so the task points at something that always renders.
+**Ask first, or be asked.** See the initiative rules above: a preview is
+user-requested, or at most agent-suggested. Everything below is about how to
+write a good one once you have the go-ahead.
+
+`create_eyeball` takes an optional `html` argument — a complete,
+self-contained HTML document — and the companion hosts it, so the task points
+at something that always renders instead of at a URL.
 
 Reach for it when:
 
@@ -180,7 +210,8 @@ thing being checked. A new task loses it.
 
 | Tool | Use |
 |---|---|
-| `create_eyeball(title, what_to_check, path?, feature?, priority?, files?, html?)` | File a task. `path` is required unless `html` is given — pass a self-contained document to host a preview instead of a route. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
 | `list_eyeballs(status?, feature?, path_prefix?, file_prefix?)` | No args: failed then pending. |
 | `get_eyeball(id)` | Read one task in full, including its preview history. |
 | `reopen_eyeball(id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
