@@ -55,6 +55,12 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .task--failed { border-left-color: var(--fail); }
 .task--selected { background: #26262e; border-left-color: var(--accent); }
 .task-title { display: block; }
+.task-titleline { display: flex; align-items: center; gap: 8px; }
+.task-titleline .task-title { flex: 1; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.task-badge { flex: none; border: 1px solid var(--accent); color: var(--accent);
+  border-radius: 999px; font-size: 10px; letter-spacing: .06em;
+  text-transform: uppercase; padding: 1px 7px; }
 .task-path { display: block; color: var(--muted); font-family: var(--mono);
   font-size: 12px; }
 

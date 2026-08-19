@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { groupByFeature, partition, search } from '../lib/queue'
+import { groupByFeature, hasPreview, partition, search } from '../lib/queue'
 import type { Counts, Task } from '../types'
 
 interface Props {
@@ -94,8 +94,21 @@ function Groups({ tasks, selectedId, onSelect }: Omit<Props, 'counts'>) {
                   }
                   onClick={() => onSelect(task.id)}
                 >
-                  <span className="task-title">{task.title}</span>
-                  <code className="task-path">{task.path}</code>
+                  {hasPreview(task) ? (
+                    /* A preview has no route, and the placeholder its `path`
+                       carries used to render in the slot meant for one — so it
+                       read as a broken path rather than as a different kind of
+                       item. The chip says what it is instead. */
+                    <span className="task-titleline">
+                      <span className="task-title">{task.title}</span>
+                      <span className="task-badge">preview</span>
+                    </span>
+                  ) : (
+                    <>
+                      <span className="task-title">{task.title}</span>
+                      <code className="task-path">{task.path}</code>
+                    </>
+                  )}
                 </button>
               </li>
             ))}

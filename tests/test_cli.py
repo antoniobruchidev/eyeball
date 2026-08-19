@@ -303,8 +303,10 @@ def test_a_failing_adopt_at_exit_does_not_crash_or_change_the_return_code(
 
     real_create_app = api_mod.create_app
 
-    def _create_app_with_broken_exit_adopt(eyeball_dir):
-        app = real_create_app(eyeball_dir)
+    def _create_app_with_broken_exit_adopt(eyeball_dir, **kwargs):
+        # **kwargs so this stub survives create_app growing parameters; it
+        # only cares about the supervisor it then breaks.
+        app = real_create_app(eyeball_dir, **kwargs)
 
         def _broken_adopt():
             raise OSError("disk full")
@@ -547,3 +549,84 @@ def test_serve_exits_on_a_signal_while_a_dashboard_is_watching(tmp_path, sig):
         if proc.poll() is None:
             proc.kill()
             proc.communicate()
+
+
+def _occupy(port):
+    """Hold a port the way another eyeball instance would."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", port))
+    sock.listen(1)
+    return sock
+
+
+def test_the_configured_pair_is_used_when_it_is_free():
+    dashboard, preview = _two_free_ports()
+
+    assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=False) == (
+        dashboard, preview
+    )
+
+
+def test_an_occupied_pair_falls_back_to_the_first_rung(monkeypatch):
+    dashboard, preview = _two_free_ports()
+    base, _ = _two_free_ports()
+    monkeypatch.setattr(cli, "FALLBACK_BASE", base)
+    held = _occupy(dashboard)
+    try:
+        assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=False) == (
+            base, base + 1
+        )
+    finally:
+        held.close()
+
+
+def test_a_rung_is_taken_as_a_pair(monkeypatch):
+    """Only the rung's *preview* port is busy, so the whole rung is skipped.
+
+    The preview port is always the dashboard port plus one, and the dashboard
+    builds preview URLs from that relationship — a rung where only half is
+    free would break it.
+    """
+    dashboard, preview = _two_free_ports()
+    base, _ = _two_free_ports()
+    monkeypatch.setattr(cli, "FALLBACK_BASE", base)
+    monkeypatch.setattr(cli, "FALLBACK_STEP", 10)
+    busy = [_occupy(dashboard), _occupy(base + 1)]
+    try:
+        assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=False) == (
+            base + 10, base + 11
+        )
+    finally:
+        for sock in busy:
+            sock.close()
+
+
+def test_an_explicit_port_never_wanders(monkeypatch):
+    """You asked for that port. Landing somewhere else would be worse than failing."""
+    dashboard, preview = _two_free_ports()
+    base, _ = _two_free_ports()
+    monkeypatch.setattr(cli, "FALLBACK_BASE", base)
+    held = _occupy(dashboard)
+    try:
+        assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=True) == (
+            dashboard, preview
+        )
+    finally:
+        held.close()
+
+
+def test_every_rung_busy_returns_the_configured_pair(monkeypatch):
+    """So uvicorn produces the existing friendly error naming both ports."""
+    dashboard, preview = _two_free_ports()
+    base, _ = _two_free_ports()
+    monkeypatch.setattr(cli, "FALLBACK_BASE", base)
+    monkeypatch.setattr(cli, "FALLBACK_RUNGS", 2)
+    monkeypatch.setattr(cli, "FALLBACK_STEP", 10)
+    busy = [_occupy(dashboard), _occupy(base), _occupy(base + 10)]
+    try:
+        assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=False) == (
+            dashboard, preview
+        )
+    finally:
+        for sock in busy:
+            sock.close()

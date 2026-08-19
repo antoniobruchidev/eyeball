@@ -246,3 +246,43 @@ def test_logs_pass_the_requested_line_count_through(client, stub):
 
 def test_logs_require_the_dashboard_header(drive_by):
     assert drive_by.get("/api/services/web/logs").status_code == 403
+
+
+def test_config_reports_where_the_servers_actually_are(eyeball_dir, stub):
+    """The dashboard builds preview URLs from this.
+
+    Reporting the file's preference while the servers are somewhere else sent
+    `Open ↗` to whatever else happened to be on the configured preview port —
+    in practice, another eyeball instance, whose task 1 has no previews.
+    """
+    app = api.create_app(eyeball_dir, supervisor=stub, live_ports=(7417, 7418))
+    body = TestClient(app, headers=DASHBOARD).get("/api/config").json()
+
+    assert (body["port"], body["preview_port"]) == (7417, 7418)
+    assert body["base_url"] == config.load(eyeball_dir)["base_url"]
+
+
+def test_config_falls_back_to_the_file_when_nothing_overrides(eyeball_dir, stub):
+    app = api.create_app(eyeball_dir, supervisor=stub)
+    body = TestClient(app, headers=DASHBOARD).get("/api/config").json()
+
+    stored = config.load(eyeball_dir)
+    assert (body["port"], body["preview_port"]) == (stored["port"], stored["preview_port"])
+
+
+def test_a_live_port_cannot_be_written_back_into_the_file(eyeball_dir, stub):
+    """The trap that reporting live ports creates.
+
+    A client echoing the config it just read would otherwise persist a
+    one-off fallback port as the repo's stated preference.
+    """
+    app = api.create_app(eyeball_dir, supervisor=stub, live_ports=(7417, 7418))
+    client = TestClient(app, headers=DASHBOARD)
+
+    client.put("/api/config", json={"base_url": "http://x", "port": 7417,
+                                    "preview_port": 7418})
+
+    stored = config.load(eyeball_dir)
+    assert stored["port"] == 7317, "an ephemeral port was written to the file"
+    assert stored["preview_port"] == 7318
+    assert stored["base_url"] == "http://x", "the real edit was dropped"

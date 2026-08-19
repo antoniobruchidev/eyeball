@@ -196,7 +196,7 @@ class _NosniffMiddleware:
         await self.app(scope, receive, send_hardened)
 
 
-def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
+def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     app = FastAPI(title="Eyeball Tracker")
@@ -319,11 +319,35 @@ def create_app(eyeball_dir: Path, supervisor=None) -> FastAPI:
 
     @app.get("/api/config")
     def get_config():
-        return config.load(eyeball_dir)
+        """Where the servers actually are, not what the file prefers.
+
+        The dashboard builds every preview URL from `preview_port`, so when a
+        flag or a fallback moves the servers, reporting the file's value sends
+        `Open ↗` to whatever else is on the configured port — in practice
+        another eyeball instance, which answers about a task of its own.
+
+        `live_ports` is None for anything embedding this app without servers,
+        and then the file is the only truth there is.
+        """
+        values = config.load(eyeball_dir)
+        if live_ports is not None:
+            values["port"], values["preview_port"] = live_ports
+        return values
 
     @app.put("/api/config")
     def put_config(body: ConfigBody):
+        """Write the human's preferences to the file.
+
+        Ports are dropped while `live_ports` is in effect. GET reports where
+        the servers really are, so a client that echoed what it just read
+        would persist a one-off fallback port as this repo's stated
+        preference — and it could not take effect before a restart anyway.
+        Editing the file by hand remains the way to change the preference.
+        """
         values = {k: v for k, v in body.model_dump().items() if v is not None}
+        if live_ports is not None:
+            values.pop("port", None)
+            values.pop("preview_port", None)
         return config.save(eyeball_dir, values)
 
     @app.get("/api/events")

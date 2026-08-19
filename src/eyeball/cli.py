@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import socket
 import sys
 from pathlib import Path
 
@@ -43,6 +44,64 @@ def cmd_digest(_: argparse.Namespace) -> int:
     return 0
 
 
+# Where a second instance goes when the configured ports are taken. Well out
+# of the way of anything a dev server would pick, and stepped by ten so each
+# instance keeps its dashboard/preview pair adjacent: 57317/57318, then
+# 57327/57328, and so on. Ten rungs, because nobody runs eleven dashboards.
+FALLBACK_BASE = 57317
+FALLBACK_STEP = 10
+FALLBACK_RUNGS = 10
+
+
+def _ports_free(host: str, *ports: int) -> bool:
+    """Can we take all of these right now?
+
+    Held together rather than one at a time, so a pair is only "free" if both
+    halves are. There is a small window between this check and uvicorn's own
+    bind in which someone else could take one — the friendly bind-failure
+    message is still the backstop for that.
+    """
+    held = []
+    try:
+        for port in ports:
+            sock = socket.socket()
+            # Owned before it can fail: a bind that raises would otherwise
+            # leave this socket unreferenced and unclosed, which this
+            # project's warning filters turn straight into a test error.
+            held.append(sock)
+            sock.bind((host, port))
+    except OSError:
+        return False
+    finally:
+        for sock in held:
+            sock.close()
+    return True
+
+
+def _choose_ports(
+    host: str, dashboard: int, preview: int, explicit: bool
+) -> tuple[int, int]:
+    """The pair to actually bind.
+
+    `explicit` means the human named a port on the command line, and then an
+    occupied port is an error rather than an invitation to wander: landing
+    somewhere they did not ask for is worse than failing where they can see
+    it. Only the configured default falls back.
+
+    A rung is taken whole. The dashboard builds preview URLs as
+    dashboard-port-plus-one, so half a rung would break that relationship.
+    """
+    if explicit or _ports_free(host, dashboard, preview):
+        return dashboard, preview
+    for rung in range(FALLBACK_RUNGS):
+        candidate = FALLBACK_BASE + rung * FALLBACK_STEP
+        if _ports_free(host, candidate, candidate + 1):
+            return candidate, candidate + 1
+    # Nothing free: hand back what was asked for and let uvicorn produce the
+    # error that names both ports and says where to change them.
+    return dashboard, preview
+
+
 def _still_running_notice(names: list[str]) -> str | None:
     """What to say on the way out.
 
@@ -77,7 +136,21 @@ def cmd_serve(args: argparse.Namespace) -> int:
         else settings["preview_port"]
     )
 
-    dashboard_app = api.create_app(eyeball_dir)
+    wanted_port, wanted_preview = port, preview_port
+    port, preview_port = _choose_ports(
+        args.host, port, preview_port,
+        explicit=args.port is not None or args.preview_port is not None,
+    )
+    if (port, preview_port) != (wanted_port, wanted_preview):
+        print(
+            f"{wanted_port}/{wanted_preview} are in use, so this instance is on "
+            f"{port}/{preview_port}. Nothing was written to config.json."
+        )
+
+    # The effective pair, not the configured one: the dashboard builds every
+    # preview URL from what this reports, so a fallback that did not reach it
+    # would point Open ↗ at whatever else holds the configured port.
+    dashboard_app = api.create_app(eyeball_dir, live_ports=(port, preview_port))
     dashboard = uvicorn.Server(
         uvicorn.Config(
             dashboard_app,
