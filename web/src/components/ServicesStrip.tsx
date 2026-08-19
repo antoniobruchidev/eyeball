@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as api from '../lib/api'
+import { EnvModal } from './EnvModal'
 import {
   allStepCommands, failureLabel, HAND_OFF_NOTE, progressLabel, statusLabel,
   stepCommand, toggleAction, toggleLabel,
 } from '../lib/services'
-import type { Service } from '../types'
+import type { EnvFile, Service } from '../types'
 
 const COLLAPSE_KEY = 'eyeball.services.open'
 
@@ -60,6 +61,79 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   const [copied, setCopied] = useState<string | null>(null)
   const [showLogs, setShowLogs] = useState(false)
   const [logs, setLogs] = useState<string | null>(null)
+
+  // The strip owns the env file so the modal can stay presentational — a
+  // modal that fetched for itself would render nothing but a spinner to a
+  // static test, and there is no DOM environment here to drive it.
+  const [envFor, setEnvFor] = useState<string | null>(null)
+  const [envFile, setEnvFile] = useState<EnvFile | null>(null)
+  const [envError, setEnvError] = useState<string | null>(null)
+  const [envBusy, setEnvBusy] = useState(false)
+
+  // Which opening of the modal is the current one, readable synchronously
+  // from inside an in-flight async call — a plain closure over `envFor`
+  // would only ever see the value from the render that started the
+  // request. Close is not disabled while busy, so opening service A,
+  // closing, then opening service B is reachable mid-fetch or mid-write;
+  // without this a late response for A would paint A's path and entries
+  // under B's name. Same shape as the start-epoch guard in supervisor.py:
+  // capture identity at the start of an attempt, compare it when the
+  // attempt resolves, drop the result if it no longer matches.
+  //
+  // A counter rather than the service's name, because the name repeats:
+  // closing service A and reopening A while a write is still in flight
+  // would match on name and let the stale answer through.
+  const envEpochRef = useRef(0)
+
+  function closeEnv() {
+    envEpochRef.current += 1
+    setEnvFor(null)
+    setEnvFile(null)
+    setEnvError(null)
+    setEnvBusy(false)
+  }
+
+  async function openEnv(name: string) {
+    const epoch = (envEpochRef.current += 1)
+    setEnvFor(name)
+    setEnvFile(null)
+    setEnvError(null)
+    setEnvBusy(false)
+    try {
+      const file = await api.fetchEnv(name)
+      if (envEpochRef.current !== epoch) return // the modal moved on
+      setEnvFile(file)
+    } catch (e) {
+      if (envEpochRef.current !== epoch) return
+      setEnvError(e instanceof Error ? e.message : 'could not read the env file')
+    }
+  }
+
+  async function writeEnv(name: string, action: () => Promise<EnvFile>) {
+    const epoch = envEpochRef.current
+    setEnvBusy(true)
+    setEnvError(null)
+    try {
+      // Every write answers with the fresh file, so the revision advances
+      // and a modal left open keeps working without a reload.
+      const file = await action()
+      if (envEpochRef.current !== epoch) return
+      setEnvFile(file)
+    } catch (e) {
+      if (envEpochRef.current !== epoch) return
+      setEnvError(e instanceof Error ? e.message : 'could not write the env file')
+      // Re-read so a refused write shows what is actually on disk now.
+      try {
+        const file = await api.fetchEnv(name)
+        if (envEpochRef.current === epoch) setEnvFile(file)
+      } catch { /* keep the error */ }
+    } finally {
+      // Guarded too: a write for the modal the human just closed must not
+      // clear the busy flag on the one they opened next. Closing and
+      // opening both reset it, so nothing is left stuck.
+      if (envEpochRef.current === epoch) setEnvBusy(false)
+    }
+  }
 
   const active =
     services.find(s => s.name === selected) ?? services[0] ?? null
@@ -215,6 +289,12 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
                       {label}
                     </button>
                   )}
+                  <button
+                    className="link-button service-env"
+                    onClick={() => openEnv(service.name)}
+                  >
+                    Edit .env
+                  </button>
                 </li>
               )
             })}
@@ -336,6 +416,25 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
             </div>
           )}
         </div>
+      )}
+
+      {envFor && (
+        <EnvModal
+          file={envFile}
+          error={envError}
+          busy={envBusy}
+          onSave={(key, value) => writeEnv(envFor,
+            () => api.saveEnvValue({
+              name: envFor, revision: envFile?.revision ?? api.ENV_ABSENT, key, value,
+            }),
+          )}
+          onDelete={key => writeEnv(envFor,
+            () => api.deleteEnvKey({
+              name: envFor, revision: envFile?.revision ?? api.ENV_ABSENT, key,
+            }),
+          )}
+          onClose={closeEnv}
+        />
       )}
     </section>
   )

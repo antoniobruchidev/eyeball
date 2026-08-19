@@ -31,6 +31,12 @@ they did not ask for kills the server they were reading. Run your own dev
 servers the ordinary way, in your own shell, and leave the panel to the
 person looking at it.
 
+It also covers `/api/services/{name}/env`. Editing a `.env` through that
+route is editing it through the dashboard's own API — which reaches the
+same file the human would open in the modal, without them opening it. Edit
+`.env` files the ordinary way, in your own shell, and leave the modal to
+the person looking at it.
+
 ## Two things you can file, and who asks for them
 
 They differ by *when*, which is how you pick without being told:
@@ -182,6 +188,34 @@ A wrong command here is a button that does something surprising on someone
 else's machine, which is why the human confirms it once rather than
 confirming every click afterwards.
 
+**A directory or a file is not a command, and needs its own question.** Two
+declarations do more than run something:
+
+- a step whose `cwd` is outside this repo
+- an `env_file`
+
+Both give the human a button that reaches outside the repository they are
+looking at, and an `env_file` puts that file's contents on their screen and
+lets them rewrite it from the dashboard. So ask about those separately from
+the commands, quote the **absolute** path you intend to write, and say what
+declaring it enables. A path is far easier to wave through than a command,
+and the confirmation happens once while the button lives forever.
+
+`env_file` is optional. Leave it out and the dashboard uses `<cwd>/.env`,
+which is what you want unless the service genuinely keeps its configuration
+somewhere else.
+
+A cross-repo step is not automatically suspicious: declaring a backend
+service that lives entirely in another repo, purely to get its start/stop
+buttons and its env editor, is a legitimate reason to do this even when
+this repo has no frontend that talks to it. It is also you pointing eyeball
+at files outside the repo you were invited into — which is exactly why the
+human confirms the location rather than you inferring it is fine. The
+server backstops this too, refusing an `env_file` — declared or left as the
+default `<cwd>/.env` — outside the repo root, the service's `cwd`, and each
+step's `cwd`, and refusing any basename that is not env-file-shaped — but
+that is the backstop, not the authorisation.
+
 Keep `instructions` to a sentence or two, written for the human: what this
 service is, and anything they need to have done once before it will start.
 
@@ -218,6 +252,15 @@ thing being checked. A new task loses it.
 | `update_eyeball(id, ...)` | Fix a badly-worded task. Cannot touch status. |
 | `archive_eyeball(id, reason)` | The feature is gone; the task no longer applies. |
 
-The human clears the queue at `http://localhost:7317` (`eyeball serve`).
-They can do this with no AI session running, so do not wait on a verdict —
-file the task, tell the user it is queued, and move on.
+**Tasks: file and move on.** The human clears the queue whenever they like,
+with no AI session running, so do not wait on a verdict — file the task,
+tell them it is queued, and carry on with your work.
+
+**Previews: say it is there, and offer to start the dashboard.** A preview
+is the live instrument, so it is worth nothing until they are looking at it.
+Having published one, tell them, and suggest running `eyeball serve` if it
+is not already up.
+
+Do not name a port when you do. If the usual ones are busy — another repo's
+dashboard, most often — eyeball moves to a spare pair and prints where it
+landed. Tell them to run it and open the URL it prints.

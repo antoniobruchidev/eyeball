@@ -88,3 +88,24 @@ export interface Service {
   step: StepProgress | null
   failure: StepFailure | null
 }
+
+export interface EnvEntry {
+  key: string
+  value: string
+  /** False for a value the server will not rewrite — see `reason`. */
+  editable: boolean
+  reason: string
+  /** The entry's 0-based line index in the file. Unique per entry, even
+   *  when two entries share a key — that uniqueness is what rows are
+   *  keyed on, and the only thing this field is used for here. */
+  line: number
+}
+
+export interface EnvFile {
+  /** Absolute, and always shown: nobody should have to guess which file they edited. */
+  path: string
+  exists: boolean
+  /** SHA-256 of the bytes, or "absent". Sent back on every write. */
+  revision: string
+  entries: EnvEntry[]
+}

@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
+import stat
+import tempfile
+import threading
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Request
@@ -10,7 +15,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 
-from . import config, services as services_mod, store, supervisor as supervisor_mod
+from . import config, envfile, services as services_mod, store, supervisor as supervisor_mod
 from .errors import (
     Conflict,
     NotFound,
@@ -24,6 +29,106 @@ logger = logging.getLogger("eyeball")
 POLL_SECONDS = 2.0
 
 DASHBOARD_HEADER = "X-Eyeball-Dashboard"
+
+# The revision of a file that is not there yet. A real hash can never equal
+# it, which is what makes creation safe: two tabs that both opened an empty
+# modal both hold this, so the second to save finds a hash where it expected
+# the sentinel and is refused.
+ENV_ABSENT = "absent"
+
+
+class EnvWriteBody(BaseModel):
+    revision: str
+    key: str
+    value: str
+
+
+def _env_revision(data: bytes | None) -> str:
+    """The spec's contract is "SHA-256 of the file's bytes" — literally,
+    not of some normalised form of them. Hashing `path.read_text()`'s
+    output instead would hash universal-newline-translated text, so a
+    CRLF file and its LF-translated equivalent would hash the same and an
+    external rewrite of only line endings would not trip the 409 it
+    should.
+    """
+    if data is None:
+        return ENV_ABSENT
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_env_atomically(path: Path, text: str) -> None:
+    """Replace the file in one step, preserving who is allowed to read it.
+
+    A half-written `.env` is worse than an unwritten one: it stops the
+    service booting at all, and the human has no copy of what was there. The
+    temp file sits in the same directory as the target, so two writers
+    cannot collide and `os.replace` stays on one filesystem.
+
+    This holds secrets, so the mode matters as much as the bytes — and it
+    matters from the instant the temp file exists, not just at the end.
+    `tempfile.mkstemp` creates the file `0600` before returning, via
+    `O_CREAT | O_EXCL` with that mode baked into the open call, so there is
+    no window where the secrets are on disk under a wider mode than they
+    end up with. (`Path.write_text` would instead create it at the process
+    umask — typically `0664` — leaving it world-readable-ish for however
+    long it takes the code below to run a `chmod`.) Once the content is
+    written, the mode is relaxed — never tightened — to match the target:
+    when the target already exists, its mode is read and reapplied to the
+    temp file before the replace, so an edit can only ever preserve access,
+    never loosen it. When it does not exist yet, eyeball is creating a
+    secrets file on the human's behalf, and the umask's usual
+    world-readable default is not eyeball's choice to make silently for
+    them — `0600` is, and a human who wants it more open can chmod once.
+    Either way the temp file is never *more* permissive than intended at
+    any point in its life, only ever less.
+
+    Resolved before anything else touches it: `os.replace(temp, path)`
+    writes onto `path` exactly as given, and a `.env -> .env.local` symlink
+    — or a monorepo's shared env file — is an ordinary setup, not an
+    attack. Writing to the symlink's own path would destroy it: the link
+    becomes a regular file holding a fork of the content, the real target
+    keeps its stale contents, and every other consumer of that file
+    silently stops seeing this write. Resolving first makes the edit land
+    on the file the symlink points at, leaving the symlink itself alone —
+    the file this function is asked to change keeps its identity, not just
+    its bytes.
+    """
+    path = path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temp = Path(temp_name)
+    try:
+        # encoding="utf-8" explicitly: os.fdopen defaults to the locale's
+        # preferred encoding, not UTF-8, while _env_revision hashes UTF-8
+        # bytes explicitly. Leaving this at the locale default would let a
+        # non-ASCII value get written as bytes that do not match what the
+        # next read hashes.
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            mode = 0o600
+        temp.chmod(mode)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+# Serialises the guard's read-check against the write, for every service's
+# env file under one lock rather than one per path — saves are rare and
+# fast, so a single lock never becomes a bottleneck, and one lock has no
+# per-path cleanup to get wrong. This closes the case that actually
+# happens: two browser tabs open against the same `eyeball serve`, both
+# racing to save the same file. It does NOT close two separate `eyeball
+# serve` processes pointed at the same repo — reachable since port
+# fallback landed — because a `threading.Lock` is scoped to one process;
+# a second process's write can still race this one's guard-then-write
+# undetected. That gap is real and unclosed, not merely undocumented.
+_ENV_LOCK = threading.Lock()
 
 
 def _from_the_dashboard(
@@ -231,7 +336,8 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
 
     @app.exception_handler(Conflict)
     async def _conflict(_: Request, exc: Conflict):
-        return JSONResponse(status_code=409, content={"detail": str(exc)})
+        detail = exc.args[0] if exc.args else str(exc)
+        return JSONResponse(status_code=409, content={"detail": detail})
 
     @app.get("/api/tasks")
     def list_tasks(
@@ -501,6 +607,114 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
         """
         _require_service(name)
         return PlainTextResponse(supervisor.tail(name, lines))
+
+    def _env_file(name: str) -> Path:
+        return services_mod.env_file_path(_require_service(name), eyeball_dir.parent)
+
+    def _read_env(path: Path) -> tuple[str | None, dict]:
+        """The file's text and the body describing it, or None and an empty body.
+
+        Read once as bytes — `revision` must be the hash of exactly what
+        is on disk (see `_env_revision`), and reading it a second way to
+        get the text would risk seeing a different version of the file if
+        something else writes between the two reads.
+        """
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return None, {"path": str(path), "exists": False,
+                          "revision": ENV_ABSENT, "entries": []}
+        except OSError as exc:
+            raise ValidationError(f"could not read {path}: {exc.strerror or exc}") from exc
+        text = raw.decode("utf-8")
+        return text, {
+            "path": str(path),
+            "exists": True,
+            "revision": _env_revision(raw),
+            "entries": [
+                {"key": e.key, "value": e.value, "line": e.line,
+                 "editable": e.editable, "reason": e.reason}
+                for e in envfile.parse(text)
+            ],
+        }
+
+    @app.get(
+        "/api/services/{name}/env", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def read_env(name: str):
+        """The service's env file, listed.
+
+        Behind the dashboard header like every mutating route, even though
+        it only reads: this is the one response that carries secrets, and the
+        header is what makes a cross-origin page unable to read it.
+        """
+        return _read_env(_env_file(name))[1]
+
+    def _guard(path: Path, revision: str) -> str:
+        """The file's current text, or 409 if it moved since the caller looked."""
+        text, body = _read_env(path)
+        if body["revision"] != revision:
+            raise Conflict({"message": f"{path} changed since you opened it",
+                            "entries": body["entries"],
+                            "revision": body["revision"]})
+        return text or ""
+
+    def _guarded_write(path: Path, revision: str, mutate) -> dict:
+        """Guard, mutate, and write as one section, under one lock.
+
+        `_ENV_LOCK` is held across the whole sequence, not just the guard's
+        read: the race that loses a write is between one request's guard
+        check and another request's write landing, and only holding the
+        lock over both closes it. Centralised here, once, rather than
+        repeated at each of the two call sites below, so there is exactly
+        one place that could forget to take it.
+        """
+        with _ENV_LOCK:
+            text = _guard(path, revision)
+            updated = mutate(text)
+            _write_env_atomically(path, updated)
+        return _read_env(path)[1]
+
+    @app.put(
+        "/api/services/{name}/env", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def write_env(name: str, body: EnvWriteBody):
+        """Set one key.
+
+        This route takes a body where `start` and `stop` refuse one, and the
+        difference is worth stating rather than discovering: a command must
+        come from disk because the browser has no business supplying one,
+        whereas a value is browser-originated by definition. The rule
+        underneath is unchanged — the browser names a service and a key, and
+        the *path* comes from `services.json`. Nothing in this body can
+        redirect the write.
+        """
+        path = _env_file(name)
+
+        def mutate(text: str) -> str:
+            try:
+                return envfile.set_value(text, body.key, body.value)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+
+        return _guarded_write(path, body.revision, mutate)
+
+    @app.delete(
+        "/api/services/{name}/env/{key}", dependencies=[Depends(_from_the_dashboard)]
+    )
+    def delete_env(name: str, key: str, revision: str):
+        """Remove one key. The path still comes from disk, not from the caller."""
+        path = _env_file(name)
+
+        def mutate(text: str) -> str:
+            try:
+                return envfile.remove(text, key)
+            except KeyError:
+                raise NotFound(f"{path} has no key {key!r}") from None
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+
+        return _guarded_write(path, revision, mutate)
 
     _mount_static(app)
     return app

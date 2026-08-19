@@ -140,4 +140,26 @@ describe('ServicesStrip', () => {
     expect(markup).toContain('>Stop<')
     expect(markup).not.toContain(HAND_OFF_NOTE)
   })
+
+  it('offers an env editor on every service row', () => {
+    // Every service, not only those declaring env_file: the server computes
+    // <cwd>/.env as the default and creates it on the first save.
+    const markup = renderToStaticMarkup(
+      <ServicesStrip services={[service()]} error={null} onChanged={() => {}} />,
+    )
+
+    expect(markup).toContain('Edit .env')
+  })
+
+  it('offers the env editor even for a service it cannot start or stop', () => {
+    const markup = renderToStaticMarkup(
+      <ServicesStrip
+        services={[service({ state: 'up', ours: false, stop: [] })]}
+        error={null}
+        onChanged={() => {}}
+      />,
+    )
+
+    expect(markup).toContain('Edit .env')
+  })
 })
