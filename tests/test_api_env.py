@@ -206,6 +206,34 @@ def test_an_unknown_service_is_a_404(client):
     assert client.get("/api/services/nope/env").status_code == 404
 
 
+def test_the_undeclared_default_env_file_is_containment_checked_too(
+    tmp_path, tmp_path_factory
+):
+    """Reproduced live: a service with no `env_file` and a `cwd` whose
+    `.env` is a symlink out of the repo used to return 200 with the
+    out-of-tree secret's contents — while declaring that same path as
+    `env_file` was refused with a 400. `services.json` must now refuse to
+    load at all, so the route never gets a chance to serve it.
+    """
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    store.init_db(config.db_path(eyeball_dir))
+    (tmp_path / "apps" / "other").mkdir(parents=True)
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / ".env").write_text("SECRET=leaked\n")
+    (tmp_path / "apps" / "other" / ".env").symlink_to(outside / ".env")
+    (eyeball_dir / "services.json").write_text(json.dumps({"services": [
+        {"name": "other", "cwd": "apps/other", "start": [{"cmd": "npm run dev"}]},
+    ]}))
+    client = TestClient(api.create_app(eyeball_dir), headers=DASHBOARD)
+
+    response = client.get("/api/services/other/env")
+
+    assert response.status_code == 400
+    assert "SECRET" not in response.text
+    assert "leaked" not in response.text
+
+
 def test_every_env_route_requires_the_dashboard_header(eyeball_dir, env_path):
     env_path.write_text(SAMPLE)
     drive_by = TestClient(api.create_app(eyeball_dir))

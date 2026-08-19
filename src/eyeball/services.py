@@ -95,16 +95,62 @@ def step_cwd(step: Step, service: Service, repo_root: Path) -> Path:
 
 
 def env_file_path(service: Service, repo_root: Path) -> Path:
-    """The env file this service edits, always absolute.
+    """The env file this service edits, always absolute and resolved.
 
     Undeclared means `<service cwd>/.env` — computed here rather than
     written into `services.json`, because that file has one writer and it
     is not us. Resolved the same way a step's `cwd` is, so the schema has
     one resolution rule rather than two.
+
+    The undeclared default is not a safer branch than a declared one: a
+    `<cwd>/.env` symlinked out of the repo sits at exactly this path, and
+    a human who never typed `env_file` never got the chance to be refused
+    for it. So the default is resolved and run through the same
+    containment check as a declared path — one rule judging both
+    branches, from one call site, rather than a check that only catches
+    the value a human typed.
     """
+    root = Path(repo_root)
     if service.env_file:
-        return (Path(repo_root) / service.env_file).resolve()
-    return resolved_cwd(service, repo_root) / ".env"
+        target = (root / service.env_file).resolve()
+    else:
+        target = (resolved_cwd(service, root) / ".env").resolve()
+    _check_env_target(target, service, root)
+    return target
+
+
+def _check_env_target(target: Path, service: Service, root: Path) -> None:
+    """Reject a resolved env path this service has no business touching.
+
+    Shared by `env_file_path`'s two branches (see there) so a declared
+    `env_file` and the undeclared `<cwd>/.env` default are judged by
+    exactly one rule rather than two copies that could drift.
+    """
+    if not ENV_NAME_RE.match(target.name):
+        raise Invalid(
+            f'.eyeball/{FILENAME}: service "{service.name}" has env_file '
+            f'"{service.env_file}", which is not an env file — expected '
+            f".env, .env.<something> or <something>.env"
+        )
+    # Everywhere this service legitimately runs, plus the repo itself.
+    # Resolved paths, so a symlink out of the tree has already been
+    # followed by the time it is judged.
+    allowed = {root.resolve(), (root / service.cwd).resolve()}
+    for step in service.start + service.stop:
+        allowed.add((root / (step.cwd or service.cwd)).resolve())
+    if not any(target == d or d in target.parents for d in allowed):
+        raise Invalid(
+            f'.eyeball/{FILENAME}: service "{service.name}" resolves its '
+            f'env file to "{target}", which is outside this repo and '
+            f"every directory the service runs in. Declaring env_file "
+            f"explicitly would not change this — the dashboard refuses to "
+            f"edit a file that has nothing to do with this service."
+        )
+    if target.is_dir():
+        raise Invalid(
+            f'.eyeball/{FILENAME}: service "{service.name}" env file '
+            f'"{target}" is a directory'
+        )
 
 
 def load(eyeball_dir: Path) -> list[Service]:
@@ -174,34 +220,12 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
     start = _sequence(entry.get("start"), name, "start", root, values["cwd"], required=True)
     stop = _sequence(entry.get("stop"), name, "stop", root, values["cwd"], required=False)
 
-    if values["env_file"]:
-        target = (Path(root) / values["env_file"]).resolve()
-        if not ENV_NAME_RE.match(target.name):
-            raise Invalid(
-                f'.eyeball/{FILENAME}: service "{name}" has env_file '
-                f'"{values["env_file"]}", which is not an env file — expected '
-                f".env, .env.<something> or <something>.env"
-            )
-        # Everywhere this service legitimately runs, plus the repo itself.
-        # Resolved paths, so a symlink out of the tree has already been
-        # followed by the time it is judged.
-        allowed = {Path(root).resolve(), (Path(root) / values["cwd"]).resolve()}
-        for step in start + stop:
-            allowed.add((Path(root) / (step.cwd or values["cwd"])).resolve())
-        if not any(target == d or d in target.parents for d in allowed):
-            raise Invalid(
-                f'.eyeball/{FILENAME}: service "{name}" has env_file '
-                f'"{target}", which is outside this repo and every directory '
-                f"the service runs in. Declaring it would let the dashboard "
-                f"edit a file that has nothing to do with this service."
-            )
-        if target.is_dir():
-            raise Invalid(
-                f'.eyeball/{FILENAME}: service "{name}" has env_file '
-                f'"{target}", which is a directory'
-            )
-
-    return Service(name=name, start=start, stop=stop, **values)
+    service = Service(name=name, start=start, stop=stop, **values)
+    # Runs for every service, not just one that declared env_file: see
+    # env_file_path's docstring for why the undeclared default has to pass
+    # the exact same check.
+    env_file_path(service, root)
+    return service
 
 
 def _sequence(

@@ -211,9 +211,10 @@ buttons and its env editor, is a legitimate reason to do this even when
 this repo has no frontend that talks to it. It is also you pointing eyeball
 at files outside the repo you were invited into — which is exactly why the
 human confirms the location rather than you inferring it is fine. The
-server backstops this too, refusing an `env_file` outside the repo root,
-the service's `cwd`, and each step's `cwd`, and refusing any basename that
-is not env-file-shaped — but that is the backstop, not the authorisation.
+server backstops this too, refusing an `env_file` — declared or left as the
+default `<cwd>/.env` — outside the repo root, the service's `cwd`, and each
+step's `cwd`, and refusing any basename that is not env-file-shaped — but
+that is the backstop, not the authorisation.
 
 Keep `instructions` to a sentence or two, written for the human: what this
 service is, and anything they need to have done once before it will start.

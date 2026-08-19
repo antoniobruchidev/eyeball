@@ -415,6 +415,51 @@ def test_a_symlink_pointing_out_of_the_tree_is_rejected(eyeball_dir, tmp_path_fa
         services.load(eyeball_dir)
 
 
+def test_the_undeclared_default_env_file_gets_the_same_containment_check(
+    eyeball_dir, tmp_path_factory
+):
+    """Leaving `env_file` out must not be a way around the check a declared
+    one is held to.
+
+    Reproduced live: a service with `cwd: "apps/other"` and no `env_file`,
+    where `apps/other/.env` is a symlink out of the repo, loaded fine and
+    then served the symlink target's contents through the env route —
+    while declaring the exact same path as `env_file` was refused with a
+    400. Both branches must be judged by the one rule.
+    """
+    (eyeball_dir.parent / "apps" / "other").mkdir(parents=True)
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / ".env").write_text("SECRET=1\n")
+    (eyeball_dir.parent / "apps" / "other" / ".env").symlink_to(outside / ".env")
+    write(eyeball_dir, {"services": [
+        {"name": "web", "cwd": "apps/other", "start": [{"cmd": "npm run dev"}]},
+    ]})
+
+    with pytest.raises(services.Invalid) as caught:
+        services.load(eyeball_dir)
+
+    assert "web" in str(caught.value)
+    assert str(outside) in str(caught.value)
+
+
+def test_the_undeclared_default_env_file_path_is_fully_resolved(eyeball_dir):
+    """`env_file_path`'s return value is documented as always resolved — the
+    default branch must not be the one exception, or the spec's promise
+    that `path` in the response body is the resolved path is false for
+    every service that didn't bother declaring `env_file`."""
+    (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
+    real = eyeball_dir.parent / "apps" / "web" / ".env.local"
+    real.write_text("FOO=1\n")
+    (eyeball_dir.parent / "apps" / "web" / ".env").symlink_to(real)
+    write(eyeball_dir, {"services": [
+        {"name": "web", "cwd": "apps/web", "start": [{"cmd": "npm run dev"}]},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert services.env_file_path(service, eyeball_dir.parent) == real.resolve()
+
+
 @pytest.mark.parametrize("name", ["config.json", "credentials", "envy", ".environment"])
 def test_a_file_that_is_not_an_env_file_is_rejected(eyeball_dir, name):
     """The button says Edit .env; it must not become edit any file."""
