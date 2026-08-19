@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { BaseUrlField } from './components/BaseUrlField'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TaskPane } from './components/TaskPane'
 import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
+import { isEdited } from './lib/config'
 import { frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import type { Config, Counts, Service, Task } from './types'
 import './styles.css'
@@ -17,6 +19,10 @@ export default function App() {
     pending: 0, passed: 0, failed: 0, archived: 0,
   })
   const [config, setConfig] = useState<Config | null>(null)
+  // What we believe the server holds. The field is compared against this
+  // rather than against itself, so a blur that changed nothing writes
+  // nothing — see `isEdited`.
+  const [savedBaseUrl, setSavedBaseUrl] = useState('')
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
@@ -73,7 +79,7 @@ export default function App() {
     refresh()
     refreshServices()
     api.getConfig()
-      .then(setConfig)
+      .then(fresh => { setConfig(fresh); setSavedBaseUrl(fresh.base_url) })
       .catch(e => setError(e instanceof Error ? e.message : 'failed to load config'))
     return api.subscribe({ tasks: refresh, services: refreshServices })
   }, [refresh, refreshServices])
@@ -82,13 +88,41 @@ export default function App() {
 
   const saveBaseUrl = useCallback(async () => {
     if (!config) return
+    // The fix for the clobber, placed at the request rather than at the
+    // blur: `onBlur` fires on focus loss whether or not anyone typed, so a
+    // stale tab used to write its old value back over a newer one simply
+    // for being clicked into and out of. Guarding here means no caller can
+    // reintroduce that by wiring the event differently.
+    if (!isEdited(config.base_url, savedBaseUrl)) return
     try {
-      await api.putConfig({ base_url: config.base_url })
+      // Adopt what comes back rather than what we sent: the server strips a
+      // trailing slash, so a field left holding the un-stripped text would
+      // read as edited forever and re-write itself on every blur.
+      const merged = await api.putConfig({ base_url: config.base_url })
+      setConfig(merged)
+      setSavedBaseUrl(merged.base_url)
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'failed to save base URL')
     }
-  }, [config])
+  }, [config, savedBaseUrl])
+
+  // A tab left open goes stale: nothing pushes config changes, and the SSE
+  // stream deliberately carries only tasks and services. Re-read on focus so
+  // returning to an old tab shows what is actually configured — but never
+  // over an edit someone is halfway through.
+  useEffect(() => {
+    function refreshConfig() {
+      if (config && isEdited(config.base_url, savedBaseUrl)) return
+      api.getConfig()
+        .then(fresh => { setConfig(fresh); setSavedBaseUrl(fresh.base_url) })
+        // A transient failure must leave the field alone rather than blank
+        // it; the value on screen is still the best thing we know.
+        .catch(() => {})
+    }
+    window.addEventListener('focus', refreshConfig)
+    return () => window.removeEventListener('focus', refreshConfig)
+  }, [config, savedBaseUrl])
 
   const noteRef = useRef<HTMLTextAreaElement>(null)
 
@@ -160,12 +194,10 @@ export default function App() {
       <header className="header">
         <h1>Eyeball</h1>
         {config && (
-          <input
-            className="base-url"
+          <BaseUrlField
             value={config.base_url}
-            onChange={e => setConfig({ ...config, base_url: e.target.value })}
-            onBlur={saveBaseUrl}
-            aria-label="dev server base URL"
+            onChange={value => setConfig({ ...config, base_url: value })}
+            onSave={saveBaseUrl}
           />
         )}
         {error && <span className="error">{error}</span>}

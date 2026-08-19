@@ -20,6 +20,9 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px;
   padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: .02em; }
+.base-url-field { display: flex; align-items: baseline; gap: 6px; }
+.base-url-label { color: var(--muted); font-size: 12px; text-transform: uppercase;
+  letter-spacing: .08em; white-space: nowrap; }
 .base-url { background: transparent; border: 1px solid var(--line); color: var(--muted);
   font-family: var(--mono); font-size: 12px; padding: 4px 8px; border-radius: 4px; }
 .base-url:focus { color: var(--text); border-color: var(--accent); outline: none; }
