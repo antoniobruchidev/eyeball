@@ -100,7 +100,12 @@ def _write_env_atomically(path: Path, text: str) -> None:
     )
     temp = Path(temp_name)
     try:
-        with os.fdopen(fd, "w") as handle:
+        # encoding="utf-8" explicitly: os.fdopen defaults to the locale's
+        # preferred encoding, not UTF-8, while _env_revision hashes UTF-8
+        # bytes explicitly. Leaving this at the locale default would let a
+        # non-ASCII value get written as bytes that do not match what the
+        # next read hashes.
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
         try:
             mode = stat.S_IMODE(path.stat().st_mode)

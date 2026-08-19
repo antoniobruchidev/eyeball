@@ -421,6 +421,35 @@ def test_the_revision_is_the_sha256_of_the_files_actual_bytes(client, env_path):
     assert revision != hashlib.sha256(b"FOO=one\nBAR=two\n").hexdigest()
 
 
+def test_the_temp_file_is_written_with_explicit_utf8_encoding(
+    client, env_path, monkeypatch
+):
+    """`os.fdopen(fd, "w")` defaults to the locale's preferred encoding, not
+    UTF-8, while `_env_revision` hashes UTF-8 explicitly. On a non-UTF-8
+    locale, writing a non-ASCII value would encode it differently than the
+    bytes `_env_revision` (and a later read) expect. Pinning
+    `encoding="utf-8"` closes the gap regardless of the process locale.
+    """
+    env_path.write_text(SAMPLE, encoding="utf-8")
+    revision = read(client)["revision"]
+
+    captured = {}
+    real_fdopen = api.os.fdopen
+
+    def spying_fdopen(fd, mode, *args, **kwargs):
+        captured["encoding"] = kwargs.get("encoding")
+        return real_fdopen(fd, mode, *args, encoding=kwargs.get("encoding"))
+
+    monkeypatch.setattr(api.os, "fdopen", spying_fdopen)
+
+    response = client.put("/api/services/web/env", json={
+        "revision": revision, "key": "DB_HOST", "value": "café"})
+
+    assert response.status_code == 200
+    assert captured["encoding"] == "utf-8"
+    assert "café" in env_path.read_text(encoding="utf-8")
+
+
 def test_write_env_atomically_updates_a_symlinks_target_not_the_link(tmp_path):
     """A `.env -> .env.local` symlink, or a monorepo's shared env file, is
     an ordinary setup, not an attack. `os.replace(temp, path)` writes onto

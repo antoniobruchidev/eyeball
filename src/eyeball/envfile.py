@@ -3,9 +3,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
-# The same shape a shell would accept, and the same one the API validates
-# against: a key is written into a line of a file, so anything outside this
-# could inject a line of its own.
+# The same shape a shell would accept: a key is written into a line of a
+# file, so anything outside this could inject a line of its own. `_check`
+# below is the only place this is enforced — api.py validates no key of
+# its own, it calls set_value/remove and turns the ValueError `_check`
+# raises into a 400.
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 _ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
