@@ -43,10 +43,17 @@ class EnvWriteBody(BaseModel):
     value: str
 
 
-def _env_revision(text: str | None) -> str:
-    if text is None:
+def _env_revision(data: bytes | None) -> str:
+    """The spec's contract is "SHA-256 of the file's bytes" — literally,
+    not of some normalised form of them. Hashing `path.read_text()`'s
+    output instead would hash universal-newline-translated text, so a
+    CRLF file and its LF-translated equivalent would hash the same and an
+    external rewrite of only line endings would not trip the 409 it
+    should.
+    """
+    if data is None:
         return ENV_ABSENT
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(data).hexdigest()
 
 
 def _write_env_atomically(path: Path, text: str) -> None:
@@ -600,18 +607,25 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
         return services_mod.env_file_path(_require_service(name), eyeball_dir.parent)
 
     def _read_env(path: Path) -> tuple[str | None, dict]:
-        """The file's text and the body describing it, or None and an empty body."""
+        """The file's text and the body describing it, or None and an empty body.
+
+        Read once as bytes — `revision` must be the hash of exactly what
+        is on disk (see `_env_revision`), and reading it a second way to
+        get the text would risk seeing a different version of the file if
+        something else writes between the two reads.
+        """
         try:
-            text = path.read_text()
+            raw = path.read_bytes()
         except FileNotFoundError:
             return None, {"path": str(path), "exists": False,
                           "revision": ENV_ABSENT, "entries": []}
         except OSError as exc:
             raise ValidationError(f"could not read {path}: {exc.strerror or exc}") from exc
+        text = raw.decode("utf-8")
         return text, {
             "path": str(path),
             "exists": True,
-            "revision": _env_revision(text),
+            "revision": _env_revision(raw),
             "entries": [
                 {"key": e.key, "value": e.value,
                  "editable": e.editable, "reason": e.reason}

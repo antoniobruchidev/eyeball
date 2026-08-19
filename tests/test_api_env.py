@@ -387,6 +387,24 @@ def test_concurrent_writes_from_the_same_revision_do_not_both_win(
     assert "B=" in text_after_retry
 
 
+def test_the_revision_is_the_sha256_of_the_files_actual_bytes(client, env_path):
+    """The spec (and web/src/types.ts) call `revision` the SHA-256 of the
+    file's bytes. `_env_revision` used to hash the *normalised* text
+    `path.read_text()` produced (universal newlines already collapsed to
+    `\n`), so a CRLF file and its LF-translated equivalent hashed to the
+    same revision — an external process that rewrote only line endings
+    would not trip the 409 it should.
+    """
+    import hashlib
+
+    env_path.write_bytes(b"FOO=one\r\nBAR=two\r\n")
+
+    revision = read(client)["revision"]
+
+    assert revision == hashlib.sha256(b"FOO=one\r\nBAR=two\r\n").hexdigest()
+    assert revision != hashlib.sha256(b"FOO=one\nBAR=two\n").hexdigest()
+
+
 def test_write_env_atomically_updates_a_symlinks_target_not_the_link(tmp_path):
     """A `.env -> .env.local` symlink, or a monorepo's shared env file, is
     an ordinary setup, not an attack. `os.replace(temp, path)` writes onto

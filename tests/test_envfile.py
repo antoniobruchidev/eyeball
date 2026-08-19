@@ -215,3 +215,47 @@ def test_parse_set_value_parse_round_trips_the_comment():
 
     assert entry.value == "otherhost"
     assert entry.comment == " # local dev only"
+
+
+CRLF = "# windows-authored env\r\nFOO=one\r\nBAR=two\r\n"
+
+
+def test_a_crlf_file_keeps_crlf_on_every_untouched_line():
+    """The opposite of `set_value`'s central promise would be every line
+    ending rewritten by a single-key edit: `read_text()` normalises
+    `\\r\\n` to `\\n`, `splitlines()` drops the terminator, and
+    `"\\n".join(...)` used to write LF back everywhere, even on lines the
+    edit never touched."""
+    after = envfile.set_value(CRLF, "FOO", "changed")
+
+    assert after == "# windows-authored env\r\nFOO=changed\r\nBAR=two\r\n"
+
+
+def test_a_crlf_file_keeps_crlf_when_appending_a_new_key():
+    after = envfile.set_value(CRLF, "NEW", "1")
+
+    assert after == CRLF + "NEW=1\r\n"
+
+
+def test_a_crlf_file_keeps_crlf_after_removing_a_key():
+    after = envfile.remove(CRLF, "FOO")
+
+    assert after == "# windows-authored env\r\nBAR=two\r\n"
+
+
+NO_TRAILING_NEWLINE = "FOO=one\nBAR=two"
+
+
+def test_editing_a_file_with_no_trailing_newline_does_not_add_one():
+    after = envfile.set_value(NO_TRAILING_NEWLINE, "BAR", "changed")
+
+    assert after == "FOO=one\nBAR=changed"
+
+
+def test_appending_gives_the_previous_last_line_a_terminator_first():
+    """The old last line had none; the new file has two lines, so the old
+    last line must gain the terminator it was missing rather than being
+    glued to the new one."""
+    after = envfile.set_value(NO_TRAILING_NEWLINE, "NEW", "1")
+
+    assert after == "FOO=one\nBAR=two\nNEW=1\n"

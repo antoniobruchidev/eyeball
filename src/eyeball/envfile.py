@@ -181,6 +181,38 @@ def _target(text: str, key: str) -> Entry | None:
     return found[-1] if found else None
 
 
+def _line_parts(text: str) -> tuple[list[str], list[str]]:
+    """Line content and terminators, index-aligned.
+
+    `splitlines()` is what the parser already expects — content with
+    whatever ended each line stripped off. `splitlines(keepends=True)`
+    carries the same lines with the terminator still attached, so zipping
+    the two apart recovers each line's own terminator rather than
+    assuming `\n` everywhere: a CRLF file must get its `\r\n` back
+    unchanged on every line the edit did not touch, and a file whose last
+    line has no terminator at all must not gain one just by being read.
+    """
+    content = text.splitlines()
+    with_ends = text.splitlines(keepends=True)
+    terminators = [full[len(part):] for part, full in zip(content, with_ends)]
+    return content, terminators
+
+
+def _prevailing_terminator(terminators: list[str]) -> str:
+    """What a newly appended line should end with.
+
+    The terminator of the last line that had one, scanning backwards —
+    that is the file's own convention, and the one most likely to still
+    apply. `\n` is the fallback for a file with no terminator anywhere
+    yet (empty, or a single line with none), which is the ordinary case
+    an editor without an opinion on CRLF should default to.
+    """
+    for terminator in reversed(terminators):
+        if terminator:
+            return terminator
+    return "\n"
+
+
 def set_value(text: str, key: str, value: str) -> str:
     """Rewrite one line, or append one. Everything else is returned as it was."""
     _check(key, value)
@@ -188,16 +220,23 @@ def set_value(text: str, key: str, value: str) -> str:
     if entry is not None and not entry.editable:
         raise ValueError(f"{key} is not editable: {entry.reason}")
 
-    lines = text.splitlines()
+    lines, terminators = _line_parts(text)
     if entry is None:
+        terminator = _prevailing_terminator(terminators)
+        if terminators and not terminators[-1]:
+            # The old last line had no terminator; the file now has a line
+            # after it, so it needs one rather than being glued to the new
+            # line.
+            terminators[-1] = terminator
         lines.append(f"{key}={_render(value, '')}")
+        terminators.append(terminator)
     else:
         prefix = "export " if entry.export else ""
         indent = lines[entry.line][: len(lines[entry.line]) - len(lines[entry.line].lstrip())]
         lines[entry.line] = (
             f"{indent}{prefix}{key}={_render(value, entry.quote)}{entry.comment}"
         )
-    return "\n".join(lines) + "\n"
+    return "".join(line + terminator for line, terminator in zip(lines, terminators))
 
 
 def remove(text: str, key: str) -> str:
@@ -208,6 +247,7 @@ def remove(text: str, key: str) -> str:
         raise KeyError(key)
     if not entry.editable:
         raise ValueError(f"{key} is not editable: {entry.reason}")
-    lines = text.splitlines()
+    lines, terminators = _line_parts(text)
     del lines[entry.line]
-    return "\n".join(lines) + "\n" if lines else ""
+    del terminators[entry.line]
+    return "".join(line + terminator for line, terminator in zip(lines, terminators))
