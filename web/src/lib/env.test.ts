@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ENV_KEY_RE, isUsableKey, masked, withAddedRow } from './env'
+import { ENV_KEY_RE, isUsableKey, masked, stillCurrent, withAddedRow } from './env'
 
 describe('masked', () => {
   it('hides the value without hinting at its length', () => {
@@ -61,5 +61,38 @@ describe('withAddedRow', () => {
   it('appends to drafts already in progress instead of the shown rows', () => {
     const added = [{ key: 'A', value: '1' }, { key: 'B', value: '2' }]
     expect(withAddedRow(added, [])).toHaveLength(3)
+  })
+})
+
+describe('stillCurrent', () => {
+  // The fix for "a preserved draft can migrate to the wrong key": EnvModal
+  // keys its editing/revealed/confirming state on a row's line, but a 409's
+  // refetch can replace `entries` with a different file where that line
+  // number now belongs to a different key. This is the pure decision
+  // behind that fix, extracted the same way `withAddedRow` was — it is
+  // state a click sets and a prop change invalidates, and
+  // renderToStaticMarkup drives neither.
+  it('passes through null unchanged', () => {
+    expect(stillCurrent(null, [{ key: 'FOO', line: 0 }])).toBeNull()
+  })
+
+  it('keeps the reference when its line still holds the same key', () => {
+    const ref = { line: 2, key: 'DB_HOST' }
+    const entries = [{ key: 'FOO', line: 0 }, { key: 'DB_HOST', line: 2 }]
+    expect(stillCurrent(ref, entries)).toEqual(ref)
+  })
+
+  it('drops the reference when its line now holds a different key', () => {
+    // The exact failure mode: a line inserted above shifts every line
+    // number down by one, so line 2 now belongs to what used to be line 1.
+    const ref = { line: 2, key: 'DB_HOST' }
+    const entries = [{ key: 'NEW', line: 0 }, { key: 'FOO', line: 1 },
+      { key: 'API_KEY', line: 2 }]
+    expect(stillCurrent(ref, entries)).toBeNull()
+  })
+
+  it('drops the reference when its line no longer exists at all', () => {
+    const ref = { line: 5, key: 'DB_HOST' }
+    expect(stillCurrent(ref, [{ key: 'FOO', line: 0 }])).toBeNull()
   })
 })

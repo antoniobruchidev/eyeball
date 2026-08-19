@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { isUsableKey, masked, withAddedRow, type NewRow } from '../lib/env'
+import { isUsableKey, masked, stillCurrent, withAddedRow, type NewRow, type RowRef } from '../lib/env'
 import type { EnvEntry, EnvFile } from '../types'
 
 interface Props {
@@ -38,12 +38,25 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
   // a key (the server keeps the last one live and marks the rest
   // `editable: false`), and `line` is the one thing that stays unique per
   // row even then.
-  const [revealed, setRevealed] = useState<number | null>(null)
-  const [editing, setEditing] = useState<number | null>(null)
+  //
+  // Each is stored as a `RowRef` — line *and* key — rather than a bare line
+  // number. `entries` can be replaced out from under this component (a 409
+  // triggers a refetch in the strip), and if a concurrent external edit
+  // inserted or removed a line above, the line number alone would silently
+  // point at a different entry after the refetch. `stillCurrent` below is
+  // what drops a reference once that has happened, rather than letting a
+  // save, reveal or delete land on the wrong key.
+  const [revealedState, setRevealedState] = useState<RowRef>(null)
+  const [editingState, setEditingState] = useState<RowRef>(null)
   const [draft, setDraft] = useState('')
-  const [confirming, setConfirming] = useState<number | null>(null)
+  const [confirmingState, setConfirmingState] = useState<RowRef>(null)
   const [added, setAdded] = useState<NewRow[]>([])
   const panel = useRef<HTMLDivElement>(null)
+
+  const entries: EnvEntry[] = file?.entries ?? []
+  const revealed = stillCurrent(revealedState, entries)?.line ?? null
+  const editing = stillCurrent(editingState, entries)?.line ?? null
+  const confirming = stillCurrent(confirmingState, entries)?.line ?? null
 
   // A write in flight is tracked by which row asked for it, not by its
   // content — `busy` and `error` are the only signal the strip gives back,
@@ -63,7 +76,7 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
     if (!was || busy || !pendingSave) return
     if (!error) {
       if (pendingSave.kind === 'edit') {
-        setEditing(current => (current === pendingSave.line ? null : current))
+        setEditingState(current => (current?.line === pendingSave.line ? null : current))
       } else {
         setAdded(current => current.filter((_, i) => i !== pendingSave.index))
       }
@@ -89,7 +102,7 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
         // Esc abandons whatever row is in progress rather than the whole
         // modal — an edit draft or an add-row draft — and only closes the
         // modal once there is nothing left to abandon.
-        if (editing !== null) { setEditing(null); return }
+        if (editing !== null) { setEditingState(null); return }
         if (added.length > 0) { setAdded([]); return }
         onClose()
         return
@@ -141,7 +154,6 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
   // may already hold real values.
   const loading = file === null && !error
 
-  const entries: EnvEntry[] = file?.entries ?? []
   // A file with nothing in it still offers one row to type into, so an
   // empty modal is usable rather than a dead end. Once anything has been
   // added, those rows are the ones shown.
@@ -152,9 +164,10 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
       : []
 
   function startEdit(entry: EnvEntry) {
-    setEditing(entry.line)
+    const ref = { line: entry.line, key: entry.key }
+    setEditingState(ref)
     setDraft(entry.value)
-    setRevealed(entry.line)   // you cannot edit what you cannot see
+    setRevealedState(ref)   // you cannot edit what you cannot see
   }
 
   return (
@@ -215,7 +228,9 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
                       <button
                         className="link-button"
                         onClick={() =>
-                          setRevealed(revealed === entry.line ? null : entry.line)}
+                          setRevealedState(revealed === entry.line
+                            ? null
+                            : { line: entry.line, key: entry.key })}
                       >
                         {revealed === entry.line ? 'Hide' : 'Reveal'}
                       </button>
@@ -227,18 +242,19 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
                           <button
                             className="link-button"
                             disabled={busy}
-                            onClick={() => { onDelete(entry.key); setConfirming(null) }}
+                            onClick={() => { onDelete(entry.key); setConfirmingState(null) }}
                           >
                             Delete {entry.key}?
                           </button>
-                          <button className="link-button" onClick={() => setConfirming(null)}>
+                          <button className="link-button" onClick={() => setConfirmingState(null)}>
                             Cancel
                           </button>
                         </>
                       ) : (
                         <button
                           className="link-button"
-                          onClick={() => setConfirming(entry.line)}
+                          onClick={() =>
+                            setConfirmingState({ line: entry.line, key: entry.key })}
                         >
                           Delete
                         </button>
