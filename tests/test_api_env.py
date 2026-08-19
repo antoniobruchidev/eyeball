@@ -1,5 +1,7 @@
 import json
+import os
 import stat
+import tempfile
 import threading
 import time
 
@@ -231,6 +233,41 @@ def test_a_newly_created_file_lands_at_0600(client, env_path):
 
     assert response.status_code == 200
     assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+
+
+def test_the_temp_file_is_0600_from_the_instant_it_exists(client, env_path, monkeypatch):
+    """Pins that the temp file is restrictive the moment it is created, not
+    just after a later `chmod` catches up to it.
+
+    `tempfile.mkstemp` bakes `0600` into the `open` call itself (via
+    `O_CREAT | O_EXCL` and that mode), so there is never a window where the
+    secrets sit on disk more permissively than the target ends up. Wraps
+    `tempfile.mkstemp` to `os.fstat` the fd it hands back — capturing the
+    mode before `_write_env_atomically` does anything content-dependent
+    (the write, the later `chmod` to match the target) — so a regression to
+    `Path.write_text`, which creates its temp file at the process umask
+    instead, makes this fail. The target is chmod'd wider than `0600` so a
+    real leak back to the umask would actually show up as a mismatch.
+    """
+    env_path.write_text(SAMPLE)
+    env_path.chmod(0o644)
+    revision = read(client)["revision"]
+
+    captured_modes = []
+    real_mkstemp = tempfile.mkstemp
+
+    def spying_mkstemp(*args, **kwargs):
+        fd, name = real_mkstemp(*args, **kwargs)
+        captured_modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return fd, name
+
+    monkeypatch.setattr(api.tempfile, "mkstemp", spying_mkstemp)
+
+    response = client.put("/api/services/web/env", json={
+        "revision": revision, "key": "DB_PORT", "value": "6543"})
+
+    assert response.status_code == 200
+    assert captured_modes == [0o600]
 
 
 def test_concurrent_writes_from_the_same_revision_do_not_both_win(

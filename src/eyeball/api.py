@@ -6,8 +6,8 @@ import json
 import logging
 import os
 import stat
+import tempfile
 import threading
-import uuid
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Request
@@ -54,25 +54,35 @@ def _write_env_atomically(path: Path, text: str) -> None:
 
     A half-written `.env` is worse than an unwritten one: it stops the
     service booting at all, and the human has no copy of what was there. The
-    temp file is uuid-suffixed and sits in the same directory, so two writers
+    temp file sits in the same directory as the target, so two writers
     cannot collide and `os.replace` stays on one filesystem.
 
-    This holds secrets, so the mode matters as much as the bytes.
-    `Path.write_text` creates the temp file at the process umask, and
-    without correction `os.replace` would carry that mode over whatever the
-    original file had — silently widening a `0600` file to whatever the
-    umask allows on every single edit. When the target already exists, its
-    mode is read and reapplied to the temp file before the replace, so an
-    edit can only ever preserve access, never loosen it. When it does not
-    exist yet, eyeball is creating a secrets file on the human's behalf, and
-    the umask's usual world-readable default is not eyeball's choice to make
-    silently for them — `0600` is, and a human who wants it more open can
-    chmod once.
+    This holds secrets, so the mode matters as much as the bytes — and it
+    matters from the instant the temp file exists, not just at the end.
+    `tempfile.mkstemp` creates the file `0600` before returning, via
+    `O_CREAT | O_EXCL` with that mode baked into the open call, so there is
+    no window where the secrets are on disk under a wider mode than they
+    end up with. (`Path.write_text` would instead create it at the process
+    umask — typically `0664` — leaving it world-readable-ish for however
+    long it takes the code below to run a `chmod`.) Once the content is
+    written, the mode is relaxed — never tightened — to match the target:
+    when the target already exists, its mode is read and reapplied to the
+    temp file before the replace, so an edit can only ever preserve access,
+    never loosen it. When it does not exist yet, eyeball is creating a
+    secrets file on the human's behalf, and the umask's usual
+    world-readable default is not eyeball's choice to make silently for
+    them — `0600` is, and a human who wants it more open can chmod once.
+    Either way the temp file is never *more* permissive than intended at
+    any point in its life, only ever less.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temp = Path(temp_name)
     try:
-        temp.write_text(text)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
         try:
             mode = stat.S_IMODE(path.stat().st_mode)
         except FileNotFoundError:
