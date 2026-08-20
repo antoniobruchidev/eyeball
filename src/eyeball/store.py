@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
+from .errors import Conflict, NotFound, PermissionDenied, TransitionError, ValidationError
 
 # Re-exported so other modules can annotate a connection parameter without
 # importing sqlite3 themselves — store.py is the only module permitted to.
@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 _PREVIEWS_TABLE = """
 CREATE TABLE IF NOT EXISTS previews (
@@ -53,6 +53,33 @@ CREATE TABLE IF NOT EXISTS previews (
   created_at TEXT NOT NULL,
   UNIQUE(task_id, version)
 )
+"""
+
+_SCREENING_TABLES = """
+CREATE TABLE IF NOT EXISTS screening_batches (
+  id          INTEGER PRIMARY KEY,
+  created_at  TEXT NOT NULL,
+  finished_at TEXT,
+  task_ids    TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  usage       TEXT,
+  cost_usd    REAL,
+  log_path    TEXT
+);
+CREATE TABLE IF NOT EXISTS screenings (
+  id              INTEGER PRIMARY KEY,
+  task_id         INTEGER NOT NULL REFERENCES tasks(id),
+  batch_id        INTEGER NOT NULL REFERENCES screening_batches(id),
+  verdict         TEXT NOT NULL,
+  summary         TEXT NOT NULL,
+  findings        TEXT NOT NULL DEFAULT '[]',
+  preview_version INTEGER,
+  url             TEXT,
+  commit_sha      TEXT,
+  created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_screenings_task  ON screenings(task_id);
+CREATE INDEX IF NOT EXISTS idx_screenings_batch ON screenings(batch_id);
 """
 
 
@@ -149,6 +176,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
                     "ALTER TABLE tasks ADD COLUMN verdict_preview_id INTEGER "
                     "REFERENCES previews(id)"
                 )
+        if version < 3:
+            for statement in _SCREENING_TABLES.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -594,3 +625,213 @@ def previews_for(
     ):
         grouped[row["task_id"]].append(dict(row))
     return grouped
+
+
+SCREENER_VERDICTS = ("looks_right", "looks_wrong", "could_not_check")
+BATCH_RUNNING, BATCH_FINISHED, BATCH_FAILED, BATCH_TIMED_OUT = (
+    "running", "finished", "failed", "timed_out",
+)
+BATCH_STATUSES = (BATCH_RUNNING, BATCH_FINISHED, BATCH_FAILED, BATCH_TIMED_OUT)
+
+
+def _row_to_batch(row: sqlite3.Row) -> dict:
+    batch = dict(row)
+    batch["task_ids"] = json.loads(batch["task_ids"])
+    if batch["usage"] is not None:
+        batch["usage"] = json.loads(batch["usage"])
+    return batch
+
+
+def _row_to_screening(row: sqlite3.Row) -> dict:
+    screening = dict(row)
+    screening["findings"] = json.loads(screening["findings"] or "[]")
+    return screening
+
+
+def _validate_findings(findings: object) -> str:
+    if findings is None:
+        return "[]"
+    if not isinstance(findings, (list, tuple)):
+        raise ValidationError("findings must be a list")
+    cleaned = []
+    for item in findings:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str) \
+                or not item["text"].strip():
+            raise ValidationError(
+                "each finding needs a non-empty 'text'; 'screenshot' is optional"
+            )
+        shot = item.get("screenshot")
+        if shot is not None and not isinstance(shot, str):
+            raise ValidationError("a finding's screenshot must be a filename string")
+        cleaned.append({"text": item["text"].strip(), "screenshot": shot})
+    return json.dumps(cleaned)
+
+
+def create_batch(conn: sqlite3.Connection, task_ids: list[int]) -> dict:
+    if not task_ids:
+        raise ValidationError("a screening batch needs at least one task id")
+    with _writing(conn):
+        row = conn.execute(
+            "SELECT id FROM screening_batches WHERE status = ? LIMIT 1",
+            (BATCH_RUNNING,),
+        ).fetchone()
+        if row is not None:
+            raise Conflict(
+                f"screening batch {row['id']} is still running; "
+                f"one batch at a time"
+            )
+        for task_id in task_ids:
+            task = get_task(conn, task_id)
+            if task["status"] != PENDING:
+                raise ValidationError(
+                    f"task {task_id} is {task['status']!r}; "
+                    f"only pending tasks can be screened"
+                )
+        cur = conn.execute(
+            "INSERT INTO screening_batches (created_at, task_ids, status) "
+            "VALUES (?, ?, ?)",
+            (_now(), json.dumps(list(task_ids)), BATCH_RUNNING),
+        )
+        result = get_batch(conn, cur.lastrowid)
+    return result
+
+
+def get_batch(conn: sqlite3.Connection, batch_id: int) -> dict:
+    row = conn.execute(
+        "SELECT * FROM screening_batches WHERE id = ?", (batch_id,)
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"no screening batch with id {batch_id}")
+    return _row_to_batch(row)
+
+
+def current_batch(conn: sqlite3.Connection) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM screening_batches WHERE status = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (BATCH_RUNNING,),
+    ).fetchone()
+    return _row_to_batch(row) if row else None
+
+
+def finish_batch(
+    conn: sqlite3.Connection,
+    batch_id: int,
+    status: str,
+    usage: dict | None = None,
+    cost_usd: float | None = None,
+    log_path: str | None = None,
+) -> dict:
+    if status not in (BATCH_FINISHED, BATCH_FAILED, BATCH_TIMED_OUT):
+        raise ValidationError(f"cannot finish a batch into {status!r}")
+    with _writing(conn):
+        get_batch(conn, batch_id)
+        conn.execute(
+            "UPDATE screening_batches SET status = ?, finished_at = ?, "
+            "usage = ?, cost_usd = ?, log_path = ? WHERE id = ?",
+            (status, _now(),
+             json.dumps(usage) if usage is not None else None,
+             cost_usd, log_path, batch_id),
+        )
+        result = get_batch(conn, batch_id)
+    return result
+
+
+def record_screening(
+    conn: sqlite3.Connection,
+    *,
+    batch_id: int,
+    task_id: int,
+    verdict: str,
+    summary: str,
+    findings: list[dict] | None = None,
+    preview_version: int | None = None,
+    url: str | None = None,
+) -> dict:
+    """Record one screener report. The ceiling of this function is SCREENED.
+
+    This is the screener's only write path, and it can never produce
+    `passed` — the one guarantee's sibling. `applied` in the returned dict
+    says whether looks_right actually moved the task: a task that changed
+    after the batch was minted keeps the report as evidence, but a
+    looks_right for a version that is no longer current moves nothing.
+    """
+    if verdict not in SCREENER_VERDICTS:
+        raise ValidationError(
+            f"verdict must be one of {SCREENER_VERDICTS}, got {verdict!r}"
+        )
+    summary = _require_text(summary, "summary")
+    findings_json = _validate_findings(findings)
+
+    with _writing(conn):
+        batch = get_batch(conn, batch_id)
+        if batch["status"] != BATCH_RUNNING:
+            raise ValidationError(f"batch {batch_id} is not running")
+        if task_id not in batch["task_ids"]:
+            raise ValidationError(
+                f"task {task_id} is not part of screening batch {batch_id}"
+            )
+        task = get_task(conn, task_id)
+        # Lexical comparison is safe: both are our own UTC isoformat strings.
+        stale = task["updated_at"] > batch["created_at"]
+        applied = (
+            verdict == "looks_right"
+            and task["status"] == PENDING
+            and not stale
+        )
+        now = _now()
+        cur = conn.execute(
+            "INSERT INTO screenings (task_id, batch_id, verdict, summary, "
+            "findings, preview_version, url, commit_sha, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (task_id, batch_id, verdict, summary, findings_json,
+             preview_version, url, task["commit_sha"], now),
+        )
+        if applied:
+            conn.execute(
+                "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
+                (SCREENED, now, task_id),
+            )
+        row = conn.execute(
+            "SELECT * FROM screenings WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
+    result = _row_to_screening(row)
+    result["applied"] = applied
+    return result
+
+
+def get_screening(conn: sqlite3.Connection, screening_id: int) -> dict:
+    row = conn.execute(
+        "SELECT * FROM screenings WHERE id = ?", (screening_id,)
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"no screening with id {screening_id}")
+    return _row_to_screening(row)
+
+
+def screenings_for(
+    conn: sqlite3.Connection, task_ids: list[int]
+) -> dict[int, list[dict]]:
+    """Screening reports for many tasks in one query, oldest first."""
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" * len(task_ids))
+    grouped: dict[int, list[dict]] = {task_id: [] for task_id in task_ids}
+    for row in conn.execute(
+        f"SELECT * FROM screenings WHERE task_id IN ({placeholders}) "
+        f"ORDER BY task_id, id",
+        list(task_ids),
+    ):
+        grouped[row["task_id"]].append(_row_to_screening(row))
+    return grouped
+
+
+def unreported_task_ids(conn: sqlite3.Connection, batch_id: int) -> list[int]:
+    batch = get_batch(conn, batch_id)
+    reported = {
+        r["task_id"]
+        for r in conn.execute(
+            "SELECT task_id FROM screenings WHERE batch_id = ?", (batch_id,)
+        )
+    }
+    return [t for t in batch["task_ids"] if t not in reported]

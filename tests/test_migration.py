@@ -60,7 +60,7 @@ def test_migration_creates_previews_table_and_column(tmp_path):
     assert "previews" in tables
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
     assert "verdict_preview_id" in cols
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
 
 
@@ -91,7 +91,7 @@ def test_migration_is_idempotent(tmp_path):
     store.init_db(db)
     store.init_db(db)
     conn = store.connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     assert conn.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"] == 1
     conn.close()
 
@@ -116,5 +116,21 @@ def test_previews_table_enforces_one_row_per_task_and_version(db_path):
         raise AssertionError("expected a UNIQUE violation on (task_id, version)")
     except sqlite3.IntegrityError:
         pass
+    finally:
+        conn.close()
+
+
+def test_v2_database_gains_screening_tables(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    conn = store.connect(db)
+    try:
+        names = {
+            r["name"] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        assert {"screenings", "screening_batches"} <= names
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     finally:
         conn.close()
