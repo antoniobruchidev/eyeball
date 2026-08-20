@@ -84,3 +84,17 @@ def test_no_result_message_still_produces_a_result():
     assert out["cost_usd"] is None
     assert out["output_tokens"] == 120  # summed from what was seen
     assert meter.output_tokens_so_far == 120
+
+
+def test_a_malformed_task_id_is_dropped_not_raised():
+    """M1: feed()'s stated contract is never-raise — task_id comes straight
+    from the model's own tool_use input, so a junk value there must not
+    kill an otherwise-fine batch. One bad block is dropped; the rest of
+    the stream is still accounted for normally."""
+    meter = metering.Meter()
+    meter.feed(_assistant(100, tool="not-a-number"))
+    meter.feed(_assistant(100, tool=9))
+    meter.feed(_result())
+    out = meter.result()
+    assert meter.reported == [9]
+    assert out["cost_usd"] == 0.42

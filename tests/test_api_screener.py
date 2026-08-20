@@ -132,6 +132,48 @@ def test_shot_route_serves_the_evidence_file(client, eyeball_dir, task):
     assert r.headers["x-content-type-options"] == "nosniff"
 
 
+def test_create_app_recovers_a_stale_running_batch_on_self_construction(
+    eyeball_dir, task
+):
+    """C1: create_app's own self-constructed Screener (the `screener is
+    None` branch — real serve without an injected fake) must settle a
+    batch left `running` by a previous, now-dead process, mirroring how
+    the same branch calls supervisor.adopt(). Otherwise every dispatch
+    against a fresh process 409s forever after a crash."""
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        store.create_batch(conn, [task["id"]])
+    finally:
+        conn.close()
+
+    app = api.create_app(eyeball_dir)
+    body = app.state.screener.status()
+    assert body is None or body.get("status") != "running"
+
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        reports = store.screenings_for(conn, [task["id"]])[task["id"]]
+        assert reports[0]["verdict"] == "could_not_check"
+        batches = conn.execute(
+            "SELECT status FROM screening_batches"
+        ).fetchall()
+        assert all(row["status"] != "running" for row in batches)
+    finally:
+        conn.close()
+
+    # The wedge store.create_batch enforces (409 while a batch is
+    # `running`) is gone — a fresh batch on the same task starts cleanly.
+    # (Not driven through /api/screenings here: that would hand dispatch
+    # to app.state.screener's real, unstubbed claude_cmd and actually try
+    # to spawn a live `claude` process, which this suite must never do.)
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        fresh = store.create_batch(conn, [task["id"]])
+        assert fresh["status"] == "running"
+    finally:
+        conn.close()
+
+
 def test_shot_names_cannot_traverse(client, eyeball_dir, task):
     conn = store.connect(config.db_path(eyeball_dir))
     try:

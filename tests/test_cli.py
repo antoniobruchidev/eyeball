@@ -675,3 +675,71 @@ def test_every_rung_busy_returns_the_configured_pair(monkeypatch):
     finally:
         for sock in busy:
             sock.close()
+
+
+def test_cmd_mcp_screener_dispatches_to_the_scoped_report_server(
+    tmp_path, monkeypatch
+):
+    """I1b: `eyeball mcp --screener <id>` (cli.py's cmd_mcp) is the process
+    a batch's `eyeball_report` mcp server config actually spawns
+    (screener_mcp.batch_dir / Screener._mcp_config). This never got a
+    dispatch test — the Task 11 ledger explicitly promised one "in the
+    final fix wave". Monkeypatches screener_mcp.build_server so nothing
+    real (no FastMCP stdio loop, no live claude) ever runs.
+    """
+    from eyeball import screener_mcp
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    captured = {}
+
+    class _FakeServer:
+        def run(self):
+            captured["ran"] = True
+
+    def _fake_build_server(start, batch_id):
+        captured["start"] = start
+        captured["batch_id"] = batch_id
+        return _FakeServer()
+
+    monkeypatch.setattr(screener_mcp, "build_server", _fake_build_server)
+
+    rc = cli.main(["mcp", "--screener", "7"])
+
+    assert rc == 0
+    assert captured["batch_id"] == 7
+    assert captured["start"] == tmp_path.resolve()
+    assert captured["ran"] is True
+
+
+def test_cmd_mcp_without_screener_still_uses_the_plain_server(
+    tmp_path, monkeypatch
+):
+    """Sibling guard: the `--screener` branch must not swallow the default
+    dispatch — plain `eyeball mcp` still builds mcp_server, not
+    screener_mcp."""
+    from eyeball import mcp_server
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    captured = {}
+
+    class _FakeServer:
+        def run(self):
+            captured["ran"] = True
+
+    def _fake_build_server(start):
+        captured["start"] = start
+        return _FakeServer()
+
+    monkeypatch.setattr(mcp_server, "build_server", _fake_build_server)
+
+    rc = cli.main(["mcp"])
+
+    assert rc == 0
+    assert captured["start"] == tmp_path.resolve()
+    assert captured["ran"] is True

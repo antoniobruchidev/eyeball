@@ -1,6 +1,8 @@
+import asyncio
 import inspect
 from pathlib import Path
 
+import fastmcp
 import pytest
 
 from eyeball import config, screener_mcp, store
@@ -88,8 +90,61 @@ def test_screenshot_names_cannot_traverse(repo):
 
 
 def test_build_server_exposes_exactly_one_tool(repo):
-    import asyncio
-
     server = screener_mcp.build_screener_server(repo, batch_id=1)
     tool_names = {t.name for t in asyncio.run(server.list_tools())}
     assert tool_names == {"report_screening"}
+
+
+def test_report_screening_over_a_real_fastmcp_tool_call(repo):
+    """I1a: everything up to here calls `report_screening` as a plain
+    Python function. A real batch instead drives it through FastMCP's own
+    tool-call path (schema validation, JSON-RPC-shaped dispatch,
+    serialization of the `findings: list[dict]` argument) — the exact
+    path the Task 3 ledger left "unverified: check during manual smoke".
+    `fastmcp.Client` talks to the server in-process, no stdio/subprocess,
+    so this stays inside the suite's never-launch-a-real-process rule."""
+    task, batch = _setup(repo)
+    out = screener_mcp.batch_dir(repo / ".eyeball", batch["id"])
+    out.mkdir(parents=True)
+    (out / "shot-1.png").write_bytes(b"\x89PNG fake")
+
+    server = screener_mcp.build_server(repo, batch["id"])
+
+    async def go():
+        client = fastmcp.Client(server)
+        async with client:
+            return await client.call_tool(
+                "report_screening",
+                {
+                    "task_id": task["id"],
+                    "verdict": "looks_wrong",
+                    "summary": "overlap at narrow widths",
+                    "findings": [
+                        {"text": "overlap at 375px", "screenshot": "shot-1.png"},
+                        {"text": "fine above 768px", "screenshot": None},
+                    ],
+                },
+            )
+
+    result = asyncio.run(go())
+    assert result.is_error is False
+    data = result.data
+    assert data["verdict"] == "looks_wrong"
+    assert data["findings"][0]["screenshot"] == "shot-1.png"
+    assert data["findings"][1]["screenshot"] is None
+
+    # It really landed in the store, and the screenshot really moved off
+    # the batch's scratch dir into the screening's evidence dir — the
+    # same two things the plain-function test already checks, now proven
+    # reachable through the tool-call surface a real batch actually uses.
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        stored = store.get_screening(conn, data["id"])
+        assert stored["verdict"] == "looks_wrong"
+        assert stored["findings"][0]["screenshot"] == "shot-1.png"
+    finally:
+        conn.close()
+    dest = (repo / ".eyeball" / "screenings"
+            / str(task["id"]) / str(data["id"]) / "shot-1.png")
+    assert dest.exists()
+    assert not (out / "shot-1.png").exists()

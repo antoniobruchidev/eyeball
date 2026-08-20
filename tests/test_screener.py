@@ -201,3 +201,71 @@ def test_availability_reports_missing_binaries(repo, monkeypatch):
     out = s.availability()
     assert out["available"] is False
     assert "claude" in out["reason"]
+
+
+def test_recover_settles_a_batch_left_running_by_a_dead_process(repo):
+    """C1: the screener never survives a restart by design, so any batch
+    still `running` when a new Screener is constructed belongs to a
+    process that is gone (crash, SIGKILL, power loss) — recover() must
+    backfill and close it out, or every later start_batch 409s forever."""
+    tasks = _tasks(repo, n=2)
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        stale = store.create_batch(conn, [t["id"] for t in tasks])
+    finally:
+        conn.close()
+
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    s.recover()
+
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        done = store.get_batch(conn, stale["id"])
+        assert done["status"] == store.BATCH_FAILED
+        for t in tasks:
+            reports = store.screenings_for(conn, [t["id"]])[t["id"]]
+            assert len(reports) == 1
+            assert reports[0]["verdict"] == "could_not_check"
+            assert "restart" in reports[0]["summary"] or "ended" in reports[0]["summary"]
+    finally:
+        conn.close()
+
+    # The wedge is gone: a fresh batch on the same (still-pending) tasks
+    # starts and finishes normally.
+    async def go():
+        batch = s.start_batch([t["id"] for t in tasks])
+        await s.wait()
+        return batch
+
+    batch = _run(go())
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        assert store.get_batch(conn, batch["id"])["status"] == store.BATCH_FINISHED
+    finally:
+        conn.close()
+
+
+def test_recover_is_a_no_op_with_no_running_batch(repo):
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    s.recover()  # must not raise when there is nothing to settle
+
+
+def test_dashboard_origins_add_the_actually_bound_non_loopback_host(repo):
+    s = screener_mod.Screener(
+        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
+        host="192.168.1.5",
+    )
+    browser_args = s._mcp_config(batch_id=1)["mcpServers"]["browser"]["args"]
+    joined = " ".join(browser_args)
+    assert "http://192.168.1.5:7317" in joined
+    assert "http://127.0.0.1:7317" in joined
+    assert "http://localhost:7317" in joined
+
+
+def test_dashboard_origins_stay_loopback_for_bind_all_host(repo):
+    s = screener_mod.Screener(
+        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
+        host="0.0.0.0",
+    )
+    origins = s._dashboard_origins()
+    assert origins == "http://127.0.0.1:7317;http://localhost:7317"

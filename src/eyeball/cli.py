@@ -159,7 +159,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # The effective pair, not the configured one: the dashboard builds every
     # preview URL from what this reports, so a fallback that did not reach it
     # would point Open ↗ at whatever else holds the configured port.
-    screener = screener_mod.Screener(eyeball_dir, live_ports=(port, preview_port))
+    screener = screener_mod.Screener(
+        eyeball_dir, live_ports=(port, preview_port), host=args.host
+    )
+    # create_app only calls Screener.recover() on the instance it
+    # self-constructs (mirrors supervisor.adopt()'s own gating); this path
+    # hands create_app an already-built screener, so recovery from a
+    # previous crash has to happen here instead.
+    screener.recover()
     dashboard_app = api.create_app(
         eyeball_dir, live_ports=(port, preview_port), screener=screener
     )
@@ -288,6 +295,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 if isinstance(result, SystemExit):
                     raise result
         finally:
+            # `window_task` is done by every path above (already in `done`
+            # on the browser-close branch, or awaited into `more_done`
+            # after `window.close()` on the others) but nothing has ever
+            # called `.result()`/`.exception()` on it — the same
+            # never-awaited-directly gap `supervisor._finish_start`'s
+            # docstring argues at length would otherwise leave asyncio to
+            # log "Task exception was never retrieved" at GC instead of
+            # here, where a crash inside `window.wait()` is at least
+            # visible bookkeeping. Not re-raised: a window failure isn't
+            # fatal to serve, which is already tearing down.
+            if window_task is not None and not window_task.cancelled():
+                window_task.exception()
             # Still inside the loop that owns it — cmd_serve's own
             # `finally` is sync and runs after this coroutine (and the
             # loop `asyncio.run()` drives it on) is gone.

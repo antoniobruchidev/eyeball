@@ -59,11 +59,13 @@ class Screener:
         live_ports: tuple[int, int] | None = None,
         claude_cmd: list[str] | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        host: str = "127.0.0.1",
     ):
         self.eyeball_dir = Path(eyeball_dir)
         self.live_ports = live_ports
         self.claude_cmd = claude_cmd or ["claude"]
         self.timeout = timeout
+        self.host = host
         self.cdp_endpoint: str | None = None
         self._task: asyncio.Task | None = None
         self._batch: dict | None = None
@@ -126,11 +128,48 @@ class Screener:
             except asyncio.CancelledError:
                 pass
 
+    def recover(self) -> None:
+        """Settle a batch left `running` by a process that no longer exists.
+
+        The screener never survives a restart by design (see the module
+        docstring): nothing re-adopts a running batch the way
+        `supervisor.adopt()` re-adopts services, so any `running` row
+        found here at construction time cannot belong to *this* process —
+        it belongs to one that crashed, was SIGKILLed, or lost power
+        mid-batch. Same backfill-then-close shape as `_settle`, just
+        without a live `_meter` to attach usage to and reusing the log
+        path `_run` would have written to for that batch id.
+        """
+        conn = store.connect(config.db_path(self.eyeball_dir))
+        try:
+            batch = store.current_batch(conn)
+            if batch is None:
+                return
+            batch_id = batch["id"]
+            for task_id in store.unreported_task_ids(conn, batch_id):
+                store.record_screening(
+                    conn, batch_id=batch_id, task_id=task_id,
+                    verdict="could_not_check",
+                    summary="session ended before reporting this task",
+                )
+            log_path = self.eyeball_dir / "logs" / f"screener-{batch_id}.log"
+            store.finish_batch(
+                conn, batch_id, store.BATCH_FAILED, log_path=str(log_path)
+            )
+        finally:
+            conn.close()
+
     # -- assembly -------------------------------------------------------
 
     def _dashboard_origins(self) -> str:
         port = self.live_ports[0] if self.live_ports else 7317
-        return f"http://127.0.0.1:{port};http://localhost:{port}"
+        origins = [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
+        # 0.0.0.0 binds every interface, so there is no single extra host to
+        # name — reaching the dashboard remotely is the explicit choice
+        # `--host 0.0.0.0` makes, and the README already warns about it.
+        if self.host not in ("127.0.0.1", "localhost", "0.0.0.0"):
+            origins.append(f"http://{self.host}:{port}")
+        return ";".join(origins)
 
     def _mcp_config(self, batch_id: int) -> dict:
         out_dir = screener_mcp.batch_dir(self.eyeball_dir, batch_id)

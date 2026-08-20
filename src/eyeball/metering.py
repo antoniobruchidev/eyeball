@@ -59,7 +59,14 @@ class Meter:
                     and block.get("name") == REPORT_TOOL):
                 task_id = (block.get("input") or {}).get("task_id")
                 if task_id is not None:
-                    self.reported.append(int(task_id))
+                    try:
+                        task_id_int = int(task_id)
+                    except (TypeError, ValueError):
+                        # Model-controlled tool input; feed() never raises —
+                        # a malformed task_id here must not kill an
+                        # otherwise-fine batch. Drop this one block.
+                        continue
+                    self.reported.append(task_id_int)
                     key = str(task_id)
                     self._per_task[key] = (
                         self._per_task.get(key, 0) + self._bucket

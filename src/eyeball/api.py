@@ -350,6 +350,7 @@ def create_app(
 
     if screener is None:
         screener = screener_mod.Screener(eyeball_dir, live_ports=live_ports)
+        screener.recover()
     app.state.screener = screener
 
     def with_conn():
