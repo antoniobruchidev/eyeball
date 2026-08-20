@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { groupByFeature, hasPreview, partition, search } from '../lib/queue'
 import { allSelected, prune, toggle, withAll } from '../lib/selection'
-import type { Counts, ScreenerInfo, Task } from '../types'
+import type { Counts, RateLimitInfo, ScreenerInfo, Task } from '../types'
 
 interface Props {
   tasks: Task[]
@@ -26,6 +26,22 @@ function perTaskTitle(usage: Record<string, unknown>): string | null {
     .map(([taskId, pct]) => `~${pct}% #${taskId}`)
   if (usage.overhead_pct != null) parts.push(`~${usage.overhead_pct}% overhead`)
   return parts.length ? parts.join(' · ') : null
+}
+
+/** The session-limit word from the stream: silence while "allowed", a
+ * visible state once the window is filling or full — with the reset time,
+ * the whole of what a headless session is told about the subscription. */
+function LimitBadge({ info }: { info?: RateLimitInfo | null }) {
+  if (!info || info.status === 'allowed') return null
+  const resets = info.resetsAt
+    ? ` · resets ${new Date(info.resetsAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    : ''
+  const label = info.status === 'rejected' ? 'limit reached' : 'limit warning'
+  return (
+    <span className={`screener-limit--${info.status}`}>
+      {' · '}{label} ({info.rateLimitType ?? 'session'}){resets}
+    </span>
+  )
 }
 
 export function QueueRail({
@@ -99,13 +115,19 @@ export function QueueRail({
         <p className="screener-live">
           screening… {screener.batch.done_ids?.length ?? 0}/{screener.batch.task_ids.length}
           {' · '}{screener.batch.tokens_so_far ?? 0} tokens
+          <LimitBadge info={screener.batch.rate_limit} />
         </p>
       )}
       {screener?.batch && screener.batch.status !== 'running' && screener.batch.usage && (
         <p className="screener-last" title={perTaskTitle(screener.batch.usage) ?? undefined}>
-          last run: {String(screener.batch.usage.total_tokens)} tokens
+          {/* spend_tokens is what draws down a subscription window; cache
+              reads are nearly free there and would only inflate the number,
+              so they show dimmed and separate. */}
+          last run: {String(screener.batch.usage.spend_tokens ?? screener.batch.usage.total_tokens)} tokens
+          <span className="screener-cache"> (+{String(screener.batch.usage.cache_read_tokens ?? 0)} cached)</span>
           {screener.batch.cost_usd != null && <> · ${screener.batch.cost_usd.toFixed(2)}</>}
           {' · '}{String(screener.batch.usage.context_fill_pct)}% context
+          <LimitBadge info={(screener.batch.usage.rate_limit ?? null) as RateLimitInfo | null} />
         </p>
       )}
 

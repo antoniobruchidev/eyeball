@@ -38,6 +38,8 @@ export interface Task {
   branch: string | null
   commit_sha: string | null
   files: string[]
+  /** The filing agent's briefing for the automated screener, markdown. */
+  screener_instructions?: string | null
   created_at: string
   updated_at: string
   resolved_at: string | null
@@ -54,12 +56,20 @@ export interface Counts {
   screened: number
 }
 
+export interface RateLimitInfo {
+  /** allowed | allowed_warning | rejected — all a headless session is told. */
+  status: string
+  rateLimitType?: string
+  resetsAt?: number
+}
+
 export interface ScreenerBatch {
   id: number
   status: 'running' | 'finished' | 'failed' | 'timed_out'
   task_ids: number[]
   done_ids?: number[]
   tokens_so_far?: number
+  rate_limit?: RateLimitInfo | null
   created_at: string
   finished_at: string | null
   usage: Record<string, unknown> | null

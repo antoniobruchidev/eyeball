@@ -98,3 +98,35 @@ def test_a_malformed_task_id_is_dropped_not_raised():
     out = meter.result()
     assert meter.reported == [9]
     assert out["cost_usd"] == 0.42
+
+
+def test_rate_limit_events_surface_in_the_result():
+    meter = metering.Meter()
+    meter.feed(json.dumps({
+        "type": "rate_limit_event",
+        "rate_limit_info": {"status": "allowed_warning",
+                            "rateLimitType": "five_hour",
+                            "resetsAt": 1787248200},
+    }))
+    meter.feed(_result())
+    out = meter.result()
+    assert out["rate_limit"]["status"] == "allowed_warning"
+    assert out["rate_limit"]["rateLimitType"] == "five_hour"
+    assert out["rate_limit"]["resetsAt"] == 1787248200
+
+
+def test_spend_tokens_weigh_cache_reads_out():
+    # 860k "total" on a real batch was 806k cache READS — near-free against
+    # subscription limits. The load-bearing spend is output + fresh input +
+    # cache writes; cache reads report separately.
+    meter = metering.Meter()
+    meter.feed(_result())  # usage: in 3000, out 900, read 50_000, new 10_000
+    out = meter.result()
+    assert out["spend_tokens"] == 3000 + 900 + 10_000
+    assert out["cache_read_tokens"] == 50_000
+
+
+def test_no_rate_limit_event_means_none():
+    meter = metering.Meter()
+    meter.feed(_result())
+    assert meter.result()["rate_limit"] is None

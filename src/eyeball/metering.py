@@ -26,6 +26,7 @@ class Meter:
         self._last_context = 0
         self._window = DEFAULT_CONTEXT_WINDOW
         self._result_msg: dict | None = None
+        self.rate_limit: dict | None = None
 
     def feed(self, line: str) -> None:
         try:
@@ -34,7 +35,15 @@ class Meter:
             return
         if not isinstance(event, dict):
             return
-        if event.get("type") == "assistant":
+        if event.get("type") == "rate_limit_event":
+            info = event.get("rate_limit_info")
+            if isinstance(info, dict):
+                # Keep the latest: status flips allowed -> warning -> rejected
+                # as the subscription window fills, and resetsAt says when it
+                # empties. There is no numeric percent in the stream; this is
+                # the whole of what a headless session is told.
+                self.rate_limit = info
+        elif event.get("type") == "assistant":
             self._feed_assistant(event.get("message") or {})
         elif event.get("type") == "result":
             self._result_msg = event
@@ -91,6 +100,11 @@ class Meter:
             "cache_read_tokens": cache_read,
             "cache_creation_tokens": cache_new,
             "total_tokens": input_ + output + cache_read + cache_new,
+            # What actually draws down a subscription window: cache reads
+            # are weighted to nearly nothing there, so they stay out of this
+            # figure and report separately.
+            "spend_tokens": input_ + output + cache_new,
+            "rate_limit": self.rate_limit,
             "cost_usd": final.get("total_cost_usd"),
             "turns": final.get("num_turns"),
             "duration_ms": final.get("duration_ms"),

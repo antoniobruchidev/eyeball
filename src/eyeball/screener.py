@@ -120,6 +120,7 @@ class Screener:
                 **self._batch,
                 "done_ids": list(self._meter.reported),
                 "tokens_so_far": self._meter.output_tokens_so_far,
+                "rate_limit": self._meter.rate_limit,
             }
         return self._last_finished
 
@@ -259,6 +260,11 @@ class Screener:
                 block += f"preview_version: {previews[-1]['version']}\n"
             if task["note"]:
                 block += f"history:\n{task['note']}\n"
+            if task.get("screener_instructions"):
+                block += (
+                    "briefing from the coding agent that filed this task:\n"
+                    f"{task['screener_instructions']}\n"
+                )
             blocks.append(block)
         return "\n".join(blocks)
 

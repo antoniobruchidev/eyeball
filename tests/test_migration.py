@@ -60,7 +60,7 @@ def test_migration_creates_previews_table_and_column(tmp_path):
     assert "previews" in tables
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
     assert "verdict_preview_id" in cols
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
     conn.close()
 
 
@@ -81,6 +81,7 @@ def test_migration_preserves_every_existing_row_byte_for_byte(tmp_path):
 
     # The new column is expected; everything that existed before must be identical.
     assert after.pop("verdict_preview_id") is None
+    assert after.pop("screener_instructions") is None
     assert after == original
 
 
@@ -91,7 +92,7 @@ def test_migration_is_idempotent(tmp_path):
     store.init_db(db)
     store.init_db(db)
     conn = store.connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
     assert conn.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"] == 1
     conn.close()
 
@@ -131,6 +132,6 @@ def test_v2_database_gains_screening_tables(tmp_path):
             )
         }
         assert {"screenings", "screening_batches"} <= names
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
     finally:
         conn.close()

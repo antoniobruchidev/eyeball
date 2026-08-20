@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 _PREVIEWS_TABLE = """
 CREATE TABLE IF NOT EXISTS previews (
@@ -180,6 +180,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
             for statement in _SCREENING_TABLES.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+        if version < 4:
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "screener_instructions" not in columns:
+                # The filing agent's briefing for the screener — written the
+                # way it would brief a subagent, markdown allowed. Separate
+                # from what_to_check, which stays written for the human.
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN screener_instructions TEXT"
+                )
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -221,6 +230,7 @@ def create_task(
     branch: str | None = None,
     commit_sha: str | None = None,
     html: str | None = None,
+    screener_instructions: str | None = None,
 ) -> dict:
     title = _require_text(title, "title")
     path = _require_text(path, "path")
@@ -236,12 +246,13 @@ def create_task(
         cur = conn.execute(
             """
             INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
-                               branch, commit_sha, files, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               branch, commit_sha, files, screener_instructions,
+                               created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title, path, what_to_check, PENDING, feature, priority,
-                branch, commit_sha, files_json, now, now,
+                branch, commit_sha, files_json, screener_instructions, now, now,
             ),
         )
         task_id = cur.lastrowid
@@ -417,7 +428,8 @@ def set_verdict(
     return result
 
 
-_EDITABLE = ("title", "path", "what_to_check", "feature", "priority", "files")
+_EDITABLE = ("title", "path", "what_to_check", "feature", "priority",
+             "files", "screener_instructions")
 
 
 def _append_note(current_note: str | None, entry: str) -> str:

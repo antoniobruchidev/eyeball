@@ -87,7 +87,8 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .screener-live, .screener-last { color: var(--muted); font-size: .8em;
   opacity: .7; margin: 0; padding: 0 16px 10px; }
 
-.stage { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.stage { display: flex; flex-direction: column; min-width: 0;
+  overflow-y: auto; overflow-x: hidden; }
 
 .preview-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .preview-bar { display: flex; align-items: baseline; gap: 12px;
@@ -323,3 +324,9 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .env-key-input { flex: 0 0 34%; }
 .env-value-input { flex: 1; }
 .env-row .link-button { margin-left: 0; }
+
+.task-briefing { margin: 8px 16px; font-size: .85em; }
+.task-briefing pre { white-space: pre-wrap; opacity: .8; margin: 6px 0 0; }
+.screener-cache { opacity: .55; }
+.screener-limit--allowed_warning { color: var(--warn, #b58900); }
+.screener-limit--rejected { color: var(--fail, #dc322f); }

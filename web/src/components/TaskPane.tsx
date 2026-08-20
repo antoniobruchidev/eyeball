@@ -42,6 +42,16 @@ export function TaskPane({ src, task }: Props) {
         </div>
       )}
 
+      {task.screener_instructions && (
+        /* The agent's briefing for the screener — secondary for the human,
+           so it starts collapsed, but visible enough to audit what the
+           screener will be told. */
+        <details className="task-briefing">
+          <summary>screener briefing</summary>
+          <pre>{task.screener_instructions}</pre>
+        </details>
+      )}
+
       {(task.branch || commit) && (
         <p className="task-origin">
           filed on {task.branch ?? 'an unknown branch'}
