@@ -40,6 +40,13 @@ SCREENER_EFFORT = "medium"
 TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
 DASHBOARD_TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
 
+# The bridge: the only two harness tools a screening session holds. It may
+# discover live local Claude sessions and message them — the human's
+# dispatch click is the consent, the meter hard-logs everything sent, and
+# the receiving session's own human sees the messages land. The deny-list
+# below still pins every built-in shut.
+BRIDGE_TOOLS = "ListAgents,SendMessage"
+
 # An allowlist alone does not confine: --allowedTools grants, it never
 # revokes, so whatever the user's own permission settings allow — a Bash
 # allowlist entry, most likely — rides into the screening session with it.
@@ -75,6 +82,20 @@ pre-screen; a human still decides. Do not record verdicts, archive tasks,
 or press buttons in the eyeball dashboard UI — report_screening is your
 only reporting channel, and the server refuses verdicts on your batch's
 tasks anyway.
+
+Live coding-agent sessions may be running on this machine, and you may
+collaborate with them. When a task's page is down and ensure_service
+cannot fix it (no declared service, or its start failed), or you cannot
+judge what_to_check without knowledge of the app: call ListAgents, prefer
+sessions whose name suggests this repo, and introduce yourself with
+SendMessage — "eyeball's screener for <repo>, batch <n>, task #<id>" —
+saying exactly what you need. If a session says it is unrelated,
+disengage; do not message the rest at random. Never wait for a reply:
+send, keep working the batch, and revisit the task before you finish —
+replies arrive between your tool calls. At most a few exchanges per task.
+If no reply comes, report could_not_check saying "asked <session>, no reply before the batch ended".
+Quote any reply you acted on verbatim in that task's report — your reports
+are the only place the human sees what you were told.
 """
 
 
@@ -231,7 +252,7 @@ class Screener:
             *self.claude_cmd, "-p", prompt,
             "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config", cfg_name,
-            "--allowedTools", TOOL_ALLOWLIST,
+            "--allowedTools", TOOL_ALLOWLIST + "," + BRIDGE_TOOLS,
             "--disallowedTools", TOOL_DENYLIST,
             "--model", SCREENER_MODEL,
             "--effort", SCREENER_EFFORT,

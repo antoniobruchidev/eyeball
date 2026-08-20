@@ -266,7 +266,7 @@ def test_command_denies_the_builtin_tools(repo):
         assert tool in denied.split(",")
     # The existing confinement stays intact alongside the denies.
     assert "--strict-mcp-config" in cmd
-    assert cmd[cmd.index("--allowedTools") + 1] == screener_mod.TOOL_ALLOWLIST
+    assert cmd[cmd.index("--allowedTools") + 1] == screener_mod.TOOL_ALLOWLIST + "," + screener_mod.BRIDGE_TOOLS
     # Screening runs on opus at medium effort: enough judgment for "does
     # this look right", without deep-reasoning prices per task.
     assert cmd[cmd.index("--model") + 1] == "opus"
@@ -293,3 +293,29 @@ def test_session_cwd_is_the_batch_evidence_dir(repo):
     assert s._spawn_cwd(batch_id=4) == str(
         screener_mcp.batch_dir(repo / ".eyeball", 4)
     )
+
+
+def test_command_grants_exactly_the_bridge_tools(repo):
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    cmd = s._command("p", "/tmp/cfg.json")
+    allowed = cmd[cmd.index("--allowedTools") + 1]
+    assert allowed == "mcp__browser,mcp__eyeball_report,ListAgents,SendMessage"
+    # The denies are untouched: built-ins stay shut.
+    denied = cmd[cmd.index("--disallowedTools") + 1]
+    for tool in ("Bash", "Edit", "Write", "Read"):
+        assert tool in denied.split(",")
+
+
+def test_prompt_carries_the_bridge_etiquette(repo):
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        task = store.create_task(conn, title="t", path="/p", what_to_check="w")
+        prompt = s._build_prompt(conn, [task["id"]])
+    finally:
+        conn.close()
+    assert "ListAgents" in prompt
+    assert "eyeball's screener for" in prompt      # the introduction format
+    assert "Never wait for a reply" in prompt       # never-block rule
+    assert "no reply before the batch ended" in prompt
+    assert "quote" in prompt.lower()                # quote-what-you-heard
