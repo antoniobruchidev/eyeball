@@ -16,7 +16,8 @@ to ask.
 
 Screening sessions may discover and message live Claude sessions on the
 machine, and receive replies mid-batch — full two-way collaboration, on by
-default, audited structurally on both sides.
+default, with everything the screener sends audited structurally and
+everything it hears audited at the source end.
 
 Decisions already settled:
 
@@ -25,8 +26,8 @@ Decisions already settled:
   the session may answer back into the running batch.
 - **Always on.** The human's dispatch click is the consent, as it is for
   `ensure_service`. No checkbox, no config key.
-- **The audit is structural, not promised.** The runner's stream parser —
-  not the screener — records every exchange verbatim.
+- **The outgoing audit is structural, not promised.** The runner's stream
+  parser — not the screener — records everything sent, verbatim.
 - Targeting happens inside the screener session (etiquette in the prompt),
   because only Claude sessions hold the harness's session-listing tool;
   eyeball's server cannot enumerate sessions and no UI pretends to.
@@ -98,8 +99,9 @@ trust the screener:
 - The log is stored in the batch's `usage` under `"bridge"` and survives
   with the batch row.
 - The dashboard shows it: a collapsible **bridge log** under the rail's
-  last-run line — who was contacted, what was said, what came back. Empty
-  log → nothing renders.
+  last-run line — who was contacted and what was said, with any quoted
+  replies visible in the task reports beside it. Empty log → nothing
+  renders.
 - The other side has its own view for free: cross-session messages are
   visible in the receiving session by design, so that session's human
   sees the screener's asks as they land.
