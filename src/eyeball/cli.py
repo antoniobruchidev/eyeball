@@ -16,6 +16,10 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=None)
     serve.add_argument("--preview-port", type=int, default=None)
     serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument(
+        "--no-window", action="store_true",
+        help="do not open the owned browser window",
+    )
 
     mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
     mcp_parser.add_argument(
@@ -128,7 +132,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     import uvicorn
 
-    from . import api, preview_app
+    from . import api, browserwin, preview_app
+    from . import screener as screener_mod
 
     eyeball_dir = config.require_dir(Path.cwd())
     store.init_db(config.db_path(eyeball_dir))
@@ -154,7 +159,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # The effective pair, not the configured one: the dashboard builds every
     # preview URL from what this reports, so a fallback that did not reach it
     # would point Open ↗ at whatever else holds the configured port.
-    dashboard_app = api.create_app(eyeball_dir, live_ports=(port, preview_port))
+    screener = screener_mod.Screener(eyeball_dir, live_ports=(port, preview_port))
+    dashboard_app = api.create_app(
+        eyeball_dir, live_ports=(port, preview_port), screener=screener
+    )
     dashboard = uvicorn.Server(
         uvicorn.Config(
             dashboard_app,
@@ -186,6 +194,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     print(f"Eyeball dashboard on http://{args.host}:{port}")
     print(f"Previews served on   http://{args.host}:{preview_port}")
 
+    # Launch happens inside run_both, once the server tasks are created:
+    # uvicorn's own bind is faster than Chromium's startup, so the app-mode
+    # window has something to load a beat later. Constructed here (not
+    # launched) so `finally` below always has a `window` to check.
+    window = None
+    if not args.no_window:
+        window = browserwin.BrowserWindow(eyeball_dir / "browser-profile")
+
     async def _serve_catching_exit(server: uvicorn.Server) -> SystemExit | None:
         # uvicorn.Server.startup() calls sys.exit() on a bind failure, i.e.
         # raises SystemExit from inside this coroutine. asyncio.Task treats
@@ -212,20 +228,70 @@ def cmd_serve(args: argparse.Namespace) -> int:
         dashboard_task = asyncio.create_task(_serve_catching_exit(dashboard))
         previews_task = asyncio.create_task(_serve_catching_exit(previews))
         tasks = {dashboard_task, previews_task}
+
+        # Launched here, not earlier: uvicorn's bind is faster than
+        # Chromium's own startup, so the two server tasks above are already
+        # created (and about to be scheduled) by the time the app-mode
+        # window has a URL to load.
+        window_task = None
+        if window is not None:
+            reason = window.launch(f"http://{args.host}:{port}")
+            if reason is None:
+                screener.cdp_endpoint = window.cdp_endpoint
+                window_task = asyncio.create_task(window.wait())
+                tasks.add(window_task)
+            else:
+                print(f"({reason} — open the dashboard URL yourself)")
+
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            # Ask the survivor to shut down gracefully — this is what makes
-            # it take uvicorn's normal Server.shutdown() path (closing its
-            # listening socket) instead of being cancelled out from under
-            # it once we're done here.
-            (dashboard if task is dashboard_task else previews).should_exit = True
+
+        if window_task is not None and window_task in done:
+            # The human closed the owned window. Treat it exactly like
+            # Ctrl+C on the terminal: only the servers this process owns
+            # come down, services stay up, and the still-running notice
+            # still prints on the way out.
+            print("browser window closed — shutting down")
+            dashboard.should_exit = True
+            previews.should_exit = True
+        else:
+            for task in pending:
+                if task is window_task:
+                    continue
+                # Ask the survivor to shut down gracefully — this is what
+                # makes it take uvicorn's normal Server.shutdown() path
+                # (closing its listening socket) instead of being
+                # cancelled out from under it once we're done here.
+                (dashboard if task is dashboard_task else previews).should_exit = True
+            if window_task is not None and window_task in pending:
+                # A server exited on its own (a bind conflict at startup,
+                # or a real SIGINT/SIGTERM — the far more common case,
+                # since a human is much more likely to Ctrl+C the terminal
+                # than to close the window first) while the window was
+                # still open. window.wait() only resolves once the
+                # process actually exits, and nothing else is about to ask
+                # it to — cmd_serve's own window.close() runs only after
+                # this whole coroutine returns — so waiting on it here
+                # unmodified would make serve unkillable exactly the way
+                # the SSE-stream fix above prevents. Close it now instead;
+                # close() is idempotent, so cmd_serve's finally calling it
+                # again on the way out is a harmless backstop, not a
+                # double-close.
+                window.close()
+
         if pending:
             more_done, _ = await asyncio.wait(pending)
             done |= more_done
-        for task in (dashboard_task, previews_task):
-            result = task.result()
-            if isinstance(result, SystemExit):
-                raise result
+
+        try:
+            for task in (dashboard_task, previews_task):
+                result = task.result()
+                if isinstance(result, SystemExit):
+                    raise result
+        finally:
+            # Still inside the loop that owns it — cmd_serve's own
+            # `finally` is sync and runs after this coroutine (and the
+            # loop `asyncio.run()` drives it on) is gone.
+            await screener.aclose()
 
     def _absorb_signal(signum, frame) -> None:
         # Each uvicorn Server wraps its own serve() in capture_signals(),
@@ -287,6 +353,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
+        if window is not None:
+            window.close()
         # adopt() re-verifies every recorded pid, so this reports what is
         # genuinely still up rather than what we once started. This is
         # pure bookkeeping on the way out, though, and adopt() can hit a

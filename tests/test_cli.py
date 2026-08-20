@@ -16,6 +16,26 @@ from eyeball import cli, config, store
 from eyeball import supervisor as sup
 
 
+def _serve_args(*extra: str) -> list[str]:
+    """`cli.main()` args for `serve`, always window-less.
+
+    `eyeball serve` opens a real, visible browser window by default — this
+    suite must never pop one, regardless of whether the machine running it
+    has a display and a browser (most dev boxes and some CI images do).
+    Every test that drives serve, in-process via `cli.main()` or
+    out-of-process as a subprocess (`_serve_argv` below), goes through
+    this so a future serve-invoking test cannot silently regress it. See
+    `test_serve_args_are_always_window_less`.
+    """
+    return ["serve", "--no-window", *extra]
+
+
+def _serve_argv(*extra: str) -> list[str]:
+    """`subprocess.Popen` argv for a real `eyeball serve`, always window-less
+    — see `_serve_args` above."""
+    return [sys.executable, "-m", "eyeball.cli", *_serve_args(*extra)]
+
+
 def _wait_until_listening(port, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -48,11 +68,10 @@ def _run_serve_as_subprocess_and_signal(tmp_path, sig):
     free2.close()
 
     proc = subprocess.Popen(
-        [
-            sys.executable, "-m", "eyeball.cli", "serve",
+        _serve_argv(
             "--port", str(dashboard_port),
             "--preview-port", str(preview_port),
-        ],
+        ),
         cwd=tmp_path,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -125,7 +144,7 @@ def test_serve_reports_a_real_port_conflict(tmp_path, monkeypatch, capsys):
     blocker.listen(1)
     port = blocker.getsockname()[1]
     try:
-        rc = cli.main(["serve", "--port", str(port)])
+        rc = cli.main(_serve_args("--port", str(port)))
     finally:
         blocker.close()
 
@@ -158,8 +177,10 @@ def test_serve_reports_which_port_conflicted(tmp_path, monkeypatch, capsys):
         free.close()
 
         code = cli.main(
-            ["serve", "--port", str(dashboard_port),
-             "--preview-port", str(preview_port)]
+            _serve_args(
+                "--port", str(dashboard_port),
+                "--preview-port", str(preview_port),
+            )
         )
         assert code == 1
         out = capsys.readouterr()
@@ -321,7 +342,7 @@ def test_a_failing_adopt_at_exit_does_not_crash_or_change_the_return_code(
     blocker.listen(1)
     port = blocker.getsockname()[1]
     try:
-        rc = cli.main(["serve", "--port", str(port)])
+        rc = cli.main(_serve_args("--port", str(port)))
     finally:
         blocker.close()
 
@@ -385,11 +406,10 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
 
     dashboard_port, preview_port = _two_free_ports()
     proc = subprocess.Popen(
-        [
-            sys.executable, "-m", "eyeball.cli", "serve",
+        _serve_argv(
             "--port", str(dashboard_port),
             "--preview-port", str(preview_port),
-        ],
+        ),
         cwd=tmp_path,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -430,11 +450,10 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
         # Restart, the way a human relaunching `eyeball serve` would.
         dashboard_port2, preview_port2 = _two_free_ports()
         proc2 = subprocess.Popen(
-            [
-                sys.executable, "-m", "eyeball.cli", "serve",
+            _serve_argv(
                 "--port", str(dashboard_port2),
                 "--preview-port", str(preview_port2),
-            ],
+            ),
             cwd=tmp_path,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -511,11 +530,10 @@ def test_serve_exits_on_a_signal_while_a_dashboard_is_watching(tmp_path, sig):
 
     dashboard_port, preview_port = _two_free_ports()
     proc = subprocess.Popen(
-        [
-            sys.executable, "-m", "eyeball.cli", "serve",
+        _serve_argv(
             "--port", str(dashboard_port),
             "--preview-port", str(preview_port),
-        ],
+        ),
         cwd=tmp_path,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -613,6 +631,33 @@ def test_an_explicit_port_never_wanders(monkeypatch):
         )
     finally:
         held.close()
+
+
+def test_serve_accepts_no_window():
+    parser = cli._build_parser()
+    args = parser.parse_args(["serve", "--no-window"])
+    assert args.no_window is True
+
+
+def test_serve_defaults_window_on():
+    parser = cli._build_parser()
+    args = parser.parse_args(["serve"])
+    assert args.no_window is False
+
+
+def test_serve_args_are_always_window_less():
+    """Suite-safety guard: `eyeball serve` opens a real, visible browser
+    window by default. Every serve-invoking test in this file goes
+    through `_serve_args`/`_serve_argv` rather than building its own argv,
+    specifically so this suite can never pop a window on a machine that
+    happens to have a display and a browser. A future test that reverts
+    to a raw ["serve", ...] list would silently lose that guarantee — this
+    pins the one property that must hold for the helpers themselves.
+    """
+    assert "--no-window" in _serve_args()
+    assert "--no-window" in _serve_args("--port", "1")
+    assert "--no-window" in _serve_argv()
+    assert "--no-window" in _serve_argv("--port", "1")
 
 
 def test_every_rung_busy_returns_the_configured_pair(monkeypatch):
