@@ -64,8 +64,10 @@ tasks below for you to check in a browser — likely the same window they
 are watching — before they look themselves.
 
 Work strictly one task at a time, in the order listed: finish a task and
-report it before touching the next. Open each task's URL in a NEW tab.
-For each task:
+report it before touching the next. The one exception is a task waiting on
+a bridge reply: set it aside unreported, continue with the next task, and
+return to it when the reply arrives or before the batch ends — whichever
+comes first. Open each task's URL in a NEW tab. For each task:
 1. Navigate to the task's URL and check exactly what `what_to_check`
    says — interact with the page as needed.
 2. If the page is down and the repo declares services, call
@@ -90,12 +92,12 @@ judge what_to_check without knowledge of the app: call ListAgents, prefer
 sessions whose name suggests this repo, and introduce yourself with
 SendMessage — "eyeball's screener for <repo>, batch <n>, task #<id>" —
 saying exactly what you need. If a session says it is unrelated,
-disengage; do not message the rest at random. Never wait for a reply:
-send, keep working the batch, and revisit the task before you finish —
-replies arrive between your tool calls. At most a few exchanges per task.
-If no reply comes, report could_not_check saying "asked <session>, no reply before the batch ended".
-Quote any reply you acted on verbatim in that task's report — your reports
-are the only place the human sees what you were told.
+disengage; do not message the rest at random. Send your message and keep
+working the batch: replies arrive between your tool calls. At most a few
+exchanges per task. If no reply comes, report could_not_check saying
+"asked <session>, no reply before the batch ended". Quote any reply you
+acted on verbatim in that task's report — your reports are the only place
+the human sees what you were told.
 """
 
 
@@ -267,8 +269,11 @@ class Screener:
         base = config.load(self.eyeball_dir)["base_url"].rstrip("/")
         return base + task["path"]
 
-    def _build_prompt(self, conn, task_ids: list[int]) -> str:
+    def _build_prompt(self, conn, task_ids: list[int], batch_id: int | None = None) -> str:
         blocks = [PROMPT_HEADER]
+        if batch_id is not None:
+            repo_name = self.eyeball_dir.parent.name
+            blocks.append(f"repo: {repo_name} · batch {batch_id}\n")
         for task_id in task_ids:
             task = store.get_task(conn, task_id)
             previews = store.list_previews(conn, task_id)
@@ -322,7 +327,7 @@ class Screener:
 
             conn = store.connect(config.db_path(self.eyeball_dir))
             try:
-                prompt = self._build_prompt(conn, batch["task_ids"])
+                prompt = self._build_prompt(conn, batch["task_ids"], batch_id=batch_id)
             finally:
                 conn.close()
 

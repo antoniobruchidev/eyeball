@@ -316,6 +316,23 @@ def test_prompt_carries_the_bridge_etiquette(repo):
         conn.close()
     assert "ListAgents" in prompt
     assert "eyeball's screener for" in prompt      # the introduction format
-    assert "Never wait for a reply" in prompt       # never-block rule
+    assert "set it aside unreported" in prompt      # the carve-out for bridge replies
     assert "no reply before the batch ended" in prompt
     assert "quote" in prompt.lower()                # quote-what-you-heard
+
+
+def test_prompt_includes_repo_and_batch_context_when_batch_id_given(repo):
+    tasks = _tasks(repo, n=1)
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        # Without batch_id, context line should not appear
+        prompt_no_batch = s._build_prompt(conn, [t["id"] for t in tasks])
+        assert "repo:" not in prompt_no_batch or "batch" not in prompt_no_batch
+
+        # With batch_id, repo name and batch number should appear
+        prompt_with_batch = s._build_prompt(conn, [t["id"] for t in tasks], batch_id=42)
+        assert repo.name in prompt_with_batch
+        assert "batch 42" in prompt_with_batch
+    finally:
+        conn.close()
