@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fetchDocs } from '../lib/api'
 import { docSrc } from '../lib/queue'
 import type { Config, DocGroup, DocInfo } from '../types'
@@ -16,6 +16,7 @@ const GLYPHS: Record<DocInfo['kind'], string> = {
 export function DocsStrip({ config }: { config: Config }) {
   const [groups, setGroups] = useState<DocGroup[]>([])
   const [open, setOpen] = useState<DocInfo | null>(null)
+  const panel = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     fetchDocs().then(body => setGroups(body.groups)).catch(() => {})
@@ -26,6 +27,17 @@ export function DocsStrip({ config }: { config: Config }) {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(null) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+
+  // Mirrors EnvModal's focus handling: move focus into the panel the
+  // moment it opens, so a keyboard user lands inside the dialog rather
+  // than tabbing out into the page behind it, and give it back to
+  // whichever chip opened the modal once it closes.
+  useEffect(() => {
+    if (!open) return
+    const opener = document.activeElement as HTMLElement | null
+    panel.current?.focus()
+    return () => opener?.focus?.()
   }, [open])
 
   if (!groups.length) return null
@@ -50,6 +62,8 @@ export function DocsStrip({ config }: { config: Config }) {
             role="dialog"
             aria-modal="true"
             aria-label={open.title}
+            tabIndex={-1}
+            ref={panel}
             onClick={event => event.stopPropagation()}
           >
             <div className="modal-head">

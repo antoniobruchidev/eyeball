@@ -50,4 +50,17 @@ describe('DocsStrip', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(document.querySelector('iframe')).toBeNull()
   })
+
+  it('moves focus into the modal on open and restores it to the chip on close', async () => {
+    vi.mocked(fetchDocs).mockResolvedValue({ groups } as never)
+    render(<DocsStrip config={CONFIG} />)
+    await waitFor(() => expect(screen.getByText('one-fact')).toBeTruthy())
+    const chip = screen.getByText('one-fact').closest('button') as HTMLButtonElement
+    chip.focus()
+    fireEvent.click(chip)
+    const modal = document.querySelector('.doc-modal') as HTMLElement
+    await waitFor(() => expect(modal.contains(document.activeElement)).toBe(true))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(document.activeElement).toBe(chip)
+  })
 })

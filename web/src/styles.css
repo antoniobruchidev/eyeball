@@ -27,7 +27,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .app { display: grid; grid-template-columns: 360px 1fr;
   grid-template-rows: auto auto auto 1fr; height: 100vh; }
 
-.header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px;
+.header { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 16px;
   padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: .02em; }
 .base-url-field { display: flex; align-items: baseline; gap: 6px; }
@@ -38,7 +38,14 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .base-url:focus { color: var(--text); border-color: var(--accent); outline: none; }
 .error { color: var(--fail); font-size: 13px; }
 
-.rail { background: var(--bg-rail); border-right: 1px solid var(--line);
+/* Pinned to the last row explicitly: without this, auto-placement puts
+   .rail/.stage into whatever row DocsStrip would have occupied whenever
+   DocsStrip renders null (no docs yet, or none at all) — an *auto* track
+   with nothing else in it, which these overflow:auto boxes then collapse
+   into at height 0 (their automatic minimum size is 0), leaving the real
+   1fr row beneath them unused. Pinning removes the dependency on which
+   optional rows above happen to render this tick. */
+.rail { grid-row: 4; background: var(--bg-rail); border-right: 1px solid var(--line);
   overflow-y: auto; }
 .zone + .zone { border-top: 1px solid var(--line); }
 .zone-head { width: 100%; display: flex; justify-content: space-between;
@@ -87,7 +94,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .screener-live, .screener-last { color: var(--muted); font-size: .8em;
   opacity: .7; margin: 0; padding: 0 16px 10px; }
 
-.stage { display: flex; flex-direction: column; min-width: 0;
+.stage { grid-row: 4; display: flex; flex-direction: column; min-width: 0;
   overflow-y: auto; overflow-x: hidden; }
 
 .preview-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -201,7 +208,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
   color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.55;
   padding: 14px 16px; white-space: pre-wrap; word-break: break-word; }
 
-.services { grid-column: 1 / -1; border-bottom: 1px solid var(--line);
+.services { grid-column: 1 / -1; grid-row: 2; border-bottom: 1px solid var(--line);
   background: var(--bg-rail); max-height: 42vh; overflow-y: auto; }
 .services-head { display: flex; align-items: center; gap: 12px;
   padding: 6px 16px; }
@@ -299,7 +306,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 /* The agent's contract and notebook, one row above the queue. Collapses to
    nothing (no grid item placed) when there are no docs, so an empty auto
    track costs no space. */
-.docs-strip { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center;
+.docs-strip { grid-column: 1 / -1; grid-row: 3; display: flex; gap: 10px; align-items: center;
   padding: 4px 16px; border-bottom: 1px solid var(--line); font-size: .85em;
   overflow-x: auto; }
 .docs-group { display: flex; align-items: center; gap: 6px; flex: none; }
