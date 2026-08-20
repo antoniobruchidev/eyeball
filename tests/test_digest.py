@@ -5,7 +5,7 @@ from eyeball import digest, store
 
 def test_counts_are_zero_filled(conn):
     assert store.counts(conn) == {
-        "pending": 0, "passed": 0, "failed": 0, "archived": 0
+        "pending": 0, "screened": 0, "passed": 0, "failed": 0, "archived": 0
     }
 
 
@@ -55,3 +55,13 @@ def test_render_annotation_resolves_cleanly():
     any runtime introspection) actually needs to succeed."""
     hints = typing.get_type_hints(digest.render)
     assert hints["conn"] is store.Connection
+
+
+def test_digest_counts_screened(conn):
+    t = store.create_task(conn, title="a", path="/a", what_to_check="w")
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("UPDATE tasks SET status = 'screened' WHERE id = ?", (t["id"],))
+    conn.commit()
+    text = digest.render(conn)
+    assert "1 pre-screened by Claude" in text
+    assert "/a" in text  # screened is still outstanding

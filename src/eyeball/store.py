@@ -13,10 +13,11 @@ from .errors import NotFound, PermissionDenied, TransitionError, ValidationError
 Connection = sqlite3.Connection
 
 PENDING = "pending"
+SCREENED = "screened"
 PASSED = "passed"
 FAILED = "failed"
 ARCHIVED = "archived"
-STATUSES = (PENDING, PASSED, FAILED, ARCHIVED)
+STATUSES = (PENDING, SCREENED, PASSED, FAILED, ARCHIVED)
 
 PRIORITIES = ("high", "normal", "low")
 
@@ -229,8 +230,10 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict:
 
 
 _PRIORITY_RANK = "CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END"
-_STATUS_RANK = f"CASE status WHEN '{FAILED}' THEN 0 WHEN '{PENDING}' THEN 1 " \
-               f"WHEN '{PASSED}' THEN 2 ELSE 3 END"
+_STATUS_RANK = (
+    f"CASE status WHEN '{FAILED}' THEN 0 WHEN '{PENDING}' THEN 1 "
+    f"WHEN '{SCREENED}' THEN 2 WHEN '{PASSED}' THEN 3 ELSE 4 END"
+)
 
 
 def list_tasks(
@@ -245,7 +248,7 @@ def list_tasks(
     params: list[object] = []
 
     if status is None:
-        statuses = [FAILED, PENDING]
+        statuses = [FAILED, PENDING, SCREENED]
     elif isinstance(status, str):
         statuses = [status]
     else:
@@ -448,6 +451,10 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
         if not fields:
             return current
 
+        if current["status"] == SCREENED:
+            sets.append("status = ?")
+            params.append(PENDING)
+
         conn.execute(
             f"UPDATE tasks SET {', '.join(sets)}, updated_at = ? WHERE id = ?",
             [*params, _now(), task_id],
@@ -506,7 +513,10 @@ def _insert_preview(conn: sqlite3.Connection, task_id: int, html: str) -> int:
         (task_id, row["v"] + 1, html, _now()),
     )
     conn.execute(
-        "UPDATE tasks SET updated_at = ? WHERE id = ?", (_now(), task_id)
+        "UPDATE tasks SET updated_at = ?, "
+        "status = CASE WHEN status = ? THEN ? ELSE status END "
+        "WHERE id = ?",
+        (_now(), SCREENED, PENDING, task_id),
     )
     return cur.lastrowid
 

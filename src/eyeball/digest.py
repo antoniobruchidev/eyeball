@@ -14,10 +14,13 @@ def render(conn: Connection) -> str:
         return ""
 
     c = store.counts(conn)
-    lines = [
+    headline = (
         f"Eyeball: {c['failed']} FAILED awaiting fix, "
         f"{c['pending']} pending review."
-    ]
+    )
+    if c["screened"]:
+        headline = headline[:-1] + f", {c['screened']} pre-screened by Claude."
+    lines = [headline]
     for task in tasks[:MAX_LINES]:
         line = f"  #{task['id']} {task['path']}  \"{task['title']}\""
         if task["status"] == store.FAILED and task["note"]:
