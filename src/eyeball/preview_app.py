@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import config, docsources, mdrender, store
+from . import config, docsources, mdrender, remoteauth, store
 from .errors import NotFound
 
 # A hostname we are willing to echo back inside a response header: a DNS name
@@ -92,7 +92,10 @@ def build_csp(dashboard_port: int, host_header: str | None = None) -> str:
 
 
 def create_preview_app(
-    eyeball_dir: Path, dashboard_port: int, home: Path | None = None
+    eyeball_dir: Path,
+    dashboard_port: int,
+    home: Path | None = None,
+    remote_token: str | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -120,6 +123,12 @@ def create_preview_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    if remote_token is not None:
+        # Outermost lock: added after every other middleware so remote
+        # requests meet it first. None means the layer does not exist —
+        # loopback-only deployments are byte-identical to before.
+        app.add_middleware(remoteauth.RemoteAuthMiddleware, token=remote_token)
 
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound):

@@ -153,3 +153,30 @@ def test_middleware_rejects_empty_token():
         remoteauth.RemoteAuthMiddleware(_never_called_inner, token="")
     with pytest.raises(ValueError):
         remoteauth.RemoteAuthMiddleware(_never_called_inner, token=None)
+
+
+def test_dashboard_app_guards_remote_when_token_given(tmp_path):
+    from eyeball import api, config, store
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    client = TestClient(api.create_app(d, remote_token="sekret"),
+                        follow_redirects=False)
+    assert client.get("/api/tasks").status_code == 303
+    client.get("/login", params={"token": "sekret"})
+    assert client.get("/api/tasks").status_code == 200
+
+
+def test_preview_app_guards_remote_when_token_given(tmp_path):
+    from eyeball import preview_app, config, store
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    client = TestClient(
+        preview_app.create_preview_app(d, dashboard_port=7317,
+                                       remote_token="sekret"),
+        follow_redirects=False)
+    assert client.get("/p/1").status_code == 303
+    client.get("/login", params={"token": "sekret"})
+    # Authenticated: now the ordinary 404 for a missing preview.
+    assert client.get("/p/1").status_code == 404

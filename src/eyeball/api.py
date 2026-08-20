@@ -25,6 +25,7 @@ from . import (
     config,
     docsources,
     envfile,
+    remoteauth,
     screener as screener_mod,
     services as services_mod,
     store,
@@ -339,12 +340,18 @@ def create_app(
     live_ports=None,
     screener=None,
     home: Path | None = None,
+    remote_token: str | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     doc_home = home
     app = FastAPI(title="Eyeball Tracker")
     app.add_middleware(_NosniffMiddleware)
+    if remote_token is not None:
+        # Outermost lock: added after every other middleware so remote
+        # requests meet it first. None means the layer does not exist —
+        # loopback-only deployments are byte-identical to before.
+        app.add_middleware(remoteauth.RemoteAuthMiddleware, token=remote_token)
 
     # Injectable for the same reason `_event_stream`'s poll interval is:
     # the tests for these routes are about guards and status codes, and

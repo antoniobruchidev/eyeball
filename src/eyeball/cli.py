@@ -35,6 +35,10 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _is_loopback(host: str) -> bool:
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def cmd_digest(_: argparse.Namespace) -> int:
     """Never fails. A broken tracker must not break session startup."""
     try:
@@ -171,8 +175,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # hands create_app an already-built screener, so recovery from a
     # previous crash has to happen here instead.
     screener.recover()
+
+    remote_token = None
+    if not _is_loopback(args.host):
+        from . import remoteauth
+        remote_token = remoteauth.load_or_create_token(eyeball_dir)
+
     dashboard_app = api.create_app(
-        eyeball_dir, live_ports=(port, preview_port), screener=screener
+        eyeball_dir,
+        live_ports=(port, preview_port),
+        screener=screener,
+        remote_token=remote_token,
     )
     dashboard = uvicorn.Server(
         uvicorn.Config(
@@ -195,7 +208,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     previews = uvicorn.Server(
         uvicorn.Config(
-            preview_app.create_preview_app(eyeball_dir, dashboard_port=port),
+            preview_app.create_preview_app(
+                eyeball_dir, dashboard_port=port, remote_token=remote_token
+            ),
             host=args.host,
             port=preview_port,
             log_level="warning",
@@ -204,6 +219,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     print(f"Eyeball dashboard on http://{args.host}:{port}")
     print(f"Previews served on   http://{args.host}:{preview_port}")
+    if remote_token is not None:
+        print(
+            f"remote login:        "
+            f"http://{args.host}:{port}/login?token={remote_token}"
+        )
 
     # Launch happens inside run_both, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode

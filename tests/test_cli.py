@@ -751,3 +751,11 @@ def test_mcp_accepts_dashboard_port():
     parser = cli._build_parser()
     args = parser.parse_args(["mcp", "--screener", "4", "--dashboard-port", "7317"])
     assert args.dashboard_port == 7317
+
+
+def test_is_loopback_host():
+    assert cli._is_loopback("127.0.0.1")
+    assert cli._is_loopback("localhost")
+    assert cli._is_loopback("::1")
+    assert not cli._is_loopback("0.0.0.0")
+    assert not cli._is_loopback("100.64.0.7")
