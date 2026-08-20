@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
+import { DocsStrip } from './components/DocsStrip'
 import { FlashToast } from './components/FlashToast'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
@@ -297,6 +298,8 @@ export default function App() {
         error={servicesError}
         onChanged={refreshServices}
       />
+
+      {config && <DocsStrip config={config} />}
 
       <QueueRail
         tasks={tasks}

@@ -25,7 +25,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
   font: 15px/1.5 system-ui, sans-serif; }
 
 .app { display: grid; grid-template-columns: 360px 1fr;
-  grid-template-rows: auto auto 1fr; height: 100vh; }
+  grid-template-rows: auto auto auto 1fr; height: 100vh; }
 
 .header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px;
   padding: 10px 16px; border-bottom: 1px solid var(--line); }
@@ -295,6 +295,26 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .task-origin { color: var(--muted); font-size: 12px; margin: 0; }
 
 .service-env { margin-left: 0; font-size: 12px; white-space: nowrap; }
+
+/* The agent's contract and notebook, one row above the queue. Collapses to
+   nothing (no grid item placed) when there are no docs, so an empty auto
+   track costs no space. */
+.docs-strip { grid-column: 1 / -1; display: flex; gap: 10px; align-items: center;
+  padding: 4px 16px; border-bottom: 1px solid var(--line); font-size: .85em;
+  overflow-x: auto; }
+.docs-group { display: flex; align-items: center; gap: 6px; flex: none; }
+.docs-scope { color: var(--muted); text-transform: uppercase;
+  font-size: .85em; letter-spacing: .06em; }
+.docs-chip { background: none; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--muted); font: inherit; font-size: .9em; padding: 2px 9px;
+  cursor: pointer; white-space: nowrap; }
+.docs-chip:hover { color: var(--text); border-color: var(--muted); }
+
+.doc-modal { width: min(820px, 92vw); height: min(80vh, 900px); max-height: none;
+  display: flex; flex-direction: column; overflow: hidden; }
+.doc-modal .modal-head { flex: none; }
+.doc-frame { flex: 1; width: 100%; margin-top: 10px; border: none;
+  background: #fff; }
 
 .modal-backdrop { position: fixed; inset: 0; background: #000000a8;
   display: flex; align-items: center; justify-content: center; z-index: 10; }

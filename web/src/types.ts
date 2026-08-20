@@ -155,3 +155,16 @@ export interface EnvFile {
   revision: string
   entries: EnvEntry[]
 }
+
+export interface DocInfo {
+  id: string
+  kind: 'claude_md' | 'memory_index' | 'memory'
+  title: string
+  description: string
+  mtime: number
+}
+
+export interface DocGroup {
+  scope: string
+  docs: DocInfo[]
+}

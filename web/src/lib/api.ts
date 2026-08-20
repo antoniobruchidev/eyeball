@@ -1,4 +1,4 @@
-import type { Config, Counts, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
+import type { Config, Counts, DocGroup, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
  *
@@ -109,6 +109,15 @@ export function getPreviewSource(taskId: number, version: number) {
     if (!r.ok) throw new Error('could not load the document')
     return r.text()
   })
+}
+
+/** The agent's contract and notebook — CLAUDE.md files and memory entries —
+ * grouped by the scope (repo, or a service) they belong to. Guarded like
+ * every other dashboard route: a cross-origin page cannot send the header. */
+export function fetchDocs() {
+  return json<{ groups: DocGroup[] }>(
+    fetch('/api/docs', { headers: DASHBOARD_HEADERS }),
+  )
 }
 
 export function getConfig() {

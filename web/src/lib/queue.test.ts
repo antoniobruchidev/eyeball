@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { frameSrc, groupByFeature, hasPreview, latestVersion, nextSelection, partition, search } from './queue'
+import { docSrc, frameSrc, groupByFeature, hasPreview, latestVersion, nextSelection, partition, search } from './queue'
 import type { Config, Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
@@ -170,6 +170,14 @@ describe('frameSrc', () => {
   it('keeps using base_url hostname for normal tasks regardless of hostname parameter', () => {
     expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, '127.0.0.1'))
       .toBe('http://localhost:3000/cart')
+  })
+})
+
+describe('docSrc', () => {
+  it('points at the preview origin by explicit hostname', () => {
+    const config = { base_url: 'http://x', port: 7317, preview_port: 7318 }
+    expect(docSrc(config, '127.0.0.1', 'abc123'))
+      .toBe('http://127.0.0.1:7318/doc/abc123')
   })
 })
 

@@ -104,3 +104,9 @@ export function frameSrc(
   }
   return config.base_url.replace(/\/$/, '') + task.path
 }
+
+/** The preview-origin URL for a rendered doc. `hostname` is explicit for
+ * the same ::1-vs-127.0.0.1 reason `frameSrc` documents above. */
+export function docSrc(config: Config, hostname: string, id: string): string {
+  return `http://${hostname}:${config.preview_port}/doc/${id}`
+}
