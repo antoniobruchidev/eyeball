@@ -1,0 +1,102 @@
+import os
+import stat
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from eyeball import remoteauth
+
+
+@pytest.fixture
+def eyeball_dir(tmp_path):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    return d
+
+
+def test_token_created_0600_and_reused(eyeball_dir):
+    token = remoteauth.load_or_create_token(eyeball_dir)
+    assert len(token) >= 32
+    path = eyeball_dir / "remote_token"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert remoteauth.load_or_create_token(eyeball_dir) == token
+
+
+def test_deleting_the_file_rotates(eyeball_dir):
+    first = remoteauth.load_or_create_token(eyeball_dir)
+    (eyeball_dir / "remote_token").unlink()
+    assert remoteauth.load_or_create_token(eyeball_dir) != first
+
+
+def _app(token="sekret"):
+    inner = FastAPI()
+
+    @inner.get("/api/thing")
+    def thing():
+        return {"ok": True}
+
+    @inner.get("/")
+    def index():
+        return {"home": True}
+
+    inner.add_middleware(remoteauth.RemoteAuthMiddleware, token=token)
+    return inner
+
+
+# TestClient's synthetic client address is "testclient" — non-loopback,
+# which is exactly the path these tests need to exercise.
+
+def test_remote_get_without_cookie_redirects_to_login():
+    client = TestClient(_app(), follow_redirects=False)
+    r = client.get("/api/thing")
+    assert r.status_code == 303
+    assert r.headers["location"] == "/login"
+
+
+def test_remote_non_get_without_cookie_is_401():
+    client = TestClient(_app(), follow_redirects=False)
+    assert client.post("/api/thing").status_code == 401
+
+
+def test_login_url_token_sets_cookie_and_redirects():
+    client = TestClient(_app(), follow_redirects=False)
+    r = client.get("/login", params={"token": "sekret"})
+    assert r.status_code == 303
+    assert r.headers["location"] == "/"
+    cookie = r.headers["set-cookie"]
+    assert "eyeball_remote=" in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=Lax" in cookie
+    # The cookie now opens every door.
+    assert client.get("/api/thing").status_code == 200
+
+
+def test_login_page_and_form_post():
+    client = TestClient(_app(), follow_redirects=False)
+    page = client.get("/login")
+    assert page.status_code == 200
+    assert "<form" in page.text
+    r = client.post("/login", data={"token": "sekret"})
+    assert r.status_code == 303
+    assert client.get("/").status_code == 200
+
+
+def test_wrong_token_refused_without_oracle():
+    client = TestClient(_app(), follow_redirects=False)
+    r = client.get("/login", params={"token": "wrong"})
+    assert r.status_code == 403
+    assert "sekret" not in r.text
+    assert client.post("/login", data={"token": "wrong"}).status_code == 403
+    assert client.get("/api/thing").status_code == 303
+
+
+def test_bad_cookie_is_refused():
+    client = TestClient(_app(), follow_redirects=False)
+    client.cookies.set("eyeball_remote", "forged")
+    assert client.get("/api/thing", follow_redirects=False).status_code == 303
+
+
+def test_loopback_passes_untouched():
+    client = TestClient(_app(), client=("127.0.0.1", 999))
+    assert client.get("/api/thing").status_code == 200
