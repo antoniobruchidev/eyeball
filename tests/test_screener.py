@@ -1,0 +1,156 @@
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from eyeball import config, screener as screener_mod, store
+
+STUB = [sys.executable, str(Path(__file__).parent / "fake_claude.py")]
+SRC = str(Path(__file__).parent.parent / "src")
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    (tmp_path / ".eyeball").mkdir()
+    store.init_db(config.db_path(tmp_path / ".eyeball"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EYEBALL_SRC", SRC)
+    return tmp_path
+
+
+def _tasks(repo, n=2):
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        return [
+            store.create_task(conn, title=f"t{i}", path=f"/p{i}",
+                              what_to_check="w")
+            for i in range(n)
+        ]
+    finally:
+        conn.close()
+
+
+def _run(coro):
+    # This suite treats ResourceWarning as an error, and each test spins up
+    # its own loop to run one async batch — leaving it unclosed leaks the
+    # loop's self-pipe (and, once a subprocess has run on it, the child
+    # watcher's sockets), which the GC flags at teardown.
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def test_a_batch_runs_reports_and_finishes(repo):
+    tasks = _tasks(repo)
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+
+    async def go():
+        batch = s.start_batch([t["id"] for t in tasks])
+        await s.wait()          # test hook: await the running batch task
+        return batch
+
+    batch = _run(go())
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        done = store.get_batch(conn, batch["id"])
+        assert done["status"] == store.BATCH_FINISHED
+        assert done["cost_usd"] == 0.05
+        assert done["usage"]["output_tokens"] == 100
+        for t in tasks:
+            assert store.get_task(conn, t["id"])["status"] == store.SCREENED
+    finally:
+        conn.close()
+
+
+def test_unreported_tasks_are_backfilled(repo, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "reports_first_only")
+    tasks = _tasks(repo)
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+
+    async def go():
+        batch = s.start_batch([t["id"] for t in tasks])
+        await s.wait()
+        return batch
+
+    batch = _run(go())
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        reports = store.screenings_for(conn, [tasks[1]["id"]])[tasks[1]["id"]]
+        assert reports[0]["verdict"] == "could_not_check"
+        assert "session ended before reporting" in reports[0]["summary"]
+    finally:
+        conn.close()
+
+
+def test_timeout_kills_and_records_timed_out(repo, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "hang")
+    tasks = _tasks(repo, n=1)
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB, timeout=0.5)
+
+    async def go():
+        batch = s.start_batch([tasks[0]["id"]])
+        await s.wait()
+        return batch
+
+    batch = _run(go())
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        assert store.get_batch(conn, batch["id"])["status"] == store.BATCH_TIMED_OUT
+        assert store.unreported_task_ids(conn, batch["id"]) == []
+    finally:
+        conn.close()
+
+
+def test_mcp_config_blocks_the_dashboard_origin_headless(repo):
+    s = screener_mod.Screener(
+        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
+    )
+    cfg = s._mcp_config(batch_id=1)
+    browser_args = cfg["mcpServers"]["browser"]["args"]
+    joined = " ".join(browser_args)
+    assert "--isolated" in browser_args
+    assert "--blocked-origins" in browser_args
+    assert "http://127.0.0.1:7317" in joined
+    assert "http://localhost:7317" in joined
+    assert "7318" not in joined.replace("7317", "")  # preview origin reachable
+
+
+def test_mcp_config_attaches_to_cdp_when_window_is_up(repo):
+    s = screener_mod.Screener(
+        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
+    )
+    s.cdp_endpoint = "http://127.0.0.1:9229"
+    browser_args = s._mcp_config(batch_id=1)["mcpServers"]["browser"]["args"]
+    assert "--cdp-endpoint" in browser_args
+    assert "--isolated" not in browser_args
+    assert "--blocked-origins" in browser_args
+
+
+def test_prompt_names_every_task_and_the_report_contract(repo):
+    tasks = _tasks(repo)
+    s = screener_mod.Screener(
+        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
+    )
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        prompt = s._build_prompt(conn, [t["id"] for t in tasks])
+    finally:
+        conn.close()
+    for t in tasks:
+        assert f"task {t['id']}" in prompt
+        assert t["what_to_check"] in prompt
+    assert "report_screening" in prompt
+    assert "could_not_check" in prompt
+
+
+def test_availability_reports_missing_binaries(repo, monkeypatch):
+    monkeypatch.setattr(screener_mod.shutil, "which", lambda _: None)
+    s = screener_mod.Screener(repo / ".eyeball")
+    out = s.availability()
+    assert out["available"] is False
+    assert "claude" in out["reason"]

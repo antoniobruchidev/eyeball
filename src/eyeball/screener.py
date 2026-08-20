@@ -1,0 +1,280 @@
+"""The screener runner: one human-clicked batch, one claude session, one browser.
+
+A sibling of supervisor.Supervisor and injectable into create_app the same
+way. Unlike services, a screener session is eyeball's own ephemeral job:
+serve shutting down kills it, nothing re-adopts it, and an interrupted
+batch is settled by backfilling could_not_check.
+
+The session's confinement is structural, not prompted: its MCP config names
+exactly two servers (the browser and the batch-scoped report tool), the
+tool allowlist covers only those, and --strict-mcp-config keeps anything
+else from leaking in. The browser is blocked from the dashboard's own
+origin in both modes — a page-driving screener could otherwise click Pass
+in the UI, and the header guard is no defence against the dashboard's own
+JS.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import signal
+import sys
+import tempfile
+from pathlib import Path
+
+from . import config, metering, screener_mcp, store
+from .errors import Conflict, ValidationError
+
+DEFAULT_TIMEOUT = 600.0
+TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
+DASHBOARD_TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
+
+PROMPT_HEADER = """\
+You are a screening agent for the eyeball tracker. A human selected the
+tasks below for you to check in a browser before they look themselves.
+
+For EACH task, in order:
+1. Open the task's URL with your browser tools and check exactly what
+   `what_to_check` says — interact with the page as needed.
+2. Take a screenshot of anything you cite as evidence.
+3. Call report_screening(task_id=..., verdict=..., summary=..., findings=...).
+
+Verdicts: looks_right (it does what the task says), looks_wrong (it
+observably does not — say what you saw), could_not_check (you could not
+reach or judge it — say why). Report EVERY task, even ones you could not
+check: could_not_check with the reason beats silence. Your ceiling is a
+pre-screen; a human still decides. Never navigate to the eyeball dashboard
+itself.
+"""
+
+
+class Screener:
+    def __init__(
+        self,
+        eyeball_dir: Path,
+        *,
+        live_ports: tuple[int, int] | None = None,
+        claude_cmd: list[str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+    ):
+        self.eyeball_dir = Path(eyeball_dir)
+        self.live_ports = live_ports
+        self.claude_cmd = claude_cmd or ["claude"]
+        self.timeout = timeout
+        self.cdp_endpoint: str | None = None
+        self._task: asyncio.Task | None = None
+        self._batch: dict | None = None
+        self._meter: metering.Meter | None = None
+        self._proc: asyncio.subprocess.Process | None = None
+        self._last_finished: dict | None = None
+
+    # -- surface the API reads ------------------------------------------
+
+    def availability(self) -> dict:
+        missing = [
+            name for name, cmd in (
+                ("claude", self.claude_cmd[0]), ("npx", "npx"),
+            )
+            if shutil.which(cmd) is None
+        ]
+        if missing:
+            return {
+                "available": False,
+                "reason": f"{' and '.join(missing)} not found on PATH",
+            }
+        return {"available": True, "reason": None}
+
+    def status(self) -> dict | None:
+        if self._batch is not None and self._meter is not None:
+            return {
+                **self._batch,
+                "done_ids": list(self._meter.reported),
+                "tokens_so_far": self._meter.output_tokens_so_far,
+            }
+        return self._last_finished
+
+    def fingerprint(self) -> str:
+        return json.dumps(self.status(), sort_keys=True, default=str)
+
+    def start_batch(self, task_ids: list[int]) -> dict:
+        if self._task is not None and not self._task.done():
+            raise Conflict("a screening batch is already running")
+        conn = store.connect(config.db_path(self.eyeball_dir))
+        try:
+            batch = store.create_batch(conn, task_ids)
+        finally:
+            conn.close()
+        self._batch = batch
+        self._meter = metering.Meter()
+        self._task = asyncio.get_running_loop().create_task(self._run(batch))
+        return batch
+
+    async def wait(self) -> None:
+        """Test hook: await the running batch, if any."""
+        if self._task is not None:
+            await self._task
+
+    async def aclose(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._kill()
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+
+    # -- assembly -------------------------------------------------------
+
+    def _dashboard_origins(self) -> str:
+        port = self.live_ports[0] if self.live_ports else 7317
+        return f"http://127.0.0.1:{port};http://localhost:{port}"
+
+    def _mcp_config(self, batch_id: int) -> dict:
+        out_dir = screener_mcp.batch_dir(self.eyeball_dir, batch_id)
+        browser_args = ["-y", "@playwright/mcp@latest",
+                        "--output-dir", str(out_dir),
+                        "--blocked-origins", self._dashboard_origins()]
+        if self.cdp_endpoint:
+            browser_args += ["--cdp-endpoint", self.cdp_endpoint]
+        else:
+            browser_args += ["--isolated", "--headless"]
+        return {
+            "mcpServers": {
+                "browser": {"command": "npx", "args": browser_args},
+                "eyeball_report": {
+                    "command": sys.executable,
+                    "args": ["-m", "eyeball", "mcp",
+                             "--screener", str(batch_id)],
+                    "cwd": str(self.eyeball_dir.parent),
+                },
+            }
+        }
+
+    def _resolved_url(self, conn, task: dict) -> str:
+        previews = store.list_previews(conn, task["id"])
+        if previews:
+            port = self.live_ports[1] if self.live_ports else 7318
+            version = previews[-1]["version"]
+            return f"http://127.0.0.1:{port}/p/{task['id']}/{version}"
+        base = config.load(self.eyeball_dir)["base_url"].rstrip("/")
+        return base + task["path"]
+
+    def _build_prompt(self, conn, task_ids: list[int]) -> str:
+        blocks = [PROMPT_HEADER]
+        for task_id in task_ids:
+            task = store.get_task(conn, task_id)
+            previews = store.list_previews(conn, task_id)
+            block = (
+                f"## task {task['id']}: {task['title']}\n"
+                f"url: {self._resolved_url(conn, task)}\n"
+                f"what_to_check: {task['what_to_check']}\n"
+            )
+            if previews:
+                block += f"preview_version: {previews[-1]['version']}\n"
+            if task["note"]:
+                block += f"history:\n{task['note']}\n"
+            blocks.append(block)
+        return "\n".join(blocks)
+
+    # -- the run --------------------------------------------------------
+
+    def _kill(self) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            try:
+                os.killpg(os.getpgid(self._proc.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    async def _run(self, batch: dict) -> None:
+        batch_id = batch["id"]
+        logs_dir = self.eyeball_dir / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        log_path = logs_dir / f"screener-{batch_id}.log"
+        screener_mcp.batch_dir(self.eyeball_dir, batch_id).mkdir(
+            parents=True, exist_ok=True
+        )
+
+        conn = store.connect(config.db_path(self.eyeball_dir))
+        try:
+            prompt = self._build_prompt(conn, batch["task_ids"])
+        finally:
+            conn.close()
+
+        cfg_fd, cfg_name = tempfile.mkstemp(suffix=".json", prefix="eyeball-mcp-")
+        with os.fdopen(cfg_fd, "w") as handle:
+            json.dump(self._mcp_config(batch_id), handle)
+
+        status = store.BATCH_FAILED
+        try:
+            with open(log_path, "ab") as log:
+                self._proc = await asyncio.create_subprocess_exec(
+                    *self.claude_cmd, "-p", prompt,
+                    "--output-format", "stream-json", "--verbose",
+                    "--strict-mcp-config", "--mcp-config", cfg_name,
+                    "--allowedTools", TOOL_ALLOWLIST,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=log,
+                    cwd=str(self.eyeball_dir.parent),
+                    start_new_session=True,
+                )
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self.timeout
+                try:
+                    while True:
+                        remaining = deadline - loop.time()
+                        if remaining <= 0:
+                            raise asyncio.TimeoutError
+                        line = await asyncio.wait_for(
+                            self._proc.stdout.readline(), timeout=remaining
+                        )
+                        if not line:
+                            break
+                        log.write(line)
+                        self._meter.feed(line.decode("utf-8", "replace"))
+                    await asyncio.wait_for(
+                        self._proc.wait(),
+                        timeout=max(deadline - loop.time(), 1.0),
+                    )
+                    status = (
+                        store.BATCH_FINISHED
+                        if self._proc.returncode == 0
+                        else store.BATCH_FAILED
+                    )
+                except asyncio.TimeoutError:
+                    self._kill()
+                    await self._proc.wait()
+                    status = store.BATCH_TIMED_OUT
+        except Exception:
+            # A spawn the kernel refused, an unwritable log dir. The batch
+            # still gets settled below; the log carries what there is.
+            self._kill()
+            status = store.BATCH_FAILED
+        finally:
+            os.unlink(cfg_name)
+            self._settle(batch_id, status, str(log_path))
+            self._proc = None
+            self._batch = None
+
+    def _settle(self, batch_id: int, status: str, log_path: str) -> None:
+        """Backfill unreported tasks, then close the batch out. Sync and
+        idempotent-ish: called exactly once, from _run's finally."""
+        conn = store.connect(config.db_path(self.eyeball_dir))
+        try:
+            for task_id in store.unreported_task_ids(conn, batch_id):
+                store.record_screening(
+                    conn, batch_id=batch_id, task_id=task_id,
+                    verdict="could_not_check",
+                    summary="session ended before reporting this task",
+                )
+            self._last_finished = store.finish_batch(
+                conn, batch_id, status,
+                usage=self._meter.result() if self._meter else None,
+                cost_usd=(self._meter.result().get("cost_usd")
+                          if self._meter else None),
+                log_path=log_path,
+            )
+        finally:
+            conn.close()
