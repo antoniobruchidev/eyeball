@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { QueueRail } from './QueueRail'
 import type { Counts, Task } from '../types'
 
-const counts: Counts = { pending: 2, passed: 0, failed: 0, archived: 0 }
+const counts: Counts = { pending: 2, passed: 0, failed: 0, archived: 0, screened: 0 }
 
 function task(over: Partial<Task> = {}): Task {
   return {
@@ -11,7 +11,7 @@ function task(over: Partial<Task> = {}): Task {
     status: 'pending', note: null, feature: null, priority: 'normal',
     branch: null, commit_sha: null, files: [],
     created_at: '', updated_at: '', resolved_at: null,
-    previews: [], verdict_preview_id: null,
+    previews: [], verdict_preview_id: null, screenings: [],
     ...over,
   }
 }

@@ -18,7 +18,7 @@ const ALL_ACTIVE = 'pending,failed,passed'
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [counts, setCounts] = useState<Counts>({
-    pending: 0, passed: 0, failed: 0, archived: 0,
+    pending: 0, passed: 0, failed: 0, archived: 0, screened: 0,
   })
   const [config, setConfig] = useState<Config | null>(null)
   // What the field holds and what we believe the server holds. Refs rather

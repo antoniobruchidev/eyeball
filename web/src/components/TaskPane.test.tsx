@@ -9,7 +9,7 @@ function task(over: Partial<Task> = {}): Task {
     status: 'pending', note: null, feature: null, priority: 'normal',
     branch: 'main', commit_sha: 'abcdef1234567890', files: [],
     created_at: '', updated_at: '', resolved_at: null,
-    previews: [], verdict_preview_id: null,
+    previews: [], verdict_preview_id: null, screenings: [],
     ...over,
   }
 }

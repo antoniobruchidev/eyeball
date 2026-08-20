@@ -1,4 +1,4 @@
-import type { Config, Counts, EnvFile, Service, Task } from '../types'
+import type { Config, Counts, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
  *
@@ -65,6 +65,32 @@ export function archive(id: number, reason: string) {
       body: JSON.stringify({ reason }),
     }),
   )
+}
+
+export function fetchScreener() {
+  return json<ScreenerInfo>(fetch('/api/screener'))
+}
+
+export function startScreenings(taskIds: number[]) {
+  return json<ScreenerBatch>(
+    fetch('/api/screenings', {
+      method: 'POST',
+      headers: DASHBOARD_HEADERS,
+      body: JSON.stringify({ task_ids: taskIds }),
+    }),
+  )
+}
+
+/** Evidence images live behind the dashboard header, which an <img src>
+ * cannot send — so they travel as blobs. Callers own revoking the URL. */
+export function fetchScreeningShot(screeningId: number, name: string) {
+  return fetch(
+    `/api/screenings/${screeningId}/shot/${encodeURIComponent(name)}`,
+    { headers: DASHBOARD_HEADERS },
+  ).then(async r => {
+    if (!r.ok) throw new Error('could not load the screenshot')
+    return URL.createObjectURL(await r.blob())
+  })
 }
 
 /** The raw document for the Source view, read from the dashboard's own
@@ -192,15 +218,17 @@ export function deleteEnvKey({ name, revision, key }: {
 
 /** Subscribe to server-pushed change notifications. Returns an unsubscribe fn.
  *
- * Two event names on one stream: `tasks` when the queue moves, `services`
- * when a service's status does. One EventSource, because the server pushes
- * both off the same tick. */
+ * Three event names on one stream: `tasks` when the queue moves, `services`
+ * when a service's status does, `screener` when a screening batch updates.
+ * One EventSource, because the server pushes all off the same tick. */
 export function subscribe(handlers: {
   tasks?: () => void
   services?: () => void
+  screener?: () => void
 }): () => void {
   const source = new EventSource('/api/events')
   if (handlers.tasks) source.addEventListener('tasks', handlers.tasks)
   if (handlers.services) source.addEventListener('services', handlers.services)
+  if (handlers.screener) source.addEventListener('screener', handlers.screener)
   return () => source.close()
 }

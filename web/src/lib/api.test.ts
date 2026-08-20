@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchEnv, setVerdict } from './api'
+import { fetchEnv, setVerdict, startScreenings } from './api'
 
 /** Capture one fetch call. The module talks to the network and nothing else,
  * so a stubbed global is the whole harness it needs. */
@@ -37,6 +37,18 @@ describe('setVerdict', () => {
   it('identifies itself as the dashboard', async () => {
     const calls = stubFetch()
     await setVerdict(7, 'pass', undefined, 2)
+    const headers = calls[0].init.headers as Record<string, string>
+    expect(headers['x-eyeball-dashboard']).toBe('1')
+  })
+})
+
+describe('startScreenings', () => {
+  it('posts ids with the dashboard header', async () => {
+    const calls = stubFetch()
+    await startScreenings([1, 2])
+    expect(calls[0].url).toBe('/api/screenings')
+    expect(calls[0].init.method).toBe('POST')
+    expect(bodyOf(calls[0])).toEqual({ task_ids: [1, 2] })
     const headers = calls[0].init.headers as Record<string, string>
     expect(headers['x-eyeball-dashboard']).toBe('1')
   })

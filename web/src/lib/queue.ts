@@ -10,6 +10,7 @@ export function partition(tasks: Task[]) {
   return {
     failed: tasks.filter(t => t.status === 'failed'),
     pending: tasks.filter(t => t.status === 'pending'),
+    screened: tasks.filter(t => t.status === 'screened'),
     passed: tasks.filter(t => t.status === 'passed'),
   }
 }

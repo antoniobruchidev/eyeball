@@ -1,10 +1,28 @@
-export type Status = 'pending' | 'passed' | 'failed' | 'archived'
+export type Status = 'pending' | 'passed' | 'failed' | 'archived' | 'screened'
 export type Priority = 'high' | 'normal' | 'low'
 
 export interface Preview {
   id: number
   task_id: number
   version: number
+  created_at: string
+}
+
+export interface Finding {
+  text: string
+  screenshot: string | null
+}
+
+export interface Screening {
+  id: number
+  task_id: number
+  batch_id: number
+  verdict: 'looks_right' | 'looks_wrong' | 'could_not_check'
+  summary: string
+  findings: Finding[]
+  preview_version: number | null
+  url: string | null
+  commit_sha: string | null
   created_at: string
 }
 
@@ -25,6 +43,7 @@ export interface Task {
   resolved_at: string | null
   previews: Preview[]
   verdict_preview_id: number | null
+  screenings: Screening[]
 }
 
 export interface Counts {
@@ -32,6 +51,25 @@ export interface Counts {
   passed: number
   failed: number
   archived: number
+  screened: number
+}
+
+export interface ScreenerBatch {
+  id: number
+  status: 'running' | 'finished' | 'failed' | 'timed_out'
+  task_ids: number[]
+  done_ids?: number[]
+  tokens_so_far?: number
+  created_at: string
+  finished_at: string | null
+  usage: Record<string, unknown> | null
+  cost_usd: number | null
+}
+
+export interface ScreenerInfo {
+  available: boolean
+  reason: string | null
+  batch: ScreenerBatch | null
 }
 
 export interface Config {

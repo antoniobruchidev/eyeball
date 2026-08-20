@@ -6,7 +6,7 @@ const mk = (id: number, over: Partial<Task> = {}): Task => ({
   id, title: `t${id}`, path: '/p', what_to_check: 'w', status: 'pending',
   note: null, feature: null, priority: 'normal', branch: null,
   commit_sha: null, files: [], created_at: '', updated_at: '',
-  resolved_at: null, previews: [], verdict_preview_id: null, ...over,
+  resolved_at: null, previews: [], verdict_preview_id: null, screenings: [], ...over,
 })
 
 describe('partition', () => {
@@ -26,6 +26,17 @@ describe('partition', () => {
   it('preserves server order', () => {
     const out = partition([mk(9), mk(3), mk(5)])
     expect(out.pending.map(t => t.id)).toEqual([9, 3, 5])
+  })
+
+  it('partition buckets screened separately', () => {
+    const tasks = [
+      { id: 1, status: 'pending' },
+      { id: 2, status: 'screened' },
+      { id: 3, status: 'passed' },
+    ] as Task[]
+    const zones = partition(tasks)
+    expect(zones.screened.map(t => t.id)).toEqual([2])
+    expect(zones.pending.map(t => t.id)).toEqual([1])
   })
 })
 
