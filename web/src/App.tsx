@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
+import { FlashToast } from './components/FlashToast'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { ServicesStrip } from './components/ServicesStrip'
@@ -7,6 +8,7 @@ import { TaskPane } from './components/TaskPane'
 import { VerdictPanel } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
+import type { Flash, FlashKind } from './lib/flash'
 import { frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import type { Config, Counts, Service, Task } from './types'
 import './styles.css'
@@ -40,6 +42,8 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
+  const [flash, setFlash] = useState<Flash | null>(null)
+  const flashSeq = useRef(0)
   const [services, setServices] = useState<Service[]>([])
   const [servicesError, setServicesError] = useState<string | null>(null)
 
@@ -155,6 +159,19 @@ export default function App() {
     // Refs, so this attaches once instead of on every keystroke.
   }, [adoptServerConfig])
 
+  const announce = useCallback((kind: FlashKind, title: string) => {
+    flashSeq.current += 1
+    setFlash({ id: flashSeq.current, kind, title })
+  }, [])
+
+  // Keyed on the id rather than on the object so a second verdict restarts
+  // the clock instead of inheriting the remains of the first one's.
+  useEffect(() => {
+    if (!flash) return
+    const timer = setTimeout(() => setFlash(null), 2800)
+    return () => clearTimeout(timer)
+  }, [flash])
+
   const noteRef = useRef<HTMLTextAreaElement>(null)
 
   const pending = tasks.filter(t => t.status === 'pending')
@@ -169,21 +186,28 @@ export default function App() {
   const handleVerdict = useCallback(
     async (verdict: 'pass' | 'fail', note?: string) => {
       if (selectedId === null) return
+      const title = selected?.title ?? 'task'
       await api.setVerdict(selectedId, verdict, note, displayedVersion)
+      // After the request, never before: a verdict the server rejected is
+      // one the panel reports as an error, and two contradictory answers to
+      // one click is worse feedback than none.
+      announce(verdict, title)
       advancing.current = true
       await refresh()
     },
-    [selectedId, displayedVersion, refresh],
+    [selectedId, selected, displayedVersion, refresh, announce],
   )
 
   const handleArchive = useCallback(
     async (reason: string) => {
       if (selectedId === null) return
+      const title = selected?.title ?? 'task'
       await api.archive(selectedId, reason)
+      announce('archive', title)
       advancing.current = true
       await refresh()
     },
-    [selectedId, refresh],
+    [selectedId, selected, refresh, announce],
   )
 
   useEffect(() => {
@@ -235,6 +259,7 @@ export default function App() {
           />
         )}
         {error && <span className="error">{error}</span>}
+        {flash && <FlashToast key={flash.id} flash={flash} />}
       </header>
 
       <ServicesStrip

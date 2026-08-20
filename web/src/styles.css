@@ -6,6 +6,16 @@
   --muted: #8b8b97;
   --accent: #d99a4e;
   --fail: #a85248;
+  /* The verdict pair. --fail stays the muted brick the rail and the error
+     text already use; --fail-strong is the same red lifted to where it can
+     be read as a label on a dark tint, so the two verdict buttons carry
+     equal weight instead of one shouting over the other. */
+  --fail-strong: #e0796d;
+  --pass: #6cbf7f;
+  --pass-tint: rgba(108, 191, 127, .12);
+  --pass-edge: rgba(108, 191, 127, .42);
+  --fail-tint: rgba(224, 121, 109, .12);
+  --fail-edge: rgba(224, 121, 109, .42);
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
 }
 
@@ -111,9 +121,39 @@ body { margin: 0; background: var(--bg); color: var(--text);
   border-radius: 4px; color: var(--text); font: inherit; font-size: 14px;
   padding: 7px 18px; cursor: pointer; text-decoration: none; }
 .button:hover { border-color: var(--muted); }
-.button--pass:hover { border-color: var(--accent); color: var(--accent); }
-.button--fail:hover { border-color: var(--fail); color: var(--fail); }
+/* Green passes, red fails — visible at rest, not only under the cursor.
+   These read as a verdict pair from across the room, which is the point:
+   the two buttons that change a task's state should never look like the
+   neutral .button that opens an archive prompt. */
+.button--pass { background: var(--pass-tint); border-color: var(--pass-edge);
+  color: var(--pass); font-weight: 500; }
+.button--fail { background: var(--fail-tint); border-color: var(--fail-edge);
+  color: var(--fail-strong); font-weight: 500; }
+.button--pass:hover:not(:disabled) { border-color: var(--pass);
+  background: rgba(108, 191, 127, .22); }
+.button--fail:hover:not(:disabled) { border-color: var(--fail-strong);
+  background: rgba(224, 121, 109, .22); }
 .button:disabled { opacity: .5; cursor: default; }
+
+/* Confirmation for a verdict. Pinned to the header because the panel that
+   holds the buttons is unmounted by the very click being confirmed when the
+   last pending task clears. pointer-events stays off so it can never eat a
+   click aimed at the header underneath. */
+.flash { position: fixed; top: 8px; right: 20px; z-index: 30;
+  display: flex; align-items: baseline; gap: 8px; pointer-events: none;
+  background: var(--bg-rail); border: 1px solid var(--line); border-radius: 6px;
+  box-shadow: 0 6px 20px #00000080;
+  font-size: 13px; padding: 7px 13px; max-width: 46ch;
+  animation: flash-in .16s ease-out; }
+.flash-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flash-mark { font-size: 14px; }
+.flash-zone { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.flash--pass { border-color: var(--pass-edge); color: var(--pass); }
+.flash--fail { border-color: var(--fail-edge); color: var(--fail-strong); }
+.flash--archive { color: var(--muted); }
+
+@keyframes flash-in { from { opacity: 0; transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
 
 .stage-empty { display: flex; align-items: center; justify-content: center;
   flex: 1; color: var(--muted); }
