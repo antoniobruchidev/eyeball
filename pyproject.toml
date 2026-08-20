@@ -7,6 +7,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
     "fastmcp>=2.0",
+    "markdown-it-py>=3.0",
 ]
 
 [project.scripts]
