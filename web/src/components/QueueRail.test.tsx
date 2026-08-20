@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 import { QueueRail } from './QueueRail'
-import type { Counts, Task } from '../types'
+import type { Counts, ScreenerInfo, Task } from '../types'
 
 const counts: Counts = { pending: 2, passed: 0, failed: 0, archived: 0, screened: 0 }
 
@@ -24,7 +25,10 @@ const preview = (over: Partial<Task> = {}) => task({
 
 function render(tasks: Task[]) {
   return renderToStaticMarkup(
-    <QueueRail tasks={tasks} counts={counts} selectedId={null} onSelect={() => {}} />,
+    <QueueRail
+      tasks={tasks} counts={counts} selectedId={null} onSelect={() => {}}
+      screener={null} onScreen={() => {}}
+    />,
   )
 }
 
@@ -46,5 +50,92 @@ describe('QueueRail', () => {
     const markup = render([task()])
     expect(markup).toContain('/cart')
     expect(markup).not.toContain('>preview<')
+  })
+})
+
+function screenerTask(id: number, status = 'pending'): Task {
+  return task({
+    id, title: `t${id}`, path: `/p${id}`, status: status as Task['status'],
+  })
+}
+
+const IDLE: ScreenerInfo = { available: true, reason: null, batch: null }
+const SCREENER_COUNTS = { pending: 2, passed: 0, failed: 0, archived: 0, screened: 0 }
+
+function renderRail(over: Partial<Parameters<typeof QueueRail>[0]> = {}) {
+  const onScreen = vi.fn()
+  rtlRender(
+    <QueueRail
+      tasks={[screenerTask(1), screenerTask(2)]} counts={SCREENER_COUNTS}
+      selectedId={null} onSelect={() => {}}
+      screener={IDLE} onScreen={onScreen}
+      {...over}
+    />,
+  )
+  return onScreen
+}
+
+describe('screening selection', () => {
+  it('shows the button only once something is ticked', () => {
+    renderRail()
+    expect(screen.queryByText(/Eyeball with Claude/)).toBeNull()
+    fireEvent.click(screen.getByLabelText('select task 1'))
+    expect(screen.getByText('Eyeball with Claude (1)')).toBeTruthy()
+  })
+
+  it('select-all ticks every pending task and dispatches them', () => {
+    const onScreen = renderRail()
+    fireEvent.click(screen.getByLabelText('select all pending tasks'))
+    fireEvent.click(screen.getByText('Eyeball with Claude (2)'))
+    expect(onScreen).toHaveBeenCalledWith([1, 2])
+  })
+
+  it('ticking a checkbox does not select the task row', () => {
+    const onSelect = vi.fn()
+    rtlRender(
+      <QueueRail tasks={[screenerTask(1)]} counts={SCREENER_COUNTS} selectedId={null}
+        onSelect={onSelect} screener={IDLE} onScreen={() => {}} />,
+    )
+    fireEvent.click(screen.getByLabelText('select task 1'))
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('a running batch disables the button and marks in-flight rows', () => {
+    renderRail({
+      screener: {
+        available: true, reason: null,
+        batch: {
+          id: 1, status: 'running', task_ids: [1, 2], done_ids: [1],
+          tokens_so_far: 1234, created_at: '', finished_at: null,
+          usage: null, cost_usd: null,
+        },
+      },
+    })
+    fireEvent.click(screen.getByLabelText('select task 1'))
+    const button = screen.getByText(/Eyeball with Claude/) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(screen.getByText(/screening… 1\/2/)).toBeTruthy()
+  })
+
+  it('an unavailable screener explains itself', () => {
+    renderRail({
+      screener: { available: false, reason: 'claude not found on PATH', batch: null },
+    })
+    fireEvent.click(screen.getByLabelText('select task 1'))
+    const button = screen.getByText(/Eyeball with Claude/) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(button.title).toContain('claude not found')
+  })
+
+  it('screened tasks get their own zone', () => {
+    rtlRender(
+      <QueueRail
+        tasks={[screenerTask(1), screenerTask(2, 'screened')]}
+        counts={{ ...SCREENER_COUNTS, pending: 1, screened: 1 }}
+        selectedId={null} onSelect={() => {}}
+        screener={IDLE} onScreen={() => {}}
+      />,
+    )
+    expect(screen.getByText('Screened by Claude')).toBeTruthy()
   })
 })

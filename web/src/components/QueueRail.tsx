@@ -1,26 +1,106 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { groupByFeature, hasPreview, partition, search } from '../lib/queue'
-import type { Counts, Task } from '../types'
+import { allSelected, prune, toggle, withAll } from '../lib/selection'
+import type { Counts, ScreenerInfo, Task } from '../types'
 
 interface Props {
   tasks: Task[]
   counts: Counts
   selectedId: number | null
   onSelect: (id: number) => void
+  screener: ScreenerInfo | null
+  onScreen: (ids: number[]) => Promise<void> | void
 }
 
-export function QueueRail({ tasks, counts, selectedId, onSelect }: Props) {
+export function QueueRail({
+  tasks, counts, selectedId, onSelect, screener, onScreen,
+}: Props) {
   const zones = partition(tasks)
   const [showFailed, setShowFailed] = useState(false)
   const [showPassed, setShowPassed] = useState(false)
+  const [showScreened, setShowScreened] = useState(true)
   const [query, setQuery] = useState('')
   const found = search(zones.passed, query)
 
+  // A `Set<number>` rather than an id list: toggling one task must not
+  // reorder or rebuild the rest. Pruned against the pending ids on every
+  // render (not in an effect) so a queue refresh that moves a task off
+  // pending — verdicted elsewhere, or picked up by an agent — drops it from
+  // the selection before it can be dispatched in a batch the server no
+  // longer recognises.
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const pendingIds = zones.pending.map(t => t.id)
+  const selection = prune(picked, pendingIds)
+
+  const batch = screener?.batch ?? null
+  const done = new Set(batch?.done_ids ?? [])
+  const running = batch && batch.status === 'running'
+    ? new Set(batch.task_ids.filter(id => !done.has(id)))
+    : new Set<number>()
+
   return (
     <nav className="rail">
-      <Zone title="Needs your eyes" count={counts.pending} open>
-        <Groups tasks={zones.pending} selectedId={selectedId} onSelect={onSelect} />
+      <Zone
+        title="Needs your eyes"
+        count={counts.pending}
+        open
+        headerExtra={
+          <input
+            type="checkbox"
+            aria-label="select all pending tasks"
+            checked={allSelected(selection, pendingIds)}
+            onChange={e => setPicked(withAll(selection, pendingIds, e.target.checked))}
+            onClick={e => e.stopPropagation()}
+          />
+        }
+      >
+        <Groups
+          tasks={zones.pending}
+          selectedId={selectedId}
+          onSelect={onSelect}
+          selection={selection}
+          onToggle={id => setPicked(toggle(selection, id))}
+          running={running}
+        />
+      </Zone>
+
+      {selection.size > 0 && screener && (
+        <div className="screener-controls">
+          <button
+            className="button"
+            disabled={!screener.available || screener.batch?.status === 'running'}
+            title={screener.reason ?? undefined}
+            onClick={() => {
+              void onScreen([...selection].sort((a, b) => a - b))
+              setPicked(new Set())
+            }}
+          >
+            Eyeball with Claude ({selection.size})
+          </button>
+        </div>
+      )}
+      {screener?.batch?.status === 'running' && (
+        <p className="screener-live">
+          screening… {screener.batch.done_ids?.length ?? 0}/{screener.batch.task_ids.length}
+          {' · '}{screener.batch.tokens_so_far ?? 0} tokens
+        </p>
+      )}
+      {screener?.batch && screener.batch.status !== 'running' && screener.batch.usage && (
+        <p className="screener-last">
+          last run: {String(screener.batch.usage.total_tokens)} tokens
+          {screener.batch.cost_usd != null && <> · ${screener.batch.cost_usd.toFixed(2)}</>}
+          {' · '}{String(screener.batch.usage.context_fill_pct)}% context
+        </p>
+      )}
+
+      <Zone
+        title="Screened by Claude"
+        count={counts.screened}
+        open={showScreened}
+        onToggle={() => setShowScreened(v => !v)}
+      >
+        <Groups tasks={zones.screened} selectedId={selectedId} onSelect={onSelect} />
       </Zone>
 
       <Zone
@@ -63,20 +143,34 @@ function Zone(props: {
   count: number
   open: boolean
   onToggle?: () => void
+  headerExtra?: ReactNode
   children: ReactNode
 }) {
   return (
     <section className="zone">
-      <button className="zone-head" onClick={props.onToggle} disabled={!props.onToggle}>
-        <span>{props.title}</span>
-        <span className="zone-count">{props.count}</span>
-      </button>
+      <div className="zone-head-row">
+        <button className="zone-head" onClick={props.onToggle} disabled={!props.onToggle}>
+          <span>{props.title}</span>
+          <span className="zone-count">{props.count}</span>
+        </button>
+        {props.headerExtra}
+      </div>
       {props.open && props.children}
     </section>
   )
 }
 
-function Groups({ tasks, selectedId, onSelect }: Omit<Props, 'counts'>) {
+interface GroupsProps {
+  tasks: Task[]
+  selectedId: number | null
+  onSelect: (id: number) => void
+  /** Present only for the pending zone: the other zones show no checkboxes. */
+  selection?: Set<number>
+  onToggle?: (id: number) => void
+  running?: Set<number>
+}
+
+function Groups({ tasks, selectedId, onSelect, selection, onToggle, running }: GroupsProps) {
   if (!tasks.length) return <p className="zone-empty">Nothing here.</p>
   return (
     <>
@@ -84,34 +178,48 @@ function Groups({ tasks, selectedId, onSelect }: Omit<Props, 'counts'>) {
         <div key={group.feature ?? '__none__'} className="group">
           {group.feature && <h3 className="group-head">{group.feature}</h3>}
           <ul>
-            {group.tasks.map(task => (
-              <li key={task.id}>
-                <button
-                  className={
-                    'task' +
-                    (task.id === selectedId ? ' task--selected' : '') +
-                    (task.status === 'failed' ? ' task--failed' : '')
-                  }
-                  onClick={() => onSelect(task.id)}
-                >
-                  {hasPreview(task) ? (
-                    /* A preview has no route, and the placeholder its `path`
-                       carries used to render in the slot meant for one — so it
-                       read as a broken path rather than as a different kind of
-                       item. The chip says what it is instead. */
-                    <span className="task-titleline">
-                      <span className="task-title">{task.title}</span>
-                      <span className="task-badge">preview</span>
-                    </span>
-                  ) : (
-                    <>
-                      <span className="task-title">{task.title}</span>
-                      <code className="task-path">{task.path}</code>
-                    </>
+            {group.tasks.map(task => {
+              const inFlight = running?.has(task.id) ?? false
+              return (
+                <li key={task.id} className="task-row">
+                  {selection && onToggle && (
+                    <input
+                      type="checkbox"
+                      aria-label={`select task ${task.id}`}
+                      checked={selection.has(task.id)}
+                      onChange={() => onToggle(task.id)}
+                      onClick={e => e.stopPropagation()}
+                    />
                   )}
-                </button>
-              </li>
-            ))}
+                  <button
+                    className={
+                      'task' +
+                      (task.id === selectedId ? ' task--selected' : '') +
+                      (task.status === 'failed' ? ' task--failed' : '') +
+                      (inFlight ? ' task--screening' : '')
+                    }
+                    onClick={() => onSelect(task.id)}
+                  >
+                    {hasPreview(task) ? (
+                      /* A preview has no route, and the placeholder its `path`
+                         carries used to render in the slot meant for one — so it
+                         read as a broken path rather than as a different kind of
+                         item. The chip says what it is instead. */
+                      <span className="task-titleline">
+                        <span className="task-title">{task.title}</span>
+                        <span className="task-badge">preview</span>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="task-title">{task.title}</span>
+                        <code className="task-path">{task.path}</code>
+                      </>
+                    )}
+                    {inFlight && <span className="task-badge">⏳</span>}
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         </div>
       ))}

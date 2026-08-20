@@ -273,6 +273,8 @@ export default function App() {
         counts={counts}
         selectedId={selectedId}
         onSelect={setSelectedId}
+        screener={null}
+        onScreen={() => {}}
       />
 
       <main className="stage">
