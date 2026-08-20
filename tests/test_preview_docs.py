@@ -1,3 +1,4 @@
+import os
 import subprocess
 
 import pytest
@@ -59,3 +60,18 @@ def test_unknown_or_deleted_doc_404s(repo, home, client):
     doc = docsources.discover(repo / ".eyeball", home=home)[0]["docs"][0]
     (repo / "CLAUDE.md").unlink()
     assert client.get(f"/doc/{doc['id']}").status_code == 404
+
+
+def test_unreadable_doc_404s_without_leaking_its_path(repo, home, client):
+    path = repo / "CLAUDE.md"
+    path.write_text("# x")
+    doc = docsources.discover(repo / ".eyeball", home=home)[0]["docs"][0]
+    os.chmod(path, 0o000)
+    try:
+        if os.access(path, os.R_OK):
+            pytest.skip("running as a user that ignores file permissions (e.g. root)")
+        r = client.get(f"/doc/{doc['id']}")
+        assert r.status_code == 404
+        assert str(path) not in r.text
+    finally:
+        os.chmod(path, 0o644)

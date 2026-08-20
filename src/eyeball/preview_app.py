@@ -153,7 +153,7 @@ def create_preview_app(
         try:
             text = Path(found["path"]).read_text(encoding="utf-8")
         except OSError as exc:
-            raise NotFound(f"could not read the doc: {exc}") from exc
+            raise NotFound(f"could not read the doc {doc_id!r}") from exc
 
         siblings = {}
         for entry in found["group"]["docs"]:
