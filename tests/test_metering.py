@@ -1,0 +1,86 @@
+import json
+
+from eyeball import metering
+
+
+def _assistant(output_tokens, input_tokens=1000, cache_read=0, tool=None):
+    content = [{"type": "text", "text": "…"}]
+    if tool is not None:
+        content.append({
+            "type": "tool_use", "name": metering.REPORT_TOOL,
+            "input": {"task_id": tool},
+        })
+    return json.dumps({
+        "type": "assistant",
+        "message": {
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read_input_tokens": cache_read,
+                "cache_creation_input_tokens": 0,
+            },
+            "content": content,
+        },
+    })
+
+
+def _result(cost=0.42, window=200_000):
+    return json.dumps({
+        "type": "result", "subtype": "success",
+        "total_cost_usd": cost, "num_turns": 4, "duration_ms": 61_000,
+        "usage": {
+            "input_tokens": 3000, "output_tokens": 900,
+            "cache_read_input_tokens": 50_000,
+            "cache_creation_input_tokens": 10_000,
+        },
+        "modelUsage": {"claude-opus-5": {"contextWindow": window}},
+    })
+
+
+def test_totals_come_from_the_result_message():
+    meter = metering.Meter()
+    for line in (_assistant(300), _assistant(300, tool=7), _result()):
+        meter.feed(line)
+    out = meter.result()
+    assert out["output_tokens"] == 900
+    assert out["cost_usd"] == 0.42
+    assert out["total_tokens"] == 3000 + 900 + 50_000 + 10_000
+    assert out["duration_ms"] == 61_000
+
+
+def test_context_fill_uses_the_last_assistant_context():
+    meter = metering.Meter()
+    meter.feed(_assistant(10, input_tokens=2000, cache_read=98_000))
+    meter.feed(_result(window=200_000))
+    assert meter.result()["context_fill_pct"] == 50.0
+
+
+def test_turns_attribute_to_the_task_reported_at_their_end():
+    meter = metering.Meter()
+    meter.feed(_assistant(100))
+    meter.feed(_assistant(100, tool=7))    # 200 to task 7
+    meter.feed(_assistant(600, tool=9))    # 600 to task 9
+    meter.feed(_assistant(200))            # trailing -> overhead
+    meter.feed(_result())
+    out = meter.result()
+    assert out["per_task_pct"]["7"] == 20.0
+    assert out["per_task_pct"]["9"] == 60.0
+    assert out["overhead_pct"] == 20.0
+    assert meter.reported == [7, 9]
+
+
+def test_junk_and_partial_lines_are_ignored():
+    meter = metering.Meter()
+    meter.feed("not json at all")
+    meter.feed('{"type": "system", "subtype": "init"}')
+    meter.feed(_result())
+    assert meter.result()["cost_usd"] == 0.42
+
+
+def test_no_result_message_still_produces_a_result():
+    meter = metering.Meter()
+    meter.feed(_assistant(120, tool=3))
+    out = meter.result()
+    assert out["cost_usd"] is None
+    assert out["output_tokens"] == 120  # summed from what was seen
+    assert meter.output_tokens_so_far == 120
