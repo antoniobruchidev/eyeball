@@ -72,6 +72,10 @@ Added to `PROMPT_HEADER`, binding on every batch:
 - **Unanswered:** report `could_not_check` with "asked `<session>`, no
   reply before the batch ended" — naming who was asked is part of the
   report.
+- **Quote what you heard:** any reply you acted on goes verbatim into
+  that task's report (summary or a finding) — the reply's only route
+  into the audit trail runs through you, and omitting it breaks the
+  bargain the bridge is granted under.
 
 ## The structural audit
 
@@ -80,10 +84,17 @@ trust the screener:
 
 - `metering.Meter` already parses every stream-json event. It gains a
   `bridge` log capturing, in order: each `SendMessage` tool call (target
-  and full message text), each `ListAgents` call (that it happened), and
-  each incoming cross-session message found in the stream's user turns
-  (sender and full text). Captured from the stream the runner owns —
-  outside the screener's control, verbatim.
+  and full message text) and each `ListAgents` call (that it happened).
+  Captured from the stream the runner owns — outside the screener's
+  control, verbatim.
+- **Incoming replies are not in the stream.** Established empirically: a
+  cross-session message delivered to a running `-p` session produces no
+  stream-json event of its own — its text surfaces only if the model
+  quotes it. So the hard audit covers everything the screener *says*;
+  what it *hears* is audited at the source end (the sending session shows
+  the exchange to its own human) and, on ours, by the prompt contract:
+  the screener must quote any reply it acted on in the task's report.
+  Asymmetric, and stated as such rather than papered over.
 - The log is stored in the batch's `usage` under `"bridge"` and survives
   with the batch row.
 - The dashboard shows it: a collapsible **bridge log** under the rail's
@@ -128,9 +139,9 @@ it can never lose any, and it can never extend the batch clock.
 ## Testing
 
 - **Meter**: bridge-log capture from recorded stream fixtures — a
-  `SendMessage` tool_use (target + text), a `ListAgents` tool_use, an
-  incoming cross-session user turn (sender + text), ordering preserved;
-  batches with no bridge traffic store no `bridge` key.
+  `SendMessage` tool_use (target + text), a `ListAgents` tool_use,
+  ordering preserved; batches with no bridge traffic store no `bridge`
+  key.
 - **Runner**: `_command`'s allowlist contains exactly
   `mcp__browser,mcp__eyeball_report` plus `ListAgents,SendMessage`; the
   deny-list unchanged.
