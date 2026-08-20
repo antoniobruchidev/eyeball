@@ -305,7 +305,19 @@ is a door of the same kind as the `curl` case above — loopback-only, on a
 random unpublished port, but reachable by any process on the machine, and
 attaching to it drives the dashboard as you. This grants nothing new an
 agent with a shell did not already have; it is named here rather than left
-implicit.
+implicit. Third: `SendMessage` can reach any live local Claude session, not
+only ones eyeball started — including a session in a repo that never ran
+`eyeball init` and so carries none of this skill's receiving-side rules
+about the bridge. A screener talked into something by hostile page content
+could carry that content into a message to such a session. What's accepted:
+the harness wraps every cross-session message as untrusted input, never as
+consent; the receiving session's own permissions still gate everything it
+does about the ask; the human working that session sees it land; and
+everything the screener sends is hard-logged verbatim, summary field
+included. Weighed against the browser it already had — which could reach
+the open internet, not just a local, human-watched session — this is the
+better of the two exfiltration channels, not a new worst one. It is named
+here rather than left implicit.
 
 ## Development
 

@@ -184,7 +184,7 @@ describe('bridge log', () => {
         ],
       }),
     })
-    expect(screen.getByText(/bridge: 2 message/)).toBeTruthy()
+    expect(screen.getByText(/bridge: 2 event/)).toBeTruthy()
     expect(screen.getByText(/→ myapp-session: please start :8082/)).toBeTruthy()
   })
 
@@ -193,5 +193,19 @@ describe('bridge log', () => {
       screener: finished({ total_tokens: 10, context_fill_pct: 1 }),
     })
     expect(screen.queryByText(/bridge:/)).toBeNull()
+  })
+
+  it('shows the summary as a hover title when present', () => {
+    renderRail({
+      screener: finished({
+        total_tokens: 10, context_fill_pct: 1,
+        bridge: [
+          { kind: 'sent', to: 'myapp-session', text: 'please start :8082',
+            summary: 'bring up :8082' },
+        ],
+      }),
+    })
+    const line = screen.getByText(/→ myapp-session: please start :8082/)
+    expect(line.title).toBe('bring up :8082')
   })
 })

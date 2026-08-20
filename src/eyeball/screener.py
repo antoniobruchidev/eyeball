@@ -38,7 +38,6 @@ DEFAULT_TIMEOUT = 600.0
 SCREENER_MODEL = "opus"
 SCREENER_EFFORT = "medium"
 TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
-DASHBOARD_TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
 
 # The bridge: the only two harness tools a screening session holds. It may
 # discover live local Claude sessions and message them — the human's

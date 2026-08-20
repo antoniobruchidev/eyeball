@@ -135,12 +135,12 @@ export function QueueRail({
         && (screener.batch.usage.bridge as BridgeEntry[]).length > 0 && (
         <details className="bridge-log">
           <summary>
-            bridge: {(screener.batch.usage.bridge as BridgeEntry[]).length} message(s)
+            bridge: {(screener.batch.usage.bridge as BridgeEntry[]).length} event(s)
           </summary>
           {(screener.batch.usage.bridge as BridgeEntry[])
             .filter(entry => entry.kind === 'sent')
             .map((entry, i) => (
-              <p key={i} className="bridge-line">→ {entry.to}: {entry.text}</p>
+              <p key={i} className="bridge-line" title={entry.summary || undefined}>→ {entry.to}: {entry.text}</p>
             ))}
         </details>
       )}

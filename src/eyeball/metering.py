@@ -80,6 +80,7 @@ class Meter:
                         "kind": "sent",
                         "to": str(tool_input.get("to") or ""),
                         "text": str(tool_input.get("message") or ""),
+                        "summary": str(tool_input.get("summary") or ""),
                     })
                 elif name == REPORT_TOOL:
                     task_id = (block.get("input") or {}).get("task_id")

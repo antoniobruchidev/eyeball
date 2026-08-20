@@ -87,6 +87,7 @@ export interface BridgeEntry {
   kind: 'sent' | 'listed'
   to?: string
   text?: string
+  summary?: string
 }
 
 export interface Config {
