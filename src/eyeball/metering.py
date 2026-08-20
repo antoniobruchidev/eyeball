@@ -27,6 +27,12 @@ class Meter:
         self._window = DEFAULT_CONTEXT_WINDOW
         self._result_msg: dict | None = None
         self.rate_limit: dict | None = None
+        # Everything the session SAYS across the bridge, captured from the
+        # stream the runner owns rather than trusted from the screener.
+        # Incoming replies never appear in the stream (probed empirically),
+        # so this log is deliberately one-directional — the spec's audit
+        # asymmetry, not an oversight.
+        self.bridge: list[dict] = []
 
     def feed(self, line: str) -> None:
         try:
@@ -64,23 +70,33 @@ class Meter:
             + (usage.get("cache_creation_input_tokens") or 0)
         )
         for block in message.get("content") or []:
-            if (isinstance(block, dict) and block.get("type") == "tool_use"
-                    and block.get("name") == REPORT_TOOL):
-                task_id = (block.get("input") or {}).get("task_id")
-                if task_id is not None:
-                    try:
-                        task_id_int = int(task_id)
-                    except (TypeError, ValueError):
-                        # Model-controlled tool input; feed() never raises —
-                        # a malformed task_id here must not kill an
-                        # otherwise-fine batch. Drop this one block.
-                        continue
-                    self.reported.append(task_id_int)
-                    key = str(task_id)
-                    self._per_task[key] = (
-                        self._per_task.get(key, 0) + self._bucket
-                    )
-                    self._bucket = 0
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                name = block.get("name")
+                if name == "ListAgents":
+                    self.bridge.append({"kind": "listed"})
+                elif name == "SendMessage":
+                    tool_input = block.get("input") or {}
+                    self.bridge.append({
+                        "kind": "sent",
+                        "to": str(tool_input.get("to") or ""),
+                        "text": str(tool_input.get("message") or ""),
+                    })
+                elif name == REPORT_TOOL:
+                    task_id = (block.get("input") or {}).get("task_id")
+                    if task_id is not None:
+                        try:
+                            task_id_int = int(task_id)
+                        except (TypeError, ValueError):
+                            # Model-controlled tool input; feed() never raises —
+                            # a malformed task_id here must not kill an
+                            # otherwise-fine batch. Drop this one block.
+                            continue
+                        self.reported.append(task_id_int)
+                        key = str(task_id)
+                        self._per_task[key] = (
+                            self._per_task.get(key, 0) + self._bucket
+                        )
+                        self._bucket = 0
 
     def result(self) -> dict:
         final = self._result_msg or {}
@@ -94,7 +110,7 @@ class Meter:
         def pct(part: int, whole: int) -> float:
             return round(100.0 * part / whole, 1) if whole else 0.0
 
-        return {
+        out = {
             "input_tokens": input_,
             "output_tokens": output,
             "cache_read_tokens": cache_read,
@@ -115,3 +131,6 @@ class Meter:
             },
             "overhead_pct": pct(self._bucket, attributed),
         }
+        if self.bridge:
+            out["bridge"] = list(self.bridge)
+        return out

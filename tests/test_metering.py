@@ -130,3 +130,50 @@ def test_no_rate_limit_event_means_none():
     meter = metering.Meter()
     meter.feed(_result())
     assert meter.result()["rate_limit"] is None
+
+
+def _bridge_call(name, tool_input):
+    return json.dumps({
+        "type": "assistant",
+        "message": {
+            "usage": {"input_tokens": 50, "output_tokens": 20,
+                      "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0},
+            "content": [{"type": "tool_use", "name": name,
+                         "input": tool_input}],
+        },
+    })
+
+
+def test_bridge_log_captures_sends_and_listings_in_order():
+    meter = metering.Meter()
+    meter.feed(_bridge_call("ListAgents", {}))
+    meter.feed(_bridge_call("SendMessage", {
+        "to": "myapp-session", "summary": "bring up :8082",
+        "message": "eyeball's screener for myrepo, batch 3, task #12 — "
+                   "please bring the app on :8082 up",
+    }))
+    meter.feed(_result())
+    out = meter.result()
+    assert out["bridge"] == [
+        {"kind": "listed"},
+        {"kind": "sent", "to": "myapp-session",
+         "text": "eyeball's screener for myrepo, batch 3, task #12 — "
+                 "please bring the app on :8082 up"},
+    ]
+
+
+def test_no_bridge_traffic_means_no_bridge_key():
+    meter = metering.Meter()
+    meter.feed(_assistant(100))
+    meter.feed(_result())
+    assert "bridge" not in meter.result()
+
+
+def test_bridge_capture_survives_malformed_inputs():
+    # The never-raise feed contract extends to the bridge: a send with a
+    # missing field is logged with what exists, not dropped or fatal.
+    meter = metering.Meter()
+    meter.feed(_bridge_call("SendMessage", {"message": "no target"}))
+    out = meter.result()
+    assert out["bridge"] == [{"kind": "sent", "to": "", "text": "no target"}]
