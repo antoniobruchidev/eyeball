@@ -244,6 +244,86 @@ def test_a_raising_services_snapshot_does_not_kill_the_stream(db_path):
     assert third.startswith("event: tasks\n")
 
 
+def test_a_screener_frame_follows_the_tasks_frame(db_path):
+    store.init_db(db_path)
+
+    async def snapshot():
+        return "steady"
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, screener_snapshot=snapshot)
+        try:
+            return await _next_frame(gen), await _next_frame(gen)
+        finally:
+            await gen.aclose()
+
+    tasks_frame, screener_frame = asyncio.run(run())
+
+    assert tasks_frame.startswith("event: tasks\n")
+    assert screener_frame.startswith("event: screener\n")
+    assert json.loads(screener_frame.split("data: ", 1)[1])["token"] == "steady"
+
+
+def test_a_screener_frame_is_pushed_when_the_status_moves(db_path):
+    store.init_db(db_path)
+    current = {"value": "a"}
+
+    async def snapshot():
+        return current["value"]
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, screener_snapshot=snapshot)
+        try:
+            await _next_frame(gen)   # tasks
+            await _next_frame(gen)   # screener, first time
+            current["value"] = "b"
+            return await _next_frame(gen)
+        finally:
+            await gen.aclose()
+
+    frame = asyncio.run(run())
+
+    assert frame.startswith("event: screener\n")
+    assert json.loads(frame.split("data: ", 1)[1])["token"] == "b"
+
+
+def test_a_raising_screener_snapshot_does_not_kill_the_stream(db_path):
+    """A bad probe must not take the tasks half of the connection down with it.
+
+    Without a guard, an exception from `screener_snapshot()` propagates
+    straight out of the generator on `await`, so the whole SSE connection
+    dies — every open tab silently stops hearing about new tasks too, not
+    just the screener. The proof this survived is a *tasks* frame arriving
+    after the raise, not just that the call didn't blow up the test.
+    """
+    store.init_db(db_path)
+
+    async def snapshot():
+        raise RuntimeError("boom")
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, screener_snapshot=snapshot)
+        try:
+            first = await _next_frame(gen)  # tasks
+            second = await _next_frame(gen)  # screener, encodes the failure
+            conn = store.connect(db_path)
+            try:
+                store.create_task(conn, title="a", path="/a", what_to_check="w")
+            finally:
+                conn.close()
+            third = await _next_frame(gen)  # tasks again: stream is still alive
+        finally:
+            await gen.aclose()
+        return first, second, third
+
+    first, second, third = asyncio.run(run())
+
+    assert first.startswith("event: tasks\n")
+    assert second.startswith("event: screener\n")
+    assert json.loads(second.split("data: ", 1)[1])["token"].startswith("error:")
+    assert third.startswith("event: tasks\n")
+
+
 class _StubSupervisor:
     """Enough of a Supervisor for `/api/events` to fingerprint. Spawns nothing."""
 
@@ -307,15 +387,22 @@ def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatc
         try:
             await _next_frame(frames)  # tasks
             first = await _next_frame(frames)
+            # `create_app` self-constructs a real Screener with no batch
+            # running, whose fingerprint is stable, so this fires exactly
+            # once (a real change from the None sentinel) and never again
+            # in this test — drained so it doesn't get mistaken below for
+            # the second services frame.
+            screener_frame = await _next_frame(frames)
             stub.state = "up"
             second = await _next_frame(frames)
         finally:
             await frames.aclose()
-        return first, second
+        return first, screener_frame, second
 
-    first, second = asyncio.run(run())
+    first, screener_frame, second = asyncio.run(run())
 
     assert first.startswith("event: services\n")
+    assert screener_frame.startswith("event: screener\n")
     assert second.startswith("event: services\n")
     down = json.loads(json.loads(first.split("data: ", 1)[1])["token"])
     up = json.loads(json.loads(second.split("data: ", 1)[1])["token"])

@@ -11,11 +11,24 @@ import threading
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.encoders import jsonable_encoder as jsonable
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 
-from . import config, envfile, services as services_mod, store, supervisor as supervisor_mod
+from . import (
+    config,
+    envfile,
+    screener as screener_mod,
+    services as services_mod,
+    store,
+    supervisor as supervisor_mod,
+)
 from .errors import (
     Conflict,
     NotFound,
@@ -165,27 +178,28 @@ async def _event_stream(
     db_path: Path,
     poll_seconds: float = POLL_SECONDS,
     services_snapshot=None,
+    screener_snapshot=None,
     should_stop=None,
 ):
     """Poll cheap fingerprints and push a frame whenever one moves.
 
-    Two of them now: the tasks table, written by a separate MCP process,
-    and the services status, which mixes process liveness with an HTTP
-    probe. Both live on the same tick, so within one connection a tab
-    polls once rather than twice — the services fingerprint rides the
-    tick the tasks fingerprint already needed instead of running its own
-    interval alongside it.
+    Three of them now: the tasks table, written by a separate MCP process;
+    the services status, which mixes process liveness with an HTTP probe;
+    and the screener's own batch fingerprint. All three live on the same
+    tick, so within one connection a tab polls once rather than three times
+    — each extra fingerprint rides the tick the tasks fingerprint already
+    needed instead of running its own interval alongside it.
 
-    `services_snapshot` is an async callable returning a fingerprint
-    string, or None, in which case this behaves exactly as it did before
-    services existed. The `/api/events` route's closure already makes its
-    own snapshot total, but this generator also treats a raise from
-    `services_snapshot()` as just another fingerprint (`"error:<message>"`)
-    rather than letting it escape: a stream that dies on a bad probe would
-    silently kill the tasks half too, and a browser tab does not get to
-    stop updating just because one caller forgot that contract.
-    `poll_seconds` stays injectable so tests drive it in milliseconds
-    instead of waiting on wall-clock seconds.
+    `services_snapshot` and `screener_snapshot` are each an async callable
+    returning a fingerprint string, or None, in which case this behaves
+    exactly as it did before that snapshot existed. The `/api/events`
+    route's closures already make their own snapshots total, but this
+    generator also treats a raise from either as just another fingerprint
+    (`"error:<message>"`) rather than letting it escape: a stream that
+    dies on a bad probe would silently kill the tasks half too, and a
+    browser tab does not get to stop updating just because one caller
+    forgot that contract. `poll_seconds` stays injectable so tests drive
+    it in milliseconds instead of waiting on wall-clock seconds.
 
     `should_stop` is a predicate this generator consults each tick, and it
     is what makes Ctrl+C work. This stream is infinite by design, so the
@@ -200,6 +214,7 @@ async def _event_stream(
     """
     last_token = None
     last_services = None
+    last_screener = None
     keepalive_ticks = 0
     while True:
         if should_stop is not None and should_stop():
@@ -234,6 +249,18 @@ async def _event_stream(
                 pushed = True
                 yield f"event: services\ndata: {json.dumps({'token': snapshot})}\n\n"
 
+        if screener_snapshot is not None:
+            try:
+                snapshot = await screener_snapshot()
+            except Exception as exc:
+                # Same contract as services_snapshot above: must not kill
+                # the stream.
+                snapshot = f"error:{exc}"
+            if snapshot != last_screener:
+                last_screener = snapshot
+                pushed = True
+                yield f"event: screener\ndata: {json.dumps({'token': snapshot})}\n\n"
+
         if pushed:
             keepalive_ticks = 0
         else:
@@ -254,6 +281,10 @@ class VerdictBody(BaseModel):
 
 class ArchiveBody(BaseModel):
     reason: str
+
+
+class ScreenBody(BaseModel):
+    task_ids: list[int]
 
 
 class ConfigBody(BaseModel):
@@ -301,7 +332,9 @@ class _NosniffMiddleware:
         await self.app(scope, receive, send_hardened)
 
 
-def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
+def create_app(
+    eyeball_dir: Path, supervisor=None, live_ports=None, screener=None
+) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     app = FastAPI(title="Eyeball Tracker")
@@ -314,6 +347,10 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
         supervisor = supervisor_mod.Supervisor(eyeball_dir)
         supervisor.adopt()
     app.state.supervisor = supervisor
+
+    if screener is None:
+        screener = screener_mod.Screener(eyeball_dir, live_ports=live_ports)
+    app.state.screener = screener
 
     def with_conn():
         return store.connect(db)
@@ -359,6 +396,11 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
             grouped = store.previews_for(conn, [t["id"] for t in tasks])
             for task in tasks:
                 task["previews"] = grouped.get(task["id"], [])
+            grouped_screenings = store.screenings_for(
+                conn, [t["id"] for t in tasks]
+            )
+            for task in tasks:
+                task["screenings"] = grouped_screenings.get(task["id"], [])
             return {"tasks": tasks, "counts": store.counts(conn)}
         finally:
             conn.close()
@@ -480,6 +522,12 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
             except Exception as exc:
                 return f"error:{exc}"
 
+        async def screener_snapshot() -> str:
+            try:
+                return screener.fingerprint()
+            except Exception as exc:
+                return f"error:{exc}"
+
         def should_stop() -> bool:
             """Has the server begun shutting down?
 
@@ -494,7 +542,10 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
 
         return StreamingResponse(
             _event_stream(
-                db, services_snapshot=services_snapshot, should_stop=should_stop
+                db,
+                services_snapshot=services_snapshot,
+                screener_snapshot=screener_snapshot,
+                should_stop=should_stop,
             ),
             media_type="text/event-stream",
         )
@@ -715,6 +766,50 @@ def create_app(eyeball_dir: Path, supervisor=None, live_ports=None) -> FastAPI:
                 raise ValidationError(str(exc)) from exc
 
         return _guarded_write(path, revision, mutate)
+
+    @app.get("/api/screener")
+    def screener_info():
+        """Whether the button can exist, and what the current batch is doing.
+
+        Unguarded like /api/services: nothing here is a secret or a
+        mutation, and the strip needs it before any click happens.
+        """
+        return {**screener.availability(), "batch": screener.status()}
+
+    @app.post("/api/screenings", dependencies=[Depends(_from_the_dashboard)])
+    async def start_screenings(body: ScreenBody):
+        """Dispatch one screening batch. 202: the session outlives the request.
+
+        The browser names task ids and nothing else — URLs, prompts and
+        file paths all come from the server's own store and config, the
+        same rule that keeps start/stop bodyless.
+
+        `async def`, not `def`: the real `Screener.start_batch` calls
+        `asyncio.get_running_loop()` to launch the batch's background task,
+        and a sync route runs in a threadpool with no running loop for it
+        to find.
+        """
+        batch = screener.start_batch(body.task_ids)
+        return JSONResponse(status_code=202, content=jsonable(batch))
+
+    @app.get(
+        "/api/screenings/{screening_id}/shot/{name}",
+        dependencies=[Depends(_from_the_dashboard)],
+    )
+    def screening_shot(screening_id: int, name: str):
+        """One evidence image. Guarded: evidence renders repo content."""
+        if Path(name).name != name or not name:
+            raise ValidationError("screenshot names are plain filenames")
+        conn = with_conn()
+        try:
+            screening = store.get_screening(conn, screening_id)
+        finally:
+            conn.close()
+        path = (eyeball_dir / "screenings" / str(screening["task_id"])
+                / str(screening_id) / name)
+        if not path.is_file():
+            raise NotFound(f"screening {screening_id} has no image {name!r}")
+        return FileResponse(path, media_type="image/png")
 
     _mount_static(app)
     return app
