@@ -216,6 +216,18 @@ as your Start button (never stops one) so a task whose app is down gets
 brought up instead of written off. Bash and every other built-in tool are
 explicitly denied, not merely unlisted.
 
+The session also holds two harness tools — `ListAgents` and
+`SendMessage` — so it can discover other live Claude sessions on the
+machine and ask one to bring an app up or answer a question it cannot
+judge alone. Everything the screener *sends* is hard-logged by the
+runner straight off the session stream, not taken on the screener's word
+for it, and shown as a collapsible bridge log under the last-run line.
+The audit is asymmetric and openly so: a reply is not itself part of
+that stream, so what the screener *heard* only surfaces where it quotes
+the reply back into a task's report; on the other end, the session it
+messaged shows the exchange to whichever human is watching it, as it
+happens.
+
 The browser is deliberately *not* walled off from the dashboard: screening
 happens in the window you are watching, tasks open as tabs beside your
 queue, and a task about eyeball's own UI is as screenable as any other.
