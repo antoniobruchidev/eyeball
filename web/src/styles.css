@@ -325,8 +325,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .env-value-input { flex: 1; }
 .env-row .link-button { margin-left: 0; }
 
-.task-briefing { margin: 8px 16px; font-size: .85em; }
-.task-briefing pre { white-space: pre-wrap; opacity: .8; margin: 6px 0 0; }
 .screener-cache { opacity: .55; }
 .screener-limit--allowed_warning { color: var(--warn, #b58900); }
 .screener-limit--rejected { color: var(--fail, #dc322f); }

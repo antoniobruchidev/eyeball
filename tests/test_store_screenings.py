@@ -125,15 +125,3 @@ def test_tasks_outside_the_batch_are_not_locked(conn, task, batch):
     other = store.create_task(conn, title="o", path="/o", what_to_check="w")
     out = store.set_verdict(conn, other["id"], "pass", actor="human")
     assert out["status"] == store.PASSED
-
-
-def test_screener_instructions_travel_with_the_task(conn):
-    task = store.create_task(
-        conn, title="t", path="/p", what_to_check="w",
-        screener_instructions="## Steps\n1. open the modal\n2. tab through it",
-    )
-    assert task["screener_instructions"].startswith("## Steps")
-    edited = store.update_task(
-        conn, task["id"], screener_instructions="changed",
-    )
-    assert edited["screener_instructions"] == "changed"

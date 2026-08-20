@@ -293,18 +293,3 @@ def test_session_cwd_is_the_batch_evidence_dir(repo):
     assert s._spawn_cwd(batch_id=4) == str(
         screener_mcp.batch_dir(repo / ".eyeball", 4)
     )
-
-
-def test_prompt_carries_the_agents_briefing(repo):
-    conn = store.connect(config.db_path(repo / ".eyeball"))
-    try:
-        task = store.create_task(
-            conn, title="t", path="/p", what_to_check="w",
-            screener_instructions="## Steps\n1. open the modal",
-        )
-        s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
-        prompt = s._build_prompt(conn, [task["id"]])
-    finally:
-        conn.close()
-    assert "## Steps" in prompt
-    assert "briefing from the coding agent" in prompt

@@ -41,7 +41,6 @@ def create_eyeball(
     priority: str = "normal",
     files: list[str] | None = None,
     html: str | None = None,
-    screener_instructions: str | None = None,
 ) -> dict:
     branch, commit_sha = gitctx.capture(start)
     if path is None and html is not None:
@@ -59,7 +58,6 @@ def create_eyeball(
             branch=branch,
             commit_sha=commit_sha,
             html=html,
-            screener_instructions=screener_instructions,
         )
 
 
@@ -133,7 +131,6 @@ def build_server(start: Path) -> FastMCP:
         priority: str = "normal",
         files: list[str] | None = None,
         html: str | None = None,
-        screener_instructions: str | None = None,
     ) -> dict:
         """File a visual-verification task for the human to eyeball in a browser.
 
@@ -150,16 +147,9 @@ def build_server(start: Path) -> FastMCP:
         feature: optional grouping label shared by related tasks
         priority: high | normal | low
         files: repo-relative paths this task covers
-        screener_instructions: a briefing for the automated screener the
-              human may dispatch on this task — write it exactly as you
-              would brief a subagent, markdown welcome: how to reach the
-              state, what to interact with, what counts as wrong. The
-              human-facing what_to_check stays short; this is where the
-              detail goes.
         """
         return create_eyeball(
-            start, title, path, what_to_check, feature, priority, files,
-            html, screener_instructions,
+            start, title, path, what_to_check, feature, priority, files, html
         )
 
     @mcp.tool(name="list_eyeballs")
@@ -205,7 +195,6 @@ def build_server(start: Path) -> FastMCP:
         feature: str | None = None,
         priority: str | None = None,
         files: list[str] | None = None,
-        screener_instructions: str | None = None,
     ) -> dict:
         """Edit a task's descriptive fields. Cannot change status or notes."""
         fields = {
@@ -217,7 +206,6 @@ def build_server(start: Path) -> FastMCP:
                 "feature": feature,
                 "priority": priority,
                 "files": files,
-                "screener_instructions": screener_instructions,
             }.items()
             if v is not None
         }

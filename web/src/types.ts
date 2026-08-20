@@ -38,8 +38,6 @@ export interface Task {
   branch: string | null
   commit_sha: string | null
   files: string[]
-  /** The filing agent's briefing for the automated screener, markdown. */
-  screener_instructions?: string | null
   created_at: string
   updated_at: string
   resolved_at: string | null

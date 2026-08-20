@@ -94,13 +94,10 @@ in under thirty seconds, without reading your code.
 - `feature` groups related tasks so they can be burned down together.
 - Prefer several small tasks over one compound one. A task with "and" in it
   usually wants to be two.
-- `screener_instructions` briefs the automated screener the human may
-  dispatch on your task. Write it exactly as you would brief a subagent,
-  in markdown: how to reach the state (clicks, inputs, seeds), what to
-  interact with, and what observably counts as wrong. Keep
-  `what_to_check` short and human; put the detail here. The briefing is
-  ingested into the screener's prompt — it never has to read the
-  dashboard to learn its job.
+- `what_to_check` is read by two audiences: the human, and the automated
+  screener the human may dispatch — it is ingested into the screener's
+  prompt as-is. Write the observable outcome plus whatever steps are
+  needed to reach it; that one field is the whole briefing.
 
 ## When to file
 
@@ -270,7 +267,7 @@ thing being checked. A new task loses it.
 
 | Tool | Use |
 |---|---|
-| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, screener_instructions?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
 | `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
 | `list_eyeballs(status?, feature?, path_prefix?, file_prefix?)` | No args: failed then pending. |
 | `get_eyeball(id)` | Read one task in full, including its preview history. |

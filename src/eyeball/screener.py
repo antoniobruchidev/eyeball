@@ -260,11 +260,6 @@ class Screener:
                 block += f"preview_version: {previews[-1]['version']}\n"
             if task["note"]:
                 block += f"history:\n{task['note']}\n"
-            if task.get("screener_instructions"):
-                block += (
-                    "briefing from the coding agent that filed this task:\n"
-                    f"{task['screener_instructions']}\n"
-                )
             blocks.append(block)
         return "\n".join(blocks)
 
