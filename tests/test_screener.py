@@ -269,3 +269,20 @@ def test_dashboard_origins_stay_loopback_for_bind_all_host(repo):
     )
     origins = s._dashboard_origins()
     assert origins == "http://127.0.0.1:7317;http://localhost:7317"
+
+
+def test_command_denies_the_builtin_tools(repo):
+    # Field evidence: --allowedTools alone let the user's own permission
+    # allowlist leak Bash and file writes into a screening session (a real
+    # batch ran `ss -tlnp` and wrote a png to the repo root). Denies beat
+    # allows, so the spawn args must carry an explicit deny list.
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    cmd = s._command("the prompt", "/tmp/cfg.json")
+    assert "--disallowedTools" in cmd
+    denied = cmd[cmd.index("--disallowedTools") + 1]
+    for tool in ("Bash", "Edit", "Write", "Read", "Glob", "Grep",
+                 "WebFetch", "WebSearch", "Task"):
+        assert tool in denied.split(",")
+    # The existing confinement stays intact alongside the denies.
+    assert "--strict-mcp-config" in cmd
+    assert cmd[cmd.index("--allowedTools") + 1] == screener_mod.TOOL_ALLOWLIST

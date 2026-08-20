@@ -32,6 +32,17 @@ DEFAULT_TIMEOUT = 600.0
 TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
 DASHBOARD_TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
 
+# An allowlist alone does not confine: --allowedTools grants, it never
+# revokes, so whatever the user's own permission settings allow — a Bash
+# allowlist entry, most likely — rides into the screening session with it.
+# A real batch proved this by running `ss -tlnp` and writing a png to the
+# repo root. Denies take precedence over every allow, so this is the half
+# that makes the confinement structural rather than hopeful.
+TOOL_DENYLIST = ",".join((
+    "Task", "Bash", "Glob", "Grep", "Read", "Edit", "Write",
+    "NotebookEdit", "WebFetch", "WebSearch", "TodoWrite",
+))
+
 PROMPT_HEADER = """\
 You are a screening agent for the eyeball tracker. A human selected the
 tasks below for you to check in a browser before they look themselves.
@@ -192,6 +203,21 @@ class Screener:
             }
         }
 
+    def _command(self, prompt: str, cfg_name: str) -> list[str]:
+        """The full claude argv for one batch session.
+
+        Allow the two MCP servers, deny every built-in by name: the allow
+        grants nothing beyond the servers, and the deny overrides whatever
+        the user's own settings would otherwise let in (see TOOL_DENYLIST).
+        """
+        return [
+            *self.claude_cmd, "-p", prompt,
+            "--output-format", "stream-json", "--verbose",
+            "--strict-mcp-config", "--mcp-config", cfg_name,
+            "--allowedTools", TOOL_ALLOWLIST,
+            "--disallowedTools", TOOL_DENYLIST,
+        ]
+
     def _resolved_url(self, conn, task: dict) -> str:
         previews = store.list_previews(conn, task["id"])
         if previews:
@@ -266,10 +292,7 @@ class Screener:
 
             with open(log_path, "ab") as log:
                 self._proc = await asyncio.create_subprocess_exec(
-                    *self.claude_cmd, "-p", prompt,
-                    "--output-format", "stream-json", "--verbose",
-                    "--strict-mcp-config", "--mcp-config", cfg_name,
-                    "--allowedTools", TOOL_ALLOWLIST,
+                    *self._command(prompt, cfg_name),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=log,
                     cwd=str(self.eyeball_dir.parent),
