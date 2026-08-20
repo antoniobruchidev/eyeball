@@ -160,11 +160,11 @@ A strip above the queue lists the same things a coding agent reads at the
 start of its session: this repo's `CLAUDE.md` and its project memories, and
 the same for each declared service. The roots are not free-form — they are
 the repo the strip runs from, and the cwds `services.json` already
-declares, the ones the human confirmed by writing that file, each promoted
-to its git toplevel, because a declared `apps/api` means the agent works in
-that repo and `CLAUDE.md` lives at the top. Per root, only `CLAUDE.md` and
-the memory directory's own `*.md` files are read — nothing above a
-toplevel, nothing else inside one.
+declares — agent-written, human-confirmed before it's written — each
+promoted to its git toplevel, because a declared `apps/api` means the agent
+works in that repo and `CLAUDE.md` lives at the top. Per root, only
+`CLAUDE.md` and the memory directory's own `*.md` files are read — nothing
+above a toplevel, nothing else inside one.
 
 Each doc is a chip, grouped under its scope — the repo, or a service by
 name — titled from a memory file's own frontmatter where it carries one.
