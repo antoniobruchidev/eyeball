@@ -51,6 +51,16 @@ describe('DocsStrip', () => {
     expect(document.querySelector('iframe')).toBeNull()
   })
 
+  it('refetches the listing on modal open, in addition to the mount fetch', async () => {
+    vi.mocked(fetchDocs).mockClear()
+    vi.mocked(fetchDocs).mockResolvedValue({ groups } as never)
+    render(<DocsStrip config={CONFIG} />)
+    await waitFor(() => expect(screen.getByText('one-fact')).toBeTruthy())
+    expect(fetchDocs).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText('one-fact'))
+    await waitFor(() => expect(fetchDocs).toHaveBeenCalledTimes(2))
+  })
+
   it('moves focus into the modal on open and restores it to the chip on close', async () => {
     vi.mocked(fetchDocs).mockResolvedValue({ groups } as never)
     render(<DocsStrip config={CONFIG} />)

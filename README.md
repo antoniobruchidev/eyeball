@@ -122,7 +122,12 @@ the writer never rebuilds the file from what it parsed. A value it cannot
 safely rewrite — one that spans lines, like a PEM key, or one a later
 assignment overrides — is shown with the reason rather than hidden or
 mangled. Writes keep the file's permissions, create at `0600`, and follow a
-symlink rather than replacing it.
+symlink rather than replacing it — a deliberate choice the docs strip below
+also makes for its reads: a `CLAUDE.md` or memory file that is itself a
+symlink is followed to wherever it points, same as here. Planting such a
+link needs write access to the repo or the memory directory, and an agent
+with that access already reads the target directly, so following it grants
+nothing an agent with a shell doesn't already have.
 
 The path is never sent by the browser: the request names a service, and the
 file comes from `services.json`, confined to the repo root, the service's

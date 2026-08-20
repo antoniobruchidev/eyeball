@@ -1,5 +1,6 @@
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -60,6 +61,32 @@ def test_unknown_or_deleted_doc_404s(repo, home, client):
     doc = docsources.discover(repo / ".eyeball", home=home)[0]["docs"][0]
     (repo / "CLAUDE.md").unlink()
     assert client.get(f"/doc/{doc['id']}").status_code == 404
+
+
+def test_invalid_utf8_doc_404s_without_leaking_its_path_and_siblings_still_200(
+    repo, home, client
+):
+    """UnicodeDecodeError is a ValueError, not an OSError: a bare
+    `except OSError` around the /doc route's read lets one bad byte 500 that
+    doc instead of 404ing like any other unreadable one — and must not take
+    a readable sibling in the same group down with it."""
+    mem = docsources.memory_dir(repo, home=home)
+    mem.mkdir(parents=True)
+    (mem / "MEMORY.md").write_text("# index")
+    (mem / "bad.md").write_bytes(b"\xff not valid utf-8")
+    (mem / "good.md").write_text("---\nname: good-fact\n---\nbody")
+    groups = docsources.discover(repo / ".eyeball", home=home)
+    docs = groups[0]["docs"]
+    bad = next(d for d in docs if Path(d["path"]).name == "bad.md")
+    good = next(d for d in docs if Path(d["path"]).name == "good.md")
+
+    r = client.get(f"/doc/{bad['id']}")
+    assert r.status_code == 404
+    assert str(mem / "bad.md") not in r.text
+
+    r = client.get(f"/doc/{good['id']}")
+    assert r.status_code == 200
+    assert "body" in r.text
 
 
 def test_unreadable_doc_404s_without_leaking_its_path(repo, home, client):

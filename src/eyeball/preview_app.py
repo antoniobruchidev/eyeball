@@ -152,7 +152,10 @@ def create_preview_app(
             raise NotFound(f"no doc {doc_id!r}; it may have been removed")
         try:
             text = Path(found["path"]).read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
+            # UnicodeDecodeError is a ValueError, not an OSError: without
+            # this, one bad byte in a memory file 500s the route instead of
+            # 404ing like any other unreadable doc — same path-free message.
             raise NotFound(f"could not read the doc {doc_id!r}") from exc
 
         siblings = {}

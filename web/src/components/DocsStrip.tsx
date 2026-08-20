@@ -22,6 +22,13 @@ export function DocsStrip({ config }: { config: Config }) {
     fetchDocs().then(body => setGroups(body.groups)).catch(() => {})
   }, [])
 
+  // Spec: "The strip fetches /api/docs on mount and on modal open" — a
+  // fresh listing on open keeps chip ids honest against a file an agent
+  // wrote, renamed, or deleted mid-session, without polling.
+  const refresh = () => {
+    fetchDocs().then(body => setGroups(body.groups)).catch(() => {})
+  }
+
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(null) }
@@ -43,13 +50,17 @@ export function DocsStrip({ config }: { config: Config }) {
   if (!groups.length) return null
   return (
     <div className="docs-strip">
-      {groups.map(group => (
-        <span className="docs-group" key={group.scope}>
+      {groups.map((group, i) => (
+        // Keyed by index + scope, not scope alone: two groups can share a
+        // scope when a service's cwd and a step's cwd resolve to different
+        // repos (the spec's own cross-repo motivating case), which would
+        // otherwise produce duplicate React keys.
+        <span className="docs-group" key={`${group.scope}:${i}`}>
           <span className="docs-scope">{group.scope}</span>
           {group.docs.map(doc => (
             <button key={doc.id} className="docs-chip"
                     title={doc.description || undefined}
-                    onClick={() => setOpen(doc)}>
+                    onClick={() => { setOpen(doc); refresh() }}>
               <span aria-hidden="true">{GLYPHS[doc.kind]}</span> {doc.title}
             </button>
           ))}

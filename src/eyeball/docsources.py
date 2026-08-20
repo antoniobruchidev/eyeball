@@ -88,7 +88,12 @@ def _doc(path: Path, kind: str) -> dict:
     if kind == "memory":
         try:
             meta = _front_matter(path.read_text(encoding="utf-8"))
-        except OSError:
+        except (OSError, UnicodeDecodeError):
+            # An unreadable or non-UTF-8 memory file (a stray byte from an
+            # agent, or a user pasting binary-ish content) must not take the
+            # whole group down: it degrades to a filename-titled doc, same
+            # as a file with no frontmatter block, rather than raising out
+            # of discover() and 500ing every doc in every scope.
             meta = {}
         title = meta.get("name") or path.stem
         description = meta.get("description", "")

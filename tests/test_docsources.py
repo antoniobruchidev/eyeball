@@ -105,3 +105,20 @@ def test_memory_dir_only_takes_top_level_md(repo, tmp_path):
     groups = docsources.discover(repo / ".eyeball", home=home)
     titles = [d["title"] for d in groups[0]["docs"]]
     assert titles == ["MEMORY.md"]
+
+
+def test_invalid_utf8_memory_file_degrades_instead_of_raising(repo, tmp_path):
+    """A stray non-UTF-8 byte in an agent-written memory file must not take
+    discover() down for the whole group: UnicodeDecodeError is a ValueError,
+    not an OSError, so a bare `except OSError` around the frontmatter read
+    lets it propagate and 500 every doc in every scope. It degrades to a
+    filename-titled doc instead, same as a file with no frontmatter block."""
+    home = tmp_path / "home"
+    mem = docsources.memory_dir(repo, home=home)
+    mem.mkdir(parents=True)
+    (mem / "MEMORY.md").write_text("# index")
+    (mem / "bad.md").write_bytes(b"\xff not valid utf-8")
+    groups = docsources.discover(repo / ".eyeball", home=home)
+    assert [g["scope"] for g in groups] == ["repo"]
+    titles = {d["title"] for d in groups[0]["docs"]}
+    assert "bad" in titles  # filename stem, frontmatter unreadable

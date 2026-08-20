@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from eyeball import api, config, store
+from eyeball import api, config, docsources, store
 
 
 @pytest.fixture
@@ -305,3 +305,16 @@ def test_docs_listing_never_leaks_paths(eyeball_dir, tmp_path, client):
         for doc in group["docs"]:
             assert "path" not in doc
             assert set(doc) == {"id", "kind", "title", "description", "mtime"}
+
+
+def test_docs_listing_200s_despite_one_invalid_utf8_memory_file(eyeball_dir, tmp_path):
+    home = tmp_path / "home"
+    mem = docsources.memory_dir(eyeball_dir.parent, home=home)
+    mem.mkdir(parents=True)
+    (mem / "MEMORY.md").write_text("# index")
+    (mem / "bad.md").write_bytes(b"\xff not valid utf-8")
+    client = TestClient(api.create_app(eyeball_dir, home=home), headers=DASHBOARD)
+    r = client.get("/api/docs")
+    assert r.status_code == 200
+    titles = {d["title"] for g in r.json()["groups"] for d in g["docs"]}
+    assert "bad" in titles
