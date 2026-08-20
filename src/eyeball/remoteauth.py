@@ -20,6 +20,7 @@ from urllib.parse import parse_qs
 
 COOKIE = "eyeball_remote"
 LOGIN_PATH = "/login"
+MAX_LOGIN_BODY = 4096
 
 _LOGIN_PAGE = b"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Eyeball login</title>
@@ -74,6 +75,8 @@ def _set_cookie_headers(token: str) -> list:
 
 class RemoteAuthMiddleware:
     def __init__(self, app, token: str):
+        if not token:
+            raise ValueError("RemoteAuthMiddleware requires a non-empty token")
         self.app = app
         self.token = token
 
@@ -114,6 +117,15 @@ class RemoteAuthMiddleware:
             while True:
                 message = await receive()
                 body += message.get("body", b"")
+                if len(body) > MAX_LOGIN_BODY:
+                    # Stop reading immediately — don't buffer an attacker's
+                    # arbitrarily large stream just to reject it. Same
+                    # refusal as a wrong token: no new oracle.
+                    await _respond(send, 403,
+                                   [(b"content-type",
+                                     b"text/plain; charset=utf-8")],
+                                   b"wrong token")
+                    return
                 if not message.get("more_body"):
                     break
             form = parse_qs(body.decode("utf-8", "replace"))

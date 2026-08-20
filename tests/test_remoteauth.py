@@ -1,3 +1,4 @@
+import asyncio
 import os
 import stat
 
@@ -100,3 +101,55 @@ def test_bad_cookie_is_refused():
 def test_loopback_passes_untouched():
     client = TestClient(_app(), client=("127.0.0.1", 999))
     assert client.get("/api/thing").status_code == 200
+
+
+async def _never_called_inner(scope, receive, send):
+    raise AssertionError("inner app must not be reached for /login")
+
+
+def test_oversized_login_body_is_refused_without_full_buffering():
+    middleware = remoteauth.RemoteAuthMiddleware(_never_called_inner, token="sekret")
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/login",
+        "client": ("203.0.113.5", 54321),
+        "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+    }
+    chunk = b"a" * 1024
+    total_chunks = 1024  # 1 MiB total if fully drained — far over the cap.
+    consumed = 0
+
+    async def receive():
+        nonlocal consumed
+        consumed += 1
+        return {
+            "type": "http.request",
+            "body": chunk,
+            "more_body": consumed < total_chunks,
+        }
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(middleware(scope, receive, send))
+
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 403
+    body = b"".join(
+        m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+    )
+    assert body == b"wrong token"
+    # Reading stopped shortly after crossing the cap, not after draining
+    # the whole (attacker-controlled) stream.
+    assert consumed < total_chunks
+    assert consumed <= (remoteauth.MAX_LOGIN_BODY // len(chunk)) + 2
+
+
+def test_middleware_rejects_empty_token():
+    with pytest.raises(ValueError):
+        remoteauth.RemoteAuthMiddleware(_never_called_inner, token="")
+    with pytest.raises(ValueError):
+        remoteauth.RemoteAuthMiddleware(_never_called_inner, token=None)
