@@ -259,6 +259,53 @@ screening batch in flight is killed, with whatever it had not yet reported
 backfilled `could_not_check`. Serve shutting down closes the window in
 turn.
 
+## Remote access
+
+`eyeball serve --host 127.0.0.1` (the default) needs nothing beyond this
+section: loopback is trusted, as ever, and none of what follows applies.
+Passing any other `--host` — a LAN address, a tailnet IP, `0.0.0.0` — turns
+on a token, because a dashboard that can clear your queue is now reachable
+by more than the machine it runs on.
+
+The supported posture is a private, encrypted path to that host — Tailscale,
+WireGuard, or any TLS tunnel — with eyeball's token as the lock on the door
+at the end of it, not the encryption itself.
+
+How it works: on a non-loopback bind, serve loads or creates
+`.eyeball/remote_token` — written `0600` from the first byte, reused across
+restarts — and prints a login URL next to the dashboard and preview URLs it
+already prints:
+
+```
+Eyeball dashboard on http://100.x.x.x:7317
+Previews served on   http://100.x.x.x:7318
+remote login:        http://100.x.x.x:7317/login?token=…
+```
+
+Opening that URL, or posting the token into the plain form `/login` serves
+otherwise, sets one cookie that covers both the dashboard and the preview
+port — cookies aren't port-scoped, and the two ports already share a
+browser tab. A request that arrives with neither the cookie nor a
+`token=` gets bounced to `/login` on GET or refused outright on anything
+else. Loopback clients skip all of this, exactly as before.
+
+To rotate the token, delete `.eyeball/remote_token` and restart serve: the
+next non-loopback bind writes a fresh one, and every cookie issued against
+the old one stops working.
+
+Three honesty notes, worth reading before you point this at a real network:
+
+- The token file sits in the repo, readable by any local agent — which
+  grants it nothing new: a local agent can already `curl` loopback with the
+  same guard header the dashboard's mutating endpoints already require. The
+  token's threat model is the network, not the machine.
+- Eyeball still speaks plain HTTP. The token is a lock, not a cloak: on an
+  untrusted network it travels visibly. Pair it with the Tailscale/WireGuard
+  path above, or any TLS tunnel — binding to a hostile network without one
+  is the same class of choice the `--host` flag already lets you make.
+- The guard header keeps its CSRF role unchanged; the login cookie is
+  authentication layered on top of it, not a replacement for it.
+
 ## The one guarantee
 
 **Nothing an agent is given can mark its own work verified.** There is no
