@@ -202,6 +202,17 @@ class Screener:
             }
         }
 
+    def _spawn_cwd(self, batch_id: int) -> str:
+        """Where the session runs: the batch's own evidence directory.
+
+        Playwright MCP writes explicitly-named screenshots relative to the
+        session's cwd rather than honouring --output-dir, so anywhere else
+        scatters evidence the collector then cannot find. The repo is still
+        reachable for the report server, whose cwd is set explicitly in the
+        MCP config.
+        """
+        return str(screener_mcp.batch_dir(self.eyeball_dir, batch_id))
+
     def _command(self, prompt: str, cfg_name: str) -> list[str]:
         """The full claude argv for one batch session.
 
@@ -294,7 +305,7 @@ class Screener:
                     *self._command(prompt, cfg_name),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=log,
-                    cwd=str(self.eyeball_dir.parent),
+                    cwd=self._spawn_cwd(batch_id),
                     start_new_session=True,
                 )
                 loop = asyncio.get_running_loop()

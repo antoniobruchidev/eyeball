@@ -276,3 +276,16 @@ def test_report_server_gets_the_dashboard_port(repo):
     args = s._mcp_config(batch_id=1)["mcpServers"]["eyeball_report"]["args"]
     assert "--dashboard-port" in args
     assert args[args.index("--dashboard-port") + 1] == "7317"
+
+
+def test_session_cwd_is_the_batch_evidence_dir(repo):
+    # Playwright MCP saves explicitly-named screenshots relative to the
+    # session's cwd, ignoring --output-dir — two real batches proved it by
+    # littering pngs at the repo root that collect_screenshots then could
+    # not find (and nulled). Running the session inside the batch dir
+    # makes every save land where the collector looks.
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    from eyeball import screener_mcp
+    assert s._spawn_cwd(batch_id=4) == str(
+        screener_mcp.batch_dir(repo / ".eyeball", 4)
+    )
