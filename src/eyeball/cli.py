@@ -39,6 +39,24 @@ def _is_loopback(host: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+def _remote_token_for(host: str, eyeball_dir: Path) -> str | None:
+    """The token that arms the lock, or None when there is nothing to arm.
+
+    A loopback bind stays token-free — `None` means "construct the apps
+    with no `RemoteAuthMiddleware` at all", not "construct it with an
+    empty token" (the middleware itself refuses that). Any other host
+    loads (or creates, 0600, on first non-loopback serve) the token file
+    and returns its contents, unconditionally: this is the one line that
+    decides whether a whole serve invocation ships open or locked, so it
+    is factored out to be unit-tested directly rather than only exercised
+    end-to-end through `cmd_serve`.
+    """
+    if _is_loopback(host):
+        return None
+    from . import remoteauth
+    return remoteauth.load_or_create_token(eyeball_dir)
+
+
 def cmd_digest(_: argparse.Namespace) -> int:
     """Never fails. A broken tracker must not break session startup."""
     try:
@@ -176,10 +194,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # previous crash has to happen here instead.
     screener.recover()
 
-    remote_token = None
-    if not _is_loopback(args.host):
-        from . import remoteauth
-        remote_token = remoteauth.load_or_create_token(eyeball_dir)
+    remote_token = _remote_token_for(args.host, eyeball_dir)
 
     dashboard_app = api.create_app(
         eyeball_dir,

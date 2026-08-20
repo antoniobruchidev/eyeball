@@ -263,13 +263,26 @@ turn.
 
 `eyeball serve --host 127.0.0.1` (the default) needs nothing beyond this
 section: loopback is trusted, as ever, and none of what follows applies.
-Passing any other `--host` — a LAN address, a tailnet IP, `0.0.0.0` — turns
-on a token, because a dashboard that can clear your queue is now reachable
-by more than the machine it runs on.
+`eyeball serve --host 0.0.0.0` turns on a token, because a dashboard that
+can clear your queue is now reachable by more than the machine it runs on.
 
-The supported posture is a private, encrypted path to that host — Tailscale,
-WireGuard, or any TLS tunnel — with eyeball's token as the lock on the door
-at the end of it, not the encryption itself.
+The supported posture is `--host 0.0.0.0` behind a private, encrypted path
+— Tailscale, WireGuard, or any TLS tunnel — with eyeball's token as the
+lock on the door at the end of it, not the encryption itself: bind
+`0.0.0.0`, reach it over the tunnel at whatever address that gives you (a
+Tailscale box's `100.x.x.x` tailnet address, say), and the token guards
+every client that isn't loopback, tunnel or not. Binding a specific
+non-loopback IP instead — `--host 100.x.x.x` to name only the tailnet
+address, rather than every interface — is not supported yet: it unbinds
+`127.0.0.1` entirely, and three local flows depend on something listening
+there — the screener's own browser loading preview URLs over loopback,
+`ensure_service` probing loopback to find services eyeball already
+started, and the owned window `serve` opens, which connects to `--host`
+directly and so would arrive from a non-loopback address and hit the
+login page on every restart. `--host 0.0.0.0` keeps the loopback listener
+alongside the public one, so all three keep working exactly as they do
+today; let your firewall or tailnet ACLs be the reach limit, not a
+narrower bind address.
 
 How it works: on a non-loopback bind, serve loads or creates
 `.eyeball/remote_token` — written `0600` from the first byte, reused across
@@ -277,10 +290,14 @@ restarts — and prints a login URL next to the dashboard and preview URLs it
 already prints:
 
 ```
-Eyeball dashboard on http://100.x.x.x:7317
-Previews served on   http://100.x.x.x:7318
-remote login:        http://100.x.x.x:7317/login?token=…
+Eyeball dashboard on http://0.0.0.0:7317
+Previews served on   http://0.0.0.0:7318
+remote login:        http://0.0.0.0:7317/login?token=…
 ```
+
+Reach those from the tailnet (or tunnel) address instead of `0.0.0.0`
+itself — `0.0.0.0` means "every interface this machine has," not an
+address anything else can dial.
 
 Opening that URL, or posting the token into the plain form `/login` serves
 otherwise, sets one cookie that covers both the dashboard and the preview

@@ -759,3 +759,24 @@ def test_is_loopback_host():
     assert cli._is_loopback("::1")
     assert not cli._is_loopback("0.0.0.0")
     assert not cli._is_loopback("100.64.0.7")
+
+
+def test_remote_token_for_loopback_is_none_and_creates_nothing(tmp_path):
+    """The line that arms the lock: a loopback bind must not construct a
+    token, and — since a token's mere existence on disk is not itself a
+    problem, but writing one unnecessarily on every loopback serve would
+    be a needless side effect — must not create the token file either."""
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    assert cli._remote_token_for("127.0.0.1", eyeball_dir) is None
+    assert not (eyeball_dir / "remote_token").exists()
+
+
+def test_remote_token_for_non_loopback_creates_and_reuses(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    token = cli._remote_token_for("0.0.0.0", eyeball_dir)
+    assert token
+    path = eyeball_dir / "remote_token"
+    assert path.exists()
+    assert cli._remote_token_for("0.0.0.0", eyeball_dir) == token

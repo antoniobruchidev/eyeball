@@ -51,14 +51,25 @@ def load_or_create_token(eyeball_dir: Path) -> str:
     return token
 
 
-def _cookie_value(scope) -> str:
+_COOKIE_NAME_BYTES = COOKIE.encode()
+
+
+def _cookie_value(scope) -> bytes:
+    """The raw cookie bytes, never decoded.
+
+    Cookie values are compared byte-for-byte against the token, so this
+    stays in bytes end-to-end — no `latin-1`/`utf-8` decode of the value
+    half, which is exactly the step that used to turn a non-ASCII cookie
+    into a `compare_digest` TypeError (500) instead of an ordinary
+    refusal.
+    """
     for name, value in scope.get("headers") or []:
         if name == b"cookie":
-            for part in value.decode("latin-1").split(";"):
-                key, _, val = part.strip().partition("=")
-                if key == COOKIE:
+            for part in value.split(b";"):
+                key, _, val = part.strip().partition(b"=")
+                if key == _COOKIE_NAME_BYTES:
                     return val
-    return ""
+    return b""
 
 
 async def _respond(send, status, headers, body=b""):
@@ -79,6 +90,12 @@ class RemoteAuthMiddleware:
             raise ValueError("RemoteAuthMiddleware requires a non-empty token")
         self.app = app
         self.token = token
+        # Precomputed once: every comparison against supplied credentials
+        # (cookie, login query, login form) happens in bytes, never str —
+        # `secrets.compare_digest` raises TypeError on a str argument that
+        # is not pure ASCII, and a remote client controls all three of
+        # those inputs.
+        self._token_bytes = token.encode()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -91,7 +108,7 @@ class RemoteAuthMiddleware:
         if scope.get("path") == LOGIN_PATH:
             await self._login(scope, receive, send)
             return
-        if secrets.compare_digest(_cookie_value(scope), self.token):
+        if secrets.compare_digest(_cookie_value(scope), self._token_bytes):
             await self.app(scope, receive, send)
             return
         if scope.get("method") == "GET":
@@ -102,10 +119,16 @@ class RemoteAuthMiddleware:
                            b"remote access requires login")
 
     async def _login(self, scope, receive, send):
-        supplied = ""
+        # Bytes end-to-end here too: `parse_qs` accepts (and, given bytes
+        # input, returns) bytes natively, so neither the query string nor
+        # the POST body is ever decoded as text. That is what keeps a raw
+        # high byte or a truncated multibyte sequence from raising
+        # UnicodeDecodeError before the ordinary wrong-token refusal path
+        # ever gets a chance to run.
+        supplied = b""
         if scope.get("method") == "GET":
-            query = parse_qs((scope.get("query_string") or b"").decode())
-            values = query.get("token")
+            query = parse_qs(scope.get("query_string") or b"")
+            values = query.get(b"token")
             if not values:
                 await _respond(send, 200,
                                [(b"content-type", b"text/html; charset=utf-8")],
@@ -128,9 +151,9 @@ class RemoteAuthMiddleware:
                     return
                 if not message.get("more_body"):
                     break
-            form = parse_qs(body.decode("utf-8", "replace"))
-            supplied = (form.get("token") or [""])[0]
-        if supplied and secrets.compare_digest(supplied, self.token):
+            form = parse_qs(body)
+            supplied = (form.get(b"token") or [b""])[0]
+        if supplied and secrets.compare_digest(supplied, self._token_bytes):
             await _respond(send, 303, _set_cookie_headers(self.token))
         else:
             await _respond(send, 403,

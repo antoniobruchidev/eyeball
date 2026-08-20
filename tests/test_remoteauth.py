@@ -167,6 +167,28 @@ def test_dashboard_app_guards_remote_when_token_given(tmp_path):
     assert client.get("/api/tasks").status_code == 200
 
 
+def test_sse_events_route_is_guarded_and_streams_when_authenticated(tmp_path):
+    """/api/events sits behind the same guard as everything else, and the
+    raw-ASGI passthrough (verified live during the final review) really
+    does let an authenticated request reach the stream. `should_stop` is
+    forced True so `_event_stream` returns on its first tick — see
+    tests/test_events.py's note: TestClient fully buffers a response body
+    before returning, so an actually-infinite stream would hang this test
+    forever rather than fail it."""
+    from eyeball import api, config, store
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    app = api.create_app(d, remote_token="sekret")
+    app.state.should_stop = lambda: True
+    client = TestClient(app, follow_redirects=False)
+    assert client.get("/api/events").status_code == 303
+    client.get("/login", params={"token": "sekret"})
+    r = client.get("/api/events")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+
+
 def test_preview_app_guards_remote_when_token_given(tmp_path):
     from eyeball import preview_app, config, store
     d = tmp_path / ".eyeball"
@@ -199,6 +221,105 @@ def test_dashboard_refusal_still_carries_the_hardening_header(tmp_path):
     login_page = client.get("/login")
     assert login_page.status_code == 200
     assert login_page.headers["x-content-type-options"] == "nosniff"
+
+
+async def _drive(app, scope, body_chunks=(b"",)):
+    """Run one ASGI request against a full app, raw — no TestClient/httpx,
+    which both refuse to carry non-ASCII or raw high-byte values in a
+    cookie header or a URL. Returns (status, headers dict, body bytes).
+    """
+    chunks = list(body_chunks)
+
+    async def receive():
+        if not chunks:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        chunk = chunks.pop(0)
+        return {"type": "http.request", "body": chunk, "more_body": bool(chunks)}
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    await app(scope, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    headers = {k: v for k, v in start["headers"]}
+    body = b"".join(
+        m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+    )
+    return start["status"], headers, body
+
+
+def _guarded_app(tmp_path):
+    from eyeball import api, config, store
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    return api.create_app(d, remote_token="sekret")
+
+
+def test_non_ascii_cookie_is_refused_not_500(tmp_path):
+    """Live repro: a cookie value with a raw non-ASCII byte used to blow
+    `secrets.compare_digest` up with a TypeError (str comparison requires
+    ASCII), which Starlette's ServerErrorMiddleware turned into a bare,
+    unstamped 500 — including a lockout, since /login itself carries the
+    corrupted cookie too. Bytes-only comparison means this is now just an
+    ordinary wrong-cookie refusal, hardening header included."""
+    app = _guarded_app(tmp_path)
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/tasks",
+        "query_string": b"",
+        "headers": [(b"cookie", b"eyeball_remote=" + bytes([0xE9]) + b"abc")],
+        "client": ("203.0.113.5", 4444),
+    }
+    status, headers, _ = asyncio.run(_drive(app, scope))
+    assert status == 303
+    assert headers[b"location"] == b"/login"
+    assert headers[b"x-content-type-options"] == b"nosniff"
+
+
+def test_high_byte_login_query_token_is_refused_not_500(tmp_path):
+    """Live repro: raw high bytes in `/login`'s query string used to blow
+    up a strict-utf-8 decode with UnicodeDecodeError. Parsing the raw
+    query bytes (never decoded) means this is now the ordinary
+    wrong-token refusal."""
+    app = _guarded_app(tmp_path)
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/login",
+        "query_string": b"token=" + bytes([0xFF, 0xFE]),
+        "headers": [],
+        "client": ("203.0.113.5", 4444),
+    }
+    status, headers, body = asyncio.run(_drive(app, scope))
+    assert status == 403
+    assert body == b"wrong token"
+    assert headers[b"x-content-type-options"] == b"nosniff"
+
+
+def test_high_byte_login_form_token_is_refused_not_500(tmp_path):
+    """Live repro: a POST `/login` body of `token=\\xff\\xfe` used to
+    decode with `errors="replace"` into a str containing U+FFFD, then blow
+    up `compare_digest` with a TypeError just like the cookie case. Bytes
+    comparison closes it the same way."""
+    app = _guarded_app(tmp_path)
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/login",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+        "client": ("203.0.113.5", 4444),
+    }
+    status, headers, body = asyncio.run(
+        _drive(app, scope, body_chunks=[b"token=" + bytes([0xFF, 0xFE])])
+    )
+    assert status == 403
+    assert body == b"wrong token"
+    assert headers[b"x-content-type-options"] == b"nosniff"
 
 
 def test_preview_refusal_still_carries_the_hardening_headers(tmp_path):
