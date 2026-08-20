@@ -43,8 +43,9 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 
 | Command | What it does |
 |---|---|
-| `eyeball serve` | Starts two servers: the dashboard (`port`) and the preview host (`preview_port`), both from `.eyeball/config.json`. |
+| `eyeball serve` | Starts two servers: the dashboard (`port`) and the preview host (`preview_port`), both from `.eyeball/config.json`. Also opens the owned browser window — see [The owned browser window](#the-owned-browser-window). |
 | `eyeball mcp` | MCP stdio server. Started by your agent, not by you. |
+| `eyeball mcp --screener <batch>` | The screener's report server for one batch. Started by eyeball, not by you. |
 | `eyeball digest` | Prints outstanding eyeballs. Always exits 0. |
 | `eyeball init` | Sets up a repo. Safe to re-run. |
 
@@ -153,6 +154,53 @@ and only because it spawned it.
 
 Logs go to `.eyeball/logs/<name>.log`, tailed in the panel.
 
+## The screener
+
+Every pending task gets a checkbox, the queue header gets a select-all, and
+picking at least one turns on an **"Eyeball with Claude (n)"** button. Click
+it and eyeball spawns a Claude session — one browser, one batch, however
+many tasks you selected — to open each task's URL, check what
+`what_to_check` says, and report back.
+
+`screened` is what that report can produce: a status of its own, sitting
+between `pending` and the verdicts, not a verdict itself. It is a pre-check,
+not a pass — treat a screened task exactly like a pending one until you
+have looked yourself. Only you set `passed`. Editing the task, or an agent
+republishing a preview onto it, knocks it straight back to `pending`,
+because whatever the screener saw is no longer what is there.
+
+The session cannot reach past looking and reporting. Its `claude -p`
+process runs with `--strict-mcp-config` and exactly two MCP servers: a
+Playwright browser, and `eyeball mcp --screener <batch>`, a report-only
+server scoped to that one batch's task ids that cannot write a task past
+`screened`. There is no Bash and no other file tool on its allowlist, and
+the browser itself is blocked from the dashboard's own origin — in both the
+windowed and the headless case — because a page-driving screener could
+otherwise navigate over and click Pass in the UI itself.
+
+A finished batch shows a one-line summary: total tokens and cost, read
+straight off the session's own `stream-json` output, and context-fill —
+how full the model's context window got — as a percentage. Behind that
+line sits a rough, `~`-labelled per-task split, attributed by which task's
+report call closed out a run of turns; it is an estimate, because the
+session reads the whole prompt once and interleaves work across tasks, and
+it is labelled as one rather than shown as if it were exact.
+
+### The owned browser window
+
+By default `eyeball serve` opens its own Chromium: an app-mode window, no
+tab strip, on a profile dedicated to eyeball and never your daily browser.
+Screening then happens inside that window, in front of you, rather than in
+a headless browser you cannot see. Pass `--no-window` to refuse it; without
+a display or without a Chromium-family browser on `PATH` it falls back the
+same way on its own, printing the dashboard URL with a one-line reason.
+
+The window's lifetime is coupled to serve's in both directions. Closing the
+window is the same as Ctrl+C on the terminal: services keep running, and a
+screening batch in flight is killed, with whatever it had not yet reported
+backfilled `could_not_check`. Serve shutting down closes the window in
+turn.
+
 ## The one guarantee
 
 **Nothing an agent is given can mark its own work verified.** There is no
@@ -177,6 +225,28 @@ already makes you trust an agent-touched file that executes — but the click
 is yours, so the panel shows the exact command next to the button rather
 than hiding it behind a label. Read it before you press it, the same way
 you would read a PR that touches CI.
+
+The guarantee has a sibling now: nothing the screener is given can mark its
+own work verified either. `store.record_screening` can never produce
+`passed` — its only status effect is `pending → screened` — and that is
+enforced in the store itself, the same place the verdict check lives, not
+left to whichever caller happens to invoke it. The screener reads
+agent-authored pages, so a page could in principle talk it into a rosy
+report; that is exactly why its ceiling stops at `screened`, and why the
+badge means "pre-checked", never "verified".
+
+Two more honesty notes, same footing as the ones above. First: that
+ceiling is enforced twice, not once — `record_screening` in the store, and
+`--blocked-origins` keeping the screener's browser off the dashboard's own
+origin. Without the second, a page-driving screener could click Pass in
+the UI itself, the same way any browser automation could; the header guard
+would not stop it, because the real dashboard's own JavaScript is the
+thing that sends that header. Second: the owned window's CDP endpoint is a
+door of the same kind as the `curl` case above — loopback-only, on a
+random unpublished port, but reachable by any process on the machine, and
+attaching to it drives the dashboard as you. This grants nothing new an
+agent with a shell did not already have; it is named here rather than left
+implicit.
 
 ## Development
 

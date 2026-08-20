@@ -16,6 +16,12 @@ Say what you built and that it is waiting to be eyeballed. There is no MCP
 tool that marks a task passed, and that is deliberate — only the human's
 own eyes close that loop.
 
+A task marked `screened` was pre-checked by a screening agent the human
+dispatched from the dashboard. It is still not verified: treat `screened`
+exactly like `pending` — outstanding until a human passes or fails it.
+Editing or republishing a screened task returns it to `pending`, which is
+correct: your change invalidated the screening.
+
 **Never reach the dashboard's HTTP endpoints from a shell.** No `curl`, no
 script, no test harness that POSTs to `/api/tasks/{id}/verdict` or
 `/api/tasks/{id}/archive`. The dashboard is the human's hands; a verdict
@@ -36,6 +42,10 @@ route is editing it through the dashboard's own API — which reaches the
 same file the human would open in the modal, without them opening it. Edit
 `.env` files the ordinary way, in your own shell, and leave the modal to
 the person looking at it.
+
+And it covers `/api/screenings`. Dispatching a screening batch is the
+human's click, and its cost is the human's spend — not yours to trigger
+from a shell.
 
 ## Two things you can file, and who asks for them
 
