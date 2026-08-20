@@ -127,6 +127,31 @@ describe('screening selection', () => {
     expect(button.title).toContain('claude not found')
   })
 
+  it('titles the last-run line with the per-task token split', () => {
+    rtlRender(
+      <QueueRail
+        tasks={[screenerTask(1), screenerTask(2)]} counts={SCREENER_COUNTS}
+        selectedId={null} onSelect={() => {}}
+        screener={{
+          available: true, reason: null,
+          batch: {
+            id: 1, status: 'finished', task_ids: [7, 9], done_ids: [7, 9],
+            tokens_so_far: 1000, created_at: '', finished_at: '',
+            usage: {
+              total_tokens: 1000, context_fill_pct: 12,
+              per_task_pct: { '7': 20, '9': 60 },
+              overhead_pct: 20,
+            },
+            cost_usd: 0.02,
+          },
+        }}
+        onScreen={() => {}}
+      />,
+    )
+    const line = screen.getByText(/last run:/)
+    expect(line.title).toBe('~20% #7 · ~60% #9 · ~20% overhead')
+  })
+
   it('screened tasks get their own zone', () => {
     rtlRender(
       <QueueRail

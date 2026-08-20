@@ -13,6 +13,21 @@ interface Props {
   onScreen: (ids: number[]) => Promise<void> | void
 }
 
+/** The per-task token split from a finished batch's usage — rough by
+ * construction (see `Meter.result` in metering.py, which attributes output
+ * tokens to whichever task's `report_screening` call closed them out), so
+ * every share carries a `~` rather than reading as exact. Task ids sort
+ * numerically ascending — the same order `Object.entries` already gives
+ * integer-like string keys — so the overhead share reads last. */
+function perTaskTitle(usage: Record<string, unknown>): string | null {
+  const perTask = usage.per_task_pct
+  if (!perTask || typeof perTask !== 'object') return null
+  const parts = Object.entries(perTask as Record<string, unknown>)
+    .map(([taskId, pct]) => `~${pct}% #${taskId}`)
+  if (usage.overhead_pct != null) parts.push(`~${usage.overhead_pct}% overhead`)
+  return parts.length ? parts.join(' · ') : null
+}
+
 export function QueueRail({
   tasks, counts, selectedId, onSelect, screener, onScreen,
 }: Props) {
@@ -87,7 +102,7 @@ export function QueueRail({
         </p>
       )}
       {screener?.batch && screener.batch.status !== 'running' && screener.batch.usage && (
-        <p className="screener-last">
+        <p className="screener-last" title={perTaskTitle(screener.batch.usage) ?? undefined}>
           last run: {String(screener.batch.usage.total_tokens)} tokens
           {screener.batch.cost_usd != null && <> · ${screener.batch.cost_usd.toFixed(2)}</>}
           {' · '}{String(screener.batch.usage.context_fill_pct)}% context

@@ -106,6 +106,24 @@ body { margin: 0; background: var(--bg); color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preview { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; }
 
+/* The screener's report: a pre-check, not a verdict, so it reads as
+   evidence sitting above the human's own Pass/Fail rather than as one more
+   status pill competing with them. --accent (amber) for looks_wrong keeps
+   it a notch cooler than the human's own --fail red. */
+.screening { border-left: 3px solid var(--muted); padding: 10px 20px;
+  margin: 14px 20px 0; }
+.screening--looks_wrong { border-left-color: var(--accent); }
+.screening--looks_right { border-left-color: var(--pass); }
+.screening--could_not_check { border-left-color: var(--muted); }
+.screening-verdict { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
+.screening--looks_wrong .screening-verdict { color: var(--accent); }
+.screening--looks_right .screening-verdict { color: var(--pass); }
+.screening--could_not_check .screening-verdict { color: var(--muted); }
+.screening-summary { font-size: 14px; margin: 0 0 10px; }
+.screening-finding { margin: 0 0 12px; }
+.screening-finding p { margin: 0 0 6px; }
+.screening-shot { max-width: 100%; }
+
 .verdict { border-top: 1px solid var(--line); padding: 14px 20px 18px; }
 .verdict-title { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
 .verdict-check { font-size: 16px; line-height: 1.65; margin: 0 0 12px;

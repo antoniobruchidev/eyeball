@@ -3,17 +3,19 @@ import { BaseUrlField } from './components/BaseUrlField'
 import { FlashToast } from './components/FlashToast'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
+import { ScreeningReport } from './components/ScreeningReport'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TaskPane } from './components/TaskPane'
 import { VerdictPanel } from './components/VerdictPanel'
+import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
 import type { Flash, FlashKind } from './lib/flash'
 import { frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
-import type { Config, Counts, Service, Task } from './types'
+import type { Config, Counts, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
 
-const ALL_ACTIVE = 'pending,failed,passed'
+const ALL_ACTIVE = 'pending,failed,passed,screened'
 
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([])
@@ -46,6 +48,12 @@ export default function App() {
   const flashSeq = useRef(0)
   const [services, setServices] = useState<Service[]>([])
   const [servicesError, setServicesError] = useState<string | null>(null)
+  const [screener, setScreener] = useState<ScreenerInfo | null>(null)
+
+  const refreshScreener = useCallback(
+    () => api.fetchScreener().then(setScreener).catch(() => {}),
+    [],
+  )
 
   const refreshServices = useCallback(async () => {
     try {
@@ -96,11 +104,16 @@ export default function App() {
   useEffect(() => {
     refresh()
     refreshServices()
+    refreshScreener()
     api.getConfig()
       .then(adoptServerConfig)
       .catch(e => setError(e instanceof Error ? e.message : 'failed to load config'))
-    return api.subscribe({ tasks: refresh, services: refreshServices })
-  }, [refresh, refreshServices, adoptServerConfig])
+    return api.subscribe({
+      tasks: refresh,
+      services: refreshServices,
+      screener: () => { refresh(); refreshScreener() },
+    })
+  }, [refresh, refreshServices, refreshScreener, adoptServerConfig])
 
   const selected = tasks.find(t => t.id === selectedId) ?? null
 
@@ -173,6 +186,7 @@ export default function App() {
   }, [flash])
 
   const noteRef = useRef<HTMLTextAreaElement>(null)
+  const verdictPanelRef = useRef<VerdictPanelHandle>(null)
 
   const pending = tasks.filter(t => t.status === 'pending')
 
@@ -209,6 +223,22 @@ export default function App() {
     },
     [selectedId, selected, refresh, announce],
   )
+
+  const handleScreen = useCallback(
+    async (ids: number[]) => {
+      try {
+        await api.startScreenings(ids)
+        await refreshScreener()
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'could not start screening')
+      }
+    },
+    [refreshScreener],
+  )
+
+  const adoptNote = useCallback((text: string) => {
+    verdictPanelRef.current?.adoptNote(text)
+  }, [])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -273,8 +303,8 @@ export default function App() {
         counts={counts}
         selectedId={selectedId}
         onSelect={setSelectedId}
-        screener={null}
-        onScreen={() => {}}
+        screener={screener}
+        onScreen={handleScreen}
       />
 
       <main className="stage">
@@ -293,7 +323,9 @@ export default function App() {
                 task={selected}
               />
             )}
+            <ScreeningReport task={selected} onAdopt={adoptNote} />
             <VerdictPanel
+              ref={verdictPanelRef}
               task={selected}
               onVerdict={handleVerdict}
               onArchive={handleArchive}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
 import type { RefObject } from 'react'
 import type { Task } from '../types'
 
@@ -9,7 +9,19 @@ interface Props {
   noteRef: RefObject<HTMLTextAreaElement | null>
 }
 
-export function VerdictPanel({ task, onVerdict, onArchive, noteRef }: Props) {
+/** Imperative handle for adopting a screener finding's text into the fail
+ * note. The note is React-controlled state (`note` below), so a caller
+ * cannot just poke `noteRef.current.value` — React would repaint over it on
+ * the next render and silently drop the write. Going through `setNote`
+ * keeps the textarea's displayed value and its state in agreement. */
+export interface VerdictPanelHandle {
+  adoptNote: (text: string) => void
+}
+
+export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function VerdictPanel(
+  { task, onVerdict, onArchive, noteRef },
+  ref,
+) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -22,6 +34,13 @@ export function VerdictPanel({ task, onVerdict, onArchive, noteRef }: Props) {
     setArchiving(false)
     setReason('')
   }, [task.id])
+
+  useImperativeHandle(ref, () => ({
+    adoptNote: (text: string) => {
+      setNote(text)
+      noteRef.current?.focus()
+    },
+  }), [noteRef])
 
   async function submit(verdict: 'pass' | 'fail') {
     setError(null)
@@ -108,4 +127,4 @@ export function VerdictPanel({ task, onVerdict, onArchive, noteRef }: Props) {
       )}
     </section>
   )
-}
+})
