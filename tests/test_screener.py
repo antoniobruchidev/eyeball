@@ -267,6 +267,10 @@ def test_command_denies_the_builtin_tools(repo):
     # The existing confinement stays intact alongside the denies.
     assert "--strict-mcp-config" in cmd
     assert cmd[cmd.index("--allowedTools") + 1] == screener_mod.TOOL_ALLOWLIST
+    # Screening runs on opus at medium effort: enough judgment for "does
+    # this look right", without deep-reasoning prices per task.
+    assert cmd[cmd.index("--model") + 1] == "opus"
+    assert cmd[cmd.index("--effort") + 1] == "medium"
 
 
 def test_report_server_gets_the_dashboard_port(repo):

@@ -31,6 +31,12 @@ from . import config, metering, screener_mcp, store
 from .errors import Conflict, ValidationError
 
 DEFAULT_TIMEOUT = 600.0
+
+# Screening is looking and judging, not architecting: opus at medium effort
+# holds the visual judgment while keeping per-task cost sane (a real batch
+# on the session default cost $2.27 for one task).
+SCREENER_MODEL = "opus"
+SCREENER_EFFORT = "medium"
 TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
 DASHBOARD_TOOL_ALLOWLIST = "mcp__browser,mcp__eyeball_report"
 
@@ -226,6 +232,8 @@ class Screener:
             "--strict-mcp-config", "--mcp-config", cfg_name,
             "--allowedTools", TOOL_ALLOWLIST,
             "--disallowedTools", TOOL_DENYLIST,
+            "--model", SCREENER_MODEL,
+            "--effort", SCREENER_EFFORT,
         ]
 
     def _resolved_url(self, conn, task: dict) -> str:
