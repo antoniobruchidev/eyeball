@@ -80,6 +80,15 @@ export interface ScreenerInfo {
   batch: ScreenerBatch | null
 }
 
+/** One outgoing bridge event, hard-captured by the meter from the
+ * session stream. Incoming replies are not captured (they are not in the
+ * stream); they appear only where the screener quotes them in reports. */
+export interface BridgeEntry {
+  kind: 'sent' | 'listed'
+  to?: string
+  text?: string
+}
+
 export interface Config {
   base_url: string
   port: number

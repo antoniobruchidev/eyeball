@@ -164,3 +164,34 @@ describe('screening selection', () => {
     expect(screen.getByText('Screened by Claude')).toBeTruthy()
   })
 })
+
+describe('bridge log', () => {
+  const finished = (usage: Record<string, unknown>) => ({
+    available: true, reason: null,
+    batch: {
+      id: 9, status: 'finished' as const, task_ids: [1],
+      created_at: '', finished_at: '', usage, cost_usd: null,
+    },
+  })
+
+  it('renders sent messages under a collapsed details element', () => {
+    renderRail({
+      screener: finished({
+        total_tokens: 10, context_fill_pct: 1,
+        bridge: [
+          { kind: 'listed' },
+          { kind: 'sent', to: 'myapp-session', text: 'please start :8082' },
+        ],
+      }),
+    })
+    expect(screen.getByText(/bridge: 2 message/)).toBeTruthy()
+    expect(screen.getByText(/→ myapp-session: please start :8082/)).toBeTruthy()
+  })
+
+  it('renders nothing without bridge traffic', () => {
+    renderRail({
+      screener: finished({ total_tokens: 10, context_fill_pct: 1 }),
+    })
+    expect(screen.queryByText(/bridge:/)).toBeNull()
+  })
+})

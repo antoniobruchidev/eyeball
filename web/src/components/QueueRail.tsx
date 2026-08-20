@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { groupByFeature, hasPreview, partition, search } from '../lib/queue'
 import { allSelected, prune, toggle, withAll } from '../lib/selection'
-import type { Counts, RateLimitInfo, ScreenerInfo, Task } from '../types'
+import type { BridgeEntry, Counts, RateLimitInfo, ScreenerInfo, Task } from '../types'
 
 interface Props {
   tasks: Task[]
@@ -129,6 +129,20 @@ export function QueueRail({
           {' · '}{String(screener.batch.usage.context_fill_pct)}% context
           <LimitBadge info={(screener.batch.usage.rate_limit ?? null) as RateLimitInfo | null} />
         </p>
+      )}
+      {screener?.batch && screener.batch.status !== 'running'
+        && Array.isArray(screener.batch.usage?.bridge)
+        && (screener.batch.usage.bridge as BridgeEntry[]).length > 0 && (
+        <details className="bridge-log">
+          <summary>
+            bridge: {(screener.batch.usage.bridge as BridgeEntry[]).length} message(s)
+          </summary>
+          {(screener.batch.usage.bridge as BridgeEntry[])
+            .filter(entry => entry.kind === 'sent')
+            .map((entry, i) => (
+              <p key={i} className="bridge-line">→ {entry.to}: {entry.text}</p>
+            ))}
+        </details>
       )}
 
       <Zone
