@@ -107,11 +107,26 @@ def create_preview_app(
         title="Eyeball Previews", docs_url=None, redoc_url=None, openapi_url=None
     )
 
+    if remote_token is not None:
+        # Innermost lock: added *before* _security_headers is registered
+        # below, so it ends up wrapped BY that middleware, not wrapping
+        # it. RemoteAuthMiddleware's refusal responses (303/401/login
+        # page) are sent directly — they never call the inner app — so if
+        # this were outermost those refusals would bypass
+        # _security_headers entirely and ship without CSP/nosniff/
+        # no-store. Innermost means every response this layer emits,
+        # including refusals, still exits through the hardening stamp
+        # below. None means the layer does not exist — loopback-only
+        # deployments are byte-identical to before.
+        app.add_middleware(remoteauth.RemoteAuthMiddleware, token=remote_token)
+
     # Headers are stamped here, once, for every response this app returns —
     # success, 404, or anything added later — rather than being something
     # each handler has to remember to opt into. That is what let
     # /openapi.json ship unhardened before this fix: hardening was
-    # per-instance, not per-class.
+    # per-instance, not per-class. Registered after the remote-auth lock
+    # above so it is outermost and still stamps that layer's own refusal
+    # responses.
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
         response = await call_next(request)
@@ -123,12 +138,6 @@ def create_preview_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
         return response
-
-    if remote_token is not None:
-        # Outermost lock: added after every other middleware so remote
-        # requests meet it first. None means the layer does not exist —
-        # loopback-only deployments are byte-identical to before.
-        app.add_middleware(remoteauth.RemoteAuthMiddleware, token=remote_token)
 
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound):

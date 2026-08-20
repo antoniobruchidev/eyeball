@@ -180,3 +180,45 @@ def test_preview_app_guards_remote_when_token_given(tmp_path):
     client.get("/login", params={"token": "sekret"})
     # Authenticated: now the ordinary 404 for a missing preview.
     assert client.get("/p/1").status_code == 404
+
+
+def test_dashboard_refusal_still_carries_the_hardening_header(tmp_path):
+    """RemoteAuthMiddleware must be innermost: its own 303/login-page
+    refusals are sent directly (never through the inner app), so they
+    only pick up _NosniffMiddleware's header if that middleware wraps
+    them from the outside."""
+    from eyeball import api, config, store
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    client = TestClient(api.create_app(d, remote_token="sekret"),
+                        follow_redirects=False)
+    redirect = client.get("/api/tasks")
+    assert redirect.status_code == 303
+    assert redirect.headers["x-content-type-options"] == "nosniff"
+    login_page = client.get("/login")
+    assert login_page.status_code == 200
+    assert login_page.headers["x-content-type-options"] == "nosniff"
+
+
+def test_preview_refusal_still_carries_the_hardening_headers(tmp_path):
+    """Same requirement as the dashboard app, for the preview app's three
+    hardening headers."""
+    from eyeball import preview_app, config, store
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    client = TestClient(
+        preview_app.create_preview_app(d, dashboard_port=7317,
+                                       remote_token="sekret"),
+        follow_redirects=False)
+    redirect = client.get("/p/1")
+    assert redirect.status_code == 303
+    assert redirect.headers["x-content-type-options"] == "nosniff"
+    assert "content-security-policy" in redirect.headers
+    assert redirect.headers["cache-control"] == "no-store"
+    login_page = client.get("/login")
+    assert login_page.status_code == 200
+    assert login_page.headers["x-content-type-options"] == "nosniff"
+    assert "content-security-policy" in login_page.headers
+    assert login_page.headers["cache-control"] == "no-store"

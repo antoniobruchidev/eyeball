@@ -346,12 +346,18 @@ def create_app(
     db = config.db_path(eyeball_dir)
     doc_home = home
     app = FastAPI(title="Eyeball Tracker")
-    app.add_middleware(_NosniffMiddleware)
     if remote_token is not None:
-        # Outermost lock: added after every other middleware so remote
-        # requests meet it first. None means the layer does not exist —
+        # Innermost lock: added *before* _NosniffMiddleware so it ends up
+        # wrapped BY it, not wrapping it. RemoteAuthMiddleware's refusal
+        # responses (303/401/login page) are sent directly — they never
+        # call the inner app — so if this were outermost those refusals
+        # would bypass _NosniffMiddleware entirely and ship without
+        # X-Content-Type-Options. Innermost means every response this
+        # layer emits, including refusals, still exits through the
+        # hardening stamp below. None means the layer does not exist —
         # loopback-only deployments are byte-identical to before.
         app.add_middleware(remoteauth.RemoteAuthMiddleware, token=remote_token)
+    app.add_middleware(_NosniffMiddleware)
 
     # Injectable for the same reason `_event_stream`'s poll interval is:
     # the tests for these routes are about guards and status codes, and
