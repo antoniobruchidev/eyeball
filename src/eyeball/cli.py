@@ -17,7 +17,11 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--preview-port", type=int, default=None)
     serve.add_argument("--host", default="127.0.0.1")
 
-    sub.add_parser("mcp", help="run the MCP stdio server")
+    mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
+    mcp_parser.add_argument(
+        "--screener", type=int, default=None, metavar="BATCH_ID",
+        help="run the screener's report server for one batch instead",
+    )
     sub.add_parser("digest", help="print outstanding eyeballs (always exits 0)")
     sub.add_parser("init", help="set up eyeball in this repository")
     return parser
@@ -305,11 +309,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_mcp(_: argparse.Namespace) -> int:
-    from . import mcp_server
-
+def cmd_mcp(args: argparse.Namespace) -> int:
     eyeball_dir = config.require_dir(Path.cwd())
     store.init_db(config.db_path(eyeball_dir))
+    if getattr(args, "screener", None) is not None:
+        from . import screener_mcp
+
+        screener_mcp.build_server(eyeball_dir.parent, args.screener).run()
+        return 0
+    from . import mcp_server
+
     mcp_server.build_server(eyeball_dir.parent).run()
     return 0
 
