@@ -41,6 +41,10 @@ Decisions already settled:
   act, because it is the bug report the next agent session trusts.
 - **Token usage is metered per batch**, stored with the batch, and shown
   in the dashboard — see [Metering](#metering).
+- **`eyeball serve` owns a real browser window by default** — an app-mode
+  Chromium on a dedicated profile, whose lifetime is coupled to the
+  server's in both directions, and whose CDP endpoint is what the screener
+  drives when it is present — see [The owned browser window](#the-owned-browser-window).
 
 ## The guarantee, extended
 
@@ -61,6 +65,18 @@ What this does *not* claim, stated as honestly as the README states the
 principle talk it into a rosy report. That is exactly why its ceiling is
 `screened`, not `passed`, and why the badge means "pre-checked", never
 "verified".
+
+Two further honesty notes, same footing:
+
+- The screener's ceiling is enforced twice: `record_screening` in the
+  store, and `--blocked-origins` keeping its browser off the dashboard's
+  own origin — without the latter, it could click Pass in the UI like any
+  page-driving automation could.
+- The owned window's CDP endpoint is a local escalation surface: any
+  process on the machine could attach and drive the dashboard as the
+  human. This grants nothing new — an agent with a shell can already
+  `curl` with the header — but it is a second door of the same kind, so it
+  stays loopback-only, on a random unpublished port, and named here.
 
 ## State model
 
@@ -118,6 +134,33 @@ each with its screenshot, and per-finding **adopt into fail note** — which
 copies the finding's text into the note field for the human to edit and
 own before failing.
 
+## The owned browser window
+
+`eyeball serve` launches its own Chromium when it can: a **dedicated
+profile** under `.eyeball/browser-profile/` (never the user's daily
+browser), in `--app` mode pointing at the dashboard — an app window, no tab
+strip — with CDP bound to loopback on an unpublished random port. When no
+display or no Chromium is found, and under `--no-window`, serve behaves
+exactly as today: print the URL, run headless, with a one-line note saying
+why the window did not open.
+
+Lifetime couples both ways:
+
+- **The browser closing shuts eyeball down**, exactly as Ctrl+C does
+  today. Services stay running — that promise is about services and does
+  not change — and a screening batch in flight is killed, its unreported
+  tasks backfilled `could_not_check` by the interrupted-batch rule below.
+  The trigger is browser *process exit*, which is truthful only because
+  the profile is dedicated: a shared profile would hand the window to an
+  existing Chrome and lie about lifetime.
+- **Serve shutting down closes the window**, because eyeball owns the
+  process.
+
+The window is also what makes screening watchable: when it is up, the
+screener attaches to this browser over CDP and its pages open in front of
+the human, live. Headless is the fallback, not a second mode to maintain —
+the same runner, pointed at a browser it launched itself.
+
 ## The runner
 
 `screener.py`, a sibling of `supervisor.py`. One batch at a time; a second
@@ -125,8 +168,15 @@ dispatch while one runs is a 409. A batch run:
 
 1. **Mint a `batch_id`** and write a temp MCP config containing exactly two
    servers:
-   - **Playwright MCP** (`npx @playwright/mcp`) with `--isolated`: a fresh
-     browser profile with none of the user's cookies, headless Chromium.
+   - **Playwright MCP** (`npx @playwright/mcp`), attached to the owned
+     browser via `--cdp-endpoint` when the window is up — screening
+     happens in front of the human — and otherwise launching its own
+     headless Chromium with `--isolated`: a fresh profile with none of the
+     user's cookies. In both modes the dashboard's own origin is in
+     `--blocked-origins` (the preview host stays reachable): a
+     browser-driving screener could otherwise navigate to the dashboard
+     and click Pass itself, and the header guard is no defence there,
+     because the real dashboard JS sends the header.
    - **eyeball's report server** (`eyeball mcp --screener <batch_id>`),
      exposing a single tool,
      `report_screening(task_id, verdict, summary, findings)`, valid only
@@ -208,8 +258,10 @@ it is rough.
   real machine needs otherwise.
 - Screener findings in `eyeball digest` — agents keep reading only human
   notes.
-- A visible-Chrome mode, screener support for tasks needing login, and
-  batches spanning multiple sessions.
+- Screener support for tasks needing login, and batches spanning multiple
+  sessions.
+- Window-mode configurability beyond `--no-window` — no config key, no
+  choice of browser. Default when possible, flag to refuse.
 
 ## Testing
 
@@ -218,8 +270,14 @@ it is rough.
   republish knocks `screened` back to `pending`.
 - **Runner**: prompt assembly from tasks; stream-json parsing including the
   usage arithmetic (exact totals, context-fill %, per-task split);
-  timeout → `could_not_check` backfill; report-tool batch confinement.
-  All against recorded stdout fixtures — no live Claude in the test suite.
+  timeout → `could_not_check` backfill; report-tool batch confinement; the
+  MCP config carries `--blocked-origins` with the dashboard origin in both
+  browser modes. All against recorded stdout fixtures — no live Claude in
+  the test suite.
+- **Window mode**: lifetime coupling both ways against a fake browser
+  process (exit → serve shuts down; serve shutdown → process killed);
+  fallback to headless with the reason when launch fails; browser close
+  mid-batch backfills `could_not_check`.
 - **API**: guard, 409, id validation, with a fake runner injected into
   `create_app` exactly as the fake supervisor is.
 - **Web**: selection logic in `lib/queue.ts` (select-all against filters,
