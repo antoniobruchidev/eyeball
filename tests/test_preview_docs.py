@@ -1,0 +1,61 @@
+import subprocess
+
+import pytest
+from fastapi.testclient import TestClient
+
+from eyeball import docsources, preview_app, store, config
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "myrepo"
+    (root / ".eyeball").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    store.init_db(config.db_path(root / ".eyeball"))
+    return root
+
+
+@pytest.fixture
+def home(tmp_path):
+    return tmp_path / "home"
+
+
+@pytest.fixture
+def client(repo, home):
+    app = preview_app.create_preview_app(
+        repo / ".eyeball", dashboard_port=7317, home=home
+    )
+    return TestClient(app)
+
+
+def test_doc_renders_with_preview_hardening(repo, home, client):
+    (repo / "CLAUDE.md").write_text("# Rules\n\n<script>x</script>")
+    doc = docsources.discover(repo / ".eyeball", home=home)[0]["docs"][0]
+    r = client.get(f"/doc/{doc['id']}")
+    assert r.status_code == 200
+    assert "<h1>Rules</h1>" in r.text
+    assert "&lt;script&gt;" in r.text
+    assert "connect-src 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_memory_index_links_rewrite_to_sibling_docs(repo, home, client):
+    mem = docsources.memory_dir(repo, home=home)
+    mem.mkdir(parents=True)
+    (mem / "MEMORY.md").write_text("- [One](one.md)\n- [Gone](gone.md)")
+    (mem / "one.md").write_text("---\nname: one-fact\n---\nsee [[one-fact]]")
+    groups = docsources.discover(repo / ".eyeball", home=home)
+    index = next(d for d in groups[0]["docs"] if d["kind"] == "memory_index")
+    one = next(d for d in groups[0]["docs"] if d["kind"] == "memory")
+    r = client.get(f"/doc/{index['id']}")
+    assert f'href="/doc/{one["id"]}"' in r.text
+    assert 'href="gone.md"' not in r.text
+    assert "Gone" in r.text
+
+
+def test_unknown_or_deleted_doc_404s(repo, home, client):
+    assert client.get("/doc/deadbeefdeadbeef").status_code == 404
+    (repo / "CLAUDE.md").write_text("# x")
+    doc = docsources.discover(repo / ".eyeball", home=home)[0]["docs"][0]
+    (repo / "CLAUDE.md").unlink()
+    assert client.get(f"/doc/{doc['id']}").status_code == 404

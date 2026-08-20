@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from . import config, store
+from . import config, docsources, mdrender, store
 from .errors import NotFound
 
 # A hostname we are willing to echo back inside a response header: a DNS name
@@ -91,7 +91,9 @@ def build_csp(dashboard_port: int, host_header: str | None = None) -> str:
     )
 
 
-def create_preview_app(eyeball_dir: Path, dashboard_port: int) -> FastAPI:
+def create_preview_app(
+    eyeball_dir: Path, dashboard_port: int, home: Path | None = None
+) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     # openapi_url=None (alongside docs_url/redoc_url=None) keeps the raw
@@ -138,5 +140,31 @@ def create_preview_app(eyeball_dir: Path, dashboard_port: int) -> FastAPI:
     @app.get("/p/{task_id}/{version}", response_class=HTMLResponse)
     def at_version(task_id: int, version: int):
         return _render(task_id, version)
+
+    @app.get("/doc/{doc_id}", response_class=HTMLResponse)
+    def doc(doc_id: str):
+        """One authorized markdown doc, rendered. Same origin, same jail,
+        same reasoning as /p/: agent-authored content renders here and
+        only here. Resolution is a fresh discovery pass — ids are derived
+        state, so a deleted file 404s instead of serving a ghost."""
+        found = docsources.find_doc(eyeball_dir, doc_id, home=home)
+        if found is None:
+            raise NotFound(f"no doc {doc_id!r}; it may have been removed")
+        try:
+            text = Path(found["path"]).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise NotFound(f"could not read the doc: {exc}") from exc
+
+        siblings = {}
+        for entry in found["group"]["docs"]:
+            name = Path(entry["path"]).name
+            siblings[name] = f"/doc/{entry['id']}"          # one.md
+            siblings[Path(name).stem] = f"/doc/{entry['id']}"  # wikilink stem
+            if entry["kind"] == "memory" and entry["title"]:
+                siblings[entry["title"]] = f"/doc/{entry['id']}"
+
+        return HTMLResponse(
+            mdrender.render_page(found["title"], text, siblings.get)
+        )
 
     return app

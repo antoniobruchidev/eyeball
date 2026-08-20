@@ -150,7 +150,7 @@ def test_the_preview_app_exposes_no_api_routes(eyeball_dir):
     # An allowlist, not a "doesn't start with /api" blocklist: anything new
     # that shows up here — including FastAPI's own /openapi.json — has to be
     # deliberately added to this set by someone who thought about it.
-    assert paths == {"/p/{task_id}", "/p/{task_id}/{version}"}
+    assert paths == {"/p/{task_id}", "/p/{task_id}/{version}", "/doc/{doc_id}"}
 
 
 def test_openapi_route_is_disabled(client):

@@ -291,3 +291,17 @@ def test_preview_port_round_trip(client):
     assert updated["preview_port"] == 9999
     assert updated["base_url"] == "http://localhost:5173"  # unchanged
     assert updated["port"] == 7317  # unchanged
+
+
+def test_docs_listing_is_guarded(eyeball_dir, drive_by):
+    assert drive_by.get("/api/docs").status_code == 403
+
+
+def test_docs_listing_never_leaks_paths(eyeball_dir, tmp_path, client):
+    (eyeball_dir.parent / "CLAUDE.md").write_text("# rules")
+    body = client.get("/api/docs").json()
+    assert body["groups"], "expected the repo group"
+    for group in body["groups"]:
+        for doc in group["docs"]:
+            assert "path" not in doc
+            assert set(doc) == {"id", "kind", "title", "description", "mtime"}

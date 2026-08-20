@@ -23,6 +23,7 @@ from starlette.datastructures import MutableHeaders
 
 from . import (
     config,
+    docsources,
     envfile,
     screener as screener_mod,
     services as services_mod,
@@ -333,10 +334,15 @@ class _NosniffMiddleware:
 
 
 def create_app(
-    eyeball_dir: Path, supervisor=None, live_ports=None, screener=None
+    eyeball_dir: Path,
+    supervisor=None,
+    live_ports=None,
+    screener=None,
+    home: Path | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
+    doc_home = home
     app = FastAPI(title="Eyeball Tracker")
     app.add_middleware(_NosniffMiddleware)
 
@@ -811,6 +817,18 @@ def create_app(
         if not path.is_file():
             raise NotFound(f"screening {screening_id} has no image {name!r}")
         return FileResponse(path, media_type="image/png")
+
+    @app.get("/api/docs", dependencies=[Depends(_from_the_dashboard)])
+    def list_docs():
+        """The strip's listing. Guarded like the env routes: titles and
+        descriptions are repo content. Paths never leave the server —
+        the ids are the whole address a browser gets."""
+        groups = docsources.discover(eyeball_dir, home=doc_home)
+        for group in groups:
+            group.pop("root", None)
+            for doc in group["docs"]:
+                doc.pop("path", None)
+        return {"groups": groups}
 
     _mount_static(app)
     return app
