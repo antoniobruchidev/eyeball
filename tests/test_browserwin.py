@@ -96,3 +96,16 @@ def test_launch_without_a_display_reports_why(tmp_path, monkeypatch):
     win = browserwin.BrowserWindow(tmp_path / "profile")
     reason = win.launch("http://127.0.0.1:7317")
     assert reason is not None and "display" in reason.lower()
+
+
+def test_argv_opens_a_normal_tabbed_window(tmp_path):
+    # --app mode has no tab strip, so CDP-opened screener pages landed as
+    # detached windows. A normal window with the dashboard as its first
+    # tab lets the screener open task tabs beside it, on the screen the
+    # human is watching.
+    argv = browserwin._argv("chrome-bin", "http://127.0.0.1:7317", tmp_path, 9229)
+    assert argv[0] == "chrome-bin"
+    assert argv[-1] == "http://127.0.0.1:7317"
+    assert not any(a.startswith("--app") for a in argv)
+    assert f"--user-data-dir={tmp_path}" in argv
+    assert "--remote-debugging-port=9229" in argv

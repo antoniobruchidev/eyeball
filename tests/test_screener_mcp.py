@@ -89,10 +89,13 @@ def test_screenshot_names_cannot_traverse(repo):
     assert result["findings"][0]["screenshot"] is None
 
 
-def test_build_server_exposes_exactly_one_tool(repo):
-    server = screener_mcp.build_screener_server(repo, batch_id=1)
-    tool_names = {t.name for t in asyncio.run(server.list_tools())}
-    assert tool_names == {"report_screening"}
+def test_build_server_exposes_only_the_screening_tools(repo):
+    # The confinement claim: report + ensure_service, and nothing that
+    # could ever touch a verdict.
+    server = screener_mcp.build_server(repo, batch_id=1)
+    import asyncio
+    tools = asyncio.run(server.list_tools())
+    assert {t.name for t in tools} == {"report_screening", "ensure_service"}
 
 
 def test_report_screening_over_a_real_fastmcp_tool_call(repo):
@@ -148,3 +151,63 @@ def test_report_screening_over_a_real_fastmcp_tool_call(repo):
             / str(task["id"]) / str(data["id"]) / "shot-1.png")
     assert dest.exists()
     assert not (out / "shot-1.png").exists()
+
+
+def _services_transport(states):
+    """A fake dashboard: 202 on start, then /api/services states in order."""
+    import httpx
+    seen = {"start_headers": None, "polls": 0}
+
+    def handler(request):
+        if request.url.path.endswith("/start"):
+            seen["start_headers"] = dict(request.headers)
+            return httpx.Response(202, json={"name": "web", "state": "down"})
+        state = states[min(seen["polls"], len(states) - 1)]
+        seen["polls"] += 1
+        return httpx.Response(200, json={
+            "services": [{"name": "web", "state": state, "failure": None}],
+            "error": None,
+        })
+
+    return httpx.MockTransport(handler), seen
+
+
+def test_ensure_service_starts_and_waits_for_up(repo):
+    import httpx
+    transport, seen = _services_transport(["starting", "up"])
+    client = httpx.Client(transport=transport)
+    out = screener_mcp.ensure_service(
+        "web", 7317, client=client, poll_seconds=0, timeout=5,
+    )
+    assert out["state"] == "up"
+    # The start went through the dashboard's own guarded route, honestly:
+    # a human's dispatch click is what authorized it.
+    assert seen["start_headers"]["x-eyeball-dashboard"] == "1"
+
+
+def test_ensure_service_reports_a_service_that_dies(repo):
+    import httpx
+    transport, _ = _services_transport(["starting", "exited"])
+    client = httpx.Client(transport=transport)
+    out = screener_mcp.ensure_service(
+        "web", 7317, client=client, poll_seconds=0, timeout=5,
+    )
+    assert out["state"] == "exited"
+
+
+def test_ensure_service_times_out_rather_than_hanging(repo):
+    import httpx
+    transport, _ = _services_transport(["starting"])
+    client = httpx.Client(transport=transport)
+    out = screener_mcp.ensure_service(
+        "web", 7317, client=client, poll_seconds=0, timeout=0,
+    )
+    assert out["state"] == "starting"
+    assert out["timed_out"] is True
+
+
+def test_build_server_with_a_dashboard_port_exposes_both_tools(repo):
+    server = screener_mcp.build_server(repo, batch_id=1, dashboard_port=7317)
+    import asyncio
+    tools = asyncio.run(server.list_tools())
+    assert {t.name for t in tools} == {"report_screening", "ensure_service"}

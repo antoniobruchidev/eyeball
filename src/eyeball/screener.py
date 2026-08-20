@@ -7,11 +7,13 @@ batch is settled by backfilling could_not_check.
 
 The session's confinement is structural, not prompted: its MCP config names
 exactly two servers (the browser and the batch-scoped report tool), the
-tool allowlist covers only those, and --strict-mcp-config keeps anything
-else from leaking in. The browser is blocked from the dashboard's own
-origin in both modes — a page-driving screener could otherwise click Pass
-in the UI, and the header guard is no defence against the dashboard's own
-JS.
+tool allowlist covers only those, --disallowedTools pins the built-ins
+shut, and --strict-mcp-config keeps anything else from leaking in. The
+browser is deliberately NOT walled off from the dashboard — screening on
+the human's own screen, dashboard included, is the feature. What stops a
+page-driving screener from clicking Pass on its own assignment is the
+store's batch-task lock (`store._refuse_if_being_screened`): while a batch
+holds a task, no click from anyone can verdict or archive it.
 """
 
 from __future__ import annotations
@@ -45,20 +47,28 @@ TOOL_DENYLIST = ",".join((
 
 PROMPT_HEADER = """\
 You are a screening agent for the eyeball tracker. A human selected the
-tasks below for you to check in a browser before they look themselves.
+tasks below for you to check in a browser — likely the same window they
+are watching — before they look themselves.
 
-For EACH task, in order:
-1. Open the task's URL with your browser tools and check exactly what
-   `what_to_check` says — interact with the page as needed.
-2. Take a screenshot of anything you cite as evidence.
-3. Call report_screening(task_id=..., verdict=..., summary=..., findings=...).
+Work strictly one task at a time, in the order listed: finish a task and
+report it before touching the next. Open each task's URL in a NEW tab.
+For each task:
+1. Navigate to the task's URL and check exactly what `what_to_check`
+   says — interact with the page as needed.
+2. If the page is down and the repo declares services, call
+   ensure_service(name) to bring the service up (the human's dispatch
+   click authorizes this), then retry. Never stop a service.
+3. Take a screenshot of anything you cite as evidence.
+4. Call report_screening(task_id=..., verdict=..., summary=..., findings=...).
 
 Verdicts: looks_right (it does what the task says), looks_wrong (it
 observably does not — say what you saw), could_not_check (you could not
 reach or judge it — say why). Report EVERY task, even ones you could not
 check: could_not_check with the reason beats silence. Your ceiling is a
-pre-screen; a human still decides. Never navigate to the eyeball dashboard
-itself.
+pre-screen; a human still decides. Do not record verdicts, archive tasks,
+or press buttons in the eyeball dashboard UI — report_screening is your
+only reporting channel, and the server refuses verdicts on your batch's
+tasks anyway.
 """
 
 
@@ -70,13 +80,11 @@ class Screener:
         live_ports: tuple[int, int] | None = None,
         claude_cmd: list[str] | None = None,
         timeout: float = DEFAULT_TIMEOUT,
-        host: str = "127.0.0.1",
     ):
         self.eyeball_dir = Path(eyeball_dir)
         self.live_ports = live_ports
         self.claude_cmd = claude_cmd or ["claude"]
         self.timeout = timeout
-        self.host = host
         self.cdp_endpoint: str | None = None
         self._task: asyncio.Task | None = None
         self._batch: dict | None = None
@@ -172,21 +180,10 @@ class Screener:
 
     # -- assembly -------------------------------------------------------
 
-    def _dashboard_origins(self) -> str:
-        port = self.live_ports[0] if self.live_ports else 7317
-        origins = [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
-        # 0.0.0.0 binds every interface, so there is no single extra host to
-        # name — reaching the dashboard remotely is the explicit choice
-        # `--host 0.0.0.0` makes, and the README already warns about it.
-        if self.host not in ("127.0.0.1", "localhost", "0.0.0.0"):
-            origins.append(f"http://{self.host}:{port}")
-        return ";".join(origins)
-
     def _mcp_config(self, batch_id: int) -> dict:
         out_dir = screener_mcp.batch_dir(self.eyeball_dir, batch_id)
         browser_args = ["-y", "@playwright/mcp@latest",
-                        "--output-dir", str(out_dir),
-                        "--blocked-origins", self._dashboard_origins()]
+                        "--output-dir", str(out_dir)]
         if self.cdp_endpoint:
             browser_args += ["--cdp-endpoint", self.cdp_endpoint]
         else:
@@ -197,7 +194,9 @@ class Screener:
                 "eyeball_report": {
                     "command": sys.executable,
                     "args": ["-m", "eyeball", "mcp",
-                             "--screener", str(batch_id)],
+                             "--screener", str(batch_id),
+                             *(["--dashboard-port", str(self.live_ports[0])]
+                               if self.live_ports else [])],
                     "cwd": str(self.eyeball_dir.parent),
                 },
             }

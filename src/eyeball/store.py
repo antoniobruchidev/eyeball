@@ -320,6 +320,28 @@ def _like_prefix(prefix: str) -> str:
 HUMAN = "human"
 
 
+def _refuse_if_being_screened(conn: sqlite3.Connection, task_id: int) -> None:
+    """Refuse terminal transitions on a task a running batch owns.
+
+    The screener drives the same visible browser the human uses, dashboard
+    included — that access is the feature, not a leak. What keeps it from
+    passing or burying its own assignment is therefore not a wall in the
+    browser but this refusal at the store: while a batch holds the task,
+    nobody's click can verdict or archive it. Callers must already hold the
+    write transaction; the running batch cannot settle under this read.
+    """
+    row = conn.execute(
+        "SELECT id, task_ids FROM screening_batches WHERE status = ? "
+        "ORDER BY id DESC LIMIT 1",
+        ("running",),
+    ).fetchone()
+    if row is not None and task_id in json.loads(row["task_ids"]):
+        raise Conflict(
+            f"task {task_id} is being screened by batch {row['id']}; "
+            f"verdicts and archives wait until the batch settles"
+        )
+
+
 def set_verdict(
     conn: sqlite3.Connection,
     task_id: int,
@@ -365,6 +387,7 @@ def set_verdict(
             raise TransitionError(
                 f"task {task_id} is archived and cannot be re-verdicted"
             )
+        _refuse_if_being_screened(conn, task_id)
         if preview_version is None:
             row = conn.execute(
                 "SELECT id FROM previews WHERE task_id = ? "
@@ -444,6 +467,7 @@ def archive_task(conn: sqlite3.Connection, task_id: int, reason: str) -> dict:
             raise TransitionError(
                 f"task {task_id} is archived and cannot be archived again"
             )
+        _refuse_if_being_screened(conn, task_id)
 
         note = _append_note(current["note"], f"archived: {reason}")
         now = _now()

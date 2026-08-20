@@ -102,3 +102,26 @@ def test_bad_verdict_and_bad_findings_are_refused(conn, task, batch):
             conn, batch_id=batch["id"], task_id=task["id"],
             verdict="looks_wrong", summary="s", findings=[{"no_text": True}],
         )
+
+
+def test_verdicts_refuse_tasks_in_a_running_batch(conn, task, batch):
+    # The screener may now drive the real dashboard UI, so the thing that
+    # keeps it from passing its own assignment is no longer a blocked
+    # origin — it is this refusal: a task under screening cannot be
+    # verdicted or archived by anyone until the batch settles.
+    with pytest.raises(Conflict):
+        store.set_verdict(conn, task["id"], "pass", actor="human")
+    with pytest.raises(Conflict):
+        store.archive_task(conn, task["id"], "gone")
+
+
+def test_verdicts_work_again_once_the_batch_settles(conn, task, batch):
+    store.finish_batch(conn, batch["id"], "finished")
+    out = store.set_verdict(conn, task["id"], "pass", actor="human")
+    assert out["status"] == store.PASSED
+
+
+def test_tasks_outside_the_batch_are_not_locked(conn, task, batch):
+    other = store.create_task(conn, title="o", path="/o", what_to_check="w")
+    out = store.set_verdict(conn, other["id"], "pass", actor="human")
+    assert out["status"] == store.PASSED

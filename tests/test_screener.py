@@ -153,18 +153,17 @@ def test_setup_failure_still_settles_the_batch(repo, monkeypatch):
         conn.close()
 
 
-def test_mcp_config_blocks_the_dashboard_origin_headless(repo):
+def test_mcp_config_does_not_wall_off_the_dashboard(repo):
+    # The screener works on the human's own screen, dashboard included —
+    # the thing that stops it passing its own tasks is the store's
+    # batch-task lock, not a browser wall. See _refuse_if_being_screened.
     s = screener_mod.Screener(
         repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
     )
     cfg = s._mcp_config(batch_id=1)
     browser_args = cfg["mcpServers"]["browser"]["args"]
-    joined = " ".join(browser_args)
     assert "--isolated" in browser_args
-    assert "--blocked-origins" in browser_args
-    assert "http://127.0.0.1:7317" in joined
-    assert "http://localhost:7317" in joined
-    assert "7318" not in joined.replace("7317", "")  # preview origin reachable
+    assert "--blocked-origins" not in browser_args
 
 
 def test_mcp_config_attaches_to_cdp_when_window_is_up(repo):
@@ -175,7 +174,7 @@ def test_mcp_config_attaches_to_cdp_when_window_is_up(repo):
     browser_args = s._mcp_config(batch_id=1)["mcpServers"]["browser"]["args"]
     assert "--cdp-endpoint" in browser_args
     assert "--isolated" not in browser_args
-    assert "--blocked-origins" in browser_args
+    assert "--blocked-origins" not in browser_args
 
 
 def test_prompt_names_every_task_and_the_report_contract(repo):
@@ -193,6 +192,9 @@ def test_prompt_names_every_task_and_the_report_contract(repo):
         assert t["what_to_check"] in prompt
     assert "report_screening" in prompt
     assert "could_not_check" in prompt
+    assert "one task at a time" in prompt
+    assert "ensure_service" in prompt
+    assert "Do not record verdicts" in prompt
 
 
 def test_availability_reports_missing_binaries(repo, monkeypatch):
@@ -250,27 +252,6 @@ def test_recover_is_a_no_op_with_no_running_batch(repo):
     s.recover()  # must not raise when there is nothing to settle
 
 
-def test_dashboard_origins_add_the_actually_bound_non_loopback_host(repo):
-    s = screener_mod.Screener(
-        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
-        host="192.168.1.5",
-    )
-    browser_args = s._mcp_config(batch_id=1)["mcpServers"]["browser"]["args"]
-    joined = " ".join(browser_args)
-    assert "http://192.168.1.5:7317" in joined
-    assert "http://127.0.0.1:7317" in joined
-    assert "http://localhost:7317" in joined
-
-
-def test_dashboard_origins_stay_loopback_for_bind_all_host(repo):
-    s = screener_mod.Screener(
-        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
-        host="0.0.0.0",
-    )
-    origins = s._dashboard_origins()
-    assert origins == "http://127.0.0.1:7317;http://localhost:7317"
-
-
 def test_command_denies_the_builtin_tools(repo):
     # Field evidence: --allowedTools alone let the user's own permission
     # allowlist leak Bash and file writes into a screening session (a real
@@ -286,3 +267,12 @@ def test_command_denies_the_builtin_tools(repo):
     # The existing confinement stays intact alongside the denies.
     assert "--strict-mcp-config" in cmd
     assert cmd[cmd.index("--allowedTools") + 1] == screener_mod.TOOL_ALLOWLIST
+
+
+def test_report_server_gets_the_dashboard_port(repo):
+    s = screener_mod.Screener(
+        repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),
+    )
+    args = s._mcp_config(batch_id=1)["mcpServers"]["eyeball_report"]["args"]
+    assert "--dashboard-port" in args
+    assert args[args.index("--dashboard-port") + 1] == "7317"

@@ -26,6 +26,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--screener", type=int, default=None, metavar="BATCH_ID",
         help="run the screener's report server for one batch instead",
     )
+    mcp_parser.add_argument(
+        "--dashboard-port", type=int, default=None, metavar="PORT",
+        help="dashboard port the screener's ensure_service tool talks to",
+    )
     sub.add_parser("digest", help="print outstanding eyeballs (always exits 0)")
     sub.add_parser("init", help="set up eyeball in this repository")
     return parser
@@ -160,7 +164,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # preview URL from what this reports, so a fallback that did not reach it
     # would point Open ↗ at whatever else holds the configured port.
     screener = screener_mod.Screener(
-        eyeball_dir, live_ports=(port, preview_port), host=args.host
+        eyeball_dir, live_ports=(port, preview_port)
     )
     # create_app only calls Screener.recover() on the instance it
     # self-constructs (mirrors supervisor.adopt()'s own gating); this path
@@ -402,7 +406,10 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     if getattr(args, "screener", None) is not None:
         from . import screener_mcp
 
-        screener_mcp.build_server(eyeball_dir.parent, args.screener).run()
+        screener_mcp.build_server(
+            eyeball_dir.parent, args.screener,
+            dashboard_port=getattr(args, "dashboard_port", None),
+        ).run()
         return 0
     from . import mcp_server
 

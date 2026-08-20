@@ -169,14 +169,23 @@ have looked yourself. Only you set `passed`. Editing the task, or an agent
 republishing a preview onto it, knocks it straight back to `pending`,
 because whatever the screener saw is no longer what is there.
 
-The session cannot reach past looking and reporting. Its `claude -p`
-process runs with `--strict-mcp-config` and exactly two MCP servers: a
-Playwright browser, and `eyeball mcp --screener <batch>`, a report-only
-server scoped to that one batch's task ids that cannot write a task past
-`screened`. There is no Bash and no other file tool on its allowlist, and
-the browser itself is blocked from the dashboard's own origin — in both the
-windowed and the headless case — because a page-driving screener could
-otherwise navigate over and click Pass in the UI itself.
+The session cannot reach past looking, reporting, and starting what it
+needs. Its `claude -p` process runs with `--strict-mcp-config` and exactly
+two MCP servers: a Playwright browser, and `eyeball mcp --screener
+<batch>`, a server scoped to that one batch's task ids with two tools —
+`report_screening`, which cannot write a task past `screened`, and
+`ensure_service`, which starts a declared service through the same route
+as your Start button (never stops one) so a task whose app is down gets
+brought up instead of written off. Bash and every other built-in tool are
+explicitly denied, not merely unlisted.
+
+The browser is deliberately *not* walled off from the dashboard: screening
+happens in the window you are watching, tasks open as tabs beside your
+queue, and a task about eyeball's own UI is as screenable as any other.
+What stops a page-driving screener from passing its own assignment is the
+store: while a batch holds a task, the verdict and archive routes refuse
+everyone — you included — until the batch settles. Tasks are screened
+strictly one at a time, in the order you selected them.
 
 A finished batch shows a one-line summary: total tokens and cost, read
 straight off the session's own `stream-json` output, and context-fill —
@@ -235,14 +244,15 @@ agent-authored pages, so a page could in principle talk it into a rosy
 report; that is exactly why its ceiling stops at `screened`, and why the
 badge means "pre-checked", never "verified".
 
-Two more honesty notes, same footing as the ones above. First: that
-ceiling is enforced twice, not once — `record_screening` in the store, and
-`--blocked-origins` keeping the screener's browser off the dashboard's own
-origin. Without the second, a page-driving screener could click Pass in
-the UI itself, the same way any browser automation could; the header guard
-would not stop it, because the real dashboard's own JavaScript is the
-thing that sends that header. Second: the owned window's CDP endpoint is a
-door of the same kind as the `curl` case above — loopback-only, on a
+Two more honesty notes, same footing as the ones above. First: the
+screener's browser can load the dashboard — that is the feature, screening
+on your own screen — so a screening session could in principle drive UI it
+has no business driving. What it structurally cannot do is close its own
+loop: while a batch runs, the store refuses verdicts and archives on that
+batch's tasks no matter whose click asks, and `record_screening` still
+tops out at `screened`. The rest of the defence is that every tab it opens
+is on your screen while you watch. Second: the owned window's CDP endpoint
+is a door of the same kind as the `curl` case above — loopback-only, on a
 random unpublished port, but reachable by any process on the machine, and
 attaching to it drives the dashboard as you. This grants nothing new an
 agent with a shell did not already have; it is named here rather than left

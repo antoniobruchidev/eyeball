@@ -699,17 +699,19 @@ def test_cmd_mcp_screener_dispatches_to_the_scoped_report_server(
         def run(self):
             captured["ran"] = True
 
-    def _fake_build_server(start, batch_id):
+    def _fake_build_server(start, batch_id, dashboard_port=None):
         captured["start"] = start
         captured["batch_id"] = batch_id
+        captured["dashboard_port"] = dashboard_port
         return _FakeServer()
 
     monkeypatch.setattr(screener_mcp, "build_server", _fake_build_server)
 
-    rc = cli.main(["mcp", "--screener", "7"])
+    rc = cli.main(["mcp", "--screener", "7", "--dashboard-port", "7317"])
 
     assert rc == 0
     assert captured["batch_id"] == 7
+    assert captured["dashboard_port"] == 7317
     assert captured["start"] == tmp_path.resolve()
     assert captured["ran"] is True
 
@@ -743,3 +745,9 @@ def test_cmd_mcp_without_screener_still_uses_the_plain_server(
     assert rc == 0
     assert captured["start"] == tmp_path.resolve()
     assert captured["ran"] is True
+
+
+def test_mcp_accepts_dashboard_port():
+    parser = cli._build_parser()
+    args = parser.parse_args(["mcp", "--screener", "4", "--dashboard-port", "7317"])
+    assert args.dashboard_port == 7317

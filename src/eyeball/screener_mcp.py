@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from pathlib import Path
 
 from fastmcp import FastMCP
@@ -95,7 +96,67 @@ def report_screening(
     return screening
 
 
-def build_server(start: Path, batch_id: int) -> FastMCP:
+# Terminal service states the poll can stop on without waiting out the clock.
+_SETTLED_STATES = ("up", "exited")
+
+
+def ensure_service(
+    name: str,
+    dashboard_port: int,
+    *,
+    client=None,
+    poll_seconds: float = 2.0,
+    timeout: float = 120.0,
+) -> dict:
+    """Start a declared service through the dashboard and wait for its probe.
+
+    This goes through the serve process's own /api/services route — the
+    exact machinery behind the human's Start button — rather than spawning
+    a second Supervisor in this process, so there is exactly one owner of
+    service state. The installed skill forbids *coding agents* from
+    reaching these routes because their clicks would be recorded as
+    eyeball's without a human behind them; here the human's dispatch click
+    is the click, and "started by eyeball" is the plain truth. Start only:
+    eyeball never reverses something it was not told how to reverse.
+
+    Returns the service's last-seen row (plus `timed_out` when the clock
+    ran out) instead of raising: whatever happened, the screener turns it
+    into an honest report.
+    """
+    import httpx
+
+    base = f"http://127.0.0.1:{dashboard_port}"
+    headers = {"X-Eyeball-Dashboard": "1"}
+    own_client = client is None
+    if own_client:
+        client = httpx.Client()
+    try:
+        response = client.post(
+            f"{base}/api/services/{name}/start", headers=headers, timeout=10,
+        )
+        if response.status_code not in (200, 202):
+            detail = response.json().get("detail", response.text)
+            return {"name": name, "state": "unknown", "error": str(detail)}
+        deadline = time.monotonic() + timeout
+        row = {"name": name, "state": "starting"}
+        while True:
+            body = client.get(f"{base}/api/services", timeout=10).json()
+            for service in body.get("services", []):
+                if service.get("name") == name:
+                    row = service
+            if row.get("state") in _SETTLED_STATES:
+                return row
+            if time.monotonic() >= deadline:
+                return {**row, "timed_out": True}
+            time.sleep(poll_seconds)
+    finally:
+        if own_client:
+            client.close()
+
+
+def build_server(
+    start: Path, batch_id: int, dashboard_port: int | None = None
+) -> FastMCP:
     start = Path(start)
     mcp = FastMCP("eyeball-screener")
 
@@ -126,6 +187,20 @@ def build_server(start: Path, batch_id: int) -> FastMCP:
             task_id=task_id, verdict=verdict, summary=summary,
             findings=findings, preview_version=preview_version, url=url,
         )
+
+    @mcp.tool(name="ensure_service")
+    def ensure_service_tool(name: str) -> dict:
+        """Bring a declared service up before checking a task that needs it.
+
+        Runs the repo's declared start sequence — the same thing the
+        human's Start button does; their dispatch click authorized it —
+        and waits until the service answers its probe (state "up"),
+        dies ("exited"), or the wait times out. Never stops anything.
+        """
+        if dashboard_port is None:
+            return {"name": name, "state": "unknown",
+                    "error": "no dashboard port configured for this batch"}
+        return ensure_service(name, dashboard_port)
 
     return mcp
 

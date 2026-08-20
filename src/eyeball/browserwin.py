@@ -44,6 +44,25 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
+def _argv(browser: str, url: str, profile_dir, cdp_port: int) -> list[str]:
+    """A normal, tabbed window — not --app mode.
+
+    App mode has no tab strip, so pages the screener opens over CDP landed
+    as detached windows. A plain window with the dashboard as its first tab
+    keeps everything the screener does visible as tabs beside the queue,
+    which is the point of screening on the human's own screen.
+    """
+    return [
+        browser,
+        f"--user-data-dir={profile_dir}",
+        f"--remote-debugging-port={cdp_port}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--new-window",
+        url,
+    ]
+
+
 class BrowserWindow:
     def __init__(self, profile_dir: Path):
         self.profile_dir = Path(profile_dir)
@@ -64,14 +83,9 @@ class BrowserWindow:
             return "no Chromium-family browser found on PATH"
         port = free_port()
         self.profile_dir.mkdir(parents=True, exist_ok=True)
-        argv = list(command) if command else [
-            browser,
-            f"--app={url}",
-            f"--user-data-dir={self.profile_dir}",
-            f"--remote-debugging-port={port}",
-            "--no-first-run",
-            "--no-default-browser-check",
-        ]
+        argv = list(command) if command else _argv(
+            browser, url, self.profile_dir, port
+        )
         try:
             self._proc = subprocess.Popen(
                 argv,
