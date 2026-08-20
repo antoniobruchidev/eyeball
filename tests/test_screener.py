@@ -106,6 +106,53 @@ def test_timeout_kills_and_records_timed_out(repo, monkeypatch):
         conn.close()
 
 
+def test_setup_failure_still_settles_the_batch(repo, monkeypatch):
+    """A raise in _run's setup phase (before claude ever spawns) must not
+    leave the batch stuck 'running' forever — _settle has to run on every
+    exit path, or every later start_batch raises Conflict permanently."""
+    tasks = _tasks(repo, n=2)
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    original_build_prompt = screener_mod.Screener._build_prompt
+
+    def _raise(self, conn, task_ids):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(screener_mod.Screener, "_build_prompt", _raise)
+
+    async def go():
+        batch = s.start_batch([t["id"] for t in tasks])
+        await s.wait()
+        return batch
+
+    batch = _run(go())
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        done = store.get_batch(conn, batch["id"])
+        assert done["status"] == store.BATCH_FAILED
+        for t in tasks:
+            reports = store.screenings_for(conn, [t["id"]])[t["id"]]
+            assert reports[0]["verdict"] == "could_not_check"
+    finally:
+        conn.close()
+
+    # Restore the real _build_prompt and confirm a second batch — same
+    # instance, same (still-pending) tasks — is not blocked by the first
+    # one's failure.
+    monkeypatch.setattr(screener_mod.Screener, "_build_prompt", original_build_prompt)
+
+    async def go2():
+        batch = s.start_batch([t["id"] for t in tasks])
+        await s.wait()
+        return batch
+
+    batch2 = _run(go2())
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        assert store.get_batch(conn, batch2["id"])["status"] == store.BATCH_FINISHED
+    finally:
+        conn.close()
+
+
 def test_mcp_config_blocks_the_dashboard_origin_headless(repo):
     s = screener_mod.Screener(
         repo / ".eyeball", claude_cmd=STUB, live_ports=(7317, 7318),

@@ -189,26 +189,42 @@ class Screener:
                 pass
 
     async def _run(self, batch: dict) -> None:
+        """Run one batch end to end, and guarantee `_settle` runs exactly once.
+
+        Everything from here down — the setup phase (mkdir, prompt build,
+        temp mcp-config) as much as the subprocess itself — sits inside the
+        one try/except/finally below. A setup-phase raise (an unwritable
+        logs dir, a bad prompt, a full disk on mkstemp) used to escape
+        *before* `_settle` was ever reached: `finish_batch` never fired,
+        `self._batch`/`self._proc` were never cleared, and because
+        `store.create_batch` refuses a new batch while one is still
+        `running`, every later `start_batch` raised Conflict forever, with
+        no way out short of hand-editing the database. Settling on every
+        exit path — including one that never got as far as spawning
+        `claude` — is what a sibling of supervisor.start's own
+        try/finally-around-the-whole-sequence shape gives for free.
+        """
         batch_id = batch["id"]
         logs_dir = self.eyeball_dir / "logs"
-        logs_dir.mkdir(parents=True, exist_ok=True)
         log_path = logs_dir / f"screener-{batch_id}.log"
-        screener_mcp.batch_dir(self.eyeball_dir, batch_id).mkdir(
-            parents=True, exist_ok=True
-        )
-
-        conn = store.connect(config.db_path(self.eyeball_dir))
-        try:
-            prompt = self._build_prompt(conn, batch["task_ids"])
-        finally:
-            conn.close()
-
-        cfg_fd, cfg_name = tempfile.mkstemp(suffix=".json", prefix="eyeball-mcp-")
-        with os.fdopen(cfg_fd, "w") as handle:
-            json.dump(self._mcp_config(batch_id), handle)
-
+        cfg_name: str | None = None
         status = store.BATCH_FAILED
         try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            screener_mcp.batch_dir(self.eyeball_dir, batch_id).mkdir(
+                parents=True, exist_ok=True
+            )
+
+            conn = store.connect(config.db_path(self.eyeball_dir))
+            try:
+                prompt = self._build_prompt(conn, batch["task_ids"])
+            finally:
+                conn.close()
+
+            cfg_fd, cfg_name = tempfile.mkstemp(suffix=".json", prefix="eyeball-mcp-")
+            with os.fdopen(cfg_fd, "w") as handle:
+                json.dump(self._mcp_config(batch_id), handle)
+
             with open(log_path, "ab") as log:
                 self._proc = await asyncio.create_subprocess_exec(
                     *self.claude_cmd, "-p", prompt,
@@ -233,6 +249,15 @@ class Screener:
                         if not line:
                             break
                         log.write(line)
+                        # stdout is read and logged here while stderr is
+                        # handed to the subprocess as this same file's raw
+                        # fd, so without a flush after every line the
+                        # buffered writes above and the kernel-level writes
+                        # below interleave in whatever order each stream
+                        # happens to fill its buffer — unreliable order in
+                        # a log a human reads to find out what a crashed
+                        # session actually did.
+                        log.flush()
                         self._meter.feed(line.decode("utf-8", "replace"))
                     await asyncio.wait_for(
                         self._proc.wait(),
@@ -248,12 +273,15 @@ class Screener:
                     await self._proc.wait()
                     status = store.BATCH_TIMED_OUT
         except Exception:
-            # A spawn the kernel refused, an unwritable log dir. The batch
-            # still gets settled below; the log carries what there is.
+            # A spawn the kernel refused, an unwritable log dir, a setup
+            # step that raised before claude ever ran. The batch still
+            # gets settled below; the log carries what there is, if
+            # anything was written at all.
             self._kill()
             status = store.BATCH_FAILED
         finally:
-            os.unlink(cfg_name)
+            if cfg_name is not None:
+                os.unlink(cfg_name)
             self._settle(batch_id, status, str(log_path))
             self._proc = None
             self._batch = None
@@ -269,11 +297,11 @@ class Screener:
                     verdict="could_not_check",
                     summary="session ended before reporting this task",
                 )
+            usage = self._meter.result() if self._meter else None
             self._last_finished = store.finish_batch(
                 conn, batch_id, status,
-                usage=self._meter.result() if self._meter else None,
-                cost_usd=(self._meter.result().get("cost_usd")
-                          if self._meter else None),
+                usage=usage,
+                cost_usd=usage.get("cost_usd") if usage else None,
                 log_path=log_path,
             )
         finally:
