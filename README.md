@@ -154,6 +154,38 @@ and only because it spawned it.
 
 Logs go to `.eyeball/logs/<name>.log`, tailed in the panel.
 
+## The docs strip
+
+A strip above the queue lists the same things a coding agent reads at the
+start of its session: this repo's `CLAUDE.md` and its project memories, and
+the same for each declared service. The roots are not free-form — they are
+the repo the strip runs from, and the cwds `services.json` already
+declares, the ones the human confirmed by writing that file, each promoted
+to its git toplevel, because a declared `apps/api` means the agent works in
+that repo and `CLAUDE.md` lives at the top. Per root, only `CLAUDE.md` and
+the memory directory's own `*.md` files are read — nothing above a
+toplevel, nothing else inside one.
+
+Each doc is a chip, grouped under its scope — the repo, or a service by
+name — titled from a memory file's own frontmatter where it carries one.
+It is a viewer: clicking a chip opens the doc in a modal, and there is
+nothing on the strip to edit or write back.
+
+The doc still has to be trusted the way a hosted preview does, and for the
+same reason: it is agent-authored content a human is about to open on the
+strength of an agent's word that it is worth reading. So it renders on the
+preview origin, not the dashboard's — the same jail hosted previews use —
+in a sandboxed iframe with no `allow-same-origin`, and the markdown itself
+is parsed with raw HTML disabled, so a `<script>` tag sitting in a memory
+file arrives on the page as escaped text, never as a tag. Rendered
+unsanitized on the dashboard, that markdown would be an XSS running on the
+dashboard's own origin — able to click Pass on a task itself. The listing
+API strips paths and roots before it answers, too: a chip's whole address,
+as far as the browser knows, is an opaque id, and resolving one is a fresh
+discovery pass on every request rather than a lookup into stored state, so
+a file that has since been deleted 404s honestly instead of serving a
+registry ghost.
+
 ## The screener
 
 Every pending task gets a checkbox, the queue header gets a select-all, and
