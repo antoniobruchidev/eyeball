@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Request
@@ -30,6 +31,7 @@ from . import (
     services as services_mod,
     store,
     supervisor as supervisor_mod,
+    terminal as terminal_mod,
 )
 from .errors import (
     Conflict,
@@ -341,11 +343,23 @@ def create_app(
     screener=None,
     home: Path | None = None,
     remote_token: str | None = None,
+    terminal: bool = False,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
     doc_home = home
-    app = FastAPI(title="Eyeball Tracker")
+
+    @asynccontextmanager
+    async def lifespan(built: FastAPI):
+        yield
+        registry = getattr(built.state, "terminals", None)
+        if registry is not None:
+            # Each session leads its own process group, so nothing else
+            # brings these down — not uvicorn's shutdown, not the exit of
+            # this process.
+            await registry.close_all()
+
+    app = FastAPI(title="Eyeball Tracker", lifespan=lifespan)
     if remote_token is not None:
         # Innermost lock: added *before* _NosniffMiddleware so it ends up
         # wrapped BY it, not wrapping it. RemoteAuthMiddleware's refusal
@@ -371,6 +385,9 @@ def create_app(
         screener = screener_mod.Screener(eyeball_dir, live_ports=live_ports)
         screener.recover()
     app.state.screener = screener
+
+    app.state.terminals = terminal_mod.Registry(eyeball_dir) if terminal else None
+    app.state.tickets = terminal_mod.TicketBook() if terminal else None
 
     def with_conn():
         return store.connect(db)
@@ -500,6 +517,11 @@ def create_app(
         values = config.load(eyeball_dir)
         if live_ports is not None:
             values["port"], values["preview_port"] = live_ports
+        # Response-only, and deliberately not a `config.DEFAULTS` key: the
+        # dashboard needs to know whether to render the drawer, but the
+        # capability to spawn shells must not be switchable by an HTTP
+        # request. `ConfigBody` has no such field, so PUT still refuses it.
+        values["terminal"] = app.state.terminals is not None
         return values
 
     @app.put("/api/config")
@@ -842,6 +864,58 @@ def create_app(
             for doc in group["docs"]:
                 doc.pop("path", None)
         return {"groups": groups}
+
+    if terminal:
+        terminals = app.state.terminals
+        tickets = app.state.tickets
+
+        def _require_session(session_id: str) -> terminal_mod.Session:
+            session = terminals.get(session_id)
+            if session is None:
+                raise NotFound(f"no terminal session {session_id!r}")
+            return session
+
+        @app.post(
+            "/api/terminal/sessions",
+            status_code=201,
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def open_session():
+            session = terminals.create()
+            return {
+                "id": session.id,
+                "created_at": session.created_at,
+                "exited": False,
+                "exit_status": None,
+                "clients": 0,
+            }
+
+        @app.get(
+            "/api/terminal/sessions",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def list_sessions():
+            return {"sessions": terminals.list()}
+
+        @app.delete(
+            "/api/terminal/sessions/{session_id}",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def close_session(session_id: str):
+            _require_session(session_id)
+            await terminals.kill(session_id)
+            return {"ok": True}
+
+        @app.post(
+            "/api/terminal/sessions/{session_id}/ticket",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def issue_ticket(session_id: str):
+            _require_session(session_id)
+            return {
+                "ticket": tickets.issue(session_id),
+                "expires_in": tickets.ttl,
+            }
 
     _mount_static(app)
     return app
