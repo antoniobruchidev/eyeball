@@ -357,3 +357,45 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .screener-cache { opacity: .55; }
 .screener-limit--allowed_warning { color: var(--warn, #b58900); }
 .screener-limit--rejected { color: var(--fail, #dc322f); }
+
+:root { --terminal-row: 20px; }
+
+.terminal-open { position: fixed; right: 16px; bottom: 12px; z-index: 20;
+  background: var(--bg-rail); border: 1px solid var(--line); border-radius: 6px;
+  color: var(--muted); font-size: 12px; padding: 5px 10px; cursor: pointer; }
+
+.terminal-drawer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  display: flex; flex-direction: column; background: #12141a;
+  border-top: 1px solid var(--line); }
+.terminal-grip { height: 6px; cursor: ns-resize; background: transparent; }
+.terminal-grip:hover { background: var(--line); }
+.terminal-bar { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px; }
+.terminal-tab { background: transparent; border: 1px solid var(--line);
+  border-radius: 4px; color: var(--muted); font-family: var(--mono);
+  font-size: 11px; padding: 2px 8px; cursor: pointer; }
+.terminal-tab.is-active { color: var(--text); border-color: var(--text); }
+.terminal-tab-close { margin-left: 6px; opacity: .6; }
+.terminal-spacer { flex: 1; }
+.terminal-icon { background: transparent; border: none; color: var(--muted);
+  cursor: pointer; font-size: 13px; padding: 2px 6px; }
+.terminal-error { color: var(--fail); font-size: 12px; margin: 0 10px 4px; }
+
+/* Evicted, not exited: the server dropped THIS viewer for falling behind,
+   but the session is still running. Styled like a warning, not a failure
+   — the .terminal-error red would misread as the shell having died. */
+.terminal-evicted { color: var(--warn, #b58900); font-size: 12px;
+  margin: 0 10px 4px; }
+.terminal-evicted .link-button { margin-left: 4px; }
+
+/* The peek state clips a full-size terminal to one row; it never resizes
+   the pty, which would wreck the layout of whatever is being peeked at. */
+.terminal-clip { flex: 1; overflow: hidden; padding: 0 8px 8px; }
+.terminal-clip[data-peek="yes"] { flex: 0 0 var(--terminal-row); overflow: hidden; }
+.terminal-host { height: 100%; }
+.terminal-clip[data-peek="yes"] .terminal-host { height: 400px; }
+
+.terminal-keys { display: flex; gap: 6px; padding: 6px 8px;
+  border-top: 1px solid var(--line); }
+.terminal-keys button { flex: 1; background: var(--bg-rail);
+  border: 1px solid var(--line); border-radius: 4px; color: var(--text);
+  font-family: var(--mono); font-size: 12px; padding: 8px 0; }
