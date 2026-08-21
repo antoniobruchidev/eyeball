@@ -94,6 +94,15 @@ export interface Config {
   base_url: string
   port: number
   preview_port: number
+  terminal: boolean
+}
+
+export interface TerminalSession {
+  id: string
+  created_at: string
+  exited: boolean
+  exit_status: number | null
+  clients: number
 }
 
 export type ServiceState = 'down' | 'starting' | 'up' | 'exited'
