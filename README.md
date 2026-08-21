@@ -345,12 +345,15 @@ control all work.
 
 Sessions outlive the browser tab. Start Claude on your laptop, close the
 lid, open the dashboard on your phone, and you are back in the same
-session with its scrollback; the running process never knew you left. Two
-attached clients are mirrored rather than isolated — both see the same
-output, both can type — and the pty takes the smallest attached client's
-size, so a phone attaching reflows the laptop's view rather than wrapping
-unreadably on the phone. A resize message outside sane bounds is clamped,
-not rejected, so a stray value from the browser can't crash the pty.
+session with its scrollback; the running process never knew you left.
+Attached clients are mirrored rather than isolated — everyone attached
+sees the same output and can type — and the pty takes the smallest
+attached client's size; a laptop and a phone attached together is the
+common case, not a limit, and the sizing rule works the same over any
+number of clients, reflowing the largest view down to the smallest rather
+than wrapping unreadably on the smallest. A resize message outside sane
+bounds is clamped, not rejected, so a stray value from the browser can't
+crash the pty.
 
 A viewer that stops draining its output — a tab backgrounded on a slow
 connection, say — is dropped rather than allowed to stall the pty for
@@ -367,9 +370,18 @@ dashboard asks for the session list, which is the honest way to read it —
 a session nobody's dashboard ever queries again lives, idle, until
 `eyeball serve` itself exits.
 
-Sessions do not outlive `eyeball serve`. Stopping eyeball SIGHUPs every
-session and SIGKILLs whatever is left five seconds later, the same
-treatment the services it supervises get.
+Sessions do not outlive `eyeball serve`: stopping eyeball sends SIGHUP to
+every session — what a closing terminal sends, and what an interactive shell
+already knows how to handle — then SIGKILLs whatever is left five seconds
+later, the same grace-then-SIGKILL shape the services eyeball supervises get,
+though those start with SIGTERM instead.
+
+At most four sessions exist at once. A fifth open attempt is refused,
+409, with the message the drawer shows verbatim: "4 terminal sessions are
+already open. Close one before starting another." The × on a session's tab
+is how you make room — it closes that session outright, no confirmation,
+the same SIGHUP-then-SIGKILL as `eyeball serve` stopping, just aimed at one
+session instead of all of them.
 
 The collapse button shrinks the drawer to a single row, showing whichever
 row the cursor is on — Claude's input line during a session, the prompt in
