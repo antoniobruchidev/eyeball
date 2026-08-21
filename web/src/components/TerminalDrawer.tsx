@@ -11,6 +11,10 @@ import type { TerminalSession } from '../types'
 const HEIGHT_KEY = 'eyeball.terminal.height'
 const DEFAULT_HEIGHT = 320
 const MIN_HEIGHT = 120
+// Same fraction startDrag clamps live dragging to — a persisted value from
+// a bigger monitor, or hand-edited garbage, must not render an oversized
+// drawer on load just because it happens to clear MIN_HEIGHT.
+const MAX_HEIGHT_RATIO = 0.8
 const PHONE_WIDTH = 700
 
 // Same reasoning as ServicesStrip's readCollapsed: localStorage throws
@@ -19,7 +23,10 @@ const PHONE_WIDTH = 700
 function readHeight(): number {
   try {
     const stored = Number(window.localStorage.getItem(HEIGHT_KEY))
-    return Number.isFinite(stored) && stored >= MIN_HEIGHT ? stored : DEFAULT_HEIGHT
+    const ceiling = window.innerHeight * MAX_HEIGHT_RATIO
+    return Number.isFinite(stored) && stored >= MIN_HEIGHT && stored <= ceiling
+      ? stored
+      : DEFAULT_HEIGHT
   } catch {
     return DEFAULT_HEIGHT
   }
@@ -41,6 +48,11 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [offset, setOffset] = useState(0)
+  // A phone feature: rotating the device across the width threshold must
+  // reflow the key bar and body height without waiting for some unrelated
+  // re-render to happen to notice — read live via a resize listener below,
+  // not once at render.
+  const [phone, setPhone] = useState(() => window.innerWidth < PHONE_WIDTH)
   // Set only on a 1013 close — the server evicting THIS viewer for falling
   // behind. The session itself is still running; this is not "the shell
   // exited" and must not be worded like it. Cleared as soon as a fresh
@@ -51,8 +63,27 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
   const termRef = useRef<Terminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
+  // Bumped and captured at the synchronous start of every attach() call.
+  // termRef.current !== term (compared against the Terminal instance) only
+  // catches unmount/replacement — while the drawer stays open every
+  // attach() closes over the SAME Terminal, so it can never tell two
+  // overlapping attach() calls apart (tab A clicked, then tab B before A's
+  // ticketFor round-trip resolves — routine on the mobile/tunnel path this
+  // feature exists for). The sequence number is what actually identifies
+  // "am I still the current attach", checked after every await and at the
+  // top of every socket handler; the termRef check stays alongside it for
+  // the case the counter does not cover.
+  const attachSeq = useRef(0)
+  // Read inside socket handlers registered by whichever attach() is
+  // current, so a tab switch while the drawer is peeked is seen even
+  // though the handler closure was created before the switch.
+  const peekRef = useRef(false)
 
   const attach = useCallback(async (id: string) => {
+    attachSeq.current += 1
+    const seq = attachSeq.current
+    // Closed synchronously, before any await: a superseded attach must
+    // never be the one left holding a socket that no cleanup will reach.
     socketRef.current?.close()
     const term = termRef.current
     if (!term) return
@@ -66,6 +97,10 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     // expires in ten seconds, which is the whole reason it is safe to put
     // in a URL.
     const ticket = await ticketFor(id)
+    // Superseded while the ticket round-trip was in flight (a later click
+    // bumped attachSeq) — no socket exists yet for this attach, so there
+    // is nothing to close, just nothing left to do.
+    if (seq !== attachSeq.current) return
     // openSocket, never `new WebSocket(wsUrl(...))` — it is the one place
     // that sets binaryType to 'arraybuffer'. A raw socket defaults to
     // 'blob' and decodeDown silently returns `{kind:'ignored'}` for every
@@ -73,11 +108,20 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     const socket = openSocket(ticket)
     socketRef.current = socket
     socket.onopen = () => {
-      if (termRef.current !== term) return
+      // Superseded between opening and this event firing — close rather
+      // than merely return, since nothing else will close this socket now
+      // that socketRef.current has already moved on to a newer one.
+      if (seq !== attachSeq.current) { socket.close(); return }
+      if (termRef.current !== term) return // the drawer unmounted underneath this
+      // Collapsing to the peek row must never resize the pty — a tab
+      // switch that lands here while peeked would otherwise send a real
+      // resize to a session the human cannot even see the height of.
+      if (peekRef.current) return
       fitRef.current?.fit()
       socket.send(encodeResize(term.cols, term.rows))
     }
     socket.onmessage = event => {
+      if (seq !== attachSeq.current) { socket.close(); return }
       if (termRef.current !== term) return
       const frame = decodeDown(event)
       if (frame.kind === 'bytes') term.write(new Uint8Array(frame.data))
@@ -87,11 +131,17 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
         listSessions().then(setSessions).catch(() => {})
       }
     }
-    socket.onerror = () => setError('terminal connection failed')
+    socket.onerror = () => {
+      if (seq !== attachSeq.current) { socket.close(); return }
+      setError('terminal connection failed')
+    }
     socket.onclose = event => {
       // A stale handler from an attach this component has already moved
-      // on from (a tab switch, or the drawer unmounting) — the terminal it
-      // was writing to may already be reset or disposed.
+      // on from — either a newer attach() (the sequence number) or the
+      // drawer unmounting (termRef, which the counter does not cover). The
+      // socket is already closing/closed by the time onclose fires either
+      // way, so there is nothing left to close here.
+      if (seq !== attachSeq.current) return
       if (termRef.current !== term) return
       if (exited) return // already reported via the exit frame
       if (event.code === 1013) {
@@ -139,16 +189,39 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
   }, [open])
 
   useEffect(() => {
+    const onResize = () => setPhone(window.innerWidth < PHONE_WIDTH)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  // Keeps attach()'s onopen closure able to read the CURRENT peek state:
+  // the closure is created once per attach() call, but peek can flip while
+  // that closure is still waiting on a socket to open.
+  useEffect(() => {
+    peekRef.current = peek
+  }, [peek])
+
+  useEffect(() => {
     if (!open) return
+    // Same idiom as ServicesStrip's log-refresh effect: a slow first run
+    // that resolves after the drawer was closed and reopened (or after a
+    // second run already started) would otherwise stomp fresher
+    // sessions/activeId state with what it fetched a beat too late.
+    let cancelled = false
     listSessions()
       .then(async existing => {
+        if (cancelled) return
         setSessions(existing)
         const live = existing.filter(s => !s.exited)
         const target = live.length > 0 ? live[live.length - 1] : await openSession()
+        if (cancelled) return
         if (live.length === 0) setSessions(current => [...current, target])
         setActiveId(target.id)
       })
-      .catch(e => setError(e instanceof Error ? e.message : 'could not open a terminal'))
+      .catch(e => {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'could not open a terminal')
+      })
+    return () => { cancelled = true }
   }, [open])
 
   useEffect(() => {
@@ -184,7 +257,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     const move = (moved: PointerEvent) => {
       const next = Math.min(
         Math.max(startHeight + (startY - moved.clientY), MIN_HEIGHT),
-        window.innerHeight * 0.8,
+        window.innerHeight * MAX_HEIGHT_RATIO,
       )
       setHeight(next)
     }
@@ -208,7 +281,6 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     )
   }
 
-  const phone = window.innerWidth < PHONE_WIDTH
   const bodyHeight = peek ? 'var(--terminal-row)' : phone ? '70vh' : `${height}px`
 
   return (
@@ -227,7 +299,15 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
               onClick={async event => {
                 event.stopPropagation()
                 await closeSession(session.id)
-                setSessions(await listSessions())
+                const fresh = await listSessions()
+                setSessions(fresh)
+                // Closing the active tab must not leave activeId pointing
+                // at a dead session — that reads as a frozen drawer with
+                // no tab shown active until the human clicks another one.
+                if (session.id === activeId) {
+                  const live = fresh.filter(s => !s.exited)
+                  setActiveId(live.length > 0 ? live[live.length - 1].id : null)
+                }
               }}
             >×</span>
           </button>
