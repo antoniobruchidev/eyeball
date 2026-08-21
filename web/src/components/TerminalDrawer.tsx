@@ -58,6 +58,11 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
   // exited" and must not be worded like it. Cleared as soon as a fresh
   // attach starts, whether from the Reattach button or a tab switch.
   const [evicted, setEvicted] = useState(false)
+  // Guards the + button against a double tap opening two real shells
+  // before the first openSession() round-trip returns — there is a hard
+  // cap of 4 sessions per repo, so two accidental creates burns half of
+  // it. Cleared in a finally so a failed create does not leave it stuck.
+  const [creating, setCreating] = useState(false)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -128,7 +133,12 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
       else if (frame.kind === 'exit') {
         exited = true
         term.write(`\r\n[session exited with status ${frame.status ?? '?'}]\r\n`)
-        listSessions().then(setSessions).catch(() => {})
+        // Guarded like every other async continuation here: this can
+        // resolve after unmount or after a newer attach() has superseded
+        // it, and a stale session list must not overwrite a fresher one.
+        listSessions()
+          .then(list => { if (seq === attachSeq.current) setSessions(list) })
+          .catch(() => {})
       }
     }
     socket.onerror = () => {
@@ -301,23 +311,34 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
                 await closeSession(session.id)
                 const fresh = await listSessions()
                 setSessions(fresh)
-                // Closing the active tab must not leave activeId pointing
-                // at a dead session — that reads as a frozen drawer with
-                // no tab shown active until the human clicks another one.
-                if (session.id === activeId) {
+                // The functional form, not a check against the `activeId`
+                // this handler closed over: that value is from click time,
+                // and closeSession/listSessions is a round trip long
+                // enough for the human to have already switched to a
+                // different tab. Deciding against activeId as it is NOW —
+                // at resume time — is what stops this from overwriting a
+                // tab they deliberately picked in between.
+                setActiveId(current => {
+                  if (current !== session.id) return current
                   const live = fresh.filter(s => !s.exited)
-                  setActiveId(live.length > 0 ? live[live.length - 1].id : null)
-                }
+                  return live.length > 0 ? live[live.length - 1].id : null
+                })
               }}
             >×</span>
           </button>
         ))}
         <button
           className="terminal-tab"
+          disabled={creating}
           onClick={async () => {
-            const created = await openSession()
-            setSessions(await listSessions())
-            setActiveId(created.id)
+            setCreating(true)
+            try {
+              const created = await openSession()
+              setSessions(await listSessions())
+              setActiveId(created.id)
+            } finally {
+              setCreating(false)
+            }
           }}
         >+</button>
         <span className="terminal-spacer" />
