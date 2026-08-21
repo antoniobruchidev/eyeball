@@ -30,16 +30,51 @@ def app(eyeball_dir):
     return built
 
 
+# TestClient's own default is `http://testserver`, and with `--terminal`
+# on that Host is refused — which is the point of `_HostGuardMiddleware`
+# and is pinned by `test_a_rebound_host_is_refused` below. Every client
+# here therefore speaks to the app under a name the app actually answers
+# to, the same way a browser on the machine would.
+LOOPBACK_HOST = "localhost:7317"
+LOOPBACK_URL = f"http://{LOOPBACK_HOST}"
+
+
+def _dial_under_a_real_host(client):
+    """Make the test client send the `Host` a browser would.
+
+    Starlette's TestClient hardcodes `Host: testserver` on websocket
+    handshakes whatever `base_url` says, and with `--terminal` on an
+    unrecognised Host is refused — that is the whole of
+    `_HostGuardMiddleware`. A browser always sends the host it dialled;
+    this makes the test client do the same without every call site
+    repeating it, while still letting a test override it deliberately.
+    """
+    original = client.websocket_connect
+
+    def connect(url, *args, **kwargs):
+        headers = {"host": LOOPBACK_HOST, **(kwargs.pop("headers", None) or {})}
+        return original(url, *args, headers=headers, **kwargs)
+
+    client.websocket_connect = connect
+    return client
+
+
 @pytest.fixture
 def client(app):
-    with TestClient(app, headers=DASHBOARD) as started:
-        yield started
+    with TestClient(app, base_url=LOOPBACK_URL, headers=DASHBOARD) as started:
+        yield _dial_under_a_real_host(started)
 
 
 def test_routes_absent_without_the_flag(eyeball_dir):
     with TestClient(api.create_app(eyeball_dir), headers=DASHBOARD) as client:
         assert client.get("/api/terminal/sessions").status_code == 404
         assert client.get("/api/config").json()["terminal"] is False
+        # The socket is the scope that matters — an HTTP 404 says nothing
+        # about whether the websocket route exists, and the websocket is
+        # the one that carries keystrokes.
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect("/api/terminal/ws?ticket=x"):
+                pass
 
 
 def test_config_reports_the_flag_and_still_refuses_it_on_put(client, eyeball_dir):
@@ -67,19 +102,19 @@ def test_create_list_and_delete(client):
 
 
 def test_a_drive_by_page_cannot_open_a_session(app):
-    with TestClient(app) as no_header:
+    with TestClient(app, base_url=LOOPBACK_URL) as no_header:
         assert no_header.post("/api/terminal/sessions").status_code == 403
 
 
 def test_a_drive_by_page_cannot_get_a_ticket(app):
-    with TestClient(app, headers=DASHBOARD) as client:
+    with TestClient(app, base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
         session_id = client.post("/api/terminal/sessions").json()["id"]
         # Still inside the dashboard client's context, so the session
         # created above is still alive: the second client, built against
         # the same `app` but with no header, must be refused a ticket for
         # a session that genuinely exists — not one already reaped by an
         # outer context's shutdown.
-        with TestClient(app) as no_header:
+        with TestClient(app, base_url=LOOPBACK_URL) as no_header:
             refused = no_header.post(f"/api/terminal/sessions/{session_id}/ticket")
         assert refused.status_code == 403
 
@@ -142,6 +177,58 @@ def test_a_foreign_origin_is_refused(client):
         ):
             pass
     assert caught.value.code == 1008
+    # The refusal is only half of it: the ticket is single-use, so
+    # redeeming before checking Origin would spend a legitimate tab's
+    # ticket on a request that was always going to be refused, forcing it
+    # to mint another. Without this assertion the two checks could be
+    # reordered and the test would still pass.
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_bytes(b"echo unspent\n")
+        assert b"unspent" in _read_until(socket, b"unspent")
+
+
+def test_a_rebound_host_is_refused(client, app):
+    """Important 6: DNS rebinding defeats every other guard here.
+
+    Under rebinding the browser thinks the attacker's page and this server
+    share an origin, so the dashboard header rides along with no preflight
+    and `_origin_ok` passes — the attacker's Origin really does match the
+    attacker's Host. `Host` is the header the attack cannot forge.
+    """
+    rebound = {"host": "evil.example", "origin": "http://evil.example"}
+    assert client.post("/api/terminal/sessions", headers=rebound).status_code == 421
+
+    # And the socket, which is the scope that would carry the keystrokes.
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with pytest.raises(WebSocketDisconnect) as caught:
+        with client.websocket_connect(
+            f"/api/terminal/ws?ticket={ticket}", headers=rebound
+        ):
+            pass
+    assert caught.value.code == 1008
+
+
+def test_the_bound_host_and_ip_literals_are_allowed(eyeball_dir):
+    """The allowlist has to leave the real ways in open.
+
+    An IP literal is always allowed: there is no DNS lookup to rebind for
+    one, so an attacker's page can never produce it, and it is how a
+    `--host 0.0.0.0` bind is reached from another device.
+    """
+    built = api.create_app(eyeball_dir, terminal=True, bind_host="0.0.0.0")
+    built.state.terminals.argv = SHELL
+    with TestClient(built, base_url="http://127.0.0.1:7317", headers=DASHBOARD) as c:
+        assert c.get("/api/terminal/sessions").status_code == 200
+        assert c.get(
+            "/api/terminal/sessions", headers={"host": "100.64.0.7:7317"}
+        ).status_code == 200
+        assert c.get(
+            "/api/terminal/sessions", headers={"host": "[::1]:7317"}
+        ).status_code == 200
+        assert c.get(
+            "/api/terminal/sessions", headers={"host": "0.0.0.0:7317"}
+        ).status_code == 200
 
 
 def test_resize_reaches_the_child(client):
@@ -211,6 +298,27 @@ def test_smaller_client_wins_then_larger_client_regains_size_on_detach(client):
         # `test_winsize_is_what_the_child_sees` in test_terminal.py uses.
         big.send_bytes(b"sleep 0.2; stty size\n")
         assert b"50 200" in _read_until(big, b"50 200")
+
+
+def test_an_unparseable_resize_is_dropped_rather_than_clamped(client):
+    """One client's size is everyone's size, so garbage must change nothing.
+
+    `_clamp_size` used to coerce an unreadable value to its floor, which
+    meant `{"cols": "abc", "rows": "abc"}` reflowed every attached viewer
+    to a 2x2 pty. Numeric out-of-range values are still clamped — that is
+    a size, just an impossible one.
+    """
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_text(json.dumps({"resize": {"cols": 90, "rows": 25}}))
+        socket.send_bytes(b"stty size\n")
+        assert b"25 90" in _read_until(socket, b"25 90")
+        socket.send_text(json.dumps({"resize": {"cols": "abc", "rows": "abc"}}))
+        socket.send_bytes(b"stty size\n")
+        # Unchanged: the frame was dropped whole, not read as "the
+        # smallest terminal you can make".
+        assert b"25 90" in _read_until(socket, b"25 90")
 
 
 def test_malformed_frames_are_ignored_and_the_connection_stays_usable(client):

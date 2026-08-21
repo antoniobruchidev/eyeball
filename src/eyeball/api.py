@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -160,13 +161,19 @@ def _from_the_dashboard(
     of type `Blob` with an empty type sends no Content-Type, which makes it
     a CORS-simple request needing no preflight, and FastAPI happily parses
     a bodied request with no content-type as JSON. Enumerate ids and you
-    can pass or archive someone's queue from a drive-by page or a
-    DNS-rebound host.
+    can pass or archive someone's queue from a drive-by page.
 
     Requiring a header that is not on the CORS-safelist forces a preflight
     for any cross-origin caller, and the preflight fails because we send no
     Access-Control-Allow-Origin. The dashboard sets the header itself, so
     it costs the real client nothing.
+
+    What this does NOT protect against, and used to claim it did: a
+    DNS-rebound host. Rebinding makes the browser consider the attacker's
+    page same-origin with us, and a same-origin request carries any custom
+    header it likes with no preflight at all — so this guard is simply
+    absent from that attack. `_HostGuardMiddleware` is the defence there,
+    and it is installed only with `--terminal`.
 
     This is not a defence against an agent with a shell — nothing served
     over loopback can be. What stops that is that no MCP tool reaches here
@@ -306,6 +313,108 @@ class ConfigBody(BaseModel):
 SOURCE_CSP = "default-src 'none'; sandbox"
 
 
+# The names loopback is reachable under. `::1` appears bare and bracketed
+# because a Host header carries the bracketed form and `urlsplit` does not
+# strip it for us.
+LOOPBACK_HOST_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _host_name(raw: str) -> str:
+    """The host half of a `Host` header, lowercased, port and brackets gone."""
+    raw = raw.strip().lower()
+    if raw.startswith("["):
+        return raw[1:].partition("]")[0]
+    # A bare IPv6 literal is not legal in a Host header, but be generous
+    # about reading one rather than mistaking `::1` for host `` port `:1`.
+    if raw.count(":") > 1:
+        return raw
+    return raw.partition(":")[0]
+
+
+def _host_is_allowed(raw: str, allowed: frozenset[str]) -> bool:
+    name = _host_name(raw)
+    if not name:
+        # Every browser sends a Host, and HTTP/1.1 requires one. A request
+        # without one is not the caller this door exists for.
+        return False
+    if name in allowed:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    # An IP literal, whatever it is. There is no DNS lookup to rebind for
+    # a literal, so a page served from a name the attacker owns can never
+    # produce one — and allowing them is what keeps `--host 0.0.0.0`
+    # reachable at whatever tailnet address the remote path uses.
+    return True
+
+
+class _HostGuardMiddleware:
+    """Refuse a request whose `Host` is not a name this server answers to.
+
+    This is the DNS-rebinding lock, and nothing else in the stack is one.
+    Under rebinding the attacker's own name resolves to our address, and
+    the browser then treats us as same-origin with the attacker's page:
+    `X-Eyeball-Dashboard` is sent with no preflight because the request is
+    not cross-origin any more, `_origin_ok` passes because the attacker's
+    Origin genuinely matches the attacker's Host, and the response is
+    readable. For the review queue that was a known exposure. With
+    `--terminal` it is remote code execution: open a session, read its id,
+    ask for a ticket, open the socket.
+
+    `Host` is the one header the attack cannot forge — the browser fills
+    it from the URL, and the URL must carry the attacker's own name for
+    DNS to be the thing that moved. So the allowlist is names: loopback's,
+    plus whatever `serve` was bound to, plus any IP literal (see
+    `_host_is_allowed`).
+
+    What it costs, plainly: with `--terminal` on a `0.0.0.0` bind, the
+    dashboard is reachable at the machine's tailnet *address* but not at a
+    MagicDNS *name*, because no allowlist can tell that name from an
+    attacker's. The README says so in the terminal section.
+
+    Installed only when the terminal is on, and innermost of the
+    middlewares so its refusals still exit through `_NosniffMiddleware` —
+    the same reasoning `RemoteAuthMiddleware` is installed under.
+    """
+
+    def __init__(self, app, allowed: frozenset[str]):
+        self.app = app
+        self.allowed = allowed
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        raw = ""
+        for name, value in scope.get("headers") or []:
+            if name == b"host":
+                raw = value.decode("latin-1", "replace")
+                break
+        if _host_is_allowed(raw, self.allowed):
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            # Same refusal a bad ticket gets, for the same reason: an
+            # unaccepted socket tells a drive-by page nothing about which
+            # check it failed.
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        # 421, not 403: "you reached the right machine under a name it does
+        # not serve" is exactly what Misdirected Request means, and it
+        # cannot be mistaken for the dashboard-header refusal.
+        await send({
+            "type": "http.response.start",
+            "status": 421,
+            "headers": [(b"content-type", b"text/plain; charset=utf-8")],
+        })
+        await send({
+            "type": "http.response.body",
+            "body": b"unrecognised Host header",
+        })
+
+
 class _NosniffMiddleware:
     """Stamp `X-Content-Type-Options: nosniff` on every response, app-wide.
 
@@ -346,6 +455,7 @@ def create_app(
     home: Path | None = None,
     remote_token: str | None = None,
     terminal: bool = False,
+    bind_host: str | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -362,6 +472,22 @@ def create_app(
             await registry.close_all()
 
     app = FastAPI(title="Eyeball Tracker", lifespan=lifespan)
+    if terminal:
+        # Only with the terminal on, and the reason is the same one that
+        # makes this finding critical rather than theoretical: rebinding
+        # against the review queue is a known, documented exposure, while
+        # rebinding against a shell is remote code execution. Installing
+        # it app-wide unconditionally would also refuse every client that
+        # reaches an eyeball embedded under some other Host — a cost worth
+        # paying for a shell and not for a task list.
+        #
+        # Added first, so it ends up innermost and its refusals still exit
+        # through _NosniffMiddleware. See RemoteAuthMiddleware below for
+        # the same reasoning at length.
+        app.add_middleware(
+            _HostGuardMiddleware,
+            allowed=LOOPBACK_HOST_NAMES | ({_host_name(bind_host or "")} - {""}),
+        )
     if remote_token is not None:
         # Innermost lock: added *before* _NosniffMiddleware so it ends up
         # wrapped BY it, not wrapping it. RemoteAuthMiddleware's refusal
@@ -936,7 +1062,7 @@ def create_app(
             return urlsplit(origin).netloc == host
 
         def _clamp_size(value: object) -> int:
-            """Coerce one resize dimension into a range the pty can take.
+            """Clamp one resize dimension into a range the pty can take.
 
             `struct.pack`'s `H` format only holds 0..65535, and a
             negative or huge value from an untrusted browser tab must
@@ -944,13 +1070,17 @@ def create_app(
             clamped rather than rejected: 2 is `set_winsize`'s own floor
             (a 1-row pty would destroy the drawer's collapsed peek), and
             1000 is far beyond any real screen while staying safely
-            inside `H`'s range. A value that is not even a number
-            (`{"resize": "x"}`) is treated the same as too-small.
+            inside `H`'s range.
+
+            A value that is not a number at all is NOT clamped — `int()`
+            raises and the caller drops the whole frame. Coercing it to
+            the floor was worse than useless: one client's size applies to
+            every viewer attached to the session, so
+            `{"resize": {"cols": "abc", "rows": "abc"}}` reflowed
+            everyone's shell to a 2x2 pty. A frame nobody can read is not
+            a request for the smallest possible terminal.
             """
-            try:
-                return max(2, min(1000, int(value)))
-            except (TypeError, ValueError):
-                return 2
+            return max(2, min(1000, int(value)))
 
         @app.websocket("/api/terminal/ws")
         async def terminal_socket(socket: WebSocket, ticket: str = ""):
@@ -1093,7 +1223,7 @@ def create_app(
                             client.rows = rows
                             session.apply_client_size()
                         except (
-                            json.JSONDecodeError,
+                            ValueError,  # JSONDecodeError and int("abc")
                             KeyError,
                             TypeError,
                             struct.error,
@@ -1104,25 +1234,66 @@ def create_app(
             except WebSocketDisconnect:
                 pass
             finally:
-                outbound.cancel()
-                watcher.cancel()
-                # Settle both before touching the registry, the same
-                # cancel-then-await shape `Session.close` uses for its
-                # reaper: an unawaited cancelled task can still surface a
-                # real exception underneath the cancellation (e.g.
-                # `wait_for_exit`'s own `send_text`/`close` racing a
-                # client that vanished mid-shutdown), and leaving that
-                # unretrieved gets logged as an error at GC time instead
-                # of handled here.
-                for task in (outbound, watcher):
-                    try:
-                        await task
-                    except (asyncio.CancelledError, WebSocketDisconnect):
-                        pass
-                session.detach(client)
+                # `detach` in its OWN finally, and the settling loop
+                # catching `Exception` rather than a named pair. Starlette
+                # can raise `RuntimeError` out of a send to a client that
+                # vanished mid-shutdown, and anything that escaped the
+                # loop below used to skip the detach entirely: the dead
+                # client stayed in `_clients` forever, `client_count` never
+                # returned to zero, the idle reaper could never collect the
+                # session, and `apply_client_size` went on clamping the pty
+                # to a departed viewer's size.
+                try:
+                    outbound.cancel()
+                    watcher.cancel()
+                    # Settle both before touching the registry, the same
+                    # cancel-then-await shape `Session.close` uses for its
+                    # reaper: an unawaited cancelled task can still surface
+                    # a real exception underneath the cancellation (e.g.
+                    # `wait_for_exit`'s own `send_text`/`close` racing a
+                    # client that vanished mid-shutdown), and leaving that
+                    # unretrieved gets logged as an error at GC time
+                    # instead of handled here.
+                    for task in (outbound, watcher):
+                        try:
+                            await task
+                        except (asyncio.CancelledError, WebSocketDisconnect):
+                            # Routine: the viewer's socket went away. Not
+                            # worth a log line, unlike anything below.
+                            pass
+                        except Exception:
+                            logger.exception(
+                                "terminal socket for session %s failed while "
+                                "shutting down",
+                                session.id,
+                            )
+                finally:
+                    session.detach(client)
 
     _mount_static(app)
     return app
+
+
+class _HttpOnly:
+    """Wrap an http-only ASGI app so a websocket handshake gets a refusal.
+
+    `app.mount("/", StaticFiles(...))` matches every scope type, not just
+    http, so a websocket to an unrouted path reached StaticFiles and tripped
+    its own `assert scope["type"] == "http"` — a traceback per stray socket,
+    and, with `--terminal` off, exactly what a page trying
+    `ws://localhost:7317/api/terminal/ws` got. 1008 instead: the same
+    refusal every other unrouted socket here gives, and it says nothing
+    about whether the route exists.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await self.app(scope, receive, send)
 
 
 def _mount_static(app: FastAPI) -> None:
@@ -1140,4 +1311,8 @@ def _mount_static(app: FastAPI) -> None:
             static_dir,
         )
         return
-    app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="dashboard")
+    app.mount(
+        "/",
+        _HttpOnly(StaticFiles(directory=str(static_dir), html=True)),
+        name="dashboard",
+    )
