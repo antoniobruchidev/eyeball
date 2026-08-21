@@ -231,6 +231,61 @@ def test_the_bound_host_and_ip_literals_are_allowed(eyeball_dir):
         ).status_code == 200
 
 
+def test_a_named_allowed_host_is_accepted(eyeball_dir):
+    """`--allowed-host` extends the allowlist by exact name, with the same
+    port handling the bound host already gets — a browser dialling the
+    MagicDNS name with or without an explicit port must both work.
+    """
+    built = api.create_app(
+        eyeball_dir, terminal=True, bind_host="0.0.0.0",
+        allowed_hosts=["yourbox.tailnet.ts.net"],
+    )
+    built.state.terminals.argv = SHELL
+    with TestClient(built, base_url="http://127.0.0.1:7317", headers=DASHBOARD) as c:
+        assert c.get(
+            "/api/terminal/sessions", headers={"host": "yourbox.tailnet.ts.net"}
+        ).status_code == 200
+        assert c.get(
+            "/api/terminal/sessions",
+            headers={"host": "yourbox.tailnet.ts.net:7317"},
+        ).status_code == 200
+
+
+def test_a_host_not_on_the_allowlist_is_still_refused(eyeball_dir):
+    """Naming one host does not open the door to every host — only the
+    exact name passed to `--allowed-host` is admitted."""
+    built = api.create_app(
+        eyeball_dir, terminal=True, bind_host="0.0.0.0",
+        allowed_hosts=["yourbox.tailnet.ts.net"],
+    )
+    built.state.terminals.argv = SHELL
+    with TestClient(built, base_url="http://127.0.0.1:7317", headers=DASHBOARD) as c:
+        assert c.get(
+            "/api/terminal/sessions",
+            headers={"host": "otherbox.tailnet.ts.net"},
+        ).status_code == 421
+
+
+def test_an_attacker_host_is_refused_even_with_a_legitimate_name_allowed(eyeball_dir):
+    """The point of the whole feature: naming a real host must not widen
+    the guard into accepting a name an attacker controls.
+    """
+    built = api.create_app(
+        eyeball_dir, terminal=True, bind_host="0.0.0.0",
+        allowed_hosts=["yourbox.tailnet.ts.net"],
+    )
+    built.state.terminals.argv = SHELL
+    with TestClient(built, base_url="http://127.0.0.1:7317", headers=DASHBOARD) as c:
+        rebound = {"host": "evil.example", "origin": "http://evil.example"}
+        assert c.post(
+            "/api/terminal/sessions", headers=rebound
+        ).status_code == 421
+        # And the legitimate name still works alongside the refusal above.
+        assert c.get(
+            "/api/terminal/sessions", headers={"host": "yourbox.tailnet.ts.net"}
+        ).status_code == 200
+
+
 def test_resize_reaches_the_child(client):
     session_id = client.post("/api/terminal/sessions").json()["id"]
     ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]

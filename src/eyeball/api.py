@@ -372,7 +372,11 @@ class _HostGuardMiddleware:
     What it costs, plainly: with `--terminal` on a `0.0.0.0` bind, the
     dashboard is reachable at the machine's tailnet *address* but not at a
     MagicDNS *name*, because no allowlist can tell that name from an
-    attacker's. The README says so in the terminal section.
+    attacker's automatically — `--allowed-host` (see `cmd_serve`) lets the
+    operator say so explicitly. Naming a host this way is no weaker than
+    the IP-only default: rebinding needs a domain the attacker controls,
+    and that domain is never the one typed on the command line. The
+    README says so in the terminal section.
 
     Installed only when the terminal is on, and innermost of the
     middlewares so its refusals still exit through `_NosniffMiddleware` —
@@ -456,6 +460,7 @@ def create_app(
     remote_token: str | None = None,
     terminal: bool = False,
     bind_host: str | None = None,
+    allowed_hosts: list[str] | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -486,7 +491,14 @@ def create_app(
         # the same reasoning at length.
         app.add_middleware(
             _HostGuardMiddleware,
-            allowed=LOOPBACK_HOST_NAMES | ({_host_name(bind_host or "")} - {""}),
+            allowed=LOOPBACK_HOST_NAMES
+            | ({_host_name(bind_host or "")} - {""})
+            # Same normalisation as `bind_host` above, run through the
+            # same helper — a name here matches with or without a port
+            # suffix for the same reason the bound host already does.
+            # Validated at the CLI layer (`cmd_serve`): no wildcards, no
+            # empty strings reach here.
+            | {_host_name(h) for h in (allowed_hosts or ())},
         )
     if remote_token is not None:
         # Innermost lock: added *before* _NosniffMiddleware so it ends up

@@ -25,6 +25,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="expose a shell in the dashboard drawer (off by default)",
     )
+    serve.add_argument(
+        "--allowed-host",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=(
+            "extra Host name the --terminal guard accepts, alongside "
+            "loopback, the --host bind, and IP literals (repeatable, "
+            "no wildcards)"
+        ),
+    )
 
     mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
     mcp_parser.add_argument(
@@ -42,6 +53,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _is_loopback(host: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _bad_allowed_host(values: list[str]) -> str | None:
+    """The message for the first `--allowed-host` value that cannot mean
+    what the flag promises, or None if all of them can.
+
+    An empty string matches nothing a browser ever sends, and a wildcard
+    reads to a human as "trust a whole domain" when the guard it feeds
+    only ever does exact-name matching (see `api._host_is_allowed`) — so
+    `*.ts.net` would silently narrow to matching literally the string
+    `*.ts.net`, not the wildcard behaviour the syntax suggests. Both are
+    refused here rather than admitted as something weaker than what was
+    asked for. Factored out, like `_remote_token_for`, so the rule is
+    unit-testable without going through the whole of `cmd_serve`.
+    """
+    for value in values:
+        if not value.strip():
+            return "--allowed-host requires a host name, not an empty string"
+        if "*" in value:
+            return f"--allowed-host does not support wildcards: {value!r}"
+    return None
 
 
 def _remote_token_for(host: str, eyeball_dir: Path) -> str | None:
@@ -166,6 +198,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from . import api, browserwin, preview_app
     from . import screener as screener_mod
 
+    allowed_hosts = args.allowed_host or []
+    problem = _bad_allowed_host(allowed_hosts)
+    if problem is not None:
+        print(problem, file=sys.stderr)
+        return 1
+
     eyeball_dir = config.require_dir(Path.cwd())
     store.init_db(config.db_path(eyeball_dir))
     settings = config.load(eyeball_dir)
@@ -210,6 +248,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # What the Host allowlist counts as ours, and only consulted with
         # --terminal on. See api._HostGuardMiddleware.
         bind_host=args.host,
+        allowed_hosts=allowed_hosts,
     )
     dashboard = uvicorn.Server(
         uvicorn.Config(
@@ -252,6 +291,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("warning:             anyone who can open the dashboard can run commands on this machine")
         if not _is_loopback(args.host):
             print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
+    elif allowed_hosts:
+        # The allowlist it would feed is only ever installed with
+        # --terminal on (see api.create_app) — silently accepting the
+        # flag here would let someone believe it took effect when it did
+        # nothing at all.
+        print("warning:             --allowed-host has no effect without --terminal")
 
     # Launch happens inside run_both, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode

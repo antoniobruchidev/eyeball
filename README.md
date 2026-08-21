@@ -341,9 +341,21 @@ Four honesty notes, worth reading before you point this at a real network:
   and against a shell that is remote code execution rather than a nosy
   read of a task list. The practical consequence: reach a remote
   `--terminal` dashboard by IP (`http://100.x.y.z:7317`), not by a
-  MagicDNS or other DNS name, because no allowlist can tell such a name
-  from an attacker's. Loopback names and the host you bound to are
-  always accepted.
+  MagicDNS or other DNS name, unless you say so — loopback names and the
+  host you bound to are the only ones accepted by default, because no
+  allowlist can tell an arbitrary name from an attacker's on its own.
+  `--allowed-host` (repeatable) adds exact names to that list:
+
+  ```
+  eyeball serve --terminal --host 0.0.0.0 --allowed-host yourbox.tailnet.ts.net
+  ```
+
+  This is no weaker than the IP-only default — rebinding needs a domain
+  the attacker controls, and that domain is never the one you typed on
+  your own command line. It is exact-name matching only: no wildcards,
+  no `*.ts.net`, and an empty or wildcard-looking value refuses to start
+  rather than being admitted as something it isn't. The flag does
+  nothing without `--terminal` — `serve` says so if you pass it anyway.
 
 ## The terminal
 
