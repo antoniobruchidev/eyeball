@@ -303,6 +303,23 @@ Reach those from the tailnet (or tunnel) address instead of `0.0.0.0`
 itself — `0.0.0.0` means "every interface this machine has," not an
 address anything else can dial.
 
+Pass `--allowed-host` (see [The terminal](#the-terminal)) and the URLs are
+printed with that name in place of `0.0.0.0`, which saves rewriting them by
+hand on a phone:
+
+```
+Eyeball dashboard on http://yourbox.tailnet.ts.net:7317
+Previews served on   http://yourbox.tailnet.ts.net:7318
+remote login:        http://yourbox.tailnet.ts.net:7317/login?token=…
+```
+
+Only a wildcard bind is substituted, and only the first name given. A
+specific `--host` is an address you chose and can dial, so it is printed as
+you typed it. Note the scheme: eyeball speaks plain **http**, so a browser
+that quietly upgrades to `https` reaches nothing — a TLS handshake into a
+plain HTTP server shows up as `Invalid HTTP request received` in the serve
+log, not as a refusal from any of eyeball's own guards.
+
 Opening that URL, or posting the token into the plain form `/login` serves
 otherwise, sets one cookie that covers both the dashboard and the preview
 port — cookies aren't port-scoped, and the two ports already share a

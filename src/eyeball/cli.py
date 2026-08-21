@@ -280,12 +280,27 @@ def cmd_serve(args: argparse.Namespace) -> int:
         )
     )
 
-    print(f"Eyeball dashboard on http://{args.host}:{port}")
-    print(f"Previews served on   http://{args.host}:{preview_port}")
+    # What to print in the URLs, which is not always what we bound to.
+    # `0.0.0.0` means "every interface this machine has", not an address
+    # anything can dial — so a login URL containing it is one the human has
+    # to mentally rewrite before it is any use, on a phone, from a
+    # different room. When they have already told us a name this server
+    # answers to, print that instead. Only the first: more than one is for
+    # the allowlist to accept, not for this line to guess between.
+    #
+    # Only substituted for a wildcard bind. A specific `--host` is an
+    # address the human chose and can dial, and replacing it with a name
+    # would be us second-guessing them.
+    shown_host = args.host
+    if allowed_hosts and args.host in ("0.0.0.0", "::", "[::]"):
+        shown_host = allowed_hosts[0]
+
+    print(f"Eyeball dashboard on http://{shown_host}:{port}")
+    print(f"Previews served on   http://{shown_host}:{preview_port}")
     if remote_token is not None:
         print(
             f"remote login:        "
-            f"http://{args.host}:{port}/login?token={remote_token}"
+            f"http://{shown_host}:{port}/login?token={remote_token}"
         )
     if args.terminal:
         print("warning:             anyone who can open the dashboard can run commands on this machine")

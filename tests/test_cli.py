@@ -879,6 +879,79 @@ def test_allowed_host_wildcard_refuses_to_start(tmp_path, monkeypatch, capsys):
     assert "wildcard" in capsys.readouterr().err
 
 
+def _serve_until_bind_fails(port: int, *extra: str) -> None:
+    """Run `serve` far enough to print its URLs, then let the bind fail.
+
+    The URL lines print before uvicorn ever touches a socket, so holding
+    the port is enough to exercise them without leaving a server running.
+    """
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", port))
+    blocker.listen(1)
+    try:
+        cli.main(_serve_args("--port", str(port), *extra))
+    except SystemExit:
+        pass
+    finally:
+        blocker.close()
+
+
+def test_wildcard_bind_prints_the_allowed_host_not_0000(tmp_path, monkeypatch, capsys):
+    """`0.0.0.0` is not an address anything can dial.
+
+    Printing it in a login URL hands the human a string they have to
+    rewrite themselves before it is any use — on a phone, from another
+    room. When they have already named a host this server answers to,
+    that name is what the URL should carry.
+    """
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    port = blocker.getsockname()[1]
+    blocker.close()
+
+    _serve_until_bind_fails(
+        port, "--host", "0.0.0.0", "--terminal",
+        "--allowed-host", "devbox.example.ts.net",
+    )
+
+    out = capsys.readouterr().out
+    assert f"http://devbox.example.ts.net:{port}" in out
+    assert "0.0.0.0" not in out
+    # The login URL is the one that actually gets typed on a phone.
+    assert f"http://devbox.example.ts.net:{port}/login?token=" in out
+
+
+def test_a_specific_bind_host_is_printed_as_given(tmp_path, monkeypatch, capsys):
+    """Only a wildcard is substituted.
+
+    A specific `--host` is an address the human chose and can dial;
+    replacing it with a name would be second-guessing them.
+    """
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    port = blocker.getsockname()[1]
+    blocker.close()
+
+    _serve_until_bind_fails(
+        port, "--host", "127.0.0.1", "--terminal",
+        "--allowed-host", "devbox.example.ts.net",
+    )
+
+    out = capsys.readouterr().out
+    assert f"http://127.0.0.1:{port}" in out
+    assert "devbox.example.ts.net" not in out
+
+
 def test_allowed_host_is_wired_to_create_app(tmp_path, monkeypatch):
     """The wiring test: cmd_serve actually passes the collected names to
     create_app, the same way test_terminal_flag_is_wired_to_create_app
