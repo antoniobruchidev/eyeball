@@ -39,8 +39,14 @@ def test_routes_absent_without_the_flag(eyeball_dir):
 
 def test_config_reports_the_flag_and_still_refuses_it_on_put(client):
     assert client.get("/api/config").json()["terminal"] is True
-    saved = client.put("/api/config", json={"base_url": "http://x"}).json()
+    saved = client.put(
+        "/api/config", json={"base_url": "http://x", "terminal": True}
+    ).json()
     assert "terminal" not in saved
+    # `ConfigBody` has no `terminal` field, so the smuggled value above is
+    # silently dropped by pydantic rather than rejected — pin that it
+    # never reaches the file, not just that the response omits it.
+    assert client.get("/api/config").json()["terminal"] is True
 
 
 def test_create_list_and_delete(client):
@@ -60,9 +66,14 @@ def test_a_drive_by_page_cannot_open_a_session(app):
 def test_a_drive_by_page_cannot_get_a_ticket(app):
     with TestClient(app, headers=DASHBOARD) as client:
         session_id = client.post("/api/terminal/sessions").json()["id"]
-    with TestClient(app) as no_header:
-        refused = no_header.post(f"/api/terminal/sessions/{session_id}/ticket")
-    assert refused.status_code == 403
+        # Still inside the dashboard client's context, so the session
+        # created above is still alive: the second client, built against
+        # the same `app` but with no header, must be refused a ticket for
+        # a session that genuinely exists — not one already reaped by an
+        # outer context's shutdown.
+        with TestClient(app) as no_header:
+            refused = no_header.post(f"/api/terminal/sessions/{session_id}/ticket")
+        assert refused.status_code == 403
 
 
 def test_ticket_for_an_unknown_session_is_404(client):

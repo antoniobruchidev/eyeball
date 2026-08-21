@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import logging
 import os
 import pty
 import secrets
@@ -31,6 +32,8 @@ from pathlib import Path
 
 from .errors import Conflict
 from .supervisor import KILL_GRACE_SECONDS, LOGS_DIRNAME
+
+logger = logging.getLogger("eyeball")
 
 READ_CHUNK = 65536
 
@@ -470,10 +473,28 @@ class Registry:
             await session.close()
 
     async def close_all(self) -> None:
+        """Ask every session to close, and let one failure not spare the rest.
+
+        Sessions are popped out up front so a session that raises is still
+        gone from `self._sessions` — nothing will ever retry it. That is
+        why each `close()` gets its own `try`: without it, one unexpected
+        `OSError` (or a reaper/`_finish()` race) would abort the loop and
+        leave every later session, already forgotten by the registry, as a
+        permanently orphaned live child. This does NOT guarantee the child
+        actually died — `close()` itself already tolerates a process that
+        won't go away — it only guarantees every session was asked.
+        """
         sessions = list(self._sessions.values())
         self._sessions.clear()
         for session in sessions:
-            await session.close()
+            try:
+                await session.close()
+            except Exception:
+                logger.exception(
+                    "terminal session %s failed to close cleanly; it may "
+                    "still be running",
+                    session.id,
+                )
 
 
 TICKET_TTL_SECONDS = 10.0

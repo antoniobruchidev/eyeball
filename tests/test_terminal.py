@@ -316,6 +316,36 @@ def test_close_all_leaves_no_children(tmp_path):
     run(go())
 
 
+def test_close_all_survives_one_session_failing_to_close(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        bad = registry.create()
+        good = registry.create()
+
+        real_close = bad.close
+
+        async def boom(*args, **kwargs):
+            raise OSError("simulated close failure")
+
+        bad.close = boom
+        try:
+            await registry.close_all()
+
+            # The failure on `bad` must not have stopped `good` from being
+            # asked to close too.
+            with pytest.raises(OSError):
+                os.killpg(good.pid, 0)
+            assert registry.list() == []
+        finally:
+            # `close_all` already forgot `bad` — the mock stood in for a
+            # real close that never happened, so the test cleans up the
+            # child itself rather than leaking it past this test.
+            bad.close = real_close
+            await bad.close()
+
+    run(go())
+
+
 def test_shell_defaults_to_the_project_root(tmp_path):
     async def go():
         registry = _registry(tmp_path, argv=["/bin/sh", "-c", "pwd"])
