@@ -286,6 +286,45 @@ def test_an_attacker_host_is_refused_even_with_a_legitimate_name_allowed(eyeball
         ).status_code == 200
 
 
+def test_a_suffix_of_an_allowed_host_is_not_a_match(eyeball_dir):
+    """Pins the invariant the whole allowlist rests on: membership is exact,
+    never a suffix or subdomain check.
+
+    A mutation of `_host_is_allowed` from `name in allowed` to something
+    like `name == a or name.endswith("." + a)` would pass every other test
+    here — the existing negative cases (`otherbox.tailnet.ts.net`,
+    `evil.example`) are not subdomains of anything allowed, so nothing
+    would notice. The case that actually matters: `localhost` is in the
+    allowlist unconditionally, with or without `--allowed-host`, and
+    `evil.localhost` is a registrable, resolvable name on many resolvers
+    — exactly the rebinding-to-RCE door this guard exists to hold shut.
+    If suffix matching ever crept in, that name would be silently
+    admitted.
+    """
+    built = api.create_app(
+        eyeball_dir, terminal=True, bind_host="0.0.0.0",
+        allowed_hosts=["yourbox.tailnet.ts.net"],
+    )
+    built.state.terminals.argv = SHELL
+    with TestClient(built, base_url="http://127.0.0.1:7317", headers=DASHBOARD) as c:
+        # A subdomain of a name --allowed-host actually listed.
+        assert c.get(
+            "/api/terminal/sessions",
+            headers={"host": "evil.yourbox.tailnet.ts.net"},
+        ).status_code == 421
+        # A subdomain of `localhost`, which is allowed unconditionally —
+        # the case that matters most, since it needs no flag at all.
+        assert c.get(
+            "/api/terminal/sessions", headers={"host": "evil.localhost"}
+        ).status_code == 421
+        # A name that merely ends with an allowed name, no dot boundary
+        # at all — not even the shape of a subdomain.
+        assert c.get(
+            "/api/terminal/sessions",
+            headers={"host": "notyourbox.tailnet.ts.net"},
+        ).status_code == 421
+
+
 def test_resize_reaches_the_child(client):
     session_id = client.post("/api/terminal/sessions").json()["id"]
     ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
