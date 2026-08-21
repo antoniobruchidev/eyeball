@@ -8,6 +8,7 @@ dependencies = [
     "uvicorn>=0.32",
     "fastmcp>=2.0",
     "markdown-it-py>=3.0",
+    "websockets>=13",
 ]
 
 [project.scripts]

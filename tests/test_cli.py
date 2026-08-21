@@ -780,3 +780,9 @@ def test_remote_token_for_non_loopback_creates_and_reuses(tmp_path):
     path = eyeball_dir / "remote_token"
     assert path.exists()
     assert cli._remote_token_for("0.0.0.0", eyeball_dir) == token
+
+
+def test_terminal_flag_defaults_off():
+    parser = cli._build_parser()
+    assert parser.parse_args(["serve"]).terminal is False
+    assert parser.parse_args(["serve", "--terminal"]).terminal is True

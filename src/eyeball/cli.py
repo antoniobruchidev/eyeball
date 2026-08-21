@@ -20,6 +20,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-window", action="store_true",
         help="do not open the owned browser window",
     )
+    serve.add_argument(
+        "--terminal",
+        action="store_true",
+        help="expose a shell in the dashboard drawer (off by default)",
+    )
 
     mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
     mcp_parser.add_argument(
@@ -201,6 +206,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         live_ports=(port, preview_port),
         screener=screener,
         remote_token=remote_token,
+        terminal=args.terminal,
     )
     dashboard = uvicorn.Server(
         uvicorn.Config(
@@ -239,6 +245,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
             f"remote login:        "
             f"http://{args.host}:{port}/login?token={remote_token}"
         )
+    if args.terminal:
+        print("terminal:            enabled (shell in the dashboard drawer)")
 
     # Launch happens inside run_both, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode
