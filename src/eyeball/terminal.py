@@ -478,6 +478,7 @@ class Registry:
 
 TICKET_TTL_SECONDS = 10.0
 MAX_OUTSTANDING_TICKETS = 64
+MAX_TICKETS_PER_SESSION = 4
 
 
 class TicketBook:
@@ -511,14 +512,31 @@ class TicketBook:
 
     def issue(self, session_id: str) -> str:
         self._sweep()
-        # The cap bounds memory use. It does not stop a caller that possesses
-        # the dashboard header from churning tickets, since that caller can
-        # already open sessions directly — it only bounds the damage an
-        # attacker without the header can do by requesting tickets in a loop.
-        # Dropping the oldest entry means an attacker's flood invalidates its
-        # own earlier tickets rather than locking out a legitimate session.
+        # The per-session bound stops one session's ticket churn from
+        # invalidating another session's valid tickets: a flood can only ever
+        # evict its own session's older entries. The global ceiling bounds
+        # memory use and is structurally unreachable in ordinary use — at most
+        # MAX_SESSIONS sessions can exist, so at most
+        # MAX_SESSIONS * MAX_TICKETS_PER_SESSION tickets are possible for real
+        # sessions. A caller that could invent arbitrary session ids could
+        # reach the ceiling, and the HTTP route that validates the session id
+        # before calling this method is what stops that.
+        session_tickets = [
+            (index, row)
+            for index, row in enumerate(self._issued)
+            if row[1] == session_id
+        ]
+        while len(session_tickets) >= MAX_TICKETS_PER_SESSION:
+            oldest_index = session_tickets.pop(0)[0]
+            del self._issued[oldest_index]
+            # Recompute indices after deletion
+            session_tickets = [
+                (index, row)
+                for index, row in enumerate(self._issued)
+                if row[1] == session_id
+            ]
         if len(self._issued) >= MAX_OUTSTANDING_TICKETS:
-            del self._issued[0]
+            raise Conflict("Too many terminal tickets are outstanding.")
         ticket = secrets.token_urlsafe(32)
         self._issued.append((ticket, session_id, self._clock() + self.ttl))
         return ticket

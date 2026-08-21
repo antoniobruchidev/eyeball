@@ -360,14 +360,38 @@ def test_ticket_expires_at_exact_ttl_boundary():
     assert book.redeem(ticket) is None
 
 
-def test_outstanding_tickets_are_bounded():
-    book = terminal.TicketBook()
-    # Issue more tickets than the cap
+def test_per_session_bound_holds_newest_ticket():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    # Issue many tickets for one session
     tickets = []
-    for i in range(terminal.MAX_OUTSTANDING_TICKETS + 10):
-        ticket = book.issue(f"session-{i}")
+    for i in range(terminal.MAX_TICKETS_PER_SESSION + 5):
+        ticket = book.issue("session-a")
         tickets.append(ticket)
-    # The book should not exceed the cap
-    assert len(book._issued) <= terminal.MAX_OUTSTANDING_TICKETS
+    # The per-session bound should keep only the newest tickets for this session
+    assert len(book._issued) <= terminal.MAX_TICKETS_PER_SESSION
     # The most recently issued ticket must still be redeemable
-    assert book.redeem(tickets[-1]) == f"session-{terminal.MAX_OUTSTANDING_TICKETS + 9}"
+    assert book.redeem(tickets[-1]) == "session-a"
+
+
+def test_flood_does_not_evict_other_sessions_tickets():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    # Issue a ticket for the victim session
+    victim_ticket = book.issue("victim-session")
+    # Now flood with tickets for a different session
+    for _ in range(terminal.MAX_OUTSTANDING_TICKETS + 10):
+        book.issue("flooder-session")
+    # The victim's ticket must still be there and redeemable
+    assert book.redeem(victim_ticket) == "victim-session"
+
+
+def test_global_ceiling_raises_conflict():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    # Issue tickets for distinct session ids until we reach the global ceiling
+    for i in range(terminal.MAX_OUTSTANDING_TICKETS):
+        book.issue(f"session-{i}")
+    # Now try to issue one more — should raise Conflict
+    with pytest.raises(terminal.Conflict):
+        book.issue("session-overflow")
