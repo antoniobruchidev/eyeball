@@ -116,7 +116,7 @@ describe('nextSelection', () => {
   })
 })
 
-const cfg: Config = { base_url: 'http://localhost:3000', port: 7317, preview_port: 7318 }
+const cfg: Config = { base_url: 'http://localhost:3000', port: 7317, preview_port: 7318, terminal: false }
 
 const withPreviews = (id: number, versions: number[]): Task => ({
   ...mk(id),
@@ -175,7 +175,7 @@ describe('frameSrc', () => {
 
 describe('docSrc', () => {
   it('points at the preview origin by explicit hostname', () => {
-    const config = { base_url: 'http://x', port: 7317, preview_port: 7318 }
+    const config = { base_url: 'http://x', port: 7317, preview_port: 7318, terminal: false }
     expect(docSrc(config, '127.0.0.1', 'abc123'))
       .toBe('http://127.0.0.1:7318/doc/abc123')
   })

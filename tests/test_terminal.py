@@ -1,0 +1,744 @@
+import asyncio
+import os
+import re
+import stat
+from pathlib import Path
+
+import pytest
+
+from eyeball import terminal
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+async def read_until(session, needle: bytes, timeout: float = 5.0) -> bytes:
+    """Drain a fresh client until `needle` shows up, or fail loudly.
+
+    A PTY hands back bytes when it feels like it, so nothing here may
+    assume one write produces one read.
+    """
+    client = session.attach(80, 24)
+    seen = bytearray()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    try:
+        while needle not in seen:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"never saw {needle!r}; saw {bytes(seen)!r}")
+            frame = await asyncio.wait_for(client.queue.get(), remaining)
+            if frame is None:
+                raise AssertionError(
+                    f"client was evicted before seeing {needle!r}; saw {bytes(seen)!r}"
+                )
+            seen += frame
+        return bytes(seen)
+    finally:
+        session.detach(client)
+
+
+def test_shell_output_reaches_the_master(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "echo hello-from-pty"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            assert b"hello-from-pty" in await read_until(session, b"hello-from-pty")
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_winsize_is_what_the_child_sees(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 0.2; stty size"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=100, rows=30,
+        )
+        try:
+            session.set_winsize(120, 40)
+            out = await read_until(session, b"40 120")
+            assert re.search(rb"40 120", out)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_close_kills_the_child(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 60"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        pid = session.pid
+        await session.close()
+        with pytest.raises(OSError):
+            # Reaped and gone: signalling the group must fail, not land on
+            # whatever process inherits the pid next.
+            os.killpg(pid, 0)
+
+    run(go())
+
+
+def test_child_runs_in_the_given_directory(tmp_path):
+    work = tmp_path / "project"
+    work.mkdir()
+
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "pwd"],
+            cwd=work, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            assert str(work).encode() in await read_until(session, b"project")
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_close_escalates_to_sigkill_when_sighup_is_ignored(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "trap '' HUP; sleep 60"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        pid = session.pid
+        # A short grace so the test does not wait out the real
+        # KILL_GRACE_SECONDS: this shell ignores the SIGHUP close() sends
+        # first, so nothing but the SIGKILL escalation ends it.
+        await session.close(grace=0.2)
+        with pytest.raises(OSError):
+            os.killpg(pid, 0)
+
+    run(go())
+
+
+def test_write_and_resize_after_natural_exit_do_not_raise(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "exit 0"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            # Wait for the EOF path (`_on_readable` -> `_finish`) to run,
+            # so `master_fd` is already -1 by the time write/resize below
+            # get called — the case a websocket pump hits routinely, not
+            # a rare one.
+            await asyncio.wait_for(session.exited.wait(), 5.0)
+            session.write(b"x")
+            session.set_winsize(80, 24)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_attach_replays_recent_output(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "echo marker-line; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            await read_until(session, b"marker-line")
+            # A second viewer arriving late must still see what happened.
+            latecomer = session.attach(80, 24)
+            replayed = await asyncio.wait_for(latecomer.queue.get(), 5)
+            session.detach(latecomer)
+            assert b"marker-line" in replayed
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_replay_buffer_is_bounded(tmp_path):
+    async def go():
+        # The trim in `_fan_out` only fires once the buffer exceeds
+        # BUFFER_BYTES, so the flood below has to clear that bar with a
+        # clear margin rather than just approach it. Each line is 63 'A's
+        # plus a newline (64 bytes); `count` lines is chosen so the
+        # scripted flood is exactly 2 * BUFFER_BYTES -- twice the cap --
+        # before the pty's own \n -> \r\n translation adds a little more
+        # on top.
+        line_len = 64
+        count = (2 * terminal.BUFFER_BYTES) // line_len
+        assert count * line_len == 2 * terminal.BUFFER_BYTES
+        line = "A" * (line_len - 1)
+        script = (
+            "echo start-marker-unique; "
+            f"i=0; while [ $i -lt {count} ]; do echo {line}; i=$((i+1)); done; "
+            "echo end-marker-unique; sleep 5"
+        )
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", script],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            await read_until(session, b"end-marker-unique", timeout=20)
+            replayed = session.replay()
+            # Exact, not <=: this is the trim's postcondition, and the
+            # marker pair distinguishes a working ring buffer (old bytes
+            # fall off the front, new ones land at the back) from one
+            # that silently kept the wrong end.
+            assert len(replayed) == terminal.BUFFER_BYTES
+            assert b"start-marker-unique" not in replayed
+            assert b"end-marker-unique" in replayed
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_a_client_that_never_drains_is_evicted(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            # Eviction is a property of queue capacity, not of shell
+            # output -- how many frames a given amount of shell output
+            # becomes depends on pty buffering and scheduling nobody here
+            # controls. Drive `_fan_out` directly instead: the client's
+            # queue starts empty (no buffered replay to seed it, since
+            # nothing has been written yet), so CLIENT_QUEUE_FRAMES + 1
+            # calls deterministically cross the cap on the last one.
+            client = session.attach(80, 24)
+            for _ in range(terminal.CLIENT_QUEUE_FRAMES + 1):
+                session._fan_out(b"x")
+            assert client.alive is False
+            assert client not in session._clients
+            drained = []
+            while True:
+                frame = client.queue.get_nowait()
+                if frame is None:
+                    break
+                drained.append(frame)
+            # The sentinel must be reachable only after real frames --
+            # otherwise a consumer draining in order would never see the
+            # backlog that was queued before it was evicted.
+            assert drained
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_start_session_closes_the_log_fd_when_openpty_fails(tmp_path, monkeypatch):
+    # No master or slave exist yet on this path -- `log_fd` is the only fd
+    # `start_session` has acquired when `pty.openpty()` raises, and it has
+    # no Python wrapper (no `ResourceWarning` would ever catch a leak of
+    # it), so this checks the process's actual open-fd count rather than
+    # relying on the warnings filter the other tests lean on.
+    def raise_too_many_open_files():
+        raise OSError("simulated: too many open files")
+
+    monkeypatch.setattr(terminal.pty, "openpty", raise_too_many_open_files)
+    fd_dir = "/proc/self/fd"
+    before = len(os.listdir(fd_dir))
+    with pytest.raises(OSError):
+        terminal.start_session(
+            "abc123", ["/bin/sh"],
+            cwd=tmp_path, log_path=tmp_path / "leak.log", cols=80, rows=24,
+        )
+    assert len(os.listdir(fd_dir)) == before
+
+
+def _registry(tmp_path, argv=None):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir(exist_ok=True)
+    return terminal.Registry(eyeball_dir, argv=argv)
+
+
+def test_create_lists_and_kills(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            session = registry.create()
+            assert len(session.id) == 12
+            listed = registry.list()
+            assert [s["id"] for s in listed] == [session.id]
+            assert listed[0]["exited"] is False
+            await registry.kill(session.id)
+            assert registry.get(session.id) is None
+            assert registry.list() == []
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_session_cap_refuses_the_fifth(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            for _ in range(terminal.MAX_SESSIONS):
+                registry.create()
+            with pytest.raises(terminal.TooManySessions):
+                registry.create()
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_output_is_logged_0600_under_logs(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "echo audited"])
+        try:
+            session = registry.create()
+            await read_until(session, b"audited")
+            log = tmp_path / ".eyeball" / "logs" / f"terminal-{session.id}.log"
+            assert b"audited" in log.read_bytes()
+            assert stat.S_IMODE(log.stat().st_mode) == 0o600
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_close_all_leaves_no_children(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        pids = [registry.create().pid for _ in range(2)]
+        await registry.close_all()
+        for pid in pids:
+            with pytest.raises(OSError):
+                os.killpg(pid, 0)
+        assert registry.list() == []
+
+    run(go())
+
+
+def _alive(pid: int) -> bool:
+    """Is this pid a live process (not a zombie waiting to be reaped)?
+
+    `os.kill(pid, 0)` is not enough on its own here: the processes these
+    tests watch are reparented to init when their session leader dies, and
+    a zombie still answers signal 0 without error. /proc's state field is
+    the fact the assertions actually mean.
+    """
+    try:
+        stat_line = (Path("/proc") / str(pid) / "stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat_line.rpartition(")")[2].split()[0] != "Z"
+
+
+async def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while _alive(pid) and loop.time() < deadline:
+        await asyncio.sleep(0.05)
+    return not _alive(pid)
+
+
+async def _background_pid(session, timeout: float = 5.0) -> int:
+    """The pid of a job the shell backgrounded, read out of the shell itself.
+
+    `$!` rather than `pgrep`: this suite runs alongside whatever else is on
+    the machine, and a pid matched by command line could belong to someone
+    else — killing or asserting on a stranger's process is exactly what
+    this fix is meant to avoid. The pattern requires digits, so the pty's
+    echo of the typed command (which contains the literal `$!`) cannot
+    satisfy it.
+    """
+    client = session.attach(80, 24)
+    seen = bytearray()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    try:
+        while True:
+            found = re.search(rb"BG-(\d+)-PID", bytes(seen))
+            if found:
+                return int(found.group(1))
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"no backgrounded pid; saw {bytes(seen)!r}")
+            frame = await asyncio.wait_for(client.queue.get(), remaining)
+            if frame is None:
+                raise AssertionError("evicted before the pid arrived")
+            seen += frame
+    finally:
+        session.detach(client)
+
+
+def test_a_backgrounded_job_does_not_survive_close_all(tmp_path):
+    """Critical 1: `killpg` never reached a shell's background jobs.
+
+    A shell puts `sleep 3001 &` in a NEW process group inside its session,
+    so signalling the leader's process group left it running and init
+    adopted it. Nothing but a session-wide kill catches this.
+    """
+
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh"])
+        try:
+            session = registry.create()
+            session.write(b"sleep 3001 & echo BG-$!-PID\n")
+            pid = await _background_pid(session)
+            assert _alive(pid)
+            await registry.close_all()
+            assert await _wait_gone(pid), f"backgrounded pid {pid} survived close_all"
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_a_shell_that_exits_behind_a_held_slave_is_reported_and_killed(tmp_path):
+    """Critical 1, second variant: no EOF, so nothing ever noticed the exit.
+
+    The backgrounded job inherits the pty slave, so the master never sees
+    EOF when the shell exits — `_on_readable` never fires, `_finish` never
+    runs, and the session stayed listed as live with `exit_status` None
+    forever while `close()`, gated on `proc.poll() is None`, sent no signal
+    at all.
+    """
+
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh"])
+        try:
+            session = registry.create()
+            session.write(b"sleep 3002 & echo BG-$!-PID\n")
+            pid = await _background_pid(session)
+            session.write(b"exit 0\n")
+            # The shell is gone, but no EOF can arrive while the child
+            # holds the slave, so nothing has noticed: this is the state
+            # the bug left forever.
+            await asyncio.sleep(0.5)
+            assert session.exited.is_set() is False
+            assert _alive(pid)
+
+            await registry.close_all()
+            # Reported: the status is read from the process itself rather
+            # than waited for on a pipe that will never close.
+            assert session.exited.is_set() is True
+            assert session.exit_status == 0
+            assert await _wait_gone(pid), f"backgrounded pid {pid} survived close_all"
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_a_child_that_never_reads_cannot_block_the_loop(tmp_path):
+    """Important 2: `os.write` on a blocking master parks the event loop.
+
+    In RAW mode — Claude's TUI, vim, less — a child that is not draining
+    its pty makes a large write block until it does; a 100 KB write was
+    measured parked past 40 seconds. That is the dashboard, the SSE
+    stream, service supervision and every other session parked with it.
+    """
+
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "stty raw -echo; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            # Let `stty raw` actually take effect: in canonical mode Linux
+            # discards the overflow instead of blocking, which is what made
+            # the old code look safe.
+            await asyncio.sleep(0.5)
+            loop = asyncio.get_running_loop()
+            ticks = 0
+
+            async def tick():
+                nonlocal ticks
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            ticker = asyncio.create_task(tick())
+            # Checked BEFORE the write, because a synchronous `os.write` on
+            # a blocking fd cannot be interrupted by any timeout this test
+            # could set: a regression here would hang the whole pytest run
+            # rather than fail one assertion. This turns it back into a
+            # named failure.
+            assert os.get_blocking(session.master_fd) is False
+            started = loop.time()
+            # Far more than the pty's own buffer (~64 KB), so the write
+            # cannot be absorbed whole however generous the kernel is.
+            session.write(b"x" * (1024 * 1024))
+            elapsed = loop.time() - started
+            await asyncio.sleep(0.2)
+            ticker.cancel()
+            try:
+                await ticker
+            except asyncio.CancelledError:
+                pass
+            assert elapsed < 1.0, f"write blocked the loop for {elapsed:.1f}s"
+            # The loop kept running *through* the write's aftermath, which
+            # is the part a non-blocking fd alone would not prove.
+            assert ticks > 0
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_close_all_runs_the_graces_concurrently(tmp_path):
+    """Important 7: four stubborn sessions must cost one grace, not four.
+
+    Every shell here ignores SIGHUP, so each `close()` waits out its full
+    grace before escalating. Sequentially that is `MAX_SESSIONS * grace`;
+    a Ctrl+C that unresponsive invites the second Ctrl+C that skips the
+    ASGI lifespan — and therefore skips `close_all` — entirely.
+    """
+
+    async def go():
+        registry = _registry(
+            tmp_path, argv=["/bin/sh", "-c", "trap '' HUP; sleep 60"]
+        )
+        grace = 0.5
+        for _ in range(terminal.MAX_SESSIONS):
+            registry.create()
+        original = terminal.Session.close
+
+        async def short_grace(self, grace=grace):
+            return await original(self, grace=grace)
+
+        terminal.Session.close = short_grace
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            await registry.close_all()
+        finally:
+            terminal.Session.close = original
+        elapsed = loop.time() - started
+        assert elapsed < grace * (terminal.MAX_SESSIONS - 1), (
+            f"close_all took {elapsed:.1f}s for {terminal.MAX_SESSIONS} "
+            f"sessions at a {grace}s grace — the graces are not overlapping"
+        )
+
+    run(go())
+
+
+def test_close_all_survives_one_session_failing_to_close(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        bad = registry.create()
+        good = registry.create()
+
+        real_close = bad.close
+
+        async def boom(*args, **kwargs):
+            raise OSError("simulated close failure")
+
+        bad.close = boom
+        try:
+            await registry.close_all()
+
+            # The failure on `bad` must not have stopped `good` from being
+            # asked to close too.
+            with pytest.raises(OSError):
+                os.killpg(good.pid, 0)
+            assert registry.list() == []
+        finally:
+            # `close_all` already forgot `bad` — the mock stood in for a
+            # real close that never happened, so the test cleans up the
+            # child itself rather than leaking it past this test.
+            bad.close = real_close
+            await bad.close()
+
+    run(go())
+
+
+def test_shell_defaults_to_the_project_root(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "pwd"])
+        try:
+            session = registry.create()
+            out = await read_until(session, str(tmp_path).encode())
+            assert str(tmp_path).encode() in out
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_ticket_redeems_once_and_only_once():
+    book = terminal.TicketBook()
+    ticket = book.issue("session-a")
+    assert book.redeem(ticket) == "session-a"
+    assert book.redeem(ticket) is None
+
+
+def test_ticket_expires():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    ticket = book.issue("session-a")
+    now[0] += 10.1
+    assert book.redeem(ticket) is None
+
+
+def test_unknown_and_empty_tickets_are_refused():
+    book = terminal.TicketBook()
+    book.issue("session-a")
+    assert book.redeem("not-a-ticket") is None
+    assert book.redeem("") is None
+
+
+def test_ticket_expires_at_exact_ttl_boundary():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    ticket = book.issue("session-a")
+    # Advance clock to exactly the TTL boundary; should be expired
+    now[0] += 10.0
+    assert book.redeem(ticket) is None
+
+
+def test_per_session_bound_holds_newest_ticket():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    # Issue many tickets for one session
+    tickets = []
+    for i in range(terminal.MAX_TICKETS_PER_SESSION + 5):
+        ticket = book.issue("session-a")
+        tickets.append(ticket)
+    # The per-session bound should keep only the newest tickets for this session
+    assert len(book._issued) <= terminal.MAX_TICKETS_PER_SESSION
+    # The most recently issued ticket must still be redeemable
+    assert book.redeem(tickets[-1]) == "session-a"
+
+
+def test_flood_does_not_evict_other_sessions_tickets():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    # Issue a ticket for the victim session
+    victim_ticket = book.issue("victim-session")
+    # Now flood with tickets for a different session
+    for _ in range(terminal.MAX_OUTSTANDING_TICKETS + 10):
+        book.issue("flooder-session")
+    # The victim's ticket must still be there and redeemable
+    assert book.redeem(victim_ticket) == "victim-session"
+
+
+def test_global_ceiling_raises_conflict():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    # Issue tickets for distinct session ids until we reach the global ceiling
+    for i in range(terminal.MAX_OUTSTANDING_TICKETS):
+        book.issue(f"session-{i}")
+    # Now try to issue one more — should raise Conflict
+    with pytest.raises(terminal.Conflict):
+        book.issue("session-overflow")
+
+
+def test_an_idle_detached_session_is_reaped(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "sleep 60"], clock=lambda: now[0]
+        )
+        try:
+            session = registry.create()
+            now[0] += terminal.IDLE_SECONDS + 1
+            await registry.reap()
+            assert registry.list() == []
+            assert session.exit_status is not None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_attached_session_is_never_reaped(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "sleep 60"], clock=lambda: now[0]
+        )
+        try:
+            session = registry.create()
+            watcher = session.attach(80, 24)
+            now[0] += terminal.IDLE_SECONDS + 1
+            await registry.reap()
+            assert [s["id"] for s in registry.list()] == [session.id]
+            session.detach(watcher)
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_exited_session_lingers_then_goes(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "exit 7"], clock=lambda: now[0]
+        )
+        try:
+            session = registry.create()
+            await asyncio.wait_for(session.exited.wait(), 5)
+            await registry.reap()
+            # Still listed: the browser has to be able to show how it ended.
+            assert registry.list()[0]["exit_status"] == 7
+            now[0] += terminal.EXITED_GRACE_SECONDS + 1
+            await registry.reap()
+            assert registry.list() == []
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_concurrent_reap_calls_do_not_race(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "sleep 60"], clock=lambda: now[0]
+        )
+        try:
+            # Two idle sessions, not one: `reap()` snapshots `self._sessions`
+            # once at the top and then yields (at `await session.close()`)
+            # partway through its own loop. With only one session, a second
+            # `reap()` starting after that yield sees an empty dict and does
+            # nothing. With two, the second call can pop and start closing
+            # the *other* session before the first call's own loop gets back
+            # around to it — which is exactly the interleaving that used to
+            # raise `KeyError` out of an unguarded `del`.
+            session_a = registry.create()
+            session_b = registry.create()
+            now[0] += terminal.IDLE_SECONDS + 1
+
+            close_calls = {session_a.id: 0, session_b.id: 0}
+            original_a = session_a.close
+            original_b = session_b.close
+
+            async def counted_a(*args, **kwargs):
+                close_calls[session_a.id] += 1
+                return await original_a(*args, **kwargs)
+
+            async def counted_b(*args, **kwargs):
+                close_calls[session_b.id] += 1
+                return await original_b(*args, **kwargs)
+
+            session_a.close = counted_a
+            session_b.close = counted_b
+
+            await asyncio.gather(registry.reap(), registry.reap())
+
+            assert registry.list() == []
+            assert close_calls[session_a.id] == 1
+            assert close_calls[session_b.id] == 1
+        finally:
+            await registry.close_all()
+
+    run(go())

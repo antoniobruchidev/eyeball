@@ -19,7 +19,7 @@ vi.mock('../lib/api', () => ({ fetchDocs: vi.fn() }))
 import { fetchDocs } from '../lib/api'
 import { DocsStrip } from './DocsStrip'
 
-const CONFIG: Config = { base_url: 'http://x', port: 7317, preview_port: 7318 }
+const CONFIG: Config = { base_url: 'http://x', port: 7317, preview_port: 7318, terminal: false }
 
 describe('DocsStrip', () => {
   it('renders one chip group per scope', async () => {

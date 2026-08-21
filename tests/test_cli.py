@@ -780,3 +780,162 @@ def test_remote_token_for_non_loopback_creates_and_reuses(tmp_path):
     path = eyeball_dir / "remote_token"
     assert path.exists()
     assert cli._remote_token_for("0.0.0.0", eyeball_dir) == token
+
+
+def test_terminal_flag_defaults_off():
+    """The parser test: flag parses on and off."""
+    parser = cli._build_parser()
+    assert parser.parse_args(["serve"]).terminal is False
+    assert parser.parse_args(["serve", "--terminal"]).terminal is True
+
+
+def test_terminal_flag_is_wired_to_create_app(tmp_path, monkeypatch):
+    """The wiring test: cmd_serve actually passes the flag to create_app.
+
+    The parser test only proves parsing; this one proves the value reaches
+    the app factory. If a future edit made that terminal=True or dropped the
+    kwarg, this would catch it.
+    """
+    from eyeball import api as api_mod
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    captured_kwargs = {}
+
+    # The real create_app, called through a wrapper that records what
+    # cmd_serve passed it.
+    original_create_app = api_mod.create_app
+
+    def _wrapped_create_app(eyeball_dir, **kwargs):
+        captured_kwargs.update(kwargs)
+        return original_create_app(eyeball_dir, **kwargs)
+
+    monkeypatch.setattr(api_mod, "create_app", _wrapped_create_app)
+
+    # Test without --terminal: terminal should be False
+    captured_kwargs.clear()
+    blocker1 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker1.bind(("127.0.0.1", 0))
+    blocker1.listen(1)
+    port1 = blocker1.getsockname()[1]
+    try:
+        cli.main(_serve_args("--port", str(port1)))
+    except SystemExit:
+        pass
+    finally:
+        blocker1.close()
+    assert captured_kwargs.get("terminal") is False
+
+    # Test with --terminal: terminal should be True
+    captured_kwargs.clear()
+    blocker2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker2.bind(("127.0.0.1", 0))
+    blocker2.listen(1)
+    port2 = blocker2.getsockname()[1]
+    try:
+        cli.main(_serve_args("--port", str(port2), "--terminal"))
+    except SystemExit:
+        pass
+    finally:
+        blocker2.close()
+    assert captured_kwargs.get("terminal") is True
+
+
+def test_allowed_host_flag_is_repeatable_and_defaults_to_none():
+    """The parser test: repeatable, and absent means no extra hosts —
+    `cmd_serve` turns that None into `[]` before it reaches `create_app`."""
+    parser = cli._build_parser()
+    assert parser.parse_args(["serve"]).allowed_host is None
+    assert parser.parse_args(
+        ["serve", "--allowed-host", "a.example", "--allowed-host", "b.example"]
+    ).allowed_host == ["a.example", "b.example"]
+
+
+def test_bad_allowed_host_values_are_rejected():
+    """The rule `cmd_serve` enforces at startup, unit-tested directly the
+    same way `_remote_token_for` is: empty and wildcard-looking values do
+    not mean what `--allowed-host` promises, so they are refused rather
+    than silently admitted as something weaker."""
+    assert cli._bad_allowed_host([]) is None
+    assert cli._bad_allowed_host(["yourbox.tailnet.ts.net"]) is None
+    assert "empty" in cli._bad_allowed_host([""])
+    assert "empty" in cli._bad_allowed_host(["   "])
+    assert "wildcard" in cli._bad_allowed_host(["*.tailnet.ts.net"])
+    # The first bad value wins even alongside good ones.
+    assert cli._bad_allowed_host(["good.example", "*"]) is not None
+
+
+def test_allowed_host_wildcard_refuses_to_start(tmp_path, monkeypatch, capsys):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    monkeypatch.chdir(tmp_path)
+    rc = cli.main(
+        _serve_args("--terminal", "--allowed-host", "*.tailnet.ts.net")
+    )
+    assert rc == 1
+    assert "wildcard" in capsys.readouterr().err
+
+
+def test_allowed_host_is_wired_to_create_app(tmp_path, monkeypatch):
+    """The wiring test: cmd_serve actually passes the collected names to
+    create_app, the same way test_terminal_flag_is_wired_to_create_app
+    proves --terminal does."""
+    from eyeball import api as api_mod
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    captured_kwargs = {}
+    original_create_app = api_mod.create_app
+
+    def _wrapped_create_app(eyeball_dir, **kwargs):
+        captured_kwargs.update(kwargs)
+        return original_create_app(eyeball_dir, **kwargs)
+
+    monkeypatch.setattr(api_mod, "create_app", _wrapped_create_app)
+
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    port = blocker.getsockname()[1]
+    try:
+        cli.main(_serve_args(
+            "--port", str(port), "--terminal",
+            "--allowed-host", "yourbox.tailnet.ts.net",
+        ))
+    except SystemExit:
+        pass
+    finally:
+        blocker.close()
+    assert captured_kwargs.get("allowed_hosts") == ["yourbox.tailnet.ts.net"]
+
+
+def test_allowed_host_without_terminal_warns_rather_than_acting_silently(
+    tmp_path, monkeypatch, capsys
+):
+    """The flag is inert without --terminal (the allowlist it would feed
+    is only installed then, see api.create_app) — this repo's voice
+    prefers saying so over letting the operator believe it took effect."""
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    port = blocker.getsockname()[1]
+    try:
+        cli.main(_serve_args(
+            "--port", str(port), "--allowed-host", "yourbox.tailnet.ts.net",
+        ))
+    except SystemExit:
+        pass
+    finally:
+        blocker.close()
+    assert "no effect without --terminal" in capsys.readouterr().out

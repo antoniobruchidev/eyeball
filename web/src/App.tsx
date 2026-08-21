@@ -7,11 +7,13 @@ import { QueueRail } from './components/QueueRail'
 import { ScreeningReport } from './components/ScreeningReport'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TaskPane } from './components/TaskPane'
+import { TerminalDrawer } from './components/TerminalDrawer'
 import { VerdictPanel } from './components/VerdictPanel'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
 import type { Flash, FlashKind } from './lib/flash'
+import { isTypingTarget } from './lib/hotkeys'
 import { frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import type { Config, Counts, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
@@ -243,8 +245,7 @@ export default function App() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      const target = event.target as HTMLElement
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
+      if (isTypingTarget(event.target)) return
 
       const order = tasks.map(t => t.id)
       const index = selectedId === null ? -1 : order.indexOf(selectedId)
@@ -346,6 +347,8 @@ export default function App() {
           </div>
         )}
       </main>
+
+      <TerminalDrawer enabled={config?.terminal === true} />
     </div>
   )
 }

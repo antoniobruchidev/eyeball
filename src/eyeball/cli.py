@@ -20,6 +20,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-window", action="store_true",
         help="do not open the owned browser window",
     )
+    serve.add_argument(
+        "--terminal",
+        action="store_true",
+        help="expose a shell in the dashboard drawer (off by default)",
+    )
+    serve.add_argument(
+        "--allowed-host",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=(
+            "extra Host name the --terminal guard accepts, alongside "
+            "loopback, the --host bind, and IP literals (repeatable, "
+            "no wildcards)"
+        ),
+    )
 
     mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
     mcp_parser.add_argument(
@@ -37,6 +53,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _is_loopback(host: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _bad_allowed_host(values: list[str]) -> str | None:
+    """The message for the first `--allowed-host` value that cannot mean
+    what the flag promises, or None if all of them can.
+
+    An empty string matches nothing a browser ever sends, and a wildcard
+    reads to a human as "trust a whole domain" when the guard it feeds
+    only ever does exact-name matching (see `api._host_is_allowed`) — so
+    `*.ts.net` would silently narrow to matching literally the string
+    `*.ts.net`, not the wildcard behaviour the syntax suggests. Both are
+    refused here rather than admitted as something weaker than what was
+    asked for. Factored out, like `_remote_token_for`, so the rule is
+    unit-testable without going through the whole of `cmd_serve`.
+    """
+    for value in values:
+        if not value.strip():
+            return "--allowed-host requires a host name, not an empty string"
+        if "*" in value:
+            return f"--allowed-host does not support wildcards: {value!r}"
+    return None
 
 
 def _remote_token_for(host: str, eyeball_dir: Path) -> str | None:
@@ -161,6 +198,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from . import api, browserwin, preview_app
     from . import screener as screener_mod
 
+    allowed_hosts = args.allowed_host or []
+    problem = _bad_allowed_host(allowed_hosts)
+    if problem is not None:
+        print(problem, file=sys.stderr)
+        return 1
+
     eyeball_dir = config.require_dir(Path.cwd())
     store.init_db(config.db_path(eyeball_dir))
     settings = config.load(eyeball_dir)
@@ -201,6 +244,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
         live_ports=(port, preview_port),
         screener=screener,
         remote_token=remote_token,
+        terminal=args.terminal,
+        # What the Host allowlist counts as ours, and only consulted with
+        # --terminal on. See api._HostGuardMiddleware.
+        bind_host=args.host,
+        allowed_hosts=allowed_hosts,
     )
     dashboard = uvicorn.Server(
         uvicorn.Config(
@@ -239,6 +287,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
             f"remote login:        "
             f"http://{args.host}:{port}/login?token={remote_token}"
         )
+    if args.terminal:
+        print("warning:             anyone who can open the dashboard can run commands on this machine")
+        if not _is_loopback(args.host):
+            print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
+    elif allowed_hosts:
+        # The allowlist it would feed is only ever installed with
+        # --terminal on (see api.create_app) — silently accepting the
+        # flag here would let someone believe it took effect when it did
+        # nothing at all.
+        print("warning:             --allowed-host has no effect without --terminal")
 
     # Launch happens inside run_both, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode
@@ -411,6 +469,28 @@ def cmd_serve(args: argparse.Namespace) -> int:
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
+        # The backstop for every path that never reaches the ASGI
+        # lifespan: a second Ctrl+C (caught above, which returns before
+        # uvicorn's shutdown finishes), a bind failure, a crash in
+        # run_both. A terminal session is a shell on this machine, so
+        # "usually closed" is not good enough — and close_all is a no-op
+        # when the lifespan already ran, because it empties the registry.
+        # A fresh loop, because the one run_both used is closed by now:
+        # nothing in close() needs the old loop, and remove_reader on a
+        # loop that never added the fd is a no-op, not an error.
+        registry = getattr(dashboard_app.state, "terminals", None)
+        if registry is not None:
+            try:
+                asyncio.run(registry.close_all())
+            except Exception:
+                # Best-effort by definition: this runs while the process
+                # is already leaving, and a failure here must not replace
+                # the exit code or the message already printed.
+                print(
+                    "eyeball could not confirm every terminal session was "
+                    "closed; check for stray shells.",
+                    file=sys.stderr,
+                )
         if window is not None:
             window.close()
         # adopt() re-verifies every recorded pid, so this reports what is

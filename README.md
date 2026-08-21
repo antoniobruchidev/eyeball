@@ -24,6 +24,9 @@ uv tool install .                       # puts `eyeball` on your PATH
 If your shell cannot find `eyeball` afterwards, run `uv tool update-shell`
 and open a new shell — `uv` installs tool executables to `~/.local/bin`.
 
+The terminal needs a WebSocket implementation, which is why `websockets` is
+a declared dependency — the base `uvicorn` install does not include one.
+
 ```bash
 # 2. in each repo you want to track
 cd ~/code/my-app
@@ -48,6 +51,7 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 | `eyeball mcp --screener <batch>` | The screener's report server for one batch. Started by eyeball, not by you. |
 | `eyeball digest` | Prints outstanding eyeballs. Always exits 0. |
 | `eyeball init` | Sets up a repo. Safe to re-run. |
+| `eyeball serve --terminal` | As above, plus a shell drawer in the dashboard. Off by default — see [The terminal](#the-terminal). |
 
 ## Hosted previews
 
@@ -310,7 +314,7 @@ To rotate the token, delete `.eyeball/remote_token` and restart serve: the
 next non-loopback bind writes a fresh one, and every cookie issued against
 the old one stops working.
 
-Three honesty notes, worth reading before you point this at a real network:
+Four honesty notes, worth reading before you point this at a real network:
 
 - The token file sits in the repo, readable by any local agent — which
   grants it nothing new: a local agent can already `curl` loopback with the
@@ -322,6 +326,126 @@ Three honesty notes, worth reading before you point this at a real network:
   is the same class of choice the `--host` flag already lets you make.
 - The guard header keeps its CSRF role unchanged; the login cookie is
   authentication layered on top of it, not a replacement for it.
+- With `--terminal`, the remote token stops guarding a review queue and
+  starts guarding a shell on this machine. Two things follow. A tailnet
+  ACL restricting who can reach the dashboard's port stops being optional
+  — a tailnet is a device perimeter, not a person perimeter, and by
+  default every node you own can reach every port on every other one. And
+  `tailscale funnel` must never be pointed at this port: `serve` keeps
+  traffic inside the tailnet, `funnel` puts it on the public internet with
+  the token as the only lock left.
+- Also with `--terminal`, eyeball checks the `Host` header and refuses a
+  name it does not serve under. That is the only defence there is against
+  DNS rebinding — a page you visit pointing its own domain at this
+  machine, which the browser then treats as same-origin with eyeball —
+  and against a shell that is remote code execution rather than a nosy
+  read of a task list. The practical consequence: reach a remote
+  `--terminal` dashboard by IP (`http://100.x.y.z:7317`), not by a
+  MagicDNS or other DNS name, unless you say so — loopback names and the
+  host you bound to are the only ones accepted by default, because no
+  allowlist can tell an arbitrary name from an attacker's on its own.
+  `--allowed-host` (repeatable) adds exact names to that list:
+
+  ```
+  eyeball serve --terminal --host 0.0.0.0 --allowed-host yourbox.tailnet.ts.net
+  ```
+
+  This is no weaker than the IP-only default — rebinding needs a domain
+  the attacker controls, and that domain is never the one you typed on
+  your own command line. It is exact-name matching only: no wildcards,
+  no `*.ts.net`, and an empty or wildcard-looking value refuses to start
+  rather than being admitted as something it isn't. The flag does
+  nothing without `--terminal` — `serve` says so if you pass it anyway.
+
+## The terminal
+
+`eyeball serve --terminal` puts a shell in a drawer at the bottom of the
+dashboard. It opens in the project root — the directory holding
+`.eyeball/`, `.claude/` and your git checkout, which is where `claude`
+expects to run — and it is a real PTY, so Claude's TUI, Ctrl-C, and job
+control all work.
+
+Sessions outlive the browser tab. Start Claude on your laptop, close the
+lid, open the dashboard on your phone, and you are back in the same
+session with its scrollback; the running process never knew you left.
+Attached clients are mirrored rather than isolated — everyone attached
+sees the same output and can type — and the pty takes the smallest
+attached client's size; a laptop and a phone attached together is the
+common case, not a limit, and the sizing rule works the same over any
+number of clients, reflowing the largest view down to the smallest rather
+than wrapping unreadably on the smallest. A resize message outside sane
+bounds is clamped, not rejected, so a stray value from the browser can't
+crash the pty; one that isn't a number at all is dropped whole rather
+than read as a request for the smallest terminal there is, since one
+client's size is every attached client's size.
+
+A viewer that stops draining its output — a tab backgrounded on a slow
+connection, say — is dropped rather than allowed to stall the pty for
+everyone else attached to it: its socket is closed with code 1013, the
+session keeps running untouched, and the drawer shows a Reattach button
+in its place. That is a different event from the session ending, and the
+drawer tells the two apart rather than presenting a dropped viewer as a
+dead shell.
+
+A session with nothing attached and no output for eight hours is closed;
+a session whose shell has exited stays listed for a minute so you can see
+how it ended. Neither is a timer: both are checked the next time the
+dashboard asks for the session list, which is the honest way to read it —
+a session nobody's dashboard ever queries again lives, idle, until
+`eyeball serve` itself exits.
+
+Sessions do not outlive `eyeball serve`: stopping eyeball sends SIGHUP to
+every session — what a closing terminal sends, and what an interactive shell
+already knows how to handle — then SIGKILLs whatever is left five seconds
+later, the same grace-then-SIGKILL shape the services eyeball supervises get,
+though those start with SIGTERM instead. Every session closes at once rather
+than one after another, so four stubborn shells cost one five-second grace
+and not twenty.
+
+"Every session" means the whole terminal session, not just the shell:
+`sleep 60 &` and anything else you backgrounded goes with it, because a
+shell puts each background job in its own process group and signalling the
+shell's group alone would have left them running under init. Three things
+this does not cover, and they are worth knowing:
+
+- a `SIGKILL`ed `eyeball serve` runs no cleanup at all and orphans
+  everything, sessions and background jobs alike;
+- on a system with no `/proc` — macOS — the session cannot be enumerated,
+  so the shell dies and its background jobs do not;
+- a process that has deliberately left the session (`setsid`, `nohup`
+  patterns, a daemon that daemonises properly) is no longer part of it,
+  and eyeball does not chase it.
+
+At most four sessions exist at once. A fifth open attempt is refused,
+409, with the message the drawer shows verbatim: "4 terminal sessions are
+already open. Close one before starting another." The × on a session's tab
+is how you make room — it closes that session outright, no confirmation,
+the same SIGHUP-then-SIGKILL as `eyeball serve` stopping, just aimed at one
+session instead of all of them.
+
+The collapse button shrinks the drawer to a single row, showing whichever
+row the cursor is on — Claude's input line during a session, the prompt in
+a bare shell. That is a visual clip over a full-size terminal, not a
+one-row pty: the session's layout is untouched, and you can keep typing
+while collapsed.
+
+Each session writes `.eyeball/logs/terminal-<id>.log`, mode 0600, capped
+at 16 MB with a marker line when a session's output is long enough to hit
+that cap. It records output, not keystrokes — output is the honest record
+of what happened, and logging what you type would capture what you enter
+at prompts that do not echo. **It does contain any secret that was ever
+displayed on screen.**
+
+The flag is a flag and not a `config.json` key on purpose: config is
+writable over HTTP, so a key would mean the capability to spawn shells
+could be switched on by a request. Only whoever starts `serve` decides.
+
+With `--terminal` on, `serve` prints a warning next to the dashboard URLs
+saying that anyone who can open the dashboard can run commands on this
+machine — and, on a non-loopback bind, a second line that this includes
+every device that can reach the host, pointing at tailnet ACLs as the
+restriction. If you start `--terminal` and do not see those lines, look
+again; they are expected, not an error.
 
 ## The one guarantee
 
