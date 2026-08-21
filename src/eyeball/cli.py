@@ -246,7 +246,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
             f"http://{args.host}:{port}/login?token={remote_token}"
         )
     if args.terminal:
-        print("terminal:            enabled (shell in the dashboard drawer)")
+        print("warning:             anyone who can open the dashboard can run commands on this machine")
+        if not _is_loopback(args.host):
+            print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
 
     # Launch happens inside run_both, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode

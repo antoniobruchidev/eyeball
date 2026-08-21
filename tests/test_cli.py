@@ -783,6 +783,67 @@ def test_remote_token_for_non_loopback_creates_and_reuses(tmp_path):
 
 
 def test_terminal_flag_defaults_off():
+    """The parser test: flag parses on and off."""
     parser = cli._build_parser()
     assert parser.parse_args(["serve"]).terminal is False
     assert parser.parse_args(["serve", "--terminal"]).terminal is True
+
+
+def test_terminal_flag_is_wired_to_create_app(tmp_path, monkeypatch):
+    """The wiring test: cmd_serve actually passes the flag to create_app.
+
+    The parser test only proves parsing; this one proves the value reaches
+    the app factory. If a future edit made that terminal=True or dropped the
+    kwarg, this would catch it.
+    """
+    from eyeball import api as api_mod
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    captured_kwargs = {}
+
+    def _capture_create_app(eyeball_dir, **kwargs):
+        captured_kwargs.update(kwargs)
+        # Return the real app so cmd_serve can continue
+        return api_mod.create_app.__wrapped__(eyeball_dir, **kwargs)
+
+    # Monkeypatch: we need to call the real create_app but capture kwargs
+    # Store the original to use in the wrapper
+    original_create_app = api_mod.create_app
+
+    def _wrapped_create_app(eyeball_dir, **kwargs):
+        captured_kwargs.update(kwargs)
+        return original_create_app(eyeball_dir, **kwargs)
+
+    monkeypatch.setattr(api_mod, "create_app", _wrapped_create_app)
+
+    # Test without --terminal: terminal should be False
+    captured_kwargs.clear()
+    blocker1 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker1.bind(("127.0.0.1", 0))
+    blocker1.listen(1)
+    port1 = blocker1.getsockname()[1]
+    try:
+        rc = cli.main(_serve_args("--port", str(port1)))
+    except SystemExit:
+        pass
+    finally:
+        blocker1.close()
+    assert captured_kwargs.get("terminal") is False
+
+    # Test with --terminal: terminal should be True
+    captured_kwargs.clear()
+    blocker2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker2.bind(("127.0.0.1", 0))
+    blocker2.listen(1)
+    port2 = blocker2.getsockname()[1]
+    try:
+        rc = cli.main(_serve_args("--port", str(port2), "--terminal"))
+    except SystemExit:
+        pass
+    finally:
+        blocker2.close()
+    assert captured_kwargs.get("terminal") is True
