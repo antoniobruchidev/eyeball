@@ -425,3 +425,67 @@ def test_global_ceiling_raises_conflict():
     # Now try to issue one more — should raise Conflict
     with pytest.raises(terminal.Conflict):
         book.issue("session-overflow")
+
+
+def test_an_idle_detached_session_is_reaped(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "sleep 60"], clock=lambda: now[0]
+        )
+        try:
+            session = registry.create()
+            now[0] += terminal.IDLE_SECONDS + 1
+            await registry.reap()
+            assert registry.list() == []
+            assert session.exit_status is not None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_attached_session_is_never_reaped(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "sleep 60"], clock=lambda: now[0]
+        )
+        try:
+            session = registry.create()
+            watcher = session.attach(80, 24)
+            now[0] += terminal.IDLE_SECONDS + 1
+            await registry.reap()
+            assert [s["id"] for s in registry.list()] == [session.id]
+            session.detach(watcher)
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_exited_session_lingers_then_goes(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "exit 7"], clock=lambda: now[0]
+        )
+        try:
+            session = registry.create()
+            await asyncio.wait_for(session.exited.wait(), 5)
+            await registry.reap()
+            # Still listed: the browser has to be able to show how it ended.
+            assert registry.list()[0]["exit_status"] == 7
+            now[0] += terminal.EXITED_GRACE_SECONDS + 1
+            await registry.reap()
+            assert registry.list() == []
+        finally:
+            await registry.close_all()
+
+    run(go())

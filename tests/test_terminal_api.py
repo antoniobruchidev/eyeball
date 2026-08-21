@@ -42,16 +42,19 @@ def test_routes_absent_without_the_flag(eyeball_dir):
         assert client.get("/api/config").json()["terminal"] is False
 
 
-def test_config_reports_the_flag_and_still_refuses_it_on_put(client):
+def test_config_reports_the_flag_and_still_refuses_it_on_put(client, eyeball_dir):
     assert client.get("/api/config").json()["terminal"] is True
     saved = client.put(
         "/api/config", json={"base_url": "http://x", "terminal": True}
     ).json()
     assert "terminal" not in saved
     # `ConfigBody` has no `terminal` field, so the smuggled value above is
-    # silently dropped by pydantic rather than rejected — pin that it
-    # never reaches the file, not just that the response omits it.
-    assert client.get("/api/config").json()["terminal"] is True
+    # silently dropped by pydantic rather than rejected. `GET /api/config`
+    # recomputes `terminal` from app state rather than echoing the file, so
+    # it can't tell "pydantic dropped the field" from "the field was
+    # accepted but not echoed" — read the persisted config directly to pin
+    # that the value never reached the file at all.
+    assert "terminal" not in config.load(eyeball_dir)
 
 
 def test_create_list_and_delete(client):

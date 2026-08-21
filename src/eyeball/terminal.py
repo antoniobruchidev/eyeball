@@ -48,6 +48,15 @@ BUFFER_BYTES = 256 * 1024
 
 MAX_SESSIONS = 4
 
+# A session nobody is watching and nothing is writing to is a shell held
+# open by nothing. Eight hours is long enough that "start Claude, go to
+# lunch, come back from a phone" never trips it.
+IDLE_SECONDS = 8 * 60 * 60
+
+# How long a finished session stays listed so the drawer can show how it
+# ended. Its child is already gone; this is bookkeeping, not a process.
+EXITED_GRACE_SECONDS = 60.0
+
 # A terminal can emit output forever. The cap keeps one runaway `yes` from
 # filling the disk; what it costs is the tail of a very long session, which
 # is stated in the README rather than silently lost.
@@ -96,12 +105,16 @@ class Session:
         proc: subprocess.Popen,
         master_fd: int,
         log_fd: int | None = None,
+        clock=time.monotonic,
     ):
         self.id = session_id
         self.proc = proc
         self.master_fd = master_fd
         self.exit_status: int | None = None
         self.exited = asyncio.Event()
+        self._clock = clock
+        self.last_output_at = clock()
+        self.exited_at: float | None = None
         self._clients: set[Client] = set()
         # The task that waits for a natural exit (spawned by
         # `_on_readable` on EOF). `close()` must settle this itself
@@ -135,6 +148,7 @@ class Session:
         self._fan_out(chunk)
 
     def _fan_out(self, chunk: bytes) -> None:
+        self.last_output_at = self._clock()
         self._buffer += chunk
         if len(self._buffer) > BUFFER_BYTES:
             del self._buffer[: len(self._buffer) - BUFFER_BYTES]
@@ -302,6 +316,7 @@ class Session:
             await asyncio.sleep(0.05)
         status = self.proc.returncode
         self.exit_status = status
+        self.exited_at = self._clock()
         self.exited.set()
         for client in list(self._clients):
             client.alive = False
@@ -354,6 +369,7 @@ def start_session(
     cols: int,
     rows: int,
     env: dict | None = None,
+    clock=time.monotonic,
 ) -> Session:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # 0600 from the first byte, same discipline as
@@ -416,7 +432,7 @@ def start_session(
     except BaseException:
         os.close(log_fd)
         raise
-    return Session(session_id, proc, master, log_fd=log_fd)
+    return Session(session_id, proc, master, log_fd=log_fd, clock=clock)
 
 
 def default_argv() -> list[str]:
@@ -450,7 +466,12 @@ class Registry:
     its own process group, nothing but `close_all` makes that true.
     """
 
-    def __init__(self, eyeball_dir: Path, argv: list[str] | None = None):
+    def __init__(
+        self,
+        eyeball_dir: Path,
+        argv: list[str] | None = None,
+        clock=time.monotonic,
+    ):
         self.eyeball_dir = Path(eyeball_dir)
         # The project root, not `gitctx.repo_root` and not a service's own
         # `cwd`: the same definition `supervisor.py` and `docsources.py`
@@ -458,6 +479,7 @@ class Registry:
         # already agrees the project lives.
         self.repo_root = self.eyeball_dir.parent
         self.argv = argv or default_argv()
+        self._clock = clock
         self._sessions: dict[str, Session] = {}
 
     def create(self, cols: int = 80, rows: int = 24) -> Session:
@@ -476,6 +498,7 @@ class Registry:
             cols=cols,
             rows=rows,
             env=child_env(),
+            clock=self._clock,
         )
         self._sessions[session_id] = session
         return session
@@ -523,6 +546,27 @@ class Registry:
                     "still be running",
                     session.id,
                 )
+
+    async def reap(self) -> None:
+        """Drop sessions nothing is holding open.
+
+        Called from the session routes rather than from a timer, and the
+        honest consequence is that a session nobody ever asks about again
+        lives until `serve` exits. That is acceptable only because
+        `close_all` is unconditional: the worst case is a shell that sits
+        idle for the life of the process, not one that outlives it.
+        """
+        now = self._clock()
+        for session_id, session in list(self._sessions.items()):
+            if session.exit_status is not None:
+                if session.exited_at is not None and (
+                    now - session.exited_at > EXITED_GRACE_SECONDS
+                ):
+                    del self._sessions[session_id]
+                continue
+            if session.client_count == 0 and now - session.last_output_at > IDLE_SECONDS:
+                del self._sessions[session_id]
+                await session.close()
 
 
 TICKET_TTL_SECONDS = 10.0

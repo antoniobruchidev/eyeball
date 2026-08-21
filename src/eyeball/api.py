@@ -883,6 +883,7 @@ def create_app(
             dependencies=[Depends(_from_the_dashboard)],
         )
         async def open_session():
+            await terminals.reap()
             session = terminals.create()
             return {
                 "id": session.id,
@@ -897,6 +898,7 @@ def create_app(
             dependencies=[Depends(_from_the_dashboard)],
         )
         async def list_sessions():
+            await terminals.reap()
             return {"sessions": terminals.list()}
 
         @app.delete(
