@@ -489,3 +489,50 @@ def test_an_exited_session_lingers_then_goes(tmp_path):
             await registry.close_all()
 
     run(go())
+
+
+def test_concurrent_reap_calls_do_not_race(tmp_path):
+    async def go():
+        now = [1000.0]
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir, argv=["/bin/sh", "-c", "sleep 60"], clock=lambda: now[0]
+        )
+        try:
+            # Two idle sessions, not one: `reap()` snapshots `self._sessions`
+            # once at the top and then yields (at `await session.close()`)
+            # partway through its own loop. With only one session, a second
+            # `reap()` starting after that yield sees an empty dict and does
+            # nothing. With two, the second call can pop and start closing
+            # the *other* session before the first call's own loop gets back
+            # around to it — which is exactly the interleaving that used to
+            # raise `KeyError` out of an unguarded `del`.
+            session_a = registry.create()
+            session_b = registry.create()
+            now[0] += terminal.IDLE_SECONDS + 1
+
+            close_calls = {session_a.id: 0, session_b.id: 0}
+            original_a = session_a.close
+            original_b = session_b.close
+
+            async def counted_a(*args, **kwargs):
+                close_calls[session_a.id] += 1
+                return await original_a(*args, **kwargs)
+
+            async def counted_b(*args, **kwargs):
+                close_calls[session_b.id] += 1
+                return await original_b(*args, **kwargs)
+
+            session_a.close = counted_a
+            session_b.close = counted_b
+
+            await asyncio.gather(registry.reap(), registry.reap())
+
+            assert registry.list() == []
+            assert close_calls[session_a.id] == 1
+            assert close_calls[session_b.id] == 1
+        finally:
+            await registry.close_all()
+
+    run(go())

@@ -555,18 +555,42 @@ class Registry:
         lives until `serve` exits. That is acceptable only because
         `close_all` is unconditional: the worst case is a shell that sits
         idle for the life of the process, not one that outlives it.
+
+        Two overlapping calls both snapshot `self._sessions` up front, so
+        both can decide to drop the same session. `pop(..., None)` rather
+        than `del` makes that race benign: whichever call gets there
+        second finds the entry already gone and moves on, instead of
+        raising `KeyError` — which is exactly the situation `await
+        session.close()` below can create, since it yields and lets a
+        concurrent `reap()` (or `close_all()` at shutdown) run in between.
         """
         now = self._clock()
         for session_id, session in list(self._sessions.items()):
             if session.exit_status is not None:
+                # `_finish` sets `exited_at` in the same breath as
+                # `exit_status`, with no await between them, so this is
+                # never actually None for a session that reaches here.
+                # Checked anyway, belt-and-braces, rather than assumed.
                 if session.exited_at is not None and (
                     now - session.exited_at > EXITED_GRACE_SECONDS
                 ):
-                    del self._sessions[session_id]
+                    self._sessions.pop(session_id, None)
                 continue
             if session.client_count == 0 and now - session.last_output_at > IDLE_SECONDS:
-                del self._sessions[session_id]
-                await session.close()
+                if self._sessions.pop(session_id, None) is None:
+                    # Another concurrent reap() already claimed it.
+                    continue
+                try:
+                    await session.close()
+                except Exception:
+                    # Same discipline as `close_all`: one session failing
+                    # to close cleanly must not abandon the rest of the
+                    # sweep.
+                    logger.exception(
+                        "terminal session %s failed to close cleanly while "
+                        "reaping; it may still be running",
+                        session.id,
+                    )
 
 
 TICKET_TTL_SECONDS = 10.0
