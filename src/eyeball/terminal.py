@@ -221,6 +221,20 @@ class Session:
     def detach(self, client: Client) -> None:
         self._clients.discard(client)
 
+    def apply_client_size(self) -> None:
+        """The smallest attached client wins.
+
+        Two viewers share one pty, so one size has to serve both. Taking
+        the minimum means a phone attaching reflows the laptop's view
+        rather than wrapping unreadably on the phone.
+        """
+        if not self._clients:
+            return
+        self.set_winsize(
+            min(c.cols for c in self._clients),
+            min(c.rows for c in self._clients),
+        )
+
     def write(self, data: bytes) -> None:
         # `master_fd < 0` means `_detach_reader` already ran — either the
         # child exited on its own (`_on_readable`'s EOF path) or `close()`

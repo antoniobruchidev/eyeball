@@ -10,8 +10,9 @@ import tempfile
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder as jsonable
 from fastapi.responses import (
     FileResponse,
@@ -916,6 +917,98 @@ def create_app(
                 "ticket": tickets.issue(session_id),
                 "expires_in": tickets.ttl,
             }
+
+        def _origin_ok(socket: WebSocket) -> bool:
+            """Refuse a handshake whose Origin is not our own host.
+
+            Defence in depth behind the ticket, not the primary lock: a
+            page that cannot obtain a ticket has nothing to send anyway.
+            A missing Origin is allowed — non-browser clients (curl, a
+            test) send none, and they are not the threat this guards.
+            """
+            origin = socket.headers.get("origin")
+            if not origin:
+                return True
+            host = socket.headers.get("host", "")
+            return urlsplit(origin).netloc == host
+
+        @app.websocket("/api/terminal/ws")
+        async def terminal_socket(socket: WebSocket, ticket: str = ""):
+            session_id = tickets.redeem(ticket)
+            if session_id is None or not _origin_ok(socket):
+                # 1008 policy violation, before accept: an unaccepted
+                # socket tells a drive-by page nothing about which of the
+                # two checks it failed.
+                await socket.close(code=1008)
+                return
+            session = terminals.get(session_id)
+            if session is None:
+                await socket.close(code=1008)
+                return
+
+            await socket.accept()
+            client = session.attach(80, 24)
+            session.apply_client_size()
+
+            async def pump_out():
+                """Forward pty output to the browser.
+
+                `None` is the eviction sentinel (see `Client` in
+                terminal.py), not a frame: `_fan_out` queues it only when
+                this client has already been dropped for falling behind,
+                and it exists solely to wake a `get()` that would
+                otherwise never see another item. Passing it to
+                `send_bytes` would raise, so it stops the pump instead.
+                A natural session exit does NOT queue that sentinel — in
+                that case this loop is left parked on an empty queue on
+                purpose, and it is the `outbound.cancel()` in the
+                `finally` below, triggered once `wait_for_exit` notices
+                `session.exited`, that releases it.
+                """
+                while True:
+                    chunk = await client.queue.get()
+                    if chunk is None:
+                        break
+                    await socket.send_bytes(chunk)
+
+            async def wait_for_exit():
+                await session.exited.wait()
+                # Drain first: the last output of a session is usually the
+                # most interesting part of it. A stray `None` here would
+                # only mean this client was *also* evicted right at exit;
+                # skip it rather than send it.
+                while not client.queue.empty():
+                    chunk = client.queue.get_nowait()
+                    if chunk is not None:
+                        await socket.send_bytes(chunk)
+                await socket.send_text(
+                    json.dumps({"exit": {"status": session.exit_status}})
+                )
+
+            outbound = asyncio.create_task(pump_out())
+            watcher = asyncio.create_task(wait_for_exit())
+            try:
+                while True:
+                    message = await socket.receive()
+                    if message["type"] == "websocket.disconnect":
+                        break
+                    if message.get("bytes"):
+                        session.write(message["bytes"])
+                    elif message.get("text"):
+                        control = json.loads(message["text"])
+                        size = control.get("resize")
+                        if size:
+                            client.cols = int(size["cols"])
+                            client.rows = int(size["rows"])
+                            session.apply_client_size()
+                    if watcher.done():
+                        break
+            except (WebSocketDisconnect, json.JSONDecodeError, KeyError, ValueError):
+                pass
+            finally:
+                outbound.cancel()
+                watcher.cancel()
+                session.detach(client)
 
     _mount_static(app)
     return app

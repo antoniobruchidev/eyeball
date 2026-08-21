@@ -1,5 +1,8 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from eyeball import api, config, store
 
@@ -84,3 +87,75 @@ def test_the_cap_is_a_409(client):
     for _ in range(4):
         assert client.post("/api/terminal/sessions").status_code == 201
     assert client.post("/api/terminal/sessions").status_code == 409
+
+
+def _read_until(socket, needle: bytes, tries: int = 200) -> bytes:
+    seen = bytearray()
+    for _ in range(tries):
+        message = socket.receive()
+        if "bytes" in message and message["bytes"] is not None:
+            seen += message["bytes"]
+            if needle in seen:
+                return bytes(seen)
+    raise AssertionError(f"never saw {needle!r}; saw {bytes(seen)!r}")
+
+
+def test_attach_echoes_what_is_typed(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    client.app.state.terminals.get(session_id)  # sanity: it exists
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_bytes(b"echo round-trip\n")
+        assert b"round-trip" in _read_until(socket, b"round-trip")
+
+
+def test_a_ticket_works_exactly_once(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}"):
+        pass
+    with pytest.raises(WebSocketDisconnect) as caught:
+        with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}"):
+            pass
+    assert caught.value.code == 1008
+
+
+def test_no_ticket_is_refused(client):
+    with pytest.raises(WebSocketDisconnect) as caught:
+        with client.websocket_connect("/api/terminal/ws"):
+            pass
+    assert caught.value.code == 1008
+
+
+def test_a_foreign_origin_is_refused(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with pytest.raises(WebSocketDisconnect) as caught:
+        with client.websocket_connect(
+            f"/api/terminal/ws?ticket={ticket}",
+            headers={"origin": "https://evil.example"},
+        ):
+            pass
+    assert caught.value.code == 1008
+
+
+def test_resize_reaches_the_child(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_text(json.dumps({"resize": {"cols": 111, "rows": 33}}))
+        socket.send_bytes(b"stty size\n")
+        assert b"33 111" in _read_until(socket, b"33 111")
+
+
+def test_exit_frame_then_close(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_bytes(b"exit 3\n")
+        for _ in range(200):
+            message = socket.receive()
+            if "text" in message and message["text"]:
+                assert json.loads(message["text"])["exit"]["status"] == 3
+                return
+        raise AssertionError("no exit frame arrived")
