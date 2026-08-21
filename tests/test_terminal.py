@@ -1,10 +1,12 @@
 import asyncio
 import os
 import re
+import stat
 
 import pytest
 
 from eyeball import terminal
+from eyeball.errors import Conflict
 
 
 def run(coro):
@@ -26,7 +28,12 @@ async def read_until(session, needle: bytes, timeout: float = 5.0) -> bytes:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise AssertionError(f"never saw {needle!r}; saw {bytes(seen)!r}")
-            seen += await asyncio.wait_for(client.queue.get(), remaining)
+            frame = await asyncio.wait_for(client.queue.get(), remaining)
+            if frame is None:
+                raise AssertionError(
+                    f"client was evicted before seeing {needle!r}; saw {bytes(seen)!r}"
+                )
+            seen += frame
         return bytes(seen)
     finally:
         session.detach(client)
@@ -220,5 +227,84 @@ def test_a_client_that_never_drains_is_evicted(tmp_path):
             assert drained
         finally:
             await session.close()
+
+    run(go())
+
+
+def _registry(tmp_path, argv=None):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir(exist_ok=True)
+    return terminal.Registry(eyeball_dir, argv=argv)
+
+
+def test_create_lists_and_kills(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            session = registry.create()
+            assert len(session.id) == 12
+            listed = registry.list()
+            assert [s["id"] for s in listed] == [session.id]
+            assert listed[0]["exited"] is False
+            await registry.kill(session.id)
+            assert registry.get(session.id) is None
+            assert registry.list() == []
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_session_cap_refuses_the_fifth(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            for _ in range(terminal.MAX_SESSIONS):
+                registry.create()
+            with pytest.raises(Conflict):
+                registry.create()
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_output_is_logged_0600_under_logs(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "echo audited"])
+        try:
+            session = registry.create()
+            await read_until(session, b"audited")
+            log = tmp_path / ".eyeball" / "logs" / f"terminal-{session.id}.log"
+            assert b"audited" in log.read_bytes()
+            assert stat.S_IMODE(log.stat().st_mode) == 0o600
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_close_all_leaves_no_children(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        pids = [registry.create().pid for _ in range(2)]
+        await registry.close_all()
+        for pid in pids:
+            with pytest.raises(OSError):
+                os.killpg(pid, 0)
+        assert registry.list() == []
+
+    run(go())
+
+
+def test_shell_defaults_to_the_project_root(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "pwd"])
+        try:
+            session = registry.create()
+            out = await read_until(session, str(tmp_path).encode())
+            assert str(tmp_path).encode() in out
+        finally:
+            await registry.close_all()
 
     run(go())

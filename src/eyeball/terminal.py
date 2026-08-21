@@ -23,9 +23,12 @@ import signal
 import struct
 import subprocess
 import termios
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
-from .supervisor import KILL_GRACE_SECONDS
+from .errors import Conflict
+from .supervisor import KILL_GRACE_SECONDS, LOGS_DIRNAME
 
 READ_CHUNK = 65536
 
@@ -37,6 +40,13 @@ CLIENT_QUEUE_FRAMES = 256
 # One reattach's worth of context, not a log. Enough to repaint a large
 # screen plus some history; the audit log on disk is the complete record.
 BUFFER_BYTES = 256 * 1024
+
+MAX_SESSIONS = 4
+
+# A terminal can emit output forever. The cap keeps one runaway `yes` from
+# filling the disk; what it costs is the tail of a very long session, which
+# is stated in the README rather than silently lost.
+LOG_CAP_BYTES = 16 * 1024 * 1024
 
 
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
@@ -62,12 +72,26 @@ class Client:
         self.queue: asyncio.Queue[bytes | None] = asyncio.Queue(CLIENT_QUEUE_FRAMES)
         self.cols = cols
         self.rows = rows
-        # Cleared the same moment the `None` sentinel above is queued.
+        # Cleared in both paths that end a client, but only one of them
+        # also queues the `None` sentinel above. Eviction (`_fan_out`,
+        # queue full) does both: clears `alive` and queues `None`, because
+        # the consumer is parked on `queue.get()` and only the sentinel
+        # can wake it. Natural process exit (`_finish`) clears `alive` for
+        # every remaining client but queues nothing — there is no need,
+        # since `Session.exited` is already set and a consumer can (and
+        # must) check that instead of relying on a sentinel that will
+        # never arrive.
         self.alive = True
 
 
 class Session:
-    def __init__(self, session_id: str, proc: subprocess.Popen, master_fd: int):
+    def __init__(
+        self,
+        session_id: str,
+        proc: subprocess.Popen,
+        master_fd: int,
+        log_fd: int | None = None,
+    ):
         self.id = session_id
         self.proc = proc
         self.master_fd = master_fd
@@ -81,6 +105,9 @@ class Session:
         # an unawaited task besides. See `close()`.
         self._reaper: asyncio.Task[int | None] | None = None
         self._buffer = bytearray()
+        self._log_fd = log_fd
+        self._logged = 0
+        self.created_at = datetime.now(timezone.utc).isoformat()
         loop = asyncio.get_running_loop()
         loop.add_reader(master_fd, self._on_readable)
 
@@ -106,6 +133,7 @@ class Session:
         self._buffer += chunk
         if len(self._buffer) > BUFFER_BYTES:
             del self._buffer[: len(self._buffer) - BUFFER_BYTES]
+        self._write_log(chunk)
         for client in list(self._clients):
             try:
                 client.queue.put_nowait(chunk)
@@ -127,6 +155,30 @@ class Session:
                     client.queue.put_nowait(None)
                 except asyncio.QueueFull:
                     pass
+
+    def _write_log(self, chunk: bytes) -> None:
+        """Record what appeared on screen. Not what was typed.
+
+        Output is the honest record of what happened; logging keystrokes
+        as well would capture what the human types into prompts that do
+        not echo. What this file does contain is any secret that was ever
+        displayed — the README says so in those words.
+        """
+        if self._log_fd is None or self._logged >= LOG_CAP_BYTES:
+            return
+        room = LOG_CAP_BYTES - self._logged
+        if len(chunk) > room:
+            chunk = chunk[:room] + b"\n[eyeball: audit log capped at 16 MB]\n"
+        try:
+            os.write(self._log_fd, chunk)
+        except OSError:
+            self._log_fd = None
+            return
+        self._logged += len(chunk)
+
+    @property
+    def client_count(self) -> int:
+        return len(self._clients)
 
     def replay(self) -> bytes:
         return bytes(self._buffer)
@@ -179,6 +231,12 @@ class Session:
         asyncio.get_running_loop().remove_reader(self.master_fd)
         os.close(self.master_fd)
         self.master_fd = -1
+        if self._log_fd is not None:
+            try:
+                os.close(self._log_fd)
+            except OSError:
+                pass
+            self._log_fd = None
 
     async def _finish(self) -> int | None:
         """Wait on the child so it never becomes a zombie.
@@ -252,7 +310,11 @@ def start_session(
     rows: int,
     env: dict | None = None,
 ) -> Session:
-    # log_path: the audit-log sink lands in Task 3; unused here.
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    # 0600 from the first byte, same discipline as
+    # `remoteauth.load_or_create_token` — never create-then-chmod, since
+    # that leaves a window where session output is world-readable.
+    log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     master, slave = pty.openpty()
     try:
         # Inside the guarded region, not before it: `struct.pack` raises
@@ -287,6 +349,7 @@ def start_session(
         # fd number the kernel may have already reassigned to another
         # thread's fresh fd.
         os.close(master)
+        os.close(log_fd)
         raise
     finally:
         # The parent's copy is dead weight; while it stays open the master
@@ -295,4 +358,92 @@ def start_session(
             os.close(slave)
         except OSError:
             pass
-    return Session(session_id, proc, master)
+    return Session(session_id, proc, master, log_fd=log_fd)
+
+
+def default_argv() -> list[str]:
+    shell = os.environ.get("SHELL") or ""
+    for candidate in (shell, "/bin/bash", "/bin/sh"):
+        if candidate and os.access(candidate, os.X_OK):
+            return [candidate]
+    return ["/bin/sh"]
+
+
+def child_env() -> dict:
+    env = os.environ.copy()
+    env["TERM"] = "xterm-256color"
+    # Inherited values would lie to the child about a size it is about to
+    # be told properly via TIOCSWINSZ.
+    env.pop("COLUMNS", None)
+    env.pop("LINES", None)
+    return env
+
+
+class TooManySessions(Conflict):
+    """Raised by `Registry.create` when `MAX_SESSIONS` are already live."""
+
+
+class Registry:
+    """Every live terminal session, and the promise to kill them all.
+
+    Sessions outlive the browser tab on purpose — that is what makes a
+    Claude run started on a phone still there from a laptop. They do NOT
+    outlive `eyeball serve`, and because each child is a session leader in
+    its own process group, nothing but `close_all` makes that true.
+    """
+
+    def __init__(self, eyeball_dir: Path, argv: list[str] | None = None):
+        self.eyeball_dir = Path(eyeball_dir)
+        # The project root, not `gitctx.repo_root` and not a service's own
+        # `cwd`: the same definition `supervisor.py` and `docsources.py`
+        # use, so a terminal session lands wherever the rest of eyeball
+        # already agrees the project lives.
+        self.repo_root = self.eyeball_dir.parent
+        self.argv = argv or default_argv()
+        self._sessions: dict[str, Session] = {}
+
+    def create(self, cols: int = 80, rows: int = 24) -> Session:
+        live = [s for s in self._sessions.values() if s.exit_status is None]
+        if len(live) >= MAX_SESSIONS:
+            raise TooManySessions(
+                f"{MAX_SESSIONS} terminal sessions are already open. "
+                "Close one before starting another."
+            )
+        session_id = uuid.uuid4().hex[:12]
+        session = start_session(
+            session_id,
+            self.argv,
+            cwd=self.repo_root,
+            log_path=self.eyeball_dir / LOGS_DIRNAME / f"terminal-{session_id}.log",
+            cols=cols,
+            rows=rows,
+            env=child_env(),
+        )
+        self._sessions[session_id] = session
+        return session
+
+    def get(self, session_id: str) -> Session | None:
+        return self._sessions.get(session_id)
+
+    def list(self) -> list[dict]:
+        return [
+            {
+                "id": s.id,
+                "created_at": s.created_at,
+                "exited": s.exit_status is not None,
+                "exit_status": s.exit_status,
+                "clients": s.client_count,
+            }
+            for s in self._sessions.values()
+        ]
+
+    async def kill(self, session_id: str) -> None:
+        session = self._sessions.pop(session_id, None)
+        if session is not None:
+            await session.close()
+
+    async def close_all(self) -> None:
+        sessions = list(self._sessions.values())
+        self._sessions.clear()
+        for session in sessions:
+            await session.close()
