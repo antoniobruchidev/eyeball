@@ -24,6 +24,9 @@ uv tool install .                       # puts `eyeball` on your PATH
 If your shell cannot find `eyeball` afterwards, run `uv tool update-shell`
 and open a new shell — `uv` installs tool executables to `~/.local/bin`.
 
+The terminal needs a WebSocket implementation, which is why `websockets` is
+a declared dependency — the base `uvicorn` install does not include one.
+
 ```bash
 # 2. in each repo you want to track
 cd ~/code/my-app
@@ -48,6 +51,7 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 | `eyeball mcp --screener <batch>` | The screener's report server for one batch. Started by eyeball, not by you. |
 | `eyeball digest` | Prints outstanding eyeballs. Always exits 0. |
 | `eyeball init` | Sets up a repo. Safe to re-run. |
+| `eyeball serve --terminal` | As above, plus a shell drawer in the dashboard. Off by default — see [The terminal](#the-terminal). |
 
 ## Hosted previews
 
@@ -310,7 +314,7 @@ To rotate the token, delete `.eyeball/remote_token` and restart serve: the
 next non-loopback bind writes a fresh one, and every cookie issued against
 the old one stops working.
 
-Three honesty notes, worth reading before you point this at a real network:
+Four honesty notes, worth reading before you point this at a real network:
 
 - The token file sits in the repo, readable by any local agent — which
   grants it nothing new: a local agent can already `curl` loopback with the
@@ -322,6 +326,74 @@ Three honesty notes, worth reading before you point this at a real network:
   is the same class of choice the `--host` flag already lets you make.
 - The guard header keeps its CSRF role unchanged; the login cookie is
   authentication layered on top of it, not a replacement for it.
+- With `--terminal`, the remote token stops guarding a review queue and
+  starts guarding a shell on this machine. Two things follow. A tailnet
+  ACL restricting who can reach the dashboard's port stops being optional
+  — a tailnet is a device perimeter, not a person perimeter, and by
+  default every node you own can reach every port on every other one. And
+  `tailscale funnel` must never be pointed at this port: `serve` keeps
+  traffic inside the tailnet, `funnel` puts it on the public internet with
+  the token as the only lock left.
+
+## The terminal
+
+`eyeball serve --terminal` puts a shell in a drawer at the bottom of the
+dashboard. It opens in the project root — the directory holding
+`.eyeball/`, `.claude/` and your git checkout, which is where `claude`
+expects to run — and it is a real PTY, so Claude's TUI, Ctrl-C, and job
+control all work.
+
+Sessions outlive the browser tab. Start Claude on your laptop, close the
+lid, open the dashboard on your phone, and you are back in the same
+session with its scrollback; the running process never knew you left. Two
+attached clients are mirrored rather than isolated — both see the same
+output, both can type — and the pty takes the smallest attached client's
+size, so a phone attaching reflows the laptop's view rather than wrapping
+unreadably on the phone. A resize message outside sane bounds is clamped,
+not rejected, so a stray value from the browser can't crash the pty.
+
+A viewer that stops draining its output — a tab backgrounded on a slow
+connection, say — is dropped rather than allowed to stall the pty for
+everyone else attached to it: its socket is closed with code 1013, the
+session keeps running untouched, and the drawer shows a Reattach button
+in its place. That is a different event from the session ending, and the
+drawer tells the two apart rather than presenting a dropped viewer as a
+dead shell.
+
+A session with nothing attached and no output for eight hours is closed;
+a session whose shell has exited stays listed for a minute so you can see
+how it ended. Neither is a timer: both are checked the next time the
+dashboard asks for the session list, which is the honest way to read it —
+a session nobody's dashboard ever queries again lives, idle, until
+`eyeball serve` itself exits.
+
+Sessions do not outlive `eyeball serve`. Stopping eyeball SIGHUPs every
+session and SIGKILLs whatever is left five seconds later, the same
+treatment the services it supervises get.
+
+The collapse button shrinks the drawer to a single row, showing whichever
+row the cursor is on — Claude's input line during a session, the prompt in
+a bare shell. That is a visual clip over a full-size terminal, not a
+one-row pty: the session's layout is untouched, and you can keep typing
+while collapsed.
+
+Each session writes `.eyeball/logs/terminal-<id>.log`, mode 0600, capped
+at 16 MB with a marker line when a session's output is long enough to hit
+that cap. It records output, not keystrokes — output is the honest record
+of what happened, and logging what you type would capture what you enter
+at prompts that do not echo. **It does contain any secret that was ever
+displayed on screen.**
+
+The flag is a flag and not a `config.json` key on purpose: config is
+writable over HTTP, so a key would mean the capability to spawn shells
+could be switched on by a request. Only whoever starts `serve` decides.
+
+With `--terminal` on, `serve` prints a warning next to the dashboard URLs
+saying that anyone who can open the dashboard can run commands on this
+machine — and, on a non-loopback bind, a second line that this includes
+every device that can reach the host, pointing at tailnet ACLs as the
+restriction. If you start `--terminal` and do not see those lines, look
+again; they are expected, not an error.
 
 ## The one guarantee
 
