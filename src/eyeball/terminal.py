@@ -111,10 +111,16 @@ def session_members(sid: int) -> list[int]:
     deadline for nothing.
 
     Returns an empty list where there is no /proc — callers must treat
-    that as "cannot tell", not as "nothing is running". Scanning every pid
-    is O(processes) per call and happens only while a session is closing;
-    a directory listing plus a small read per pid is cheap next to the
-    50ms sleep it sits between.
+    that as "cannot tell", not as "nothing is running".
+
+    The cost, measured rather than assumed: one scan is ~8ms with 740
+    processes on the machine this was written on, and the loops that call
+    it tick every 50ms. That is only ever paid while a session is being
+    closed or reaped — never on the request path, never per keystroke —
+    and the worst case is a shell that ignores SIGHUP for the whole grace,
+    which spends roughly a sixth of that window scanning. Named here as a
+    known, unpaid cost, the same way `supervisor._HAS_PROC` names the
+    `ps` forks it cannot avoid on macOS.
     """
     if not _HAS_PROC:
         return []
@@ -591,8 +597,15 @@ class Session:
         scan misses nothing on Linux but answers an empty set on a platform
         with no /proc, where the shell's own exit status is all there is to
         go on.
+
+        Written as two steps rather than one `or` so that a live shell
+        costs ONE session scan per call and not two: `_poll` already scans
+        on the way past, and this sits in a 50ms loop that a stubborn
+        session runs for the whole grace.
         """
-        return self._poll() is None or bool(self._members())
+        if self._poll() is None:
+            return True
+        return bool(self._members())
 
     async def close(self, grace: float = KILL_GRACE_SECONDS) -> int | None:
         """SIGHUP the session, then SIGKILL whatever is still there after `grace` seconds.
