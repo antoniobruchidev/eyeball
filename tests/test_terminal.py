@@ -130,3 +130,58 @@ def test_write_and_resize_after_natural_exit_do_not_raise(tmp_path):
             await session.close()
 
     run(go())
+
+
+def test_attach_replays_recent_output(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "echo marker-line; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            await read_until(session, b"marker-line")
+            # A second viewer arriving late must still see what happened.
+            latecomer = session.attach(80, 24)
+            replayed = await asyncio.wait_for(latecomer.queue.get(), 5)
+            session.detach(latecomer)
+            assert b"marker-line" in replayed
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_replay_buffer_is_bounded(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123",
+            ["/bin/sh", "-c", "i=0; while [ $i -lt 4000 ]; do "
+             "echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; "
+             "i=$((i+1)); done; echo done-filling; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            await read_until(session, b"done-filling", timeout=20)
+            assert len(session.replay()) <= terminal.BUFFER_BYTES
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_a_client_that_never_drains_is_evicted(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123",
+            ["/bin/sh", "-c", "i=0; while [ $i -lt 2000 ]; do "
+             "echo spam-line; i=$((i+1)); done; echo done-spamming; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        stalled = session.attach(80, 24)
+        try:
+            await read_until(session, b"done-spamming", timeout=20)
+            assert stalled.alive is False
+        finally:
+            await session.close()
+
+    run(go())

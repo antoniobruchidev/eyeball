@@ -34,6 +34,10 @@ READ_CHUNK = 65536
 # grow one client's queue without bound.
 CLIENT_QUEUE_FRAMES = 256
 
+# One reattach's worth of context, not a log. Enough to repaint a large
+# screen plus some history; the audit log on disk is the complete record.
+BUFFER_BYTES = 256 * 1024
+
 
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
     """Set the window size on the pty *master*.
@@ -72,6 +76,7 @@ class Session:
         # `_finish()` racing the one `close()` calls at its own end, and
         # an unawaited task besides. See `close()`.
         self._reaper: asyncio.Task[int | None] | None = None
+        self._buffer = bytearray()
         loop = asyncio.get_running_loop()
         loop.add_reader(master_fd, self._on_readable)
 
@@ -94,6 +99,9 @@ class Session:
         self._fan_out(chunk)
 
     def _fan_out(self, chunk: bytes) -> None:
+        self._buffer += chunk
+        if len(self._buffer) > BUFFER_BYTES:
+            del self._buffer[: len(self._buffer) - BUFFER_BYTES]
         for client in list(self._clients):
             try:
                 client.queue.put_nowait(chunk)
@@ -103,9 +111,25 @@ class Session:
                 client.alive = False
                 self._clients.discard(client)
 
+    def replay(self) -> bytes:
+        return bytes(self._buffer)
+
     def attach(self, cols: int, rows: int) -> Client:
         client = Client(cols, rows)
+        if self._buffer:
+            client.queue.put_nowait(bytes(self._buffer))
         self._clients.add(client)
+        # Trimming a raw byte buffer can cut a CSI sequence in half, so the
+        # replay above may open mid-escape — xterm drops the fragment, but a
+        # full-screen app would be left rendering from a half-truth. SIGWINCH
+        # makes Claude, vim, and anything else TUI-shaped repaint in full, so
+        # the first complete frame after a reattach is authoritative rather
+        # than reconstructed.
+        if self.proc.poll() is None:
+            try:
+                os.killpg(self.pid, signal.SIGWINCH)
+            except OSError:
+                pass
         return client
 
     def detach(self, client: Client) -> None:
