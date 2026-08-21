@@ -349,3 +349,25 @@ def test_unknown_and_empty_tickets_are_refused():
     book.issue("session-a")
     assert book.redeem("not-a-ticket") is None
     assert book.redeem("") is None
+
+
+def test_ticket_expires_at_exact_ttl_boundary():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    ticket = book.issue("session-a")
+    # Advance clock to exactly the TTL boundary; should be expired
+    now[0] += 10.0
+    assert book.redeem(ticket) is None
+
+
+def test_outstanding_tickets_are_bounded():
+    book = terminal.TicketBook()
+    # Issue more tickets than the cap
+    tickets = []
+    for i in range(terminal.MAX_OUTSTANDING_TICKETS + 10):
+        ticket = book.issue(f"session-{i}")
+        tickets.append(ticket)
+    # The book should not exceed the cap
+    assert len(book._issued) <= terminal.MAX_OUTSTANDING_TICKETS
+    # The most recently issued ticket must still be redeemable
+    assert book.redeem(tickets[-1]) == f"session-{terminal.MAX_OUTSTANDING_TICKETS + 9}"

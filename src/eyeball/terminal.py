@@ -477,6 +477,7 @@ class Registry:
 
 
 TICKET_TTL_SECONDS = 10.0
+MAX_OUTSTANDING_TICKETS = 64
 
 
 class TicketBook:
@@ -503,14 +504,27 @@ class TicketBook:
         self._clock = clock
         self._issued: list[tuple[str, str, float]] = []
 
+    def _sweep(self) -> None:
+        """Remove expired tickets. Called by both issue and redeem."""
+        now = self._clock()
+        self._issued = [row for row in self._issued if row[2] > now]
+
     def issue(self, session_id: str) -> str:
+        self._sweep()
+        # The cap bounds memory use. It does not stop a caller that possesses
+        # the dashboard header from churning tickets, since that caller can
+        # already open sessions directly — it only bounds the damage an
+        # attacker without the header can do by requesting tickets in a loop.
+        # Dropping the oldest entry means an attacker's flood invalidates its
+        # own earlier tickets rather than locking out a legitimate session.
+        if len(self._issued) >= MAX_OUTSTANDING_TICKETS:
+            del self._issued[0]
         ticket = secrets.token_urlsafe(32)
         self._issued.append((ticket, session_id, self._clock() + self.ttl))
         return ticket
 
     def redeem(self, ticket: str) -> str | None:
-        now = self._clock()
-        self._issued = [row for row in self._issued if row[2] > now]
+        self._sweep()
         if not ticket:
             return None
         for index, (candidate, session_id, _) in enumerate(self._issued):
