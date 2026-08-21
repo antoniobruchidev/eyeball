@@ -167,14 +167,26 @@ class Session:
         if self._log_fd is None or self._logged >= LOG_CAP_BYTES:
             return
         room = LOG_CAP_BYTES - self._logged
-        if len(chunk) > room:
+        # `>=`, not `>`: a chunk that fills `room` exactly still needs the
+        # marker, or every later chunk is dropped by the guard above with
+        # nothing on disk saying so. `self._logged` ends up past
+        # `LOG_CAP_BYTES` once the marker is appended, so the guard above
+        # already keeps this branch from running a second time.
+        if len(chunk) >= room:
             chunk = chunk[:room] + b"\n[eyeball: audit log capped at 16 MB]\n"
         try:
-            os.write(self._log_fd, chunk)
+            # `os.write` is not obliged to write the whole buffer in one
+            # call — a short write is rare on a local regular file but not
+            # impossible, and `_logged` is the only thing standing between
+            # a runaway `yes` and the disk, so it tracks what actually
+            # landed rather than what was asked for.
+            while chunk:
+                n = os.write(self._log_fd, chunk)
+                self._logged += n
+                chunk = chunk[n:]
         except OSError:
             self._log_fd = None
             return
-        self._logged += len(chunk)
 
     @property
     def client_count(self) -> int:
@@ -315,49 +327,62 @@ def start_session(
     # `remoteauth.load_or_create_token` — never create-then-chmod, since
     # that leaves a window where session output is world-readable.
     log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    master, slave = pty.openpty()
     try:
-        # Inside the guarded region, not before it: `struct.pack` raises
-        # on a cols/rows value outside 0..65535, and that must close both
-        # fds the same as a Popen failure does, not leak them.
-        _set_winsize(master, cols, rows)
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(cwd),
-            env=env if env is not None else os.environ.copy(),
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            close_fds=True,
-            # `os.login_tty` on fd 0 — which subprocess has already dup'd
-            # the slave onto by the time preexec_fn runs — does setsid and
-            # TIOCSCTTY in one call, which is the whole reason this is a
-            # terminal and not a pipe. `start_new_session` is deliberately
-            # NOT set alongside it: login_tty calls setsid itself, and
-            # asking twice is at best redundant.
-            #
-            # preexec_fn is documented as unsafe in the presence of
-            # threads, and uvicorn does run a threadpool. The window is one
-            # C call between fork and exec, which is the same bet pexpect
-            # and ptyprocess have always made; it is a real risk, named
-            # here rather than hidden.
-            preexec_fn=lambda: os.login_tty(0),
-        )
+        # `pty.openpty()` itself can fail (`OSError: [Errno 24] Too many
+        # open files` is the realistic case in a long-running `eyeball
+        # serve`), and at that point there is no master or slave yet — only
+        # `log_fd` needs releasing, which the `except` below this `try`
+        # does. Nothing here may sit outside a guarded region: an fd
+        # leaked on this path has no Python wrapper and raises no
+        # `ResourceWarning`, so no test will ever catch it.
+        master, slave = pty.openpty()
+        try:
+            # Inside the guarded region, not before it: `struct.pack`
+            # raises on a cols/rows value outside 0..65535, and that must
+            # close both fds the same as a Popen failure does, not leak
+            # them.
+            _set_winsize(master, cols, rows)
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(cwd),
+                env=env if env is not None else os.environ.copy(),
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                close_fds=True,
+                # `os.login_tty` on fd 0 — which subprocess has already
+                # dup'd the slave onto by the time preexec_fn runs — does
+                # setsid and TIOCSCTTY in one call, which is the whole
+                # reason this is a terminal and not a pipe.
+                # `start_new_session` is deliberately NOT set alongside
+                # it: login_tty calls setsid itself, and asking twice is
+                # at best redundant.
+                #
+                # preexec_fn is documented as unsafe in the presence of
+                # threads, and uvicorn does run a threadpool. The window
+                # is one C call between fork and exec, which is the same
+                # bet pexpect and ptyprocess have always made; it is a
+                # real risk, named here rather than hidden.
+                preexec_fn=lambda: os.login_tty(0),
+            )
+        except BaseException:
+            # Only the master: the slave is closed exactly once, below,
+            # in its own try/except. Closing it here too would
+            # double-close an fd number the kernel may have already
+            # reassigned to another thread's fresh fd.
+            os.close(master)
+            raise
+        finally:
+            # The parent's copy is dead weight; while it stays open the
+            # master never reports EOF, so a child that exits would look
+            # alive.
+            try:
+                os.close(slave)
+            except OSError:
+                pass
     except BaseException:
-        # Only the master: the slave is closed exactly once, below, in
-        # its own try/except. Closing it here too would double-close an
-        # fd number the kernel may have already reassigned to another
-        # thread's fresh fd.
-        os.close(master)
         os.close(log_fd)
         raise
-    finally:
-        # The parent's copy is dead weight; while it stays open the master
-        # never reports EOF, so a child that exits would look alive.
-        try:
-            os.close(slave)
-        except OSError:
-            pass
     return Session(session_id, proc, master, log_fd=log_fd)
 
 

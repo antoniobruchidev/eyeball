@@ -6,7 +6,6 @@ import stat
 import pytest
 
 from eyeball import terminal
-from eyeball.errors import Conflict
 
 
 def run(coro):
@@ -231,6 +230,26 @@ def test_a_client_that_never_drains_is_evicted(tmp_path):
     run(go())
 
 
+def test_start_session_closes_the_log_fd_when_openpty_fails(tmp_path, monkeypatch):
+    # No master or slave exist yet on this path -- `log_fd` is the only fd
+    # `start_session` has acquired when `pty.openpty()` raises, and it has
+    # no Python wrapper (no `ResourceWarning` would ever catch a leak of
+    # it), so this checks the process's actual open-fd count rather than
+    # relying on the warnings filter the other tests lean on.
+    def raise_too_many_open_files():
+        raise OSError("simulated: too many open files")
+
+    monkeypatch.setattr(terminal.pty, "openpty", raise_too_many_open_files)
+    fd_dir = "/proc/self/fd"
+    before = len(os.listdir(fd_dir))
+    with pytest.raises(OSError):
+        terminal.start_session(
+            "abc123", ["/bin/sh"],
+            cwd=tmp_path, log_path=tmp_path / "leak.log", cols=80, rows=24,
+        )
+    assert len(os.listdir(fd_dir)) == before
+
+
 def _registry(tmp_path, argv=None):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir(exist_ok=True)
@@ -261,7 +280,7 @@ def test_session_cap_refuses_the_fifth(tmp_path):
         try:
             for _ in range(terminal.MAX_SESSIONS):
                 registry.create()
-            with pytest.raises(Conflict):
+            with pytest.raises(terminal.TooManySessions):
                 registry.create()
         finally:
             await registry.close_all()
