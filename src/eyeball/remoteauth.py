@@ -107,6 +107,19 @@ class RemoteAuthMiddleware:
         if client and client[0] in ("127.0.0.1", "::1"):
             await self.app(scope, receive, send)
             return
+        # http-only, and ahead of the cookie check, exactly where the
+        # baseline had it: a client that already holds a valid cookie
+        # must still be able to revisit /login (the README tells people
+        # to open http://host:port/login?token=... and a re-visit while
+        # still logged in is ordinary, not an edge case) and get the
+        # login page / query-token handling, not a 404 from whatever the
+        # inner app mounts at that path. The `scope["type"] == "http"`
+        # guard is what keeps a websocket handshake to /login out of
+        # _login — a websocket scope has no "method" key, and _login's
+        # fallback branch assumes one.
+        if scope["type"] == "http" and scope.get("path") == LOGIN_PATH:
+            await self._login(scope, receive, send)
+            return
         if secrets.compare_digest(_cookie_value(scope), self._token_bytes):
             await self.app(scope, receive, send)
             return
@@ -119,9 +132,6 @@ class RemoteAuthMiddleware:
             # door in the house: without it every non-http scope sailed
             # past this layer untouched.
             await send({"type": "websocket.close", "code": 1008})
-            return
-        if scope.get("path") == LOGIN_PATH:
-            await self._login(scope, receive, send)
             return
         if scope.get("method") == "GET":
             await _respond(send, 303, [(b"location", LOGIN_PATH.encode())])

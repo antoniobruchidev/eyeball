@@ -5,6 +5,7 @@ import stat
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from eyeball import remoteauth
 
@@ -345,7 +346,21 @@ def test_preview_refusal_still_carries_the_hardening_headers(tmp_path):
     assert login_page.headers["cache-control"] == "no-store"
 
 
-from starlette.websockets import WebSocket, WebSocketDisconnect
+def test_login_still_reachable_with_a_valid_cookie_already_set():
+    # Regression: the cookie check must not shadow /login. A remote
+    # client that already holds a valid cookie (the ordinary case for
+    # someone revisiting http://host:port/login?token=... per the
+    # README, e.g. from a phone over Tailscale) must still get the
+    # login page / query-token handling, not whatever the inner app
+    # mounts at /login (a 404 in production, since /login isn't a route
+    # the inner app owns).
+    client = TestClient(_app(), follow_redirects=False)
+    client.cookies.set(remoteauth.COOKIE, "sekret")
+    page = client.get("/login")
+    assert page.status_code == 200
+    assert "<form" in page.text
+    r = client.get("/login", params={"token": "sekret"})
+    assert r.status_code == 303
 
 
 def _ws_app(token="sekret"):
