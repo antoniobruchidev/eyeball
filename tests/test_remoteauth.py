@@ -343,3 +343,46 @@ def test_preview_refusal_still_carries_the_hardening_headers(tmp_path):
     assert login_page.headers["x-content-type-options"] == "nosniff"
     assert "content-security-policy" in login_page.headers
     assert login_page.headers["cache-control"] == "no-store"
+
+
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+
+def _ws_app(token="sekret"):
+    inner = FastAPI()
+
+    @inner.websocket("/api/terminal/ws")
+    async def socket(websocket: WebSocket):
+        await websocket.accept()
+        await websocket.send_text("open")
+        await websocket.close()
+
+    inner.add_middleware(remoteauth.RemoteAuthMiddleware, token=token)
+    return inner
+
+
+def test_loopback_websocket_is_untouched():
+    # TestClient's default client address is ("testclient", 50000), not
+    # loopback (see test_loopback_passes_untouched above) — this must be
+    # overridden to actually exercise the loopback-passthrough branch.
+    with TestClient(_ws_app(), client=("127.0.0.1", 999)) as client:
+        with client.websocket_connect("/api/terminal/ws") as socket:
+            assert socket.receive_text() == "open"
+
+
+def test_remote_websocket_without_the_cookie_is_refused():
+    # TestClient's default client address is "testclient", not loopback,
+    # when `client` is overridden — the middleware trusts only 127.0.0.1
+    # and ::1, so this exercises the remote branch.
+    with TestClient(_ws_app(), client=("10.0.0.9", 5555)) as client:
+        with pytest.raises(WebSocketDisconnect) as caught:
+            with client.websocket_connect("/api/terminal/ws"):
+                pass
+    assert caught.value.code == 1008
+
+
+def test_remote_websocket_with_the_cookie_is_allowed():
+    with TestClient(_ws_app(), client=("10.0.0.9", 5555)) as client:
+        client.cookies.set(remoteauth.COOKIE, "sekret")
+        with client.websocket_connect("/api/terminal/ws") as socket:
+            assert socket.receive_text() == "open"
