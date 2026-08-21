@@ -52,13 +52,17 @@ class Client:
     """One attached viewer's queue, plus the size that viewer can render."""
 
     def __init__(self, cols: int, rows: int):
-        self.queue: asyncio.Queue[bytes] = asyncio.Queue(CLIENT_QUEUE_FRAMES)
+        # `None` is a sentinel, not a frame: real output is always
+        # `bytes`. It is the only thing that can wake a consumer already
+        # parked on `await queue.get()` once eviction (see `_fan_out`) has
+        # removed the only producer that would otherwise deliver bytes to
+        # it — without it, a websocket pump that has drained the last real
+        # frame would block on `get()` forever. On `None`, stop reading
+        # and close.
+        self.queue: asyncio.Queue[bytes | None] = asyncio.Queue(CLIENT_QUEUE_FRAMES)
         self.cols = cols
         self.rows = rows
-        # Cleared when this client stops draining. The websocket loop
-        # notices after it finishes draining what is already queued, and
-        # closes itself; nothing needs to push a sentinel through a queue
-        # that is by definition full.
+        # Cleared the same moment the `None` sentinel above is queued.
         self.alive = True
 
 
@@ -110,6 +114,19 @@ class Session:
                 # others, and must not let its queue grow forever.
                 client.alive = False
                 self._clients.discard(client)
+                # Make room for the sentinel: this client is being
+                # disconnected, so its backlog is already worthless, and
+                # the queue is full by definition here — without dropping
+                # something first, `put_nowait(None)` below would have
+                # nowhere to go and the consumer would never wake.
+                try:
+                    client.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    client.queue.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
 
     def replay(self) -> bytes:
         return bytes(self._buffer)

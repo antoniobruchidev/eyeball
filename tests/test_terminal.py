@@ -153,16 +153,36 @@ def test_attach_replays_recent_output(tmp_path):
 
 def test_replay_buffer_is_bounded(tmp_path):
     async def go():
+        # The trim in `_fan_out` only fires once the buffer exceeds
+        # BUFFER_BYTES, so the flood below has to clear that bar with a
+        # clear margin rather than just approach it. Each line is 63 'A's
+        # plus a newline (64 bytes); `count` lines is chosen so the
+        # scripted flood is exactly 2 * BUFFER_BYTES -- twice the cap --
+        # before the pty's own \n -> \r\n translation adds a little more
+        # on top.
+        line_len = 64
+        count = (2 * terminal.BUFFER_BYTES) // line_len
+        assert count * line_len == 2 * terminal.BUFFER_BYTES
+        line = "A" * (line_len - 1)
+        script = (
+            "echo start-marker-unique; "
+            f"i=0; while [ $i -lt {count} ]; do echo {line}; i=$((i+1)); done; "
+            "echo end-marker-unique; sleep 5"
+        )
         session = terminal.start_session(
-            "abc123",
-            ["/bin/sh", "-c", "i=0; while [ $i -lt 4000 ]; do "
-             "echo AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; "
-             "i=$((i+1)); done; echo done-filling; sleep 5"],
+            "abc123", ["/bin/sh", "-c", script],
             cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
         )
         try:
-            await read_until(session, b"done-filling", timeout=20)
-            assert len(session.replay()) <= terminal.BUFFER_BYTES
+            await read_until(session, b"end-marker-unique", timeout=20)
+            replayed = session.replay()
+            # Exact, not <=: this is the trim's postcondition, and the
+            # marker pair distinguishes a working ring buffer (old bytes
+            # fall off the front, new ones land at the back) from one
+            # that silently kept the wrong end.
+            assert len(replayed) == terminal.BUFFER_BYTES
+            assert b"start-marker-unique" not in replayed
+            assert b"end-marker-unique" in replayed
         finally:
             await session.close()
 
@@ -172,15 +192,32 @@ def test_replay_buffer_is_bounded(tmp_path):
 def test_a_client_that_never_drains_is_evicted(tmp_path):
     async def go():
         session = terminal.start_session(
-            "abc123",
-            ["/bin/sh", "-c", "i=0; while [ $i -lt 2000 ]; do "
-             "echo spam-line; i=$((i+1)); done; echo done-spamming; sleep 5"],
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
             cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
         )
-        stalled = session.attach(80, 24)
         try:
-            await read_until(session, b"done-spamming", timeout=20)
-            assert stalled.alive is False
+            # Eviction is a property of queue capacity, not of shell
+            # output -- how many frames a given amount of shell output
+            # becomes depends on pty buffering and scheduling nobody here
+            # controls. Drive `_fan_out` directly instead: the client's
+            # queue starts empty (no buffered replay to seed it, since
+            # nothing has been written yet), so CLIENT_QUEUE_FRAMES + 1
+            # calls deterministically cross the cap on the last one.
+            client = session.attach(80, 24)
+            for _ in range(terminal.CLIENT_QUEUE_FRAMES + 1):
+                session._fan_out(b"x")
+            assert client.alive is False
+            assert client not in session._clients
+            drained = []
+            while True:
+                frame = client.queue.get_nowait()
+                if frame is None:
+                    break
+                drained.append(frame)
+            # The sentinel must be reachable only after real frames --
+            # otherwise a consumer draining in order would never see the
+            # backlog that was queued before it was evicted.
+            assert drained
         finally:
             await session.close()
 
