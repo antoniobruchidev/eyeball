@@ -66,7 +66,12 @@ class Session:
         self.exit_status: int | None = None
         self.exited = asyncio.Event()
         self._clients: set[Client] = set()
-        self._closing = False
+        # The task that waits for a natural exit (spawned by
+        # `_on_readable` on EOF). `close()` must settle this itself
+        # before it does anything else: left running, it is a second
+        # `_finish()` racing the one `close()` calls at its own end, and
+        # an unawaited task besides. See `close()`.
+        self._reaper: asyncio.Task[int | None] | None = None
         loop = asyncio.get_running_loop()
         loop.add_reader(master_fd, self._on_readable)
 
@@ -84,7 +89,7 @@ class Session:
             chunk = b""
         if not chunk:
             self._detach_reader()
-            asyncio.get_running_loop().create_task(self._finish())
+            self._reaper = asyncio.get_running_loop().create_task(self._finish())
             return
         self._fan_out(chunk)
 
@@ -107,11 +112,22 @@ class Session:
         self._clients.discard(client)
 
     def write(self, data: bytes) -> None:
-        if self._closing:
+        # `master_fd < 0` means `_detach_reader` already ran — either the
+        # child exited on its own (`_on_readable`'s EOF path) or `close()`
+        # got there first. Either way there is no fd to write to, and a
+        # keystroke arriving after a shell exits on its own is the normal
+        # case, not a rare one: silently dropping it beats
+        # `OSError: [Errno 9] Bad file descriptor` reaching whatever
+        # websocket pump called this.
+        if self.master_fd < 0:
             return
         os.write(self.master_fd, data)
 
     def set_winsize(self, cols: int, rows: int) -> None:
+        # Same fd lifetime reasoning as `write`: a resize racing a natural
+        # exit must not raise.
+        if self.master_fd < 0:
+            return
         # Never below 2 rows: the drawer's collapsed state is a visual
         # clip, and a 1-row pty would destroy the layout it is peeking at.
         _set_winsize(self.master_fd, max(cols, 2), max(rows, 2))
@@ -124,27 +140,50 @@ class Session:
         self.master_fd = -1
 
     async def _finish(self) -> int | None:
+        """Wait on the child so it never becomes a zombie.
+
+        Polls rather than blocking on `Popen.wait()` in a thread: this repo
+        already tried `asyncio.to_thread(self.proc.wait)` here, in
+        `supervisor._reap`, and rejected it — cancelling the task does not
+        unblock a thread stuck in `waitpid`, and `asyncio.run()`'s own
+        executor shutdown joins that thread, so `eyeball serve` would hang
+        on exit until the child exits on its own. `poll()` never blocks and
+        reaps the zombie the moment it is available, and the `sleep`
+        between calls means a `cancel()` of this task (see `close()`) is
+        delivered right away rather than after some polling delay.
+        """
         if self.exited.is_set():
             return self.exit_status
-        status = self.proc.poll()
-        if status is None:
-            # EIO all but guarantees the child is on its way out, but a
-            # process that merely closed its tty and kept running would
-            # block the event loop here, so the wait goes to a thread.
-            status = await asyncio.to_thread(self.proc.wait)
+        while self.proc.poll() is None:
+            await asyncio.sleep(0.05)
+        status = self.proc.returncode
         self.exit_status = status
         self.exited.set()
         for client in list(self._clients):
             client.alive = False
         return status
 
-    async def close(self) -> int | None:
-        """SIGHUP the group, then SIGKILL whatever is still there.
+    async def close(self, grace: float = KILL_GRACE_SECONDS) -> int | None:
+        """SIGHUP the group, then SIGKILL whatever is still there after `grace` seconds.
 
         SIGHUP rather than SIGTERM because that is what a closing terminal
-        sends, and interactive shells know what it means.
+        sends, and interactive shells know what it means. `grace` defaults
+        to `KILL_GRACE_SECONDS` and exists mainly so a test can exercise the
+        SIGKILL branch without an actual multi-second wait.
+
+        Settles `self._reaper` — cancels it and awaits it — before doing
+        anything else. That task may already be running `_finish()` for a
+        child that exited on its own; leaving it running would race the
+        `_finish()` call at the end of this method, and an unawaited,
+        GC'd task raises "exception was never retrieved" besides.
         """
-        self._closing = True
+        reaper, self._reaper = self._reaper, None
+        if reaper is not None:
+            reaper.cancel()
+            try:
+                await reaper
+            except asyncio.CancelledError:
+                pass
         self._detach_reader()
         if self.proc.poll() is None:
             try:
@@ -152,7 +191,7 @@ class Session:
             except OSError:
                 pass
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + KILL_GRACE_SECONDS
+            deadline = loop.time() + grace
             while self.proc.poll() is None and loop.time() < deadline:
                 await asyncio.sleep(0.05)
             if self.proc.poll() is None:
@@ -174,8 +213,11 @@ def start_session(
 ) -> Session:
     # log_path: the audit-log sink lands in Task 3; unused here.
     master, slave = pty.openpty()
-    _set_winsize(master, cols, rows)
     try:
+        # Inside the guarded region, not before it: `struct.pack` raises
+        # on a cols/rows value outside 0..65535, and that must close both
+        # fds the same as a Popen failure does, not leak them.
+        _set_winsize(master, cols, rows)
         proc = subprocess.Popen(
             argv,
             cwd=str(cwd),

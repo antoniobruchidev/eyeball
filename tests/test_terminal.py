@@ -93,3 +93,40 @@ def test_child_runs_in_the_given_directory(tmp_path):
             await session.close()
 
     run(go())
+
+
+def test_close_escalates_to_sigkill_when_sighup_is_ignored(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "trap '' HUP; sleep 60"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        pid = session.pid
+        # A short grace so the test does not wait out the real
+        # KILL_GRACE_SECONDS: this shell ignores the SIGHUP close() sends
+        # first, so nothing but the SIGKILL escalation ends it.
+        await session.close(grace=0.2)
+        with pytest.raises(OSError):
+            os.killpg(pid, 0)
+
+    run(go())
+
+
+def test_write_and_resize_after_natural_exit_do_not_raise(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "exit 0"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            # Wait for the EOF path (`_on_readable` -> `_finish`) to run,
+            # so `master_fd` is already -1 by the time write/resize below
+            # get called — the case a websocket pump hits routinely, not
+            # a rare one.
+            await asyncio.wait_for(session.exited.wait(), 5.0)
+            session.write(b"x")
+            session.set_winsize(80, 24)
+        finally:
+            await session.close()
+
+    run(go())
