@@ -156,7 +156,7 @@ def session_members(sid: int) -> list[int]:
 
 
 def _signal_session(sid: int, sig: int) -> None:
-    """Signal every process in the session led by `sid`.
+    """Signal the process GROUP led by `sid` — not the whole session.
 
     Only ever called where there is no /proc — `_signal` below handles the
     /proc case itself, scanning via `session_members` directly — so this
