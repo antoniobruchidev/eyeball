@@ -19,10 +19,12 @@ import asyncio
 import fcntl
 import os
 import pty
+import secrets
 import signal
 import struct
 import subprocess
 import termios
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -472,3 +474,49 @@ class Registry:
         self._sessions.clear()
         for session in sessions:
             await session.close()
+
+
+TICKET_TTL_SECONDS = 10.0
+
+
+class TicketBook:
+    """Single-use, short-lived permission to open one websocket.
+
+    This exists because of a gap that cannot be closed any other way: a
+    WebSocket handshake is exempt from the same-origin policy, and browser
+    JavaScript cannot set a custom header on one — so `X-Eyeball-Dashboard`,
+    the guard that keeps a page you happen to have open from POSTing to a
+    well-known localhost port, cannot protect a websocket. Loopback is
+    trusted with no token by design, which would make an unticketed
+    `ws://localhost:7317/api/terminal/ws` a shell for any page you visit.
+
+    A ticket is obtainable only through an ordinary HTTP POST, which that
+    guard does protect. The drive-by page can still open the socket; it
+    just has nothing to say through it.
+
+    Held in memory only: a ticket that outlived the process it was minted
+    by would be a credential nobody was tracking.
+    """
+
+    def __init__(self, ttl: float = TICKET_TTL_SECONDS, clock=time.monotonic):
+        self.ttl = ttl
+        self._clock = clock
+        self._issued: list[tuple[str, str, float]] = []
+
+    def issue(self, session_id: str) -> str:
+        ticket = secrets.token_urlsafe(32)
+        self._issued.append((ticket, session_id, self._clock() + self.ttl))
+        return ticket
+
+    def redeem(self, ticket: str) -> str | None:
+        now = self._clock()
+        self._issued = [row for row in self._issued if row[2] > now]
+        if not ticket:
+            return None
+        for index, (candidate, session_id, _) in enumerate(self._issued):
+            # compare_digest over a dict lookup: the count is tiny and a
+            # remote client controls this string.
+            if secrets.compare_digest(candidate, ticket):
+                del self._issued[index]
+                return session_id
+        return None

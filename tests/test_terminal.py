@@ -327,3 +327,25 @@ def test_shell_defaults_to_the_project_root(tmp_path):
             await registry.close_all()
 
     run(go())
+
+
+def test_ticket_redeems_once_and_only_once():
+    book = terminal.TicketBook()
+    ticket = book.issue("session-a")
+    assert book.redeem(ticket) == "session-a"
+    assert book.redeem(ticket) is None
+
+
+def test_ticket_expires():
+    now = [1000.0]
+    book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])
+    ticket = book.issue("session-a")
+    now[0] += 10.1
+    assert book.redeem(ticket) is None
+
+
+def test_unknown_and_empty_tickets_are_refused():
+    book = terminal.TicketBook()
+    book.issue("session-a")
+    assert book.redeem("not-a-ticket") is None
+    assert book.redeem("") is None
