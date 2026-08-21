@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -239,21 +240,44 @@ def test_eviction_closes_the_socket_and_the_session_survives(client):
     session_id = client.post("/api/terminal/sessions").json()["id"]
     ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
     session = client.app.state.terminals.get(session_id)
-    with pytest.raises(WebSocketDisconnect) as caught:
-        with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
 
-            async def _evict():
-                for _ in range(terminal_mod.CLIENT_QUEUE_FRAMES + 1):
-                    session._fan_out(b"x")
+        async def _evict():
+            for _ in range(terminal_mod.CLIENT_QUEUE_FRAMES + 1):
+                session._fan_out(b"x")
 
-            socket.portal.call(_evict)
-            # Drain the backlog `pump_out` is still flushing; the close
-            # frame is whatever arrives once it runs out.
-            for _ in range(terminal_mod.CLIENT_QUEUE_FRAMES + 10):
-                socket.receive_bytes()
-            raise AssertionError("socket never closed after eviction")
-    assert caught.value.code == 1013
-    # Eviction drops this viewer, not the shell: the session — and its
-    # child — must still be alive and trackable afterwards.
+        async def _drain_until_close(timeout: float = 3.0) -> int | None:
+            """Read messages until the socket closes, or fail loudly.
+
+            `socket.receive_bytes()`'s underlying read is an unbounded
+            anyio memory-stream receive with no timeout of its own: if a
+            future regression ever dropped the eviction path's
+            `socket.close()`, draining it would block forever instead of
+            failing — hanging the whole pytest run, not just this test,
+            since there is no pytest-timeout here. `asyncio.timeout`
+            turns that hang into one named assertion instead. Three
+            seconds is well past what a local eviction ever takes, but
+            short enough not to make a real regression expensive to
+            discover.
+            """
+            try:
+                async with asyncio.timeout(timeout):
+                    while True:
+                        message = await socket._send_rx.receive()
+                        if message["type"] == "websocket.close":
+                            return message.get("code")
+            except TimeoutError:
+                raise AssertionError(
+                    "socket never closed after eviction"
+                ) from None
+
+        socket.portal.call(_evict)
+        code = socket.portal.call(_drain_until_close)
+    assert code == 1013
+    # Eviction drops this viewer, not the shell: cross-check the
+    # session's own bookkeeping (`exit_status`, set by `_finish()`)
+    # against the real OS process, so a bug in that bookkeeping can't
+    # leave this assertion passing over a dead child.
     assert session.exit_status is None
+    assert session.proc.poll() is None
     assert client.app.state.terminals.get(session_id) is session
