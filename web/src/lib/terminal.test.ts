@@ -7,6 +7,7 @@ import {
   listSessions,
   openSession,
   peekOffset,
+  sendIfOpen,
   ticketFor,
   wsUrl,
 } from './terminal'
@@ -151,5 +152,35 @@ describe('peekOffset', () => {
 
   it('never scrolls past the start', () => {
     expect(peekOffset(-3, 17)).toBe(0)
+  })
+})
+
+describe('sendIfOpen', () => {
+  const fakeSocket = (readyState: number) => ({
+    readyState,
+    send: vi.fn(),
+  }) as unknown as WebSocket
+
+  it('sends once the socket is open', () => {
+    const socket = fakeSocket(WebSocket.OPEN)
+    expect(sendIfOpen(socket, 'hello')).toBe(true)
+    expect(socket.send).toHaveBeenCalledExactlyOnceWith('hello')
+  })
+
+  it('drops a frame typed during the handshake rather than throwing', () => {
+    // A real CONNECTING socket throws InvalidStateError here, and the
+    // drawer assigns socketRef before onopen — so on a phone over a
+    // tunnel this window is hundreds of milliseconds of live typing.
+    const socket = fakeSocket(WebSocket.CONNECTING)
+    expect(sendIfOpen(socket, 'typed too early')).toBe(false)
+    expect(socket.send).not.toHaveBeenCalled()
+  })
+
+  it('drops a frame aimed at a closing or absent socket', () => {
+    const socket = fakeSocket(WebSocket.CLOSING)
+    expect(sendIfOpen(socket, 'x')).toBe(false)
+    expect(socket.send).not.toHaveBeenCalled()
+    expect(sendIfOpen(null, 'x')).toBe(false)
+    expect(sendIfOpen(undefined, 'x')).toBe(false)
   })
 })

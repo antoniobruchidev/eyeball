@@ -4,7 +4,7 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import {
   closeSession, debounce, decodeDown, encodeResize, listSessions,
-  openSession, openSocket, peekOffset, ticketFor,
+  openSession, openSocket, peekOffset, sendIfOpen, ticketFor,
 } from '../lib/terminal'
 import type { TerminalSession } from '../types'
 
@@ -123,7 +123,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
       // resize to a session the human cannot even see the height of.
       if (peekRef.current) return
       fitRef.current?.fit()
-      socket.send(encodeResize(term.cols, term.rows))
+      sendIfOpen(socket, encodeResize(term.cols, term.rows))
     }
     socket.onmessage = event => {
       if (seq !== attachSeq.current) { socket.close(); return }
@@ -181,8 +181,12 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     term.loadAddon(fit)
     term.open(hostRef.current)
     fit.fit()
-    term.onData(data => socketRef.current?.send(new TextEncoder().encode(data)))
+    term.onData(data => sendIfOpen(socketRef.current, new TextEncoder().encode(data)))
     term.onCursorMove(() => {
+      // Only while peeking: `offset` is read by nothing else, and setting
+      // it on every cursor move re-rendered the whole drawer once per row
+      // of output — a `yes` in the terminal became a React render loop.
+      if (!peekRef.current) return
       const rowHeight = hostRef.current
         ? hostRef.current.clientHeight / Math.max(term.rows, 1)
         : 0
@@ -243,7 +247,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
   useEffect(() => {
     if (!open || peek) return
     const send = debounce((cols: number, rows: number) => {
-      socketRef.current?.send(encodeResize(cols, rows))
+      sendIfOpen(socketRef.current, encodeResize(cols, rows))
     }, 100)
     const onResize = () => {
       fitRef.current?.fit()
@@ -280,7 +284,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     window.addEventListener('pointerup', up)
   }
 
-  const send = (data: string) => socketRef.current?.send(new TextEncoder().encode(data))
+  const send = (data: string) => sendIfOpen(socketRef.current, new TextEncoder().encode(data))
 
   if (!enabled) return null
   if (!open) {
@@ -308,21 +312,33 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
               className="terminal-tab-close"
               onClick={async event => {
                 event.stopPropagation()
-                await closeSession(session.id)
-                const fresh = await listSessions()
-                setSessions(fresh)
-                // The functional form, not a check against the `activeId`
-                // this handler closed over: that value is from click time,
-                // and closeSession/listSessions is a round trip long
-                // enough for the human to have already switched to a
-                // different tab. Deciding against activeId as it is NOW —
-                // at resume time — is what stops this from overwriting a
-                // tab they deliberately picked in between.
-                setActiveId(current => {
-                  if (current !== session.id) return current
-                  const live = fresh.filter(s => !s.exited)
-                  return live.length > 0 ? live[live.length - 1].id : null
-                })
+                // The whole handler, not just the close: every await here
+                // is a fetch that can be refused, and an async onClick
+                // that rejects surfaces as an unhandled rejection in the
+                // console and nothing whatsoever on screen. The server's
+                // own words, not a paraphrase — the README promises the
+                // drawer shows them verbatim.
+                try {
+                  await closeSession(session.id)
+                  setError(null)
+                  const fresh = await listSessions()
+                  setSessions(fresh)
+                  // The functional form, not a check against the
+                  // `activeId` this handler closed over: that value is
+                  // from click time, and closeSession/listSessions is a
+                  // round trip long enough for the human to have already
+                  // switched to a different tab. Deciding against activeId
+                  // as it is NOW — at resume time — is what stops this
+                  // from overwriting a tab they deliberately picked in
+                  // between.
+                  setActiveId(current => {
+                    if (current !== session.id) return current
+                    const live = fresh.filter(s => !s.exited)
+                    return live.length > 0 ? live[live.length - 1].id : null
+                  })
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : 'could not close that session')
+                }
               }}
             >×</span>
           </button>
@@ -334,8 +350,19 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
             setCreating(true)
             try {
               const created = await openSession()
+              // Cleared only on the way to a success: `error` used to be
+              // set once and never cleared, so a refusal stayed on screen
+              // over a drawer that had since recovered.
+              setError(null)
               setSessions(await listSessions())
               setActiveId(created.id)
+            } catch (e) {
+              // The 4-session cap is a 409 with a message written to be
+              // read ("4 terminal sessions are already open. Close one
+              // before starting another."). With no catch it reached
+              // nobody: the try/finally only cleared `creating`, so the
+              // + button simply did nothing.
+              setError(e instanceof Error ? e.message : 'could not open a terminal')
             } finally {
               setCreating(false)
             }

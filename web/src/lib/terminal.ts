@@ -92,6 +92,27 @@ export function encodeResize(cols: number, rows: number): string {
   return JSON.stringify({ resize: { cols, rows } })
 }
 
+/** Send only if the socket can actually take it.
+ *
+ * `send()` on a CONNECTING socket throws `InvalidStateError`, and the
+ * socket is assigned to the drawer's ref before `onopen` ever fires — so
+ * every keystroke and every debounced resize in that window used to throw.
+ * On the phone-over-a-tunnel path this feature exists for, the window is
+ * hundreds of milliseconds, which is several characters of typing.
+ *
+ * Dropping is the right answer rather than queueing: a keystroke lost
+ * during the handshake is one the human retypes, whereas a queue would
+ * replay it into a shell that has meanwhile shown a prompt it was never
+ * meant for. Returns whether it went, which is what makes it testable. */
+export function sendIfOpen(
+  socket: WebSocket | null | undefined,
+  data: Parameters<WebSocket['send']>[0],
+): boolean {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false
+  socket.send(data)
+  return true
+}
+
 /** Debounced wrapper with an explicit `cancel`.
  *
  * A component that unmounts inside the debounce window must be able to drop
