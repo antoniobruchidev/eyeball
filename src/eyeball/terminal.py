@@ -154,6 +154,14 @@ class Session:
                 # nowhere to go and the consumer would never wake.
                 try:
                     client.queue.get_nowait()
+                    # Balance the `put_nowait` that queued the dropped
+                    # item: the websocket route's `wait_for_exit` calls
+                    # `queue.join()` to know the pump has caught up, and
+                    # `join()` never returns while a `get`'d item is
+                    # missing its matching `task_done()` — nobody else
+                    # will call it for an item dropped here instead of
+                    # consumed.
+                    client.queue.task_done()
                 except asyncio.QueueEmpty:
                     pass
                 try:
@@ -220,6 +228,12 @@ class Session:
 
     def detach(self, client: Client) -> None:
         self._clients.discard(client)
+        # A remaining client must not stay clipped at a departed client's
+        # smaller size forever: without this, the laptop stays wrapped at
+        # the phone's width until some unrelated attach or resize happens
+        # to trigger a recompute.
+        if self._clients:
+            self.apply_client_size()
 
     def apply_client_size(self) -> None:
         """The smallest attached client wins.

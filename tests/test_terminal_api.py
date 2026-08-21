@@ -159,3 +159,61 @@ def test_exit_frame_then_close(client):
                 assert json.loads(message["text"])["exit"]["status"] == 3
                 return
         raise AssertionError("no exit frame arrived")
+
+
+def test_trailing_output_arrives_before_the_exit_frame(client):
+    # Regression for Critical 1: `pump_out` and `wait_for_exit` used to be
+    # two independent consumers of the same queue and two independent
+    # writers to the same socket, so the exit frame could win a race
+    # against the last bytes the shell ever printed. This collects
+    # everything in order — unlike `test_exit_frame_then_close`, which
+    # returns on the first text frame and would never notice bytes that
+    # arrived late.
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_bytes(b"echo TRAILING-MARKER-42; exit 5\n")
+        seen_bytes = bytearray()
+        exit_status = None
+        for _ in range(200):
+            message = socket.receive()
+            if message.get("bytes") is not None:
+                seen_bytes += message["bytes"]
+            elif message.get("text"):
+                exit_status = json.loads(message["text"])["exit"]["status"]
+                break
+        else:
+            raise AssertionError("no exit frame arrived")
+        assert exit_status == 5
+        assert b"TRAILING-MARKER-42" in seen_bytes
+
+
+def test_smaller_client_wins_then_larger_client_regains_size_on_detach(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    big_ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    small_ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={big_ticket}") as big:
+        big.send_text(json.dumps({"resize": {"cols": 200, "rows": 50}}))
+        with client.websocket_connect(f"/api/terminal/ws?ticket={small_ticket}") as small:
+            small.send_text(json.dumps({"resize": {"cols": 40, "rows": 10}}))
+            big.send_bytes(b"stty size\n")
+            assert b"10 40" in _read_until(big, b"10 40")
+        # `small` has detached; the remaining client's own size must be
+        # reapplied rather than leaving the pty clipped at the departed
+        # client's smaller size. `sleep 0.2` gives the server-side detach
+        # (which runs on the disconnect the `with` block just sent) time
+        # to land before the command runs, the same pattern
+        # `test_winsize_is_what_the_child_sees` in test_terminal.py uses.
+        big.send_bytes(b"sleep 0.2; stty size\n")
+        assert b"50 200" in _read_until(big, b"50 200")
+
+
+def test_malformed_frames_are_ignored_and_the_connection_stays_usable(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_text(json.dumps({"resize": {"cols": -1, "rows": 24}}))
+        socket.send_text(json.dumps({"resize": "x"}))
+        socket.send_text("not json at all")
+        socket.send_bytes(b"echo still-alive\n")
+        assert b"still-alive" in _read_until(socket, b"still-alive")

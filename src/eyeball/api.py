@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import stat
+import struct
 import tempfile
 import threading
 from contextlib import asynccontextmanager
@@ -932,13 +933,37 @@ def create_app(
             host = socket.headers.get("host", "")
             return urlsplit(origin).netloc == host
 
+        def _clamp_size(value: object) -> int:
+            """Coerce one resize dimension into a range the pty can take.
+
+            `struct.pack`'s `H` format only holds 0..65535, and a
+            negative or huge value from an untrusted browser tab must
+            not reach it as an uncaught `struct.error`. Out of range is
+            clamped rather than rejected: 2 is `set_winsize`'s own floor
+            (a 1-row pty would destroy the drawer's collapsed peek), and
+            1000 is far beyond any real screen while staying safely
+            inside `H`'s range. A value that is not even a number
+            (`{"resize": "x"}`) is treated the same as too-small.
+            """
+            try:
+                return max(2, min(1000, int(value)))
+            except (TypeError, ValueError):
+                return 2
+
         @app.websocket("/api/terminal/ws")
         async def terminal_socket(socket: WebSocket, ticket: str = ""):
-            session_id = tickets.redeem(ticket)
-            if session_id is None or not _origin_ok(socket):
+            # Origin checked BEFORE the ticket is redeemed: redeeming
+            # first would spend a legitimate, single-use ticket on a
+            # request that was always going to be refused for its
+            # Origin, forcing the real tab to mint another one.
+            if not _origin_ok(socket):
                 # 1008 policy violation, before accept: an unaccepted
-                # socket tells a drive-by page nothing about which of the
-                # two checks it failed.
+                # socket tells a drive-by page nothing about which check
+                # it failed — bad Origin and bad ticket look identical.
+                await socket.close(code=1008)
+                return
+            session_id = tickets.redeem(ticket)
+            if session_id is None:
                 await socket.close(code=1008)
                 return
             session = terminals.get(session_id)
@@ -953,6 +978,22 @@ def create_app(
             async def pump_out():
                 """Forward pty output to the browser.
 
+                The ONLY consumer of `client.queue` and the ONLY writer
+                of session output to the socket. `wait_for_exit` below
+                never sends a byte itself; it only waits
+                (`queue.join()`) for this pump to finish writing
+                everything already queued, which is what lets the exit
+                frame it sends be provably ordered after the last byte
+                of output rather than racing it — two independent
+                readers of the same queue give no such guarantee, since
+                `asyncio.Queue` orders values, not which task drains
+                them.
+
+                `task_done()` after every `get()` — including the `None`
+                sentinel below — is what makes `queue.join()` mean
+                anything; skipping it on any path would leave
+                `wait_for_exit` blocked on `join()` forever.
+
                 `None` is the eviction sentinel (see `Client` in
                 terminal.py), not a frame: `_fan_out` queues it only when
                 this client has already been dropped for falling behind,
@@ -962,28 +1003,37 @@ def create_app(
                 A natural session exit does NOT queue that sentinel — in
                 that case this loop is left parked on an empty queue on
                 purpose, and it is the `outbound.cancel()` in the
-                `finally` below, triggered once `wait_for_exit` notices
-                `session.exited`, that releases it.
+                `finally` below that releases it.
                 """
                 while True:
                     chunk = await client.queue.get()
                     if chunk is None:
+                        client.queue.task_done()
                         break
                     await socket.send_bytes(chunk)
+                    client.queue.task_done()
 
             async def wait_for_exit():
                 await session.exited.wait()
-                # Drain first: the last output of a session is usually the
-                # most interesting part of it. A stray `None` here would
-                # only mean this client was *also* evicted right at exit;
-                # skip it rather than send it.
-                while not client.queue.empty():
-                    chunk = client.queue.get_nowait()
-                    if chunk is not None:
-                        await socket.send_bytes(chunk)
+                # `join()` returns only once every frame already queued
+                # has been popped AND marked done by `pump_out` — i.e.
+                # actually written to the socket — so this exit frame is
+                # provably the last thing sent for this client. Safe
+                # against a frame arriving after `exited` is set:
+                # `_finish()` only runs after `_detach_reader()` has
+                # already removed the pty's read callback, so nothing can
+                # call `_fan_out` (and therefore nothing can `put` onto
+                # this queue) once `exited` is set — there is no race to
+                # lose.
+                await client.queue.join()
                 await socket.send_text(
                     json.dumps({"exit": {"status": session.exit_status}})
                 )
+                # A browser that never notices the exit frame would
+                # otherwise leave this handler — and this client's
+                # fan-out membership — alive behind a dead process
+                # forever.
+                await socket.close()
 
             outbound = asyncio.create_task(pump_out())
             watcher = asyncio.create_task(wait_for_exit())
@@ -995,19 +1045,49 @@ def create_app(
                     if message.get("bytes"):
                         session.write(message["bytes"])
                     elif message.get("text"):
-                        control = json.loads(message["text"])
-                        size = control.get("resize")
-                        if size:
-                            client.cols = int(size["cols"])
-                            client.rows = int(size["rows"])
+                        # Each text frame is parsed in its own guard: one
+                        # malformed frame (bad JSON, a resize missing a
+                        # key, a size of the wrong type) must not tear
+                        # down an otherwise-healthy attachment. Applied
+                        # atomically — both dimensions are validated
+                        # before either is assigned — so a partially bad
+                        # frame cannot leave `client.cols`/`client.rows`
+                        # half updated.
+                        try:
+                            control = json.loads(message["text"])
+                            size = control["resize"]
+                            cols = _clamp_size(size["cols"])
+                            rows = _clamp_size(size["rows"])
+                            client.cols = cols
+                            client.rows = rows
                             session.apply_client_size()
+                        except (
+                            json.JSONDecodeError,
+                            KeyError,
+                            TypeError,
+                            struct.error,
+                        ):
+                            pass
                     if watcher.done():
                         break
-            except (WebSocketDisconnect, json.JSONDecodeError, KeyError, ValueError):
+            except WebSocketDisconnect:
                 pass
             finally:
                 outbound.cancel()
                 watcher.cancel()
+                # Settle both before touching the registry, the same
+                # cancel-then-await shape `Session.close` uses for its
+                # reaper: an unawaited cancelled task can still surface a
+                # real exception underneath the cancellation (e.g.
+                # `wait_for_exit`'s own `send_text`/`close` racing a
+                # client that vanished mid-shutdown), and leaving that
+                # unretrieved gets logged as an error at GC time instead
+                # of handled here.
+                for task in (outbound, watcher):
+                    try:
+                        await task
+                    except (asyncio.CancelledError, WebSocketDisconnect):
+                        pass
                 session.detach(client)
 
     _mount_static(app)
