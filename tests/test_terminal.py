@@ -2,6 +2,7 @@ import asyncio
 import os
 import re
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -312,6 +313,211 @@ def test_close_all_leaves_no_children(tmp_path):
             with pytest.raises(OSError):
                 os.killpg(pid, 0)
         assert registry.list() == []
+
+    run(go())
+
+
+def _alive(pid: int) -> bool:
+    """Is this pid a live process (not a zombie waiting to be reaped)?
+
+    `os.kill(pid, 0)` is not enough on its own here: the processes these
+    tests watch are reparented to init when their session leader dies, and
+    a zombie still answers signal 0 without error. /proc's state field is
+    the fact the assertions actually mean.
+    """
+    try:
+        stat_line = (Path("/proc") / str(pid) / "stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat_line.rpartition(")")[2].split()[0] != "Z"
+
+
+async def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while _alive(pid) and loop.time() < deadline:
+        await asyncio.sleep(0.05)
+    return not _alive(pid)
+
+
+async def _background_pid(session, timeout: float = 5.0) -> int:
+    """The pid of a job the shell backgrounded, read out of the shell itself.
+
+    `$!` rather than `pgrep`: this suite runs alongside whatever else is on
+    the machine, and a pid matched by command line could belong to someone
+    else — killing or asserting on a stranger's process is exactly what
+    this fix is meant to avoid. The pattern requires digits, so the pty's
+    echo of the typed command (which contains the literal `$!`) cannot
+    satisfy it.
+    """
+    client = session.attach(80, 24)
+    seen = bytearray()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    try:
+        while True:
+            found = re.search(rb"BG-(\d+)-PID", bytes(seen))
+            if found:
+                return int(found.group(1))
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"no backgrounded pid; saw {bytes(seen)!r}")
+            frame = await asyncio.wait_for(client.queue.get(), remaining)
+            if frame is None:
+                raise AssertionError("evicted before the pid arrived")
+            seen += frame
+    finally:
+        session.detach(client)
+
+
+def test_a_backgrounded_job_does_not_survive_close_all(tmp_path):
+    """Critical 1: `killpg` never reached a shell's background jobs.
+
+    A shell puts `sleep 3001 &` in a NEW process group inside its session,
+    so signalling the leader's process group left it running and init
+    adopted it. Nothing but a session-wide kill catches this.
+    """
+
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh"])
+        try:
+            session = registry.create()
+            session.write(b"sleep 3001 & echo BG-$!-PID\n")
+            pid = await _background_pid(session)
+            assert _alive(pid)
+            await registry.close_all()
+            assert await _wait_gone(pid), f"backgrounded pid {pid} survived close_all"
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_a_shell_that_exits_behind_a_held_slave_is_reported_and_killed(tmp_path):
+    """Critical 1, second variant: no EOF, so nothing ever noticed the exit.
+
+    The backgrounded job inherits the pty slave, so the master never sees
+    EOF when the shell exits — `_on_readable` never fires, `_finish` never
+    runs, and the session stayed listed as live with `exit_status` None
+    forever while `close()`, gated on `proc.poll() is None`, sent no signal
+    at all.
+    """
+
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh"])
+        try:
+            session = registry.create()
+            session.write(b"sleep 3002 & echo BG-$!-PID\n")
+            pid = await _background_pid(session)
+            session.write(b"exit 0\n")
+            # The shell is gone, but no EOF can arrive while the child
+            # holds the slave, so nothing has noticed: this is the state
+            # the bug left forever.
+            await asyncio.sleep(0.5)
+            assert session.exited.is_set() is False
+            assert _alive(pid)
+
+            await registry.close_all()
+            # Reported: the status is read from the process itself rather
+            # than waited for on a pipe that will never close.
+            assert session.exited.is_set() is True
+            assert session.exit_status == 0
+            assert await _wait_gone(pid), f"backgrounded pid {pid} survived close_all"
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_a_child_that_never_reads_cannot_block_the_loop(tmp_path):
+    """Important 2: `os.write` on a blocking master parks the event loop.
+
+    In RAW mode — Claude's TUI, vim, less — a child that is not draining
+    its pty makes a large write block until it does; a 100 KB write was
+    measured parked past 40 seconds. That is the dashboard, the SSE
+    stream, service supervision and every other session parked with it.
+    """
+
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "stty raw -echo; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            # Let `stty raw` actually take effect: in canonical mode Linux
+            # discards the overflow instead of blocking, which is what made
+            # the old code look safe.
+            await asyncio.sleep(0.5)
+            loop = asyncio.get_running_loop()
+            ticks = 0
+
+            async def tick():
+                nonlocal ticks
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            ticker = asyncio.create_task(tick())
+            # Checked BEFORE the write, because a synchronous `os.write` on
+            # a blocking fd cannot be interrupted by any timeout this test
+            # could set: a regression here would hang the whole pytest run
+            # rather than fail one assertion. This turns it back into a
+            # named failure.
+            assert os.get_blocking(session.master_fd) is False
+            started = loop.time()
+            # Far more than the pty's own buffer (~64 KB), so the write
+            # cannot be absorbed whole however generous the kernel is.
+            session.write(b"x" * (1024 * 1024))
+            elapsed = loop.time() - started
+            await asyncio.sleep(0.2)
+            ticker.cancel()
+            try:
+                await ticker
+            except asyncio.CancelledError:
+                pass
+            assert elapsed < 1.0, f"write blocked the loop for {elapsed:.1f}s"
+            # The loop kept running *through* the write's aftermath, which
+            # is the part a non-blocking fd alone would not prove.
+            assert ticks > 0
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_close_all_runs_the_graces_concurrently(tmp_path):
+    """Important 7: four stubborn sessions must cost one grace, not four.
+
+    Every shell here ignores SIGHUP, so each `close()` waits out its full
+    grace before escalating. Sequentially that is `MAX_SESSIONS * grace`;
+    a Ctrl+C that unresponsive invites the second Ctrl+C that skips the
+    ASGI lifespan — and therefore skips `close_all` — entirely.
+    """
+
+    async def go():
+        registry = _registry(
+            tmp_path, argv=["/bin/sh", "-c", "trap '' HUP; sleep 60"]
+        )
+        grace = 0.5
+        for _ in range(terminal.MAX_SESSIONS):
+            registry.create()
+        original = terminal.Session.close
+
+        async def short_grace(self, grace=grace):
+            return await original(self, grace=grace)
+
+        terminal.Session.close = short_grace
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            await registry.close_all()
+        finally:
+            terminal.Session.close = original
+        elapsed = loop.time() - started
+        assert elapsed < grace * (terminal.MAX_SESSIONS - 1), (
+            f"close_all took {elapsed:.1f}s for {terminal.MAX_SESSIONS} "
+            f"sessions at a {grace}s grace — the graces are not overlapping"
+        )
 
     run(go())
 

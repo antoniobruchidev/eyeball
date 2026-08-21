@@ -11,6 +11,22 @@ one fact — a terminal needs a *controlling* terminal, not a pipe:
 - because it is a session leader in its own process group, it does NOT
   die when eyeball exits. Every path out of here has to kill it on
   purpose. See `Registry.close_all`.
+
+What "kill it" has to mean is the whole point of `_signal_session`: an
+interactive shell puts every background job in a NEW process group inside
+its session, so `killpg(shell_pid)` reaches the shell and nothing it
+backgrounded — `sleep 60 &` used to survive `eyeball serve` and be
+reparented to init. The unit that matches "everything this terminal
+started" is the SESSION, which is enumerable through /proc and nowhere
+else. What is still NOT handled, said plainly rather than implied:
+
+- a `SIGKILL`ed `eyeball serve` runs none of this and orphans every
+  session, background jobs included;
+- on a platform with no /proc (macOS) the session cannot be enumerated at
+  all, and the fallback is the old `killpg` — the shell dies, its
+  backgrounded jobs do not;
+- a process that has changed its own session (`setsid`) has left the
+  session this module tracks, and nothing here reaches it.
 """
 
 from __future__ import annotations
@@ -61,6 +77,98 @@ EXITED_GRACE_SECONDS = 60.0
 # filling the disk; what it costs is the tail of a very long session, which
 # is stated in the README rather than silently lost.
 LOG_CAP_BYTES = 16 * 1024 * 1024
+
+# A paste is a burst, not a stream. This holds a large one whole while a
+# busy TUI is not draining its pty, and bounds what one attached viewer
+# can make the server hold on its behalf. Overflow is dropped with a log,
+# the same discipline `_fan_out` applies to a viewer that falls behind.
+OUTBOUND_BUFFER_BYTES = 256 * 1024
+
+# Decided once at import, the same reasoning (and the same name) as
+# `supervisor._HAS_PROC`: whether this machine has a /proc at all is a
+# property of the platform, not of a pid, and re-testing it per signal
+# would be asking the same question thousands of times during a shutdown.
+_HAS_PROC = Path("/proc").is_dir()
+
+
+def session_members(sid: int) -> list[int]:
+    """Every live pid whose session id is `sid` — the leader included.
+
+    This is the enumeration `close()` needs and `killpg` cannot give it.
+    A shell puts each background job in a new process group *inside* its
+    session, so the session is the only unit that means "everything this
+    terminal started".
+
+    Field 6 of /proc/<pid>/stat is the session id. Everything before it is
+    positional except `comm` (field 2), which is parenthesised and may
+    itself contain spaces and parentheses, so the split happens after the
+    LAST ')' — the same reading `supervisor.process_signature` does for
+    field 22.
+
+    Zombies (state Z) are skipped: an exited-but-unreaped process still
+    has a /proc entry carrying its session id, no signal can affect it,
+    and counting it as live would make the grace loop wait out its whole
+    deadline for nothing.
+
+    Returns an empty list where there is no /proc — callers must treat
+    that as "cannot tell", not as "nothing is running". Scanning every pid
+    is O(processes) per call and happens only while a session is closing;
+    a directory listing plus a small read per pid is cheap next to the
+    50ms sleep it sits between.
+    """
+    if not _HAS_PROC:
+        return []
+    members = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            stat_line = Path("/proc", entry, "stat").read_text()
+        except (OSError, UnicodeDecodeError):
+            # Gone between the listing and the read, or unreadable: either
+            # way it is not a process we can signal.
+            continue
+        _, _, rest = stat_line.rpartition(")")
+        fields = rest.split()
+        # state, ppid, pgrp, session — field 6 is the fourth of these.
+        if len(fields) < 4 or fields[0] == "Z":
+            continue
+        try:
+            if int(fields[3]) == sid:
+                members.append(int(entry))
+        except ValueError:
+            continue
+    return members
+
+
+def _signal_session(sid: int, sig: int) -> None:
+    """Signal every process in the session led by `sid`.
+
+    Where there is no /proc the session cannot be enumerated, and this
+    falls back to what this module used to do everywhere: signal the
+    leader's own process group. That fallback does NOT reach backgrounded
+    jobs — they live in sibling process groups — so on such a platform a
+    `sleep 60 &` started in the drawer outlives `eyeball serve`. Stated
+    rather than hidden; there is no /proc-free machine here to do better
+    against.
+    """
+    if not _HAS_PROC:
+        try:
+            os.killpg(sid, sig)
+        except OSError:
+            pass
+        return
+    for pid in session_members(sid):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            # Exited between the scan and the signal, or not ours to
+            # signal. Nothing to do either way.
+            pass
 
 
 def _set_winsize(fd: int, cols: int, rows: int) -> None:
@@ -122,6 +230,14 @@ class Session:
         # `_finish()` racing the one `close()` calls at its own end, and
         # an unawaited task besides. See `close()`.
         self._reaper: asyncio.Task[int | None] | None = None
+        # The last session scan taken while this child's pid was still
+        # unreaped, and therefore still unambiguously ours. See `_members`.
+        self._at_exit: set[int] | None = None
+        # Bytes accepted from a viewer that the pty could not take yet.
+        # See `write`: the master is non-blocking, so a full pty buffer
+        # comes back as a short write rather than parking the event loop.
+        self._outbuf = bytearray()
+        self._writing = False
         self._buffer = bytearray()
         self._log_fd = log_fd
         self._logged = 0
@@ -136,6 +252,12 @@ class Session:
     def _on_readable(self) -> None:
         try:
             chunk = os.read(self.master_fd, READ_CHUNK)
+        except BlockingIOError:
+            # The master is non-blocking now (see `write`), so a spurious
+            # readable callback comes back EAGAIN rather than blocking.
+            # It is emphatically NOT the EOF the branch below treats an
+            # OSError as: taking it for one would kill a live session.
+            return
         except OSError:
             # EIO on Linux once the last slave fd is gone: the child has
             # exited or closed its tty. Either way there is nothing more
@@ -233,7 +355,7 @@ class Session:
         # makes Claude, vim, and anything else TUI-shaped repaint in full, so
         # the first complete frame after a reattach is authoritative rather
         # than reconstructed.
-        if self.proc.poll() is None:
+        if self._poll() is None:
             try:
                 os.killpg(self.pid, signal.SIGWINCH)
             except OSError:
@@ -264,16 +386,92 @@ class Session:
         )
 
     def write(self, data: bytes) -> None:
-        # `master_fd < 0` means `_detach_reader` already ran — either the
-        # child exited on its own (`_on_readable`'s EOF path) or `close()`
-        # got there first. Either way there is no fd to write to, and a
-        # keystroke arriving after a shell exits on its own is the normal
-        # case, not a rare one: silently dropping it beats
-        # `OSError: [Errno 9] Bad file descriptor` reaching whatever
-        # websocket pump called this.
-        if self.master_fd < 0:
+        """Send keystrokes to the child. Never blocks the event loop.
+
+        The master is non-blocking (see `start_session`), because a
+        blocking one is a loaded gun: in RAW mode — Claude's TUI, vim,
+        less, the primary use case — a child that is not draining its pty
+        makes `os.write` block until it does. A 100 KB paste into a busy
+        TUI was measured parked past 40 seconds, and this is called from
+        the websocket handler, so that is the dashboard, the SSE stream,
+        service supervision and every other terminal session parked with
+        it. (In canonical mode Linux discards the overflow instead, which
+        is what made the old code look safe.)
+
+        Whatever the pty could not take is buffered and flushed by
+        `_on_writable` under `loop.add_writer`. Past `OUTBOUND_BUFFER_BYTES`
+        the excess is DROPPED with a log — the same discipline `_fan_out`
+        applies to a viewer that falls behind, and the honest one: keeping
+        it would mean one attached tab could grow the server's memory
+        without bound, and there is no back-pressure to apply to a human
+        holding down a key.
+
+        `master_fd < 0` means `_detach_reader` already ran — either the
+        child exited on its own (`_on_readable`'s EOF path) or `close()`
+        got there first. Either way there is no fd to write to, and a
+        keystroke arriving after a shell exits on its own is the normal
+        case, not a rare one: silently dropping it beats
+        `OSError: [Errno 9] Bad file descriptor` reaching whatever
+        websocket pump called this.
+        """
+        if self.master_fd < 0 or not data:
             return
-        os.write(self.master_fd, data)
+        if self._outbuf:
+            # Something is already queued, so this must queue behind it:
+            # writing now would reorder a paste against the keystroke that
+            # follows it.
+            self._enqueue(data)
+            return
+        try:
+            written = os.write(self.master_fd, data)
+        except BlockingIOError:
+            written = 0
+        except OSError:
+            # The child is gone (EIO) or the fd died under us. Same
+            # reasoning as the `master_fd < 0` guard above: a keystroke
+            # racing an exit is ordinary.
+            return
+        if written < len(data):
+            self._enqueue(data[written:])
+
+    def _enqueue(self, data: bytes) -> None:
+        room = OUTBOUND_BUFFER_BYTES - len(self._outbuf)
+        if len(data) > room:
+            logger.warning(
+                "terminal session %s: dropped %d bytes of input — the child "
+                "is not reading its pty and the outbound buffer is full",
+                self.id,
+                len(data) - max(room, 0),
+            )
+            data = data[:room] if room > 0 else b""
+            if not data:
+                return
+        self._outbuf += data
+        if not self._writing:
+            asyncio.get_running_loop().add_writer(self.master_fd, self._on_writable)
+            self._writing = True
+
+    def _on_writable(self) -> None:
+        try:
+            written = os.write(self.master_fd, self._outbuf)
+        except BlockingIOError:
+            return
+        except OSError:
+            # Nothing will ever drain this buffer now; holding it would
+            # only keep the writer registered against a dead fd.
+            self._outbuf.clear()
+            self._stop_writing()
+            return
+        del self._outbuf[:written]
+        if not self._outbuf:
+            self._stop_writing()
+
+    def _stop_writing(self) -> None:
+        if not self._writing:
+            return
+        self._writing = False
+        if self.master_fd >= 0:
+            asyncio.get_running_loop().remove_writer(self.master_fd)
 
     def set_winsize(self, cols: int, rows: int) -> None:
         # Same fd lifetime reasoning as `write`: a resize racing a natural
@@ -287,6 +485,11 @@ class Session:
     def _detach_reader(self) -> None:
         if self.master_fd < 0:
             return
+        # Before the close, not after: a writer left registered against a
+        # closed fd fires against whatever the kernel hands that fd number
+        # to next.
+        self._stop_writing()
+        self._outbuf.clear()
         asyncio.get_running_loop().remove_reader(self.master_fd)
         os.close(self.master_fd)
         self.master_fd = -1
@@ -312,7 +515,7 @@ class Session:
         """
         if self.exited.is_set():
             return self.exit_status
-        while self.proc.poll() is None:
+        while self._poll() is None:
             await asyncio.sleep(0.05)
         status = self.proc.returncode
         self.exit_status = status
@@ -322,13 +525,97 @@ class Session:
             client.alive = False
         return status
 
+    def _poll(self) -> int | None:
+        """`Popen.poll()`, but never without recording the session first.
+
+        The reap is what makes the child's pid recyclable, and after that
+        the session can no longer be scanned safely (see `_members`). So
+        every reap in this module goes through here, and the snapshot is
+        taken on the near side of it — otherwise an ordinary `attach()`,
+        which polls to decide whether to send SIGWINCH, could quietly
+        strand a backgrounded job that `close()` would then be unable to
+        find.
+        """
+        if self.proc.returncode is None:
+            self._at_exit = set(session_members(self.pid))
+        return self.proc.poll()
+
+    def _members(self) -> set[int]:
+        """The session's live members, as far as it is SAFE to know them.
+
+        Safe is the whole content of this method. A pid cannot be recycled
+        while it is unreaped, so while `proc.returncode` is None a scan of
+        the session is trustworthy and is remembered. Once the child has
+        been reaped the kernel may hand its pid to a stranger — and a
+        stranger that calls `setsid()` has a session id equal to its own
+        pid, which is indistinguishable from our leader to the scan. So
+        after the reap the scan is only ever used to NARROW what was seen
+        while the leader was alive, never to widen it, and the leader's own
+        pid is dropped outright. Signalling a stranger is the worst thing
+        this module could do; `supervisor.process_signature` guards the
+        same hazard for services.
+
+        What that costs, plainly: a process the session started AFTER its
+        leader was reaped is never signalled, because it was not in the
+        last trustworthy snapshot.
+        """
+        if self.proc.returncode is None:
+            return set(session_members(self.pid))
+        return ((self._at_exit or set()) & set(session_members(self.pid))) - {
+            self.pid
+        }
+
+    def _signal(self, sig: int) -> None:
+        if not _HAS_PROC:
+            # No /proc: `_signal_session`'s fallback is the leader's own
+            # process group, which reaches nothing the shell backgrounded.
+            # Skipped entirely once the child is reaped — its pid is then
+            # free for reuse, and `killpg` on a recycled pid would signal
+            # a stranger's whole group.
+            if self.proc.returncode is None:
+                _signal_session(self.pid, sig)
+            return
+        for pid in self._members():
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                # Exited between the scan and the signal, or not ours to
+                # signal. Nothing to do either way.
+                pass
+
+    def _still_running(self) -> bool:
+        """Is anything this terminal started still alive?
+
+        Two questions, because either one alone is a lie. `proc.poll()`
+        misses a shell that exited leaving `sleep 60 &` behind; the session
+        scan misses nothing on Linux but answers an empty set on a platform
+        with no /proc, where the shell's own exit status is all there is to
+        go on.
+        """
+        return self._poll() is None or bool(self._members())
+
     async def close(self, grace: float = KILL_GRACE_SECONDS) -> int | None:
-        """SIGHUP the group, then SIGKILL whatever is still there after `grace` seconds.
+        """SIGHUP the session, then SIGKILL whatever is still there after `grace` seconds.
+
+        The SESSION, not the process group: `os.login_tty` made the child a
+        session leader (so its sid is its pid), and a shell puts every
+        background job in a sibling process group inside that session, which
+        `killpg` never reaches. See `_signal_session` for what that costs
+        where there is no /proc.
 
         SIGHUP rather than SIGTERM because that is what a closing terminal
         sends, and interactive shells know what it means. `grace` defaults
         to `KILL_GRACE_SECONDS` and exists mainly so a test can exercise the
         SIGKILL branch without an actual multi-second wait.
+
+        Signalling is NOT gated on `self.proc.poll() is None` any more. A
+        shell can exit while a descendant still holds the pty slave open —
+        no EOF ever arrives on the master, so `_on_readable` never fires
+        and `_finish()` never runs — and the gate meant such a session was
+        closed by sending no signal at all, leaving the descendant running.
+        The `_finish()` at the end is what makes that session observable:
+        it reads the status `proc.poll()` already has, so a session whose
+        shell died behind a held slave stops being reported live.
 
         Settles `self._reaper` — cancels it and awaits it — before doing
         anything else. That task may already be running `_finish()` for a
@@ -344,20 +631,13 @@ class Session:
             except asyncio.CancelledError:
                 pass
         self._detach_reader()
-        if self.proc.poll() is None:
-            try:
-                os.killpg(self.pid, signal.SIGHUP)
-            except OSError:
-                pass
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + grace
-            while self.proc.poll() is None and loop.time() < deadline:
-                await asyncio.sleep(0.05)
-            if self.proc.poll() is None:
-                try:
-                    os.killpg(self.pid, signal.SIGKILL)
-                except OSError:
-                    pass
+        self._signal(signal.SIGHUP)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + grace
+        while self._still_running() and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+        if self._still_running():
+            self._signal(signal.SIGKILL)
         return await self._finish()
 
 
@@ -391,6 +671,12 @@ def start_session(
             # close both fds the same as a Popen failure does, not leak
             # them.
             _set_winsize(master, cols, rows)
+            # The master, and only the master: the slave keeps its
+            # blocking flags, which is what the child expects of its own
+            # stdin/stdout. Non-blocking here is what stops `Session.write`
+            # parking the whole event loop on a child that is not draining
+            # its pty — see `Session.write` for the measurement.
+            os.set_blocking(master, False)
             proc = subprocess.Popen(
                 argv,
                 cwd=str(cwd),
@@ -463,7 +749,9 @@ class Registry:
     Sessions outlive the browser tab on purpose — that is what makes a
     Claude run started on a phone still there from a laptop. They do NOT
     outlive `eyeball serve`, and because each child is a session leader in
-    its own process group, nothing but `close_all` makes that true.
+    its own process group, nothing but `close_all` makes that true. What
+    `close_all` kills is the whole session, background jobs included; the
+    module docstring lists the cases that still escape it.
     """
 
     def __init__(
@@ -526,18 +814,27 @@ class Registry:
     async def close_all(self) -> None:
         """Ask every session to close, and let one failure not spare the rest.
 
+        Concurrently, because the graces have to overlap: `close()` waits
+        up to `KILL_GRACE_SECONDS` for a stubborn shell, and four of those
+        in sequence is twenty seconds of an unresponsive Ctrl+C — long
+        enough to invite the second Ctrl+C that `cli.py` catches, which
+        skips the ASGI lifespan and therefore skips this entirely. Run
+        together, the whole shutdown costs one grace.
+
         Sessions are popped out up front so a session that raises is still
         gone from `self._sessions` — nothing will ever retry it. That is
-        why each `close()` gets its own `try`: without it, one unexpected
-        `OSError` (or a reaper/`_finish()` race) would abort the loop and
-        leave every later session, already forgotten by the registry, as a
-        permanently orphaned live child. This does NOT guarantee the child
-        actually died — `close()` itself already tolerates a process that
-        won't go away — it only guarantees every session was asked.
+        why every `close()` is shielded by its own wrapper: without it, one
+        unexpected `OSError` (or a reaper/`_finish()` race) would abort the
+        gather and leave every later session, already forgotten by the
+        registry, as a permanently orphaned live child. This does NOT
+        guarantee the child actually died — `close()` itself already
+        tolerates a process that won't go away — it only guarantees every
+        session was asked.
         """
         sessions = list(self._sessions.values())
         self._sessions.clear()
-        for session in sessions:
+
+        async def close_one(session: Session) -> None:
             try:
                 await session.close()
             except Exception:
@@ -546,6 +843,15 @@ class Registry:
                     "still be running",
                     session.id,
                 )
+
+        # `return_exceptions=True` is belt-and-braces on top of the try
+        # above: a `BaseException` (a cancellation arriving mid-shutdown)
+        # is not caught there, and must still not stop the siblings from
+        # being awaited.
+        await asyncio.gather(
+            *(close_one(session) for session in sessions),
+            return_exceptions=True,
+        )
 
     async def reap(self) -> None:
         """Drop sessions nothing is holding open.
