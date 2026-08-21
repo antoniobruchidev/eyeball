@@ -975,6 +975,17 @@ def create_app(
             client = session.attach(80, 24)
             session.apply_client_size()
 
+            # Set by whichever of `pump_out` / `wait_for_exit` closes the
+            # socket first, and checked by the other before it tries to.
+            # The two close for unrelated reasons (this viewer fell
+            # behind vs. the shell ended) and must not both act: a
+            # second `send`/`close` on an already-closed socket raises
+            # `RuntimeError`, which neither side recovers from. Reading
+            # and setting this never straddles an `await`, so plain
+            # cooperative scheduling — not a lock — is what keeps it
+            # race-free.
+            socket_closed = False
+
             async def pump_out():
                 """Forward pty output to the browser.
 
@@ -995,20 +1006,30 @@ def create_app(
                 `wait_for_exit` blocked on `join()` forever.
 
                 `None` is the eviction sentinel (see `Client` in
-                terminal.py), not a frame: `_fan_out` queues it only when
-                this client has already been dropped for falling behind,
-                and it exists solely to wake a `get()` that would
-                otherwise never see another item. Passing it to
-                `send_bytes` would raise, so it stops the pump instead.
-                A natural session exit does NOT queue that sentinel — in
-                that case this loop is left parked on an empty queue on
-                purpose, and it is the `outbound.cancel()` in the
-                `finally` below that releases it.
+                terminal.py): `_fan_out` queues it, and ONLY it queues
+                it, the moment this client is dropped for falling
+                behind — a natural session exit never does. So reaching
+                this point always means this viewer was evicted, never
+                that the session ended, and the socket is closed here
+                with 1013 (Try Again Later) rather than left open with a
+                dead pump behind it: silence with no producer is worse
+                for a feature whose point is staying attached from
+                across a tunnel than a visible drop the browser can
+                react to by reattaching, which 1013 says is exactly the
+                right move (the shell is still alive; this is only a
+                slow viewer being cut loose). That is also why it is a
+                different code from `wait_for_exit`'s close below — the
+                browser must be able to tell "reattach" from "it's
+                gone."
                 """
                 while True:
                     chunk = await client.queue.get()
                     if chunk is None:
                         client.queue.task_done()
+                        nonlocal socket_closed
+                        if not socket_closed:
+                            socket_closed = True
+                            await socket.close(code=1013)
                         break
                     await socket.send_bytes(chunk)
                     client.queue.task_done()
@@ -1026,13 +1047,21 @@ def create_app(
                 # this queue) once `exited` is set — there is no race to
                 # lose.
                 await client.queue.join()
+                nonlocal socket_closed
+                if socket_closed:
+                    # This client was already evicted (see `pump_out`)
+                    # and its socket closed with 1013 before the session
+                    # went on to exit on its own; nothing left to say.
+                    return
+                socket_closed = True
                 await socket.send_text(
                     json.dumps({"exit": {"status": session.exit_status}})
                 )
                 # A browser that never notices the exit frame would
                 # otherwise leave this handler — and this client's
                 # fan-out membership — alive behind a dead process
-                # forever.
+                # forever. Default close code (1000): the session ended
+                # on its own, unlike `pump_out`'s 1013 above.
                 await socket.close()
 
             outbound = asyncio.create_task(pump_out())

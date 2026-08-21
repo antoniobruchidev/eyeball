@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from eyeball import api, config, store
+from eyeball import terminal as terminal_mod
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 
@@ -217,3 +218,42 @@ def test_malformed_frames_are_ignored_and_the_connection_stays_usable(client):
         socket.send_text("not json at all")
         socket.send_bytes(b"echo still-alive\n")
         assert b"still-alive" in _read_until(socket, b"still-alive")
+
+
+def test_eviction_closes_the_socket_and_the_session_survives(client):
+    # A slow viewer must not be left attached to a dead `pump_out`
+    # forever (the socket would just go silent with no indication
+    # anything happened). Nothing in the TestClient harness can actually
+    # reproduce a slow *reader* — its outbound transport is an unbounded
+    # in-memory stream, so `pump_out` never blocks on `send_bytes` no
+    # matter how much this test declines to `receive()` — so eviction is
+    # driven by hand through the real `_fan_out`, the same way
+    # `tests/test_terminal.py::test_a_client_that_never_drains_is_evicted`
+    # does: `CLIENT_QUEUE_FRAMES + 1` calls deterministically cross the
+    # cap on the last one, since the queue starts with nothing buffered
+    # to seed it. `socket.portal.call(...)` runs that loop on the
+    # server's own event loop rather than the test thread — required for
+    # touching a `Session` that `pump_out` is concurrently reading from —
+    # and, having no `await` inside it, runs atomically: `pump_out`
+    # cannot interleave and drain anything mid-loop.
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    session = client.app.state.terminals.get(session_id)
+    with pytest.raises(WebSocketDisconnect) as caught:
+        with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+
+            async def _evict():
+                for _ in range(terminal_mod.CLIENT_QUEUE_FRAMES + 1):
+                    session._fan_out(b"x")
+
+            socket.portal.call(_evict)
+            # Drain the backlog `pump_out` is still flushing; the close
+            # frame is whatever arrives once it runs out.
+            for _ in range(terminal_mod.CLIENT_QUEUE_FRAMES + 10):
+                socket.receive_bytes()
+            raise AssertionError("socket never closed after eviction")
+    assert caught.value.code == 1013
+    # Eviction drops this viewer, not the shell: the session — and its
+    # child — must still be alive and trackable afterwards.
+    assert session.exit_status is None
+    assert client.app.state.terminals.get(session_id) is session
