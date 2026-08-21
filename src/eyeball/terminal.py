@@ -115,12 +115,16 @@ def session_members(sid: int) -> list[int]:
 
     The cost, measured rather than assumed: one scan is ~8ms with 740
     processes on the machine this was written on, and the loops that call
-    it tick every 50ms. That is only ever paid while a session is being
-    closed or reaped — never on the request path, never per keystroke —
-    and the worst case is a shell that ignores SIGHUP for the whole grace,
-    which spends roughly a sixth of that window scanning. Named here as a
-    known, unpaid cost, the same way `supervisor._HAS_PROC` names the
-    `ps` forks it cannot avoid on macOS.
+    it tick every 50ms while a session is being closed or reaped, with the
+    worst case a shell that ignores SIGHUP for the whole grace, spending
+    roughly a sixth of that window scanning. It is also on the request
+    path: `attach()` calls `_poll()`, which scans whenever the child is
+    still alive, and that scan runs synchronously on the event loop —
+    measured at ~8.5ms of blocked loop per websocket attach. Not per
+    keystroke, but not the never-on-the-request-path cost it might look
+    like from `close()`'s use of it alone. Named here as a known, unpaid
+    cost, the same way `supervisor._HAS_PROC` names the `ps` forks it
+    cannot avoid on macOS.
     """
     if not _HAS_PROC:
         return []
@@ -154,27 +158,18 @@ def session_members(sid: int) -> list[int]:
 def _signal_session(sid: int, sig: int) -> None:
     """Signal every process in the session led by `sid`.
 
-    Where there is no /proc the session cannot be enumerated, and this
-    falls back to what this module used to do everywhere: signal the
-    leader's own process group. That fallback does NOT reach backgrounded
-    jobs — they live in sibling process groups — so on such a platform a
-    `sleep 60 &` started in the drawer outlives `eyeball serve`. Stated
-    rather than hidden; there is no /proc-free machine here to do better
-    against.
+    Only ever called where there is no /proc — `_signal` below handles the
+    /proc case itself, scanning via `session_members` directly — so this
+    is unconditionally the /proc-free fallback: signal the leader's own
+    process group. That does NOT reach backgrounded jobs — they live in
+    sibling process groups — so on such a platform a `sleep 60 &` started
+    in the drawer outlives `eyeball serve`. Stated rather than hidden;
+    there is no /proc-free machine here to do better against.
     """
-    if not _HAS_PROC:
-        try:
-            os.killpg(sid, sig)
-        except OSError:
-            pass
-        return
-    for pid in session_members(sid):
-        try:
-            os.kill(pid, sig)
-        except OSError:
-            # Exited between the scan and the signal, or not ours to
-            # signal. Nothing to do either way.
-            pass
+    try:
+        os.killpg(sid, sig)
+    except OSError:
+        pass
 
 
 def _set_winsize(fd: int, cols: int, rows: int) -> None:

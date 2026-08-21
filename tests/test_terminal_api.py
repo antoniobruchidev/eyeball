@@ -366,14 +366,43 @@ def test_an_unparseable_resize_is_dropped_rather_than_clamped(client):
     session_id = client.post("/api/terminal/sessions").json()["id"]
     ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
     with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+
+        async def _read_until_or_timeout(needle: bytes, timeout: float = 3.0) -> bytes:
+            """Like `_read_until`, but a needle that never arrives fails
+            loudly instead of hanging.
+
+            `_read_until` bounds its own iteration count, but each
+            iteration calls `socket.receive()`, which blocks on an
+            unbounded anyio memory-stream read with no timeout of its
+            own. Against pre-fix code — where a garbage resize silently
+            reflowed the pty to 2x2 instead of leaving it alone — `stty
+            size` never prints "25 90" again, and this test hung until
+            something outside pytest killed it, rather than reporting the
+            regression. Same fix as `_drain_until_close` above:
+            `asyncio.timeout` turns the hang into one named assertion.
+            """
+            seen = bytearray()
+            try:
+                async with asyncio.timeout(timeout):
+                    while True:
+                        message = await socket._send_rx.receive()
+                        if message.get("bytes") is not None:
+                            seen += message["bytes"]
+                            if needle in seen:
+                                return bytes(seen)
+            except TimeoutError:
+                raise AssertionError(
+                    f"never saw {needle!r}; saw {bytes(seen)!r}"
+                ) from None
+
         socket.send_text(json.dumps({"resize": {"cols": 90, "rows": 25}}))
         socket.send_bytes(b"stty size\n")
-        assert b"25 90" in _read_until(socket, b"25 90")
+        assert b"25 90" in socket.portal.call(_read_until_or_timeout, b"25 90")
         socket.send_text(json.dumps({"resize": {"cols": "abc", "rows": "abc"}}))
         socket.send_bytes(b"stty size\n")
         # Unchanged: the frame was dropped whole, not read as "the
         # smallest terminal you can make".
-        assert b"25 90" in _read_until(socket, b"25 90")
+        assert b"25 90" in socket.portal.call(_read_until_or_timeout, b"25 90")
 
 
 def test_malformed_frames_are_ignored_and_the_connection_stays_usable(client):
