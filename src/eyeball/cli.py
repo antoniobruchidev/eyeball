@@ -207,6 +207,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
         screener=screener,
         remote_token=remote_token,
         terminal=args.terminal,
+        # What the Host allowlist counts as ours, and only consulted with
+        # --terminal on. See api._HostGuardMiddleware.
+        bind_host=args.host,
     )
     dashboard = uvicorn.Server(
         uvicorn.Config(
@@ -421,6 +424,28 @@ def cmd_serve(args: argparse.Namespace) -> int:
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
+        # The backstop for every path that never reaches the ASGI
+        # lifespan: a second Ctrl+C (caught above, which returns before
+        # uvicorn's shutdown finishes), a bind failure, a crash in
+        # run_both. A terminal session is a shell on this machine, so
+        # "usually closed" is not good enough — and close_all is a no-op
+        # when the lifespan already ran, because it empties the registry.
+        # A fresh loop, because the one run_both used is closed by now:
+        # nothing in close() needs the old loop, and remove_reader on a
+        # loop that never added the fd is a no-op, not an error.
+        registry = getattr(dashboard_app.state, "terminals", None)
+        if registry is not None:
+            try:
+                asyncio.run(registry.close_all())
+            except Exception:
+                # Best-effort by definition: this runs while the process
+                # is already leaving, and a failure here must not replace
+                # the exit code or the message already printed.
+                print(
+                    "eyeball could not confirm every terminal session was "
+                    "closed; check for stray shells.",
+                    file=sys.stderr,
+                )
         if window is not None:
             window.close()
         # adopt() re-verifies every recorded pid, so this reports what is
