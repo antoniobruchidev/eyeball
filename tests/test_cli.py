@@ -805,13 +805,8 @@ def test_terminal_flag_is_wired_to_create_app(tmp_path, monkeypatch):
 
     captured_kwargs = {}
 
-    def _capture_create_app(eyeball_dir, **kwargs):
-        captured_kwargs.update(kwargs)
-        # Return the real app so cmd_serve can continue
-        return api_mod.create_app.__wrapped__(eyeball_dir, **kwargs)
-
-    # Monkeypatch: we need to call the real create_app but capture kwargs
-    # Store the original to use in the wrapper
+    # The real create_app, called through a wrapper that records what
+    # cmd_serve passed it.
     original_create_app = api_mod.create_app
 
     def _wrapped_create_app(eyeball_dir, **kwargs):
@@ -827,7 +822,7 @@ def test_terminal_flag_is_wired_to_create_app(tmp_path, monkeypatch):
     blocker1.listen(1)
     port1 = blocker1.getsockname()[1]
     try:
-        rc = cli.main(_serve_args("--port", str(port1)))
+        cli.main(_serve_args("--port", str(port1)))
     except SystemExit:
         pass
     finally:
@@ -841,7 +836,7 @@ def test_terminal_flag_is_wired_to_create_app(tmp_path, monkeypatch):
     blocker2.listen(1)
     port2 = blocker2.getsockname()[1]
     try:
-        rc = cli.main(_serve_args("--port", str(port2), "--terminal"))
+        cli.main(_serve_args("--port", str(port2), "--terminal"))
     except SystemExit:
         pass
     finally:

@@ -334,6 +334,16 @@ Four honesty notes, worth reading before you point this at a real network:
   `tailscale funnel` must never be pointed at this port: `serve` keeps
   traffic inside the tailnet, `funnel` puts it on the public internet with
   the token as the only lock left.
+- Also with `--terminal`, eyeball checks the `Host` header and refuses a
+  name it does not serve under. That is the only defence there is against
+  DNS rebinding — a page you visit pointing its own domain at this
+  machine, which the browser then treats as same-origin with eyeball —
+  and against a shell that is remote code execution rather than a nosy
+  read of a task list. The practical consequence: reach a remote
+  `--terminal` dashboard by IP (`http://100.x.y.z:7317`), not by a
+  MagicDNS or other DNS name, because no allowlist can tell such a name
+  from an attacker's. Loopback names and the host you bound to are
+  always accepted.
 
 ## The terminal
 
@@ -353,7 +363,9 @@ common case, not a limit, and the sizing rule works the same over any
 number of clients, reflowing the largest view down to the smallest rather
 than wrapping unreadably on the smallest. A resize message outside sane
 bounds is clamped, not rejected, so a stray value from the browser can't
-crash the pty.
+crash the pty; one that isn't a number at all is dropped whole rather
+than read as a request for the smallest terminal there is, since one
+client's size is every attached client's size.
 
 A viewer that stops draining its output — a tab backgrounded on a slow
 connection, say — is dropped rather than allowed to stall the pty for
@@ -374,7 +386,23 @@ Sessions do not outlive `eyeball serve`: stopping eyeball sends SIGHUP to
 every session — what a closing terminal sends, and what an interactive shell
 already knows how to handle — then SIGKILLs whatever is left five seconds
 later, the same grace-then-SIGKILL shape the services eyeball supervises get,
-though those start with SIGTERM instead.
+though those start with SIGTERM instead. Every session closes at once rather
+than one after another, so four stubborn shells cost one five-second grace
+and not twenty.
+
+"Every session" means the whole terminal session, not just the shell:
+`sleep 60 &` and anything else you backgrounded goes with it, because a
+shell puts each background job in its own process group and signalling the
+shell's group alone would have left them running under init. Three things
+this does not cover, and they are worth knowing:
+
+- a `SIGKILL`ed `eyeball serve` runs no cleanup at all and orphans
+  everything, sessions and background jobs alike;
+- on a system with no `/proc` — macOS — the session cannot be enumerated,
+  so the shell dies and its background jobs do not;
+- a process that has deliberately left the session (`setsid`, `nohup`
+  patterns, a daemon that daemonises properly) is no longer part of it,
+  and eyeball does not chase it.
 
 At most four sessions exist at once. A fifth open attempt is refused,
 409, with the message the drawer shows verbatim: "4 terminal sessions are
