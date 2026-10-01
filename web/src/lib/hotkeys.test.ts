@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isTypingTarget } from './hotkeys'
+import { TERMINAL_CLASS, isTypingTarget } from './hotkeys'
 
 function element(tag: string, parentClass?: string): HTMLElement {
   const node = document.createElement(tag)
@@ -17,8 +17,9 @@ describe('isTypingTarget', () => {
     expect(isTypingTarget(element('textarea'))).toBe(true)
   })
 
-  it('is true for anything inside the terminal drawer', () => {
-    expect(isTypingTarget(element('div', 'terminal-drawer'))).toBe(true)
+  it('is true for anything inside the terminal panel, tabs included', () => {
+    expect(TERMINAL_CLASS).toBe('terminal-panel')
+    expect(isTypingTarget(element('button', TERMINAL_CLASS))).toBe(true)
   })
 
   it('is false for the page at large', () => {

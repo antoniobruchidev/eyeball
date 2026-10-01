@@ -6,6 +6,7 @@ import {
   closeSession, debounce, decodeDown, encodeResize, listSessions,
   openSession, openSocket, sendIfOpen, ticketFor,
 } from '../lib/terminal'
+import { TERMINAL_CLASS } from '../lib/hotkeys'
 import type { TerminalSession } from '../types'
 
 const PHONE_WIDTH = 700
@@ -215,7 +216,7 @@ export function TerminalPanel({ fontSize }: { fontSize: number }) {
   const send = (data: string) => sendIfOpen(socketRef.current, new TextEncoder().encode(data))
 
   return (
-    <section className="terminal-panel">
+    <section className={TERMINAL_CLASS}>
       <div className="terminal-bar">
         {sessions.filter(s => !s.exited).map(session => (
           <button
