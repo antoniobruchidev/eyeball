@@ -36,10 +36,12 @@ fit at scale 1.
   `feature`. The screening in-flight hourglass and the failed styling stay
   on the check.
 - **Expansion.**
-  - The page holding the selected check is always expanded. That covers
-    the auto-selection on load, a selection after a verdict, and `j`/`k`.
-  - Clicking a page row toggles it. Expansion state is per zone and
-    in-memory only.
+  - When the selection lands on a check, that check's page expands. That
+    covers the auto-selection on load, a selection after a verdict, and
+    `j`/`k`.
+  - Clicking a page row toggles it, including the selected check's page,
+    so a click never appears to do nothing. Expansion state is per zone
+    and in-memory only.
 - **Screening selection.** In "Needs your eyes", each check keeps its
   checkbox, and the zone's select-all checkbox stays. A page row also gets
   a checkbox:
@@ -146,7 +148,7 @@ next time `eyeball init` runs there.
   - Page grouping: exact-path grouping, a preview is its own row, counts,
     and order.
   - Display order for `j`/`k`.
-  - The page holding the selected check is expanded.
+  - The selected check's page expands when the selection lands on it, and it can still be collapsed.
   - The page-row checkbox selects and deselects its pending checks, and
     shows the checked state.
   - Pane: screening above the verdict when present; status-aware labels;
