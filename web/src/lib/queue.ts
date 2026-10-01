@@ -77,6 +77,13 @@ export function hasPreview(task: Task): boolean {
   return task.previews.length > 0
 }
 
+/** Counts for the dock chips. Pending only: a failed task is waiting on the
+ * agent, not on the human, so it is not on their to-do. */
+export function dockBadges(tasks: Task[]): { queue: number; preview: number } {
+  const pending = tasks.filter(t => t.status === 'pending')
+  return { queue: pending.length, preview: pending.filter(hasPreview).length }
+}
+
 /** Get the highest version number from a task's previews, or null if none. */
 export function latestVersion(task: Task): number | null {
   if (!task.previews.length) return null

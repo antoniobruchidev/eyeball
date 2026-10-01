@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { docSrc, frameSrc, groupByFeature, hasPreview, latestVersion, nextSelection, partition, search } from './queue'
+import { dockBadges, docSrc, frameSrc, groupByFeature, hasPreview, latestVersion, nextSelection, partition, search } from './queue'
 import type { Config, Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
@@ -194,5 +194,21 @@ describe('hasPreview / latestVersion', () => {
 
   it('reports null when there are no previews', () => {
     expect(latestVersion(mk(1))).toBeNull()
+  })
+})
+
+describe('dockBadges', () => {
+  it('counts only pending tasks, and pending previews separately', () => {
+    const tasks = [
+      withPreviews(1, [1]),
+      mk(2),
+      { ...withPreviews(3, [1]), status: 'failed' as const },
+      { ...withPreviews(4, [1]), status: 'passed' as const },
+    ]
+    expect(dockBadges(tasks)).toEqual({ queue: 2, preview: 1 })
+  })
+
+  it('is zero for an empty queue', () => {
+    expect(dockBadges([])).toEqual({ queue: 0, preview: 0 })
   })
 })
