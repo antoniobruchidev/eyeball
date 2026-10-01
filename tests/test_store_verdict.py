@@ -74,3 +74,24 @@ def test_fail_note_is_stripped_of_surrounding_whitespace(conn, task):
         actor="human",
     )
     assert out["note"] == "badge only updates after refresh"
+
+
+def test_pass_keeps_the_humans_note(conn, task):
+    out = store.set_verdict(
+        conn, task["id"], "pass", note="  fine, spacing a bit tight  ", actor="human"
+    )
+    assert out["status"] == store.PASSED
+    assert out["note"] == "fine, spacing a bit tight"
+
+
+def test_a_pass_note_replaces_the_failure_note(conn, task):
+    store.set_verdict(conn, task["id"], "fail", note="broken", actor="human")
+    out = store.set_verdict(conn, task["id"], "pass", note="fixed now", actor="human")
+    assert out["note"] == "fixed now"
+
+
+@pytest.mark.parametrize("note", [None, "", "   "])
+def test_a_pass_without_a_real_note_stores_none(conn, task, note):
+    store.set_verdict(conn, task["id"], "fail", note="broken", actor="human")
+    out = store.set_verdict(conn, task["id"], "pass", note=note, actor="human")
+    assert out["note"] is None

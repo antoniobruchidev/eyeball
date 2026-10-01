@@ -52,6 +52,15 @@ def test_pass_verdict(client, task):
     assert r.json()["status"] == "passed"
 
 
+def test_pass_verdict_keeps_its_note(client, task):
+    r = client.post(
+        f"/api/tasks/{task['id']}/verdict",
+        json={"verdict": "pass", "note": "looks right, spacing a bit tight"},
+    )
+    assert r.status_code == 200
+    assert r.json()["note"] == "looks right, spacing a bit tight"
+
+
 def test_fail_verdict_records_note(client, task):
     r = client.post(
         f"/api/tasks/{task['id']}/verdict",

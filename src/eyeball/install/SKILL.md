@@ -104,7 +104,15 @@ in under thirty seconds, without reading your code.
   `what_to_check`.
 - `files` lists the repo-relative files the task covers. This is what makes
   the codebase searchable later.
-- `feature` groups related tasks so they can be burned down together.
+- **One page per task.** A change that affects three pages is three tasks,
+  even when the claim is the same. The dashboard groups the queue by page,
+  so the human works through each page's checks together, with one Open
+  link per check.
+- `feature` ties related tasks together, across pages too. Never fold
+  several pages into one task to keep them together; that is what
+  `feature` is for.
+- Write `what_to_check` for someone reading it cold, who has not seen this
+  conversation: no shorthand, and spell out the steps to reach the state.
 - Prefer several small tasks over one compound one. A task with "and" in it
   usually wants to be two.
 - `what_to_check` is read by two audiences: the human, and the automated
@@ -270,6 +278,9 @@ Call `list_eyeballs` with no arguments. Failed tasks come first, and each
 one is already a scoped bug report: a page, an expectation, and a note
 saying what actually happened. Start there rather than asking the user to
 re-explain.
+
+A passed task can carry a note too: a remark the human left while passing
+it. It is worth reading, but it is not a bug report.
 
 After you fix a failure, call `reopen_eyeball(id, reason)` — do not file a
 new task. Reopening keeps the history of what was wrong attached to the

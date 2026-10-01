@@ -383,7 +383,11 @@ def set_verdict(
             )
         new_status, new_note = FAILED, note.strip()
     else:
-        new_status, new_note = PASSED, None
+        # The latest verdict's note, whichever verdict it was: a pass may
+        # carry a remark for the agent. Empty means none, so a pass with
+        # nothing to say still clears a stale failure reason.
+        remark = note.strip() if isinstance(note, str) else ""
+        new_status, new_note = PASSED, (remark or None)
 
     with _writing(conn):
         current = get_task(conn, task_id)
