@@ -9,6 +9,8 @@ interface Props {
   /** CSS zoom for the content. Omitted for content that must not be
    * scaled: the page under review, and xterm, which measures its own cells. */
   zoom?: number
+  /** Docked: still mounted so its state survives, but not drawn. */
+  hidden?: boolean
   bounds: () => Bounds
   onFocus: () => void
   onClose: () => void
@@ -20,7 +22,7 @@ interface Props {
 }
 
 export function FloatingWindow({
-  title, rect, z, zoom, bounds, onFocus, onClose, onRect, onGesture, children,
+  title, rect, z, zoom, hidden, bounds, onFocus, onClose, onRect, onGesture, children,
 }: Props) {
   const start = (edge: Edge, event: ReactPointerEvent) => {
     if (event.button !== 0) return
@@ -45,7 +47,10 @@ export function FloatingWindow({
     <section
       className="window"
       aria-label={title}
-      style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h, zIndex: z }}
+      style={{
+        left: rect.x, top: rect.y, width: rect.w, height: rect.h, zIndex: z,
+        display: hidden ? 'none' : undefined,
+      }}
       onPointerDownCapture={onFocus}
     >
       <header className="window-bar" onPointerDown={e => start('move', e)}>

@@ -58,3 +58,13 @@ describe('FloatingWindow', () => {
     expect(p.onGesture).toHaveBeenLastCalledWith(false)
   })
 })
+
+describe('FloatingWindow when docked', () => {
+  it('keeps its content mounted but out of sight', () => {
+    const html = renderToStaticMarkup(
+      <FloatingWindow {...props({ hidden: true })}><textarea defaultValue="draft" /></FloatingWindow>,
+    )
+    expect(html).toContain('display:none')
+    expect(html).toContain('draft')
+  })
+})

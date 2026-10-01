@@ -19,7 +19,7 @@ import type { Flash, FlashKind } from './lib/flash'
 import { isTypingTarget } from './lib/hotkeys'
 import { dockBadges, frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import { useWindowLayout } from './lib/useWindowLayout'
-import { PANEL_TITLES, contentScale, zIndexOf } from './lib/windows'
+import { PANEL_TITLES, clampRect, contentScale, zIndexOf } from './lib/windows'
 import type { PanelId } from './lib/windows'
 import { applyNoteIntent, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
@@ -309,9 +309,9 @@ export default function App() {
   const badges = dockBadges(tasks)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
-  const shown = visiblePanels(windows.layout.open, {
-    hasPreview: selectedHasPreview, terminal: terminalOn,
-  })
+  const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
+  const rendered = visiblePanels(windows.mounted, ctx)
+  const shown = visiblePanels(windows.layout.open, ctx)
 
   const dockItems: DockItem[] = [
     { id: 'queue' as const, badge: badges.queue },
@@ -404,9 +404,12 @@ export default function App() {
         {shown.length === 0 && (
           <p className="canvas-hint">Nothing open — pick a panel from the dock below.</p>
         )}
-        {shown.map(id => {
-          const rect = windows.layout.rects[id]
-          if (!rect) return null
+        {rendered.map(id => {
+          const stored = windows.layout.rects[id]
+          if (!stored) return null
+          // Clamped where it is drawn, never where it is stored: see
+          // useWindowLayout for why a browser resize must not rewrite it.
+          const rect = clampRect(stored, windows.canvas)
           const scale = contentScale(rect, id)
           return (
             <FloatingWindow
@@ -415,6 +418,7 @@ export default function App() {
               rect={rect}
               z={zIndexOf(windows.layout, id)}
               zoom={zooms(id) ? scale : undefined}
+              hidden={!shown.includes(id)}
               bounds={windows.bounds}
               onFocus={() => windows.focus(id)}
               onClose={() => windows.close(id)}

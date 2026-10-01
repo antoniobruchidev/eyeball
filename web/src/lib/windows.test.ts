@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   BASE_SIZE, EMPTY_LAYOUT, MIN_H, MIN_W, PANELS, TITLE_H, GRAB,
-  clampAll, clampRect, closePanel, contentScale, defaultRect, dragRect,
+  clampRect, closePanel, contentScale, defaultRect, dragRect,
   focusPanel, openPanel, readLayout, setRect, writeLayout, zIndexOf,
 } from './windows'
 
@@ -86,12 +86,6 @@ describe('open / close / focus', () => {
     l = openPanel(l, 'services', B)
     l = focusPanel(l, 'queue')
     expect(zIndexOf(l, 'queue')).toBeGreaterThan(zIndexOf(l, 'services'))
-  })
-
-  it('clampAll pulls every stored rect back into a smaller canvas', () => {
-    const l = setRect(EMPTY_LAYOUT, 'terminal', { x: 1500, y: 850, w: 900, h: 320 })
-    const small = { w: 800, h: 600 }
-    expect(clampAll(l, small).rects.terminal).toEqual(clampRect(l.rects.terminal!, small))
   })
 })
 

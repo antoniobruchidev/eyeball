@@ -198,6 +198,10 @@ export function TerminalPanel({ fontSize }: { fontSize: number }) {
       sendIfOpen(socketRef.current, encodeResize(cols, rows))
     }, 100)
     const refit = () => {
+      // Docked windows stay mounted with display:none, which the observer
+      // reports as a zero-size box. Fitting to that would shrink the live
+      // pty under whatever is running in it.
+      if (host.clientWidth === 0 || host.clientHeight === 0) return
       fitRef.current?.fit()
       send(term.cols, term.rows)
     }

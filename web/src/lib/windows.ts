@@ -78,15 +78,6 @@ export function clampRect(r: Rect, b: Bounds): Rect {
   }
 }
 
-export function clampAll(l: Layout, b: Bounds): Layout {
-  const rects: Layout['rects'] = {}
-  for (const id of PANELS) {
-    const r = l.rects[id]
-    if (r) rects[id] = clampRect(r, b)
-  }
-  return { ...l, rects }
-}
-
 /** The rect after dragging `edge` by (dx, dy) from `start`. A west or north
  * edge that hits the minimum stops there instead of pushing the window. */
 export function dragRect(start: Rect, edge: Edge, dx: number, dy: number): Rect {
