@@ -1,0 +1,33 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { Dock } from './Dock'
+
+describe('Dock', () => {
+  it('shows a badge only when there is something to do', () => {
+    render(<Dock
+      items={[{ id: 'queue', title: 'Queue', badge: 3 }, { id: 'preview', title: 'Preview', badge: 0 }]}
+      open={[]} onActivate={() => {}}
+    />)
+    expect(screen.getByRole('button', { name: /Queue/ }).textContent).toContain('3')
+    expect(screen.getByRole('button', { name: /Preview/ }).querySelector('.dock-badge')).toBeNull()
+  })
+
+  it('marks open panels and activates on click', () => {
+    const onActivate = vi.fn()
+    render(<Dock items={[{ id: 'verdict', title: 'Verdict' }]} open={['verdict']} onActivate={onActivate} />)
+    const chip = screen.getByRole('button', { name: 'Verdict' })
+    expect(chip.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(chip)
+    expect(onActivate).toHaveBeenCalledWith('verdict')
+  })
+
+  it('disables a chip with its reason as the tooltip', () => {
+    render(<Dock
+      items={[{ id: 'preview', title: 'Preview', disabled: true, hint: 'This task has no preview' }]}
+      open={[]} onActivate={() => {}}
+    />)
+    const chip = screen.getByRole('button', { name: /Preview/ }) as HTMLButtonElement
+    expect(chip.disabled).toBe(true)
+    expect(chip.title).toBe('This task has no preview')
+  })
+})

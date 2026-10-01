@@ -1,0 +1,60 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { FloatingWindow } from './FloatingWindow'
+
+const rect = { x: 100, y: 50, w: 400, h: 300 }
+const bounds = () => ({ w: 1600, h: 900 })
+
+function props(over = {}) {
+  return {
+    title: 'Queue', rect, z: 3, bounds,
+    onFocus: vi.fn(), onClose: vi.fn(), onRect: vi.fn(), onGesture: vi.fn(),
+    ...over,
+  }
+}
+
+describe('FloatingWindow', () => {
+  it('sits at its rect and stacking order', () => {
+    const html = renderToStaticMarkup(<FloatingWindow {...props()}>body</FloatingWindow>)
+    expect(html).toContain('left:100px')
+    expect(html).toContain('top:50px')
+    expect(html).toContain('width:400px')
+    expect(html).toContain('z-index:3')
+  })
+
+  it('zooms its content only when asked', () => {
+    expect(renderToStaticMarkup(<FloatingWindow {...props({ zoom: 1.25 })}>x</FloatingWindow>))
+      .toContain('zoom:1.25')
+    expect(renderToStaticMarkup(<FloatingWindow {...props()}>x</FloatingWindow>))
+      .not.toContain('zoom')
+  })
+
+  it('collapses without starting a drag', () => {
+    const p = props()
+    render(<FloatingWindow {...p}>x</FloatingWindow>)
+    const button = screen.getByRole('button', { name: 'Collapse Queue' })
+    fireEvent.pointerDown(button, { button: 0, clientX: 0, clientY: 0 })
+    fireEvent.click(button)
+    expect(p.onClose).toHaveBeenCalledOnce()
+    expect(p.onGesture).not.toHaveBeenCalled()
+  })
+
+  it('comes to the front when clicked anywhere', () => {
+    const p = props()
+    render(<FloatingWindow {...p}><p>inside</p></FloatingWindow>)
+    fireEvent.pointerDown(screen.getByText('inside'), { button: 0 })
+    expect(p.onFocus).toHaveBeenCalled()
+  })
+
+  it('drags by the title bar, clamped, and reports the gesture', () => {
+    const p = props()
+    render(<FloatingWindow {...p}>x</FloatingWindow>)
+    fireEvent.pointerDown(screen.getByText('Queue'), { button: 0, clientX: 10, clientY: 10 })
+    expect(p.onGesture).toHaveBeenLastCalledWith(true)
+    fireEvent.pointerMove(window, { clientX: 40, clientY: -500 })
+    expect(p.onRect).toHaveBeenLastCalledWith({ x: 130, y: 0, w: 400, h: 300 })
+    fireEvent.pointerUp(window)
+    expect(p.onGesture).toHaveBeenLastCalledWith(false)
+  })
+})
