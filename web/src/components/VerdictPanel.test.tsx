@@ -1,8 +1,9 @@
 import { createRef } from 'react'
 import type { ReactNode } from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { VerdictPanel } from './VerdictPanel'
+import type { VerdictPanelHandle } from './VerdictPanel'
 import type { Task } from '../types'
 
 const mk = (over: Partial<Task> = {}): Task => ({
@@ -57,5 +58,17 @@ describe('VerdictPanel', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'tight spacing' } })
     fireEvent.click(screen.getByText('Pass'))
     expect(onVerdict).toHaveBeenCalledWith('pass', 'tight spacing')
+  })
+
+  it('passes through its handle with the drafted note, as the p key does', () => {
+    const onVerdict = vi.fn(async () => {})
+    const handle = createRef<VerdictPanelHandle>()
+    render(
+      <VerdictPanel ref={handle} task={mk()} onVerdict={onVerdict} onArchive={async () => {}}
+        noteRef={createRef<HTMLTextAreaElement>()} />,
+    )
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a bit tight' } })
+    act(() => handle.current!.pass())
+    expect(onVerdict).toHaveBeenCalledWith('pass', 'a bit tight')
   })
 })

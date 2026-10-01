@@ -288,7 +288,10 @@ export default function App() {
         selectTask(order[index - 1])
         openWindow('queue')
       } else if (event.key === 'p') {
-        handleVerdict('pass').catch(e => {
+        // Through the panel when it is mounted, so the drafted note goes
+        // with the pass; the panel reports its own errors.
+        if (verdictPanelRef.current) verdictPanelRef.current.pass()
+        else handleVerdict('pass').catch(e => {
           setError(e instanceof Error ? e.message : 'could not record verdict')
         })
       } else if (event.key === 'f') {

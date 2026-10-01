@@ -19,6 +19,9 @@ interface Props {
  * keeps the textarea's displayed value and its state in agreement. */
 export interface VerdictPanelHandle {
   adoptNote: (text: string) => void
+  /** Pass with whatever note is drafted — the `p` key's route, so a typed
+   * remark is never dropped just because the human used the shortcut. */
+  pass: () => void
 }
 
 export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function VerdictPanel(
@@ -38,12 +41,6 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
     setReason('')
   }, [task.id])
 
-  useImperativeHandle(ref, () => ({
-    adoptNote: (text: string) => {
-      setNote(text)
-      noteRef.current?.focus()
-    },
-  }), [noteRef])
 
   async function submit(verdict: 'pass' | 'fail') {
     setError(null)
@@ -61,6 +58,15 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
       setBusy(false)
     }
   }
+
+  // No deps: `pass` must see the note as drafted now, not as of mount.
+  useImperativeHandle(ref, () => ({
+    adoptNote: (text: string) => {
+      setNote(text)
+      noteRef.current?.focus()
+    },
+    pass: () => { void submit('pass') },
+  }))
 
   async function submitArchive() {
     if (!reason.trim()) return
