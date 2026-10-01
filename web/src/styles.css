@@ -139,6 +139,9 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .verdict-check { font-size: 16px; line-height: 1.65; margin: 0 0 12px;
   max-width: 62ch; }
 .verdict-prior { color: var(--fail); font-size: 13px; margin: 0 0 10px; }
+.verdict-prior { white-space: pre-wrap; }
+.verdict-prior--passed { color: var(--pass); }
+.verdict-prior--pending, .verdict-prior--screened { color: var(--muted); }
 .verdict-note { width: 100%; max-width: 62ch; background: var(--bg-rail);
   border: 1px solid var(--line); border-radius: 4px; color: var(--text);
   font: inherit; font-size: 14px; padding: 8px 10px; resize: vertical; }

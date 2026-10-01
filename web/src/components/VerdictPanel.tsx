@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
-import type { RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
+import { noteLabel } from '../lib/pages'
 import type { Task } from '../types'
 
 interface Props {
@@ -7,6 +8,8 @@ interface Props {
   onVerdict: (verdict: 'pass' | 'fail', note?: string) => Promise<void>
   onArchive: (reason: string) => Promise<void>
   noteRef: RefObject<HTMLTextAreaElement | null>
+  /** Rendered under "what to check": the Open link and file list for a dev-server task. */
+  children?: ReactNode
 }
 
 /** Imperative handle for adopting a screener finding's text into the fail
@@ -19,7 +22,7 @@ export interface VerdictPanelHandle {
 }
 
 export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function VerdictPanel(
-  { task, onVerdict, onArchive, noteRef },
+  { task, onVerdict, onArchive, noteRef, children },
   ref,
 ) {
   const [note, setNote] = useState('')
@@ -72,13 +75,19 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
     }
   }
 
+  const label = noteLabel(task)
+
   return (
     <section className="verdict">
       <h2 className="verdict-title">{task.title}</h2>
       <p className="verdict-check">{task.what_to_check}</p>
 
-      {task.note && task.status === 'failed' && (
-        <p className="verdict-prior">Previously failed: {task.note}</p>
+      {children}
+
+      {label && (
+        <p className={`verdict-prior verdict-prior--${task.status}`}>
+          {label.label} {label.text}
+        </p>
       )}
 
       <textarea
@@ -86,7 +95,7 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
         className="verdict-note"
         value={note}
         onChange={e => setNote(e.target.value)}
-        placeholder="What went wrong? The agent reads this as the bug report."
+        placeholder="Note for the agent (required to fail, optional to pass)."
         rows={2}
       />
 

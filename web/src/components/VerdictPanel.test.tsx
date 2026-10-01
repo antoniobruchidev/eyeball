@@ -1,0 +1,61 @@
+import { createRef } from 'react'
+import type { ReactNode } from 'react'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { VerdictPanel } from './VerdictPanel'
+import type { Task } from '../types'
+
+const mk = (over: Partial<Task> = {}): Task => ({
+  id: 1, title: 'Cart badge', path: '/cart', what_to_check: 'The badge shows the count.',
+  status: 'pending', note: null, feature: null, priority: 'normal', branch: null,
+  commit_sha: null, files: [], created_at: '', updated_at: '',
+  resolved_at: null, previews: [], verdict_preview_id: null, screenings: [], ...over,
+})
+
+function renderPanel(task: Task, onVerdict = vi.fn(async () => {}), children?: ReactNode) {
+  render(
+    <VerdictPanel task={task} onVerdict={onVerdict} onArchive={async () => {}}
+      noteRef={createRef<HTMLTextAreaElement>()}>
+      {children}
+    </VerdictPanel>,
+  )
+  return onVerdict
+}
+
+describe('VerdictPanel', () => {
+  it('labels a pass note as a pass note', () => {
+    renderPanel(mk({ status: 'passed', note: 'tight spacing' }))
+    expect(screen.getByText(/Passed — note:/)).toBeTruthy()
+    expect(screen.queryByText(/Failed:/)).toBeNull()
+  })
+
+  it('labels a failure note as a failure', () => {
+    renderPanel(mk({ status: 'failed', note: 'badge overlaps' }))
+    expect(screen.getByText(/Failed:/).textContent).toContain('badge overlaps')
+  })
+
+  it('shows why a reopened task came back', () => {
+    renderPanel(mk({ status: 'pending', note: 'broken\nreopened: fixed the overlap' }))
+    expect(screen.getByText(/Earlier notes:/).textContent).toContain('reopened: fixed the overlap')
+  })
+
+  it('does not assume the note is a failure', () => {
+    renderPanel(mk())
+    expect(screen.getByPlaceholderText('Note for the agent (required to fail, optional to pass).'))
+      .toBeTruthy()
+  })
+
+  it('renders what the caller puts in its body', () => {
+    renderPanel(mk(), undefined, <a href="/x">Open /cart ↗</a>)
+    expect(screen.getByText('Open /cart ↗')).toBeTruthy()
+  })
+
+  // Passes before and after this task: it pins that the panel already sends
+  // the note with a pass, which the server change in Task 1 now keeps.
+  it('sends the note with a pass', () => {
+    const onVerdict = renderPanel(mk())
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'tight spacing' } })
+    fireEvent.click(screen.getByText('Pass'))
+    expect(onVerdict).toHaveBeenCalledWith('pass', 'tight spacing')
+  })
+})
