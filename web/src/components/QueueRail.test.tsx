@@ -72,6 +72,8 @@ function renderRail(over: Partial<Parameters<typeof QueueRail>[0]> = {}) {
       {...over}
     />,
   )
+  fireEvent.click(screen.getByText('/p1'))
+  fireEvent.click(screen.getByText('/p2'))
   return onScreen
 }
 
@@ -96,6 +98,7 @@ describe('screening selection', () => {
       <QueueRail tasks={[screenerTask(1)]} counts={SCREENER_COUNTS} selectedId={null}
         onSelect={onSelect} screener={IDLE} onScreen={() => {}} />,
     )
+    fireEvent.click(screen.getByText('/p1'))
     fireEvent.click(screen.getByLabelText('select task 1'))
     expect(onSelect).not.toHaveBeenCalled()
   })
@@ -207,5 +210,67 @@ describe('bridge log', () => {
     })
     const line = screen.getByText(/→ myapp-session: please start :8082/)
     expect(line.title).toBe('bring up :8082')
+  })
+})
+
+describe('page rows', () => {
+  const page = (id: number, path: string, feature: string | null = null) =>
+    task({ id, title: `check ${id}`, path, feature })
+
+  function renderPages(tasks: Task[], selectedId: number | null = null) {
+    const onSelect = vi.fn()
+    const utils = rtlRender(
+      <QueueRail tasks={tasks} counts={{ ...SCREENER_COUNTS, pending: tasks.length }}
+        selectedId={selectedId} onSelect={onSelect} screener={IDLE} onScreen={() => {}} />,
+    )
+    return { onSelect, ...utils }
+  }
+
+  it('shows one row per page with its count, and expands into its checks', () => {
+    renderPages([page(1, '/cart', 'badge'), page(2, '/cart', 'totals'), page(3, '/checkout')])
+    const cart = screen.getByText('/cart').closest('button')!
+    expect(cart.textContent).toContain('2')
+    expect(screen.queryByText('check 1')).toBeNull()
+    fireEvent.click(cart)
+    expect(screen.getByText('check 1')).toBeTruthy()
+    expect(screen.getByText('check 2')).toBeTruthy()
+    expect(screen.getByText('badge')).toBeTruthy()
+    expect(screen.getByText('totals')).toBeTruthy()
+    expect(screen.queryByText('check 3')).toBeNull()
+  })
+
+  it('clicking a check selects it', () => {
+    const { onSelect } = renderPages([page(1, '/cart')])
+    fireEvent.click(screen.getByText('/cart'))
+    fireEvent.click(screen.getByText('check 1'))
+    expect(onSelect).toHaveBeenCalledWith(1)
+  })
+
+  it('expands the page of a newly selected check', () => {
+    const tasks = [page(1, '/cart'), page(2, '/checkout')]
+    const { rerender } = renderPages(tasks, 1)
+    expect(screen.getByText('check 1')).toBeTruthy()
+    expect(screen.queryByText('check 2')).toBeNull()
+    rerender(
+      <QueueRail tasks={tasks} counts={{ ...SCREENER_COUNTS, pending: 2 }}
+        selectedId={2} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />,
+    )
+    expect(screen.getByText('check 2')).toBeTruthy()
+  })
+
+  it("lets the selected check's page be collapsed", () => {
+    renderPages([page(1, '/cart')], 1)
+    expect(screen.getByText('check 1')).toBeTruthy()
+    fireEvent.click(screen.getByText('/cart'))
+    expect(screen.queryByText('check 1')).toBeNull()
+  })
+
+  it("a page checkbox ticks every pending check on that page", () => {
+    renderPages([page(1, '/cart'), page(2, '/cart'), page(3, '/checkout')])
+    fireEvent.click(screen.getByLabelText('select page /cart'))
+    expect(screen.getByText('Eyeball with Claude (2)')).toBeTruthy()
+    expect((screen.getByLabelText('select page /cart') as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(screen.getByLabelText('select page /cart'))
+    expect(screen.queryByText(/Eyeball with Claude/)).toBeNull()
   })
 })

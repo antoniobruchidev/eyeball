@@ -67,8 +67,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .zone-head-row .zone-head { flex: 1; }
 .zone-head-row > input[type="checkbox"] { flex: none; }
 
-.group-head { color: var(--muted); font-size: 12px; font-weight: 500;
-  padding: 8px 16px 4px; margin: 0; }
 .rail ul { list-style: none; margin: 0; padding: 0; }
 
 .task-row { display: flex; align-items: center; gap: 8px; padding: 0 16px 0 0; }
@@ -414,3 +412,21 @@ body { margin: 0; background: var(--bg); color: var(--text);
    crossing the preview iframe hands every event to that other document
    and the window stops following. */
 .drag-shield { position: fixed; inset: 0; z-index: 40; cursor: grabbing; }
+
+/* Page rows: one per page, expanding into the checks filed against it. */
+.pages { list-style: none; margin: 0; padding: 0; }
+.page-row { display: flex; align-items: center; gap: 8px; padding-right: 16px; }
+.page-row > input[type="checkbox"] { flex: none; margin-left: 16px; }
+.page-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  background: none; border: 0; color: var(--text); font: inherit; font-size: 14px;
+  padding: 8px 0 8px 16px; cursor: pointer; text-align: left; }
+.page-row > input + .page-head { padding-left: 0; }
+.page-head:hover { background: #21212880; }
+.page-caret { flex: none; color: var(--muted); width: 1em; }
+.page-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.page-path { font-family: var(--mono); font-size: 13px; }
+.page-count { flex: none; }
+.checks { list-style: none; margin: 0; padding: 0 0 6px 18px; }
+.feature-chip { flex: none; border: 1px solid var(--line); border-radius: 999px;
+  color: var(--muted); font-size: 10px; letter-spacing: .04em; padding: 0 7px; }

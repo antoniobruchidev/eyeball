@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dockBadges, docSrc, frameSrc, groupByFeature, hasPreview, latestVersion, nextSelection, partition, search } from './queue'
+import { dockBadges, docSrc, frameSrc, hasPreview, latestVersion, nextSelection, partition, search } from './queue'
 import type { Config, Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
@@ -37,27 +37,6 @@ describe('partition', () => {
     const zones = partition(tasks)
     expect(zones.screened.map(t => t.id)).toEqual([2])
     expect(zones.pending.map(t => t.id)).toEqual([1])
-  })
-})
-
-describe('groupByFeature', () => {
-  it('groups adjacent and non-adjacent tasks under one feature', () => {
-    const groups = groupByFeature([
-      mk(1, { feature: 'checkout' }),
-      mk(2, { feature: 'search' }),
-      mk(3, { feature: 'checkout' }),
-    ])
-    expect(groups.map(g => g.feature)).toEqual(['checkout', 'search'])
-    expect(groups[0].tasks.map(t => t.id)).toEqual([1, 3])
-  })
-
-  it('puts unlabelled tasks in a null group at the end', () => {
-    const groups = groupByFeature([mk(1), mk(2, { feature: 'checkout' })])
-    expect(groups.map(g => g.feature)).toEqual(['checkout', null])
-  })
-
-  it('returns nothing for an empty list', () => {
-    expect(groupByFeature([])).toEqual([])
   })
 })
 

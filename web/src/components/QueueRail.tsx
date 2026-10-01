@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { groupByFeature, hasPreview, partition, search } from '../lib/queue'
+import { groupByPage, pageKey } from '../lib/pages'
+import { partition, search } from '../lib/queue'
 import { allSelected, prune, toggle, withAll } from '../lib/selection'
 import type { BridgeEntry, Counts, RateLimitInfo, ScreenerInfo, Task } from '../types'
 
@@ -44,6 +45,16 @@ function LimitBadge({ info }: { info?: RateLimitInfo | null }) {
   )
 }
 
+type ZoneName = 'pending' | 'screened' | 'failed' | 'passed'
+
+/** The zone a task is listed under: the same split `partition` makes. */
+function zoneOf(task: Task): ZoneName {
+  if (task.status === 'screened') return 'screened'
+  if (task.status === 'failed') return 'failed'
+  if (task.status === 'passed') return 'passed'
+  return 'pending'
+}
+
 export function QueueRail({
   tasks, counts, selectedId, onSelect, screener, onScreen,
 }: Props) {
@@ -63,6 +74,28 @@ export function QueueRail({
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const pendingIds = zones.pending.map(t => t.id)
   const selection = prune(picked, pendingIds)
+
+  // Page rows the human opened, keyed `zone:pageKey`. In memory only. The
+  // selected check's page is added whenever the selection lands on it —
+  // on load, after a verdict, on j/k — but stays an ordinary entry, so
+  // clicking that row still collapses it.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const selectedTask = tasks.find(t => t.id === selectedId) ?? null
+  const selectedZoneKey = selectedTask
+    ? `${zoneOf(selectedTask)}:${pageKey(selectedTask)}`
+    : null
+  useEffect(() => {
+    if (!selectedZoneKey) return
+    setExpanded(current => current.has(selectedZoneKey)
+      ? current
+      : new Set(current).add(selectedZoneKey))
+  }, [selectedZoneKey])
+  const toggleExpanded = (key: string) => setExpanded(current => {
+    const next = new Set(current)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
 
   const batch = screener?.batch ?? null
   const done = new Set(batch?.done_ids ?? [])
@@ -86,12 +119,16 @@ export function QueueRail({
           />
         }
       >
-        <Groups
+        <Pages
+          zone="pending"
           tasks={zones.pending}
           selectedId={selectedId}
           onSelect={onSelect}
+          expanded={expanded}
+          onToggleExpanded={toggleExpanded}
           selection={selection}
           onToggle={id => setPicked(toggle(selection, id))}
+          onTogglePage={(ids, on) => setPicked(withAll(selection, ids, on))}
           running={running}
         />
       </Zone>
@@ -151,7 +188,8 @@ export function QueueRail({
         open={showScreened}
         onToggle={() => setShowScreened(v => !v)}
       >
-        <Groups tasks={zones.screened} selectedId={selectedId} onSelect={onSelect} />
+        <Pages zone="screened" tasks={zones.screened} selectedId={selectedId}
+          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} />
       </Zone>
 
       <Zone
@@ -160,7 +198,8 @@ export function QueueRail({
         open={showFailed}
         onToggle={() => setShowFailed(v => !v)}
       >
-        <Groups tasks={zones.failed} selectedId={selectedId} onSelect={onSelect} />
+        <Pages zone="failed" tasks={zones.failed} selectedId={selectedId}
+          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} />
       </Zone>
 
       {/* The one zone that grows without bound, so it is the one that has to
@@ -182,7 +221,8 @@ export function QueueRail({
         {query && !found.length ? (
           <p className="zone-empty">No verified task matches “{query}”.</p>
         ) : (
-          <Groups tasks={found} selectedId={selectedId} onSelect={onSelect} />
+          <Pages zone="passed" tasks={found} selectedId={selectedId}
+            onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} />
         )}
       </Zone>
     </nav>
@@ -211,69 +251,98 @@ function Zone(props: {
   )
 }
 
-interface GroupsProps {
+interface PagesProps {
+  zone: ZoneName
   tasks: Task[]
   selectedId: number | null
   onSelect: (id: number) => void
+  expanded: Set<string>
+  onToggleExpanded: (key: string) => void
   /** Present only for the pending zone: the other zones show no checkboxes. */
   selection?: Set<number>
   onToggle?: (id: number) => void
+  onTogglePage?: (ids: number[], on: boolean) => void
   running?: Set<number>
 }
 
-function Groups({ tasks, selectedId, onSelect, selection, onToggle, running }: GroupsProps) {
+function Pages({
+  zone, tasks, selectedId, onSelect, expanded, onToggleExpanded,
+  selection, onToggle, onTogglePage, running,
+}: PagesProps) {
   if (!tasks.length) return <p className="zone-empty">Nothing here.</p>
   return (
-    <>
-      {groupByFeature(tasks).map(group => (
-        <div key={group.feature ?? '__none__'} className="group">
-          {group.feature && <h3 className="group-head">{group.feature}</h3>}
-          <ul>
-            {group.tasks.map(task => {
-              const inFlight = running?.has(task.id) ?? false
-              return (
-                <li key={task.id} className="task-row">
-                  {selection && onToggle && (
-                    <input
-                      type="checkbox"
-                      aria-label={`select task ${task.id}`}
-                      checked={selection.has(task.id)}
-                      onChange={() => onToggle(task.id)}
-                      onClick={e => e.stopPropagation()}
-                    />
-                  )}
-                  <button
-                    className={
-                      'task' +
-                      (task.id === selectedId ? ' task--selected' : '') +
-                      (task.status === 'failed' ? ' task--failed' : '') +
-                      (inFlight ? ' task--screening' : '')
-                    }
-                    onClick={() => onSelect(task.id)}
-                  >
-                    {hasPreview(task) ? (
-                      /* A preview has no route, and the placeholder its `path`
-                         carries used to render in the slot meant for one — so it
-                         read as a broken path rather than as a different kind of
-                         item. The chip says what it is instead. */
-                      <span className="task-titleline">
-                        <span className="task-title">{task.title}</span>
-                        <span className="task-badge">preview</span>
-                      </span>
-                    ) : (
-                      <>
-                        <span className="task-title">{task.title}</span>
-                        <code className="task-path">{task.path}</code>
-                      </>
-                    )}
-                    {inFlight && <span className="task-badge">⏳</span>}
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      ))}
-    </>
+    <ul className="pages">
+      {groupByPage(tasks).map(group => {
+        const key = `${zone}:${group.key}`
+        const open = expanded.has(key)
+        const ids = group.tasks.map(t => t.id)
+        return (
+          <li key={group.key} className="page">
+            <div className="page-row">
+              {selection && onTogglePage && (
+                <input
+                  type="checkbox"
+                  aria-label={`select page ${group.label}`}
+                  checked={allSelected(selection, ids)}
+                  onChange={e => onTogglePage(ids, e.target.checked)}
+                  onClick={e => e.stopPropagation()}
+                />
+              )}
+              <button className="page-head" aria-expanded={open}
+                onClick={() => onToggleExpanded(key)}>
+                <span className="page-caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
+                {group.preview ? (
+                  /* A preview has no route, and the placeholder its `path`
+                     carries would read as a broken path. Its title and the
+                     chip say what it is instead. */
+                  <>
+                    <span className="page-label">{group.label}</span>
+                    <span className="task-badge">preview</span>
+                  </>
+                ) : (
+                  <code className="page-label page-path" title={group.label}>{group.label}</code>
+                )}
+                <span className="dock-badge page-count">{group.tasks.length}</span>
+              </button>
+            </div>
+            {open && (
+              <ul className="checks">
+                {group.tasks.map(task => {
+                  const inFlight = running?.has(task.id) ?? false
+                  return (
+                    <li key={task.id} className="task-row">
+                      {selection && onToggle && (
+                        <input
+                          type="checkbox"
+                          aria-label={`select task ${task.id}`}
+                          checked={selection.has(task.id)}
+                          onChange={() => onToggle(task.id)}
+                          onClick={e => e.stopPropagation()}
+                        />
+                      )}
+                      <button
+                        className={
+                          'task' +
+                          (task.id === selectedId ? ' task--selected' : '') +
+                          (task.status === 'failed' ? ' task--failed' : '') +
+                          (inFlight ? ' task--screening' : '')
+                        }
+                        onClick={() => onSelect(task.id)}
+                      >
+                        <span className="task-titleline">
+                          <span className="task-title">{task.title}</span>
+                          {task.feature && <span className="feature-chip">{task.feature}</span>}
+                          {inFlight && <span className="task-badge">⏳</span>}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </li>
+        )
+      })}
+    </ul>
   )
 }

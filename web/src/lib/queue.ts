@@ -1,10 +1,5 @@
 import type { Config, Task } from '../types'
 
-export interface FeatureGroup {
-  feature: string | null
-  tasks: Task[]
-}
-
 /** Split by status, preserving the server's ordering. Archived is dropped. */
 export function partition(tasks: Task[]) {
   return {
@@ -13,28 +8,6 @@ export function partition(tasks: Task[]) {
     screened: tasks.filter(t => t.status === 'screened'),
     passed: tasks.filter(t => t.status === 'passed'),
   }
-}
-
-/** Group by feature, first-appearance order, unlabelled tasks last. */
-export function groupByFeature(tasks: Task[]): FeatureGroup[] {
-  const named = new Map<string, Task[]>()
-  const unlabelled: Task[] = []
-
-  for (const task of tasks) {
-    if (task.feature) {
-      const bucket = named.get(task.feature)
-      if (bucket) bucket.push(task)
-      else named.set(task.feature, [task])
-    } else {
-      unlabelled.push(task)
-    }
-  }
-
-  const groups: FeatureGroup[] = [...named].map(([feature, ts]) => ({
-    feature, tasks: ts,
-  }))
-  if (unlabelled.length) groups.push({ feature: null, tasks: unlabelled })
-  return groups
 }
 
 /** Filter for the Verified zone: the archive that grows without bound.
