@@ -23,7 +23,7 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--terminal",
         action="store_true",
-        help="expose a shell in the dashboard drawer (off by default)",
+        help="expose a shell in a dashboard terminal window (off by default)",
     )
     serve.add_argument(
         "--allowed-host",

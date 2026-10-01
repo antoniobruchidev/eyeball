@@ -1,4 +1,4 @@
-"""Interactive PTY sessions for the dashboard's terminal drawer.
+"""Interactive PTY sessions for the dashboard's terminal window.
 
 The sibling of `supervisor.py`, and deliberately shaped like it: this
 module owns processes, so it says out loud what it kills, when, and what
