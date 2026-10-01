@@ -239,6 +239,13 @@ describe('page rows', () => {
     expect(screen.queryByText('check 3')).toBeNull()
   })
 
+  it("shows each check's id next to its name", () => {
+    renderPages([page(12, '/cart')])
+    fireEvent.click(screen.getByText('/cart'))
+    const row = screen.getByText('check 12').closest('button')!
+    expect(row.querySelector('.task-id')?.textContent).toBe('#12')
+  })
+
   it('clicking a check selects it', () => {
     const { onSelect } = renderPages([page(1, '/cart')])
     fireEvent.click(screen.getByText('/cart'))

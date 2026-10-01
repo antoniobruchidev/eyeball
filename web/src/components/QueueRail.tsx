@@ -345,6 +345,9 @@ function Pages({
                       >
                         <span className="task-titleline">
                           <span className="task-title">{task.title}</span>
+                          {/* The id agents and the human use to name a check,
+                              e.g. "reopened #12". */}
+                          <span className="task-id">#{task.id}</span>
                           {task.feature && <span className="feature-chip">{task.feature}</span>}
                           {inFlight && <span className="task-badge">⏳</span>}
                         </span>
