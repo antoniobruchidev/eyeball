@@ -1,0 +1,176 @@
+/**
+ * The dashboard's window layout as plain data: which panels are open, where,
+ * how big, and which is on top. Everything here is pure except the two
+ * storage functions at the bottom, so the geometry can be tested without a
+ * DOM that knows how to drag.
+ */
+
+export type PanelId = 'queue' | 'preview' | 'verdict' | 'screening' | 'services' | 'terminal'
+
+export const PANELS: PanelId[] = ['queue', 'preview', 'verdict', 'screening', 'services', 'terminal']
+
+export const PANEL_TITLES: Record<PanelId, string> = {
+  queue: 'Queue',
+  preview: 'Preview',
+  verdict: 'Verdict',
+  screening: 'Screening',
+  services: 'Services',
+  terminal: 'Terminal',
+}
+
+/** The size at which a panel's content renders at scale 1. Fixed numbers
+ * rather than a fraction of the viewport, so the same window size reads the
+ * same on every monitor. */
+export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
+  queue: { w: 360, h: 600 },
+  preview: { w: 900, h: 600 },
+  verdict: { w: 640, h: 320 },
+  screening: { w: 420, h: 360 },
+  services: { w: 900, h: 360 },
+  terminal: { w: 900, h: 320 },
+}
+
+export interface Rect { x: number; y: number; w: number; h: number }
+export interface Bounds { w: number; h: number }
+
+export interface Layout {
+  open: PanelId[]
+  /** Back to front. Always holds every panel exactly once. */
+  order: PanelId[]
+  rects: Partial<Record<PanelId, Rect>>
+}
+
+export type Edge = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
+export const EDGES: Edge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
+
+export const MIN_W = 240
+export const MIN_H = 140
+export const TITLE_H = 32
+/** How much of a window must stay inside the canvas horizontally, so it can
+ * always be grabbed back. */
+export const GRAB = 48
+
+export const EMPTY_LAYOUT: Layout = { open: [], order: [...PANELS], rects: {} }
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
+
+export function defaultRect(id: PanelId, b: Bounds): Rect {
+  const { w, h } = BASE_SIZE[id]
+  const at = (x: number, y: number): Rect => ({ x, y, w, h })
+  switch (id) {
+    case 'queue': return at(16, 16)
+    case 'preview': return at(392, 16)
+    case 'verdict': return at(392, b.h - h - 16)
+    case 'screening': return at(b.w - w - 16, 16)
+    case 'services': return at(16, 16)
+    case 'terminal': return at(16, b.h - h - 16)
+  }
+}
+
+export function clampRect(r: Rect, b: Bounds): Rect {
+  const w = clamp(r.w, MIN_W, Math.max(MIN_W, b.w))
+  const h = clamp(r.h, MIN_H, Math.max(MIN_H, b.h))
+  return {
+    x: clamp(r.x, GRAB - w, b.w - GRAB),
+    y: clamp(r.y, 0, Math.max(0, b.h - TITLE_H)),
+    w,
+    h,
+  }
+}
+
+export function clampAll(l: Layout, b: Bounds): Layout {
+  const rects: Layout['rects'] = {}
+  for (const id of PANELS) {
+    const r = l.rects[id]
+    if (r) rects[id] = clampRect(r, b)
+  }
+  return { ...l, rects }
+}
+
+/** The rect after dragging `edge` by (dx, dy) from `start`. A west or north
+ * edge that hits the minimum stops there instead of pushing the window. */
+export function dragRect(start: Rect, edge: Edge, dx: number, dy: number): Rect {
+  if (edge === 'move') return { ...start, x: start.x + dx, y: start.y + dy }
+  let { x, y, w, h } = start
+  if (edge.includes('e')) w = Math.max(MIN_W, start.w + dx)
+  if (edge.includes('w')) {
+    w = Math.max(MIN_W, start.w - dx)
+    x = start.x + start.w - w
+  }
+  if (edge.includes('s')) h = Math.max(MIN_H, start.h + dy)
+  if (edge.includes('n')) {
+    h = Math.max(MIN_H, start.h - dy)
+    y = start.y + start.h - h
+  }
+  return { x, y, w, h }
+}
+
+export function focusPanel(l: Layout, id: PanelId): Layout {
+  if (l.order[l.order.length - 1] === id) return l
+  return { ...l, order: [...l.order.filter(p => p !== id), id] }
+}
+
+export function setRect(l: Layout, id: PanelId, r: Rect): Layout {
+  return { ...l, rects: { ...l.rects, [id]: r } }
+}
+
+export function openPanel(l: Layout, id: PanelId, b: Bounds): Layout {
+  const rect = clampRect(l.rects[id] ?? defaultRect(id, b), b)
+  const open = l.open.includes(id) ? l.open : [...l.open, id]
+  return focusPanel({ ...setRect(l, id, rect), open }, id)
+}
+
+export function closePanel(l: Layout, id: PanelId): Layout {
+  return { ...l, open: l.open.filter(p => p !== id) }
+}
+
+/** Relative to the canvas, which isolates its own stacking context — so
+ * these never compete with the modal or the flash toast. */
+export function zIndexOf(l: Layout, id: PanelId): number {
+  return 1 + l.order.indexOf(id)
+}
+
+export function contentScale(r: Rect, id: PanelId): number {
+  const base = BASE_SIZE[id]
+  const s = Math.sqrt((r.w * r.h) / (base.w * base.h))
+  return Math.round(clamp(s, 0.85, 1.6) * 100) / 100
+}
+
+const KEY = 'eyeball.layout'
+
+const isPanel = (v: unknown): v is PanelId => PANELS.includes(v as PanelId)
+
+function isRect(v: unknown): v is Rect {
+  if (typeof v !== 'object' || v === null) return false
+  const r = v as Record<string, unknown>
+  return ['x', 'y', 'w', 'h'].every(k => typeof r[k] === 'number' && Number.isFinite(r[k]))
+}
+
+// Same reasoning as ServicesStrip's readCollapsed: storage can throw, and
+// this runs in a useState initialiser with no error boundary above it.
+export function readLayout(): Layout {
+  try {
+    const raw = window.localStorage.getItem(KEY)
+    if (!raw) return EMPTY_LAYOUT
+    const parsed = JSON.parse(raw) as Partial<Record<keyof Layout, unknown>>
+    const open = Array.isArray(parsed.open) ? parsed.open.filter(isPanel) : []
+    const stored = Array.isArray(parsed.order) ? parsed.order.filter(isPanel) : []
+    const order = [...new Set(stored), ...PANELS.filter(p => !stored.includes(p))]
+    const rects: Layout['rects'] = {}
+    const rawRects = (parsed.rects ?? {}) as Record<string, unknown>
+    for (const id of PANELS) {
+      if (isRect(rawRects[id])) rects[id] = rawRects[id] as Rect
+    }
+    return { open: [...new Set(open)], order, rects }
+  } catch {
+    return EMPTY_LAYOUT
+  }
+}
+
+export function writeLayout(l: Layout) {
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(l))
+  } catch {
+    // The layout just doesn't survive a reload this session.
+  }
+}
