@@ -24,10 +24,9 @@
 body { margin: 0; background: var(--bg); color: var(--text);
   font: 15px/1.5 system-ui, sans-serif; }
 
-.app { display: grid; grid-template-columns: 360px 1fr;
-  grid-template-rows: auto auto 1fr; height: 100vh; }
+.app { display: flex; flex-direction: column; height: 100vh; }
 
-.header { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+.header { flex: none; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: .02em; }
 .base-url-field { display: flex; align-items: baseline; gap: 6px; }
@@ -49,15 +48,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .docs-scope { color: var(--muted); text-transform: uppercase;
   font-size: .85em; letter-spacing: .06em; margin-right: 4px; }
 
-/* Pinned to the last row explicitly, the same protection the docs strip
-   once needed: auto-placement would otherwise drop .rail/.stage into a
-   row an optional item above them did not fill — an *auto* track with
-   nothing else in it, which these overflow:auto boxes collapse into at
-   height 0 (their automatic minimum size is 0), leaving the real 1fr row
-   beneath them unused. Pinning removes the dependency on which rows above
-   happen to render this tick. */
-.rail { grid-row: 3; background: var(--bg-rail); border-right: 1px solid var(--line);
-  overflow-y: auto; }
+.rail { background: var(--bg-rail); }
 .zone + .zone { border-top: 1px solid var(--line); }
 .zone-head { width: 100%; display: flex; justify-content: space-between;
   background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px;
@@ -107,8 +98,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .bridge-log { font-size: .8em; opacity: .8; padding: 0 16px 6px; }
 .bridge-line { margin: 2px 0 2px 12px; white-space: pre-wrap; }
 
-.stage { grid-row: 3; display: flex; flex-direction: column; min-width: 0;
-  overflow-y: auto; overflow-x: hidden; }
 
 .preview-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .preview-bar { display: flex; align-items: baseline; gap: 12px;
@@ -207,8 +196,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
 @keyframes flash-in { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
 
-.stage-empty { display: flex; align-items: center; justify-content: center;
-  flex: 1; color: var(--muted); }
 
 .versions { display: flex; gap: 4px; }
 .version { background: none; border: 1px solid var(--line); border-radius: 3px;
@@ -221,8 +208,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
   color: var(--text); font-family: var(--mono); font-size: 12px; line-height: 1.55;
   padding: 14px 16px; white-space: pre-wrap; word-break: break-word; }
 
-.services { grid-column: 1 / -1; grid-row: 2; border-bottom: 1px solid var(--line);
-  background: var(--bg-rail); max-height: 42vh; overflow-y: auto; }
+.services { background: var(--bg-rail); }
 .services-head { display: flex; align-items: center; gap: 12px;
   padding: 6px 16px; }
 .services-head .link-button { margin-left: 0; }
@@ -347,26 +333,14 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .screener-limit--allowed_warning { color: var(--warn, #b58900); }
 .screener-limit--rejected { color: var(--fail, #dc322f); }
 
-:root { --terminal-row: 20px; }
-
-.terminal-open { position: fixed; right: 16px; bottom: 12px; z-index: 20;
-  background: var(--bg-rail); border: 1px solid var(--line); border-radius: 6px;
-  color: var(--muted); font-size: 12px; padding: 5px 10px; cursor: pointer; }
-
-.terminal-drawer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-  display: flex; flex-direction: column; background: #12141a;
-  border-top: 1px solid var(--line); }
-.terminal-grip { height: 6px; cursor: ns-resize; background: transparent; }
-.terminal-grip:hover { background: var(--line); }
+.terminal-panel { flex: 1; min-height: 0; display: flex; flex-direction: column;
+  background: #12141a; }
 .terminal-bar { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px; }
 .terminal-tab { background: transparent; border: 1px solid var(--line);
   border-radius: 4px; color: var(--muted); font-family: var(--mono);
   font-size: 11px; padding: 2px 8px; cursor: pointer; }
 .terminal-tab.is-active { color: var(--text); border-color: var(--text); }
 .terminal-tab-close { margin-left: 6px; opacity: .6; }
-.terminal-spacer { flex: 1; }
-.terminal-icon { background: transparent; border: none; color: var(--muted);
-  cursor: pointer; font-size: 13px; padding: 2px 6px; }
 .terminal-error { color: var(--fail); font-size: 12px; margin: 0 10px 4px; }
 
 /* Evicted, not exited: the server dropped THIS viewer for falling behind,
@@ -376,15 +350,64 @@ body { margin: 0; background: var(--bg); color: var(--text);
   margin: 0 10px 4px; }
 .terminal-evicted .link-button { margin-left: 4px; }
 
-/* The peek state clips a full-size terminal to one row; it never resizes
-   the pty, which would wreck the layout of whatever is being peeked at. */
-.terminal-clip { flex: 1; overflow: hidden; padding: 0 8px 8px; }
-.terminal-clip[data-peek="yes"] { flex: 0 0 var(--terminal-row); overflow: hidden; }
+.terminal-clip { flex: 1; min-height: 0; overflow: hidden; padding: 0 8px 8px; }
 .terminal-host { height: 100%; }
-.terminal-clip[data-peek="yes"] .terminal-host { height: 400px; }
 
 .terminal-keys { display: flex; gap: 6px; padding: 6px 8px;
   border-top: 1px solid var(--line); }
 .terminal-keys button { flex: 1; background: var(--bg-rail);
   border: 1px solid var(--line); border-radius: 4px; color: var(--text);
   font-family: var(--mono); font-size: 12px; padding: 8px 0; }
+
+/* The workspace: a canvas the windows float on, and the dock under it.
+   `isolation` keeps the windows' z-indexes inside the canvas, so a window
+   brought to the front can never cover the env modal or the flash toast. */
+.canvas { position: relative; flex: 1; min-height: 0; overflow: hidden;
+  isolation: isolate; }
+.canvas-hint { position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; margin: 0; color: var(--muted); }
+
+.window { position: absolute; display: flex; flex-direction: column;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  box-shadow: 0 8px 28px #0008; }
+.window-bar { flex: none; height: 32px; display: flex; align-items: center;
+  gap: 8px; padding: 0 6px 0 12px; background: var(--bg-rail);
+  border-bottom: 1px solid var(--line); border-radius: 6px 6px 0 0;
+  cursor: move; user-select: none; touch-action: none; }
+.window-title { flex: 1; font-size: 12px; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .06em; }
+.window-close { background: none; border: 0; color: var(--muted); font: inherit;
+  font-size: 16px; line-height: 1; padding: 2px 8px; cursor: pointer; }
+.window-close:hover { color: var(--text); }
+.window-body { flex: 1; min-height: 0; overflow: auto; display: flex;
+  flex-direction: column; border-radius: 0 0 6px 6px; }
+.window-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.window-empty { color: var(--muted); padding: 16px 20px; margin: 0; }
+
+.window-edge { position: absolute; touch-action: none; }
+.window-edge--n, .window-edge--s { left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.window-edge--e, .window-edge--w { top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.window-edge--n { top: -3px; } .window-edge--s { bottom: -3px; }
+.window-edge--e { right: -3px; } .window-edge--w { left: -3px; }
+.window-edge--ne, .window-edge--nw, .window-edge--se, .window-edge--sw { width: 12px; height: 12px; }
+.window-edge--ne { top: -3px; right: -3px; cursor: nesw-resize; }
+.window-edge--sw { bottom: -3px; left: -3px; cursor: nesw-resize; }
+.window-edge--nw { top: -3px; left: -3px; cursor: nwse-resize; }
+.window-edge--se { bottom: -3px; right: -3px; cursor: nwse-resize; }
+
+.dock { flex: none; display: flex; gap: 6px; padding: 6px 12px;
+  border-top: 1px solid var(--line); background: var(--bg-rail); }
+.dock-chip { display: flex; align-items: center; gap: 6px; background: none;
+  border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
+  font: inherit; font-size: 13px; padding: 3px 10px; cursor: pointer; }
+.dock-chip:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+.dock-chip--open { color: var(--text); border-color: var(--accent); }
+.dock-chip:disabled { opacity: .45; cursor: default; }
+.dock-badge { background: var(--accent); color: var(--bg); border-radius: 999px;
+  font-size: 11px; font-weight: 600; min-width: 18px; padding: 0 5px;
+  text-align: center; font-variant-numeric: tabular-nums; }
+
+/* Raised for the length of a drag or resize. Without it, the pointer
+   crossing the preview iframe hands every event to that other document
+   and the window stops following. */
+.drag-shield { position: fixed; inset: 0; z-index: 40; cursor: grabbing; }

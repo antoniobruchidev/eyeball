@@ -4,52 +4,18 @@ import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import {
   closeSession, debounce, decodeDown, encodeResize, listSessions,
-  openSession, openSocket, peekOffset, sendIfOpen, ticketFor,
+  openSession, openSocket, sendIfOpen, ticketFor,
 } from '../lib/terminal'
 import type { TerminalSession } from '../types'
 
-const HEIGHT_KEY = 'eyeball.terminal.height'
-const DEFAULT_HEIGHT = 320
-const MIN_HEIGHT = 120
-// Same fraction startDrag clamps live dragging to — a persisted value from
-// a bigger monitor, or hand-edited garbage, must not render an oversized
-// drawer on load just because it happens to clear MIN_HEIGHT.
-const MAX_HEIGHT_RATIO = 0.8
 const PHONE_WIDTH = 700
 
-// Same reasoning as ServicesStrip's readCollapsed: localStorage throws
-// rather than returning null in some privacy modes, and this runs during
-// render with no error boundary above it.
-function readHeight(): number {
-  try {
-    const stored = Number(window.localStorage.getItem(HEIGHT_KEY))
-    const ceiling = window.innerHeight * MAX_HEIGHT_RATIO
-    return Number.isFinite(stored) && stored >= MIN_HEIGHT && stored <= ceiling
-      ? stored
-      : DEFAULT_HEIGHT
-  } catch {
-    return DEFAULT_HEIGHT
-  }
-}
-
-function writeHeight(height: number) {
-  try {
-    window.localStorage.setItem(HEIGHT_KEY, String(height))
-  } catch {
-    // Nothing to do — the drawer just forgets its size this session.
-  }
-}
-
-export function TerminalDrawer({ enabled }: { enabled: boolean }) {
-  const [open, setOpen] = useState(false)
-  const [peek, setPeek] = useState(false)
-  const [height, setHeight] = useState(readHeight)
+export function TerminalPanel({ fontSize }: { fontSize: number }) {
   const [sessions, setSessions] = useState<TerminalSession[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [offset, setOffset] = useState(0)
   // A phone feature: rotating the device across the width threshold must
-  // reflow the key bar and body height without waiting for some unrelated
+  // reflow the key bar without waiting for some unrelated
   // re-render to happen to notice — read live via a resize listener below,
   // not once at render.
   const [phone, setPhone] = useState(() => window.innerWidth < PHONE_WIDTH)
@@ -70,7 +36,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
   const socketRef = useRef<WebSocket | null>(null)
   // Bumped and captured at the synchronous start of every attach() call.
   // termRef.current !== term (compared against the Terminal instance) only
-  // catches unmount/replacement — while the drawer stays open every
+  // catches unmount/replacement — while the panel stays open every
   // attach() closes over the SAME Terminal, so it can never tell two
   // overlapping attach() calls apart (tab A clicked, then tab B before A's
   // ticketFor round-trip resolves — routine on the mobile/tunnel path this
@@ -79,10 +45,6 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
   // top of every socket handler; the termRef check stays alongside it for
   // the case the counter does not cover.
   const attachSeq = useRef(0)
-  // Read inside socket handlers registered by whichever attach() is
-  // current, so a tab switch while the drawer is peeked is seen even
-  // though the handler closure was created before the switch.
-  const peekRef = useRef(false)
 
   const attach = useCallback(async (id: string) => {
     attachSeq.current += 1
@@ -117,11 +79,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
       // than merely return, since nothing else will close this socket now
       // that socketRef.current has already moved on to a newer one.
       if (seq !== attachSeq.current) { socket.close(); return }
-      if (termRef.current !== term) return // the drawer unmounted underneath this
-      // Collapsing to the peek row must never resize the pty — a tab
-      // switch that lands here while peeked would otherwise send a real
-      // resize to a session the human cannot even see the height of.
-      if (peekRef.current) return
+      if (termRef.current !== term) return // the panel unmounted underneath this
       fitRef.current?.fit()
       sendIfOpen(socket, encodeResize(term.cols, term.rows))
     }
@@ -148,7 +106,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     socket.onclose = event => {
       // A stale handler from an attach this component has already moved
       // on from — either a newer attach() (the sequence number) or the
-      // drawer unmounting (termRef, which the counter does not cover). The
+      // panel unmounting (termRef, which the counter does not cover). The
       // socket is already closing/closed by the time onclose fires either
       // way, so there is nothing left to close here.
       if (seq !== attachSeq.current) return
@@ -166,14 +124,14 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     }
   }, [])
 
-  // One terminal instance for the drawer, reused across sessions: xterm
+  // One terminal instance for the panel, reused across sessions: xterm
   // owns a canvas and a hidden textarea, and rebuilding it per tab would
   // steal focus and drop keystrokes mid-command.
   useEffect(() => {
-    if (!open || !hostRef.current || termRef.current) return
+    if (!hostRef.current || termRef.current) return
     const term = new Terminal({
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-      fontSize: 13,
+      fontSize,
       theme: { background: '#12141a' },
       scrollback: 5000,
     })
@@ -182,16 +140,6 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     term.open(hostRef.current)
     fit.fit()
     term.onData(data => sendIfOpen(socketRef.current, new TextEncoder().encode(data)))
-    term.onCursorMove(() => {
-      // Only while peeking: `offset` is read by nothing else, and setting
-      // it on every cursor move re-rendered the whole drawer once per row
-      // of output — a `yes` in the terminal became a React render loop.
-      if (!peekRef.current) return
-      const rowHeight = hostRef.current
-        ? hostRef.current.clientHeight / Math.max(term.rows, 1)
-        : 0
-      setOffset(peekOffset(term.buffer.active.cursorY, rowHeight))
-    })
     termRef.current = term
     fitRef.current = fit
     return () => {
@@ -200,7 +148,10 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
       termRef.current = null
       fitRef.current = null
     }
-  }, [open])
+    // Mount-only: rebuilding xterm on a font change would drop the session
+    // on screen. The effect below applies `fontSize` to the live instance.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     const onResize = () => setPhone(window.innerWidth < PHONE_WIDTH)
@@ -208,17 +159,9 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  // Keeps attach()'s onopen closure able to read the CURRENT peek state:
-  // the closure is created once per attach() call, but peek can flip while
-  // that closure is still waiting on a socket to open.
   useEffect(() => {
-    peekRef.current = peek
-  }, [peek])
-
-  useEffect(() => {
-    if (!open) return
     // Same idiom as ServicesStrip's log-refresh effect: a slow first run
-    // that resolves after the drawer was closed and reopened (or after a
+    // that resolves after the panel was closed and reopened (or after a
     // second run already started) would otherwise stomp fresher
     // sessions/activeId state with what it fetched a beat too late.
     let cancelled = false
@@ -236,70 +179,43 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
         if (!cancelled) setError(e instanceof Error ? e.message : 'could not open a terminal')
       })
     return () => { cancelled = true }
-  }, [open])
+  }, [])
 
   useEffect(() => {
-    if (open && activeId) attach(activeId).catch(() => setError('could not attach'))
-  }, [open, activeId, attach])
+    if (activeId) attach(activeId).catch(() => setError('could not attach'))
+  }, [activeId, attach])
 
-  // Resizing the drawer resizes the pty — but collapsing to the peek row
-  // must not, so the fit is skipped while peeking.
+  // The window, not the browser, decides the terminal's size now: a
+  // ResizeObserver on the host sees both a window resize and a browser
+  // resize. The font change from scaling the window lands in the same fit,
+  // so the pty is told the final cols/rows once rather than twice.
   useEffect(() => {
-    if (!open || peek) return
+    const host = hostRef.current
+    const term = termRef.current
+    if (!host || !term) return
     const send = debounce((cols: number, rows: number) => {
       sendIfOpen(socketRef.current, encodeResize(cols, rows))
     }, 100)
-    const onResize = () => {
+    const refit = () => {
       fitRef.current?.fit()
-      const term = termRef.current
-      if (term) send(term.cols, term.rows)
+      send(term.cols, term.rows)
     }
-    onResize()
-    window.addEventListener('resize', onResize)
+    term.options.fontSize = fontSize
+    refit()
+    const observer = new ResizeObserver(refit)
+    observer.observe(host)
     return () => {
-      window.removeEventListener('resize', onResize)
-      // Without this, an unmount (or a switch into peek) inside the
-      // debounce window still fires later, against a socket that may
-      // already be closed by the time the timer runs.
+      observer.disconnect()
+      // Same as before: a pending debounce must not fire against a socket
+      // that unmounting has already closed.
       send.cancel()
     }
-  }, [open, peek, height])
-
-  const startDrag = (event: React.PointerEvent) => {
-    const startY = event.clientY
-    const startHeight = height
-    const move = (moved: PointerEvent) => {
-      const next = Math.min(
-        Math.max(startHeight + (startY - moved.clientY), MIN_HEIGHT),
-        window.innerHeight * MAX_HEIGHT_RATIO,
-      )
-      setHeight(next)
-    }
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      setHeight(current => { writeHeight(current); return current })
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
+  }, [fontSize])
 
   const send = (data: string) => sendIfOpen(socketRef.current, new TextEncoder().encode(data))
 
-  if (!enabled) return null
-  if (!open) {
-    return (
-      <button className="terminal-open" onClick={() => setOpen(true)}>
-        ⌨ terminal
-      </button>
-    )
-  }
-
-  const bodyHeight = peek ? 'var(--terminal-row)' : phone ? '70vh' : `${height}px`
-
   return (
-    <section className="terminal-drawer" style={{ height: bodyHeight }}>
-      <div className="terminal-grip" onPointerDown={startDrag} />
+    <section className="terminal-panel">
       <div className="terminal-bar">
         {sessions.filter(s => !s.exited).map(session => (
           <button
@@ -317,7 +233,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
                 // that rejects surfaces as an unhandled rejection in the
                 // console and nothing whatsoever on screen. The server's
                 // own words, not a paraphrase — the README promises the
-                // drawer shows them verbatim.
+                // terminal shows them verbatim.
                 try {
                   await closeSession(session.id)
                   setError(null)
@@ -352,7 +268,7 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
               const created = await openSession()
               // Cleared only on the way to a success: `error` used to be
               // set once and never cleared, so a refusal stayed on screen
-              // over a drawer that had since recovered.
+              // over a panel that had since recovered.
               setError(null)
               setSessions(await listSessions())
               setActiveId(created.id)
@@ -368,11 +284,6 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
             }
           }}
         >+</button>
-        <span className="terminal-spacer" />
-        <button className="terminal-icon" onClick={() => setPeek(!peek)}>
-          {peek ? '▴' : '▾'}
-        </button>
-        <button className="terminal-icon" onClick={() => setOpen(false)}>×</button>
       </div>
       {error && <p className="terminal-error">{error}</p>}
       {evicted && (
@@ -386,12 +297,8 @@ export function TerminalDrawer({ enabled }: { enabled: boolean }) {
           </button>
         </p>
       )}
-      <div className="terminal-clip" data-peek={peek ? 'yes' : 'no'}>
-        <div
-          className="terminal-host"
-          ref={hostRef}
-          style={{ transform: peek ? `translateY(${offset}px)` : undefined }}
-        />
+      <div className="terminal-clip">
+        <div className="terminal-host" ref={hostRef} />
       </div>
       {phone && (
         <div className="terminal-keys">

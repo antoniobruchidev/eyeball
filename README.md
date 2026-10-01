@@ -51,7 +51,7 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 | `eyeball mcp --screener <batch>` | The screener's report server for one batch. Started by eyeball, not by you. |
 | `eyeball digest` | Prints outstanding eyeballs. Always exits 0. |
 | `eyeball init` | Sets up a repo. Safe to re-run. |
-| `eyeball serve --terminal` | As above, plus a shell drawer in the dashboard. Off by default — see [The terminal](#the-terminal). |
+| `eyeball serve --terminal` | As above, plus a terminal window in the dashboard. Off by default — see [The terminal](#the-terminal). |
 
 ## Hosted previews
 
@@ -375,8 +375,8 @@ Four honesty notes, worth reading before you point this at a real network:
 
 ## The terminal
 
-`eyeball serve --terminal` puts a shell in a drawer at the bottom of the
-dashboard. It opens in the project root — the directory holding
+`eyeball serve --terminal` puts a shell in a Terminal window, opened from
+the dock at the bottom of the dashboard. It opens in the project root — the directory holding
 `.eyeball/`, `.claude/` and your git checkout, which is where `claude`
 expects to run — and it is a real PTY, so Claude's TUI, Ctrl-C, and job
 control all work.
@@ -398,9 +398,9 @@ client's size is every attached client's size.
 A viewer that stops draining its output — a tab backgrounded on a slow
 connection, say — is dropped rather than allowed to stall the pty for
 everyone else attached to it: its socket is closed with code 1013, the
-session keeps running untouched, and the drawer shows a Reattach button
+session keeps running untouched, and the terminal window shows a Reattach button
 in its place. That is a different event from the session ending, and the
-drawer tells the two apart rather than presenting a dropped viewer as a
+terminal window tells the two apart rather than presenting a dropped viewer as a
 dead shell.
 
 A session with nothing attached and no output for eight hours is closed;
@@ -433,17 +433,15 @@ this does not cover, and they are worth knowing:
   and eyeball does not chase it.
 
 At most four sessions exist at once. A fifth open attempt is refused,
-409, with the message the drawer shows verbatim: "4 terminal sessions are
+409, with the message the terminal window shows verbatim: "4 terminal sessions are
 already open. Close one before starting another." The × on a session's tab
 is how you make room — it closes that session outright, no confirmation,
 the same SIGHUP-then-SIGKILL as `eyeball serve` stopping, just aimed at one
 session instead of all of them.
 
-The collapse button shrinks the drawer to a single row, showing whichever
-row the cursor is on — Claude's input line during a session, the prompt in
-a bare shell. That is a visual clip over a full-size terminal, not a
-one-row pty: the session's layout is untouched, and you can keep typing
-while collapsed.
+Collapsing the window to the dock disconnects this viewer only; sessions
+keep running and reattach when you open it again. Making the window bigger
+also makes the text bigger, and the session is told its new size.
 
 Each session writes `.eyeball/logs/terminal-<id>.log`, mode 0600, capped
 at 16 MB with a marker line when a session's output is long enough to hit
