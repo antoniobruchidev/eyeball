@@ -177,19 +177,17 @@ directory. Write `.eyeball/services.json`:
           ],
           "cwd": ".",
           "url": "http://localhost:8082",
-          "env_file": "config/.env.local",
-          "instructions": "Django + channels. Needs the db container up."
+          "env_file": "config/.env.local"
         }
       ]
     }
 
 `name` and a non-empty `start` are required. Everything else is optional:
 `cwd` is the directory the steps run in, `url` is what the status probe
-hits, `instructions` is a note to the human, and `env_file` is the file the
-dashboard's Edit .env button reads and writes — leave it out and that is
-`<cwd>/.env`, which is usually what you want. Read the rules on `env_file`
-below before you write one; it is the one field that needs its own
-question.
+hits, and `env_file` is the file the dashboard's Edit .env button reads and
+writes — leave it out and that is `<cwd>/.env`, which is usually what you
+want. Read the rules on `env_file` below before you write one; it is the
+one field that needs its own question.
 
 Start steps run in order and
 each must succeed before the next begins — one that fails aborts the rest of
@@ -252,8 +250,9 @@ default `<cwd>/.env` — outside the repo root, the service's `cwd`, and each
 step's `cwd`, and refusing any basename that is not env-file-shaped — but
 that is the backstop, not the authorisation.
 
-Keep `instructions` to a sentence or two, written for the human: what this
-service is, and anything they need to have done once before it will start.
+There is no field for prose. The dashboard shows the human this service's
+own log, live, beside its status — so anything you would have written as a
+note belongs in the commands themselves, or in the log they print.
 
 The dashboard only reads this file; you are the only writer.
 

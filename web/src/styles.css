@@ -25,9 +25,9 @@ body { margin: 0; background: var(--bg); color: var(--text);
   font: 15px/1.5 system-ui, sans-serif; }
 
 .app { display: grid; grid-template-columns: 360px 1fr;
-  grid-template-rows: auto auto auto 1fr; height: 100vh; }
+  grid-template-rows: auto auto 1fr; height: 100vh; }
 
-.header { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 16px;
+.header { grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: .02em; }
 .base-url-field { display: flex; align-items: baseline; gap: 6px; }
@@ -38,14 +38,25 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .base-url:focus { color: var(--text); border-color: var(--accent); outline: none; }
 .error { color: var(--fail); font-size: 13px; }
 
-/* Pinned to the last row explicitly: without this, auto-placement puts
-   .rail/.stage into whatever row DocsStrip would have occupied whenever
-   DocsStrip renders null (no docs yet, or none at all) — an *auto* track
-   with nothing else in it, which these overflow:auto boxes then collapse
-   into at height 0 (their automatic minimum size is 0), leaving the real
-   1fr row beneath them unused. Pinning removes the dependency on which
-   optional rows above happen to render this tick. */
-.rail { grid-row: 4; background: var(--bg-rail); border-right: 1px solid var(--line);
+/* The agent's contract and notebook, in the header beside the base URL.
+   Renders nothing at all when the repo has neither, so the header keeps
+   its own spacing rather than reserving a gap for an empty bar. */
+.header-docs { display: flex; align-items: center; gap: 6px; font-size: .85em; }
+.docs-chip { background: none; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--muted); font: inherit; font-size: .9em; padding: 2px 9px;
+  cursor: pointer; white-space: nowrap; }
+.docs-chip:hover { color: var(--text); border-color: var(--muted); }
+.docs-scope { color: var(--muted); text-transform: uppercase;
+  font-size: .85em; letter-spacing: .06em; margin-right: 4px; }
+
+/* Pinned to the last row explicitly, the same protection the docs strip
+   once needed: auto-placement would otherwise drop .rail/.stage into a
+   row an optional item above them did not fill — an *auto* track with
+   nothing else in it, which these overflow:auto boxes collapse into at
+   height 0 (their automatic minimum size is 0), leaving the real 1fr row
+   beneath them unused. Pinning removes the dependency on which rows above
+   happen to render this tick. */
+.rail { grid-row: 3; background: var(--bg-rail); border-right: 1px solid var(--line);
   overflow-y: auto; }
 .zone + .zone { border-top: 1px solid var(--line); }
 .zone-head { width: 100%; display: flex; justify-content: space-between;
@@ -96,7 +107,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .bridge-log { font-size: .8em; opacity: .8; padding: 0 16px 6px; }
 .bridge-line { margin: 2px 0 2px 12px; white-space: pre-wrap; }
 
-.stage { grid-row: 4; display: flex; flex-direction: column; min-width: 0;
+.stage { grid-row: 3; display: flex; flex-direction: column; min-width: 0;
   overflow-y: auto; overflow-x: hidden; }
 
 .preview-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -253,8 +264,8 @@ body { margin: 0; background: var(--bg); color: var(--text);
 
 .service-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 20px;
   min-width: 0; }
-.service-status, .service-instructions { min-width: 0; font-size: 13px; }
-.service-instructions p { margin: 0 0 8px; }
+.service-status, .service-logs { min-width: 0; font-size: 13px; }
+.service-logs { display: flex; flex-direction: column; }
 
 .pill { display: inline-block; margin: 0 0 8px; padding: 2px 10px;
   border: 1px solid var(--line); border-radius: 999px;
@@ -271,26 +282,18 @@ body { margin: 0; background: var(--bg); color: var(--text);
   overflow: hidden; text-overflow: ellipsis; }
 .service-facts a { color: var(--accent); }
 
-.service-log { max-height: 180px; overflow: auto; margin: 8px 0 0;
+.service-log { flex: 1; min-height: 120px; max-height: 240px; overflow: auto;
+  margin: 0;
   background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
   color: var(--text); font-family: var(--mono); font-size: 12px;
   line-height: 1.5; padding: 8px 10px; white-space: pre-wrap; }
 
-.service-command-label { color: var(--muted); font-size: 12px;
-  text-transform: uppercase; letter-spacing: .08em; margin: 0 0 2px;
-  display: flex; align-items: baseline; gap: 8px; }
+.service-log-label { color: var(--muted); font-size: 12px;
+  text-transform: uppercase; letter-spacing: .08em; margin: 0 0 4px; }
 
 .service-progress { color: var(--muted); font-family: var(--mono);
   font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-failure { color: var(--fail); font-size: 13px; margin: 0 0 8px; }
-.service-steps { list-style: decimal; margin: 0 0 10px; padding-left: 20px; }
-.service-steps li { display: list-item; margin-bottom: 4px; }
-.service-steps code { display: inline-block; width: calc(100% - 48px);
-  background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
-  font-family: var(--mono); font-size: 12px; padding: 4px 8px;
-  overflow-x: auto; white-space: pre; vertical-align: middle; }
-.service-steps .link-button { margin-left: 4px; }
-
 .task-pane { flex: 1; display: flex; flex-direction: column; align-items: flex-start;
   gap: 12px; padding: 28px 20px; overflow-y: auto; min-height: 0; }
 .task-open { font-size: 15px; padding: 10px 22px; }
@@ -304,20 +307,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .task-origin { color: var(--muted); font-size: 12px; margin: 0; }
 
 .service-env { margin-left: 0; font-size: 12px; white-space: nowrap; }
-
-/* The agent's contract and notebook, one row above the queue. Collapses to
-   nothing (no grid item placed) when there are no docs, so an empty auto
-   track costs no space. */
-.docs-strip { grid-column: 1 / -1; grid-row: 3; display: flex; gap: 10px; align-items: center;
-  padding: 4px 16px; border-bottom: 1px solid var(--line); font-size: .85em;
-  overflow-x: auto; }
-.docs-group { display: flex; align-items: center; gap: 6px; flex: none; }
-.docs-scope { color: var(--muted); text-transform: uppercase;
-  font-size: .85em; letter-spacing: .06em; }
-.docs-chip { background: none; border: 1px solid var(--line); border-radius: 4px;
-  color: var(--muted); font: inherit; font-size: .9em; padding: 2px 9px;
-  cursor: pointer; white-space: nowrap; }
-.docs-chip:hover { color: var(--text); border-color: var(--muted); }
 
 .doc-modal { width: min(820px, 92vw); height: min(80vh, 900px); max-height: none;
   display: flex; flex-direction: column; overflow: hidden; }

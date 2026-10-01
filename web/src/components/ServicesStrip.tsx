@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import * as api from '../lib/api'
 import { EnvModal } from './EnvModal'
 import {
-  allStepCommands, failureLabel, HAND_OFF_NOTE, progressLabel, statusLabel,
-  stepCommand, toggleAction, toggleLabel,
+  failureLabel, HAND_OFF_NOTE, progressLabel, statusLabel, toggleAction,
+  toggleLabel,
 } from '../lib/services'
 import type { EnvFile, Service } from '../types'
 
@@ -51,15 +51,13 @@ interface Props {
  * The buttons column and the tabs both list every service on purpose —
  * the column is for acting without losing your place, the tab is for
  * reading. Acting on a service focuses its tab, so you end up looking at
- * the logs of the thing you just clicked.
+ * the log of the thing you just clicked.
  */
 export function ServicesStrip({ services, error, onChanged }: Props) {
   const [open, setOpen] = useState(readCollapsed)
   const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [copied, setCopied] = useState<string | null>(null)
-  const [showLogs, setShowLogs] = useState(false)
   const [logs, setLogs] = useState<string | null>(null)
 
   // The strip owns the env file so the modal can stay presentational — a
@@ -137,36 +135,19 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
 
   const active =
     services.find(s => s.name === selected) ?? services[0] ?? null
-  // A primitive stand-in for `active?.failure` in the effect below.
-  // `refreshServices` re-parses services.json on every SSE tick, so
-  // `active.failure` is a fresh object each time even when nothing about
-  // the failure changed — an object in a dependency array never satisfies
-  // `Object.is`, so the effect would re-run, and re-open a log the human
-  // just closed, on every unrelated services refresh while a failure sits
-  // active.
-  const activeFailed = !!active?.failure
 
   useEffect(() => {
     writeCollapsed(open)
   }, [open])
 
-  // A log belongs to the service it was read from.
+  // A log belongs to the service it was read from: clearing on the way in
+  // is what keeps one service's output from sitting under another's name
+  // for the fraction of a second before the first read lands.
   useEffect(() => {
-    setShowLogs(false)
     setLogs(null)
   }, [active?.name])
 
-  // ...and it opens itself when a service dies, or when a step in its
-  // sequence fails. "exited 1" or "step 2 of 3 failed" with the reason one
-  // click away is the case this panel exists for. Written as its own
-  // effect so it can only ever open the log — folding it into the reset
-  // above would slam shut a log the human opened, every time a status
-  // changed underneath them.
-  useEffect(() => {
-    if (active?.state === 'exited' || activeFailed) setShowLogs(true)
-  }, [active?.name, active?.state, activeFailed])
-
-  // Reads once on open and then on its own two-second timer. The SSE tick
+  // Reads once on selection and then on its own two-second timer. The SSE tick
   // cannot drive this: `event: services` is pushed only when the status
   // fingerprint MOVES, and the fingerprint deliberately excludes everything
   // that changes continuously — so a service that has settled at `up` emits
@@ -174,12 +155,12 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   // banner for as long as the server keeps running. Watching a live dev
   // server's log while you click around is the thing this pane is for.
   //
-  // The interval is cleared when the disclosure closes, when the selected
-  // service changes, and on unmount — all three fall out of the dependency
-  // list plus the cleanup. `services` is deliberately NOT a dependency: it
-  // would tear down and rebuild the timer on every snapshot for no gain.
+  // The interval is cleared when the selected service changes and on
+  // unmount — both fall out of the dependency list plus the cleanup.
+  // `services` is deliberately NOT a dependency: it would tear down and
+  // rebuild the timer on every snapshot for no gain.
   useEffect(() => {
-    if (!showLogs || !active) return
+    if (!active) return
     const name = active.name
     let cancelled = false
     const read = () => {
@@ -190,17 +171,7 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
     read()
     const timer = window.setInterval(read, LOG_REFRESH_MS)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [showLogs, active?.name])
-
-  async function copy(text: string, key: string) {
-    try {
-      await window.navigator.clipboard.writeText(text)
-      setCopied(key)
-      window.setTimeout(() => setCopied(null), 1500)
-    } catch {
-      setFailure('could not copy — select the command and copy it by hand')
-    }
-  }
+  }, [active?.name])
 
   async function toggle(service: Service) {
     setSelected(service.name)
@@ -351,66 +322,16 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
                       </>
                     )}
                   </dl>
-                  <button className="link-button" onClick={() => setShowLogs(v => !v)}>
-                    {showLogs ? 'Hide log' : 'Log'}
-                  </button>
-                  {showLogs && (
-                    <pre className="service-log">{logs ?? 'loading…'}</pre>
-                  )}
                 </div>
 
-                <div className="service-instructions">
-                  {active.instructions && <p>{active.instructions}</p>}
-                  <div className="service-sequence">
-                    <p className="service-command-label">
-                      start
-                      <button
-                        className="link-button"
-                        onClick={() => copy(allStepCommands(active.start), `start:${active.name}`)}
-                      >
-                        {copied === `start:${active.name}` ? 'Copied' : 'Copy all'}
-                      </button>
-                    </p>
-                    <ol className="service-steps">
-                      {active.start.map((s, i) => (
-                        <li key={i}>
-                          <code>{stepCommand(s)}</code>
-                          <button
-                            className="link-button"
-                            onClick={() => copy(stepCommand(s), `start:${active.name}:${i}`)}
-                          >
-                            {copied === `start:${active.name}:${i}` ? 'Copied' : 'Copy'}
-                          </button>
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                  {active.stop.length > 0 && (
-                    <div className="service-sequence">
-                      <p className="service-command-label">
-                        stop
-                        <button
-                          className="link-button"
-                          onClick={() => copy(allStepCommands(active.stop), `stop:${active.name}`)}
-                        >
-                          {copied === `stop:${active.name}` ? 'Copied' : 'Copy all'}
-                        </button>
-                      </p>
-                      <ol className="service-steps">
-                        {active.stop.map((s, i) => (
-                          <li key={i}>
-                            <code>{stepCommand(s)}</code>
-                            <button
-                              className="link-button"
-                              onClick={() => copy(stepCommand(s), `stop:${active.name}:${i}`)}
-                            >
-                              {copied === `stop:${active.name}:${i}` ? 'Copied' : 'Copy'}
-                            </button>
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                  )}
+                <div className="service-logs">
+                  <p className="service-log-label">log</p>
+                  {/* Always open, and always the selected tab's. The pane
+                      it replaced listed the commands for launching this
+                      service by hand — a leftover from before eyeball ran
+                      the sequences itself, and never the thing you want to
+                      read when a tab says `exited 1`. */}
+                  <pre className="service-log">{logs ?? 'loading…'}</pre>
                 </div>
               </div>
             </div>

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allStepCommands, failureLabel, progressLabel, statusLabel, stepCommand,
-  toggleAction, toggleLabel,
+  failureLabel, progressLabel, statusLabel, toggleAction, toggleLabel,
 } from './services'
 import type { Service, Step } from '../types'
 
@@ -15,7 +14,7 @@ function service(over: Partial<Service> = {}): Service {
     start: [step('npm run dev', '', '/repo/apps/web')],
     stop: [],
     cwd: 'apps/web', cwd_abs: '/repo/apps/web',
-    url: 'http://localhost:3000', instructions: '',
+    url: 'http://localhost:3000',
     state: 'down', ours: false, pid: null, started_at: null, exit_code: null,
     phase: null, step: null, failure: null,
     ...over,
@@ -141,19 +140,5 @@ describe('failureLabel', () => {
 
   it('is null when there is no failure', () => {
     expect(failureLabel(service())).toBeNull()
-  })
-})
-
-describe('the copyable commands', () => {
-  it('prefixes each step with the directory it runs in', () => {
-    expect(stepCommand(step('npm run dev', '', '/repo/apps/web')))
-      .toBe('cd /repo/apps/web && npm run dev')
-  })
-
-  it('joins a whole sequence into pasteable lines', () => {
-    expect(allStepCommands([
-      step('docker compose up -d', 'infra', '/repo/infra'),
-      step('npm run dev', '', '/repo/apps/web'),
-    ])).toBe('cd /repo/infra && docker compose up -d\ncd /repo/apps/web && npm run dev')
   })
 })

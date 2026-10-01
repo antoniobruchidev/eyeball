@@ -35,7 +35,21 @@ def test_a_valid_entry_becomes_a_service_with_defaults_filled(eyeball_dir):
     assert [s.cmd for s in service.start] == ["npm run dev"]
     assert service.url == "http://localhost:3000"
     assert service.stop == ()
-    assert service.instructions == ""
+
+
+def test_a_retired_field_is_ignored_rather_than_refused(eyeball_dir):
+    """`instructions` was a real field until the dashboard stopped showing
+    it. Every services.json written before that still carries one, and none
+    of them may start failing to load over a key nobody reads."""
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}],
+         "instructions": "Django + channels. Needs the db container up."},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.name == "web"
+    assert not hasattr(service, "instructions")
 
 
 def test_cwd_defaults_to_the_repo_root(eyeball_dir):

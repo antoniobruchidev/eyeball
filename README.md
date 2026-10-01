@@ -92,14 +92,13 @@ its services in `.eyeball/services.json`, which the coding agent writes:
           ],
           "cwd": ".",
           "url": "http://localhost:8082",
-          "env_file": "config/.env.local",
-          "instructions": "Django + channels. Needs the db container up."
+          "env_file": "config/.env.local"
         }
       ]
     }
 
 The strip under the dashboard header gives each service a button, a status,
-the commands to run it by hand, and an Edit .env button. Status comes from an HTTP probe of
+its live log, and an Edit .env button. Status comes from an HTTP probe of
 `url` — anything answering, including a 500, counts as up, because an app
 that is up and broken is the thing you are about to look at.
 

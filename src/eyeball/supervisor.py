@@ -1280,7 +1280,6 @@ class Supervisor:
                 "cwd": service.cwd,
                 "cwd_abs": str(resolved_cwd(service, self.repo_root)),
                 "url": service.url,
-                "instructions": service.instructions,
                 "state": state,
                 "ours": owned is not None,
                 "pid": owned.pid if owned else None,

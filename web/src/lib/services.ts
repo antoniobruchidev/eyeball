@@ -1,4 +1,4 @@
-import type { Service, Step } from '../types'
+import type { Service } from '../types'
 
 export type ToggleAction = 'start' | 'stop' | 'none'
 
@@ -48,19 +48,6 @@ export function statusLabel(service: Service): string {
   if (service.state !== 'exited') return service.state
   // No code means it died while eyeball was not running to catch it.
   return service.exit_code === null ? 'exited' : `exited ${service.exit_code}`
-}
-
-/** The command in the form a human pastes into a fresh terminal.
- *
- * Eyeball itself never runs this string — it sets the child's working
- * directory instead, so a path with a space in it needs no quoting. The
- * `cd` prefix exists only for the copy button. */
-export function stepCommand(step: Step): string {
-  return `cd ${step.cwd_abs} && ${step.cmd}`
-}
-
-export function allStepCommands(steps: Step[]): string {
-  return steps.map(stepCommand).join('\n')
 }
 
 export function progressLabel(service: Service): string | null {

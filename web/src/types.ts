@@ -141,7 +141,6 @@ export interface Service {
   cwd: string
   cwd_abs: string
   url: string
-  instructions: string
   state: ServiceState
   /** True only while eyeball holds a verified live pid for this service. */
   ours: boolean

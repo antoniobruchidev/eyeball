@@ -334,7 +334,6 @@ class _StubSupervisor:
         return [{
             "name": s.name, "start": s.start, "stop": s.stop, "cwd": s.cwd,
             "cwd_abs": f"/abs/{s.cwd}", "url": s.url,
-            "instructions": s.instructions,
             "state": self.state, "ours": self.state == "up",
             "pid": None, "started_at": None, "exit_code": None,
             "phase": None, "step": None, "failure": None,

@@ -20,7 +20,7 @@ function step(cmd: string, cwd = '', cwd_abs = '/repo', timeout: number | null =
 function service(over: Partial<Service> = {}): Service {
   return {
     name: 'web', start: [step('npm run dev')], stop: [], cwd: '.', cwd_abs: '/repo',
-    url: 'http://localhost:3000', instructions: '',
+    url: 'http://localhost:3000',
     state: 'down', ours: false, pid: null, started_at: null, exit_code: null,
     phase: null, step: null, failure: null,
     ...over,
@@ -118,16 +118,36 @@ describe('ServicesStrip', () => {
     expect(markup).toContain('step 2 of 2 failed (exit 4)')
   })
 
-  it('lists every step of the sequence, not just the first', () => {
+  it('gives the detail pane to the log, not to launch instructions', () => {
+    // Eyeball runs these sequences itself, so a column of commands to copy
+    // was answering a question nobody had. What the human actually wants
+    // from the service they just clicked is what it is printing.
     const markup = renderToStaticMarkup(
       <ServicesStrip services={[service({
         start: [step('docker compose up -d', 'infra', '/repo/infra'),
                 step('npm run dev', '', '/repo/web')],
+        stop: [step('docker compose down')],
       })]} error={null} onChanged={() => {}} />,
     )
 
-    expect(markup).toContain('docker compose up -d')
-    expect(markup).toContain('npm run dev')
+    // No effects run in this harness, so the log is still on its first read.
+    expect(markup).toContain('service-log')
+    expect(markup).toContain('loading')
+    expect(markup).not.toContain('docker compose up -d')
+    expect(markup).not.toContain('docker compose down')
+    expect(markup).not.toContain('Copy')
+  })
+
+  it('shows the log without asking, so a dead service explains itself', () => {
+    // It used to sit behind a `Log` disclosure that an effect flicked open
+    // on failure. There is no disclosure now and nothing to flick.
+    const markup = renderToStaticMarkup(
+      <ServicesStrip services={[service()]} error={null} onChanged={() => {}} />,
+    )
+
+    expect(markup).toContain('service-log')
+    expect(markup).not.toContain('>Log<')
+    expect(markup).not.toContain('Hide log')
   })
 
   it('offers a real Stop for a service it did not start when steps are declared', () => {

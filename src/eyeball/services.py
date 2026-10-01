@@ -15,7 +15,10 @@ FILENAME = "services.json"
 # could produce.
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 
-_OPTIONAL = ("cwd", "url", "instructions", "env_file")
+# `instructions` was here until the dashboard stopped having anywhere to
+# show it. Unknown keys are ignored rather than refused, so a services.json
+# still carrying one loads exactly as before — it is simply not read.
+_OPTIONAL = ("cwd", "url", "env_file")
 
 # `.env`, `.env.local`, `production.env`. The dashboard's button says
 # "Edit .env"; a name outside this shape means it is being pointed at
@@ -60,7 +63,6 @@ class Service:
     stop: tuple[Step, ...] = ()
     cwd: str = "."
     url: str = ""
-    instructions: str = ""
     env_file: str = ""
 
 
@@ -74,9 +76,8 @@ def resolved_cwd(service: Service, repo_root: Path) -> Path:
     Passed to the child as `cwd=` rather than concatenated into
     `cd … && …`: a path containing a space needs quoting the moment it
     becomes part of a shell string, and the command the agent wrote should
-    reach /bin/sh exactly as written. The `cd` form is built only for the
-    copy button, where a human pastes it into a terminal. An absolute
-    `cwd` wins over the root by the ordinary rules of `Path.__truediv__`.
+    reach /bin/sh exactly as written. An absolute `cwd` wins over the root
+    by the ordinary rules of `Path.__truediv__`.
     """
     return (Path(repo_root) / service.cwd).resolve()
 

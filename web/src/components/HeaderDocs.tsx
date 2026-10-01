@@ -5,15 +5,36 @@ import type { Config, DocGroup, DocInfo } from '../types'
 
 // Subtle text marks, not pictographs — matches flash.ts's ✓ / ✕ / ⊘, the
 // only other iconography in this UI.
-const GLYPHS: Record<DocInfo['kind'], string> = {
-  claude_md: '§', memory_index: '≡', memory: '·',
+const GLYPHS: Record<string, string> = { claude_md: '§', memory_index: '≡' }
+
+interface Entry {
+  scope: string
+  doc: DocInfo
 }
 
-/** The agent's contract and notebook, readable beside the queue they
- * produced. Viewer only, and the content renders on the preview origin —
- * never here — so a hostile memory file lands in the same jail a hostile
- * preview does. */
-export function DocsStrip({ config }: { config: Config }) {
+/** The two docs worth a permanent button: the contract and the index.
+ *
+ * The individual memory files are deliberately left out. The server still
+ * lists them — it must, because that listing is what resolves MEMORY.md's
+ * links to its own entries — but the rendered index already navigates to
+ * every one of them, so repeating them here was a row of chips in front of
+ * a door that was already open. */
+function contractDocs(groups: DocGroup[]): Entry[] {
+  const entries: Entry[] = []
+  for (const group of groups) {
+    for (const doc of group.docs) {
+      if (doc.kind === 'claude_md' || doc.kind === 'memory_index') {
+        entries.push({ scope: group.scope, doc })
+      }
+    }
+  }
+  return entries
+}
+
+/** The agent's contract and notebook, one click from the header. Viewer
+ * only, and the content renders on the preview origin — never here — so a
+ * hostile memory file lands in the same jail a hostile preview does. */
+export function HeaderDocs({ config }: { config: Config }) {
   const [groups, setGroups] = useState<DocGroup[]>([])
   const [open, setOpen] = useState<DocInfo | null>(null)
   const panel = useRef<HTMLDivElement>(null)
@@ -23,8 +44,8 @@ export function DocsStrip({ config }: { config: Config }) {
   }, [])
 
   // Spec: "The strip fetches /api/docs on mount and on modal open" — a
-  // fresh listing on open keeps chip ids honest against a file an agent
-  // wrote, renamed, or deleted mid-session, without polling.
+  // fresh listing on open keeps ids honest against a file an agent wrote,
+  // renamed, or deleted mid-session, without polling.
   const refresh = () => {
     fetchDocs().then(body => setGroups(body.groups)).catch(() => {})
   }
@@ -39,7 +60,7 @@ export function DocsStrip({ config }: { config: Config }) {
   // Mirrors EnvModal's focus handling: move focus into the panel the
   // moment it opens, so a keyboard user lands inside the dialog rather
   // than tabbing out into the page behind it, and give it back to
-  // whichever chip opened the modal once it closes.
+  // whichever button opened the modal once it closes.
   useEffect(() => {
     if (!open) return
     const opener = document.activeElement as HTMLElement | null
@@ -47,24 +68,28 @@ export function DocsStrip({ config }: { config: Config }) {
     return () => opener?.focus?.()
   }, [open])
 
-  if (!groups.length) return null
+  const entries = contractDocs(groups)
+  // Named only when it distinguishes something. One repo is the ordinary
+  // case and its scope reads as noise beside the filename; two repos each
+  // bringing a `CLAUDE.md` is the case where the button alone is ambiguous.
+  const showScope = new Set(entries.map(e => e.scope)).size > 1
+
+  // Not "no groups": a scope that carries nothing but memory files is a
+  // non-empty group with no button in it, and an empty bar in the header
+  // would be worse than none.
+  if (!entries.length) return null
   return (
-    <div className="docs-strip">
-      {groups.map((group, i) => (
-        // Keyed by index + scope, not scope alone: two groups can share a
-        // scope when a service's cwd and a step's cwd resolve to different
-        // repos (the spec's own cross-repo motivating case), which would
-        // otherwise produce duplicate React keys.
-        <span className="docs-group" key={`${group.scope}:${i}`}>
-          <span className="docs-scope">{group.scope}</span>
-          {group.docs.map(doc => (
-            <button key={doc.id} className="docs-chip"
-                    title={doc.description || undefined}
-                    onClick={() => { setOpen(doc); refresh() }}>
-              <span aria-hidden="true">{GLYPHS[doc.kind]}</span> {doc.title}
-            </button>
-          ))}
-        </span>
+    <div className="header-docs">
+      {entries.map(({ scope, doc }) => (
+        // Keyed on the doc id — the hash of its absolute path, so two
+        // scopes pointing at one file cannot collide the way `scope:title`
+        // would.
+        <button key={doc.id} className="docs-chip"
+                title={doc.description || undefined}
+                onClick={() => { setOpen(doc); refresh() }}>
+          {showScope && <span className="docs-scope">{scope}</span>}
+          <span aria-hidden="true">{GLYPHS[doc.kind]}</span> {doc.title}
+        </button>
       ))}
       {open && (
         <div className="modal-backdrop" onClick={() => setOpen(null)}>

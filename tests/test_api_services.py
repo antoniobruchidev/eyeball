@@ -65,7 +65,6 @@ class StubSupervisor:
             ],
             "cwd": s.cwd,
             "cwd_abs": f"/abs/{s.cwd}", "url": s.url,
-            "instructions": s.instructions,
             "state": "up" if s.name in self.owned_names else "down",
             "ours": s.name in self.owned_names,
             "pid": None, "started_at": None, "exit_code": None,
@@ -110,7 +109,9 @@ def test_list_returns_every_declared_service(client):
 
     assert [s["name"] for s in body["services"]] == ["web", "worker"]
     assert body["error"] is None
-    assert body["services"][0]["instructions"] == "Vite."
+    # The fixture's services.json still declares `instructions`, a field the
+    # dashboard retired. It loads, and it is simply not passed on.
+    assert "instructions" not in body["services"][0]
 
 
 def test_list_reports_a_broken_file_instead_of_failing(client, eyeball_dir):

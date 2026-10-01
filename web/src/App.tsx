@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
-import { DocsStrip } from './components/DocsStrip'
 import { FlashToast } from './components/FlashToast'
+import { HeaderDocs } from './components/HeaderDocs'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { ScreeningReport } from './components/ScreeningReport'
@@ -290,6 +290,7 @@ export default function App() {
             onSave={saveBaseUrl}
           />
         )}
+        {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}
         {flash && <FlashToast key={flash.id} flash={flash} />}
       </header>
@@ -299,8 +300,6 @@ export default function App() {
         error={servicesError}
         onChanged={refreshServices}
       />
-
-      {config && <DocsStrip config={config} />}
 
       <QueueRail
         tasks={tasks}
