@@ -43,6 +43,21 @@ export function displayOrder(tasks: Task[]): number[] {
     .flatMap(zone => groupByPage(zone).flatMap(group => group.tasks.map(t => t.id)))
 }
 
+/** Where a verdict or an archive sends the selection. The next pending
+ * check on the page just verdicted comes first, so a page is worked through
+ * to the end; then the first pending check in display order. Page order
+ * alone cannot do this: a page sorts by its first pending task, so passing
+ * that task can move the whole page below another one. */
+export function nextAfterVerdict(tasks: Task[], doneId: number | null): number | null {
+  const byId = new Map(tasks.map(t => [t.id, t]))
+  const pending = displayOrder(tasks)
+    .map(id => byId.get(id)!)
+    .filter(t => t.status === 'pending')
+  const done = doneId === null ? undefined : byId.get(doneId)
+  const samePage = done && pending.find(t => pageKey(t) === pageKey(done))
+  return (samePage ?? pending[0])?.id ?? null
+}
+
 export interface NoteLabel { label: string; text: string }
 
 /** `tasks.note` holds the latest event's note, so what it means depends on

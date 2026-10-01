@@ -16,7 +16,7 @@ import { isEdited } from './lib/config'
 import type { Flash, FlashKind } from './lib/flash'
 import { isTypingTarget } from './lib/hotkeys'
 import { dockBadges, frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
-import { displayOrder } from './lib/pages'
+import { displayOrder, nextAfterVerdict } from './lib/pages'
 import { useWindowLayout } from './lib/useWindowLayout'
 import { PANEL_TITLES, clampRect, contentScale, zIndexOf } from './lib/windows'
 import type { PanelId } from './lib/windows'
@@ -101,7 +101,9 @@ export default function App() {
       // the second, silently restoring the bug with every test still green.
       const advance = advancing.current
       advancing.current = false
-      setSelectedId(current => nextSelection(body.tasks, current, advance))
+      setSelectedId(current => advance
+        ? nextAfterVerdict(body.tasks, current)
+        : nextSelection(body.tasks, current, false))
     } catch (e) {
       // The refresh never reached the updater, so the pending advance would
       // otherwise sit armed and fire on the next unrelated SSE tick, moving

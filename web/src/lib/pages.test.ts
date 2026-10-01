@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { displayOrder, groupByPage, noteLabel, pageKey } from './pages'
+import { displayOrder, groupByPage, nextAfterVerdict, noteLabel, pageKey } from './pages'
 import type { Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
@@ -66,5 +66,28 @@ describe('noteLabel', () => {
   it('shows nothing without a note, or for an archived task', () => {
     expect(noteLabel(mk(1, { status: 'failed', note: null }))).toBeNull()
     expect(noteLabel(mk(1, { status: 'archived', note: 'archived: gone' }))).toBeNull()
+  })
+})
+
+describe('nextAfterVerdict', () => {
+  // Server order interleaves pages; the human is working through /cart.
+  const after = [
+    mk(1, { path: '/cart', status: 'passed' }),
+    mk(2, { path: '/checkout' }),
+    mk(3, { path: '/cart' }),
+  ]
+
+  it('stays on the page that was just verdicted while it has pending checks', () => {
+    expect(nextAfterVerdict(after, 1)).toBe(3)
+  })
+
+  it('moves to the first pending check in display order once the page is done', () => {
+    const done = [...after.slice(0, 2), mk(3, { path: '/cart', status: 'failed', note: 'x' })]
+    expect(nextAfterVerdict(done, 1)).toBe(2)
+  })
+
+  it('falls back to display order when nothing was selected', () => {
+    expect(nextAfterVerdict(after, null)).toBe(2)
+    expect(nextAfterVerdict([mk(1, { status: 'passed' })], 1)).toBeNull()
   })
 })
