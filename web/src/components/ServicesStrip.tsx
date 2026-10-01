@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import * as api from '../lib/api'
 import { EnvModal } from './EnvModal'
 import {
@@ -301,7 +302,10 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
         </div>
       )}
 
-      {envFor && (
+      {/* On document.body, not here: inside a floating window the modal
+          would inherit the window's zoom and be stacked within that
+          window's layer, so a window raised by a hotkey covered it. */}
+      {envFor && createPortal(
         <EnvModal
           file={envFile}
           error={envError}
@@ -317,7 +321,8 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
             }),
           )}
           onClose={closeEnv}
-        />
+        />,
+        document.body,
       )}
     </section>
   )

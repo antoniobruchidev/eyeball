@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 import { ServicesStrip } from './ServicesStrip'
 import { HAND_OFF_NOTE } from '../lib/services'
 import type { Service, Step } from '../types'
@@ -189,5 +190,22 @@ describe('ServicesStrip', () => {
     expect(html).not.toContain('Hide services')
     expect(html).toContain('service-row')
     window.localStorage.clear()
+  })
+})
+
+describe('ServicesStrip env modal', () => {
+  it('opens on the page itself, outside the zoomed window it was clicked in', () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
+    const { container } = render(
+      <div className="window-content" style={{ zoom: 1.5 }}>
+        <ServicesStrip services={[service()]} error={null} onChanged={() => {}} />
+      </div>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Edit \.env/ }))
+    const backdrop = document.querySelector('.modal-backdrop')
+    expect(backdrop).not.toBeNull()
+    expect(container.contains(backdrop)).toBe(false)
+    expect(backdrop?.parentElement).toBe(document.body)
+    vi.restoreAllMocks()
   })
 })
