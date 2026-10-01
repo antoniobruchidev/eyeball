@@ -84,12 +84,26 @@ export function QueueRail({
   const selectedZoneKey = selectedTask
     ? `${zoneOf(selectedTask)}:${pageKey(selectedTask)}`
     : null
+  // Keyed on the id too: j onto another check on a page the human had
+  // collapsed must open it again. A click on a page row changes neither, so
+  // collapsing the selected check's page still sticks. The zone opens as
+  // well, and a Verified filter that would hide the selection is cleared:
+  // the pane must never show a check the list hides, or `p` passes it blind.
+  const selectedZone = selectedTask ? zoneOf(selectedTask) : null
+  const selectedText = selectedTask ? `${selectedTask.title} ${selectedTask.path}`.toLowerCase() : ''
   useEffect(() => {
-    if (!selectedZoneKey) return
+    if (!selectedZoneKey || selectedId === null) return
     setExpanded(current => current.has(selectedZoneKey)
       ? current
       : new Set(current).add(selectedZoneKey))
-  }, [selectedZoneKey])
+    if (selectedZone === 'screened') setShowScreened(true)
+    if (selectedZone === 'failed') setShowFailed(true)
+    if (selectedZone === 'passed') {
+      setShowPassed(true)
+      setQuery(q => q.toLowerCase().split(/\s+/).filter(Boolean)
+        .every(term => selectedText.includes(term)) ? q : '')
+    }
+  }, [selectedId, selectedZoneKey, selectedZone, selectedText])
   const toggleExpanded = (key: string) => setExpanded(current => {
     const next = new Set(current)
     if (next.has(key)) next.delete(key)

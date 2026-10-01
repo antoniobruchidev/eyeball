@@ -274,3 +274,41 @@ describe('page rows', () => {
     expect(screen.queryByText(/Eyeball with Claude/)).toBeNull()
   })
 })
+
+describe('the selected check stays in view', () => {
+  const at = (id: number, path: string, status: Task['status'] = 'pending') =>
+    task({ id, title: `check ${id}`, path, status, note: status === 'failed' ? 'x' : null })
+
+  function rail(tasks: Task[], selectedId: number) {
+    return (
+      <QueueRail tasks={tasks} counts={{ ...SCREENER_COUNTS, pending: 1, failed: 1, passed: 1 }}
+        selectedId={selectedId} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />
+    )
+  }
+
+  it('re-expands a page the human collapsed when j moves to another check on it', () => {
+    const tasks = [at(1, '/cart'), at(2, '/cart')]
+    const { rerender } = rtlRender(rail(tasks, 1))
+    fireEvent.click(screen.getByText('/cart'))
+    expect(screen.queryByText('check 1')).toBeNull()
+    rerender(rail(tasks, 2))
+    expect(screen.getByText('check 2')).toBeTruthy()
+  })
+
+  it('opens a closed zone when the selection lands in it', () => {
+    const tasks = [at(1, '/cart'), at(2, '/broken', 'failed')]
+    const { rerender } = rtlRender(rail(tasks, 1))
+    expect(screen.queryByText('check 2')).toBeNull()
+    rerender(rail(tasks, 2))
+    expect(screen.getByText('check 2')).toBeTruthy()
+  })
+
+  it('clears a Verified filter that would hide the selection', () => {
+    const tasks = [at(1, '/cart'), at(3, '/done', 'passed')]
+    const { rerender } = rtlRender(rail(tasks, 1))
+    fireEvent.click(screen.getByText('Verified'))
+    fireEvent.change(screen.getByLabelText('filter verified tasks'), { target: { value: 'nomatch' } })
+    rerender(rail(tasks, 3))
+    expect(screen.getByText('check 3')).toBeTruthy()
+  })
+})
