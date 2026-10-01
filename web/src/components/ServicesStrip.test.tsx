@@ -182,4 +182,12 @@ describe('ServicesStrip', () => {
 
     expect(markup).toContain('Edit .env')
   })
+
+  it('has no hide toggle of its own — the dock collapses it now', () => {
+    window.localStorage.setItem('eyeball.services.open', 'closed')
+    const html = markup(service({ name: 'web' }))
+    expect(html).not.toContain('Hide services')
+    expect(html).toContain('service-row')
+    window.localStorage.clear()
+  })
 })

@@ -7,36 +7,9 @@ import {
 } from '../lib/services'
 import type { EnvFile, Service } from '../types'
 
-const COLLAPSE_KEY = 'eyeball.services.open'
-
 // Matches the server's SSE poll cadence, so an open log pane is never
 // more stale than the status dot beside it.
 const LOG_REFRESH_MS = 2000
-
-// `localStorage` throws rather than returning null/no-oping in some
-// browsers and privacy modes (Safari private browsing historically, or any
-// context where storage is blocked by policy). Reading it in a useState
-// initialiser or writing it in an effect runs during render with no error
-// boundary around this component in App.tsx, so an unguarded call turns a
-// cosmetic "remember whether the strip is collapsed" preference into a
-// blank dashboard. A failure to read just means "start expanded"; a
-// failure to write just means the preference doesn't persist this session
-// — neither is worth surfacing to the human.
-function readCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(COLLAPSE_KEY) !== 'closed'
-  } catch {
-    return true
-  }
-}
-
-function writeCollapsed(open: boolean) {
-  try {
-    window.localStorage.setItem(COLLAPSE_KEY, open ? 'open' : 'closed')
-  } catch {
-    // Nothing to do — see the comment above readCollapsed.
-  }
-}
 
 interface Props {
   services: Service[]
@@ -54,7 +27,6 @@ interface Props {
  * the log of the thing you just clicked.
  */
 export function ServicesStrip({ services, error, onChanged }: Props) {
-  const [open, setOpen] = useState(readCollapsed)
   const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -136,10 +108,6 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   const active =
     services.find(s => s.name === selected) ?? services[0] ?? null
 
-  useEffect(() => {
-    writeCollapsed(open)
-  }, [open])
-
   // A log belongs to the service it was read from: clearing on the way in
   // is what keeps one service's output from sitting under another's name
   // for the fraction of a second before the first read lands.
@@ -205,25 +173,19 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   return (
     <section className="services">
       <div className="services-head">
-        <button className="link-button" onClick={() => setOpen(v => !v)}>
-          {open ? 'Hide services' : `Services (${services.length})`}
-        </button>
         {failure && <span className="error">{failure}</span>}
       </div>
 
-      {/* Not gated on `open`: collapsed is a persisted preference, and a
-          collapsed strip with a broken services.json would otherwise read
-          as `Services (0)` — identical to a repo that declared none. */}
       {error && <p className="services-broken">{error}</p>}
 
-      {open && !error && services.length === 0 && (
+      {!error && services.length === 0 && (
         <p className="services-empty">
           No services declared. Ask your coding agent to write
           {' '}<code>.eyeball/services.json</code> — the eyeball skill tells it how.
         </p>
       )}
 
-      {open && !error && services.length > 0 && (
+      {!error && services.length > 0 && (
         <div className="services-body">
           <ul className="services-list">
             {services.map(service => {
