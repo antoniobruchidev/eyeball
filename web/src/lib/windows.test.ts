@@ -70,6 +70,13 @@ describe('open / close / focus', () => {
     expect(l.order[l.order.length - 1]).toBe('services')
   })
 
+  it('opens the Preview beside the Queue, never over its verdict pane', () => {
+    const queue = defaultRect('queue', B)
+    const preview = defaultRect('preview', B)
+    expect(preview.x).toBeGreaterThanOrEqual(queue.x + queue.w)
+    expect(preview.x + preview.w).toBeLessThanOrEqual(B.w)
+  })
+
   it('reopens where it was closed', () => {
     const moved = setRect(openPanel(EMPTY_LAYOUT, 'queue', B), 'queue', { x: 500, y: 200, w: 300, h: 400 })
     const back = openPanel(closePanel(moved, 'queue'), 'queue', B)

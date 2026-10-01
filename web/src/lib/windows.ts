@@ -56,7 +56,12 @@ export function defaultRect(id: PanelId, b: Bounds): Rect {
   const at = (x: number, y: number): Rect => ({ x, y, w, h })
   switch (id) {
     case 'queue': return at(16, 16)
-    case 'preview': return at(b.w - w - 16, 16)
+    case 'preview': {
+      // Beside the Queue, narrowed to what is left of the canvas: on top of
+      // it, the page under review would hide the Pass and Fail buttons.
+      const x = 16 + BASE_SIZE.queue.w + 16
+      return { x, y: 16, w: Math.max(MIN_W, Math.min(w, b.w - x - 16)), h }
+    }
     case 'services': return at(16, 16)
     case 'terminal': return at(16, b.h - h - 16)
   }
