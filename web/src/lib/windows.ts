@@ -128,6 +128,10 @@ export function contentScale(r: Rect, id: PanelId): number {
 }
 
 const KEY = 'eyeball.layout'
+/** Bumped when panel sizes change meaning. Rects saved under another
+ * version are dropped (open panels are kept), so they reopen at the new
+ * defaults instead of at a size the content no longer fits. */
+const LAYOUT_VERSION = 2
 
 const isPanel = (v: unknown): v is PanelId => PANELS.includes(v as PanelId)
 
@@ -148,7 +152,8 @@ export function readLayout(): Layout {
     const stored = Array.isArray(parsed.order) ? parsed.order.filter(isPanel) : []
     const order = [...new Set(stored), ...PANELS.filter(p => !stored.includes(p))]
     const rects: Layout['rects'] = {}
-    const rawRects = (parsed.rects ?? {}) as Record<string, unknown>
+    const current = (parsed as { v?: unknown }).v === LAYOUT_VERSION
+    const rawRects = (current ? parsed.rects ?? {} : {}) as Record<string, unknown>
     for (const id of PANELS) {
       if (isRect(rawRects[id])) rects[id] = rawRects[id] as Rect
     }
@@ -160,7 +165,7 @@ export function readLayout(): Layout {
 
 export function writeLayout(l: Layout) {
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(l))
+    window.localStorage.setItem(KEY, JSON.stringify({ ...l, v: LAYOUT_VERSION }))
   } catch {
     // The layout just doesn't survive a reload this session.
   }

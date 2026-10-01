@@ -17,7 +17,7 @@ describe('useWindowLayout', () => {
 
   it('never rewrites the saved layout when the browser shrinks', () => {
     window.localStorage.setItem('eyeball.layout', JSON.stringify({
-      open: ['services'], order: [], rects: { services: { x: 900, y: 500, w: 900, h: 360 } },
+      v: 2, open: ['services'], order: [], rects: { services: { x: 900, y: 500, w: 900, h: 360 } },
     }))
     const { result } = renderHook(() => useWindowLayout(noCanvas))
     act(() => {

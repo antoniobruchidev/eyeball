@@ -153,6 +153,18 @@ describe('persistence', () => {
     expect(BASE_SIZE.queue).toEqual({ w: 840, h: 600 })
   })
 
+  it('drops rects saved by an older layout version', () => {
+    // Saved before the Queue gained its pane: a 360-wide Queue would leave
+    // the verdict pane about 180px, and the old Preview spot covers it.
+    window.localStorage.setItem('eyeball.layout', JSON.stringify({
+      open: ['queue'], order: [],
+      rects: { queue: { x: 16, y: 16, w: 360, h: 600 }, preview: { x: 392, y: 16, w: 900, h: 600 } },
+    }))
+    const l = readLayout()
+    expect(l.open).toEqual(['queue'])
+    expect(l.rects).toEqual({})
+  })
+
   it('survives unparseable storage', () => {
     window.localStorage.setItem('eyeball.layout', '{not json')
     expect(readLayout()).toEqual(EMPTY_LAYOUT)
