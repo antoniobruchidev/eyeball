@@ -31,16 +31,23 @@ export function FloatingWindow({
     const sy = event.clientY
     const from = rect
     onGesture(true)
+    // `up` also runs on pointercancel and on a move with no button held: a
+    // release that happened somewhere this page never saw (alt-tab, a
+    // context menu) would otherwise leave the window glued to the cursor
+    // and the shield up, swallowing the next click.
     const move = (moved: PointerEvent) => {
+      if (moved.buttons === 0) { up(); return }
       onRect(clampRect(dragRect(from, edge, moved.clientX - sx, moved.clientY - sy), bounds()))
     }
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
       onGesture(false)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
   }
 
   return (

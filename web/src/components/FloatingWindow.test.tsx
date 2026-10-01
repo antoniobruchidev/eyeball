@@ -52,7 +52,7 @@ describe('FloatingWindow', () => {
     render(<FloatingWindow {...p}>x</FloatingWindow>)
     fireEvent.pointerDown(screen.getByText('Queue'), { button: 0, clientX: 10, clientY: 10 })
     expect(p.onGesture).toHaveBeenLastCalledWith(true)
-    fireEvent.pointerMove(window, { clientX: 40, clientY: -500 })
+    fireEvent.pointerMove(window, { clientX: 40, clientY: -500, buttons: 1 })
     expect(p.onRect).toHaveBeenLastCalledWith({ x: 130, y: 0, w: 400, h: 300 })
     fireEvent.pointerUp(window)
     expect(p.onGesture).toHaveBeenLastCalledWith(false)
@@ -66,5 +66,26 @@ describe('FloatingWindow when docked', () => {
     )
     expect(html).toContain('display:none')
     expect(html).toContain('draft')
+  })
+})
+
+describe('FloatingWindow when a drag is interrupted', () => {
+  it('ends the gesture on pointercancel', () => {
+    const p = props()
+    render(<FloatingWindow {...p}>x</FloatingWindow>)
+    fireEvent.pointerDown(screen.getByText('Queue'), { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.pointerCancel(window)
+    expect(p.onGesture).toHaveBeenLastCalledWith(false)
+    fireEvent.pointerMove(window, { clientX: 300, clientY: 300, buttons: 1 })
+    expect(p.onRect).not.toHaveBeenCalled()
+  })
+
+  it('ends the gesture when the button was released somewhere it never saw', () => {
+    const p = props()
+    render(<FloatingWindow {...p}>x</FloatingWindow>)
+    fireEvent.pointerDown(screen.getByText('Queue'), { button: 0, clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(window, { clientX: 300, clientY: 300, buttons: 0 })
+    expect(p.onGesture).toHaveBeenLastCalledWith(false)
+    expect(p.onRect).not.toHaveBeenCalled()
   })
 })
