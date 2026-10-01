@@ -5,15 +5,13 @@
  * DOM that knows how to drag.
  */
 
-export type PanelId = 'queue' | 'preview' | 'verdict' | 'screening' | 'services' | 'terminal'
+export type PanelId = 'queue' | 'preview' | 'services' | 'terminal'
 
-export const PANELS: PanelId[] = ['queue', 'preview', 'verdict', 'screening', 'services', 'terminal']
+export const PANELS: PanelId[] = ['queue', 'preview', 'services', 'terminal']
 
 export const PANEL_TITLES: Record<PanelId, string> = {
   queue: 'Queue',
   preview: 'Preview',
-  verdict: 'Verdict',
-  screening: 'Screening',
   services: 'Services',
   terminal: 'Terminal',
 }
@@ -22,10 +20,9 @@ export const PANEL_TITLES: Record<PanelId, string> = {
  * rather than a fraction of the viewport, so the same window size reads the
  * same on every monitor. */
 export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
-  queue: { w: 360, h: 600 },
+  // The list and the attached verdict pane side by side.
+  queue: { w: 840, h: 600 },
   preview: { w: 900, h: 600 },
-  verdict: { w: 640, h: 320 },
-  screening: { w: 420, h: 360 },
   services: { w: 900, h: 360 },
   terminal: { w: 900, h: 320 },
 }
@@ -59,9 +56,7 @@ export function defaultRect(id: PanelId, b: Bounds): Rect {
   const at = (x: number, y: number): Rect => ({ x, y, w, h })
   switch (id) {
     case 'queue': return at(16, 16)
-    case 'preview': return at(392, 16)
-    case 'verdict': return at(392, b.h - h - 16)
-    case 'screening': return at(b.w - w - 16, 16)
+    case 'preview': return at(b.w - w - 16, 16)
     case 'services': return at(16, 16)
     case 'terminal': return at(16, b.h - h - 16)
   }

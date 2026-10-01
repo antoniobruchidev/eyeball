@@ -14,11 +14,11 @@ describe('Dock', () => {
 
   it('marks open panels and activates on click', () => {
     const onActivate = vi.fn()
-    render(<Dock items={[{ id: 'verdict', title: 'Verdict' }]} open={['verdict']} onActivate={onActivate} />)
-    const chip = screen.getByRole('button', { name: 'Verdict' })
+    render(<Dock items={[{ id: 'services', title: 'Services' }]} open={['services']} onActivate={onActivate} />)
+    const chip = screen.getByRole('button', { name: 'Services' })
     expect(chip.getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(chip)
-    expect(onActivate).toHaveBeenCalledWith('verdict')
+    expect(onActivate).toHaveBeenCalledWith('services')
   })
 
   it('disables a chip with its reason as the tooltip', () => {

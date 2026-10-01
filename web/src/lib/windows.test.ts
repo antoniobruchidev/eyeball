@@ -64,10 +64,10 @@ describe('dragRect', () => {
 
 describe('open / close / focus', () => {
   it('opens at the default rect and on top', () => {
-    const l = openPanel(EMPTY_LAYOUT, 'verdict', B)
-    expect(l.open).toEqual(['verdict'])
-    expect(l.rects.verdict).toEqual(clampRect(defaultRect('verdict', B), B))
-    expect(l.order[l.order.length - 1]).toBe('verdict')
+    const l = openPanel(EMPTY_LAYOUT, 'services', B)
+    expect(l.open).toEqual(['services'])
+    expect(l.rects.services).toEqual(clampRect(defaultRect('services', B), B))
+    expect(l.order[l.order.length - 1]).toBe('services')
   })
 
   it('reopens where it was closed', () => {
@@ -96,8 +96,8 @@ describe('contentScale', () => {
   })
 
   it('grows with the window area', () => {
-    const { w, h } = BASE_SIZE.verdict
-    expect(contentScale({ x: 0, y: 0, w: w * 1.5, h: h * 1.5 }, 'verdict')).toBe(1.5)
+    const { w, h } = BASE_SIZE.services
+    expect(contentScale({ x: 0, y: 0, w: w * 1.5, h: h * 1.5 }, 'services')).toBe(1.5)
   })
 
   it('is clamped at both ends', () => {
@@ -113,7 +113,7 @@ describe('persistence', () => {
   })
 
   it('round-trips a layout', () => {
-    const l = openPanel(EMPTY_LAYOUT, 'screening', B)
+    const l = openPanel(EMPTY_LAYOUT, 'terminal', B)
     writeLayout(l)
     expect(readLayout()).toEqual(l)
   })
@@ -128,6 +128,22 @@ describe('persistence', () => {
     expect(l.open).toEqual(['queue'])
     expect([...l.order].sort()).toEqual([...PANELS].sort())
     expect(l.rects).toEqual({})
+  })
+
+  it('forgets the Verdict and Screening panels, which now live in the Queue', () => {
+    window.localStorage.setItem('eyeball.layout', JSON.stringify({
+      open: ['verdict', 'queue', 'screening'],
+      order: [],
+      rects: { verdict: { x: 0, y: 0, w: 640, h: 320 } },
+    }))
+    const l = readLayout()
+    expect(l.open).toEqual(['queue'])
+    expect(l.rects).toEqual({})
+    expect(PANELS).toEqual(['queue', 'preview', 'services', 'terminal'])
+  })
+
+  it('sizes the Queue for its list and its pane', () => {
+    expect(BASE_SIZE.queue).toEqual({ w: 840, h: 600 })
   })
 
   it('survives unparseable storage', () => {

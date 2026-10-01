@@ -9,10 +9,10 @@ afterEach(() => window.localStorage.clear())
 describe('useWindowLayout', () => {
   it('keeps a collapsed panel mounted once it has been opened', () => {
     const { result } = renderHook(() => useWindowLayout(noCanvas))
-    act(() => result.current.open('verdict'))
-    act(() => result.current.close('verdict'))
+    act(() => result.current.open('services'))
+    act(() => result.current.close('services'))
     expect(result.current.layout.open).toEqual([])
-    expect(result.current.mounted).toEqual(['verdict'])
+    expect(result.current.mounted).toEqual(['services'])
   })
 
   it('never rewrites the saved layout when the browser shrinks', () => {

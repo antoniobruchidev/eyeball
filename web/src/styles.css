@@ -430,3 +430,13 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .checks { list-style: none; margin: 0; padding: 0 0 6px 18px; }
 .feature-chip { flex: none; border: 1px solid var(--line); border-radius: 999px;
   color: var(--muted); font-size: 10px; letter-spacing: .04em; padding: 0 7px; }
+
+/* The Queue window: the page list and the selected check side by side,
+   each scrolling on its own. */
+.queue-window { flex: 1; min-height: 0; display: grid;
+  grid-template-columns: minmax(240px, 40%) 1fr; }
+.queue-window > .rail { min-height: 0; overflow-y: auto;
+  border-right: 1px solid var(--line); }
+.check-pane { min-width: 0; min-height: 0; overflow-y: auto; }
+.check-pane .verdict { border-top: 0; }
+.check-pane .task-pane { padding: 0 0 12px; overflow: visible; }

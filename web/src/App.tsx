@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
+import { CheckPane } from './components/CheckPane'
 import { Dock } from './components/Dock'
 import type { DockItem } from './components/Dock'
 import { FlashToast } from './components/FlashToast'
@@ -7,17 +8,15 @@ import { FloatingWindow } from './components/FloatingWindow'
 import { HeaderDocs } from './components/HeaderDocs'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
-import { ScreeningReport } from './components/ScreeningReport'
 import { ServicesStrip } from './components/ServicesStrip'
-import { TaskPane } from './components/TaskPane'
 import { TerminalPanel } from './components/TerminalPanel'
-import { VerdictPanel } from './components/VerdictPanel'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
 import type { Flash, FlashKind } from './lib/flash'
 import { isTypingTarget } from './lib/hotkeys'
 import { dockBadges, frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
+import { displayOrder } from './lib/pages'
 import { useWindowLayout } from './lib/useWindowLayout'
 import { PANEL_TITLES, clampRect, contentScale, zIndexOf } from './lib/windows'
 import type { PanelId } from './lib/windows'
@@ -202,20 +201,20 @@ export default function App() {
   const canvasRef = useRef<HTMLDivElement>(null)
   const windows = useWindowLayout(canvasRef)
   const openWindow = windows.open
-  const verdictOpen = windows.layout.open.includes('verdict')
+  const queueOpen = windows.layout.open.includes('queue')
 
-  // `f` and "adopt" both act on the note, which does not exist while the
-  // Verdict window is docked. Open it, then act once it has mounted —
+  // `f` acts on the note, which does not exist while the Queue window is
+  // docked. Open it, then act once it has mounted —
   // this effect runs after the commit that mounts it, so the refs are set.
   const [noteIntent, setNoteIntent] = useState<NoteIntent | null>(null)
   useEffect(() => {
-    if (!noteIntent || !verdictOpen) return
+    if (!noteIntent || !queueOpen) return
     applyNoteIntent(noteIntent, {
       focus: () => noteRef.current?.focus(),
       adopt: text => verdictPanelRef.current?.adoptNote(text),
     })
     setNoteIntent(null)
-  }, [noteIntent, verdictOpen])
+  }, [noteIntent, queueOpen])
 
   const pending = tasks.filter(t => t.status === 'pending')
 
@@ -265,23 +264,26 @@ export default function App() {
     [refreshScreener],
   )
 
-  const adoptNote = useCallback((text: string) => {
-    openWindow('verdict')
-    setNoteIntent({ kind: 'adopt', text })
-  }, [openWindow])
+  // A preview is judged in the Preview window, so picking one brings it out
+  // of the dock. A page check opens in a real tab from the pane instead.
+  const selectTask = useCallback((id: number) => {
+    setSelectedId(id)
+    const task = tasks.find(t => t.id === id)
+    if (task && hasPreview(task)) openWindow('preview')
+  }, [tasks, openWindow])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (isTypingTarget(event.target)) return
 
-      const order = tasks.map(t => t.id)
+      const order = displayOrder(tasks)
       const index = selectedId === null ? -1 : order.indexOf(selectedId)
 
       if (event.key === 'j' && index < order.length - 1) {
-        setSelectedId(order[index + 1])
+        selectTask(order[index + 1])
         openWindow('queue')
       } else if (event.key === 'k' && index > 0) {
-        setSelectedId(order[index - 1])
+        selectTask(order[index - 1])
         openWindow('queue')
       } else if (event.key === 'p') {
         handleVerdict('pass').catch(e => {
@@ -289,7 +291,7 @@ export default function App() {
         })
       } else if (event.key === 'f') {
         event.preventDefault()
-        openWindow('verdict')
+        openWindow('queue')
         setNoteIntent({ kind: 'focus' })
       } else if (event.key === 'o' && selected && config) {
         // Same URL the frame and Open ↗ use, including the selected
@@ -304,7 +306,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tasks, selectedId, selected, selectedVersion, config, handleVerdict, openWindow])
+  }, [tasks, selectedId, selected, selectedVersion, config, handleVerdict, openWindow, selectTask])
 
   const badges = dockBadges(tasks)
   const selectedHasPreview = selected !== null && hasPreview(selected)
@@ -319,29 +321,40 @@ export default function App() {
       id: 'preview' as const, badge: badges.preview, disabled: !selectedHasPreview,
       hint: selectedHasPreview ? undefined : 'The selected task has no preview',
     },
-    { id: 'verdict' as const },
-    { id: 'screening' as const },
     { id: 'services' as const },
     ...(terminalOn ? [{ id: 'terminal' as const }] : []),
   ].map(item => ({ title: PANEL_TITLES[item.id], ...item }))
 
   const nothingToEyeball = (
-    <p className="window-empty">
+    <span>
       Nothing to eyeball.{' '}
       {pending.length === 0 && counts.failed > 0
         ? `${counts.failed} awaiting a fix from the agent.`
         : 'Queue is clear.'}
-    </p>
+    </span>
   )
 
   function panelContent(id: PanelId, scale: number) {
     switch (id) {
       case 'queue':
         return (
-          <QueueRail
-            tasks={tasks} counts={counts} selectedId={selectedId}
-            onSelect={setSelectedId} screener={screener} onScreen={handleScreen}
-          />
+          <div className="queue-window">
+            <QueueRail
+              tasks={tasks} counts={counts} selectedId={selectedId}
+              onSelect={selectTask} screener={screener} onScreen={handleScreen}
+            />
+            <CheckPane
+              task={selected}
+              empty={pending.length > 0 ? 'Pick a check to verdict it.' : nothingToEyeball}
+              src={selected && config
+                ? frameSrc(selected, config, window.location.hostname, selectedVersion)
+                : null}
+              onVerdict={handleVerdict}
+              onArchive={handleArchive}
+              noteRef={noteRef}
+              verdictRef={verdictPanelRef}
+            />
+          </div>
         )
       case 'preview':
         return selected && config ? (
@@ -352,25 +365,6 @@ export default function App() {
             onSelectVersion={setSelectedVersion}
           />
         ) : null
-      case 'verdict':
-        return selected && config ? (
-          <>
-            {!hasPreview(selected) && (
-              <TaskPane
-                src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
-                task={selected}
-              />
-            )}
-            <VerdictPanel
-              ref={verdictPanelRef} task={selected} onVerdict={handleVerdict}
-              onArchive={handleArchive} noteRef={noteRef}
-            />
-          </>
-        ) : nothingToEyeball
-      case 'screening':
-        return selected && selected.screenings.length > 0
-          ? <ScreeningReport task={selected} onAdopt={adoptNote} />
-          : <p className="window-empty">No screening report for this task.</p>
       case 'services':
         return <ServicesStrip services={services} error={servicesError} onChanged={refreshServices} />
       case 'terminal':
