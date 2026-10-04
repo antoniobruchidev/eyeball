@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  BASE_SIZE, EMPTY_LAYOUT, MIN_H, MIN_W, PANELS, TITLE_H, GRAB,
+  BASE_SIZE, EMPTY_LAYOUT, LOG_SIZE, MIN_H, MIN_W, PANELS, TITLE_H, GRAB,
   clampRect, closePanel, contentScale, defaultRect, dragRect,
-  focusPanel, openPanel, readLayout, setRect, writeLayout, zIndexOf,
+  focusPanel, logId, openPanel, readLayout, setRect, writeLayout, zIndexOf,
 } from './windows'
 
 const B = { w: 1600, h: 900 }
@@ -93,6 +93,42 @@ describe('open / close / focus', () => {
     l = openPanel(l, 'services', B)
     l = focusPanel(l, 'queue')
     expect(zIndexOf(l, 'queue')).toBeGreaterThan(zIndexOf(l, 'services'))
+  })
+})
+
+describe('detached service logs', () => {
+  it('open on top, at the log size, near the top-right', () => {
+    const l = openPanel(openPanel(EMPTY_LAYOUT, 'services', B), logId('web'), B)
+    expect(l.open).toEqual(['services', 'log:web'])
+    expect(l.order.at(-1)).toBe('log:web')
+    expect(l.rects['log:web']).toEqual({ x: B.w - LOG_SIZE.w - 16, y: 16, ...LOG_SIZE })
+  })
+
+  it('stagger, so a second one does not land on the first', () => {
+    const l = openPanel(openPanel(EMPTY_LAYOUT, logId('web'), B), logId('api'), B)
+    expect(l.rects['log:api']!.y).toBeGreaterThan(l.rects['log:web']!.y)
+  })
+
+  it('leave the stacking order when collapsed, but come back where they were', () => {
+    let l = openPanel(EMPTY_LAYOUT, logId('web'), B)
+    l = setRect(l, logId('web'), { x: 100, y: 120, w: 500, h: 300 })
+    l = closePanel(l, logId('web'))
+    expect(l.open).toEqual([])
+    expect(l.order).toEqual(PANELS)
+    expect(openPanel(l, logId('web'), B).rects['log:web']).toEqual({ x: 100, y: 120, w: 500, h: 300 })
+  })
+
+  it('survive a reload', () => {
+    const l = openPanel(EMPTY_LAYOUT, logId('web'), B)
+    writeLayout(l)
+    expect(readLayout()).toEqual(l)
+  })
+
+  it('drop out of the stored order once collapsed', () => {
+    window.localStorage.setItem('eyeball.layout', JSON.stringify({
+      v: 2, open: [], order: ['log:web', 'queue'], rects: {},
+    }))
+    expect(readLayout().order).not.toContain('log:web')
   })
 })
 

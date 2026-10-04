@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
 import { CheckPane } from './components/CheckPane'
 import { Dock } from './components/Dock'
@@ -8,6 +9,7 @@ import { FloatingWindow } from './components/FloatingWindow'
 import { HeaderDocs } from './components/HeaderDocs'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
+import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TerminalPanel } from './components/TerminalPanel'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
@@ -18,8 +20,10 @@ import { isTypingTarget } from './lib/hotkeys'
 import { dockBadges, frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import { displayOrder, nextAfterVerdict } from './lib/pages'
 import { useWindowLayout } from './lib/useWindowLayout'
-import { PANEL_TITLES, clampRect, contentScale, zIndexOf } from './lib/windows'
-import type { PanelId } from './lib/windows'
+import {
+  PANEL_TITLES, clampRect, contentScale, isLogId, isPanel, logId, logName, zIndexOf,
+} from './lib/windows'
+import type { PanelId, Rect, WindowId } from './lib/windows'
 import { applyNoteIntent, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
 import type { Config, Counts, ScreenerInfo, Service, Task } from './types'
@@ -318,7 +322,12 @@ export default function App() {
   const terminalOn = config?.terminal === true
   const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
   const rendered = visiblePanels(windows.mounted, ctx)
-  const shown = visiblePanels(windows.layout.open, ctx)
+  const openPanels = windows.layout.open.filter(isPanel)
+  const shown = visiblePanels(openPanels, ctx)
+  // Only for services that still exist: a log detached before a service was
+  // renamed or removed stays in the saved layout but draws nothing.
+  const detached = windows.layout.open.filter(isLogId).map(logName)
+  const logWindows = detached.filter(name => services.some(s => s.name === name))
 
   const dockItems: DockItem[] = [
     { id: 'queue' as const, badge: badges.queue },
@@ -371,7 +380,14 @@ export default function App() {
           />
         ) : null
       case 'services':
-        return <ServicesStrip services={services} error={servicesError} onChanged={refreshServices} />
+        return (
+          <ServicesStrip
+            services={services} error={servicesError} onChanged={refreshServices}
+            detached={detached}
+            onDetach={name => openWindow(logId(name))}
+            onAttach={name => windows.close(logId(name))}
+          />
+        )
       case 'terminal':
         return <TerminalPanel fontSize={Math.round(13 * scale)} />
     }
@@ -379,6 +395,34 @@ export default function App() {
 
   // The page under review and xterm are never zoomed; see FloatingWindow.
   const zooms = (id: PanelId) => id !== 'preview' && id !== 'terminal'
+
+  function floating(id: WindowId, stored: Rect, opts: {
+    title: string; zoomed: boolean; hidden?: boolean; closeLabel?: string
+    content: (scale: number) => ReactNode
+  }) {
+    // Clamped where it is drawn, never where it is stored: see
+    // useWindowLayout for why a browser resize must not rewrite it.
+    const rect = clampRect(stored, windows.canvas)
+    const scale = contentScale(rect, id)
+    return (
+      <FloatingWindow
+        key={id}
+        title={opts.title}
+        rect={rect}
+        z={zIndexOf(windows.layout, id)}
+        zoom={opts.zoomed ? scale : undefined}
+        hidden={opts.hidden}
+        bounds={windows.bounds}
+        onFocus={() => windows.focus(id)}
+        onClose={() => windows.close(id)}
+        closeLabel={opts.closeLabel}
+        onRect={r => windows.move(id, r)}
+        onGesture={windows.setGesture}
+      >
+        {opts.content(scale)}
+      </FloatingWindow>
+    )
+  }
 
   return (
     <div className="app">
@@ -400,37 +444,29 @@ export default function App() {
       </header>
 
       <div className="canvas" ref={canvasRef}>
-        {shown.length === 0 && (
+        {shown.length === 0 && logWindows.length === 0 && (
           <p className="canvas-hint">Nothing open — pick a panel from the dock below.</p>
         )}
         {rendered.map(id => {
           const stored = windows.layout.rects[id]
           if (!stored) return null
-          // Clamped where it is drawn, never where it is stored: see
-          // useWindowLayout for why a browser resize must not rewrite it.
-          const rect = clampRect(stored, windows.canvas)
-          const scale = contentScale(rect, id)
-          return (
-            <FloatingWindow
-              key={id}
-              title={PANEL_TITLES[id]}
-              rect={rect}
-              z={zIndexOf(windows.layout, id)}
-              zoom={zooms(id) ? scale : undefined}
-              hidden={!shown.includes(id)}
-              bounds={windows.bounds}
-              onFocus={() => windows.focus(id)}
-              onClose={() => windows.close(id)}
-              onRect={r => windows.move(id, r)}
-              onGesture={windows.setGesture}
-            >
-              {panelContent(id, scale)}
-            </FloatingWindow>
-          )
+          return floating(id, stored, {
+            title: PANEL_TITLES[id], zoomed: zooms(id), hidden: !shown.includes(id),
+            content: scale => panelContent(id, scale),
+          })
+        })}
+        {logWindows.map(name => {
+          const id = logId(name)
+          const stored = windows.layout.rects[id]
+          if (!stored) return null
+          return floating(id, stored, {
+            title: name, zoomed: true, closeLabel: 'Back into Services',
+            content: () => <ServiceLogWindow name={name} />,
+          })
         })}
       </div>
 
-      <Dock items={dockItems} open={windows.layout.open} onActivate={openWindow} />
+      <Dock items={dockItems} open={openPanels} onActivate={openWindow} />
 
       {windows.gesture && <div className="drag-shield" />}
     </div>

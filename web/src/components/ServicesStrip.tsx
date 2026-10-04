@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import * as api from '../lib/api'
 import { EnvModal } from './EnvModal'
@@ -6,16 +6,17 @@ import {
   failureLabel, HAND_OFF_NOTE, progressLabel, statusLabel, toggleAction,
   toggleLabel,
 } from '../lib/services'
+import { useServiceLog } from '../lib/useServiceLog'
 import type { EnvFile, Service } from '../types'
-
-// Matches the server's SSE poll cadence, so an open log pane is never
-// more stale than the status dot beside it.
-const LOG_REFRESH_MS = 2000
 
 interface Props {
   services: Service[]
   error: string | null
   onChanged: () => void
+  /** Services whose log is out in its own window. */
+  detached?: string[]
+  onDetach?: (name: string) => void
+  onAttach?: (name: string) => void
 }
 
 /**
@@ -27,11 +28,12 @@ interface Props {
  * reading. Acting on a service focuses its tab, so you end up looking at
  * the log of the thing you just clicked.
  */
-export function ServicesStrip({ services, error, onChanged }: Props) {
+export function ServicesStrip({
+  services, error, onChanged, detached = [], onDetach, onAttach,
+}: Props) {
   const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [logs, setLogs] = useState<string | null>(null)
 
   // The strip owns the env file so the modal can stay presentational — a
   // modal that fetched for itself would render nothing but a spinner to a
@@ -109,38 +111,9 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
   const active =
     services.find(s => s.name === selected) ?? services[0] ?? null
 
-  // A log belongs to the service it was read from: clearing on the way in
-  // is what keeps one service's output from sitting under another's name
-  // for the fraction of a second before the first read lands.
-  useEffect(() => {
-    setLogs(null)
-  }, [active?.name])
-
-  // Reads once on selection and then on its own two-second timer. The SSE tick
-  // cannot drive this: `event: services` is pushed only when the status
-  // fingerprint MOVES, and the fingerprint deliberately excludes everything
-  // that changes continuously — so a service that has settled at `up` emits
-  // no frames at all, and a log driven by them would freeze on the startup
-  // banner for as long as the server keeps running. Watching a live dev
-  // server's log while you click around is the thing this pane is for.
-  //
-  // The interval is cleared when the selected service changes and on
-  // unmount — both fall out of the dependency list plus the cleanup.
-  // `services` is deliberately NOT a dependency: it would tear down and
-  // rebuild the timer on every snapshot for no gain.
-  useEffect(() => {
-    if (!active) return
-    const name = active.name
-    let cancelled = false
-    const read = () => {
-      api.fetchServiceLogs(name)
-        .then(text => { if (!cancelled) setLogs(text || '(nothing logged yet)') })
-        .catch(() => { if (!cancelled) setLogs('could not load the log') })
-    }
-    read()
-    const timer = window.setInterval(read, LOG_REFRESH_MS)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [active?.name])
+  const activeDetached = active !== null && detached.includes(active.name)
+  // Read by the detached window instead while it is out.
+  const logs = useServiceLog(active && !activeDetached ? active.name : null)
 
   async function toggle(service: Service) {
     setSelected(service.name)
@@ -288,13 +261,35 @@ export function ServicesStrip({ services, error, onChanged }: Props) {
                 </div>
 
                 <div className="service-logs">
-                  <p className="service-log-label">log</p>
+                  <div className="service-log-head">
+                    <p className="service-log-label">log</p>
+                    {onDetach && !activeDetached && (
+                      <button
+                        className="link-button service-log-detach"
+                        title="Open this log in its own window"
+                        onClick={() => onDetach(active.name)}
+                      >
+                        Detach ⇱
+                      </button>
+                    )}
+                  </div>
                   {/* Always open, and always the selected tab's. The pane
                       it replaced listed the commands for launching this
                       service by hand — a leftover from before eyeball ran
                       the sequences itself, and never the thing you want to
                       read when a tab says `exited 1`. */}
-                  <pre className="service-log">{logs ?? 'loading…'}</pre>
+                  {activeDetached ? (
+                    <p className="service-log service-log--away">
+                      This log is in its own window.{' '}
+                      {onAttach && (
+                        <button className="link-button" onClick={() => onAttach(active.name)}>
+                          Bring it back
+                        </button>
+                      )}
+                    </p>
+                  ) : (
+                    <pre className="service-log">{logs ?? 'loading…'}</pre>
+                  )}
                 </div>
               </div>
             </div>

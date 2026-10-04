@@ -278,6 +278,14 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .service-log-label { color: var(--muted); font-size: 12px;
   text-transform: uppercase; letter-spacing: .08em; margin: 0 0 4px; }
 
+.service-log-head { display: flex; align-items: baseline; gap: 8px; }
+.service-log-head .service-log-label { flex: 1; }
+.service-log-detach { margin-left: 0; font-size: 12px; }
+.service-log--away { color: var(--muted); font-family: inherit; }
+/* Detached: the log is the whole window, so it fills and scrolls in it. */
+.service-log--window { min-height: 0; max-height: none; border: 0;
+  border-radius: 0 0 6px 6px; }
+
 .service-progress { color: var(--muted); font-family: var(--mono);
   font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .service-failure { color: var(--fail); font-size: 13px; margin: 0 0 8px; }

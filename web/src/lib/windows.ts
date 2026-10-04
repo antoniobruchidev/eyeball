@@ -9,6 +9,18 @@ export type PanelId = 'queue' | 'preview' | 'services' | 'terminal'
 
 export const PANELS: PanelId[] = ['queue', 'preview', 'services', 'terminal']
 
+/** A service's log, detached from the Services panel into its own window.
+ * One per service, keyed by name; collapsing it puts the log back. */
+export type LogId = `log:${string}`
+export type WindowId = PanelId | LogId
+
+export const logId = (service: string): LogId => `log:${service}`
+export const isPanel = (v: unknown): v is PanelId => PANELS.includes(v as PanelId)
+export const isLogId = (v: unknown): v is LogId =>
+  typeof v === 'string' && v.startsWith('log:') && v.length > 4
+export const logName = (id: LogId) => id.slice(4)
+const isWindow = (v: unknown): v is WindowId => isPanel(v) || isLogId(v)
+
 export const PANEL_TITLES: Record<PanelId, string> = {
   queue: 'Queue',
   preview: 'Preview',
@@ -27,14 +39,21 @@ export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
   terminal: { w: 900, h: 320 },
 }
 
+export const LOG_SIZE = { w: 640, h: 360 }
+
+export function baseSize(id: WindowId): { w: number; h: number } {
+  return isLogId(id) ? LOG_SIZE : BASE_SIZE[id]
+}
+
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Bounds { w: number; h: number }
 
 export interface Layout {
-  open: PanelId[]
-  /** Back to front. Always holds every panel exactly once. */
-  order: PanelId[]
-  rects: Partial<Record<PanelId, Rect>>
+  open: WindowId[]
+  /** Back to front. Always holds every panel exactly once, and each
+   * detached log while it is open. */
+  order: WindowId[]
+  rects: Partial<Record<WindowId, Rect>>
 }
 
 export type Edge = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
@@ -51,9 +70,12 @@ export const EMPTY_LAYOUT: Layout = { open: [], order: [...PANELS], rects: {} }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 
-export function defaultRect(id: PanelId, b: Bounds): Rect {
-  const { w, h } = BASE_SIZE[id]
+/** `stagger` steps a new log window down and left of the ones already
+ * open, so detaching a second one never lands exactly on the first. */
+export function defaultRect(id: WindowId, b: Bounds, stagger = 0): Rect {
+  const { w, h } = baseSize(id)
   const at = (x: number, y: number): Rect => ({ x, y, w, h })
+  if (isLogId(id)) return at(b.w - w - 16 - stagger * 28, 16 + stagger * 28)
   switch (id) {
     case 'queue': return at(16, 16)
     case 'preview': {
@@ -96,33 +118,38 @@ export function dragRect(start: Rect, edge: Edge, dx: number, dy: number): Rect 
   return { x, y, w, h }
 }
 
-export function focusPanel(l: Layout, id: PanelId): Layout {
+export function focusPanel(l: Layout, id: WindowId): Layout {
   if (l.order[l.order.length - 1] === id) return l
   return { ...l, order: [...l.order.filter(p => p !== id), id] }
 }
 
-export function setRect(l: Layout, id: PanelId, r: Rect): Layout {
+export function setRect(l: Layout, id: WindowId, r: Rect): Layout {
   return { ...l, rects: { ...l.rects, [id]: r } }
 }
 
-export function openPanel(l: Layout, id: PanelId, b: Bounds): Layout {
-  const rect = clampRect(l.rects[id] ?? defaultRect(id, b), b)
+export function openPanel(l: Layout, id: WindowId, b: Bounds): Layout {
+  const stagger = l.open.filter(isLogId).length
+  const rect = clampRect(l.rects[id] ?? defaultRect(id, b, stagger), b)
   const open = l.open.includes(id) ? l.open : [...l.open, id]
   return focusPanel({ ...setRect(l, id, rect), open }, id)
 }
 
-export function closePanel(l: Layout, id: PanelId): Layout {
-  return { ...l, open: l.open.filter(p => p !== id) }
+/** A panel keeps its place in the stacking order while docked; a log
+ * window leaves it, so the order does not grow with every service ever
+ * detached. Both keep their rect, to come back where they were. */
+export function closePanel(l: Layout, id: WindowId): Layout {
+  const open = l.open.filter(p => p !== id)
+  return isLogId(id) ? { ...l, open, order: l.order.filter(p => p !== id) } : { ...l, open }
 }
 
 /** Relative to the canvas, which isolates its own stacking context — so
  * these never compete with the modal or the flash toast. */
-export function zIndexOf(l: Layout, id: PanelId): number {
+export function zIndexOf(l: Layout, id: WindowId): number {
   return 1 + l.order.indexOf(id)
 }
 
-export function contentScale(r: Rect, id: PanelId): number {
-  const base = BASE_SIZE[id]
+export function contentScale(r: Rect, id: WindowId): number {
+  const base = baseSize(id)
   const s = Math.sqrt((r.w * r.h) / (base.w * base.h))
   return Math.round(clamp(s, 0.85, 1.6) * 100) / 100
 }
@@ -132,8 +159,6 @@ const KEY = 'eyeball.layout'
  * version are dropped (open panels are kept), so they reopen at the new
  * defaults instead of at a size the content no longer fits. */
 const LAYOUT_VERSION = 2
-
-const isPanel = (v: unknown): v is PanelId => PANELS.includes(v as PanelId)
 
 function isRect(v: unknown): v is Rect {
   if (typeof v !== 'object' || v === null) return false
@@ -148,16 +173,22 @@ export function readLayout(): Layout {
     const raw = window.localStorage.getItem(KEY)
     if (!raw) return EMPTY_LAYOUT
     const parsed = JSON.parse(raw) as Partial<Record<keyof Layout, unknown>>
-    const open = Array.isArray(parsed.open) ? parsed.open.filter(isPanel) : []
-    const stored = Array.isArray(parsed.order) ? parsed.order.filter(isPanel) : []
-    const order = [...new Set(stored), ...PANELS.filter(p => !stored.includes(p))]
+    const open = [...new Set(Array.isArray(parsed.open) ? parsed.open.filter(isWindow) : [])]
+    const stored = Array.isArray(parsed.order)
+      ? parsed.order.filter(v => isPanel(v) || (isLogId(v) && open.includes(v)))
+      : []
+    const order: WindowId[] = [
+      ...new Set(stored),
+      ...PANELS.filter(p => !stored.includes(p)),
+      ...open.filter(id => isLogId(id) && !stored.includes(id)),
+    ]
     const rects: Layout['rects'] = {}
     const current = (parsed as { v?: unknown }).v === LAYOUT_VERSION
     const rawRects = (current ? parsed.rects ?? {} : {}) as Record<string, unknown>
-    for (const id of PANELS) {
-      if (isRect(rawRects[id])) rects[id] = rawRects[id] as Rect
+    for (const [id, rect] of Object.entries(rawRects)) {
+      if (isWindow(id) && isRect(rect)) rects[id] = rect
     }
-    return { open: [...new Set(open)], order, rects }
+    return { open, order, rects }
   } catch {
     return EMPTY_LAYOUT
   }

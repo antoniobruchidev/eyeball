@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { RefObject } from 'react'
 import {
-  closePanel, focusPanel, openPanel, readLayout, setRect, writeLayout,
+  closePanel, focusPanel, isPanel, openPanel, readLayout, setRect, writeLayout,
 } from './windows'
-import type { Bounds, Layout, PanelId, Rect } from './windows'
+import type { Bounds, Layout, PanelId, Rect, WindowId } from './windows'
 
 function measure(el: HTMLElement | null): Bounds {
   return el
@@ -19,7 +19,8 @@ export function useWindowLayout(canvasRef: RefObject<HTMLElement | null>) {
   // half-written fail note, Services keeps its tab, and the terminal keeps
   // the session the human picked. Never persisted: a fresh page mounts only
   // what is open, so nothing starts a shell before anyone asks for one.
-  const [mounted, setMounted] = useState<PanelId[]>(() => layout.open)
+  // Detached logs are not kept: they hold nothing a remount loses.
+  const [mounted, setMounted] = useState<PanelId[]>(() => layout.open.filter(isPanel))
   const [canvas, setCanvas] = useState<Bounds>(() => measure(canvasRef.current))
 
   const bounds = useCallback(() => measure(canvasRef.current), [canvasRef])
@@ -50,13 +51,13 @@ export function useWindowLayout(canvasRef: RefObject<HTMLElement | null>) {
     }
   }, [canvasRef])
 
-  const open = useCallback((id: PanelId) => {
+  const open = useCallback((id: WindowId) => {
     setLayout(l => openPanel(l, id, bounds()))
-    setMounted(m => (m.includes(id) ? m : [...m, id]))
+    if (isPanel(id)) setMounted(m => (m.includes(id) ? m : [...m, id]))
   }, [bounds])
-  const close = useCallback((id: PanelId) => setLayout(l => closePanel(l, id)), [])
-  const focus = useCallback((id: PanelId) => setLayout(l => focusPanel(l, id)), [])
-  const move = useCallback((id: PanelId, r: Rect) => setLayout(l => setRect(l, id, r)), [])
+  const close = useCallback((id: WindowId) => setLayout(l => closePanel(l, id)), [])
+  const focus = useCallback((id: WindowId) => setLayout(l => focusPanel(l, id)), [])
+  const move = useCallback((id: WindowId, r: Rect) => setLayout(l => setRect(l, id, r)), [])
 
   return { layout, mounted, canvas, bounds, open, close, focus, move, gesture, setGesture }
 }

@@ -208,4 +208,22 @@ describe('ServicesStrip env modal', () => {
     expect(backdrop?.parentElement).toBe(document.body)
     vi.restoreAllMocks()
   })
+
+  it('offers to detach the log, and stops showing it while it is out', () => {
+    const attached = renderToStaticMarkup(
+      <ServicesStrip services={[service()]} error={null} onChanged={() => {}}
+        onDetach={() => {}} onAttach={() => {}} />,
+    )
+    expect(attached).toContain('Detach')
+    expect(attached).toContain('loading')
+
+    const away = renderToStaticMarkup(
+      <ServicesStrip services={[service()]} error={null} onChanged={() => {}}
+        detached={['web']} onDetach={() => {}} onAttach={() => {}} />,
+    )
+    expect(away).toContain('in its own window')
+    expect(away).toContain('Bring it back')
+    expect(away).not.toContain('Detach')
+    expect(away).not.toContain('loading')
+  })
 })

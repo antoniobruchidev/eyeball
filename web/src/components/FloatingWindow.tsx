@@ -14,6 +14,8 @@ interface Props {
   bounds: () => Bounds
   onFocus: () => void
   onClose: () => void
+  /** What the collapse button says it does; `Collapse <title>` by default. */
+  closeLabel?: string
   onRect: (r: Rect) => void
   /** True from pointerdown to pointerup of a drag or resize. App uses it to
    * raise the shield that stops the preview iframe eating pointer events. */
@@ -22,7 +24,8 @@ interface Props {
 }
 
 export function FloatingWindow({
-  title, rect, z, zoom, hidden, bounds, onFocus, onClose, onRect, onGesture, children,
+  title, rect, z, zoom, hidden, bounds, onFocus, onClose, closeLabel, onRect, onGesture,
+  children,
 }: Props) {
   const start = (edge: Edge, event: ReactPointerEvent) => {
     if (event.button !== 0) return
@@ -64,7 +67,8 @@ export function FloatingWindow({
         <span className="window-title">{title}</span>
         <button
           className="window-close"
-          aria-label={`Collapse ${title}`}
+          aria-label={closeLabel ?? `Collapse ${title}`}
+          title={closeLabel}
           onPointerDown={e => e.stopPropagation()}
           onClick={onClose}
         >–</button>
