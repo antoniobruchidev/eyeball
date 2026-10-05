@@ -1231,8 +1231,8 @@ class Supervisor:
         3. only a START failure is a crash; a stop step that failed
            leaves a service that is, factually, still up
         4. what we own decides it next: an owned process with no url to
-           answer is `up` the moment it exists — only a declared url gets
-           to hold it at `starting` until something actually responds
+           answer is `up` the moment it exists — only a declared url
+           (or health beat) gets to hold it at `starting` until something actually responds
         5. the exit code decides everything else — a nonzero code is a
            crash, a zero code is NOT: `docker compose up -d` returns, and
            calling that `exited 0` would flash a failure at the moment it
@@ -1240,7 +1240,7 @@ class Supervisor:
            and nothing answers yet"
         """
         answers = await asyncio.gather(
-            *(probe(s.url) if s.url else _no_url() for s in services)
+            *(probe(s.probe_url) if s.probe_url else _no_url() for s in services)
         )
 
         rows = []
@@ -1257,7 +1257,7 @@ class Supervisor:
             elif failure is not None and failure.phase == "start":
                 state = "exited"
             elif owned is not None:
-                state = "starting" if service.url else "up"
+                state = "starting" if service.probe_url else "up"
             elif code is not None and code != 0:
                 state = "exited"
             elif record is not None or code == 0:

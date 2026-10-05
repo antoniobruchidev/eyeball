@@ -902,6 +902,34 @@ def test_the_probe_outranks_the_process(eyeball_dir, answering_url):
     assert row["exit_code"] == 1, "the code stays visible alongside the probe"
 
 
+def test_the_health_beat_is_probed_instead_of_the_url(eyeball_dir, answering_url):
+    """A silent page url does not matter when the health beat answers."""
+    service = svc(url="http://127.0.0.1:1/", health_beat=answering_url)
+
+    async def go(s):
+        [row] = await s.status([service])
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "up"
+    assert row["url"] == "http://127.0.0.1:1/", "the link still opens the page"
+
+
+def test_a_silent_health_beat_holds_a_running_service_at_starting(eyeball_dir, answering_url):
+    service = svc(url=answering_url, health_beat="http://127.0.0.1:1/")
+
+    async def go(s):
+        await s.start(service)
+        [row] = await s.status([service])
+        await s.stop("web")
+        return row
+
+    row = drive(eyeball_dir, go)
+
+    assert row["state"] == "starting"
+
+
 def test_status_reports_the_absolute_working_directory(eyeball_dir):
     (eyeball_dir.parent / "apps" / "web").mkdir(parents=True)
     service = svc(cwd="apps/web")

@@ -18,7 +18,7 @@ NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 # `instructions` was here until the dashboard stopped having anywhere to
 # show it. Unknown keys are ignored rather than refused, so a services.json
 # still carrying one loads exactly as before — it is simply not read.
-_OPTIONAL = ("cwd", "url", "env_file")
+_OPTIONAL = ("cwd", "url", "env_file", "health_beat")
 
 # `.env`, `.env.local`, `production.env`. The dashboard's button says
 # "Edit .env"; a name outside this shape means it is being pointed at
@@ -64,6 +64,16 @@ class Service:
     cwd: str = "."
     url: str = ""
     env_file: str = ""
+    # The endpoint the status probe hits, when the project has one — a
+    # cheap `/healthz` beats HEAD-ing a heavy page every two seconds, and
+    # answers for a backend whose `url` is a frontend served elsewhere.
+    # `url` stays the link the human opens either way.
+    health_beat: str = ""
+
+    @property
+    def probe_url(self) -> str:
+        """What the status probe hits: the health beat, else the page."""
+        return self.health_beat or self.url
 
 
 def path(eyeball_dir: Path) -> Path:

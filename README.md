@@ -92,6 +92,7 @@ its services in `.eyeball/services.json`, which the coding agent writes:
           ],
           "cwd": ".",
           "url": "http://localhost:8082",
+          "health_beat": "http://localhost:8082/healthz",
           "env_file": "config/.env.local"
         }
       ]
@@ -99,7 +100,7 @@ its services in `.eyeball/services.json`, which the coding agent writes:
 
 The strip under the dashboard header gives each service a button, a status,
 its live log, and an Edit .env button. Status comes from an HTTP probe of
-`url` — anything answering, including a 500, counts as up, because an app
+`health_beat`, or of `url` when the service declares no health beat — anything answering, including a 500, counts as up, because an app
 that is up and broken is the thing you are about to look at.
 
 Start steps run in order and each must succeed before the next: one that

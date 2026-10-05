@@ -185,16 +185,25 @@ directory. Write `.eyeball/services.json`:
           ],
           "cwd": ".",
           "url": "http://localhost:8082",
+          "health_beat": "http://localhost:8082/healthz",
           "env_file": "config/.env.local"
         }
       ]
     }
 
 `name` and a non-empty `start` are required. Everything else is optional:
-`cwd` is the directory the steps run in, `url` is what the status probe
-hits, and `env_file` is the file the dashboard's Edit .env button reads and
+`cwd` is the directory the steps run in, `url` is the page the human
+opens, `health_beat` is what the status probe hits, and `env_file` is the file the dashboard's Edit .env button reads and
 writes — leave it out and that is `<cwd>/.env`, which is usually what you
-want. Read the rules on `env_file` below before you write one; it is the
+want.
+
+Set `health_beat` for every service whose project has a health endpoint —
+look for one (`/health`, `/healthz`, `/api/health`, a framework's built-in
+liveness route) in the routes before writing the file, and give the full
+URL. Leave it out when there is none: the probe then falls back to `url`.
+Any HTTP answer counts as up, so it only needs to be cheap and on the same
+process as the service, not a strict health check. Read the rules on
+`env_file` below before you write one; it is the
 one field that needs its own question.
 
 Start steps run in order and

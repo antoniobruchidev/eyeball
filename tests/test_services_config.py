@@ -37,6 +37,41 @@ def test_a_valid_entry_becomes_a_service_with_defaults_filled(eyeball_dir):
     assert service.stop == ()
 
 
+def test_health_beat_is_what_the_probe_hits_when_declared(eyeball_dir):
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}],
+         "url": "http://localhost:3000",
+         "health_beat": "http://localhost:3000/healthz"},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.health_beat == "http://localhost:3000/healthz"
+    assert service.probe_url == "http://localhost:3000/healthz"
+    assert service.url == "http://localhost:3000", "the page link is untouched"
+
+
+def test_without_a_health_beat_the_probe_falls_back_to_the_url(eyeball_dir):
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}],
+         "url": "http://localhost:3000"},
+    ]})
+
+    [service] = services.load(eyeball_dir)
+
+    assert service.health_beat == ""
+    assert service.probe_url == "http://localhost:3000"
+
+
+def test_a_non_string_health_beat_is_rejected(eyeball_dir):
+    write(eyeball_dir, {"services": [
+        {"name": "web", "start": [{"cmd": "npm run dev"}], "health_beat": 8080},
+    ]})
+
+    with pytest.raises(services.Invalid):
+        services.load(eyeball_dir)
+
+
 def test_a_retired_field_is_ignored_rather_than_refused(eyeball_dir):
     """`instructions` was a real field until the dashboard stopped showing
     it. Every services.json written before that still carries one, and none
