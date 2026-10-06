@@ -1,35 +1,14 @@
-import { Redirect, router, Stack, useFocusEffect } from 'expo-router';
+import { Redirect, router, Stack } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, AppState, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useQueue } from '@/QueueContext';
 import { headerLine } from '@/review';
 import { useColors } from '@/theme';
-
-const POLL_MS = 5000;
 
 export default function QueueScreen() {
   const colors = useColors();
   const { conn, list, error, rejected, refresh } = useQueue();
   const [pulling, setPulling] = useState(false);
-
-  useFocusEffect(
-    useCallback(() => {
-      refresh();
-      let timer: ReturnType<typeof setInterval> | null = setInterval(refresh, POLL_MS);
-      const sub = AppState.addEventListener('change', (state) => {
-        if (timer) clearInterval(timer);
-        timer = null;
-        if (state === 'active') {
-          refresh();
-          timer = setInterval(refresh, POLL_MS);
-        }
-      });
-      return () => {
-        if (timer) clearInterval(timer);
-        sub.remove();
-      };
-    }, [refresh]),
-  );
 
   const onPull = useCallback(async () => {
     setPulling(true);
