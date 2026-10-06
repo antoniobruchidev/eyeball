@@ -2,7 +2,7 @@
   "expo": {
     "name": "Eyeball",
     "slug": "eyeball",
-    "owner": "antoniobruchidev",
+    "owner": "antoniobruchidevs-team",
     "scheme": "eyeball",
     "version": "0.1.0",
     "orientation": "portrait",
@@ -49,7 +49,7 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "7019ac1c-6bf9-446c-979b-ab4074e5c37b"
+        "projectId": "d559e738-b645-4382-afd3-16897d71d06f"
       }
     }
   }
