@@ -374,6 +374,28 @@ Four honesty notes, worth reading before you point this at a real network:
   rather than being admitted as something it isn't. The flag does
   nothing without `--terminal` — `serve` says so if you pass it anyway.
 
+## Mobile app
+
+`mobile/` is a small Expo app for clearing the queue from a phone on the
+same LAN. It does three things: lists the checks awaiting review (pending
+and screened), opens one to read what to check, and passes or fails it
+with a note. A fail needs a note, the same rule as the dashboard.
+
+To connect it:
+
+1. Serve with `eyeball serve --host 0.0.0.0`, which turns on the token.
+2. In the app, enter the dev box's LAN IP, the port (7317 unless serve fell
+   back to another one), and the token from `.eyeball/remote_token`.
+
+The app talks plain HTTP, so the token crosses the LAN unencrypted. Use it
+on a network you trust. On iOS, enter an IP address or a `.local` name; a
+fully-qualified hostname is blocked by App Transport Security.
+
+Development (inside `mobile/`): `npm test`, `npm run typecheck`. Builds go
+through EAS (`npx eas-cli@latest build --profile preview`), using internal
+distribution: an ad-hoc build for registered iPhones and an APK for
+Android.
+
 ## The terminal
 
 `eyeball serve --terminal` puts a shell in a Terminal window, opened from
