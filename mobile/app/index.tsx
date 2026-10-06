@@ -1,9 +1,8 @@
-import { Text, View } from 'react-native';
+import { Redirect } from 'expo-router';
+import { useQueue } from '@/QueueContext';
 
 export default function Index() {
-  return (
-    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-      <Text>Eyeball</Text>
-    </View>
-  );
+  const { ready, conn } = useQueue();
+  if (!ready) return null;
+  return <Redirect href={conn ? '/queue' : '/connect'} />;
 }
