@@ -1,0 +1,166 @@
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, isApiError, listTasks, setVerdict } from './api';
+
+const conn = { host: '10.0.0.2', port: 7317, token: 'tok' };
+const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
+
+function respond(status: number, body: string, url = 'http://10.0.0.2:7317/api/tasks') {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    url,
+    json: async () => JSON.parse(body),
+  } as unknown as Response;
+}
+
+const fetchMock = jest.fn();
+beforeEach(() => {
+  fetchMock.mockReset();
+  global.fetch = fetchMock as unknown as typeof fetch;
+});
+afterEach(() => jest.useRealTimers());
+
+async function kindOf(p: Promise<unknown>) {
+  try {
+    await p;
+  } catch (e) {
+    return isApiError(e) ? e.kind : 'not-api-error';
+  }
+  return 'resolved';
+}
+
+describe('baseUrl', () => {
+  it('builds http URLs and brackets IPv6', () => {
+    expect(baseUrl(conn)).toBe('http://10.0.0.2:7317');
+    expect(baseUrl({ ...conn, host: 'fd00::5' })).toBe('http://[fd00::5]:7317');
+  });
+});
+
+describe('listTasks', () => {
+  it('asks for pending+screened with the cookie and dashboard header', async () => {
+    fetchMock.mockResolvedValue(respond(200, JSON.stringify(LIST)));
+    await expect(listTasks(conn)).resolves.toEqual(LIST);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/tasks?status=pending,screened');
+    expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
+  });
+
+  it('maps a 401 to unauthorized', async () => {
+    fetchMock.mockResolvedValue(respond(401, 'remote access requires login'));
+    expect(await kindOf(listTasks(conn))).toBe('unauthorized');
+  });
+
+  it('maps a redirect to /login to unauthorized', async () => {
+    fetchMock.mockResolvedValue(respond(200, '<html>', 'http://10.0.0.2:7317/login'));
+    expect(await kindOf(listTasks(conn))).toBe('unauthorized');
+  });
+
+  it('maps a 200 non-JSON body to unauthorized', async () => {
+    fetchMock.mockResolvedValue(respond(200, '<html>login</html>'));
+    expect(await kindOf(listTasks(conn))).toBe('unauthorized');
+  });
+
+  it('maps a 500 with an HTML body to a server error, not unauthorized', async () => {
+    fetchMock.mockResolvedValue(respond(500, '<html>boom</html>'));
+    await listTasks(conn).catch((e) => {
+      expect(isApiError(e, 'server')).toBe(true);
+      expect(e.message).toBe('Server error (HTTP 500)');
+    });
+    expect.assertions(2);
+  });
+
+  it('maps a network failure to unreachable with host:port', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Network request failed'));
+    await listTasks(conn).catch((e) => {
+      expect(isApiError(e, 'unreachable')).toBe(true);
+      expect(describeError(e)).toBe("Can't reach 10.0.0.2:7317");
+    });
+    expect.assertions(2);
+  });
+
+  it('aborts a hanging request after the timeout', async () => {
+    jest.useFakeTimers();
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const p = kindOf(listTasks(conn));
+    jest.advanceTimersByTime(TIMEOUT_MS);
+    expect(await p).toBe('unreachable');
+  });
+});
+
+describe('setVerdict', () => {
+  it('posts the verdict body as JSON', async () => {
+    const task = { id: 7, title: 't', path: '/', what_to_check: 'w', status: 'passed', feature: null, priority: 'normal' };
+    fetchMock.mockResolvedValue(respond(200, JSON.stringify(task)));
+    await expect(setVerdict(conn, 7, 'fail', 'broken')).resolves.toEqual(task);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/tasks/7/verdict');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toMatchObject({
+      cookie: 'eyeball_remote=tok',
+      'x-eyeball-dashboard': '1',
+      'content-type': 'application/json',
+    });
+    expect(JSON.parse(init.body)).toEqual({ verdict: 'fail', note: 'broken', preview_version: null });
+  });
+
+  it('surfaces the server detail', async () => {
+    fetchMock.mockResolvedValue(respond(400, JSON.stringify({ detail: 'a fail needs a note' })));
+    await setVerdict(conn, 7, 'fail', null).catch((e) => {
+      expect(isApiError(e, 'server')).toBe(true);
+      expect(e.message).toBe('a fail needs a note');
+    });
+    expect.assertions(2);
+  });
+});
+
+describe('connect', () => {
+  it('posts the token form to /login, then proves it with the queue', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(200, '<html>dashboard</html>', 'http://10.0.0.2:7317/'))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    await expect(connect(conn)).resolves.toEqual(LIST);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/login');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toMatchObject({ 'content-type': 'application/x-www-form-urlencoded' });
+    expect(init.body).toBe('token=tok');
+  });
+
+  it('url-encodes the token', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, 'wrong token', 'http://10.0.0.2:7317/login'));
+    await connect({ ...conn, token: 'a+b&c' }).catch(() => {});
+    expect(fetchMock.mock.calls[0][1].body).toBe('token=a%2Bb%26c');
+  });
+
+  it('maps a 403 from /login to unauthorized without listing', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, 'wrong token', 'http://10.0.0.2:7317/login'));
+    expect(await kindOf(connect(conn))).toBe('unauthorized');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('cookie handling', () => {
+  // Without this, iOS NSURLSession and Android's OkHttp jar merge or replace
+  // the hand-set Cookie with whatever /login stored, so it's not deterministic.
+  it('opts every request out of the platform cookie jars', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(200, '<html>dashboard</html>', 'http://10.0.0.2:7317/'))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)))
+      .mockResolvedValueOnce(respond(200, JSON.stringify({ id: 7 })));
+    await connect(conn);
+    await setVerdict(conn, 7, 'pass', null);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetchMock.mock.calls) expect(init.credentials).toBe('omit');
+  });
+});
+
+describe('describeError', () => {
+  it('falls back for unknown errors', () => {
+    expect(describeError(new Error('x'))).toBe('Something went wrong');
+    expect(describeError(new ApiError('server', 'nope'))).toBe('nope');
+  });
+});
