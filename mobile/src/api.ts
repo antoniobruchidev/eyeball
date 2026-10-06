@@ -1,0 +1,113 @@
+import type { Connection, Counts, Task, Verdict } from './types';
+
+export const TIMEOUT_MS = 5000;
+
+export interface TaskList {
+  tasks: Task[];
+  counts: Counts;
+}
+
+export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server';
+
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind;
+
+  constructor(kind: ApiErrorKind, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.kind = kind;
+  }
+}
+
+export function isApiError(e: unknown, kind?: ApiErrorKind): e is ApiError {
+  if (typeof e !== 'object' || e === null) return false;
+  const err = e as { name?: unknown; kind?: unknown };
+  return err.name === 'ApiError' && (kind === undefined || err.kind === kind);
+}
+
+export function describeError(e: unknown): string {
+  return isApiError(e) ? e.message : 'Something went wrong';
+}
+
+export function baseUrl(conn: Connection): string {
+  const host = conn.host.includes(':') ? `[${conn.host}]` : conn.host;
+  return `http://${host}:${conn.port}`;
+}
+
+function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
+  const headers: Record<string, string> = {
+    cookie: `eyeball_remote=${conn.token}`,
+    'x-eyeball-dashboard': '1',
+  };
+  if (json) headers['content-type'] = 'application/json';
+  return headers;
+}
+
+async function send(conn: Connection, path: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    return await fetch(`${baseUrl(conn)}${path}`, { ...init, signal: controller.signal });
+  } catch {
+    throw new ApiError('unreachable', `Can't reach ${conn.host}:${conn.port}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// RN's URL polyfill doesn't implement `pathname`, so match the string.
+function landedOnLogin(url: string | undefined): boolean {
+  return !!url && /^[a-z]+:\/\/[^/]+\/login(?:[?#]|$)/i.test(url);
+}
+
+async function parse<T>(res: Response): Promise<T> {
+  if (res.status === 401 || landedOnLogin(res.url)) {
+    throw new ApiError('unauthorized', 'Token rejected');
+  }
+  if (!res.ok) {
+    let detail: unknown;
+    try {
+      detail = (await res.json())?.detail;
+    } catch {
+      detail = undefined;
+    }
+    throw new ApiError('server', typeof detail === 'string' ? detail : `Server error (HTTP ${res.status})`);
+  }
+  try {
+    return (await res.json()) as T;
+  } catch {
+    // A 2xx that isn't JSON is the login page served after a redirect.
+    throw new ApiError('unauthorized', 'Token rejected');
+  }
+}
+
+export async function listTasks(conn: Connection): Promise<TaskList> {
+  const res = await send(conn, '/api/tasks?status=pending,screened', {
+    headers: apiHeaders(conn, false),
+  });
+  return parse<TaskList>(res);
+}
+
+export async function setVerdict(
+  conn: Connection,
+  id: number,
+  verdict: Verdict,
+  note: string | null,
+): Promise<Task> {
+  const res = await send(conn, `/api/tasks/${id}/verdict`, {
+    method: 'POST',
+    headers: apiHeaders(conn, true),
+    body: JSON.stringify({ verdict, note, preview_version: null }),
+  });
+  return parse<Task>(res);
+}
+
+export async function connect(conn: Connection): Promise<TaskList> {
+  const res = await send(conn, '/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: `token=${encodeURIComponent(conn.token)}`,
+  });
+  if (res.status === 403) throw new ApiError('unauthorized', 'Token rejected');
+  return listTasks(conn);
+}
