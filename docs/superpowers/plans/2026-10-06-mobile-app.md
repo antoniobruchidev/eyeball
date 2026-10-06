@@ -1649,7 +1649,7 @@ Use the eyeball skill / `create_eyeball` and set the feature to `mobile`. Each c
 2. "Wrong token says 'Wrong token'": enter a wrong token and Connect. The message appears and you stay on Connect.
 3. "Unreachable host says so within ~5s": enter an unused LAN IP. "Can't reach <ip>:7317" appears within about 5 seconds.
 4. "Queue refreshes on its own": file a new check from the desktop. It appears on the phone within about 5s without pulling.
-5. "A check passed on the desktop shows as gone on the phone": open a check on the phone, pass it on the desktop, then go back and reopen it on the phone. It says "This check is no longer awaiting review."
+5. "A check passed on the desktop shows as gone on the phone": pass a check on the desktop, then within a second or two (before the next poll) tap that same row on the phone. The check screen says "This check is no longer awaiting review." and offers Back to queue.
 6. "Fail stays disabled until there's a note": open a check. Fail is greyed out until you type something; Pass works with an empty note.
 7. "A verdict from the phone shows on the dashboard": pass one check with a note. It leaves the phone queue, and the desktop dashboard shows it passed with that note.
 8. "Restart remembers the connection": kill and reopen the app. It opens straight on the queue.
