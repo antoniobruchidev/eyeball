@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Eyeball",
+    "slug": "eyeball",
+    "owner": "antoniobruchidev",
+    "scheme": "eyeball",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.timesxave.eyeball",
+      "supportsTablet": false,
+      "appleTeamId": "3GU4WFPCT2",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true },
+        "NSLocalNetworkUsageDescription": "Eyeball connects to the eyeball server on your local network to show and review checks."
+      }
+    },
+    "android": {
+      "package": "com.timesxave.eyeball",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      "expo-secure-store",
+      ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]
+    ],
+    "experiments": { "typedRoutes": false }
+  }
+}
