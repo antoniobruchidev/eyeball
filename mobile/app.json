@@ -14,7 +14,9 @@
       "appleTeamId": "3GU4WFPCT2",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
-        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true },
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        },
         "NSLocalNetworkUsageDescription": "Eyeball connects to the eyeball server on your local network to show and review checks."
       }
     },
@@ -32,8 +34,23 @@
       "expo-router",
       "expo-status-bar",
       "expo-secure-store",
-      ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
     ],
-    "experiments": { "typedRoutes": false }
+    "experiments": {
+      "typedRoutes": false
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "7019ac1c-6bf9-446c-979b-ab4074e5c37b"
+      }
+    }
   }
 }
