@@ -47,7 +47,13 @@ async function send(conn: Connection, path: string, init: RequestInit): Promise<
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    return await fetch(`${baseUrl(conn)}${path}`, { ...init, signal: controller.signal });
+    // 'omit' keeps the platform cookie jars out of it: the hand-set Cookie
+    // header is then the only one sent, on iOS and Android alike.
+    return await fetch(`${baseUrl(conn)}${path}`, {
+      ...init,
+      credentials: 'omit',
+      signal: controller.signal,
+    });
   } catch {
     throw new ApiError('unreachable', `Can't reach ${conn.host}:${conn.port}`);
   } finally {

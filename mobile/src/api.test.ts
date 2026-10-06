@@ -143,6 +143,21 @@ describe('connect', () => {
   });
 });
 
+describe('cookie handling', () => {
+  // Without this, iOS NSURLSession and Android's OkHttp jar merge or replace
+  // the hand-set Cookie with whatever /login stored, so it's not deterministic.
+  it('opts every request out of the platform cookie jars', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(200, '<html>dashboard</html>', 'http://10.0.0.2:7317/'))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)))
+      .mockResolvedValueOnce(respond(200, JSON.stringify({ id: 7 })));
+    await connect(conn);
+    await setVerdict(conn, 7, 'pass', null);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetchMock.mock.calls) expect(init.credentials).toBe('omit');
+  });
+});
+
 describe('describeError', () => {
   it('falls back for unknown errors', () => {
     expect(describeError(new Error('x'))).toBe('Something went wrong');
