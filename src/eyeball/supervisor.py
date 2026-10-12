@@ -325,6 +325,9 @@ class Supervisor:
     def log_path(self, name: str) -> Path:
         return self.logs_dir / f"{name}.log"
 
+    def has_log(self, name: str) -> bool:
+        return self.log_path(name).exists()
+
     # ---- state file --------------------------------------------------
 
     def _read_state(self) -> dict[str, Owned]:

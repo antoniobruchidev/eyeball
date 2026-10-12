@@ -96,6 +96,7 @@ def create_preview_app(
     dashboard_port: int,
     home: Path | None = None,
     remote_token: str | None = None,
+    tester_token: str | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -118,7 +119,11 @@ def create_preview_app(
         # including refusals, still exits through the hardening stamp
         # below. None means the layer does not exist — loopback-only
         # deployments are byte-identical to before.
-        app.add_middleware(remoteauth.RemoteAuthMiddleware, token=remote_token)
+        app.add_middleware(
+            remoteauth.RemoteAuthMiddleware,
+            token=remote_token,
+            tester_token=tester_token,
+        )
 
     # Headers are stamped here, once, for every response this app returns —
     # success, 404, or anything added later — rather than being something

@@ -29,9 +29,13 @@ class StubSupervisor:
         self.phases = {}
         self.logs = ""
         self.tail_lines = None
+        self.logged = set()
 
     def adopt(self):
         return []
+
+    def has_log(self, name):
+        return name in self.logged
 
     def owned(self, name):
         return name if name in self.owned_names else None

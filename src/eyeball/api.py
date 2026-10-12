@@ -458,6 +458,7 @@ def create_app(
     screener=None,
     home: Path | None = None,
     remote_token: str | None = None,
+    tester_token: str | None = None,
     terminal: bool = False,
     bind_host: str | None = None,
     allowed_hosts: list[str] | None = None,
@@ -510,7 +511,11 @@ def create_app(
         # layer emits, including refusals, still exits through the
         # hardening stamp below. None means the layer does not exist —
         # loopback-only deployments are byte-identical to before.
-        app.add_middleware(remoteauth.RemoteAuthMiddleware, token=remote_token)
+        app.add_middleware(
+            remoteauth.RemoteAuthMiddleware,
+            token=remote_token,
+            tester_token=tester_token,
+        )
     app.add_middleware(_NosniffMiddleware)
 
     # Injectable for the same reason `_event_stream`'s poll interval is:
@@ -528,6 +533,9 @@ def create_app(
 
     app.state.terminals = terminal_mod.Registry(eyeball_dir) if terminal else None
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
+
+    def is_tester(request: Request) -> bool:
+        return remoteauth.role_of(request.scope) == remoteauth.TESTER
 
     def with_conn():
         return store.connect(db)
@@ -585,16 +593,17 @@ def create_app(
     @app.post(
         "/api/tasks/{task_id}/verdict", dependencies=[Depends(_from_the_dashboard)]
     )
-    def set_verdict(task_id: int, body: VerdictBody):
+    def set_verdict(task_id: int, body: VerdictBody, request: Request):
         conn = with_conn()
         try:
-            # The dashboard is the only human-facing surface in the system.
+            # The dashboard and the mobile app are the human-facing surfaces;
+            # which human is the token's role.
             return store.set_verdict(
                 conn,
                 task_id,
                 body.verdict,
                 body.note,
-                actor=store.HUMAN,
+                actor=store.TESTER if is_tester(request) else store.HUMAN,
                 preview_version=body.preview_version,
             )
         finally:
@@ -643,7 +652,7 @@ def create_app(
             conn.close()
 
     @app.get("/api/config")
-    def get_config():
+    def get_config(request: Request):
         """Where the servers actually are, not what the file prefers.
 
         The dashboard builds every preview URL from `preview_port`, so when a
@@ -662,6 +671,11 @@ def create_app(
         # capability to spawn shells must not be switchable by an HTTP
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
+        values["role"] = remoteauth.role_of(request.scope)
+        if is_tester(request):
+            # The middleware already refuses every terminal route to a
+            # tester; this keeps the dashboard from offering one.
+            values["terminal"] = False
         return values
 
     @app.put("/api/config")
@@ -739,7 +753,7 @@ def create_app(
         raise NotFound(f"no service named {name!r} in .eyeball/services.json")
 
     @app.get("/api/services")
-    async def list_services():
+    async def list_services(request: Request):
         """Every declared service with its live status.
 
         A broken services file comes back as `error` with an empty list
@@ -751,7 +765,19 @@ def create_app(
             declared = services_mod.load(eyeball_dir)
         except services_mod.Invalid as exc:
             return {"services": [], "error": str(exc)}
-        return {"services": await supervisor.status(declared), "error": None}
+        rows = await supervisor.status(declared)
+        if is_tester(request):
+            # Commands, paths, pids and failure detail are the owner's;
+            # a tester gets what a status light and a log need.
+            by_name = {s.name: s for s in declared}
+            rows = [{
+                "name": row["name"],
+                "url": row["url"],
+                "state": row["state"],
+                "has_logs": bool(getattr(by_name[row["name"]], "container", ""))
+                or supervisor.has_log(row["name"]),
+            } for row in rows]
+        return {"services": rows, "error": None}
 
     @app.post(
         "/api/services/{name}/start", dependencies=[Depends(_from_the_dashboard)]
