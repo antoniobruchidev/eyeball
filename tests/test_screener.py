@@ -336,3 +336,30 @@ def test_prompt_includes_repo_and_batch_context_when_batch_id_given(repo):
         assert "batch 42" in prompt_with_batch
     finally:
         conn.close()
+
+
+def test_prompt_names_the_role_only_on_tasks_that_have_one(repo):
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        a = store.create_task(conn, title="t", path="/p", what_to_check="w", role="admin")
+        b = store.create_task(conn, title="u", path="/q", what_to_check="w")
+        prompt = s._build_prompt(conn, [a["id"], b["id"]])
+    finally:
+        conn.close()
+    assert "\nrole: admin\n" in prompt
+    assert prompt.count("\nrole: ") == 1
+    assert "Never sign in" in prompt
+
+
+def test_prompt_marks_paid_tasks_and_forbids_purchases(repo):
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        a = store.create_task(conn, title="t", path="/p", what_to_check="w", paid=True)
+        b = store.create_task(conn, title="u", path="/q", what_to_check="w")
+        prompt = s._build_prompt(conn, [a["id"], b["id"]])
+    finally:
+        conn.close()
+    assert prompt.count("\ntier: paid\n") == 1
+    assert "never buy, upgrade" in prompt.lower()

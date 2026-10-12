@@ -53,6 +53,24 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 | `eyeball init` | Sets up a repo. Safe to re-run. |
 | `eyeball serve --terminal` | As above, plus a terminal window in the dashboard. Off by default — see [The terminal](#the-terminal). |
 
+## Roles
+
+If the app looks different per user type, declare the roles in
+`.eyeball/config.json`; the owner can also edit them from the dashboard header:
+
+```json
+{ "roles": ["guest", "customer", "admin"] }
+```
+
+Agents file one task per role, so you sign in once and work through every
+check for that role. The role picker shows a role's own tasks plus role-less
+ones; All shows everything. A role you remove stays visible as "undeclared"
+while open tasks still carry it. The tester token sees the picker but cannot
+change roles.
+
+Tasks can also be marked paid. Once one exists, an `All · Free · Paid` filter
+appears next to the picker; Free shows the tasks not marked paid.
+
 ## Hosted previews
 
 Sometimes there is no URL to point at — the component is not routed yet, or

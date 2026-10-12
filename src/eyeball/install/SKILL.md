@@ -120,6 +120,41 @@ in under thirty seconds, without reading your code.
   prompt as-is. Write the observable outcome plus whatever steps are
   needed to reach it; that one field is the whole briefing.
 
+### One role per task
+
+When the app behaves differently for different roles — a guest, a
+customer, an admin — file **one task per role**, each with `role` set.
+Never write a task that asks the human to switch roles partway through
+("log in as customer, check X, then log in as admin, check Y"): that is
+two tasks. The dashboard has a role picker on top of the queue, so the
+human signs in once and works through every check for that role.
+
+- `what_to_check` assumes the human is **already signed in** as that role.
+  Do not include the login steps for the role itself.
+- Leave `role` unset only when the check truly does not depend on who is
+  signed in, such as a public page's layout or the 404 page. A role-less
+  task shows under every role.
+- `role` must be one of the project's declared roles (`"roles"` in
+  `.eyeball/config.json`); the tool refuses anything else and lists the
+  valid ones.
+- **The app has roles but none are declared?** Propose the list to the
+  human ("guest, customer, admin?") and add it to `.eyeball/config.json`
+  only after they agree. Until then, file role-less tasks and name the
+  role in `what_to_check`.
+
+### Paid tiers
+
+Set `paid=true` on every task whose check concerns a feature only a paid
+tier of the app has. Decide it for every task you file; the default is
+`false`.
+
+- A paid task is judged on a paid account: `what_to_check` assumes the
+  human is already on one. Never ask them to upgrade or pay as a step.
+- When a feature behaves differently on free and paid (a limit, an
+  upsell, a locked button), file one task per tier, just as with roles.
+- Leave `paid` false when the check is the same on every tier.
+- Role and tier combine: "admin on a paid plan" is `role="admin", paid=true`.
+
 ## When to file
 
 After changing anything with a visual or interactive surface you cannot
@@ -299,7 +334,7 @@ thing being checked. A new task loses it.
 
 | Tool | Use |
 |---|---|
-| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, paid?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
 | `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
 | `list_eyeballs(status?, feature?, path_prefix?, file_prefix?)` | No args: failed then pending. |
 | `get_eyeball(id)` | Read one task in full, including its preview history. |
