@@ -150,21 +150,25 @@ def create_preview_app(
     async def _not_found(_: Request, exc: NotFound):
         return PlainTextResponse(str(exc), status_code=404)
 
-    def _render(task_id: int, version: int | None) -> HTMLResponse:
+    def _render(request: Request, task_id: int, version: int | None) -> HTMLResponse:
         conn = store.connect(db)
         try:
+            store.require_visible(
+                conn, task_id,
+                remoteauth.role_of(request.scope) != remoteauth.TESTER,
+            )
             preview = store.get_preview(conn, task_id, version)
         finally:
             conn.close()
         return HTMLResponse(preview["html"])
 
     @app.get("/p/{task_id}", response_class=HTMLResponse)
-    def latest(task_id: int):
-        return _render(task_id, None)
+    def latest(task_id: int, request: Request):
+        return _render(request, task_id, None)
 
     @app.get("/p/{task_id}/{version}", response_class=HTMLResponse)
-    def at_version(task_id: int, version: int):
-        return _render(task_id, version)
+    def at_version(task_id: int, version: int, request: Request):
+        return _render(request, task_id, version)
 
     @app.get("/doc/{doc_id}", response_class=HTMLResponse)
     def doc(doc_id: str):

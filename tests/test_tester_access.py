@@ -336,7 +336,6 @@ def test_probe_config_reports_its_role(eyeball_dir, stub):
     assert r.json()["role"] == "probe"
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3 shapes config for the probe role")
 def test_probe_config_hides_the_terminal(eyeball_dir, stub):
     r = _client(_app(eyeball_dir, stub), "probe-tok").get("/api/config")
     assert r.json()["terminal"] is False

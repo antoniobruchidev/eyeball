@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from eyeball import config, screener as screener_mod, store
+from eyeball.errors import ValidationError
 
 STUB = [sys.executable, str(Path(__file__).parent / "fake_claude.py")]
 SRC = str(Path(__file__).parent.parent / "src")
@@ -363,3 +364,25 @@ def test_prompt_marks_paid_tasks_and_forbids_purchases(repo):
         conn.close()
     assert prompt.count("\ntier: paid\n") == 1
     assert "never buy, upgrade" in prompt.lower()
+
+
+def test_start_batch_refuses_a_probe(repo):
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        probe = store.create_task(conn, title="p", path="/p", what_to_check="w",
+                                  kind="probe", html="<!doctype html>")["id"]
+    finally:
+        conn.close()
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+
+    async def go():
+        s.start_batch([probe])
+
+    with pytest.raises(ValidationError) as exc:
+        _run(go())
+    assert str(exc.value) == screener_mod.PROBE_REFUSAL
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM screening_batches").fetchone()[0] == 0
+    finally:
+        conn.close()

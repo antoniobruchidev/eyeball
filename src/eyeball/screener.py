@@ -30,6 +30,8 @@ from pathlib import Path
 from . import config, metering, screener_mcp, store
 from .errors import Conflict, ValidationError
 
+PROBE_REFUSAL = "probe tasks are run by a person, not the screener"
+
 DEFAULT_TIMEOUT = 600.0
 
 # Screening is looking and judging, not architecting: opus at medium effort
@@ -163,6 +165,8 @@ class Screener:
             raise Conflict("a screening batch is already running")
         conn = store.connect(config.db_path(self.eyeball_dir))
         try:
+            if store.probe_ids(conn, task_ids):
+                raise ValidationError(PROBE_REFUSAL)
             batch = store.create_batch(conn, task_ids)
         finally:
             conn.close()
