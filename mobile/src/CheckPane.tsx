@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Markdown } from './Markdown';
 import { describeError, isApiError, setVerdict } from '@/api';
 import { useQueue } from '@/QueueContext';
 import { findTask, notePayload, verdictButtons } from '@/review';
@@ -83,9 +84,7 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
           {task.role ? ` · role: ${task.role}` : ''}
           {task.paid === true ? ' · paid' : ''}
         </Text>
-        <Text style={[styles.what, { color: colors.text }]} selectable>
-          {task.what_to_check}
-        </Text>
+        <Markdown text={task.what_to_check} />
         <TextInput
           style={[styles.note, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]}
           value={note}
