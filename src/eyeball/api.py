@@ -460,7 +460,7 @@ _VERDICT_ACTORS = {
 }
 
 
-def _tester_screener_batch(batch: dict | None) -> dict | None:
+def _tester_screener_batch(batch: dict | None, hidden=()) -> dict | None:
     """The part of a screener batch a tester may see: progress, no paths,
     usage, cost or rate-limit detail."""
     if batch is None:
@@ -468,8 +468,9 @@ def _tester_screener_batch(batch: dict | None) -> dict | None:
     return {
         "id": batch.get("id"),
         "status": batch.get("status"),
-        "task_ids": batch.get("task_ids"),
-        "done_ids": batch.get("done_ids", []),
+        "task_ids": [i for i in batch.get("task_ids") or [] if i not in hidden]
+        if batch.get("task_ids") is not None else None,
+        "done_ids": [i for i in batch.get("done_ids", []) if i not in hidden],
     }
 
 
@@ -566,6 +567,20 @@ def create_app(
 
     def with_conn():
         return store.connect(db)
+
+    def restricted_batch(request: Request, batch: dict | None) -> dict | None:
+        """The reduced batch view, minus tasks the caller may not know exist."""
+        if batch is None:
+            return None
+        hidden = ()
+        if not can_see_probes(request):
+            conn = with_conn()
+            try:
+                hidden = set(store.probe_ids(
+                    conn, list(batch.get("task_ids") or []) + list(batch.get("done_ids") or [])))
+            finally:
+                conn.close()
+        return _tester_screener_batch(batch, hidden)
 
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound):
@@ -763,7 +778,7 @@ def create_app(
             try:
                 if tester:
                     return json.dumps(
-                        _tester_screener_batch(screener.status()), sort_keys=True, default=str
+                        restricted_batch(request, screener.status()), sort_keys=True, default=str
                     )
                 return screener.fingerprint()
             except Exception as exc:
@@ -1055,7 +1070,7 @@ def create_app(
             return {
                 "available": availability["available"],
                 "reason": availability.get("reason"),
-                "batch": _tester_screener_batch(batch),
+                "batch": restricted_batch(request, batch),
             }
         return {**availability, "batch": batch}
 
@@ -1085,13 +1100,18 @@ def create_app(
         "/api/screenings/{screening_id}/shot/{name}",
         dependencies=[Depends(_from_the_dashboard)],
     )
-    def screening_shot(screening_id: int, name: str):
+    def screening_shot(screening_id: int, name: str, request: Request):
         """One evidence image. Guarded: evidence renders repo content."""
         if Path(name).name != name or not name:
             raise ValidationError("screenshot names are plain filenames")
         conn = with_conn()
         try:
             screening = store.get_screening(conn, screening_id)
+            if not can_see_probes(request) and store.probe_ids(
+                conn, [screening["task_id"]]
+            ):
+                # Same body as a screening that does not exist.
+                raise NotFound(f"no screening with id {screening_id}")
         finally:
             conn.close()
         path = (eyeball_dir / "screenings" / str(screening["task_id"])
