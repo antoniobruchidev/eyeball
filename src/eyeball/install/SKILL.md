@@ -119,6 +119,22 @@ in under thirty seconds, without reading your code.
   screener the human may dispatch — it is ingested into the screener's
   prompt as-is. Write the observable outcome plus whatever steps are
   needed to reach it; that one field is the whole briefing.
+- **Write `what_to_check` in markdown.** The dashboard and the mobile app
+  render it, so structure beats a long paragraph:
+  - a numbered list for the steps that reach the state;
+  - the expected outcome in **bold**, on its own line after the steps;
+  - `inline code` for URLs, values, and button or field labels.
+
+  Keep to paragraphs, lists, bold/italic, inline code, code blocks and
+  http(s) links. No headings, tables, images or HTML: images are shown
+  as their alt text, HTML as literal text, and other links as plain text.
+
+  ```markdown
+  1. Open `/cart` with two items in it.
+  2. Click `Pay` and wait for the confirmation.
+
+  **The badge in the header shows 0 without a page reload.**
+  ```
 
 ### One role per task
 

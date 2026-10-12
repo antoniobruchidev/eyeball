@@ -136,6 +136,26 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .verdict-title { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
 .verdict-check { font-size: 16px; line-height: 1.65; margin: 0 0 12px;
   max-width: 62ch; }
+.verdict-check > :first-child { margin-top: 0; }
+.verdict-check > :last-child { margin-bottom: 0; }
+/* Agent-written instructions (components/Markdown.tsx): steps read as a
+   list, the expected outcome in bold, values in code. Kept compact — it
+   sits above the frame, not in a document. */
+.md p { margin: 0 0 .55em; }
+.md .md-h { font-weight: 600; margin: .8em 0 .3em; }
+.md ul, .md ol { margin: 0 0 .55em; padding-left: 1.5em; }
+.md li { margin: .15em 0; }
+.md li > p { margin: 0; }
+.md strong { color: var(--text); font-weight: 650; }
+.md code { font-family: var(--mono); font-size: .88em; background: var(--bg-rail);
+  border: 1px solid var(--line); border-radius: 3px; padding: 0 .3em; }
+.md pre { background: var(--bg-rail); border: 1px solid var(--line); border-radius: 4px;
+  padding: 8px 10px; overflow-x: auto; margin: 0 0 .55em; }
+.md pre code { border: none; padding: 0; background: none; }
+.md blockquote { margin: 0 0 .55em; padding-left: .8em; border-left: 3px solid var(--line);
+  color: var(--muted); }
+.md hr { border: none; border-top: 1px solid var(--line); margin: .8em 0; }
+.md a { color: var(--accent); }
 .verdict-prior { color: var(--fail); font-size: 13px; margin: 0 0 10px; }
 .verdict-prior { white-space: pre-wrap; }
 .verdict-prior--passed { color: var(--pass); }

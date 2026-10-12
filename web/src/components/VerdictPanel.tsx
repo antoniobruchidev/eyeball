@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { noteLabel } from '../lib/pages'
 import type { Task } from '../types'
+import { Markdown } from './Markdown'
 
 interface Props {
   task: Task
@@ -94,7 +95,7 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
         <p className="verdict-role">{task.role ? `Role: ${task.role}` : 'Any role'}</p>
       )}
       {task.paid === true && <p className="verdict-role">Paid tier</p>}
-      <p className="verdict-check">{task.what_to_check}</p>
+      <Markdown className="verdict-check" text={task.what_to_check} />
 
       {children}
 
