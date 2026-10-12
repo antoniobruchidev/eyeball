@@ -257,3 +257,25 @@ def test_paid_is_strict_through_the_real_mcp_path(project):
     with mcp_server._open(project) as conn:
         tasks = store.list_tasks(conn)
     assert len(tasks) == 1 and tasks[0]["paid"] is True
+
+
+def test_kind_flows_through_create_update_and_list(tools):
+    impls, project = tools
+    probe = impls["create_eyeball"](project, "p", "/x", "look", kind="probe")
+    check = impls["create_eyeball"](project, "c", "/x", "look")
+    assert probe["kind"] == "probe" and check["kind"] == "check"
+    assert [t["id"] for t in impls["list_eyeballs"](project, kind="probe")] == [probe["id"]]
+    assert impls["update_eyeball"](project, check["id"], kind="probe")["kind"] == "probe"
+
+
+def test_kind_is_strict_through_the_real_mcp_path(project):
+    base = {"title": "t", "path": "/x", "what_to_check": "look"}
+    for bad in ("Probe", "hack"):
+        with pytest.raises(Exception):
+            _call(project, "create_eyeball", {**base, "kind": bad})
+    with mcp_server._open(project) as conn:
+        assert not store.list_tasks(conn)
+    _call(project, "create_eyeball", {**base, "kind": "probe"})
+    with mcp_server._open(project) as conn:
+        tasks = store.list_tasks(conn)
+    assert [t["kind"] for t in tasks] == ["probe"]

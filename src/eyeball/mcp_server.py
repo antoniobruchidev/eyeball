@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from pydantic import Strict
@@ -74,6 +74,7 @@ def create_eyeball(
     html: str | None = None,
     role: str | None = None,
     paid: bool = False,
+    kind: str = "check",
 ) -> dict:
     role = _declared_role(start, role)
     branch, commit_sha = gitctx.capture(start)
@@ -94,6 +95,7 @@ def create_eyeball(
             html=html,
             role=role,
             paid=paid,
+            kind=kind,
         )
 
 
@@ -105,6 +107,7 @@ def list_eyeballs(
     file_prefix: str | None = None,
     role: str | None = None,
     paid: bool | None = None,
+    kind: str | None = None,
 ) -> list[dict]:
     if isinstance(role, str):
         role = role.strip()
@@ -124,6 +127,7 @@ def list_eyeballs(
             file_prefix=file_prefix,
             role=role,
             paid=paid,
+            kind=kind,
         )
 
 
@@ -184,6 +188,7 @@ def build_server(start: Path) -> FastMCP:
         html: str | None = None,
         role: str | None = None,
         paid: Annotated[bool, Strict()] = False,
+        kind: Literal["check", "probe"] = "check",
     ) -> dict:
         """File a visual-verification task for the human to eyeball in a browser.
 
@@ -210,10 +215,15 @@ def build_server(start: Path) -> FastMCP:
               the app has, so it must be judged on a paid account. When
               behaviour differs between free and paid, file one task per
               tier. Leave false when the check is the same on every tier.
+        kind: "probe" for a task that steps around the UI — e.g. a request
+              run from the browser's developer console — to confirm the
+              backend refuses what the frontend never shows. A person runs
+              it in a desktop browser; the screener never does. Default
+              "check".
         """
         return create_eyeball(
             start, title, path, what_to_check, feature, priority, files, html,
-            role, paid,
+            role, paid, kind,
         )
 
     @mcp.tool(name="list_eyeballs")
@@ -224,6 +234,7 @@ def build_server(start: Path) -> FastMCP:
         file_prefix: str | None = None,
         role: str | None = None,
         paid: Annotated[bool, Strict()] | None = None,
+        kind: Literal["check", "probe"] | None = None,
     ) -> list[dict]:
         """List eyeball tasks. With no arguments: failed first, then pending.
 
@@ -233,9 +244,10 @@ def build_server(start: Path) -> FastMCP:
         role filters to tasks filed for exactly that role (role-less tasks
         are not included).
         paid filters to paid-tier (true) or other (false) tasks.
+        kind filters to "check" or "probe" tasks.
         """
         return list_eyeballs(
-            start, status, feature, path_prefix, file_prefix, role, paid
+            start, status, feature, path_prefix, file_prefix, role, paid, kind
         )
 
     @mcp.tool(name="get_eyeball")
@@ -269,6 +281,7 @@ def build_server(start: Path) -> FastMCP:
         files: list[str] | None = None,
         role: str | None = None,
         paid: Annotated[bool, Strict()] | None = None,
+        kind: Literal["check", "probe"] | None = None,
     ) -> dict:
         """Edit a task's descriptive fields. Cannot change status or notes.
 
@@ -285,6 +298,7 @@ def build_server(start: Path) -> FastMCP:
                 "files": files,
                 "role": role,
                 "paid": paid,
+                "kind": kind,
             }.items()
             if v is not None
         }

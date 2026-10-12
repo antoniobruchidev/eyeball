@@ -431,6 +431,19 @@ name, state, URL and log: no commands, paths or failure detail.
 - `--tester` needs a non-loopback `--host`. Without the flag, a leftover
   `tester_token` file grants nothing.
 
+### Probe token
+
+`eyeball serve --host 0.0.0.0 --probe` also prints a **probe login** line.
+Probe tasks (`kind="probe"`) ask a person to step around the UI, for
+example by running a request from the browser's developer console against
+their local dev server, to confirm the backend refuses what the frontend
+never shows.
+
+- The probe token (`.eyeball/probe_token`) has the tester's rights and also
+  sees probe tasks. Delete the file and restart to rotate it.
+- The tester token never receives probes.
+- Probes are human-only: the screener refuses them.
+
 ## Mobile app
 
 `mobile/` is a small Expo app for clearing the queue from a phone on the
