@@ -94,7 +94,7 @@ def test_migration_from_v5_adds_role_and_keeps_rows(db_path):
     store.init_db(db_path)
     c = store.connect(db_path)
     try:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert c.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
         assert store.get_task(c, tid)["role"] is None
         assert store.get_task(c, tid)["paid"] is False
         indexes = {r["name"] for r in c.execute("PRAGMA index_list(tasks)")}
