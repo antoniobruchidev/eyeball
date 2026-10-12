@@ -196,3 +196,11 @@ describe('rolesOf', () => {
     expect(rolesOf({ roles: ['ok', 3] })).toEqual(['ok']);
   });
 });
+
+describe('roleOf with the probe token', () => {
+  it('reads the probe role and still treats unknown values as owner', () => {
+    expect(roleOf({ role: 'probe' })).toBe('probe');
+    expect(roleOf({ role: 'tester' })).toBe('tester');
+    expect(roleOf({ role: 'root' })).toBe('owner');
+  });
+});

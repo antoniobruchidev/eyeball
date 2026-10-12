@@ -21,6 +21,10 @@ STATUSES = (PENDING, SCREENED, PASSED, FAILED, ARCHIVED)
 
 PRIORITIES = ("high", "normal", "low")
 
+CHECK = "check"
+PROBE_KIND = "probe"
+KINDS = (CHECK, PROBE_KIND)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id            INTEGER PRIMARY KEY,
@@ -42,7 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 6
+_SCHEMA_VERSION = 7
 
 _PREVIEWS_TABLE = """
 CREATE TABLE IF NOT EXISTS previews (
@@ -196,6 +200,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(
                     "ALTER TABLE tasks ADD COLUMN paid INTEGER NOT NULL DEFAULT 0"
                 )
+        if version < 7:
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "kind" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'check'"
+                )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_kind ON tasks(kind)")
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -237,6 +248,12 @@ def _require_bool(value: object, field: str) -> bool:
     return value
 
 
+def _require_kind(value: object) -> str:
+    if value not in KINDS:
+        raise ValidationError(f'kind must be "check" or "probe", got {value!r}')
+    return value
+
+
 def _clean_role(role: object) -> str | None:
     """None and blank both mean "any role".
 
@@ -265,6 +282,7 @@ def create_task(
     html: str | None = None,
     role: str | None = None,
     paid: bool = False,
+    kind: str = CHECK,
 ) -> dict:
     title = _require_text(title, "title")
     path = _require_text(path, "path")
@@ -274,6 +292,7 @@ def create_task(
     files_json = _validate_files(files)
     role = _clean_role(role)
     paid = _require_bool(paid, "paid")
+    kind = _require_kind(kind)
     if html is not None:
         _validate_html(html)
 
@@ -283,12 +302,12 @@ def create_task(
             """
             INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
                                branch, commit_sha, files, created_at, updated_at,
-                               role, paid)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               role, paid, kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title, path, what_to_check, PENDING, feature, priority,
-                branch, commit_sha, files_json, now, now, role, int(paid),
+                branch, commit_sha, files_json, now, now, role, int(paid), kind,
             ),
         )
         task_id = cur.lastrowid
@@ -307,6 +326,28 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict:
     return _row_to_task(row)
 
 
+def require_visible(
+    conn: sqlite3.Connection, task_id: int, include_probes: bool
+) -> dict:
+    """The task, or the same NotFound a missing id gets when it is a probe
+    the caller may not see, so the answer gives nothing away."""
+    task = get_task(conn, task_id)
+    if not include_probes and task["kind"] == PROBE_KIND:
+        raise NotFound(f"no eyeball task with id {task_id}")
+    return task
+
+
+def probe_ids(conn: sqlite3.Connection, task_ids: list[int]) -> list[int]:
+    if not task_ids:
+        return []
+    marks = ",".join("?" * len(task_ids))
+    rows = conn.execute(
+        f"SELECT id FROM tasks WHERE kind = ? AND id IN ({marks}) ORDER BY id",
+        [PROBE_KIND, *task_ids],
+    )
+    return [r["id"] for r in rows]
+
+
 _PRIORITY_RANK = "CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END"
 _STATUS_RANK = (
     f"CASE status WHEN '{FAILED}' THEN 0 WHEN '{PENDING}' THEN 1 "
@@ -323,6 +364,8 @@ def list_tasks(
     file_prefix: str | None = None,
     role: str | None = None,
     paid: bool | None = None,
+    kind: str | None = None,
+    include_probes: bool = True,
 ) -> list[dict]:
     where: list[str] = []
     params: list[object] = []
@@ -348,6 +391,12 @@ def list_tasks(
     if paid is not None:
         where.append("paid = ?")
         params.append(int(_require_bool(paid, "paid")))
+    if kind is not None:
+        where.append("kind = ?")
+        params.append(_require_kind(kind))
+    if not include_probes:
+        where.append("kind != ?")
+        params.append(PROBE_KIND)
     if path_prefix is not None:
         where.append("path LIKE ? ESCAPE '\\'")
         params.append(_like_prefix(path_prefix))
@@ -377,6 +426,9 @@ HUMAN = "human"
 # bar is against agents — but recorded apart so the owner can tell whose
 # sign-off a verdict is.
 TESTER = "tester"
+# A person on the probe token: the tester's rights plus probe tasks. Still a
+# human, recorded apart so the owner can tell whose sign-off a verdict is.
+PROBE = "probe"
 
 
 def _refuse_if_being_screened(conn: sqlite3.Connection, task_id: int) -> None:
@@ -423,7 +475,7 @@ def set_verdict(
     An unknown version is refused rather than falling back to the latest: a
     stale client should fail loudly, not record a quiet lie.
     """
-    if actor not in (HUMAN, TESTER):
+    if actor not in (HUMAN, TESTER, PROBE):
         raise PermissionDenied(
             "only a human can record an eyeball verdict; "
             "agents may call reopen_task or archive_task"
@@ -482,6 +534,7 @@ def set_verdict(
 
 _EDITABLE = (
     "title", "path", "what_to_check", "feature", "priority", "files", "role", "paid",
+    "kind",
 )
 
 
@@ -565,6 +618,8 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
             value = _clean_role(value)
         elif key == "paid":
             value = int(_require_bool(value, "paid"))
+        elif key == "kind":
+            value = _require_kind(value)
         sets.append(f"{key} = ?")
         params.append(value)
 
@@ -574,6 +629,8 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
             raise TransitionError(f"task {task_id} is archived and cannot be edited")
         if not fields:
             return current
+        if "kind" in fields:
+            _refuse_if_being_screened(conn, task_id)
 
         if current["status"] == SCREENED:
             sets.append("status = ?")
@@ -587,17 +644,24 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
     return result
 
 
-def counts(conn: sqlite3.Connection) -> dict:
+def counts(conn: sqlite3.Connection, include_probes: bool = True) -> dict:
     out = {s: 0 for s in STATUSES}
-    for row in conn.execute("SELECT status, count(*) AS n FROM tasks GROUP BY status"):
+    where = "" if include_probes else f" WHERE kind != '{PROBE_KIND}'"
+    for row in conn.execute(
+        f"SELECT status, count(*) AS n FROM tasks{where} GROUP BY status"
+    ):
         out[row["status"]] = row["n"]
     return out
 
 
-def change_token(conn: sqlite3.Connection) -> str:
-    """Cheap fingerprint of table state, for cross-process change detection."""
+def change_token(conn: sqlite3.Connection, include_probes: bool = True) -> str:
+    """Cheap fingerprint of table state, for cross-process change detection.
+
+    Without probes, a probe being filed or edited moves nothing: the
+    restricted tester's stream must not even learn that one changed."""
+    where = "" if include_probes else f" WHERE kind != '{PROBE_KIND}'"
     row = conn.execute(
-        "SELECT count(*) AS n, coalesce(max(updated_at), '') AS m FROM tasks"
+        f"SELECT count(*) AS n, coalesce(max(updated_at), '') AS m FROM tasks{where}"
     ).fetchone()
     return f"{row['n']}:{row['m']}"
 

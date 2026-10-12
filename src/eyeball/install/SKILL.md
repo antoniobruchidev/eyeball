@@ -171,6 +171,37 @@ tier of the app has. Decide it for every task you file; the default is
 - Leave `paid` false when the check is the same on every tier.
 - Role and tier combine: "admin on a paid plan" is `role="admin", paid=true`.
 
+### Probe tasks
+
+Some rules live only in the backend: the UI hides the admin link, but the
+admin API must still answer a guest with 403. When you change such a rule,
+or notice one the UI never exercises, file a **probe** — `kind="probe"`,
+one rule per task, with `role` (and `paid`) set to who the probe runs as.
+
+Write it in the same markdown shape, with the exact request in a code
+block for the human to paste into the developer console:
+
+````markdown
+1. Sign in as a guest and open `/`.
+2. Open the developer console and run:
+
+   ```js
+   await fetch('/api/admin/users').then(r => r.status)
+   ```
+
+**It prints `403`, and the response carries no user data.**
+````
+
+- Probes run against the human's **local dev server** only. Never against
+  production, real customer data, or third-party systems.
+- Nothing destructive: read requests, or writes against throwaway records
+  the steps themselves create.
+- A probe is not a substitute for a test. If the rule can be covered by an
+  automated backend test, write the test too; the probe is a human
+  confirming it end to end in a real browser session.
+- Only the owner and the probe token see probes; the screener never runs
+  them.
+
 ## When to file
 
 After changing anything with a visual or interactive surface you cannot
@@ -179,7 +210,7 @@ focus states, loading and empty and error states, anything involving real
 rendering.
 
 Do not file tasks for logic you can cover with an automated test. Write the
-test instead.
+test instead. Probes are the exception — see Probe tasks.
 
 ## Hosted previews
 
@@ -350,9 +381,9 @@ thing being checked. A new task loses it.
 
 | Tool | Use |
 |---|---|
-| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, paid?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, paid?, kind?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
 | `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
-| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, paid?)` | No args: failed then pending. role is an exact match; role-less tasks are not included. |
+| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, paid?, kind?)` | No args: failed then pending. role is an exact match; role-less tasks are not included. |
 | `get_eyeball(id)` | Read one task in full, including its preview history. |
 | `reopen_eyeball(id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
 | `update_eyeball(id, ...)` | Fix a badly-worded task. Cannot touch status. |

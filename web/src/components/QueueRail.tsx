@@ -76,7 +76,7 @@ export function QueueRail({
   // the selection before it can be dispatched in a batch the server no
   // longer recognises.
   const [picked, setPicked] = useState<Set<number>>(new Set())
-  const pendingIds = zones.pending.map(t => t.id)
+  const pendingIds = zones.pending.filter(t => t.kind !== 'probe').map(t => t.id)
   const selection = prune(picked, pendingIds)
 
   // Page rows the human opened, keyed `zone:pageKey`. In memory only. The
@@ -128,7 +128,7 @@ export function QueueRail({
         title="Needs your eyes"
         count={counts.pending}
         open
-        headerExtra={screener ? (
+        headerExtra={screener && pendingIds.length > 0 ? (
           <input
             type="checkbox"
             aria-label="select all pending tasks"
@@ -295,11 +295,11 @@ function Pages({
       {groupByPage(tasks).map(group => {
         const key = `${zone}:${group.key}`
         const open = expanded.has(key)
-        const ids = group.tasks.map(t => t.id)
+        const ids = group.tasks.filter(t => t.kind !== 'probe').map(t => t.id)
         return (
           <li key={group.key} className="page">
             <div className="page-row">
-              {selection && onTogglePage && (
+              {selection && onTogglePage && ids.length > 0 && (
                 <input
                   type="checkbox"
                   aria-label={`select page ${group.label}`}
@@ -331,7 +331,7 @@ function Pages({
                   const inFlight = running?.has(task.id) ?? false
                   return (
                     <li key={task.id} className="task-row">
-                      {selection && onToggle && (
+                      {selection && onToggle && task.kind !== 'probe' && (
                         <input
                           type="checkbox"
                           aria-label={`select task ${task.id}`}
@@ -364,6 +364,7 @@ function Pages({
                           {task.paid === true && (
                             <span className="role-tag role-tag--paid">paid</span>
                           )}
+                          {task.kind === 'probe' && <span className="role-tag role-tag--probe">probe</span>}
                           {inFlight && <span className="task-badge">⏳</span>}
                         </span>
                       </button>

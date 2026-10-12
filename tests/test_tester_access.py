@@ -72,6 +72,7 @@ def _app(eyeball_dir, stub):
     return api.create_app(
         eyeball_dir, supervisor=stub, terminal=True,
         remote_token="owner-tok", tester_token="tester-tok",
+        probe_token="probe-tok",
     )
 
 
@@ -288,3 +289,53 @@ def test_tester_cannot_change_roles(eyeball_dir, stub):
     )
     assert r.status_code == 403
     assert config.load(eyeball_dir)["roles"] == []
+
+
+# ---- probe role: held to exactly the tester allowlist ------------------
+
+def test_the_restricted_roles_are_exactly_tester_and_probe():
+    # The middleware applies one predicate to both restricted roles; the
+    # per-route tests below pin that the probe token is refused wherever
+    # the tester is.
+    assert remoteauth.RESTRICTED == {remoteauth.TESTER, remoteauth.PROBE}
+
+
+@pytest.mark.parametrize("method,path", sorted(
+    x for x in TESTER_ALLOWED if x[1] != "/api/events"))
+def test_probe_token_reaches_what_the_tester_reaches(eyeball_dir, stub, method, path):
+    client = _client(_app(eyeball_dir, stub), "probe-tok")
+    r = client.request(method, path.format(**SAMPLE), json={})
+    assert r.status_code != 403 or r.text != "not available with the tester token"
+
+
+@pytest.mark.parametrize("method,path", sorted(TESTER_REFUSED - {("WS", "/api/terminal/ws")}))
+def test_probe_token_is_refused_where_the_tester_is(eyeball_dir, stub, method, path):
+    client = _client(_app(eyeball_dir, stub), "probe-tok")
+    r = client.request(method, path.format(**SAMPLE), json={})
+    assert r.status_code == 403
+    assert r.text == "not available with the tester token"
+    assert stub.started == [] and stub.stopped == []
+
+
+def test_probe_terminal_socket_is_closed(eyeball_dir, stub):
+    client = _client(_app(eyeball_dir, stub), "probe-tok")
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/api/terminal/ws?ticket=x"):
+            pass
+    assert closed.value.code == 1008
+
+
+def test_probe_may_open_the_event_stream():
+    # Same predicate as the tester; the stream itself is infinite, so only
+    # the predicate is asserted (as the tester's counterpart does).
+    assert remoteauth.tester_may("GET", "/api/events")
+
+
+def test_probe_config_reports_its_role(eyeball_dir, stub):
+    r = _client(_app(eyeball_dir, stub), "probe-tok").get("/api/config")
+    assert r.json()["role"] == "probe"
+
+
+def test_probe_config_hides_the_terminal(eyeball_dir, stub):
+    r = _client(_app(eyeball_dir, stub), "probe-tok").get("/api/config")
+    assert r.json()["terminal"] is False

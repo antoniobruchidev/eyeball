@@ -194,6 +194,7 @@ async def _event_stream(
     services_snapshot=None,
     screener_snapshot=None,
     should_stop=None,
+    include_probes: bool = True,
 ):
     """Poll cheap fingerprints and push a frame whenever one moves.
 
@@ -240,7 +241,7 @@ async def _event_stream(
 
         conn = store.connect(db_path)
         try:
-            token = store.change_token(conn)
+            token = store.change_token(conn, include_probes=include_probes)
         finally:
             conn.close()
 
@@ -453,7 +454,13 @@ class _NosniffMiddleware:
         await self.app(scope, receive, send_hardened)
 
 
-def _tester_screener_batch(batch: dict | None) -> dict | None:
+_VERDICT_ACTORS = {
+    remoteauth.TESTER: store.TESTER,
+    remoteauth.PROBE: store.PROBE,
+}
+
+
+def _tester_screener_batch(batch: dict | None, hidden=()) -> dict | None:
     """The part of a screener batch a tester may see: progress, no paths,
     usage, cost or rate-limit detail."""
     if batch is None:
@@ -461,8 +468,9 @@ def _tester_screener_batch(batch: dict | None) -> dict | None:
     return {
         "id": batch.get("id"),
         "status": batch.get("status"),
-        "task_ids": batch.get("task_ids"),
-        "done_ids": batch.get("done_ids", []),
+        "task_ids": [i for i in batch.get("task_ids") or [] if i not in hidden]
+        if batch.get("task_ids") is not None else None,
+        "done_ids": [i for i in batch.get("done_ids", []) if i not in hidden],
     }
 
 
@@ -474,6 +482,7 @@ def create_app(
     home: Path | None = None,
     remote_token: str | None = None,
     tester_token: str | None = None,
+    probe_token: str | None = None,
     terminal: bool = False,
     bind_host: str | None = None,
     allowed_hosts: list[str] | None = None,
@@ -530,6 +539,7 @@ def create_app(
             remoteauth.RemoteAuthMiddleware,
             token=remote_token,
             tester_token=tester_token,
+            probe_token=probe_token,
         )
     app.add_middleware(_NosniffMiddleware)
 
@@ -549,11 +559,28 @@ def create_app(
     app.state.terminals = terminal_mod.Registry(eyeball_dir) if terminal else None
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
 
-    def is_tester(request: Request) -> bool:
-        return remoteauth.role_of(request.scope) == remoteauth.TESTER
+    def is_restricted(request: Request) -> bool:
+        return remoteauth.role_of(request.scope) in remoteauth.RESTRICTED
+
+    def can_see_probes(request: Request) -> bool:
+        return remoteauth.may_see_probes(remoteauth.role_of(request.scope))
 
     def with_conn():
         return store.connect(db)
+
+    def restricted_batch(request: Request, batch: dict | None) -> dict | None:
+        """The reduced batch view, minus tasks the caller may not know exist."""
+        if batch is None:
+            return None
+        hidden = ()
+        if not can_see_probes(request):
+            conn = with_conn()
+            try:
+                hidden = set(store.probe_ids(
+                    conn, list(batch.get("task_ids") or []) + list(batch.get("done_ids") or [])))
+            finally:
+                conn.close()
+        return _tester_screener_batch(batch, hidden)
 
     @app.exception_handler(NotFound)
     async def _not_found(_: Request, exc: NotFound):
@@ -582,7 +609,10 @@ def create_app(
         feature: str | None = None,
         path_prefix: str | None = None,
         file_prefix: str | None = None,
+        *,
+        request: Request,
     ):
+        include_probes = can_see_probes(request)
         conn = with_conn()
         try:
             tasks = store.list_tasks(
@@ -591,6 +621,7 @@ def create_app(
                 feature=feature,
                 path_prefix=path_prefix,
                 file_prefix=file_prefix,
+                include_probes=include_probes,
             )
             # One extra query for the whole page rather than one per task.
             grouped = store.previews_for(conn, [t["id"] for t in tasks])
@@ -601,7 +632,7 @@ def create_app(
             )
             for task in tasks:
                 task["screenings"] = grouped_screenings.get(task["id"], [])
-            return {"tasks": tasks, "counts": store.counts(conn)}
+            return {"tasks": tasks, "counts": store.counts(conn, include_probes=include_probes)}
         finally:
             conn.close()
 
@@ -613,12 +644,13 @@ def create_app(
         try:
             # The dashboard and the mobile app are the human-facing surfaces;
             # which human is the token's role.
+            store.require_visible(conn, task_id, can_see_probes(request))
             return store.set_verdict(
                 conn,
                 task_id,
                 body.verdict,
                 body.note,
-                actor=store.TESTER if is_tester(request) else store.HUMAN,
+                actor=_VERDICT_ACTORS.get(remoteauth.role_of(request.scope), store.HUMAN),
                 preview_version=body.preview_version,
             )
         finally:
@@ -638,7 +670,7 @@ def create_app(
         "/api/tasks/{task_id}/preview/{version}",
         dependencies=[Depends(_from_the_dashboard)],
     )
-    def get_preview_source(task_id: int, version: int):
+    def get_preview_source(task_id: int, version: int, request: Request):
         """The raw document for the Source view, read from our own store.
 
         Deliberately separate from the preview origin (`/p/{task_id}/...`)
@@ -658,6 +690,7 @@ def create_app(
         """
         conn = with_conn()
         try:
+            store.require_visible(conn, task_id, can_see_probes(request))
             preview = store.get_preview(conn, task_id, version)
             return PlainTextResponse(
                 preview["html"],
@@ -687,7 +720,7 @@ def create_app(
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
         values["role"] = remoteauth.role_of(request.scope)
-        if is_tester(request):
+        if is_restricted(request):
             # The middleware already refuses every terminal route to a
             # tester; this keeps the dashboard from offering one.
             values["terminal"] = False
@@ -711,7 +744,7 @@ def create_app(
 
     @app.get("/api/events")
     async def events(request: Request):
-        tester = is_tester(request)
+        tester = is_restricted(request)
 
         async def services_snapshot() -> str:
             """Total by contract: `_event_stream` needs a fingerprint, never a raise.
@@ -745,7 +778,7 @@ def create_app(
             try:
                 if tester:
                     return json.dumps(
-                        _tester_screener_batch(screener.status()), sort_keys=True, default=str
+                        restricted_batch(request, screener.status()), sort_keys=True, default=str
                     )
                 return screener.fingerprint()
             except Exception as exc:
@@ -769,6 +802,7 @@ def create_app(
                 services_snapshot=services_snapshot,
                 screener_snapshot=screener_snapshot,
                 should_stop=should_stop,
+                include_probes=can_see_probes(request),
             ),
             media_type="text/event-stream",
         )
@@ -791,7 +825,7 @@ def create_app(
         try:
             declared = services_mod.load(eyeball_dir)
         except services_mod.Invalid as exc:
-            if is_tester(request):
+            if is_restricted(request):
                 # The parse message carries absolute paths.
                 return {
                     "services": [],
@@ -799,7 +833,7 @@ def create_app(
                 }
             return {"services": [], "error": str(exc)}
         rows = await supervisor.status(declared)
-        if is_tester(request):
+        if is_restricted(request):
             # Commands, paths, pids and failure detail are the owner's;
             # a tester gets what a status light and a log need.
             by_name = {s.name: s for s in declared}
@@ -904,7 +938,7 @@ def create_app(
         try:
             service = _require_service(name)
         except services_mod.Invalid:
-            if is_tester(request):
+            if is_restricted(request):
                 # The parse message carries commands and absolute paths.
                 return PlainTextResponse(
                     "the services file is invalid \u2014 ask the owner"
@@ -1031,12 +1065,12 @@ def create_app(
         """
         availability = screener.availability()
         batch = screener.status()
-        if is_tester(request):
+        if is_restricted(request):
             # Log paths, usage and cost are the owner's.
             return {
                 "available": availability["available"],
                 "reason": availability.get("reason"),
-                "batch": _tester_screener_batch(batch),
+                "batch": restricted_batch(request, batch),
             }
         return {**availability, "batch": batch}
 
@@ -1053,6 +1087,12 @@ def create_app(
         and a sync route runs in a threadpool with no running loop for it
         to find.
         """
+        conn = with_conn()
+        try:
+            if store.probe_ids(conn, body.task_ids):
+                raise ValidationError(screener_mod.PROBE_REFUSAL)
+        finally:
+            conn.close()
         batch = screener.start_batch(body.task_ids)
         return JSONResponse(status_code=202, content=jsonable(batch))
 
@@ -1060,13 +1100,18 @@ def create_app(
         "/api/screenings/{screening_id}/shot/{name}",
         dependencies=[Depends(_from_the_dashboard)],
     )
-    def screening_shot(screening_id: int, name: str):
+    def screening_shot(screening_id: int, name: str, request: Request):
         """One evidence image. Guarded: evidence renders repo content."""
         if Path(name).name != name or not name:
             raise ValidationError("screenshot names are plain filenames")
         conn = with_conn()
         try:
             screening = store.get_screening(conn, screening_id)
+            if not can_see_probes(request) and store.probe_ids(
+                conn, [screening["task_id"]]
+            ):
+                # Same body as a screening that does not exist.
+                raise NotFound(f"no screening with id {screening_id}")
         finally:
             conn.close()
         path = (eyeball_dir / "screenings" / str(screening["task_id"])

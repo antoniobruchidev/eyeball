@@ -84,6 +84,7 @@ def test_migration_preserves_every_existing_row_byte_for_byte(tmp_path):
     assert after.pop("verdict_by") is None
     assert after.pop("role") is None
     assert after.pop("paid") == 0
+    assert after.pop("kind") == "check"
     assert after == original
 
 

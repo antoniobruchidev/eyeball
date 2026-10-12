@@ -1,7 +1,7 @@
 # Probe tasks and the probe token — design
 
 Date: 2026-10-12
-Status: draft, awaiting review
+Status: implemented (feat/probe-tasks)
 
 ## Intent
 

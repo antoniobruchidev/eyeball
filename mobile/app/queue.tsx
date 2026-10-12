@@ -67,8 +67,8 @@ export default function QueueScreen() {
         options={{
           headerRight: () => (
             <View style={styles.headerRight}>
-              {role === 'tester' && (
-                <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>tester</Text>
+              {role !== 'owner' && (
+                <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>{role}</Text>
               )}
               <Pressable
                 onPress={() => router.push('/connect')}
@@ -136,6 +136,9 @@ export default function QueueScreen() {
             ) : null}
             {item.paid === true ? (
               <Text style={[styles.roleTag, { color: colors.text, borderColor: colors.muted }]}>paid</Text>
+            ) : null}
+            {item.kind === 'probe' ? (
+              <Text style={[styles.roleTag, { color: colors.fail, borderColor: colors.fail }]}>probe</Text>
             ) : null}
             {item.priority !== 'normal' && (
               <Text style={[styles.priority, { color: item.priority === 'high' ? colors.fail : colors.muted }]}>

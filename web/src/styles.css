@@ -474,6 +474,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
   color: var(--accent); font-size: 10px; padding: 0 7px; }
 .role-tag--any { border-color: var(--line); color: var(--muted); }
 .role-tag--paid { color: var(--text); border-color: var(--muted); }
+.role-tag--probe { color: var(--fail-strong); border-color: var(--fail-edge); }
 .verdict-role { margin: 0 0 6px; font-size: 13px; color: var(--accent); }
 
 /* The Queue window: the page list and the selected check side by side,

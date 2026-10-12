@@ -587,3 +587,126 @@ def test_tester_trailing_newline_path_is_refused():
 def test_tester_double_slash_path_is_not_served():
     client, _ = _as("tester-tok")
     assert client.get("//api/services/web/env").status_code != 200
+
+
+# ---- probe role --------------------------------------------------------
+
+def _three_roles(**kw):
+    seen = {}
+    inner = FastAPI()
+
+    @inner.get("/api/tasks")
+    def tasks(request: Request):
+        seen["role"] = remoteauth.role_of(request.scope)
+        return {"ok": True}
+
+    @inner.get("/api/services/{name}/env")
+    def env(name: str):
+        return {"secret": "x"}
+
+    inner.add_middleware(
+        remoteauth.RemoteAuthMiddleware, token="owner-tok",
+        tester_token="tester-tok", probe_token="probe-tok",
+    )
+    return TestClient(inner, follow_redirects=False, **kw), seen
+
+
+def test_probe_cookie_resolves_probe_and_is_restricted():
+    client, seen = _three_roles()
+    client.cookies.set(remoteauth.COOKIE, "probe-tok")
+    assert client.get("/api/tasks").status_code == 200
+    assert seen["role"] == "probe"
+    r = client.get("/api/services/x/env")
+    assert r.status_code == 403
+    assert r.text == "not available with the tester token"
+
+
+def test_owner_and_tester_still_resolve_with_a_probe_token():
+    client, seen = _three_roles()
+    client.cookies.set(remoteauth.COOKIE, "owner-tok")
+    client.get("/api/tasks")
+    assert seen["role"] == "owner"
+    client.cookies.set(remoteauth.COOKIE, "tester-tok")
+    client.get("/api/tasks")
+    assert seen["role"] == "tester"
+
+
+def test_loopback_is_owner_even_with_a_probe_cookie():
+    client, seen = _three_roles(client=("127.0.0.1", 999))
+    client.cookies.set(remoteauth.COOKIE, "probe-tok")
+    assert client.get("/api/services/x/env").status_code == 200
+    client.get("/api/tasks")
+    assert seen["role"] == "owner"
+
+
+def test_login_with_the_probe_token_sets_the_probe_cookie():
+    client, _ = _three_roles()
+    r = client.get("/login", params={"token": "probe-tok"})
+    assert r.status_code == 303
+    assert "eyeball_remote=probe-tok" in r.headers["set-cookie"]
+    r = client.post("/login", data={"token": "probe-tok"})
+    assert "eyeball_remote=probe-tok" in r.headers["set-cookie"]
+
+
+def test_probe_token_file_is_separate_and_0600(eyeball_dir):
+    owner = remoteauth.load_or_create_token(eyeball_dir)
+    probe = remoteauth.load_or_create_token(eyeball_dir, remoteauth.PROBE_TOKEN_FILE)
+    assert owner != probe
+    assert ((eyeball_dir / "probe_token").stat().st_mode & 0o777) == 0o600
+
+
+@pytest.mark.parametrize("probe", ["owner-tok", "tester-tok", ""])
+def test_middleware_refuses_a_bad_probe_token(probe):
+    with pytest.raises(ValueError, match="probe token"):
+        remoteauth.RemoteAuthMiddleware(
+            FastAPI(), token="owner-tok", tester_token="tester-tok", probe_token=probe
+        )
+
+
+def test_middleware_refuses_a_probe_token_equal_to_the_owner_without_a_tester():
+    with pytest.raises(ValueError):
+        remoteauth.RemoteAuthMiddleware(FastAPI(), "a", probe_token="a")
+
+
+def test_a_non_ascii_probe_cookie_is_just_wrong():
+    client, _ = _three_roles()
+    r = client.get("/api/tasks", headers={"cookie": b"eyeball_remote=\xc3\xa9"})
+    assert r.status_code == 303
+
+
+def _accepting_ws_three_roles():
+    inner = FastAPI()
+
+    @inner.websocket("/api/terminal/ws")
+    async def socket(websocket: WebSocket):
+        await websocket.accept()
+        await websocket.send_text("open")
+        await websocket.close()
+
+    inner.add_middleware(
+        remoteauth.RemoteAuthMiddleware, token="owner-tok",
+        tester_token="tester-tok", probe_token="probe-tok",
+    )
+    return TestClient(inner, follow_redirects=False)
+
+
+def test_middleware_itself_closes_restricted_websockets():
+    # The inner route accepts everyone, so a 1008 can only be the middleware.
+    client = _accepting_ws_three_roles()
+    client.cookies.set(remoteauth.COOKIE, "owner-tok")
+    with client.websocket_connect("/api/terminal/ws") as socket:
+        assert socket.receive_text() == "open"
+    for cookie in ("tester-tok", "probe-tok"):
+        client = _accepting_ws_three_roles()
+        client.cookies.set(remoteauth.COOKIE, cookie)
+        with pytest.raises(WebSocketDisconnect) as caught:
+            with client.websocket_connect("/api/terminal/ws"):
+                pass
+        assert caught.value.code == 1008
+
+
+@pytest.mark.parametrize("role,ok", [
+    ("owner", True), ("probe", True), ("tester", False), ("bogus", False), ("", False),
+])
+def test_may_see_probes_is_deny_by_default(role, ok):
+    assert remoteauth.may_see_probes(role) is ok

@@ -1081,3 +1081,78 @@ def test_login_lines_print_both_tokens():
     ]
     assert cli._login_lines("box", 7317, "own", None) == [lines[0]]
     assert cli._login_lines("box", 7317, None, None) == []
+
+
+def test_probe_flag_defaults_off():
+    parser = cli._build_parser()
+    assert parser.parse_args(["serve"]).probe is False
+    assert parser.parse_args(["serve", "--probe"]).probe is True
+
+
+def test_probe_token_for_disabled_reads_nothing(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    (eyeball_dir / "probe_token").write_text("leftover\n")
+    assert cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=False) is None
+
+
+def test_probe_token_for_loopback_is_refused(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    with pytest.raises(ValueError, match="--probe"):
+        cli._probe_token_for("127.0.0.1", eyeball_dir, enabled=True)
+    assert not (eyeball_dir / "probe_token").exists()
+
+
+def test_probe_token_for_remote_creates_and_reuses(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    token = cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True)
+    assert token and token != cli._remote_token_for("0.0.0.0", eyeball_dir)
+    assert cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True) == token
+
+
+def test_probe_token_equal_to_the_remote_or_tester_token_is_refused(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    owner = cli._remote_token_for("0.0.0.0", eyeball_dir)
+    (eyeball_dir / "probe_token").write_text(owner + "\n")
+    with pytest.raises(ValueError, match=r"\.eyeball/probe_token"):
+        cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True)
+    tester = cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True)
+    (eyeball_dir / "probe_token").write_text(tester + "\n")
+    with pytest.raises(ValueError, match=r"\.eyeball/probe_token"):
+        cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True, tester_token=tester)
+
+
+def test_serve_probe_on_loopback_exits_1_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(_serve_args("--host", "127.0.0.1", "--probe")) == 1
+    assert (
+        "--probe needs a non-loopback --host; loopback has no remote login"
+        in capsys.readouterr().err
+    )
+    assert not (d / "probe_token").exists()
+    assert not config.db_path(d).exists()
+
+
+def test_serve_exits_1_when_probe_token_equals_remote_token(tmp_path, monkeypatch, capsys):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    owner = cli._remote_token_for("0.0.0.0", d)
+    (d / "probe_token").write_text(owner + "\n")
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(_serve_args("--host", "0.0.0.0", "--probe")) == 1
+    assert ".eyeball/probe_token" in capsys.readouterr().err
+
+
+def test_login_lines_include_the_probe_line():
+    lines = cli._login_lines("box", 7317, "own", "tst", probe_token="p")
+    assert lines[-1] == "probe login:         http://box:7317/login?token=p"
+    assert len(lines) == 3
+    assert cli._login_lines("box", 7317, "own", None, probe_token="p") == [
+        "remote login:        http://box:7317/login?token=own",
+        "probe login:         http://box:7317/login?token=p",
+    ]

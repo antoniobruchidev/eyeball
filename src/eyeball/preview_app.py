@@ -97,6 +97,7 @@ def create_preview_app(
     home: Path | None = None,
     remote_token: str | None = None,
     tester_token: str | None = None,
+    probe_token: str | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -123,6 +124,7 @@ def create_preview_app(
             remoteauth.RemoteAuthMiddleware,
             token=remote_token,
             tester_token=tester_token,
+            probe_token=probe_token,
         )
 
     # Headers are stamped here, once, for every response this app returns —
@@ -148,21 +150,25 @@ def create_preview_app(
     async def _not_found(_: Request, exc: NotFound):
         return PlainTextResponse(str(exc), status_code=404)
 
-    def _render(task_id: int, version: int | None) -> HTMLResponse:
+    def _render(request: Request, task_id: int, version: int | None) -> HTMLResponse:
         conn = store.connect(db)
         try:
+            store.require_visible(
+                conn, task_id,
+                remoteauth.may_see_probes(remoteauth.role_of(request.scope)),
+            )
             preview = store.get_preview(conn, task_id, version)
         finally:
             conn.close()
         return HTMLResponse(preview["html"])
 
     @app.get("/p/{task_id}", response_class=HTMLResponse)
-    def latest(task_id: int):
-        return _render(task_id, None)
+    def latest(task_id: int, request: Request):
+        return _render(request, task_id, None)
 
     @app.get("/p/{task_id}/{version}", response_class=HTMLResponse)
-    def at_version(task_id: int, version: int):
-        return _render(task_id, version)
+    def at_version(task_id: int, version: int, request: Request):
+        return _render(request, task_id, version)
 
     @app.get("/doc/{doc_id}", response_class=HTMLResponse)
     def doc(doc_id: str):

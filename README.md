@@ -425,11 +425,28 @@ name, state, URL and log: no commands, paths or failure detail.
   CLAUDE.md and Claude memory files, and those of repos a service runs in.
 - Verdicts keep only the latest one, so a tester's verdict replaces an
   earlier owner verdict on the same task (shown as "Verdict by a tester").
+  A probe-token verdict is recorded as the probe token's ("Verdict by the
+  probe token") and likewise replaces an earlier owner verdict.
 - Requests from this machine itself are always the owner. Reach eyeball
   over a network tunnel (Tailscale, WireGuard), never through a reverse
   proxy running on the same host — that would make every visitor the owner.
 - `--tester` needs a non-loopback `--host`. Without the flag, a leftover
   `tester_token` file grants nothing.
+
+### Probe token
+
+`eyeball serve --host 0.0.0.0 --probe` also prints a **probe login** line.
+Probe tasks (`kind="probe"`) ask a person to step around the UI, for
+example by running a request from the browser's developer console against
+their local dev server, to confirm the backend refuses what the frontend
+never shows.
+
+- The probe token (`.eyeball/probe_token`) has the tester's rights and also
+  sees probe tasks. Delete the file and restart to rotate it.
+- `--probe` is independent of `--tester`: either, both, or neither can be on.
+- The tester token never receives probes. A tester can tell hidden tasks
+  exist (gaps in task ids) but never what they say.
+- Probes are human-only: the screener refuses them.
 
 ## Mobile app
 

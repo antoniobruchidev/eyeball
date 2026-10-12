@@ -29,9 +29,11 @@ export interface Screening {
 export interface Task {
   id: number
   /** Who gave the latest verdict; absent from older servers. */
-  verdict_by?: 'human' | 'tester' | null
+  verdict_by?: 'human' | 'tester' | 'probe' | null
   /** The app role this check is judged as; null is "any role". Absent from older servers. */
   role?: string | null
+  /** "probe" steps around the UI to check a backend gate; absent from older servers (a check). */
+  kind?: 'check' | 'probe'
   /** True when the check concerns a paid tier of the app. Absent from older servers: treat as free. */
   paid?: boolean
   title: string
@@ -102,7 +104,7 @@ export interface Config {
   preview_port: number
   terminal: boolean
   /** Which token this dashboard was opened with; absent from older servers. */
-  role?: 'owner' | 'tester'
+  role?: 'owner' | 'tester' | 'probe'
   /** The app roles the project declares; absent from older servers. */
   roles?: string[]
 }
