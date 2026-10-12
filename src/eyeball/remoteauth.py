@@ -121,13 +121,23 @@ _TESTER_API = tuple((method, re.compile(pattern)) for method, pattern in (
 ))
 # Outside /api a tester may GET pages and assets — except FastAPI's own
 # schema and docs, which list every owner route by name.
-_NEVER_FOR_TESTER = re.compile(r"/api(/.*)?|/docs(/.*)?|/redoc(/.*)?|/openapi\.json")
+# DOTALL because `.` skips "\n" and Starlette's route regexes end in `$`,
+# which matches before a trailing newline: "/api/x\n" must not slip past
+# this fullmatch yet still reach the owner route.
+_NEVER_FOR_TESTER = re.compile(
+    r"/api(/.*)?|/docs(/.*)?|/redoc(/.*)?|/openapi\.json", re.DOTALL
+)
+# Control characters never belong in a path a tester may use; refusing them
+# up front also covers the `[^/]+` segments in _TESTER_API.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def tester_may(method: str | None, path: str) -> bool:
     """Whether the tester token opens this request. A websocket has no
     method, so it never matches: the terminal is the one websocket there
     is, and a tester never gets it."""
+    if _CONTROL_CHARS.search(path):
+        return False
     if method == "HEAD":
         method = "GET"
     for allowed, pattern in _TESTER_API:

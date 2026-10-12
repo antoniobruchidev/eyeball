@@ -570,6 +570,20 @@ def test_without_a_tester_token_the_tester_cookie_is_just_wrong():
     ("POST", "/", False),
     ("GET", "/openapi.json", False),
     (None, "/api/terminal/ws", False),
+    ("GET", "/api/services/web/env\n", False),
+    ("GET", "/api/config\n", False),
+    ("GET", "/api/tasks\n", False),
+    ("GET", "/\x00", False),
 ])
 def test_tester_may(method, path, ok):
     assert remoteauth.tester_may(method, path) is ok
+
+
+def test_tester_trailing_newline_path_is_refused():
+    client, _ = _as("tester-tok")
+    assert client.get("/api/services/web/env%0A").status_code == 403
+
+
+def test_tester_double_slash_path_is_not_served():
+    client, _ = _as("tester-tok")
+    assert client.get("//api/services/web/env").status_code != 200
