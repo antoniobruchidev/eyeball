@@ -7,7 +7,7 @@ import { useColors } from '@/theme';
 
 export default function QueueScreen() {
   const colors = useColors();
-  const { conn, list, error, rejected, refresh } = useQueue();
+  const { conn, list, error, rejected, role, refresh } = useQueue();
   const [pulling, setPulling] = useState(false);
 
   const onPull = useCallback(async () => {
@@ -24,14 +24,19 @@ export default function QueueScreen() {
       <Stack.Screen
         options={{
           headerRight: () => (
-            <Pressable
-              onPress={() => router.push('/connect')}
-              accessibilityRole="button"
-              accessibilityLabel="Connection settings"
-              hitSlop={12}
-            >
-              <Text style={{ color: colors.text, fontSize: 22 }}>⚙</Text>
-            </Pressable>
+            <View style={styles.headerRight}>
+              {role === 'tester' && (
+                <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>tester</Text>
+              )}
+              <Pressable
+                onPress={() => router.push('/connect')}
+                accessibilityRole="button"
+                accessibilityLabel="Connection settings"
+                hitSlop={12}
+              >
+                <Text style={{ color: colors.text, fontSize: 22 }}>⚙</Text>
+              </Pressable>
+            </View>
           ),
         }}
       />
@@ -75,6 +80,8 @@ export default function QueueScreen() {
 }
 
 const styles = StyleSheet.create({
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  pill: { fontSize: 12, fontWeight: '600', borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
   banner: { margin: 16, marginBottom: 0, padding: 10, borderWidth: 1, borderRadius: 8, fontSize: 14 },
   header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, fontSize: 13 },
   empty: { padding: 32, textAlign: 'center', fontSize: 15 },

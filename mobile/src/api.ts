@@ -1,4 +1,4 @@
-import type { Connection, Counts, Task, Verdict } from './types';
+import type { Connection, Counts, Role, Task, Verdict } from './types';
 
 export const TIMEOUT_MS = 5000;
 
@@ -106,6 +106,16 @@ export async function setVerdict(
     body: JSON.stringify({ verdict, note, preview_version: null }),
   });
   return parse<Task>(res);
+}
+
+export async function getConfig(conn: Connection): Promise<unknown> {
+  const res = await send(conn, '/api/config', { headers: apiHeaders(conn, false) });
+  return parse<unknown>(res);
+}
+
+/** An older server sends no role; that was always the owner's token. */
+export function roleOf(config: unknown): Role {
+  return (config as { role?: unknown } | null)?.role === 'tester' ? 'tester' : 'owner';
 }
 
 export async function connect(conn: Connection): Promise<TaskList> {

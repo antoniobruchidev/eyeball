@@ -1,6 +1,7 @@
 export type Status = 'pending' | 'passed' | 'failed' | 'archived' | 'screened';
 export type Priority = 'high' | 'normal' | 'low';
 export type Verdict = 'pass' | 'fail';
+export type Role = 'owner' | 'tester';
 
 /** The subset of the server's Task the app reads. */
 export interface Task {
