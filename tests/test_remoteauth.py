@@ -592,8 +592,7 @@ def test_tester_double_slash_path_is_not_served():
 # ---- probe role --------------------------------------------------------
 
 def _three_roles(**kw):
-    app, seen = _roles_app()
-    # Rebuild with all three tokens: the helper above only knows two.
+    seen = {}
     inner = FastAPI()
 
     @inner.get("/api/tasks")
@@ -627,7 +626,7 @@ def test_owner_and_tester_still_resolve_with_a_probe_token():
     client.cookies.set(remoteauth.COOKIE, "owner-tok")
     client.get("/api/tasks")
     assert seen["role"] == "owner"
-    client.cookies.set(remoteauth.COOKIE, "tester-tok", )
+    client.cookies.set(remoteauth.COOKIE, "tester-tok")
     client.get("/api/tasks")
     assert seen["role"] == "tester"
 
@@ -673,3 +672,41 @@ def test_a_non_ascii_probe_cookie_is_just_wrong():
     client, _ = _three_roles()
     r = client.get("/api/tasks", headers={"cookie": b"eyeball_remote=\xc3\xa9"})
     assert r.status_code == 303
+
+
+def _accepting_ws_three_roles():
+    inner = FastAPI()
+
+    @inner.websocket("/api/terminal/ws")
+    async def socket(websocket: WebSocket):
+        await websocket.accept()
+        await websocket.send_text("open")
+        await websocket.close()
+
+    inner.add_middleware(
+        remoteauth.RemoteAuthMiddleware, token="owner-tok",
+        tester_token="tester-tok", probe_token="probe-tok",
+    )
+    return TestClient(inner, follow_redirects=False)
+
+
+def test_middleware_itself_closes_restricted_websockets():
+    # The inner route accepts everyone, so a 1008 can only be the middleware.
+    client = _accepting_ws_three_roles()
+    client.cookies.set(remoteauth.COOKIE, "owner-tok")
+    with client.websocket_connect("/api/terminal/ws") as socket:
+        assert socket.receive_text() == "open"
+    for cookie in ("tester-tok", "probe-tok"):
+        client = _accepting_ws_three_roles()
+        client.cookies.set(remoteauth.COOKIE, cookie)
+        with pytest.raises(WebSocketDisconnect) as caught:
+            with client.websocket_connect("/api/terminal/ws"):
+                pass
+        assert caught.value.code == 1008
+
+
+@pytest.mark.parametrize("role,ok", [
+    ("owner", True), ("probe", True), ("tester", False), ("bogus", False), ("", False),
+])
+def test_may_see_probes_is_deny_by_default(role, ok):
+    assert remoteauth.may_see_probes(role) is ok

@@ -285,7 +285,7 @@ def build_server(start: Path) -> FastMCP:
     ) -> dict:
         """Edit a task's descriptive fields. Cannot change status or notes.
 
-        role="" clears the role.
+        role="" clears the role. kind switches a task between check and probe.
         """
         fields = {
             k: v

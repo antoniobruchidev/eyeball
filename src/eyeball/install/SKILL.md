@@ -210,7 +210,7 @@ focus states, loading and empty and error states, anything involving real
 rendering.
 
 Do not file tasks for logic you can cover with an automated test. Write the
-test instead.
+test instead. Probes are the exception — see Probe tasks.
 
 ## Hosted previews
 
