@@ -47,10 +47,10 @@ What the tester *can* do: look at tasks and previews, read service logs, and giv
 
 - **Role resolution.**
   - The cookie value is compared against the owner token and, if one is configured, the tester token.
-  - Both comparisons are `secrets.compare_digest` on bytes, and both always run, so the timing does not depend on which token matched.
-  - The owner match wins. The resolved role goes into `scope["state"]["eyeball_role"]` (`"owner"` or `"tester"`), which handlers read as `request.state.eyeball_role`.
+  - Both comparisons are `secrets.compare_digest` on bytes.
+  - The owner match wins. The resolved role goes into a dedicated scope key, `scope["eyeball_role"]` (`"owner"` or `"tester"`). It is not stored in `scope["state"]`, which is shared with lifespan state.
   - Loopback clients are `owner`, as today.
-  - With no token configured at all (a loopback bind), the middleware is not installed. Handlers must therefore treat a missing role as `owner`; a helper `role_of(request)` does this in one place.
+  - With no token configured at all (a loopback bind), the middleware is not installed. Handlers must therefore treat a missing role as `owner`; the helper `remoteauth.role_of(scope)` does this in one place.
 - **`/login`** accepts either token and sets the same `eyeball_remote` cookie to whichever token was given. Logging in with the other token replaces the cookie.
 - **Tester allowlist** (method and path), checked after role resolution and before the inner app:
   - `GET /` and static assets: everything not under `/api/`, `/docs`, `/redoc` or `/openapi.json`;
@@ -70,14 +70,14 @@ What the tester *can* do: look at tasks and previews, read service logs, and giv
 
 ### Role-shaped handlers (`api.py`)
 
-- **`GET /api/config`** adds `role: "owner" | "tester"`. For a tester, `terminal` is `false` and the port and `base_url` values are left out.
+- **`GET /api/config`** adds `role: "owner" | "tester"`. For a tester, `terminal` is `false`. Ports and `base_url` stay in the response, because the dashboard builds preview URLs from them.
 - **`GET /api/services`** for a tester returns only `name`, `url`, `state` and a new boolean `has_logs` per service. These fields are left out: `start`, `stop`, `cwd`, `cwd_abs`, `pid`, `started_at`, `exit_code`, `phase`, `step`, `failure`, `ours`.
 - **`POST /api/tasks/{id}/verdict`** passes `actor=store.TESTER` when the role is tester.
 
 ### Store (`store.py`)
 
 - New constant `TESTER = "tester"`. `set_verdict` accepts `HUMAN` or `TESTER`; any other actor is still refused.
-- New column `tasks.verdict_by TEXT` (`'human'`, `'tester'` or NULL). It is added by a schema migration (next `user_version`), as an additive `ALTER TABLE`.
+- New column `tasks.verdict_by TEXT` (`'human'`, `'tester'` or NULL). It is added by an additive `ALTER TABLE` migration to `user_version` **5**, guarded by a column-exists check. Some databases were stamped 4 by a short-lived, retracted schema, so 4 cannot be reused.
 - `set_verdict` sets the column; `reopen_task` clears it.
 - Existing verdicted rows keep NULL, which is shown as "human".
 - This records **who gave the latest verdict**. There is no verdict history table today, and this change does not add one.
@@ -131,7 +131,7 @@ What the tester *can* do: look at tasks and previews, read service logs, and giv
   This replaces the eyeball log file for that service. `has_logs` is true.
 - **Failure handling.** If the docker binary is missing, the container is not found or the command times out, the route returns 200 with a single line explaining which of these happened. The log pane shows it as text; nothing in the panel breaks.
 - **Unchanged.** `container` only affects logs. Start/stop and status behave exactly as before. A container service eyeball did not start shows as `up` with `ours: false`, and in the owner view its stop button stays disabled when there are no stop steps.
-- **Code location.** The logic lives in `supervisor.tail`, which dispatches on `service.container`. The subprocess call sits behind a small function so tests can replace it with a fake.
+- **Code location.** The logic lives in a new module, `containerlog.py`, with `tail(container, lines, run=subprocess.run)`. The `/logs` route dispatches to it when `service.container` is set and to `supervisor.tail` otherwise, so the supervisor and its test stub stay unchanged.
 - **Documentation.** The README services section documents the field, with backend as the example.
 
 ## 3. Tablet layout for eyeball mobile
@@ -152,7 +152,7 @@ Split view on wide screens. Phones keep the current stack unchanged.
   - `<CheckPane key={selectedId} id={selectedId} onDone={...} />` on the right.
 
   The selection lives in queue-screen state. On first load the first task is selected.
-- **Advancing after a verdict.** A pure function `nextAfter(list, id)` in `src/review.ts` picks the next task. It finds the task after `id` in the current list order. If `id` is no longer in the list, it uses the task at the same index, or else the last one. If the list is empty it returns `null`, and the pane shows "All caught up."
+- **Advancing after a verdict.** A pure function `nextAfter(list, id)` in `src/review.ts` picks the next task. It finds the task after `id` in the current list order. It is called with the list as it was when the verdict was given. If `id` is the last task, it falls back to the one before. If `id` is already gone, it starts from the top. If the list is empty it returns `null`, and the pane shows "All caught up."
 - **Narrowing past the breakpoint.** When the width drops below the breakpoint, the selection is dropped and you get the plain list.
 - **Polling.** It continues while you review in split mode, because the queue screen stays focused. A task given a verdict elsewhere shows the existing "no longer awaiting review" state in the pane.
 - **Native configuration.**
