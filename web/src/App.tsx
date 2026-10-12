@@ -176,15 +176,17 @@ export default function App() {
     saveTier(next)
   }, [])
 
-  const saveRoles = useCallback(async (roles: string[]) => {
+  const saveRoles = useCallback(async (roles: string[]): Promise<boolean> => {
     try {
       const merged = await api.putConfig({ roles })
       setError(null)
       // Only the roles: adopting the whole PUT reply would also reset the
       // base URL field under someone typing in it.
       setConfig(current => current ? { ...current, roles: merged.roles ?? [] } : current)
+      return true
     } catch (e) {
       setError(e instanceof Error ? e.message : 'failed to save roles')
+      return false
     }
   }, [])
 

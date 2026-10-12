@@ -10,7 +10,7 @@ interface Props {
 /** Free or paid tier of the app, so a pass can be done on one account. The
  * caller renders it only once some task is paid. */
 export function TierPicker({ tier, count, onPick }: Props) {
-  const chips: [Tier | null, string][] = [[null, 'All'], ['free', 'Free'], ['paid', 'Paid']]
+  const chips: [Tier | null, string][] = [[null, 'All tiers'], ['free', 'Free'], ['paid', 'Paid']]
   return (
     <div className="role-picker" role="group" aria-label="Review tier">
       {chips.map(([value, label]) => (

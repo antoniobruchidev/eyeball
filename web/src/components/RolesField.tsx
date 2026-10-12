@@ -3,7 +3,7 @@ import { parseRoles } from '../lib/roles'
 
 interface Props {
   roles: string[]
-  onSave: (roles: string[]) => Promise<void>
+  onSave: (roles: string[]) => Promise<boolean>
 }
 
 /** The app roles tasks may be filed under, comma-separated. Saved on blur,
@@ -24,10 +24,12 @@ export function RolesField({ roles, onSave }: Props) {
         onFocus={() => setEditing(true)}
         onChange={event => setDraft(event.target.value)}
         onBlur={() => {
-          setEditing(false)
           const next = parseRoles(draft)
-          if (next.join('\n') === roles.join('\n')) return
-          void onSave(next)
+          if (next.join('\n') === roles.join('\n')) { setEditing(false); return }
+          // Stay in editing mode while the save is in flight, so the draft is
+          // not snapped back to the old roles; a failed save keeps the typed
+          // text for another try, a successful one follows the server.
+          void onSave(next).then(ok => { if (ok) setEditing(false) })
         }}
         title="The app roles agents may file checks under, comma-separated."
       />
