@@ -15,6 +15,7 @@ After this change:
 - **Each task belongs to at most one role.** Agents file one task per role when behaviour differs by role.
 - **The dashboard puts a role picker on top of the queue.** The human signs into the app under test as one role and works through that role's checks.
 - **Eyeball mobile gets the same picker.**
+- **Each task also says whether it concerns a paid tier** (section 4), and a Free/Paid filter sits next to the role picker.
 
 "Role" here always means a role in the **app under test**. It has nothing to do with eyeball's own owner/tester tokens.
 
@@ -154,6 +155,64 @@ The screener does not get credentials.
 - **Split view.** `nextAfter` is given the **filtered** list. On a pick change, a selected task that is no longer visible is replaced by the first visible one, or by "All caught up." when nothing is visible.
 - **Check pane.** The header shows the role.
 - **Delivery.** JS only, so an OTA update delivers it. No native changes.
+
+## 4. Paid-tier flag
+
+An app may have a free tier and one or more paid tiers. Each task records whether it concerns a paid tier, so that the human can work through the free-tier checks on a free account and then the paid ones on a paid account.
+
+### Decisions
+
+| Question | Decision |
+|---|---|
+| Shape | A boolean `paid`, default `false`. Tiers are not named and need no declaring in config. |
+| Meaning of `false` | The check does not need a paid account. That covers both "free tier only" and "the same on every tier". |
+| What the dashboard does with it | A badge, plus an `All · Free · Paid` filter that combines with the role pick. |
+
+### Data and agents
+
+- **Store.** New column `tasks.paid INTEGER NOT NULL DEFAULT 0`, added in the same v6 migration as `role`.
+  - Task dicts expose it as a JSON boolean.
+  - `create_task(paid=False)`; `paid` joins `_EDITABLE`; `list_tasks(paid=None | bool)` filters on it.
+  - Anything other than a real `bool` is refused, including `0`, `1`, `"true"` and `None` on create.
+- **MCP tools.**
+  - `create_eyeball(paid: bool = False)`.
+  - `update_eyeball(paid: bool | None)`, where None means unchanged.
+  - `list_eyeballs(paid: bool | None)`.
+  - The `paid` docstring: set it when the check concerns a feature only a paid tier has. When behaviour differs between free and paid, file one task per tier, the same way as with roles.
+- **Skill.** A short "Paid tiers" subsection under "One role per task" says the above. It also says: the check is judged on a paid account; `what_to_check` assumes the human is already on one; never ask the human to upgrade as part of a task.
+- **Screener.** The task block gets `tier: paid` for paid tasks and nothing for free ones. The header adds one rule:
+  - a paid check needs a paid account; if the session is not on one, report could_not_check;
+  - never buy, upgrade, start a trial, or enter payment details.
+
+### Picker
+
+- **Web and mobile** show the tier filter `All · Free · Paid` on the same bar as the role chips, after them.
+- **Filtering.** The two filters combine.
+  - Free shows `paid === false`. Paid shows `paid === true`.
+  - A missing `paid`, from an older server, counts as free.
+  - The role chips' counts are computed inside the current tier pick.
+- **When the filter shows.**
+  - It renders only when at least one listed task has `paid === true`.
+  - Otherwise it is hidden and treated as All, so a project without paid features sees no change.
+- **Remembering the pick.** Web stores it in `localStorage` under `eyeball.tierPick`. Mobile stores it per connection under `pickKey(conn)` with a `.tier` suffix.
+- **Badges.**
+  - A paid row shows a "paid" tag in every view.
+  - The web verdict panel shows `Paid tier` under the role line.
+  - The mobile check pane meta adds ` · paid`.
+
+### Testing (in addition to the role tests)
+
+- **pytest:**
+  - the migration adds `paid` with existing rows `false`;
+  - create, update and list with `paid`;
+  - non-bool values refused;
+  - the MCP tools pass `paid` through and list filters on it;
+  - the screener `tier: paid` line and rule.
+- **vitest and jest:**
+  - the tier filter alone and combined with a role;
+  - the filter is hidden when nothing is paid;
+  - a missing `paid` counts as free;
+  - the paid tag.
 
 ## Compatibility
 

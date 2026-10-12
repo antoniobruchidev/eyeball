@@ -2,7 +2,10 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Each eyeball task carries at most one app role. Agents file one task per role. The web dashboard and eyeball mobile show a role picker above the queue.
+**Goal:**
+- Each eyeball task carries at most one app role, plus a `paid` flag for checks that concern a paid tier.
+- Agents file one task per role, and one per tier where behaviour differs.
+- The web dashboard and eyeball mobile show a role picker and an `All · Free · Paid` filter above the queue.
 
 **Architecture:**
 - A `roles` list in `.eyeball/config.json` declares the app's roles.
@@ -43,6 +46,18 @@
 - **Who sees what**
   - The tester role sees `roles` in `/api/config` and sees the picker.
   - `PUT /api/config` stays owner-only. That is already enforced by the tester allowlist; do not change `remoteauth.py`.
+- **Paid flag**
+  - Stored as `tasks.paid INTEGER NOT NULL DEFAULT 0`, added in the same v6 migration. It is exposed as a JSON boolean and defaults to `false`.
+  - Only a real `bool` is accepted. `0`, `1` and `"true"` are refused.
+  - It needs no declaring in config.
+  - `false` means the check needs no paid account.
+- **Tier filter (web and mobile)**
+  - Chips `All · Free · Paid` after the role chips. A pick of `null` is All.
+  - Free shows `paid !== true`, so a missing `paid` from an older server counts as free. Paid shows `paid === true`.
+  - It combines with the role pick, and the role chip counts are computed inside the tier pick.
+  - It renders only when some listed task has `paid === true`. Otherwise it is treated as All.
+  - The pick is remembered: web `localStorage` key `eyeball.tierPick`; mobile `pickKey(conn) + '.tier'`.
+- **Screener:** a paid task's block has the line `tier: paid`. The screener never buys, upgrades, starts a trial or enters payment details.
 - **Mobile delivery:** JS only, no native or `app.json` changes.
 - **Commits:** every commit message ends with the `Co-Authored-By` trailer for the model that wrote it.
 
@@ -53,6 +68,8 @@
 3. **An agent passing `Admin ` when `admin` is declared.** It must file under `admin` and create no second chip. Pinned in Task 3.
 4. **A hand edit that leaves `config.json` with `"roles": ["a", "A"]` or `"roles": "admin"`.** The dashboard must still load, with the feature off. Pinned in Task 1.
 5. **A tester trying `PUT /api/config` with `roles`.** Expect 403. Pinned in Task 1.
+6. **An agent passing `paid=1` or `paid="true"`.** It must be refused, not stored as truthy. Pinned in Task 2.
+7. **A project with no paid tasks.** It must show no tier filter, and a saved `paid` pick must not hide the whole queue. Pinned by the `resolveTier` tests in Tasks 5 and 8.
 
 ---
 
@@ -247,11 +264,11 @@ git commit -m "feat(config): declared app roles in config.json and /api/config"
 
 ---
 
-### Task 2: `tasks.role` column, schema v6, store API
+### Task 2: `tasks.role` and `tasks.paid` columns, schema v6, store API
 
 **Files:**
 - Modify: `src/eyeball/store.py`
-- Create: `tests/test_store_role.py`
+- Create: `tests/test_store_role.py` (it covers `paid` too)
 - Modify: `tests/test_store_verdict_by.py:62`. It asserts `user_version == 5`; change that to `== store._SCHEMA_VERSION`.
 
 **Interfaces:**
@@ -260,6 +277,10 @@ git commit -m "feat(config): declared app roles in config.json and /api/config"
   - `store.update_task(conn, id, role=...)`, where `role` is in `_EDITABLE` and `""` or `None` stores NULL;
   - `store.list_tasks(..., role: str | None = None)`, an exact match;
   - every task dict has a `"role"` key.
+  - `store.create_task(..., paid: bool = False)`;
+  - `update_task(conn, id, paid=bool)`, where `paid` is in `_EDITABLE`;
+  - `list_tasks(..., paid: bool | None = None)`;
+  - every task dict has `"paid"` as a Python `bool`.
 - The store does **not** check roles against config. Task 3 does that.
 
 - [ ] **Step 1: Write the failing tests** (`tests/test_store_role.py`)
@@ -314,10 +335,37 @@ def test_role_survives_verdict_reopen_and_archive(conn):
     assert store.archive_task(conn, tid, "gone")["role"] == "admin"
 
 
+def test_new_task_is_not_paid(conn):
+    assert _task(conn)["paid"] is False
+
+
+def test_create_and_update_the_paid_flag(conn):
+    tid = _task(conn, paid=True)["id"]
+    assert store.get_task(conn, tid)["paid"] is True
+    assert store.update_task(conn, tid, paid=False)["paid"] is False
+
+
+@pytest.mark.parametrize("bad", [1, 0, "true", None])
+def test_paid_must_be_a_real_bool(conn, bad):
+    with pytest.raises(ValidationError):
+        _task(conn, paid=bad)
+    tid = _task(conn)["id"]
+    with pytest.raises(ValidationError):
+        store.update_task(conn, tid, paid=bad)
+
+
+def test_list_filters_by_paid(conn):
+    paid = _task(conn, paid=True)["id"]
+    free = _task(conn)["id"]
+    assert [t["id"] for t in store.list_tasks(conn, paid=True)] == [paid]
+    assert [t["id"] for t in store.list_tasks(conn, paid=False)] == [free]
+
+
 def _stamp_v5(db_path):
     raw = sqlite3.connect(db_path)
     raw.execute("DROP INDEX idx_tasks_role")
     raw.execute("ALTER TABLE tasks DROP COLUMN role")
+    raw.execute("ALTER TABLE tasks DROP COLUMN paid")
     raw.execute("PRAGMA user_version = 5")
     raw.commit()
     raw.close()
@@ -336,6 +384,7 @@ def test_migration_from_v5_adds_role_and_keeps_rows(db_path):
     try:
         assert c.execute("PRAGMA user_version").fetchone()[0] == 6
         assert store.get_task(c, tid)["role"] is None
+        assert store.get_task(c, tid)["paid"] is False
         indexes = {r["name"] for r in c.execute("PRAGMA index_list(tasks)")}
         assert "idx_tasks_role" in indexes
     finally:
@@ -358,9 +407,25 @@ Expected: FAIL with `KeyError: 'role'`, or `create_task() got an unexpected keyw
             if "role" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN role TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_role ON tasks(role)")
+            if "paid" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN paid INTEGER NOT NULL DEFAULT 0"
+                )
 ```
 
-3. Add this next to `_validate_files`:
+   In `_row_to_task`, after the `files` line, add `task["paid"] = bool(task.get("paid"))`, so that callers and JSON see `true`/`false` and never `1`/`0`.
+
+3. Add these next to `_validate_files`:
+
+```python
+def _require_bool(value: object, field: str) -> bool:
+    # bool only: 1, "true" and None are an agent's guesses, not answers.
+    if not isinstance(value, bool):
+        raise ValidationError(f"{field} must be true or false")
+    return value
+```
+
+   And:
 
 ```python
 def _clean_role(role: object) -> str | None:
@@ -378,23 +443,26 @@ def _clean_role(role: object) -> str | None:
 ```
 
 4. In `create_task`:
-   - add the keyword `role: str | None = None` after `html`;
-   - compute `role = _clean_role(role)` next to the other validation;
-   - add `role` to the INSERT column list and values. The INSERT becomes:
+   - add the keywords `role: str | None = None, paid: bool = False` after `html`;
+   - compute `role = _clean_role(role)` and `paid = _require_bool(paid, "paid")` next to the other validation;
+   - the INSERT becomes:
 
 ```python
             INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
-                               branch, commit_sha, files, created_at, updated_at, role)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               branch, commit_sha, files, created_at, updated_at,
+                               role, paid)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ```
 
-   with `role` appended after the second `now` in the parameter tuple.
+   with `role, int(paid)` appended after the second `now` in the parameter tuple.
 
-5. Set `_EDITABLE = ("title", "path", "what_to_check", "feature", "priority", "files", "role")`. In `update_task`'s loop, add:
+5. Set `_EDITABLE = ("title", "path", "what_to_check", "feature", "priority", "files", "role", "paid")`. In `update_task`'s loop, add:
 
 ```python
         elif key == "role":
             value = _clean_role(value)
+        elif key == "paid":
+            value = int(_require_bool(value, "paid"))
 ```
 
 6. In `list_tasks`, add the keyword `role: str | None = None` and, after the `feature` filter:
@@ -403,7 +471,12 @@ def _clean_role(role: object) -> str | None:
     if role is not None:
         where.append("role = ?")
         params.append(role)
+    if paid is not None:
+        where.append("paid = ?")
+        params.append(int(_require_bool(paid, "paid")))
 ```
+
+   The `list_tasks` signature also gains `paid: bool | None = None`.
 
 - [ ] **Step 4: Update the stale version assertion**
 
@@ -418,7 +491,7 @@ Expected: PASS
 
 ```bash
 git add src/eyeball/store.py tests/test_store_role.py tests/test_store_verdict_by.py
-git commit -m "feat(store): tasks.role column (schema v6) with create/update/list support"
+git commit -m "feat(store): tasks.role and tasks.paid (schema v6) with create/update/list support"
 ```
 
 ---
@@ -498,13 +571,23 @@ def test_list_filters_by_exact_role(tools):
     assert [t["id"] for t in impls["list_eyeballs"](project, role="admin")] == [admin]
 
 
-def test_role_is_a_parameter_of_the_exposed_tools():
+def test_paid_flows_through_create_update_and_list(tools):
+    impls, project = tools
+    paid = impls["create_eyeball"](project, "p", "/x", "look", paid=True)
+    free = impls["create_eyeball"](project, "f", "/x", "look")
+    assert paid["paid"] is True and free["paid"] is False
+    assert [t["id"] for t in impls["list_eyeballs"](project, paid=True)] == [paid["id"]]
+    assert impls["update_eyeball"](project, free["id"], paid=True)["paid"] is True
+
+
+def test_role_and_paid_are_parameters_of_the_exposed_tools():
     import asyncio
 
     server = mcp_server.build_server(Path("."))
     tools = {t.name: t for t in asyncio.run(server.list_tools())}
     for name in ("create_eyeball", "update_eyeball", "list_eyeballs"):
-        assert "role" in tools[name].parameters["properties"], name
+        for param in ("role", "paid"):
+            assert param in tools[name].parameters["properties"], (name, param)
 ```
 
 If the FastMCP version in use exposes the schema under another attribute than `.parameters`, check what `list_tools()` returns and use the attribute that holds the input JSON schema. Keep the assertion: `role` is a property of each of the three tools.
@@ -548,8 +631,8 @@ def _declared_role(start: Path, role: object) -> str | None:
 ```
 
 Module-level functions:
-- **`create_eyeball`**: add the last parameter `role: str | None = None`. As its first statement, before `gitctx.capture`, compute `role = _declared_role(start, role)`. Then pass `role=role` to `store.create_task`.
-- **`list_eyeballs`**: add the last parameter `role: str | None = None` and pass `role=role` to `store.list_tasks`.
+- **`create_eyeball`**: add the last parameters `role: str | None = None, paid: bool = False`. As its first statement, before `gitctx.capture`, compute `role = _declared_role(start, role)`. Then pass `role=role, paid=paid` to `store.create_task`, which validates `paid`.
+- **`list_eyeballs`**: add the last parameters `role: str | None = None, paid: bool | None = None` and pass both to `store.list_tasks`.
 - **`update_eyeball`**: becomes
 
 ```python
@@ -568,10 +651,15 @@ Exposed tools in `build_server`:
               from the project's declared roles. One role per task: when
               behaviour differs by role, file one task per role. Omit it
               when the check is the same for every role.
+        paid: true when the check concerns a feature only a paid tier of
+              the app has, so it must be judged on a paid account. When
+              behaviour differs between free and paid, file one task per
+              tier. Leave false when the check is the same on every tier.
 ```
 
-- **`list_eyeballs_tool`**: add `role: str | None = None` and pass it through. Add this docstring line: `role filters to tasks filed for exactly that role (role-less tasks are not included).`
-- **`update_eyeball_tool`**: add `role: str | None = None` and include `"role": role` in the dict it filters. An empty string survives the `is not None` filter and clears the role. Add this docstring sentence: `role="" clears the role.`
+  Also add `paid: bool = False` after `role`, passed through as the last positional argument.
+- **`list_eyeballs_tool`**: add `role: str | None = None, paid: bool | None = None` and pass both through. Add these docstring lines: `role filters to tasks filed for exactly that role (role-less tasks are not included).` and `paid filters to paid-tier (true) or other (false) tasks.`
+- **`update_eyeball_tool`**: add `role: str | None = None, paid: bool | None = None` and include `"role": role, "paid": paid` in the dict it filters. An empty-string `role` and `paid=False` both survive the `is not None` filter, as they must. Add this docstring sentence: `role="" clears the role.`
 
 - [ ] **Step 4: Run the MCP suite**
 
@@ -582,7 +670,7 @@ Expected: PASS
 
 ```bash
 git add src/eyeball/mcp_server.py tests/test_mcp_server.py
-git commit -m "feat(mcp): role on create/update/list_eyeball, checked against declared roles"
+git commit -m "feat(mcp): role and paid on create/update/list_eyeball; roles checked against config"
 ```
 
 ---
@@ -613,6 +701,19 @@ def test_prompt_names_the_role_only_on_tasks_that_have_one(repo):
     assert "\nrole: admin\n" in prompt
     assert prompt.count("\nrole: ") == 1
     assert "Never sign in" in prompt
+
+
+def test_prompt_marks_paid_tasks_and_forbids_purchases(repo):
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        a = store.create_task(conn, title="t", path="/p", what_to_check="w", paid=True)
+        b = store.create_task(conn, title="u", path="/q", what_to_check="w")
+        prompt = s._build_prompt(conn, [a["id"], b["id"]])
+    finally:
+        conn.close()
+    assert prompt.count("\ntier: paid\n") == 1
+    assert "never buy, upgrade" in prompt.lower()
 ```
 
 - [ ] **Step 2: Run it to verify it fails**
@@ -631,6 +732,8 @@ In `_build_prompt`, insert the role line right after the `url:` line in `block`:
             )
             if task.get("role"):
                 block += f"role: {task['role']}\n"
+            if task.get("paid"):
+                block += "tier: paid\n"
             block += f"what_to_check: {task['what_to_check']}\n"
 ```
 
@@ -641,6 +744,10 @@ A task with a `role:` line is judged as that role of the app, in the
 session the human left signed in. If the page is not showing that role's
 view, report could_not_check and say so. Never sign in, sign out, or
 switch accounts yourself.
+
+A task with a `tier: paid` line needs a paid account of the app. If the
+session is not on one, report could_not_check and say so. Never buy,
+upgrade, start a trial, or enter payment details.
 ```
 
 - [ ] **Step 4: Update `src/eyeball/install/SKILL.md`**
@@ -669,9 +776,22 @@ human signs in once and works through every check for that role.
   human ("guest, customer, admin?") and add it to `.eyeball/config.json`
   only after they agree. Until then, file role-less tasks and name the
   role in `what_to_check`.
+
+### Paid tiers
+
+Set `paid=true` on every task whose check concerns a feature only a paid
+tier of the app has. Decide it for every task you file; the default is
+`false`.
+
+- A paid task is judged on a paid account: `what_to_check` assumes the
+  human is already on one. Never ask them to upgrade or pay as a step.
+- When a feature behaves differently on free and paid (a limit, an
+  upsell, a locked button), file one task per tier, just as with roles.
+- Leave `paid` false when the check is the same on every tier.
+- Role and tier combine: "admin on a paid plan" is `role="admin", paid=true`.
 ```
 
-In the quick-reference table, change the `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?)` row's signature to `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?)`.
+In the quick-reference table, change the `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?)` row's signature to `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, paid?)`.
 
 - [ ] **Step 5: Update `README.md`**
 
@@ -681,7 +801,8 @@ Find the section that documents `.eyeball/config.json` (search for `base_url`) a
 - that agents file one task per role;
 - the picker rule: a role shows its own tasks plus role-less ones, and All shows everything;
 - that a removed role stays visible as "undeclared" while tasks still carry it;
-- that the tester token sees the picker but cannot change roles.
+- that the tester token sees the picker but cannot change roles;
+- in one or two sentences, the paid flag and the `All · Free · Paid` filter: Free shows tasks not marked paid, and the filter only appears once a paid task exists.
 
 Keep it to roughly 10–15 lines, matching the surrounding style.
 
@@ -694,7 +815,7 @@ Expected: PASS
 
 ```bash
 git add src/eyeball/screener.py src/eyeball/install/SKILL.md README.md tests/test_screener.py
-git commit -m "feat(screener,skill): brief the screener on a task's role; one role per task"
+git commit -m "feat(screener,skill): brief the screener on role and paid tier; one role/tier per task"
 ```
 
 ---
@@ -716,8 +837,13 @@ git commit -m "feat(screener,skill): brief the screener on a task's role; one ro
   - `resolvePick(saved: string | null, roles: PickerRole[]): string | null`;
   - `keepOrFirst(view: Task[], current: number | null): number | null`;
   - `loadPick(): string | null`, `savePick(pick: string | null): void`;
-  - `parseRoles(text: string): string[]`.
-- Produces, in `types.ts`: `Task.role?: string | null` and `Config.roles?: string[]`.
+  - `parseRoles(text: string): string[]`;
+  - `type Tier = 'free' | 'paid'`;
+  - `byTier(tasks: Task[], tier: Tier | null): Task[]`;
+  - `hasPaid(tasks: Task[]): boolean`;
+  - `resolveTier(saved: Tier | null, tasks: Task[]): Tier | null`;
+  - `loadTier(): Tier | null`, `saveTier(tier: Tier | null): void`.
+- Produces, in `types.ts`: `Task.role?: string | null`, `Task.paid?: boolean` and `Config.roles?: string[]`.
 
 - [ ] **Step 1: Add the types** in `web/src/types.ts`
 
@@ -726,6 +852,8 @@ In `interface Task`, after `verdict_by`:
 ```ts
   /** The app role this check is judged as; null is "any role". Absent from older servers. */
   role?: string | null
+  /** True when the check concerns a paid tier of the app. Absent from older servers: treat as free. */
+  paid?: boolean
 ```
 
 In `interface Config`, after `role`:
@@ -741,8 +869,8 @@ In `interface Config`, after `role`:
 import { afterEach, describe, expect, it } from 'vitest'
 import { nextAfterVerdict } from './pages'
 import {
-  countsOf, keepOrFirst, loadPick, parseRoles, pendingCount, pickerRoles,
-  resolvePick, savePick, visible,
+  byTier, countsOf, hasPaid, keepOrFirst, loadPick, loadTier, parseRoles, pendingCount,
+  pickerRoles, resolvePick, resolveTier, savePick, saveTier, visible,
 } from './roles'
 import type { Counts, Task } from '../types'
 
@@ -850,8 +978,45 @@ describe('remembered pick', () => {
     savePick(null)
     expect(loadPick()).toBeNull()
   })
+  it('round-trips a tier and ignores junk', () => {
+    saveTier('paid')
+    expect(loadTier()).toBe('paid')
+    saveTier(null)
+    expect(loadTier()).toBeNull()
+    localStorage.setItem('eyeball.tierPick', 'gold')
+    expect(loadTier()).toBeNull()
+  })
+})
+
+describe('tier filter', () => {
+  const mixed = [
+    task({ id: 1, paid: true, role: 'admin' }),
+    task({ id: 2, paid: false, role: 'admin' }),
+    task({ id: 3, role: 'guest' }),
+    task({ id: 4, paid: true, role: null }),
+  ]
+  it('splits free and paid, counting a missing flag as free', () => {
+    const old = task({ id: 5 })
+    delete (old as Partial<Task>).paid
+    expect(byTier([...mixed, old], 'free').map(t => t.id)).toEqual([2, 3, 5])
+    expect(byTier(mixed, 'paid').map(t => t.id)).toEqual([1, 4])
+    expect(byTier(mixed, null)).toHaveLength(4)
+  })
+  it('combines with the role pick', () => {
+    expect(byTier(visible(mixed, 'admin'), 'paid').map(t => t.id)).toEqual([1, 4])
+  })
+  it('is offered only once a task is paid', () => {
+    expect(hasPaid(mixed)).toBe(true)
+    expect(hasPaid([task({ paid: false })])).toBe(false)
+  })
+  it('drops a saved tier when nothing is paid, so the queue is never hidden', () => {
+    expect(resolveTier('paid', [task({ paid: false })])).toBeNull()
+    expect(resolveTier('paid', mixed)).toBe('paid')
+  })
 })
 ```
+
+In this file's `task()` helper, also add `paid: false` to the defaults, next to `role: null`.
 
 - [ ] **Step 3: Run them to verify they fail**
 
@@ -933,6 +1098,45 @@ export function savePick(pick: string | null): void {
 export function parseRoles(text: string): string[] {
   return text.split(',').map(s => s.trim()).filter(Boolean)
 }
+
+export type Tier = 'free' | 'paid'
+
+/** null is All. Free is everything not marked paid — including tasks from
+ * a server too old to send the flag. */
+export function byTier(tasks: Task[], tier: Tier | null): Task[] {
+  if (tier === null) return tasks
+  return tasks.filter(t => (t.paid === true) === (tier === 'paid'))
+}
+
+export function hasPaid(tasks: Task[]): boolean {
+  return tasks.some(t => t.paid === true)
+}
+
+/** The tier filter exists only once something is paid; until then a saved
+ * pick must not hide the queue behind a filter that is not on screen. */
+export function resolveTier(saved: Tier | null, tasks: Task[]): Tier | null {
+  return hasPaid(tasks) ? saved : null
+}
+
+const TIER_KEY = 'eyeball.tierPick'
+
+export function loadTier(): Tier | null {
+  try {
+    const value = localStorage.getItem(TIER_KEY)
+    return value === 'free' || value === 'paid' ? value : null
+  } catch {
+    return null
+  }
+}
+
+export function saveTier(tier: Tier | null): void {
+  try {
+    if (tier === null) localStorage.removeItem(TIER_KEY)
+    else localStorage.setItem(TIER_KEY, tier)
+  } catch {
+    // Not remembered; the filter still works for this visit.
+  }
+}
 ```
 
 - [ ] **Step 5: Run the tests and the type check**
@@ -944,15 +1148,16 @@ Expected: PASS, with no type errors.
 
 ```bash
 git add web/src/lib/roles.ts web/src/lib/roles.test.ts web/src/types.ts
-git commit -m "feat(web): role picker helpers and Task.role / Config.roles types"
+git commit -m "feat(web): role and tier filter helpers; Task.role, Task.paid, Config.roles types"
 ```
 
 ---
 
-### Task 6: Web picker components: RolePicker, row tags, role line, RolesField
+### Task 6: Web picker components: RolePicker, TierPicker, row tags, role and paid lines, RolesField
 
 **Files:**
 - Create: `web/src/components/RolePicker.tsx`, `web/src/components/RolePicker.test.tsx`
+- Create: `web/src/components/TierPicker.tsx`, `web/src/components/TierPicker.test.tsx`
 - Create: `web/src/components/RolesField.tsx`, `web/src/components/RolesField.test.tsx`
 - Modify: `web/src/components/QueueRail.tsx`, `web/src/components/QueueRail.test.tsx`
 - Modify: `web/src/components/VerdictPanel.tsx`, `web/src/components/VerdictPanel.test.tsx`
@@ -965,7 +1170,9 @@ git commit -m "feat(web): role picker helpers and Task.role / Config.roles types
   - `<RolePicker roles={PickerRole[]} pick={string|null} count={(pick: string|null) => number} onPick={(pick: string|null) => void} />`, which renders nothing when `roles` is empty;
   - `<RolesField roles={string[]} onSave={(roles: string[]) => Promise<void>} />`;
   - `QueueRail` gains the optional props `header?: ReactNode` (rendered first inside `<nav className="rail">`) and `roleTags?: 'all' | 'one'`;
-  - `VerdictPanel` and `CheckPane` gain the optional prop `showRole?: boolean`.
+  - `VerdictPanel` and `CheckPane` gain the optional prop `showRole?: boolean`;
+  - `<TierPicker tier={Tier|null} count={(tier: Tier|null) => number} onPick={(tier: Tier|null) => void} />`;
+  - a paid task always shows a `paid` row tag, and the verdict panel line `Paid tier`, whatever the pickers say.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1003,6 +1210,32 @@ describe('RolePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: /All/ }))
     fireEvent.click(screen.getByRole('button', { name: /old/ }))
     expect(onPick.mock.calls).toEqual([[null], ['old']])
+  })
+})
+```
+
+`web/src/components/TierPicker.test.tsx`:
+
+```tsx
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { TierPicker } from './TierPicker'
+
+describe('TierPicker', () => {
+  it('shows All, Free and Paid with counts, marking the pick', () => {
+    render(<TierPicker tier="paid"
+      count={t => (t === null ? 4 : t === 'free' ? 3 : 1)} onPick={() => {}} />)
+    expect(screen.getByRole('button', { name: /All\s*4/ }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByRole('button', { name: /Free\s*3/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Paid\s*1/ }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('reports a pick, with null for All', () => {
+    const onPick = vi.fn()
+    render(<TierPicker tier={null} count={() => 0} onPick={onPick} />)
+    fireEvent.click(screen.getByRole('button', { name: /Free/ }))
+    fireEvent.click(screen.getByRole('button', { name: /All/ }))
+    expect(onPick.mock.calls).toEqual([['free'], [null]])
   })
 })
 ```
@@ -1061,6 +1294,13 @@ describe('QueueRail role tags', () => {
   it('tags role-less rows under a single role', () => {
     expect(tagsFor('one')).toContain('any role')
   })
+  it('tags a paid row whatever the role view', () => {
+    const view = rtlRender(
+      <QueueRail tasks={[task({ id: 1, paid: true })]} counts={counts} selectedId={1}
+        onSelect={() => {}} screener={null} onScreen={() => {}} />,
+    )
+    expect(view.container.querySelector('.role-tag--paid')?.textContent).toBe('paid')
+  })
   it('renders the header slot first', () => {
     const view = rtlRender(
       <QueueRail tasks={[]} counts={counts} selectedId={null} onSelect={() => {}}
@@ -1096,6 +1336,14 @@ Add these to `web/src/components/VerdictPanel.test.tsx`, reusing its `mk()` and 
         onArchive={async () => {}} noteRef={createRef<HTMLTextAreaElement>()} />,
     )
     expect(screen.queryByText('Role: admin')).toBeNull()
+  })
+
+  it('says Paid tier on a paid check, even with roles off', () => {
+    render(
+      <VerdictPanel task={mk({ paid: true })} onVerdict={vi.fn(async () => {})}
+        onArchive={async () => {}} noteRef={createRef<HTMLTextAreaElement>()} />,
+    )
+    expect(screen.getByText('Paid tier')).toBeTruthy()
   })
 ```
 
@@ -1138,6 +1386,40 @@ export function RolePicker({ roles, pick, count, onPick }: Props) {
     <div className="role-picker" role="group" aria-label="Review as role">
       {chip(null, 'All')}
       {roles.map(r => chip(r.name, r.name, r.undeclared))}
+    </div>
+  )
+}
+```
+
+Then add `web/src/components/TierPicker.tsx`, with the same chip classes, so the two read as one bar:
+
+```tsx
+import type { Tier } from '../lib/roles'
+
+interface Props {
+  /** null is All. */
+  tier: Tier | null
+  count: (tier: Tier | null) => number
+  onPick: (tier: Tier | null) => void
+}
+
+/** Free or paid tier of the app, so a pass can be done on one account. The
+ * caller renders it only once some task is paid. */
+export function TierPicker({ tier, count, onPick }: Props) {
+  const chips: [Tier | null, string][] = [[null, 'All'], ['free', 'Free'], ['paid', 'Paid']]
+  return (
+    <div className="role-picker" role="group" aria-label="Review tier">
+      {chips.map(([value, label]) => (
+        <button
+          key={label}
+          type="button"
+          className={'role-chip' + (tier === value ? ' role-chip--on' : '')}
+          aria-pressed={tier === value}
+          onClick={() => onPick(value)}
+        >
+          {label} <span className="role-chip-count">{count(value)}</span>
+        </button>
+      ))}
     </div>
   )
 }
@@ -1201,6 +1483,9 @@ export function RolesField({ roles, onSave }: Props) {
                           {roleTags === 'one' && !task.role && (
                             <span className="role-tag role-tag--any">any role</span>
                           )}
+                          {task.paid === true && (
+                            <span className="role-tag role-tag--paid">paid</span>
+                          )}
 ```
 
 - [ ] **Step 6: Add the role line to `VerdictPanel`**
@@ -1212,6 +1497,7 @@ export function RolesField({ roles, onSave }: Props) {
       {showRole && (
         <p className="verdict-role">{task.role ? `Role: ${task.role}` : 'Any role'}</p>
       )}
+      {task.paid === true && <p className="verdict-role">Paid tier</p>}
 ```
 
 - In `CheckPane.tsx`, add `showRole?: boolean` to `Props`, destructure it, and pass `showRole={showRole}` to `<VerdictPanel …>`.
@@ -1221,8 +1507,11 @@ export function RolesField({ roles, onSave }: Props) {
 Put these after `.feature-chip`, using the existing tokens:
 
 ```css
-.role-picker { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px;
-  border-bottom: 1px solid var(--line); }
+.pick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.pick-bar:empty { display: none; }
+.role-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+.role-tag--paid { border-color: var(--pass-edge); color: var(--pass); }
 .role-chip { border: 1px solid var(--line); border-radius: 999px; background: none;
   color: var(--text); font: inherit; font-size: 12px; padding: 2px 10px; cursor: pointer; }
 .role-chip--on { border-color: var(--accent); color: var(--accent); }
@@ -1243,7 +1532,7 @@ Expected: PASS
 
 ```bash
 git add web/src/components web/src/styles.css
-git commit -m "feat(web): RolePicker, RolesField, role tags in the queue, role line on the verdict"
+git commit -m "feat(web): RolePicker, TierPicker, RolesField, role/paid tags and verdict lines"
 ```
 
 ---
@@ -1263,9 +1552,12 @@ This task wires the tested pieces into the app and adds no new pure logic. It is
 ```ts
 import { RolePicker } from './components/RolePicker'
 import { RolesField } from './components/RolesField'
+import { TierPicker } from './components/TierPicker'
 import {
-  countsOf, keepOrFirst, loadPick, pendingCount, pickerRoles, resolvePick, savePick, visible,
+  byTier, countsOf, hasPaid, keepOrFirst, loadPick, loadTier, pendingCount, pickerRoles,
+  resolvePick, resolveTier, savePick, saveTier, visible,
 } from './lib/roles'
+import type { Tier } from './lib/roles'
 ```
 
 - [ ] **Step 2: Pick state and the derived view**
@@ -1277,7 +1569,9 @@ Inside `App`, after the `screener` state, add:
   // `pick` below is what is in effect, so a choice whose chip has gone
   // falls back to All without forgetting it.
   const [rolePick, setRolePick] = useState<string | null>(loadPick)
-  const pickRef = useRef<string | null>(null)
+  const [tierPick, setTierPick] = useState<Tier | null>(loadTier)
+  // Read by `refresh`, which is created once and must see the current view.
+  const viewRef = useRef<{ pick: string | null; tier: Tier | null }>({ pick: null, tier: null })
   const shownRef = useRef<Task[]>([])
 ```
 
@@ -1286,20 +1580,26 @@ After `const selected = …`, add:
 ```ts
   const roleList = pickerRoles(config?.roles ?? [], tasks)
   const pick = resolvePick(rolePick, roleList)
-  const shown = visible(tasks, pick)
-  const shownCounts = pick === null ? counts : countsOf(shown, counts)
+  const tier = resolveTier(tierPick, tasks)
+  const inTier = byTier(tasks, tier)
+  const shown = visible(inTier, pick)
+  const shownCounts = pick === null && tier === null ? counts : countsOf(shown, counts)
   useEffect(() => {
-    pickRef.current = pick
+    viewRef.current = { pick, tier }
     shownRef.current = shown
   })
   // A pick change can hide the check on screen; move to one the list shows,
   // so `p` never passes a check the human cannot see in the queue.
   useEffect(() => {
     setSelectedId(current => keepOrFirst(shownRef.current, current))
-  }, [pick])
+  }, [pick, tier])
   const choosePick = useCallback((next: string | null) => {
     setRolePick(next)
     savePick(next)
+  }, [])
+  const chooseTier = useCallback((next: Tier | null) => {
+    setTierPick(next)
+    saveTier(next)
   }, [])
 ```
 
@@ -1310,7 +1610,8 @@ The `useEffect` with no dependency list runs after every render, and before the 
 In `refresh`, replace the `setSelectedId(...)` call with:
 
 ```ts
-      const view = visible(body.tasks, pickRef.current)
+      const { pick: p, tier: t } = viewRef.current
+      const view = visible(byTier(body.tasks, t), p)
       setSelectedId(current => advance
         ? nextAfterVerdict(view, current)
         : nextSelection(view, current, false))
@@ -1329,11 +1630,19 @@ In `refresh`, replace the `setSelectedId(...)` call with:
               onSelect={selectTask} screener={isTester ? null : screener} onScreen={handleScreen}
               roleTags={roleList.length ? (pick === null ? 'all' : 'one') : undefined}
               header={
-                <RolePicker roles={roleList} pick={pick}
-                  count={p => pendingCount(tasks, p)} onPick={choosePick} />
+                <div className="pick-bar">
+                  <RolePicker roles={roleList} pick={pick}
+                    count={p => pendingCount(inTier, p)} onPick={choosePick} />
+                  {hasPaid(tasks) && (
+                    <TierPicker tier={tier}
+                      count={t => pendingCount(byTier(tasks, t), pick)} onPick={chooseTier} />
+                  )}
+                </div>
               }
             />
 ```
+
+The role chips count inside the current tier, and the tier chips count inside the current role. When both pickers render nothing, `.pick-bar:empty` hides the bar.
 
 - Add `showRole={roleList.length > 0}` to the `CheckPane` element.
 - In the `nothingToEyeball` text, `counts.failed` becomes `shownCounts.failed`.
@@ -1376,6 +1685,8 @@ Then check it by hand:
 2. Pick admin: the guest task disappears, the role-less one shows "any role", and the counts match.
 3. Reload: admin is still picked.
 4. Delete `admin` from the roles field: the chip goes "undeclared" while the admin task is open.
+5. Mark one task paid with the MCP tool, or with `sqlite3 .eyeball/db.sqlite "update tasks set paid=1 where id=N"`. The `All · Free · Paid` chips appear, and Paid combined with admin shows only paid tasks that are admin or role-less.
+6. Clear the paid flag: the tier chips disappear and the full list returns.
 
 Report what you saw.
 
@@ -1383,12 +1694,12 @@ Report what you saw.
 
 ```bash
 git add web/src/App.tsx
-git commit -m "feat(web): role picker on top of the queue, remembered per browser"
+git commit -m "feat(web): role and tier pickers on top of the queue, remembered per browser"
 ```
 
 ---
 
-### Task 8: Mobile role picker
+### Task 8: Mobile role and tier pickers
 
 **Files:**
 - Create: `mobile/src/roles.ts`, `mobile/src/roles.test.ts`
@@ -1403,6 +1714,7 @@ git commit -m "feat(web): role picker on top of the queue, remembered per browse
   - `api.rolesOf(config: unknown): string[]`.
   - `useQueue().roles: string[]`.
   - `rolePick.loadPick(conn): Promise<string | null>` and `savePick(conn, pick): Promise<void>`.
+  - Tier: `Tier`, `byTier`, `hasPaid` and `resolveTier` in `roles.ts`, with the same rules as web; `rolePick.loadTier(conn)` and `saveTier(conn, tier)`.
 
 - [ ] **Step 1: Types and `rolesOf`**
 
@@ -1411,6 +1723,8 @@ In `mobile/src/types.ts`, add to `Task`:
 ```ts
   /** The app role this check is judged as; null or absent is "any role". */
   role?: string | null;
+  /** True when the check concerns a paid tier; absent counts as free. */
+  paid?: boolean;
 ```
 
 In `mobile/src/api.ts`, after `roleOf`:
@@ -1445,7 +1759,7 @@ describe('rolesOf', () => {
 
 ```ts
 import { nextAfter } from './review';
-import { pickerRoles, pickKey, resolvePick, visible } from './roles';
+import { byTier, hasPaid, pickerRoles, pickKey, resolvePick, resolveTier, visible } from './roles';
 import type { Task } from './types';
 
 const t = (id: number, role: string | null | undefined): Task => ({
@@ -1492,6 +1806,23 @@ describe('pickKey', () => {
     expect(a).toMatch(/^eyeball\.rolePick\.[0-9a-f]+$/);
   });
 });
+
+describe('tier', () => {
+  const mixed = [{ ...t(1, 'admin'), paid: true }, t(2, 'admin'), { ...t(3, null), paid: true }];
+  it('splits free and paid, with a missing flag counted as free', () => {
+    expect(byTier(mixed, 'free').map((x) => x.id)).toEqual([2]);
+    expect(byTier(mixed, 'paid').map((x) => x.id)).toEqual([1, 3]);
+    expect(byTier(mixed, null)).toHaveLength(3);
+  });
+  it('combines with a role pick', () => {
+    expect(byTier(visible(mixed, 'admin'), 'paid').map((x) => x.id)).toEqual([1, 3]);
+  });
+  it('drops a saved tier when nothing is paid', () => {
+    expect(hasPaid([t(1, null)])).toBe(false);
+    expect(resolveTier('paid', [t(1, null)])).toBeNull();
+    expect(resolveTier('paid', mixed)).toBe('paid');
+  });
+});
 ```
 
 - [ ] **Step 3: Run them to verify they fail**
@@ -1536,6 +1867,23 @@ export function pickKey(conn: Connection): string {
   for (const ch of `${conn.host}:${conn.port}`) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
   return `eyeball.rolePick.${h.toString(16)}`;
 }
+
+export type Tier = 'free' | 'paid';
+
+/** null is All; Free is everything not marked paid. */
+export function byTier(tasks: Task[], tier: Tier | null): Task[] {
+  if (tier === null) return tasks;
+  return tasks.filter((t) => (t.paid === true) === (tier === 'paid'));
+}
+
+export function hasPaid(tasks: Task[]): boolean {
+  return tasks.some((t) => t.paid === true);
+}
+
+/** No paid task listed, no tier filter on screen — so none in effect. */
+export function resolveTier(saved: Tier | null, tasks: Task[]): Tier | null {
+  return hasPaid(tasks) ? saved : null;
+}
 ```
 
 The queue lists only pending and screened tasks, so there is no archived check here.
@@ -1564,7 +1912,27 @@ export async function savePick(conn: Connection, pick: string | null): Promise<v
     // Not remembered; the picker still works for this session.
   }
 }
+
+export async function loadTier(conn: Connection): Promise<Tier | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(`${pickKey(conn)}.tier`);
+    const value = raw === null ? null : JSON.parse(raw);
+    return value === 'free' || value === 'paid' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveTier(conn: Connection, tier: Tier | null): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(`${pickKey(conn)}.tier`, JSON.stringify(tier));
+  } catch {
+    // Not remembered; the filter still works for this session.
+  }
+}
 ```
+
+Its import line becomes `import { pickKey, type Tier } from './roles';`.
 
 - [ ] **Step 5: `QueueContext` exposes `roles`**
 
@@ -1578,9 +1946,11 @@ Roles are read once per connection, like `role`. A roles edit on the server show
 
 - [ ] **Step 6: Implement `mobile/src/RolePicker.tsx`**
 
+One horizontal bar holds both groups: the role chips, then the tier chips when `tier` is given.
+
 ```tsx
-import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
-import type { PickerRole } from './roles';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { PickerRole, Tier } from './roles';
 import { useColors } from './theme';
 
 interface Props {
@@ -1588,66 +1958,88 @@ interface Props {
   pick: string | null;
   count: (pick: string | null) => number;
   onPick: (pick: string | null) => void;
+  /** Present only once some listed task is paid. */
+  tier?: { pick: Tier | null; count: (tier: Tier | null) => number; onPick: (tier: Tier | null) => void };
 }
 
-export function RolePicker({ roles, pick, count, onPick }: Props) {
+interface Chip { key: string; label: string; on: boolean; undeclared: boolean; count: number; press: () => void }
+
+export function RolePicker({ roles, pick, count, onPick, tier }: Props) {
   const colors = useColors();
-  if (!roles.length) return null;
-  const chips = [
-    { value: null as string | null, label: 'All', undeclared: false },
-    ...roles.map((r) => ({ value: r.name as string | null, label: r.name, undeclared: r.undeclared })),
-  ];
+  if (!roles.length && !tier) return null;
+  const roleChips: Chip[] = roles.length
+    ? [
+        { key: 'r*', label: 'All', on: pick === null, undeclared: false, count: count(null), press: () => onPick(null) },
+        ...roles.map((r) => ({
+          key: `r:${r.name}`, label: r.name, on: pick === r.name, undeclared: r.undeclared,
+          count: count(r.name), press: () => onPick(r.name),
+        })),
+      ]
+    : [];
+  const tierChips: Chip[] = tier
+    ? ([[null, 'All'], ['free', 'Free'], ['paid', 'Paid']] as [Tier | null, string][]).map(([value, label]) => ({
+        key: `t:${label}`, label, on: tier.pick === value, undeclared: false,
+        count: tier.count(value), press: () => tier.onPick(value),
+      }))
+    : [];
+  const render = (c: Chip) => (
+    <Pressable
+      key={c.key}
+      onPress={c.press}
+      accessibilityRole="button"
+      accessibilityState={{ selected: c.on }}
+      accessibilityHint={c.undeclared ? 'undeclared role' : undefined}
+      style={[
+        styles.chip,
+        { borderColor: c.on ? colors.text : colors.border, backgroundColor: c.on ? colors.card : 'transparent' },
+        c.undeclared && styles.undeclared,
+      ]}
+    >
+      <Text style={{ color: colors.text, fontSize: 14 }}>
+        {c.label} <Text style={{ color: colors.muted }}>{c.count}</Text>
+      </Text>
+    </Pressable>
+  );
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bar} contentContainerStyle={styles.row}>
-      {chips.map((c) => {
-        const on = c.value === pick;
-        return (
-          <Pressable
-            key={c.value === null ? '' : `r:${c.value}`}
-            onPress={() => onPick(c.value)}
-            accessibilityRole="button"
-            accessibilityState={{ selected: on }}
-            accessibilityHint={c.undeclared ? 'undeclared role' : undefined}
-            style={[
-              styles.chip,
-              { borderColor: on ? colors.text : colors.border, backgroundColor: on ? colors.card : 'transparent' },
-              c.undeclared && styles.undeclared,
-            ]}
-          >
-            <Text style={{ color: colors.text, fontSize: 14 }}>
-              {c.label} <Text style={{ color: colors.muted }}>{count(c.value)}</Text>
-            </Text>
-          </Pressable>
-        );
-      })}
+      {roleChips.map(render)}
+      {roleChips.length > 0 && tierChips.length > 0 && (
+        <View style={[styles.divider, { backgroundColor: colors.border }]} />
+      )}
+      {tierChips.map(render)}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   bar: { flexGrow: 0 },
-  row: { gap: 8, paddingHorizontal: 16, paddingVertical: 10 },
+  row: { gap: 8, paddingHorizontal: 16, paddingVertical: 10, alignItems: 'center' },
   chip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
   undeclared: { opacity: 0.6 },
+  divider: { width: StyleSheet.hairlineWidth, alignSelf: 'stretch', marginHorizontal: 4 },
 });
 ```
+
 
 - [ ] **Step 7: Wire `app/queue.tsx`**
 
 - Imports:
   - `import { RolePicker } from '@/RolePicker';`
-  - `import { pickerRoles, resolvePick, visible } from '@/roles';`
-  - `import { loadPick, savePick } from '@/rolePick';`
+  - `import { byTier, hasPaid, pickerRoles, resolvePick, resolveTier, visible, type Tier } from '@/roles';`
+  - `import { loadPick, loadTier, savePick, saveTier } from '@/rolePick';`
 - Take `roles` from `useQueue()`.
-- Add the pick state, loaded per connection:
+- Add the pick state, loaded per connection. Put it above the early returns, as every hook must be:
 
 ```tsx
   const [pick, setPick] = useState<string | null>(null);
+  const [tierPick, setTierPick] = useState<Tier | null>(null);
   useEffect(() => {
     setPick(null);
+    setTierPick(null);
     if (!conn) return;
     let live = true;
     loadPick(conn).then((p) => { if (live) setPick(p); });
+    loadTier(conn).then((t) => { if (live) setTierPick(t); });
     return () => { live = false; };
   }, [conn]);
 ```
@@ -1658,23 +2050,36 @@ const styles = StyleSheet.create({
   const all = list?.tasks ?? [];
   const pickerList = pickerRoles(roles, all);
   const effective = resolvePick(pick, pickerList);
-  const tasks = visible(all, effective);
+  const tier = resolveTier(tierPick, all);
+  const inTier = byTier(all, tier);
+  const tasks = visible(inTier, effective);
   const choose = (next: string | null) => {
     setPick(next);
     // Back to "follow the top" of the new list: the open check may be hidden now.
     setSelected(null);
     if (conn) void savePick(conn, next);
   };
+  const chooseTier = (next: Tier | null) => {
+    setTierPick(next);
+    setSelected(null);
+    if (conn) void saveTier(conn, next);
+  };
 ```
 
-- Under `if (rejected)` and `if (!conn)`, keep the early returns *after* every hook, as they are now. The new `useEffect` must go above them.
 - The header line becomes `{list && <Text …>{headerLine({ ...list, tasks })}</Text>}`.
 - Build the picker element:
 
 ```tsx
   const picker = (
-    <RolePicker roles={pickerList} pick={effective}
-      count={(p) => visible(all, p).length} onPick={choose} />
+    <RolePicker
+      roles={pickerList}
+      pick={effective}
+      count={(p) => visible(inTier, p).length}
+      onPick={choose}
+      tier={hasPaid(all)
+        ? { pick: tier, count: (t) => visible(byTier(all, t), effective).length, onPick: chooseTier }
+        : undefined}
+    />
   );
 ```
 
@@ -1687,14 +2092,18 @@ const styles = StyleSheet.create({
             {pickerList.length > 0 && effective !== null && !item.role ? (
               <Text style={[styles.roleTag, { color: colors.muted, borderColor: colors.border }]}>any role</Text>
             ) : null}
+            {item.paid === true ? (
+              <Text style={[styles.roleTag, { color: colors.pass, borderColor: colors.pass }]}>paid</Text>
+            ) : null}
 ```
 
-  Add the style `roleTag: { fontSize: 11, borderWidth: 1, borderRadius: 8, paddingHorizontal: 6, overflow: 'hidden' }`.
+  - Add the style `roleTag: { fontSize: 11, borderWidth: 1, borderRadius: 8, paddingHorizontal: 6, overflow: 'hidden' }`.
+  - If `useColors()` has no `pass` colour, use the one the verdict Pass button uses. Check `src/theme.ts`.
 - Phone layout: `return (<>{header}<View style={{ flex: 1 }}>{picker}{queue}</View></>);`.
 - Split layout: the list column becomes `<View style={[styles.splitList, { borderColor: colors.border }]}>{picker}{queue}</View>`.
 - `nextAfter(tasks, shown)` already receives the filtered `tasks`, so leave it as is.
 
-- [ ] **Step 8: Role in the check pane**
+- [ ] **Step 8: Role and tier in the check pane**
 
 In `mobile/src/CheckPane.tsx`, the meta `Text` becomes:
 
@@ -1702,6 +2111,7 @@ In `mobile/src/CheckPane.tsx`, the meta `Text` becomes:
           {task.path}
           {task.feature ? ` · ${task.feature}` : ''}
           {task.role ? ` · role: ${task.role}` : ''}
+          {task.paid === true ? ' · paid' : ''}
 ```
 
 - [ ] **Step 9: Run the mobile suite and the type check**
@@ -1713,7 +2123,7 @@ Expected: PASS
 
 ```bash
 git add mobile/src mobile/app/queue.tsx
-git commit -m "feat(mobile): role picker on the queue, remembered per connection"
+git commit -m "feat(mobile): role and tier pickers on the queue, remembered per connection"
 ```
 
 ---
@@ -1724,5 +2134,6 @@ git commit -m "feat(mobile): role picker on the queue, remembered per connection
   - the web picker filters and remembers the pick;
   - the roles field saves and the picker follows;
   - an undeclared chip appears after removing a role;
-  - the mobile picker works on phone and in tablet split view.
+  - the tier filter appears once a task is paid, and combines with the role pick;
+  - the mobile pickers work on phone and in tablet split view.
 - Update the spec's `Status:` to `implemented`.
