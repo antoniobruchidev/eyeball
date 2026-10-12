@@ -45,6 +45,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "control or env (needs a non-loopback --host)"
         ),
     )
+    serve.add_argument(
+        "--probe",
+        action="store_true",
+        help=(
+            "also accept the restricted probe token (.eyeball/probe_token): "
+            "everything the tester token allows, plus probe tasks "
+            "(needs a non-loopback --host)"
+        ),
+    )
 
     mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
     mcp_parser.add_argument(
@@ -125,8 +134,34 @@ def _tester_token_for(host: str, eyeball_dir: Path, enabled: bool) -> str | None
     return token
 
 
+def _probe_token_for(
+    host: str, eyeball_dir: Path, enabled: bool, tester_token: str | None = None
+) -> str | None:
+    """The probe token, or None when the flag is off.
+
+    Same discipline as the tester token: off never reads the file, loopback
+    is refused, and it may not equal the owner or tester token.
+    """
+    if not enabled:
+        return None
+    if _is_loopback(host):
+        raise ValueError("--probe needs a non-loopback --host; loopback has no remote login")
+    from . import remoteauth
+    token = remoteauth.load_or_create_token(eyeball_dir, remoteauth.PROBE_TOKEN_FILE)
+    if token == remoteauth.load_or_create_token(eyeball_dir) or token == tester_token:
+        raise ValueError(
+            "the probe token must differ from the remote and tester tokens; "
+            "delete .eyeball/probe_token and restart"
+        )
+    return token
+
+
 def _login_lines(
-    shown_host: str, port: int, remote_token: str | None, tester_token: str | None
+    shown_host: str,
+    port: int,
+    remote_token: str | None,
+    tester_token: str | None,
+    probe_token: str | None = None,
 ) -> list[str]:
     lines = []
     if remote_token is not None:
@@ -136,6 +171,10 @@ def _login_lines(
     if tester_token is not None:
         lines.append(
             f"tester login:        http://{shown_host}:{port}/login?token={tester_token}"
+        )
+    if probe_token is not None:
+        lines.append(
+            f"probe login:         http://{shown_host}:{port}/login?token={probe_token}"
         )
     return lines
 
@@ -255,6 +294,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.probe and _is_loopback(args.host):
+        print(
+            "--probe needs a non-loopback --host; loopback has no remote login",
+            file=sys.stderr,
+        )
+        return 1
 
     eyeball_dir = config.require_dir(Path.cwd())
     store.init_db(config.db_path(eyeball_dir))
@@ -292,6 +337,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     remote_token = _remote_token_for(args.host, eyeball_dir)
     try:
         tester_token = _tester_token_for(args.host, eyeball_dir, args.tester)
+        probe_token = _probe_token_for(
+            args.host, eyeball_dir, args.probe, tester_token=tester_token
+        )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -302,6 +350,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         screener=screener,
         remote_token=remote_token,
         tester_token=tester_token,
+        probe_token=probe_token,
         terminal=args.terminal,
         # What the Host allowlist counts as ours, and only consulted with
         # --terminal on. See api._HostGuardMiddleware.
@@ -334,6 +383,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 dashboard_port=port,
                 remote_token=remote_token,
                 tester_token=tester_token,
+                probe_token=probe_token,
             ),
             host=args.host,
             port=preview_port,
@@ -358,7 +408,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     print(f"Eyeball dashboard on http://{shown_host}:{port}")
     print(f"Previews served on   http://{shown_host}:{preview_port}")
-    for line in _login_lines(shown_host, port, remote_token, tester_token):
+    for line in _login_lines(
+        shown_host, port, remote_token, tester_token, probe_token
+    ):
         print(line)
     if args.terminal:
         print("warning:             anyone who can open the dashboard can run commands on this machine")

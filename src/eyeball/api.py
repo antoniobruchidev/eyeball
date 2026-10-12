@@ -474,6 +474,7 @@ def create_app(
     home: Path | None = None,
     remote_token: str | None = None,
     tester_token: str | None = None,
+    probe_token: str | None = None,
     terminal: bool = False,
     bind_host: str | None = None,
     allowed_hosts: list[str] | None = None,
@@ -530,6 +531,7 @@ def create_app(
             remoteauth.RemoteAuthMiddleware,
             token=remote_token,
             tester_token=tester_token,
+            probe_token=probe_token,
         )
     app.add_middleware(_NosniffMiddleware)
 

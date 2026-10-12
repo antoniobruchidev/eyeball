@@ -13,7 +13,8 @@ grants it nothing new; a local agent can already curl loopback with the
 header. The token's threat model is the network, not the machine.
 
 A second, optional tester token resolves to a restricted role; see
-`tester_may`.
+`tester_may`. A third, optional probe token is a second restricted role
+held to the very same allowlist.
 """
 
 from __future__ import annotations
@@ -28,9 +29,13 @@ COOKIE = "eyeball_remote"
 LOGIN_PATH = "/login"
 MAX_LOGIN_BODY = 4096
 TESTER_TOKEN_FILE = "tester_token"
+PROBE_TOKEN_FILE = "probe_token"
 
 OWNER = "owner"
 TESTER = "tester"
+PROBE = "probe"
+# Roles held to `tester_may`; one predicate, one refusal.
+RESTRICTED = frozenset({TESTER, PROBE})
 # A dedicated scope key, not scope["state"]: that dict is seeded from
 # lifespan state and is not this layer's to write into.
 ROLE_KEY = "eyeball_role"
@@ -147,16 +152,29 @@ def tester_may(method: str | None, path: str) -> bool:
 
 
 class RemoteAuthMiddleware:
-    def __init__(self, app, token: str, tester_token: str | None = None):
+    def __init__(
+        self,
+        app,
+        token: str,
+        tester_token: str | None = None,
+        probe_token: str | None = None,
+    ):
         if not token:
             raise ValueError("RemoteAuthMiddleware requires a non-empty token")
         if tester_token is not None and (not tester_token or tester_token == token):
             # Equal tokens would make every owner a tester or the reverse,
             # depending on which comparison ran first.
             raise ValueError("the tester token must be non-empty and differ from the owner token")
+        if probe_token is not None and (
+            not probe_token or probe_token == token or probe_token == tester_token
+        ):
+            raise ValueError(
+                "the probe token must be non-empty and differ from the owner and tester tokens"
+            )
         self.app = app
         self.token = token
         self.tester_token = tester_token
+        self.probe_token = probe_token
         # Precomputed once: every comparison against supplied credentials
         # (cookie, login query, login form) happens in bytes, never str —
         # `secrets.compare_digest` raises TypeError on a str argument that
@@ -164,6 +182,7 @@ class RemoteAuthMiddleware:
         # those inputs.
         self._token_bytes = token.encode()
         self._tester_bytes = tester_token.encode() if tester_token else None
+        self._probe_bytes = probe_token.encode() if probe_token else None
 
     def _role_for(self, supplied: bytes) -> str | None:
         """The role these credential bytes carry, or None. The owner wins."""
@@ -175,6 +194,10 @@ class RemoteAuthMiddleware:
             supplied, self._tester_bytes
         ):
             return TESTER
+        if self._probe_bytes is not None and secrets.compare_digest(
+            supplied, self._probe_bytes
+        ):
+            return PROBE
         return None
 
     async def __call__(self, scope, receive, send):
@@ -200,7 +223,7 @@ class RemoteAuthMiddleware:
             await self._login(scope, receive, send)
             return
         role = self._role_for(_cookie_value(scope))
-        if role == TESTER and not tester_may(scope.get("method"), scope.get("path", "")):
+        if role in RESTRICTED and not tester_may(scope.get("method"), scope.get("path", "")):
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             else:
@@ -266,7 +289,8 @@ class RemoteAuthMiddleware:
             supplied = (form.get(b"token") or [b""])[0]
         role = self._role_for(supplied)
         if role is not None:
-            token = self.token if role == OWNER else self.tester_token
+            token = {OWNER: self.token, TESTER: self.tester_token,
+                     PROBE: self.probe_token}[role]
             await _respond(send, 303, _set_cookie_headers(token))
         else:
             await _respond(send, 403,

@@ -97,6 +97,7 @@ def create_preview_app(
     home: Path | None = None,
     remote_token: str | None = None,
     tester_token: str | None = None,
+    probe_token: str | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -123,6 +124,7 @@ def create_preview_app(
             remoteauth.RemoteAuthMiddleware,
             token=remote_token,
             tester_token=tester_token,
+            probe_token=probe_token,
         )
 
     # Headers are stamped here, once, for every response this app returns —
