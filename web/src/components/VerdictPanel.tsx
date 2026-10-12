@@ -95,6 +95,9 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
         <p className="verdict-role">{task.role ? `Role: ${task.role}` : 'Any role'}</p>
       )}
       {task.paid === true && <p className="verdict-role">Paid tier</p>}
+      {task.kind === 'probe' && (
+        <p className="verdict-role">Probe — run it in a desktop browser’s developer console</p>
+      )}
       <Markdown className="verdict-check" text={task.what_to_check} />
 
       {children}

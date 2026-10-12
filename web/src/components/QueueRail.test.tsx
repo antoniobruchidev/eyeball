@@ -371,3 +371,15 @@ describe('QueueRail role tags', () => {
     expect(view.container.querySelector('nav')!.firstElementChild!.getAttribute('data-testid')).toBe('picker')
   })
 })
+
+describe('QueueRail probes', () => {
+  it('tags a probe row and gives it no screener checkbox', () => {
+    const view = rtlRender(
+      <QueueRail tasks={[task({ id: 1, kind: 'probe' }), task({ id: 2 })]} counts={counts}
+        selectedId={1} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />,
+    )
+    expect(view.container.querySelector('.role-tag--probe')?.textContent).toBe('probe')
+    expect(view.container.querySelector('[aria-label="select task 1"]')).toBeNull()
+    expect(view.container.querySelector('[aria-label="select task 2"]')).not.toBeNull()
+  })
+})

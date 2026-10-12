@@ -377,7 +377,9 @@ export default function App() {
   const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
-  const isTester = config?.role === 'tester'
+  // Both restricted tokens get the same reduced dashboard; only the owner
+  // sees host controls. Probe visibility is decided by the server.
+  const isTester = config?.role === 'tester' || config?.role === 'probe'
   const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
