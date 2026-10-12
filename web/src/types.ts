@@ -30,6 +30,10 @@ export interface Task {
   id: number
   /** Who gave the latest verdict; absent from older servers. */
   verdict_by?: 'human' | 'tester' | null
+  /** The app role this check is judged as; null is "any role". Absent from older servers. */
+  role?: string | null
+  /** True when the check concerns a paid tier of the app. Absent from older servers: treat as free. */
+  paid?: boolean
   title: string
   path: string
   what_to_check: string
@@ -99,6 +103,8 @@ export interface Config {
   terminal: boolean
   /** Which token this dashboard was opened with; absent from older servers. */
   role?: 'owner' | 'tester'
+  /** The app roles the project declares; absent from older servers. */
+  roles?: string[]
 }
 
 export interface TerminalSession {
