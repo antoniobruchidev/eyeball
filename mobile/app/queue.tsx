@@ -109,7 +109,7 @@ export default function QueueScreen() {
         }
         ListEmptyComponent={
           list ? (
-            <Text style={[styles.empty, { color: colors.muted }]}>Nothing awaiting review.</Text>
+            <Text style={[styles.empty, { color: colors.muted }]}>{all.length > 0 ? 'Nothing for this filter.' : 'Nothing awaiting review.'}</Text>
           ) : (
             <ActivityIndicator style={styles.empty} />
           )
@@ -135,7 +135,7 @@ export default function QueueScreen() {
               <Text style={[styles.roleTag, { color: colors.muted, borderColor: colors.border }]}>any role</Text>
             ) : null}
             {item.paid === true ? (
-              <Text style={[styles.roleTag, { color: colors.pass, borderColor: colors.pass }]}>paid</Text>
+              <Text style={[styles.roleTag, { color: colors.text, borderColor: colors.muted }]}>paid</Text>
             ) : null}
             {item.priority !== 'normal' && (
               <Text style={[styles.priority, { color: item.priority === 'high' ? colors.fail : colors.muted }]}>

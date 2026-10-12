@@ -26,7 +26,7 @@ export function RolePicker({ roles, pick, count, onPick, tier }: Props) {
       ]
     : [];
   const tierChips: Chip[] = tier
-    ? ([[null, 'All'], ['free', 'Free'], ['paid', 'Paid']] as [Tier | null, string][]).map(([value, label]) => ({
+    ? ([[null, 'All tiers'], ['free', 'Free'], ['paid', 'Paid']] as [Tier | null, string][]).map(([value, label]) => ({
         key: `t:${label}`, label, on: tier.pick === value, undeclared: false,
         count: tier.count(value), press: () => tier.onPick(value),
       }))
