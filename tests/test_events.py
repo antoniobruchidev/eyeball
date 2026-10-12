@@ -3,6 +3,7 @@ import json
 import time
 
 from fastapi.responses import StreamingResponse
+from starlette.requests import Request
 
 from eyeball import api, config, store
 
@@ -122,7 +123,7 @@ def test_events_route_is_wired_as_a_streaming_sse_response(tmp_path):
     assert "GET" in route.methods
 
     async def call_endpoint():
-        return await asyncio.wait_for(route.endpoint(), timeout=1.0)
+        return await asyncio.wait_for(route.endpoint(Request({"type": "http", "headers": []})), timeout=1.0)
 
     response = asyncio.run(call_endpoint())
     assert isinstance(response, StreamingResponse)
@@ -381,7 +382,7 @@ def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatc
     route = next(r for r in app.routes if getattr(r, "path", None) == "/api/events")
 
     async def run():
-        response = await asyncio.wait_for(route.endpoint(), timeout=1.0)
+        response = await asyncio.wait_for(route.endpoint(Request({"type": "http", "headers": []})), timeout=1.0)
         frames = response.body_iterator
         try:
             await _next_frame(frames)  # tasks

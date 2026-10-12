@@ -695,7 +695,9 @@ def create_app(
         return config.save(eyeball_dir, values)
 
     @app.get("/api/events")
-    async def events():
+    async def events(request: Request):
+        tester = is_tester(request)
+
         async def services_snapshot() -> str:
             """Total by contract: `_event_stream` needs a fingerprint, never a raise.
 
@@ -712,11 +714,17 @@ def create_app(
             except services_mod.Invalid as exc:
                 # A file that just became unparseable is itself a change
                 # the strip needs to hear about.
-                return f"invalid:{exc}"
+                # A tester hears that it changed, not what the parse said.
+                return "invalid" if tester else f"invalid:{exc}"
             try:
-                return supervisor_mod.fingerprint(await supervisor.status(declared))
+                rows = await supervisor.status(declared)
+                if tester:
+                    # Failure text, exit codes and phases are the owner's;
+                    # a status light only needs name and state.
+                    return json.dumps([[r["name"], r["state"]] for r in rows])
+                return supervisor_mod.fingerprint(rows)
             except Exception as exc:
-                return f"error:{exc}"
+                return "error" if tester else f"error:{exc}"
 
         async def screener_snapshot() -> str:
             try:
@@ -764,6 +772,12 @@ def create_app(
         try:
             declared = services_mod.load(eyeball_dir)
         except services_mod.Invalid as exc:
+            if is_tester(request):
+                # The parse message carries absolute paths.
+                return {
+                    "services": [],
+                    "error": "the services file is invalid \u2014 ask the owner",
+                }
             return {"services": [], "error": str(exc)}
         rows = await supervisor.status(declared)
         if is_tester(request):

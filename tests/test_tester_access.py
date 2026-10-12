@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -158,3 +159,75 @@ def test_tester_may_read_logs(eyeball_dir, stub):
     stub.logs = "hello\n"
     r = _client(_app(eyeball_dir, stub), "tester-tok").get("/api/services/web/logs")
     assert r.status_code == 200 and r.text == "hello\n"
+
+
+@pytest.mark.parametrize("method,path", sorted(
+    x for x in TESTER_ALLOWED if x[1] != "/api/events"))
+def test_allowed_routes_are_not_refused_to_a_tester(eyeball_dir, stub, method, path):
+    client = _client(_app(eyeball_dir, stub), "tester-tok")
+    r = client.request(method, path.format(**SAMPLE), json={})
+    assert r.status_code != 403 or r.text != "not available with the tester token"
+
+
+def test_tester_may_open_the_event_stream(eyeball_dir, stub):
+    app = _app(eyeball_dir, stub)
+    assert remoteauth.tester_may("GET", "/api/events")
+    assert any(getattr(r, "path", None) == "/api/events" for r in app.routes)
+
+
+def test_broken_services_file_is_not_spelled_out_to_a_tester(eyeball_dir, stub):
+    (eyeball_dir / "services.json").write_text("{not json")
+    app = _app(eyeball_dir, stub)
+    tester = _client(app, "tester-tok").get("/api/services").json()
+    assert tester == {"services": [],
+                      "error": "the services file is invalid — ask the owner"}
+    owner = _client(app, "owner-tok").get("/api/services").json()
+    assert owner["error"] and owner["error"] != tester["error"]
+
+
+def _services_frame(app, role):
+    from starlette.requests import Request
+
+    route = next(r for r in app.routes if getattr(r, "path", None) == "/api/events")
+    scope = {"type": "http", "headers": [], remoteauth.ROLE_KEY: role}
+
+    async def run():
+        response = await route.endpoint(Request(scope))
+        gen = response.body_iterator
+        try:
+            for _ in range(3):
+                chunk = await asyncio.wait_for(gen.__anext__(), timeout=5)
+                if chunk.startswith("event: services"):
+                    return chunk
+        finally:
+            await gen.aclose()
+
+    return asyncio.run(run())
+
+
+def test_event_stream_hides_failure_detail_from_a_tester(eyeball_dir, stub):
+    real_status = stub.status
+
+    async def status(services):
+        rows = await real_status(services)
+        for row in rows:
+            row["phase"] = None
+            row["step"] = None
+            row["failure"] = {"error": "SECRET-TRACEBACK", "exit_code": 137}
+            row["exit_code"] = 137
+        return rows
+
+    stub.status = status
+    app = _app(eyeball_dir, stub)
+    tester = _services_frame(app, remoteauth.TESTER)
+    owner = _services_frame(app, remoteauth.OWNER)
+    assert "SECRET-TRACEBACK" not in tester and "137" not in tester
+    assert "web" in tester and "down" in tester
+    assert "SECRET-TRACEBACK" in owner
+
+
+def test_event_stream_does_not_spell_out_a_parse_error_to_a_tester(eyeball_dir, stub):
+    (eyeball_dir / "services.json").write_text("{not json")
+    app = _app(eyeball_dir, stub)
+    assert json.loads(_services_frame(app, remoteauth.TESTER).split("data: ", 1)[1]) == {"token": "invalid"}
+    assert _services_frame(app, remoteauth.OWNER).count("invalid:") == 1
