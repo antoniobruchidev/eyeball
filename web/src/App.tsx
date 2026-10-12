@@ -9,9 +9,12 @@ import { FloatingWindow } from './components/FloatingWindow'
 import { HeaderDocs } from './components/HeaderDocs'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
+import { RolePicker } from './components/RolePicker'
+import { RolesField } from './components/RolesField'
 import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TerminalPanel } from './components/TerminalPanel'
+import { TierPicker } from './components/TierPicker'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
@@ -19,6 +22,11 @@ import type { Flash, FlashKind } from './lib/flash'
 import { isTypingTarget } from './lib/hotkeys'
 import { dockBadges, frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import { displayOrder, nextAfterVerdict } from './lib/pages'
+import {
+  byTier, countsOf, hasPaid, keepOrFirst, loadPick, loadTier, pendingCount, pickerRoles,
+  resolvePick, resolveTier, savePick, saveTier, visible,
+} from './lib/roles'
+import type { Tier } from './lib/roles'
 import { useWindowLayout } from './lib/useWindowLayout'
 import {
   PANEL_TITLES, clampRect, contentScale, isLogId, isPanel, logId, logName, zIndexOf,
@@ -64,6 +72,14 @@ export default function App() {
   const [services, setServices] = useState<Service[]>([])
   const [servicesError, setServicesError] = useState<string | null>(null)
   const [screener, setScreener] = useState<ScreenerInfo | null>(null)
+  // The role the human reviews as. What is stored is the human's choice;
+  // `pick` below is what is in effect, so a choice whose chip has gone
+  // falls back to All without forgetting it.
+  const [rolePick, setRolePick] = useState<string | null>(loadPick)
+  const [tierPick, setTierPick] = useState<Tier | null>(loadTier)
+  // Read by `refresh`, which is created once and must see the current view.
+  const viewRef = useRef<{ pick: string | null; tier: Tier | null }>({ pick: null, tier: null })
+  const shownRef = useRef<Task[]>([])
 
   const refreshScreener = useCallback(
     () => api.fetchScreener().then(setScreener).catch(() => {}),
@@ -106,9 +122,11 @@ export default function App() {
       // the second, silently restoring the bug with every test still green.
       const advance = advancing.current
       advancing.current = false
+      const { pick: p, tier: t } = viewRef.current
+      const view = visible(byTier(body.tasks, t), p)
       setSelectedId(current => advance
-        ? nextAfterVerdict(body.tasks, current)
-        : nextSelection(body.tasks, current, false))
+        ? nextAfterVerdict(view, current)
+        : nextSelection(view, current, false))
     } catch (e) {
       // The refresh never reached the updater, so the pending advance would
       // otherwise sit armed and fire on the next unrelated SSE tick, moving
@@ -133,6 +151,44 @@ export default function App() {
   }, [refresh, refreshServices, refreshScreener, adoptServerConfig])
 
   const selected = tasks.find(t => t.id === selectedId) ?? null
+
+  const roleList = pickerRoles(config?.roles ?? [], tasks)
+  const pick = resolvePick(rolePick, roleList)
+  const tier = resolveTier(tierPick, tasks)
+  const inTier = byTier(tasks, tier)
+  const shown = visible(inTier, pick)
+  const shownCounts = pick === null && tier === null ? counts : countsOf(shown, counts)
+  useEffect(() => {
+    viewRef.current = { pick, tier }
+    shownRef.current = shown
+  })
+  // A pick change can hide the check on screen; move to one the list shows,
+  // so `p` never passes a check the human cannot see in the queue.
+  useEffect(() => {
+    setSelectedId(current => keepOrFirst(shownRef.current, current))
+  }, [pick, tier])
+  const choosePick = useCallback((next: string | null) => {
+    setRolePick(next)
+    savePick(next)
+  }, [])
+  const chooseTier = useCallback((next: Tier | null) => {
+    setTierPick(next)
+    saveTier(next)
+  }, [])
+
+  const saveRoles = useCallback(async (roles: string[]): Promise<boolean> => {
+    try {
+      const merged = await api.putConfig({ roles })
+      setError(null)
+      // Only the roles: adopting the whole PUT reply would also reset the
+      // base URL field under someone typing in it.
+      setConfig(current => current ? { ...current, roles: merged.roles ?? [] } : current)
+      return true
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'failed to save roles')
+      return false
+    }
+  }, [])
 
   const saveBaseUrl = useCallback(async () => {
     if (!config) return
@@ -223,7 +279,7 @@ export default function App() {
     setNoteIntent(null)
   }, [noteIntent, queueOpen])
 
-  const pending = tasks.filter(t => t.status === 'pending')
+  const pending = shown.filter(t => t.status === 'pending')
 
   // The version on screen — the same value the frame is showing — so a
   // verdict pins what the human actually looked at rather than whatever
@@ -283,7 +339,7 @@ export default function App() {
     function onKey(event: KeyboardEvent) {
       if (isTypingTarget(event.target)) return
 
-      const order = displayOrder(tasks)
+      const order = displayOrder(shown)
       const index = selectedId === null ? -1 : order.indexOf(selectedId)
 
       if (event.key === 'j' && index < order.length - 1) {
@@ -316,16 +372,16 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tasks, selectedId, selected, selectedVersion, config, handleVerdict, openWindow, selectTask])
+  }, [tasks, shown, selectedId, selected, selectedVersion, config, handleVerdict, openWindow, selectTask])
 
-  const badges = dockBadges(tasks)
+  const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
   const isTester = config?.role === 'tester'
   const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
-  const shown = visiblePanels(openPanels, ctx)
+  const shownPanels = visiblePanels(openPanels, ctx)
   // Only for services that still exist: a log detached before a service was
   // renamed or removed stays in the saved layout but draws nothing.
   const detached = windows.layout.open.filter(isLogId).map(logName)
@@ -344,8 +400,8 @@ export default function App() {
   const nothingToEyeball = (
     <span>
       Nothing to eyeball.{' '}
-      {pending.length === 0 && counts.failed > 0
-        ? `${counts.failed} awaiting a fix from the agent.`
+      {pending.length === 0 && shownCounts.failed > 0
+        ? `${shownCounts.failed} awaiting a fix from the agent.`
         : 'Queue is clear.'}
     </span>
   )
@@ -356,11 +412,23 @@ export default function App() {
         return (
           <div className="queue-window">
             <QueueRail
-              tasks={tasks} counts={counts} selectedId={selectedId}
+              tasks={shown} counts={shownCounts} selectedId={selectedId}
               onSelect={selectTask} screener={isTester ? null : screener} onScreen={handleScreen}
+              roleTags={roleList.length ? (pick === null ? 'all' : 'one') : undefined}
+              header={
+                <div className="pick-bar">
+                  <RolePicker roles={roleList} pick={pick}
+                    count={p => pendingCount(inTier, p)} onPick={choosePick} />
+                  {hasPaid(tasks) && (
+                    <TierPicker tier={tier}
+                      count={t => pendingCount(byTier(tasks, t), pick)} onPick={chooseTier} />
+                  )}
+                </div>
+              }
             />
             <CheckPane
               task={selected}
+              showRole={roleList.length > 0}
               empty={pending.length > 0 ? 'Pick a check to verdict it.' : nothingToEyeball}
               src={selected && config
                 ? frameSrc(selected, config, window.location.hostname, selectedVersion)
@@ -442,20 +510,23 @@ export default function App() {
             onSave={saveBaseUrl}
           />
         )}
+        {config && !isTester && (
+          <RolesField roles={config.roles ?? []} onSave={saveRoles} />
+        )}
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}
         {flash && <FlashToast key={flash.id} flash={flash} />}
       </header>
 
       <div className="canvas" ref={canvasRef}>
-        {shown.length === 0 && logWindows.length === 0 && (
+        {shownPanels.length === 0 && logWindows.length === 0 && (
           <p className="canvas-hint">Nothing open — pick a panel from the dock below.</p>
         )}
         {rendered.map(id => {
           const stored = windows.layout.rects[id]
           if (!stored) return null
           return floating(id, stored, {
-            title: PANEL_TITLES[id], zoomed: zooms(id), hidden: !shown.includes(id),
+            title: PANEL_TITLES[id], zoomed: zooms(id), hidden: !shownPanels.includes(id),
             content: scale => panelContent(id, scale),
           })
         })}

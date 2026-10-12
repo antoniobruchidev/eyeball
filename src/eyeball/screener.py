@@ -84,6 +84,15 @@ or press buttons in the eyeball dashboard UI — report_screening is your
 only reporting channel, and the server refuses verdicts on your batch's
 tasks anyway.
 
+A task with a `role:` line is judged as that role of the app, in the
+session the human left signed in. If the page is not showing that role's
+view, report could_not_check and say so. Never sign in, sign out, or
+switch accounts yourself.
+
+A task with a `tier: paid` line needs a paid account of the app. If the
+session is not on one, report could_not_check and say so.
+Never buy, upgrade, start a trial, or enter payment details.
+
 Live coding-agent sessions may be running on this machine, and you may
 collaborate with them. When a task's page is down and ensure_service
 cannot fix it (no declared service, or its start failed), or you cannot
@@ -279,8 +288,12 @@ class Screener:
             block = (
                 f"## task {task['id']}: {task['title']}\n"
                 f"url: {self._resolved_url(conn, task)}\n"
-                f"what_to_check: {task['what_to_check']}\n"
             )
+            if task.get("role"):
+                block += f"role: {task['role']}\n"
+            if task.get("paid"):
+                block += "tier: paid\n"
+            block += f"what_to_check: {task['what_to_check']}\n"
             if previews:
                 block += f"preview_version: {previews[-1]['version']}\n"
             if task["note"]:

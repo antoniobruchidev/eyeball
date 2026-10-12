@@ -327,3 +327,23 @@ def test_docs_listing_200s_despite_one_invalid_utf8_memory_file(eyeball_dir, tmp
     assert r.status_code == 200
     titles = {d["title"] for g in r.json()["groups"] for d in g["docs"]}
     assert "bad" in titles
+
+
+def test_config_reports_and_saves_roles(client):
+    assert client.get("/api/config").json()["roles"] == []
+    r = client.put("/api/config", json={"roles": ["guest", "admin"]})
+    assert r.status_code == 200
+    assert r.json()["roles"] == ["guest", "admin"]
+    assert client.get("/api/config").json()["roles"] == ["guest", "admin"]
+
+
+def test_config_refuses_roles_that_differ_only_by_case(client):
+    r = client.put("/api/config", json={"roles": ["admin", "Admin"]})
+    assert r.status_code == 400
+    assert "declared twice" in r.json()["detail"]
+
+
+def test_an_empty_roles_list_switches_roles_off(client):
+    client.put("/api/config", json={"roles": ["guest"]})
+    client.put("/api/config", json={"roles": []})
+    assert client.get("/api/config").json()["roles"] == []

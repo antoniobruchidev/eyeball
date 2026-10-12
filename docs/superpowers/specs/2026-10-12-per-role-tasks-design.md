@@ -1,7 +1,7 @@
 # Per-role eyeball tasks — design
 
 Date: 2026-10-12
-Status: draft, awaiting review
+Status: implemented (feat/per-role-tasks)
 
 ## Intent
 

@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 
 _PREVIEWS_TABLE = """
 CREATE TABLE IF NOT EXISTS previews (
@@ -187,6 +187,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
             columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
             if "verdict_by" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN verdict_by TEXT")
+        if version < 6:
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "role" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN role TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_role ON tasks(role)")
+            if "paid" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN paid INTEGER NOT NULL DEFAULT 0"
+                )
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -197,6 +206,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 def _row_to_task(row: sqlite3.Row) -> dict:
     task = dict(row)
     task["files"] = json.loads(task["files"] or "[]")
+    task["paid"] = bool(task.get("paid"))
     # A short-lived schema v4 added screener_instructions; the field was
     # retracted, but databases stamped 4 keep the column. Dropped here so
     # both shapes serve identical rows.
@@ -220,6 +230,27 @@ def _validate_files(files: object) -> str:
     return json.dumps(list(files))
 
 
+def _require_bool(value: object, field: str) -> bool:
+    # bool only: 1, "true" and None are an agent's guesses, not answers.
+    if not isinstance(value, bool):
+        raise ValidationError(f"{field} must be true or false")
+    return value
+
+
+def _clean_role(role: object) -> str | None:
+    """None and blank both mean "any role".
+
+    Which names are allowed is the MCP layer's question — it reads the
+    project's declared roles; the store never reads config, so a later edit
+    to that list cannot make stored rows invalid.
+    """
+    if role is None:
+        return None
+    if not isinstance(role, str):
+        raise ValidationError("role must be text")
+    return role.strip() or None
+
+
 def create_task(
     conn: sqlite3.Connection,
     *,
@@ -232,6 +263,8 @@ def create_task(
     branch: str | None = None,
     commit_sha: str | None = None,
     html: str | None = None,
+    role: str | None = None,
+    paid: bool = False,
 ) -> dict:
     title = _require_text(title, "title")
     path = _require_text(path, "path")
@@ -239,6 +272,8 @@ def create_task(
     if priority not in PRIORITIES:
         raise ValidationError(f"priority must be one of {PRIORITIES}, got {priority!r}")
     files_json = _validate_files(files)
+    role = _clean_role(role)
+    paid = _require_bool(paid, "paid")
     if html is not None:
         _validate_html(html)
 
@@ -247,12 +282,13 @@ def create_task(
         cur = conn.execute(
             """
             INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
-                               branch, commit_sha, files, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               branch, commit_sha, files, created_at, updated_at,
+                               role, paid)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title, path, what_to_check, PENDING, feature, priority,
-                branch, commit_sha, files_json, now, now,
+                branch, commit_sha, files_json, now, now, role, int(paid),
             ),
         )
         task_id = cur.lastrowid
@@ -285,6 +321,8 @@ def list_tasks(
     feature: str | None = None,
     path_prefix: str | None = None,
     file_prefix: str | None = None,
+    role: str | None = None,
+    paid: bool | None = None,
 ) -> list[dict]:
     where: list[str] = []
     params: list[object] = []
@@ -304,6 +342,12 @@ def list_tasks(
     if feature is not None:
         where.append("feature = ?")
         params.append(feature)
+    if role is not None:
+        where.append("role = ?")
+        params.append(role)
+    if paid is not None:
+        where.append("paid = ?")
+        params.append(int(_require_bool(paid, "paid")))
     if path_prefix is not None:
         where.append("path LIKE ? ESCAPE '\\'")
         params.append(_like_prefix(path_prefix))
@@ -436,7 +480,9 @@ def set_verdict(
     return result
 
 
-_EDITABLE = ("title", "path", "what_to_check", "feature", "priority", "files")
+_EDITABLE = (
+    "title", "path", "what_to_check", "feature", "priority", "files", "role", "paid",
+)
 
 
 def _append_note(current_note: str | None, entry: str) -> str:
@@ -515,6 +561,10 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
                 raise ValidationError(f"priority must be one of {PRIORITIES}")
         elif key == "files":
             value = _validate_files(value)
+        elif key == "role":
+            value = _clean_role(value)
+        elif key == "paid":
+            value = int(_require_bool(value, "paid"))
         sets.append(f"{key} = ?")
         params.append(value)
 

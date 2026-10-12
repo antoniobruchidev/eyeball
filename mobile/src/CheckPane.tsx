@@ -80,6 +80,8 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
         <Text style={[styles.meta, { color: colors.muted }]} selectable>
           {task.path}
           {task.feature ? ` · ${task.feature}` : ''}
+          {task.role ? ` · role: ${task.role}` : ''}
+          {task.paid === true ? ' · paid' : ''}
         </Text>
         <Text style={[styles.what, { color: colors.text }]} selectable>
           {task.what_to_check}

@@ -12,6 +12,10 @@ export interface Task {
   status: Status;
   feature: string | null;
   priority: Priority;
+  /** The app role this check is judged as; null or absent is "any role". */
+  role?: string | null;
+  /** True when the check concerns a paid tier; absent counts as free. */
+  paid?: boolean;
 }
 
 export interface Counts {

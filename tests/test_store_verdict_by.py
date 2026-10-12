@@ -59,6 +59,6 @@ def test_migration_adds_verdict_by_from_v3_and_the_retracted_v4(db_path, version
     try:
         columns = {r["name"] for r in c.execute("PRAGMA table_info(tasks)")}
         assert "verdict_by" in columns
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert c.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
     finally:
         c.close()

@@ -334,3 +334,40 @@ describe('the selected check stays in view', () => {
     expect(screen.getByText('check 3')).toBeTruthy()
   })
 })
+
+describe('QueueRail role tags', () => {
+  function tagsFor(roleTags: 'all' | 'one') {
+    const view = rtlRender(
+      <QueueRail
+        tasks={[task({ id: 1, role: 'admin' }), task({ id: 2, role: null })]}
+        counts={counts} selectedId={1} onSelect={() => {}}
+        screener={null} onScreen={() => {}} roleTags={roleTags}
+      />,
+    )
+    const text = view.container.textContent ?? ''
+    view.unmount()
+    return text
+  }
+  it('tags each role row under All', () => {
+    const text = tagsFor('all')
+    expect(text).toContain('admin')
+    expect(text).not.toContain('any role')
+  })
+  it('tags role-less rows under a single role', () => {
+    expect(tagsFor('one')).toContain('any role')
+  })
+  it('tags a paid row whatever the role view', () => {
+    const view = rtlRender(
+      <QueueRail tasks={[task({ id: 1, paid: true })]} counts={counts} selectedId={1}
+        onSelect={() => {}} screener={null} onScreen={() => {}} />,
+    )
+    expect(view.container.querySelector('.role-tag--paid')?.textContent).toBe('paid')
+  })
+  it('renders the header slot first', () => {
+    const view = rtlRender(
+      <QueueRail tasks={[]} counts={counts} selectedId={null} onSelect={() => {}}
+        screener={null} onScreen={() => {}} header={<div data-testid="picker" />} />,
+    )
+    expect(view.container.querySelector('nav')!.firstElementChild!.getAttribute('data-testid')).toBe('picker')
+  })
+})

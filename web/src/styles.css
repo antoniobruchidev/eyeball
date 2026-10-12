@@ -441,6 +441,20 @@ body { margin: 0; background: var(--bg); color: var(--text);
   font-size: 11px; font-variant-numeric: tabular-nums; }
 .feature-chip { flex: none; border: 1px solid var(--line); border-radius: 999px;
   color: var(--muted); font-size: 10px; letter-spacing: .04em; padding: 0 7px; }
+.pick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.pick-bar:empty { display: none; }
+.role-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+.role-chip { border: 1px solid var(--line); border-radius: 999px; background: none;
+  color: var(--text); font: inherit; font-size: 12px; padding: 2px 10px; cursor: pointer; }
+.role-chip--on { border-color: var(--accent); color: var(--accent); }
+.role-chip--undeclared { opacity: .6; font-style: italic; }
+.role-chip-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.role-tag { flex: none; border: 1px solid var(--accent); border-radius: 999px;
+  color: var(--accent); font-size: 10px; padding: 0 7px; }
+.role-tag--any { border-color: var(--line); color: var(--muted); }
+.role-tag--paid { color: var(--text); border-color: var(--muted); }
+.verdict-role { margin: 0 0 6px; font-size: 13px; color: var(--accent); }
 
 /* The Queue window: the page list and the selected check side by side,
    each scrolling on its own. */

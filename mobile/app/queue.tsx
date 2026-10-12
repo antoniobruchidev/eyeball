@@ -2,6 +2,9 @@ import { Redirect, router, Stack } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { CheckPane } from '@/CheckPane';
+import { RolePicker } from '@/RolePicker';
+import { byTier, hasPaid, pickerRoles, resolvePick, resolveTier, visible, type Tier } from '@/roles';
+import { loadPick, loadTier, savePick, saveTier } from '@/rolePick';
 import { isSplit } from '@/layout';
 import { useQueue } from '@/QueueContext';
 import { headerLine, nextAfter } from '@/review';
@@ -9,7 +12,7 @@ import { useColors } from '@/theme';
 
 export default function QueueScreen() {
   const colors = useColors();
-  const { conn, list, error, rejected, role, refresh } = useQueue();
+  const { conn, list, error, rejected, role, roles, refresh } = useQueue();
   const [pulling, setPulling] = useState(false);
   const { width } = useWindowDimensions();
   const split = isSplit(width);
@@ -20,7 +23,34 @@ export default function QueueScreen() {
   useEffect(() => {
     if (!split) setSelected(null);
   }, [split]);
-  const tasks = list?.tasks ?? [];
+  const [pick, setPick] = useState<string | null>(null);
+  const [tierPick, setTierPick] = useState<Tier | null>(null);
+  useEffect(() => {
+    setPick(null);
+    setTierPick(null);
+    if (!conn) return;
+    let live = true;
+    loadPick(conn).then((p) => { if (live) setPick(p); });
+    loadTier(conn).then((t) => { if (live) setTierPick(t); });
+    return () => { live = false; };
+  }, [conn]);
+  const all = list?.tasks ?? [];
+  const pickerList = pickerRoles(roles, all);
+  const effective = resolvePick(pick, pickerList);
+  const tier = resolveTier(tierPick, all);
+  const inTier = byTier(all, tier);
+  const tasks = visible(inTier, effective);
+  const choose = (next: string | null) => {
+    setPick(next);
+    // Back to "follow the top" of the new list: the open check may be hidden now.
+    setSelected(null);
+    if (conn) void savePick(conn, next);
+  };
+  const chooseTier = (next: Tier | null) => {
+    setTierPick(next);
+    setSelected(null);
+    if (conn) void saveTier(conn, next);
+  };
   const shown = selected === 'none' ? null : selected ?? tasks[0]?.id ?? null;
 
   const onPull = useCallback(async () => {
@@ -54,6 +84,18 @@ export default function QueueScreen() {
       />
   );
 
+  const picker = (
+    <RolePicker
+      roles={pickerList}
+      pick={effective}
+      count={(p) => visible(inTier, p).length}
+      onPick={choose}
+      tier={hasPaid(all)
+        ? { pick: tier, count: (t) => visible(byTier(all, t), effective).length, onPick: chooseTier }
+        : undefined}
+    />
+  );
+
   const queue = (
       <FlatList
         data={tasks}
@@ -62,12 +104,12 @@ export default function QueueScreen() {
         ListHeaderComponent={
           <View>
             {error && <Text style={[styles.banner, { color: colors.error, borderColor: colors.error }]}>{error}</Text>}
-            {list && <Text style={[styles.header, { color: colors.muted }]}>{headerLine(list)}</Text>}
+            {list && <Text style={[styles.header, { color: colors.muted }]}>{headerLine({ ...list, tasks })}</Text>}
           </View>
         }
         ListEmptyComponent={
           list ? (
-            <Text style={[styles.empty, { color: colors.muted }]}>Nothing awaiting review.</Text>
+            <Text style={[styles.empty, { color: colors.muted }]}>{all.length > 0 ? 'Nothing for this filter.' : 'Nothing awaiting review.'}</Text>
           ) : (
             <ActivityIndicator style={styles.empty} />
           )
@@ -86,6 +128,15 @@ export default function QueueScreen() {
             <Text style={[styles.title, { color: colors.text }]} numberOfLines={2}>
               {item.title}
             </Text>
+            {pickerList.length > 0 && effective === null && item.role ? (
+              <Text style={[styles.roleTag, { color: colors.muted, borderColor: colors.border }]}>{item.role}</Text>
+            ) : null}
+            {pickerList.length > 0 && effective !== null && !item.role ? (
+              <Text style={[styles.roleTag, { color: colors.muted, borderColor: colors.border }]}>any role</Text>
+            ) : null}
+            {item.paid === true ? (
+              <Text style={[styles.roleTag, { color: colors.text, borderColor: colors.muted }]}>paid</Text>
+            ) : null}
             {item.priority !== 'normal' && (
               <Text style={[styles.priority, { color: item.priority === 'high' ? colors.fail : colors.muted }]}>
                 {item.priority}
@@ -96,13 +147,13 @@ export default function QueueScreen() {
       />
   );
 
-  if (!split) return (<>{header}{queue}</>);
+  if (!split) return (<>{header}<View style={{ flex: 1 }}>{picker}{queue}</View></>);
 
   return (
     <>
       {header}
       <View style={styles.split}>
-        <View style={[styles.splitList, { borderColor: colors.border }]}>{queue}</View>
+        <View style={[styles.splitList, { borderColor: colors.border }]}>{picker}{queue}</View>
         <View style={styles.splitPane}>
           {shown === null ? (
             <Text style={[styles.empty, { color: colors.muted }]}>All caught up.</Text>
@@ -139,5 +190,6 @@ const styles = StyleSheet.create({
   },
   id: { fontSize: 13, fontVariant: ['tabular-nums'], minWidth: 36 },
   title: { flex: 1, fontSize: 16 },
+  roleTag: { fontSize: 11, borderWidth: 1, borderRadius: 8, paddingHorizontal: 6, overflow: 'hidden' },
   priority: { fontSize: 12, fontWeight: '600', textTransform: 'uppercase' },
 });
