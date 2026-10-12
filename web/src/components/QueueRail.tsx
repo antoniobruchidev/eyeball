@@ -12,6 +12,10 @@ interface Props {
   onSelect: (id: number) => void
   screener: ScreenerInfo | null
   onScreen: (ids: number[]) => Promise<void> | void
+  /** Rendered first inside the rail: the role and tier pickers. */
+  header?: ReactNode
+  /** 'all' tags each row with its role; 'one' tags the role-less rows. */
+  roleTags?: 'all' | 'one'
 }
 
 /** The per-task token split from a finished batch's usage — rough by
@@ -56,7 +60,7 @@ function zoneOf(task: Task): ZoneName {
 }
 
 export function QueueRail({
-  tasks, counts, selectedId, onSelect, screener, onScreen,
+  tasks, counts, selectedId, onSelect, screener, onScreen, header, roleTags,
 }: Props) {
   const zones = partition(tasks)
   const [showFailed, setShowFailed] = useState(false)
@@ -119,6 +123,7 @@ export function QueueRail({
 
   return (
     <nav className="rail">
+      {header}
       <Zone
         title="Needs your eyes"
         count={counts.pending}
@@ -143,7 +148,7 @@ export function QueueRail({
           selection={screener ? selection : undefined}
           onToggle={id => setPicked(toggle(selection, id))}
           onTogglePage={(ids, on) => setPicked(withAll(selection, ids, on))}
-          running={running}
+          running={running} roleTags={roleTags}
         />
       </Zone>
 
@@ -203,7 +208,7 @@ export function QueueRail({
         onToggle={() => setShowScreened(v => !v)}
       >
         <Pages zone="screened" tasks={zones.screened} selectedId={selectedId}
-          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} />
+          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags} />
       </Zone>
 
       <Zone
@@ -213,7 +218,7 @@ export function QueueRail({
         onToggle={() => setShowFailed(v => !v)}
       >
         <Pages zone="failed" tasks={zones.failed} selectedId={selectedId}
-          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} />
+          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags} />
       </Zone>
 
       {/* The one zone that grows without bound, so it is the one that has to
@@ -236,7 +241,7 @@ export function QueueRail({
           <p className="zone-empty">No verified task matches “{query}”.</p>
         ) : (
           <Pages zone="passed" tasks={found} selectedId={selectedId}
-            onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} />
+            onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags} />
         )}
       </Zone>
     </nav>
@@ -277,11 +282,12 @@ interface PagesProps {
   onToggle?: (id: number) => void
   onTogglePage?: (ids: number[], on: boolean) => void
   running?: Set<number>
+  roleTags?: 'all' | 'one'
 }
 
 function Pages({
   zone, tasks, selectedId, onSelect, expanded, onToggleExpanded,
-  selection, onToggle, onTogglePage, running,
+  selection, onToggle, onTogglePage, running, roleTags,
 }: PagesProps) {
   if (!tasks.length) return <p className="zone-empty">Nothing here.</p>
   return (
@@ -349,6 +355,15 @@ function Pages({
                               e.g. "reopened #12". */}
                           <span className="task-id">#{task.id}</span>
                           {task.feature && <span className="feature-chip">{task.feature}</span>}
+                          {roleTags === 'all' && task.role && (
+                            <span className="role-tag">{task.role}</span>
+                          )}
+                          {roleTags === 'one' && !task.role && (
+                            <span className="role-tag role-tag--any">any role</span>
+                          )}
+                          {task.paid === true && (
+                            <span className="role-tag role-tag--paid">paid</span>
+                          )}
                           {inFlight && <span className="task-badge">⏳</span>}
                         </span>
                       </button>

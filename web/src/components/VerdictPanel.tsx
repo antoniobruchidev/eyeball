@@ -12,6 +12,8 @@ interface Props {
   children?: ReactNode
   /** False for the tester token, which may not archive. */
   canArchive?: boolean
+  /** True when roles are declared: names the check's role. */
+  showRole?: boolean
 }
 
 /** Imperative handle for adopting a screener finding's text into the fail
@@ -27,7 +29,7 @@ export interface VerdictPanelHandle {
 }
 
 export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function VerdictPanel(
-  { task, onVerdict, onArchive, noteRef, children, canArchive = true },
+  { task, onVerdict, onArchive, noteRef, children, canArchive = true, showRole },
   ref,
 ) {
   const [note, setNote] = useState('')
@@ -88,6 +90,10 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
   return (
     <section className="verdict">
       <h2 className="verdict-title">{task.title}</h2>
+      {showRole && (
+        <p className="verdict-role">{task.role ? `Role: ${task.role}` : 'Any role'}</p>
+      )}
+      {task.paid === true && <p className="verdict-role">Paid tier</p>}
       <p className="verdict-check">{task.what_to_check}</p>
 
       {children}

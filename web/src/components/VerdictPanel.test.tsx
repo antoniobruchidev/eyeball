@@ -89,4 +89,34 @@ describe('VerdictPanel', () => {
     renderPanel(mk({ status: 'passed', verdict_by: 'human' }))
     expect(screen.queryByText('Verdict by a tester')).toBeNull()
   })
+
+  it('names the role when roles are on', () => {
+    render(
+      <VerdictPanel task={mk({ role: 'admin' })} onVerdict={vi.fn(async () => {})}
+        onArchive={async () => {}} noteRef={createRef<HTMLTextAreaElement>()} showRole />,
+    )
+    expect(screen.getByText('Role: admin')).toBeTruthy()
+  })
+
+  it('says any role for a role-less check when roles are on, and nothing when off', () => {
+    const { unmount } = render(
+      <VerdictPanel task={mk({ role: null })} onVerdict={vi.fn(async () => {})}
+        onArchive={async () => {}} noteRef={createRef<HTMLTextAreaElement>()} showRole />,
+    )
+    expect(screen.getByText('Any role')).toBeTruthy()
+    unmount()
+    render(
+      <VerdictPanel task={mk({ role: 'admin' })} onVerdict={vi.fn(async () => {})}
+        onArchive={async () => {}} noteRef={createRef<HTMLTextAreaElement>()} />,
+    )
+    expect(screen.queryByText('Role: admin')).toBeNull()
+  })
+
+  it('says Paid tier on a paid check, even with roles off', () => {
+    render(
+      <VerdictPanel task={mk({ paid: true })} onVerdict={vi.fn(async () => {})}
+        onArchive={async () => {}} noteRef={createRef<HTMLTextAreaElement>()} />,
+    )
+    expect(screen.getByText('Paid tier')).toBeTruthy()
+  })
 })
