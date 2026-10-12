@@ -93,6 +93,13 @@ def _registered(app):
     return found
 
 
+def test_the_only_mount_is_the_static_one(eyeball_dir, stub):
+    from starlette.routing import Mount
+
+    mounts = [r for r in _app(eyeball_dir, stub).routes if isinstance(r, Mount)]
+    assert len(mounts) == 1 and mounts[0].path in ("", "/")
+
+
 def test_every_route_is_classified(eyeball_dir, stub):
     assert _registered(_app(eyeball_dir, stub)) == TESTER_ALLOWED | TESTER_REFUSED
 
@@ -231,3 +238,38 @@ def test_event_stream_does_not_spell_out_a_parse_error_to_a_tester(eyeball_dir, 
     app = _app(eyeball_dir, stub)
     assert json.loads(_services_frame(app, remoteauth.TESTER).split("data: ", 1)[1]) == {"token": "invalid"}
     assert _services_frame(app, remoteauth.OWNER).count("invalid:") == 1
+
+
+def test_service_logs_do_not_spell_out_a_parse_error_to_a_tester(eyeball_dir, stub):
+    (eyeball_dir / "services.json").write_text(json.dumps({"services": [
+        {"name": "web", "start": "SECRETCMD", "url": "http://localhost:3000"},
+    ]}))
+    app = _app(eyeball_dir, stub)
+    tester = _client(app, "tester-tok").get("/api/services/web/logs")
+    assert tester.status_code == 200
+    assert tester.text == "the services file is invalid \u2014 ask the owner"
+    assert "SECRETCMD" not in tester.text
+    owner = _client(app, "owner-tok").get("/api/services/web/logs")
+    assert owner.status_code == 400
+    assert owner.text != tester.text
+
+
+def test_screener_batch_is_reduced_for_a_tester():
+    full = {"id": 3, "status": "running", "task_ids": [1, 2], "done_ids": [1],
+            "log_path": "/home/x/log", "usage": {"a": 1}, "cost_usd": 0.5,
+            "rate_limit": {"b": 2}, "tokens_so_far": 9}
+    assert api._tester_screener_batch(full) == {
+        "id": 3, "status": "running", "task_ids": [1, 2], "done_ids": [1]}
+    assert api._tester_screener_batch(None) is None
+
+
+def test_screener_route_and_frame_are_reduced_for_a_tester(eyeball_dir, stub):
+    app = _app(eyeball_dir, stub)
+    full = {"id": 3, "status": "done", "task_ids": [1], "done_ids": [1],
+            "log_path": "/home/x/log", "usage": {}, "cost_usd": 0.5, "rate_limit": None}
+    app.state.screener.status = lambda: full
+    tester = _client(app, "tester-tok").get("/api/screener").json()
+    assert set(tester) == {"available", "reason", "batch"}
+    assert set(tester["batch"]) == {"id", "status", "task_ids", "done_ids"}
+    owner = _client(app, "owner-tok").get("/api/screener").json()
+    assert {"log_path", "usage", "cost_usd", "rate_limit"} <= set(owner["batch"])

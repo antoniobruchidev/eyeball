@@ -1042,3 +1042,42 @@ def test_tester_token_for_remote_creates_and_reuses(tmp_path):
     assert token
     assert cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True) == token
     assert token != cli._remote_token_for("0.0.0.0", eyeball_dir)
+
+
+def test_tester_token_equal_to_the_remote_token_is_refused(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    owner = cli._remote_token_for("0.0.0.0", eyeball_dir)
+    (eyeball_dir / "tester_token").write_text(owner + "\n")
+    with pytest.raises(ValueError, match="must differ from the remote token"):
+        cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True)
+
+
+def test_serve_exits_1_when_tester_token_equals_remote_token(tmp_path, monkeypatch, capsys):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    owner = cli._remote_token_for("0.0.0.0", d)
+    (d / "tester_token").write_text(owner + "\n")
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(_serve_args("--host", "0.0.0.0", "--tester")) == 1
+    assert "must differ from the remote token" in capsys.readouterr().err
+
+
+def test_serve_tester_on_loopback_exits_1_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(_serve_args("--host", "127.0.0.1", "--tester")) == 1
+    assert "--tester needs a non-loopback --host" in capsys.readouterr().err
+    assert not (d / "tester_token").exists()
+    assert not config.db_path(d).exists()
+
+
+def test_login_lines_print_both_tokens():
+    lines = cli._login_lines("box", 7317, "own", "tst")
+    assert lines == [
+        "remote login:        http://box:7317/login?token=own",
+        "tester login:        http://box:7317/login?token=tst",
+    ]
+    assert cli._login_lines("box", 7317, "own", None) == [lines[0]]
+    assert cli._login_lines("box", 7317, None, None) == []

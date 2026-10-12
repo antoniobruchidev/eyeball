@@ -96,7 +96,7 @@ What the tester *can* do: look at tasks and previews, read service logs, and giv
 
 ### Mobile
 
-- `api.ts` gains `getConfig(conn)`. It is called after `connect()` and on each queue load.
+- `api.ts` gains `getConfig(conn)`. It is called once per connection (the role cannot change while a token is held).
 - When `role === "tester"`, the queue header shows a small "tester" pill. Verdict submission does not change.
 - An older server returns no `role`; treat that as owner.
 

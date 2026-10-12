@@ -115,7 +115,8 @@ export function ServicesStrip({
 
   const activeDetached = active !== null && detached.includes(active.name)
   // Read by the detached window instead while it is out.
-  const logs = useServiceLog(active && !activeDetached ? active.name : null)
+  const noLog = active !== null && active.has_logs === false
+  const logs = useServiceLog(active && !activeDetached && !noLog ? active.name : null)
 
   async function toggle(service: Service) {
     setSelected(service.name)
@@ -297,6 +298,8 @@ export function ServicesStrip({
                         </button>
                       )}
                     </p>
+                  ) : noLog ? (
+                    <p className="service-log service-log--away">No log for this service.</p>
                   ) : (
                     <pre className="service-log">{logs ?? 'loading…'}</pre>
                   )}

@@ -394,12 +394,16 @@ The tester token (`.eyeball/tester_token`, 0600; delete it and restart to
 rotate) opens tasks, previews, screenshots, docs, service status and logs,
 and verdicts — recorded as *tester*, and shown that way on the dashboard.
 It never opens the terminal (even with `--terminal`), service start/stop,
-the env editor, archive, screener runs or config. Those are refused by the
+the env editor, archive, screener runs or config changes. Those are refused by the
 server, not just hidden. Of the services, a tester sees only each one's
 name, state, URL and log: no commands, paths or failure detail.
 
 - Logs can contain whatever a service prints, secrets included; a tester
   reads them.
+- The tester can read every doc the docs strip shows: this repo's
+  CLAUDE.md and Claude memory files, and those of repos a service runs in.
+- Verdicts keep only the latest one, so a tester's verdict replaces an
+  earlier owner verdict on the same task (shown as "Verdict by a tester").
 - Requests from this machine itself are always the owner. Reach eyeball
   over a network tunnel (Tailscale, WireGuard), never through a reverse
   proxy running on the same host — that would make every visitor the owner.

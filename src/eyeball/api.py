@@ -452,6 +452,19 @@ class _NosniffMiddleware:
         await self.app(scope, receive, send_hardened)
 
 
+def _tester_screener_batch(batch: dict | None) -> dict | None:
+    """The part of a screener batch a tester may see: progress, no paths,
+    usage, cost or rate-limit detail."""
+    if batch is None:
+        return None
+    return {
+        "id": batch.get("id"),
+        "status": batch.get("status"),
+        "task_ids": batch.get("task_ids"),
+        "done_ids": batch.get("done_ids", []),
+    }
+
+
 def create_app(
     eyeball_dir: Path,
     supervisor=None,
@@ -729,9 +742,13 @@ def create_app(
 
         async def screener_snapshot() -> str:
             try:
+                if tester:
+                    return json.dumps(
+                        _tester_screener_batch(screener.status()), sort_keys=True, default=str
+                    )
                 return screener.fingerprint()
             except Exception as exc:
-                return f"error:{exc}"
+                return "error" if tester else f"error:{exc}"
 
         def should_stop() -> bool:
             """Has the server begun shutting down?
@@ -865,7 +882,9 @@ def create_app(
     @app.get(
         "/api/services/{name}/logs", dependencies=[Depends(_from_the_dashboard)]
     )
-    def service_logs(name: str, lines: int = supervisor_mod.DEFAULT_TAIL_LINES):
+    def service_logs(
+        request: Request, name: str, lines: int = supervisor_mod.DEFAULT_TAIL_LINES
+    ):
         """The tail of a declared service's log file, as plain text.
 
         Declared, not owned: a log outlives the process that wrote it, and
@@ -881,7 +900,15 @@ def create_app(
 
         A service that declares `container` reads Docker's log instead; see containerlog.
         """
-        service = _require_service(name)
+        try:
+            service = _require_service(name)
+        except services_mod.Invalid:
+            if is_tester(request):
+                # The parse message carries commands and absolute paths.
+                return PlainTextResponse(
+                    "the services file is invalid \u2014 ask the owner"
+                )
+            raise
         if service.container:
             return PlainTextResponse(containerlog.tail(service.container, lines))
         return PlainTextResponse(supervisor.tail(name, lines))
@@ -995,13 +1022,22 @@ def create_app(
         return _guarded_write(path, revision, mutate)
 
     @app.get("/api/screener")
-    def screener_info():
+    def screener_info(request: Request):
         """Whether the button can exist, and what the current batch is doing.
 
         Unguarded like /api/services: nothing here is a secret or a
         mutation, and the strip needs it before any click happens.
         """
-        return {**screener.availability(), "batch": screener.status()}
+        availability = screener.availability()
+        batch = screener.status()
+        if is_tester(request):
+            # Log paths, usage and cost are the owner's.
+            return {
+                "available": availability["available"],
+                "reason": availability.get("reason"),
+                "batch": _tester_screener_batch(batch),
+            }
+        return {**availability, "batch": batch}
 
     @app.post("/api/screenings", dependencies=[Depends(_from_the_dashboard)])
     async def start_screenings(body: ScreenBody):

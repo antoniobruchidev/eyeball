@@ -116,7 +116,28 @@ def _tester_token_for(host: str, eyeball_dir: Path, enabled: bool) -> str | None
     if _is_loopback(host):
         raise ValueError("--tester needs a non-loopback --host; loopback has no remote login")
     from . import remoteauth
-    return remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
+    token = remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
+    if token == remoteauth.load_or_create_token(eyeball_dir):
+        raise ValueError(
+            "the tester token must differ from the remote token; "
+            "delete .eyeball/tester_token and restart"
+        )
+    return token
+
+
+def _login_lines(
+    shown_host: str, port: int, remote_token: str | None, tester_token: str | None
+) -> list[str]:
+    lines = []
+    if remote_token is not None:
+        lines.append(
+            f"remote login:        http://{shown_host}:{port}/login?token={remote_token}"
+        )
+    if tester_token is not None:
+        lines.append(
+            f"tester login:        http://{shown_host}:{port}/login?token={tester_token}"
+        )
+    return lines
 
 
 def cmd_digest(_: argparse.Namespace) -> int:
@@ -337,16 +358,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     print(f"Eyeball dashboard on http://{shown_host}:{port}")
     print(f"Previews served on   http://{shown_host}:{preview_port}")
-    if remote_token is not None:
-        print(
-            f"remote login:        "
-            f"http://{shown_host}:{port}/login?token={remote_token}"
-        )
-    if tester_token is not None:
-        print(
-            f"tester login:        "
-            f"http://{shown_host}:{port}/login?token={tester_token}"
-        )
+    for line in _login_lines(shown_host, port, remote_token, tester_token):
+        print(line)
     if args.terminal:
         print("warning:             anyone who can open the dashboard can run commands on this machine")
         if not _is_loopback(args.host):

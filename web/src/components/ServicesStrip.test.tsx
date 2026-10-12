@@ -35,6 +35,12 @@ function markup(s: Service): string {
 }
 
 describe('ServicesStrip', () => {
+  it('says there is no log, and renders no log pane, when has_logs is false', () => {
+    const html = markup(service({ has_logs: false }))
+    expect(html).toContain('No log for this service.')
+    expect(html).not.toContain('<pre')
+  })
+
   it('hands a service it did not start back to the human, with no button at all', () => {
     // There is nothing eyeball can do here and nothing to copy — `stop` is
     // empty. The row used to carry a button labelled `Copy stop command`
