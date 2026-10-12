@@ -1012,3 +1012,33 @@ def test_allowed_host_without_terminal_warns_rather_than_acting_silently(
     finally:
         blocker.close()
     assert "no effect without --terminal" in capsys.readouterr().out
+
+
+def test_tester_flag_defaults_off():
+    parser = cli._build_parser()
+    assert parser.parse_args(["serve"]).tester is False
+    assert parser.parse_args(["serve", "--tester"]).tester is True
+
+
+def test_tester_token_for_disabled_reads_nothing(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    (eyeball_dir / "tester_token").write_text("leftover\n")
+    assert cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=False) is None
+
+
+def test_tester_token_for_loopback_is_refused(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    with pytest.raises(ValueError, match="--tester"):
+        cli._tester_token_for("127.0.0.1", eyeball_dir, enabled=True)
+    assert not (eyeball_dir / "tester_token").exists()
+
+
+def test_tester_token_for_remote_creates_and_reuses(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    token = cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True)
+    assert token
+    assert cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True) == token
+    assert token != cli._remote_token_for("0.0.0.0", eyeball_dir)

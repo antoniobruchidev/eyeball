@@ -36,6 +36,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "no wildcards)"
         ),
     )
+    serve.add_argument(
+        "--tester",
+        action="store_true",
+        help=(
+            "also accept the restricted tester token (.eyeball/tester_token): "
+            "tasks, previews, logs and verdicts only — no terminal, services "
+            "control or env (needs a non-loopback --host)"
+        ),
+    )
 
     mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
     mcp_parser.add_argument(
@@ -92,6 +101,22 @@ def _remote_token_for(host: str, eyeball_dir: Path) -> str | None:
         return None
     from . import remoteauth
     return remoteauth.load_or_create_token(eyeball_dir)
+
+
+def _tester_token_for(host: str, eyeball_dir: Path, enabled: bool) -> str | None:
+    """The tester token, or None when the flag is off.
+
+    Off means the file is never read: a leftover tester_token from an
+    earlier run must grant nothing. On with a loopback bind is refused
+    rather than ignored — there is no lock to hand a second key to, and
+    a silent no-op would let someone believe they had shared access.
+    """
+    if not enabled:
+        return None
+    if _is_loopback(host):
+        raise ValueError("--tester needs a non-loopback --host; loopback has no remote login")
+    from . import remoteauth
+    return remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
 
 
 def cmd_digest(_: argparse.Namespace) -> int:
@@ -203,6 +228,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if problem is not None:
         print(problem, file=sys.stderr)
         return 1
+    if args.tester and _is_loopback(args.host):
+        print(
+            "--tester needs a non-loopback --host; loopback has no remote login",
+            file=sys.stderr,
+        )
+        return 1
 
     eyeball_dir = config.require_dir(Path.cwd())
     store.init_db(config.db_path(eyeball_dir))
@@ -238,12 +269,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
     screener.recover()
 
     remote_token = _remote_token_for(args.host, eyeball_dir)
+    try:
+        tester_token = _tester_token_for(args.host, eyeball_dir, args.tester)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
     dashboard_app = api.create_app(
         eyeball_dir,
         live_ports=(port, preview_port),
         screener=screener,
         remote_token=remote_token,
+        tester_token=tester_token,
         terminal=args.terminal,
         # What the Host allowlist counts as ours, and only consulted with
         # --terminal on. See api._HostGuardMiddleware.
@@ -272,7 +309,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     previews = uvicorn.Server(
         uvicorn.Config(
             preview_app.create_preview_app(
-                eyeball_dir, dashboard_port=port, remote_token=remote_token
+                eyeball_dir,
+                dashboard_port=port,
+                remote_token=remote_token,
+                tester_token=tester_token,
             ),
             host=args.host,
             port=preview_port,
@@ -301,6 +341,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print(
             f"remote login:        "
             f"http://{shown_host}:{port}/login?token={remote_token}"
+        )
+    if tester_token is not None:
+        print(
+            f"tester login:        "
+            f"http://{shown_host}:{port}/login?token={tester_token}"
         )
     if args.terminal:
         print("warning:             anyone who can open the dashboard can run commands on this machine")
