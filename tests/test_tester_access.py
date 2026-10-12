@@ -273,3 +273,18 @@ def test_screener_route_and_frame_are_reduced_for_a_tester(eyeball_dir, stub):
     assert set(tester["batch"]) == {"id", "status", "task_ids", "done_ids"}
     owner = _client(app, "owner-tok").get("/api/screener").json()
     assert {"log_path", "usage", "cost_usd", "rate_limit"} <= set(owner["batch"])
+
+
+def test_tester_sees_the_declared_roles(eyeball_dir, stub):
+    config.save(eyeball_dir, {"roles": ["guest", "admin"]})
+    r = _client(_app(eyeball_dir, stub), "tester-tok").get("/api/config")
+    assert r.status_code == 200
+    assert r.json()["roles"] == ["guest", "admin"]
+
+
+def test_tester_cannot_change_roles(eyeball_dir, stub):
+    r = _client(_app(eyeball_dir, stub), "tester-tok").put(
+        "/api/config", json={"roles": ["root"]}
+    )
+    assert r.status_code == 403
+    assert config.load(eyeball_dir)["roles"] == []

@@ -305,6 +305,7 @@ class ConfigBody(BaseModel):
     base_url: str | None = None
     port: int | None = None
     preview_port: int | None = None
+    roles: list[str] | None = None
 
 
 # The Source route returns agent-authored bytes from the dashboard's own

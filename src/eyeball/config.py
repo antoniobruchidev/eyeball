@@ -10,6 +10,7 @@ DEFAULTS = {
     "base_url": "http://localhost:3000",
     "port": 7317,
     "preview_port": 7318,
+    "roles": [],
 }
 
 
@@ -40,6 +41,34 @@ def _config_path(eyeball_dir: Path) -> Path:
     return Path(eyeball_dir) / "config.json"
 
 
+ROLE_MAX = 32
+
+
+def normalize_roles(value: object) -> list[str]:
+    """The app roles tasks may be filed under, trimmed, in the order given.
+
+    Distinct ignoring case, so `Admin` and `admin` can never both be
+    declared — the picker would show two chips for one role.
+    """
+    if not isinstance(value, list) or not all(isinstance(r, str) for r in value):
+        raise ValidationError("roles must be a list of strings")
+    roles: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        role = raw.strip()
+        if not role:
+            raise ValidationError("roles must not contain an empty name")
+        if len(role) > ROLE_MAX:
+            raise ValidationError(
+                f"role {role!r} is longer than {ROLE_MAX} characters"
+            )
+        if role.casefold() in seen:
+            raise ValidationError(f"role {role!r} is declared twice")
+        seen.add(role.casefold())
+        roles.append(role)
+    return roles
+
+
 def load(eyeball_dir: Path) -> dict:
     values = dict(DEFAULTS)
     path = _config_path(eyeball_dir)
@@ -50,6 +79,12 @@ def load(eyeball_dir: Path) -> dict:
             stored = {}
         if isinstance(stored, dict):
             values.update({k: v for k, v in stored.items() if k in DEFAULTS})
+    try:
+        values["roles"] = normalize_roles(values["roles"])
+    except ValidationError:
+        # A hand edit gone wrong switches the feature off; it must not take
+        # the dashboard down with it.
+        values["roles"] = []
     return values
 
 
@@ -64,6 +99,8 @@ def save(eyeball_dir: Path, values: dict) -> dict:
             raise ValidationError(f"{key} must be an integer")
     if "base_url" in values and not str(values["base_url"]).strip():
         raise ValidationError("base_url must be non-empty")
+    if "roles" in values:
+        values = {**values, "roles": normalize_roles(values["roles"])}
 
     merged = load(eyeball_dir)
     merged.update(values)
