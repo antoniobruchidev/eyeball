@@ -81,6 +81,7 @@ def test_migration_preserves_every_existing_row_byte_for_byte(tmp_path):
 
     # The new column is expected; everything that existed before must be identical.
     assert after.pop("verdict_preview_id") is None
+    assert after.pop("verdict_by") is None
     assert after == original
 
 
