@@ -113,9 +113,10 @@ export async function getConfig(conn: Connection): Promise<unknown> {
   return parse<unknown>(res);
 }
 
-/** An older server sends no role; that was always the owner's token. */
+/** The restricted roles are the tester and the probe; an older server sends no role, and that was always the owner's token. */
 export function roleOf(config: unknown): Role {
-  return (config as { role?: unknown } | null)?.role === 'tester' ? 'tester' : 'owner';
+  const role = (config as { role?: unknown } | null)?.role;
+  return role === 'tester' || role === 'probe' ? role : 'owner';
 }
 
 /** The project's declared app roles; an older server sends none. */

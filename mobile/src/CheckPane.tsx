@@ -84,6 +84,9 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
           {task.role ? ` · role: ${task.role}` : ''}
           {task.paid === true ? ' · paid' : ''}
         </Text>
+        {task.kind === 'probe' && (
+          <Text style={[styles.meta, { color: colors.fail }]}>Probe — run it on a computer, then record the verdict here.</Text>
+        )}
         <Markdown text={task.what_to_check} />
         <TextInput
           style={[styles.note, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]}

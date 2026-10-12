@@ -1,7 +1,7 @@
 export type Status = 'pending' | 'passed' | 'failed' | 'archived' | 'screened';
 export type Priority = 'high' | 'normal' | 'low';
 export type Verdict = 'pass' | 'fail';
-export type Role = 'owner' | 'tester';
+export type Role = 'owner' | 'tester' | 'probe';
 
 /** The subset of the server's Task the app reads. */
 export interface Task {
@@ -16,6 +16,8 @@ export interface Task {
   role?: string | null;
   /** True when the check concerns a paid tier; absent counts as free. */
   paid?: boolean;
+  /** "probe" checks a backend gate from a computer's dev console; absent counts as a check. */
+  kind?: 'check' | 'probe';
 }
 
 export interface Counts {
