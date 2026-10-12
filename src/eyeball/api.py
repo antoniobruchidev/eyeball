@@ -27,6 +27,7 @@ from starlette.datastructures import MutableHeaders
 
 from . import (
     config,
+    containerlog,
     docsources,
     envfile,
     remoteauth,
@@ -788,7 +789,7 @@ def create_app(
                 "name": row["name"],
                 "url": row["url"],
                 "state": row["state"],
-                "has_logs": bool(getattr(by_name[row["name"]], "container", ""))
+                "has_logs": bool(by_name[row["name"]].container)
                 or supervisor.has_log(row["name"]),
             } for row in rows]
         return {"services": rows, "error": None}
@@ -877,8 +878,12 @@ def create_app(
         it only reads. A log is repo content — stack traces, env-shaped
         strings, urls — and this one is served from a well-known
         localhost port that any page in the browser can reach.
+
+        A service that declares `container` reads Docker's log instead; see containerlog.
         """
-        _require_service(name)
+        service = _require_service(name)
+        if service.container:
+            return PlainTextResponse(containerlog.tail(service.container, lines))
         return PlainTextResponse(supervisor.tail(name, lines))
 
     def _env_file(name: str) -> Path:

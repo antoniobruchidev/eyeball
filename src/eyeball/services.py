@@ -15,6 +15,11 @@ FILENAME = "services.json"
 # could produce.
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 
+# Docker's own container-name grammar. The leading alphanumeric is also
+# what keeps a name from ever reaching docker's argv as an option. Used
+# with fullmatch, not ^…$: `$` also matches before a trailing newline.
+CONTAINER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
 # `instructions` was here until the dashboard stopped having anywhere to
 # show it. Unknown keys are ignored rather than refused, so a services.json
 # still carrying one loads exactly as before — it is simply not read.
@@ -69,6 +74,9 @@ class Service:
     # answers for a backend whose `url` is a frontend served elsewhere.
     # `url` stays the link the human opens either way.
     health_beat: str = ""
+    # A Docker container whose `docker logs` is this service's log, for a
+    # service eyeball does not start itself. Affects logs only.
+    container: str = ""
 
     @property
     def probe_url(self) -> str:
@@ -233,6 +241,16 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
         values[field] = value
     if not values["cwd"]:
         values["cwd"] = "."
+
+    if "container" in entry:
+        container = entry["container"]
+        if not isinstance(container, str) or not CONTAINER_RE.fullmatch(container):
+            raise Invalid(
+                f'.eyeball/{FILENAME}: "container" of service "{name}" must be a '
+                f"Docker container name (letters, digits, \"_\", \".\", \"-\", not "
+                f"starting with a symbol); got {container!r}"
+            )
+        values["container"] = container
 
     if not (Path(root) / values["cwd"]).resolve().is_dir():
         raise Invalid(

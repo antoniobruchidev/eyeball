@@ -339,3 +339,19 @@ def test_a_live_port_cannot_be_written_back_into_the_file(eyeball_dir, stub):
     assert stored["port"] == 7317, "an ephemeral port was written to the file"
     assert stored["preview_port"] == 7318
     assert stored["base_url"] == "http://x", "the real edit was dropped"
+
+
+def test_logs_of_a_container_service_come_from_docker(eyeball_dir, stub, monkeypatch):
+    (eyeball_dir / "services.json").write_text(json.dumps({"services": [
+        {"name": "backend", "start": [{"cmd": "true"}], "container": "myapp-backend-1"},
+    ]}))
+    calls = []
+    monkeypatch.setattr(
+        api.containerlog, "tail",
+        lambda container, lines: calls.append((container, lines)) or "from docker\n",
+    )
+    client = TestClient(api.create_app(eyeball_dir, supervisor=stub), headers=DASHBOARD)
+    r = client.get("/api/services/backend/logs?lines=30")
+    assert r.text == "from docker\n"
+    assert calls == [("myapp-backend-1", 30)]
+    assert stub.tail_lines is None

@@ -609,3 +609,20 @@ def test_a_non_string_env_file_is_rejected(eyeball_dir):
 
     with pytest.raises(services.Invalid):
         services.load(eyeball_dir)
+
+
+def test_container_is_read(eyeball_dir):
+    write(eyeball_dir, {"services": [{"name": "backend", "start": [{"cmd": "true"}], "container": "myapp-backend-1"}]})
+    assert services.load(eyeball_dir)[0].container == "myapp-backend-1"
+
+
+def test_container_defaults_empty(eyeball_dir):
+    write(eyeball_dir, {"services": [{"name": "web", "start": [{"cmd": "true"}]}]})
+    assert services.load(eyeball_dir)[0].container == ""
+
+
+@pytest.mark.parametrize("bad", ["--since=0", "-x", "", "a b", "a/b", "backend\n", "x" * 129, 5])
+def test_bad_container_is_refused(eyeball_dir, bad):
+    write(eyeball_dir, {"services": [{"name": "j", "start": [{"cmd": "true"}], "container": bad}]})
+    with pytest.raises(services.Invalid):
+        services.load(eyeball_dir)
