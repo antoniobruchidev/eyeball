@@ -118,6 +118,12 @@ export function roleOf(config: unknown): Role {
   return (config as { role?: unknown } | null)?.role === 'tester' ? 'tester' : 'owner';
 }
 
+/** The project's declared app roles; an older server sends none. */
+export function rolesOf(config: unknown): string[] {
+  const roles = (config as { roles?: unknown } | null)?.roles;
+  return Array.isArray(roles) ? roles.filter((r): r is string => typeof r === 'string') : [];
+}
+
 export async function connect(conn: Connection): Promise<TaskList> {
   const res = await send(conn, '/login', {
     method: 'POST',

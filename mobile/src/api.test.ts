@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, roleOf, setVerdict } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, roleOf, rolesOf, setVerdict } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok' };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -182,5 +182,17 @@ describe('roleOf', () => {
     expect(roleOf({})).toBe('owner'); // an older server
     expect(roleOf(null)).toBe('owner');
     expect(roleOf({ role: 42 })).toBe('owner');
+  });
+});
+
+describe('rolesOf', () => {
+  it('reads the declared roles', () => {
+    expect(rolesOf({ roles: ['guest', 'admin'] })).toEqual(['guest', 'admin']);
+  });
+  it('treats a missing or malformed list as none', () => {
+    expect(rolesOf({})).toEqual([]);
+    expect(rolesOf(null)).toEqual([]);
+    expect(rolesOf({ roles: 'admin' })).toEqual([]);
+    expect(rolesOf({ roles: ['ok', 3] })).toEqual(['ok']);
   });
 });
