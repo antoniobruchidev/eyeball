@@ -629,6 +629,8 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
             raise TransitionError(f"task {task_id} is archived and cannot be edited")
         if not fields:
             return current
+        if "kind" in fields:
+            _refuse_if_being_screened(conn, task_id)
 
         if current["status"] == SCREENED:
             sets.append("status = ?")

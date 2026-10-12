@@ -87,3 +87,13 @@ def test_migration_from_v6_makes_every_row_a_check(db_path):
         assert store.get_task(c, tid)["kind"] == "check"
     finally:
         c.close()
+
+
+def test_kind_change_refused_while_task_is_being_screened(conn):
+    a = store.create_task(conn, title="a", path="/a", what_to_check="w")
+    b = store.create_task(conn, title="b", path="/b", what_to_check="w")
+    store.create_batch(conn, [a["id"]])
+    with pytest.raises(store.Conflict):
+        store.update_task(conn, a["id"], kind="probe")
+    assert store.get_task(conn, a["id"])["kind"] != "probe"
+    assert store.update_task(conn, b["id"], kind="probe")["kind"] == "probe"

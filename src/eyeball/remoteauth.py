@@ -137,6 +137,11 @@ _NEVER_FOR_TESTER = re.compile(
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
+def may_see_probes(role: str) -> bool:
+    """Deny by default: only the owner and the probe token see probe tasks."""
+    return role in (OWNER, PROBE)
+
+
 def tester_may(method: str | None, path: str) -> bool:
     """Whether the tester token opens this request. A websocket has no
     method, so it never matches: the terminal is the one websocket there

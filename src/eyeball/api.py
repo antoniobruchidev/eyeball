@@ -563,7 +563,7 @@ def create_app(
         return remoteauth.role_of(request.scope) in remoteauth.RESTRICTED
 
     def can_see_probes(request: Request) -> bool:
-        return remoteauth.role_of(request.scope) != remoteauth.TESTER
+        return remoteauth.may_see_probes(remoteauth.role_of(request.scope))
 
     def with_conn():
         return store.connect(db)

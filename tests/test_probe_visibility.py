@@ -166,6 +166,7 @@ def _flipped_screening(eyeball_dir):
             conn, batch_id=batch["id"], task_id=tid, verdict="looks_wrong",
             summary="s", findings=[{"text": "f", "screenshot": "shot.png"}],
         )
+        store.finish_batch(conn, batch["id"], store.BATCH_FINISHED)
         store.update_task(conn, tid, kind="probe")
     finally:
         conn.close()
