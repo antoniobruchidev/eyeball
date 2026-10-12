@@ -17,6 +17,7 @@ from pathlib import Path
 from fastmcp import FastMCP
 
 from . import config, gitctx, store
+from .errors import ValidationError
 
 
 @contextmanager
@@ -32,6 +33,34 @@ def _open(start: Path):
 PREVIEW_PATH_LABEL = "(hosted preview)"
 
 
+def _declared_role(start: Path, role: object) -> str | None:
+    """The declared spelling of `role`, or None for "any role".
+
+    Matched ignoring case and surrounding space, so an agent's `Admin `
+    files under the `admin` the human declared instead of splitting one
+    role into two picker chips.
+    """
+    if role is None:
+        return None
+    if not isinstance(role, str):
+        raise ValidationError("role must be text")
+    if not role.strip():
+        return None
+    declared = config.load(config.require_dir(start))["roles"]
+    if not declared:
+        raise ValidationError(
+            'this project declares no roles — add "roles" to '
+            ".eyeball/config.json first"
+        )
+    wanted = role.strip().casefold()
+    for name in declared:
+        if name.casefold() == wanted:
+            return name
+    raise ValidationError(
+        f"unknown role {role!r} — declared roles: {', '.join(declared)}"
+    )
+
+
 def create_eyeball(
     start: Path,
     title: str,
@@ -41,7 +70,10 @@ def create_eyeball(
     priority: str = "normal",
     files: list[str] | None = None,
     html: str | None = None,
+    role: str | None = None,
+    paid: bool = False,
 ) -> dict:
+    role = _declared_role(start, role)
     branch, commit_sha = gitctx.capture(start)
     if path is None and html is not None:
         # A hosted preview is not reached by a route, so path becomes a label.
@@ -58,6 +90,8 @@ def create_eyeball(
             branch=branch,
             commit_sha=commit_sha,
             html=html,
+            role=role,
+            paid=paid,
         )
 
 
@@ -67,6 +101,8 @@ def list_eyeballs(
     feature: str | None = None,
     path_prefix: str | None = None,
     file_prefix: str | None = None,
+    role: str | None = None,
+    paid: bool | None = None,
 ) -> list[dict]:
     with _open(start) as conn:
         return store.list_tasks(
@@ -75,6 +111,8 @@ def list_eyeballs(
             feature=feature,
             path_prefix=path_prefix,
             file_prefix=file_prefix,
+            role=role,
+            paid=paid,
         )
 
 
@@ -93,6 +131,8 @@ def reopen_eyeball(
 
 
 def update_eyeball(start: Path, task_id: int, **fields) -> dict:
+    if "role" in fields:
+        fields["role"] = _declared_role(start, fields["role"])
     with _open(start) as conn:
         return store.update_task(conn, task_id, **fields)
 
@@ -131,6 +171,8 @@ def build_server(start: Path) -> FastMCP:
         priority: str = "normal",
         files: list[str] | None = None,
         html: str | None = None,
+        role: str | None = None,
+        paid: bool = False,
     ) -> dict:
         """File a visual-verification task for the human to eyeball in a browser.
 
@@ -147,9 +189,18 @@ def build_server(start: Path) -> FastMCP:
         feature: optional grouping label shared by related tasks
         priority: high | normal | low
         files: repo-relative paths this task covers
+        role: the app role the human must be signed in as to judge this,
+              from the project's declared roles. One role per task: when
+              behaviour differs by role, file one task per role. Omit it
+              when the check is the same for every role.
+        paid: true when the check concerns a feature only a paid tier of
+              the app has, so it must be judged on a paid account. When
+              behaviour differs between free and paid, file one task per
+              tier. Leave false when the check is the same on every tier.
         """
         return create_eyeball(
-            start, title, path, what_to_check, feature, priority, files, html
+            start, title, path, what_to_check, feature, priority, files, html,
+            role, paid,
         )
 
     @mcp.tool(name="list_eyeballs")
@@ -158,13 +209,21 @@ def build_server(start: Path) -> FastMCP:
         feature: str | None = None,
         path_prefix: str | None = None,
         file_prefix: str | None = None,
+        role: str | None = None,
+        paid: bool | None = None,
     ) -> list[dict]:
         """List eyeball tasks. With no arguments: failed first, then pending.
 
         Use file_prefix before modifying a UI area to see what is already
         verified and what is still outstanding there.
+
+        role filters to tasks filed for exactly that role (role-less tasks
+        are not included).
+        paid filters to paid-tier (true) or other (false) tasks.
         """
-        return list_eyeballs(start, status, feature, path_prefix, file_prefix)
+        return list_eyeballs(
+            start, status, feature, path_prefix, file_prefix, role, paid
+        )
 
     @mcp.tool(name="get_eyeball")
     def get_eyeball_tool(task_id: int) -> dict:
@@ -195,8 +254,13 @@ def build_server(start: Path) -> FastMCP:
         feature: str | None = None,
         priority: str | None = None,
         files: list[str] | None = None,
+        role: str | None = None,
+        paid: bool | None = None,
     ) -> dict:
-        """Edit a task's descriptive fields. Cannot change status or notes."""
+        """Edit a task's descriptive fields. Cannot change status or notes.
+
+        role="" clears the role.
+        """
         fields = {
             k: v
             for k, v in {
@@ -206,6 +270,8 @@ def build_server(start: Path) -> FastMCP:
                 "feature": feature,
                 "priority": priority,
                 "files": files,
+                "role": role,
+                "paid": paid,
             }.items()
             if v is not None
         }
