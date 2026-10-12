@@ -85,6 +85,11 @@ describe('VerdictPanel', () => {
     expect(screen.getByText('Verdict by a tester')).toBeTruthy()
   })
 
+  it('says when the verdict was the probe token\u2019s', () => {
+    renderPanel(mk({ status: 'failed', verdict_by: 'probe' }))
+    expect(screen.getByText('Verdict by the probe token')).toBeTruthy()
+  })
+
   it('says nothing for a human verdict', () => {
     renderPanel(mk({ status: 'passed', verdict_by: 'human' }))
     expect(screen.queryByText('Verdict by a tester')).toBeNull()

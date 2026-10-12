@@ -111,6 +111,9 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
       {task.verdict_by === 'tester' && (task.status === 'passed' || task.status === 'failed') && (
         <p className="verdict-by">Verdict by a tester</p>
       )}
+      {task.verdict_by === 'probe' && (task.status === 'passed' || task.status === 'failed') && (
+        <p className="verdict-by">Verdict by the probe token</p>
+      )}
 
       <textarea
         ref={noteRef}

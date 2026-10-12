@@ -382,4 +382,12 @@ describe('QueueRail probes', () => {
     expect(view.container.querySelector('[aria-label="select task 1"]')).toBeNull()
     expect(view.container.querySelector('[aria-label="select task 2"]')).not.toBeNull()
   })
+
+  it('shows no select-all when only probes are pending', () => {
+    const view = rtlRender(
+      <QueueRail tasks={[task({ id: 1, kind: 'probe' })]} counts={counts}
+        selectedId={1} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />,
+    )
+    expect(view.container.querySelector('[aria-label="select all pending tasks"]')).toBeNull()
+  })
 })

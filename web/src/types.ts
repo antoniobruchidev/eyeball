@@ -29,7 +29,7 @@ export interface Screening {
 export interface Task {
   id: number
   /** Who gave the latest verdict; absent from older servers. */
-  verdict_by?: 'human' | 'tester' | null
+  verdict_by?: 'human' | 'tester' | 'probe' | null
   /** The app role this check is judged as; null is "any role". Absent from older servers. */
   role?: string | null
   /** "probe" steps around the UI to check a backend gate; absent from older servers (a check). */

@@ -128,7 +128,7 @@ export function QueueRail({
         title="Needs your eyes"
         count={counts.pending}
         open
-        headerExtra={screener ? (
+        headerExtra={screener && pendingIds.length > 0 ? (
           <input
             type="checkbox"
             aria-label="select all pending tasks"
