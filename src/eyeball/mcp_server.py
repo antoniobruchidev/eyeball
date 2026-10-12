@@ -188,7 +188,9 @@ def build_server(start: Path) -> FastMCP:
         """File a visual-verification task for the human to eyeball in a browser.
 
         title: short name for the thing being checked
-        what_to_check: one observable outcome, stated so a non-author can judge it
+        what_to_check: one observable outcome, stated so a non-author can judge it.
+              Markdown, rendered in the dashboard: numbered steps, the
+              expected outcome in bold, values and labels in `code`.
         path: URL path on the running dev server, including any query needed
               to reach it. Omit only when supplying html.
         html: a complete, self-contained HTML document to host instead of
