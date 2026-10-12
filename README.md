@@ -163,6 +163,19 @@ and only because it spawned it.
 
 Logs go to `.eyeball/logs/<name>.log`, tailed in the panel.
 
+`container` (optional): for a service eyeball does not start that runs in
+Docker. The services panel then shows `docker logs` for that container
+instead of eyeball's own log. Use the exact container name (`docker ps`):
+
+```json
+{"name": "backend", "start": [{"cmd": "docker compose up -d"}],
+ "url": "http://localhost:8000", "container": "myapp-backend-1"}
+```
+
+The user running eyeball needs access to docker (the `docker` group).
+A process left running in a plain terminal tab has no log eyeball can read;
+start it under `tee`, tmux or Docker instead.
+
 ## The docs strip
 
 A strip above the queue lists the same things a coding agent reads at the
@@ -374,6 +387,25 @@ Four honesty notes, worth reading before you point this at a real network:
   rather than being admitted as something it isn't. The flag does
   nothing without `--terminal` — `serve` says so if you pass it anyway.
 
+### Sharing with a tester
+
+`eyeball serve --host 0.0.0.0 --tester` also prints a **tester login** line.
+The tester token (`.eyeball/tester_token`, 0600; delete it and restart to
+rotate) opens tasks, previews, screenshots, docs, service status and logs,
+and verdicts — recorded as *tester*, and shown that way on the dashboard.
+It never opens the terminal (even with `--terminal`), service start/stop,
+the env editor, archive, screener runs or config. Those are refused by the
+server, not just hidden. Of the services, a tester sees only each one's
+name, state, URL and log: no commands, paths or failure detail.
+
+- Logs can contain whatever a service prints, secrets included; a tester
+  reads them.
+- Requests from this machine itself are always the owner. Reach eyeball
+  over a network tunnel (Tailscale, WireGuard), never through a reverse
+  proxy running on the same host — that would make every visitor the owner.
+- `--tester` needs a non-loopback `--host`. Without the flag, a leftover
+  `tester_token` file grants nothing.
+
 ## Mobile app
 
 `mobile/` is a small Expo app for clearing the queue from a phone on the
@@ -390,6 +422,12 @@ To connect it:
 The app talks plain HTTP, so the token crosses the LAN unencrypted. Use it
 on a network you trust. On iOS, enter an IP address or a `.local` name; a
 fully-qualified hostname is blocked by App Transport Security.
+
+On a tablet (window 768pt or wider) the queue and the check sit side by side,
+and a verdict moves on to the next check. Phones stay portrait. The tester
+token works here too, with a *tester* pill in the header. Tablet support needs
+a new EAS build (`supportsTablet`, `expo-screen-orientation`); an OTA update
+won't deliver it.
 
 Development (inside `mobile/`): `npm test`, `npm run typecheck`. Builds go
 through EAS (`npx eas-cli@latest build --profile preview`), using internal
