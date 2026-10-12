@@ -10,6 +10,8 @@ interface Props {
   noteRef: RefObject<HTMLTextAreaElement | null>
   /** Rendered under "what to check": the Open link and file list for a dev-server task. */
   children?: ReactNode
+  /** False for the tester token, which may not archive. */
+  canArchive?: boolean
 }
 
 /** Imperative handle for adopting a screener finding's text into the fail
@@ -25,7 +27,7 @@ export interface VerdictPanelHandle {
 }
 
 export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function VerdictPanel(
-  { task, onVerdict, onArchive, noteRef, children },
+  { task, onVerdict, onArchive, noteRef, children, canArchive = true },
   ref,
 ) {
   const [note, setNote] = useState('')
@@ -96,6 +98,10 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
         </p>
       )}
 
+      {task.verdict_by === 'tester' && (task.status === 'passed' || task.status === 'failed') && (
+        <p className="verdict-by">Verdict by a tester</p>
+      )}
+
       <textarea
         ref={noteRef}
         className="verdict-note"
@@ -114,13 +120,13 @@ export const VerdictPanel = forwardRef<VerdictPanelHandle, Props>(function Verdi
           onClick={() => submit('fail')}>Fail</button>
         {/* Far right, quiet, and two steps: this is the rare action, and it
             must not sit under a hand reaching for Fail. */}
-        {!archiving && (
+        {canArchive && !archiving && (
           <button className="link-button" disabled={busy}
             onClick={() => setArchiving(true)}>Archive…</button>
         )}
       </div>
 
-      {archiving && (
+      {canArchive && archiving && (
         <div className="archive-row">
           <input
             className="archive-reason"

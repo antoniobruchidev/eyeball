@@ -1,3 +1,4 @@
+import type { ServerService } from './services'
 import type { Config, Counts, DocGroup, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
@@ -135,7 +136,7 @@ export function putConfig(values: Partial<Config>) {
 }
 
 export function fetchServices() {
-  return json<{ services: Service[]; error: string | null }>(fetch('/api/services'))
+  return json<{ services: ServerService[]; error: string | null }>(fetch('/api/services'))
 }
 
 /** Start a declared service.

@@ -17,6 +17,8 @@ interface Props {
   detached?: string[]
   onDetach?: (name: string) => void
   onAttach?: (name: string) => void
+  /** The tester's view: status and logs, nothing that acts or reveals the host. */
+  readOnly?: boolean
 }
 
 /**
@@ -29,7 +31,7 @@ interface Props {
  * the log of the thing you just clicked.
  */
 export function ServicesStrip({
-  services, error, onChanged, detached = [], onDetach, onAttach,
+  services, error, onChanged, detached = [], onDetach, onAttach, readOnly = false,
 }: Props) {
   const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -185,23 +187,27 @@ export function ServicesStrip({
                       the guidance goes in the row itself rather than behind a
                       click, since a button that can only apologise is worse
                       than none. */}
-                  {label === null ? (
-                    <span className="service-hand-off">{HAND_OFF_NOTE}</span>
-                  ) : (
-                    <button
-                      className="button service-toggle"
-                      disabled={busy === service.name}
-                      onClick={() => toggle(service)}
-                    >
-                      {label}
-                    </button>
+                  {!readOnly && (
+                    <>
+                      {label === null ? (
+                        <span className="service-hand-off">{HAND_OFF_NOTE}</span>
+                      ) : (
+                        <button
+                          className="button service-toggle"
+                          disabled={busy === service.name}
+                          onClick={() => toggle(service)}
+                        >
+                          {label}
+                        </button>
+                      )}
+                      <button
+                        className="link-button service-env"
+                        onClick={() => openEnv(service.name)}
+                      >
+                        Edit .env
+                      </button>
+                    </>
                   )}
-                  <button
-                    className="link-button service-env"
-                    onClick={() => openEnv(service.name)}
-                  >
-                    Edit .env
-                  </button>
                 </li>
               )
             })}
@@ -233,8 +239,12 @@ export function ServicesStrip({
                     <p className="service-failure">{failureLabel(active)}</p>
                   )}
                   <dl className="service-facts">
-                    <dt>started by</dt>
-                    <dd>{active.ours ? 'eyeball' : 'not eyeball'}</dd>
+                    {!readOnly && (
+                      <>
+                        <dt>started by</dt>
+                        <dd>{active.ours ? 'eyeball' : 'not eyeball'}</dd>
+                      </>
+                    )}
                     {active.url && (
                       <>
                         <dt>url</dt>
@@ -245,13 +255,13 @@ export function ServicesStrip({
                         </dd>
                       </>
                     )}
-                    {active.pid !== null && (
+                    {!readOnly && active.pid !== null && (
                       <>
                         <dt>pid</dt>
                         <dd>{active.pid}</dd>
                       </>
                     )}
-                    {active.started_at && (
+                    {!readOnly && active.started_at && (
                       <>
                         <dt>since</dt>
                         <dd>{active.started_at}</dd>

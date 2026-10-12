@@ -28,6 +28,8 @@ export interface Screening {
 
 export interface Task {
   id: number
+  /** Who gave the latest verdict; absent from older servers. */
+  verdict_by?: 'human' | 'tester' | null
   title: string
   path: string
   what_to_check: string
@@ -95,6 +97,8 @@ export interface Config {
   port: number
   preview_port: number
   terminal: boolean
+  /** Which token this dashboard was opened with; absent from older servers. */
+  role?: 'owner' | 'tester'
 }
 
 export interface TerminalSession {
@@ -151,6 +155,8 @@ export interface Service {
   phase: SequencePhase | null
   step: StepProgress | null
   failure: StepFailure | null
+  /** Whether there is a log to show. Owner rows always say yes. */
+  has_logs: boolean
 }
 
 export interface EnvEntry {

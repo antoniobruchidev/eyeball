@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  failureLabel, progressLabel, statusLabel, toggleAction, toggleLabel,
+  failureLabel, fromServer, progressLabel, statusLabel, toggleAction, toggleLabel,
 } from './services'
 import type { Service, Step } from '../types'
 
@@ -16,7 +16,7 @@ function service(over: Partial<Service> = {}): Service {
     cwd: 'apps/web', cwd_abs: '/repo/apps/web',
     url: 'http://localhost:3000',
     state: 'down', ours: false, pid: null, started_at: null, exit_code: null,
-    phase: null, step: null, failure: null,
+    phase: null, step: null, failure: null, has_logs: true,
     ...over,
   }
 }
@@ -140,5 +140,23 @@ describe('failureLabel', () => {
 
   it('is null when there is no failure', () => {
     expect(failureLabel(service())).toBeNull()
+  })
+})
+
+describe('fromServer', () => {
+  it('fills a tester row out to a whole Service with nothing to act on', () => {
+    const s = fromServer({ name: 'web', url: 'http://x', state: 'up', has_logs: true })
+    expect(s).toMatchObject({
+      name: 'web', url: 'http://x', state: 'up', has_logs: true,
+      start: [], stop: [], ours: false, pid: null, phase: null, step: null, failure: null,
+    })
+  })
+
+  it('leaves an owner row as it is', () => {
+    const owner = {
+      name: 'web', start: [], stop: [], cwd: '.', cwd_abs: '/r', url: '', state: 'down' as const,
+      ours: true, pid: 4, started_at: 'now', exit_code: null, phase: null, step: null, failure: null,
+    }
+    expect(fromServer(owner)).toMatchObject({ ...owner, has_logs: true })
   })
 })

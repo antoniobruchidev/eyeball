@@ -16,18 +16,20 @@ interface Props {
   onArchive: (reason: string) => Promise<void>
   noteRef: RefObject<HTMLTextAreaElement | null>
   verdictRef: RefObject<VerdictPanelHandle | null>
+  /** False for the tester token, which may not archive. */
+  canArchive?: boolean
 }
 
 /** The Queue window's right-hand column: one check, its screening report
  * on top when there is one, and its verdict. Adopting a finding fills the
  * note directly below it, in the same pane. */
-export function CheckPane({ task, empty, src, onVerdict, onArchive, noteRef, verdictRef }: Props) {
+export function CheckPane({ task, empty, src, onVerdict, onArchive, noteRef, verdictRef, canArchive }: Props) {
   if (!task) return <section className="check-pane"><div className="window-empty">{empty}</div></section>
   return (
     <section className="check-pane">
       <ScreeningReport task={task} onAdopt={text => verdictRef.current?.adoptNote(text)} />
       <VerdictPanel ref={verdictRef} task={task} onVerdict={onVerdict}
-        onArchive={onArchive} noteRef={noteRef}>
+        onArchive={onArchive} noteRef={noteRef} canArchive={canArchive}>
         {!hasPreview(task) && src && <TaskPane src={src} task={task} />}
       </VerdictPanel>
     </section>

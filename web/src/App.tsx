@@ -26,6 +26,7 @@ import {
 import type { PanelId, Rect, WindowId } from './lib/windows'
 import { applyNoteIntent, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
+import { fromServer } from './lib/services'
 import type { Config, Counts, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
 
@@ -72,7 +73,7 @@ export default function App() {
   const refreshServices = useCallback(async () => {
     try {
       const body = await api.fetchServices()
-      setServices(body.services)
+      setServices(body.services.map(fromServer))
       setServicesError(body.error)
     } catch {
       // A dashboard that cannot reach its own API has a louder problem,
@@ -320,6 +321,7 @@ export default function App() {
   const badges = dockBadges(tasks)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
+  const isTester = config?.role === 'tester'
   const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
@@ -355,7 +357,7 @@ export default function App() {
           <div className="queue-window">
             <QueueRail
               tasks={tasks} counts={counts} selectedId={selectedId}
-              onSelect={selectTask} screener={screener} onScreen={handleScreen}
+              onSelect={selectTask} screener={isTester ? null : screener} onScreen={handleScreen}
             />
             <CheckPane
               task={selected}
@@ -367,6 +369,7 @@ export default function App() {
               onArchive={handleArchive}
               noteRef={noteRef}
               verdictRef={verdictPanelRef}
+              canArchive={!isTester}
             />
           </div>
         )
@@ -386,6 +389,7 @@ export default function App() {
             detached={detached}
             onDetach={name => openWindow(logId(name))}
             onAttach={name => windows.close(logId(name))}
+            readOnly={isTester}
           />
         )
       case 'terminal':
@@ -428,7 +432,7 @@ export default function App() {
     <div className="app">
       <header className="header">
         <h1>Eyeball</h1>
-        {config && (
+        {config && !isTester && (
           <BaseUrlField
             value={config.base_url}
             onChange={value => {
