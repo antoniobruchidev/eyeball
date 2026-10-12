@@ -123,7 +123,7 @@ export function QueueRail({
         title="Needs your eyes"
         count={counts.pending}
         open
-        headerExtra={
+        headerExtra={screener ? (
           <input
             type="checkbox"
             aria-label="select all pending tasks"
@@ -131,7 +131,7 @@ export function QueueRail({
             onChange={e => setPicked(withAll(selection, pendingIds, e.target.checked))}
             onClick={e => e.stopPropagation()}
           />
-        }
+        ) : undefined}
       >
         <Pages
           zone="pending"
@@ -140,7 +140,7 @@ export function QueueRail({
           onSelect={onSelect}
           expanded={expanded}
           onToggleExpanded={toggleExpanded}
-          selection={selection}
+          selection={screener ? selection : undefined}
           onToggle={id => setPicked(toggle(selection, id))}
           onTogglePage={(ids, on) => setPicked(withAll(selection, ids, on))}
           running={running}

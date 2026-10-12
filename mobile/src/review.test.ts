@@ -1,4 +1,4 @@
-import { findTask, headerLine, notePayload, verdictButtons } from './review';
+import { findTask, headerLine, nextAfter, notePayload, verdictButtons } from './review';
 import type { TaskList } from './api';
 
 const task = (id: number) => ({
@@ -48,5 +48,31 @@ describe('notePayload', () => {
   it('sends a trimmed note, or null when blank', () => {
     expect(notePayload('  looks good \n')).toBe('looks good');
     expect(notePayload('   ')).toBeNull();
+  });
+});
+
+describe('nextAfter', () => {
+  const t = (id: number) => ({ id, title: '', path: '', what_to_check: '', status: 'pending', feature: null, priority: 'normal' }) as const;
+  const tasks = [t(1), t(2), t(3)];
+
+  it('moves to the task after the one just reviewed', () => {
+    expect(nextAfter(tasks, 1)).toBe(2);
+    expect(nextAfter(tasks, 2)).toBe(3);
+  });
+
+  it('falls back to the one before when the last is reviewed', () => {
+    expect(nextAfter(tasks, 3)).toBe(2);
+  });
+
+  it('never returns the task just reviewed', () => {
+    expect(nextAfter([t(7)], 7)).toBeNull();
+  });
+
+  it('is null for an empty queue', () => {
+    expect(nextAfter([], 1)).toBeNull();
+  });
+
+  it('starts from the top when the reviewed task is already gone', () => {
+    expect(nextAfter(tasks, 99)).toBe(1);
   });
 });

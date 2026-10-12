@@ -1,14 +1,27 @@
 import { Redirect, router, Stack } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { CheckPane } from '@/CheckPane';
+import { isSplit } from '@/layout';
 import { useQueue } from '@/QueueContext';
-import { headerLine } from '@/review';
+import { headerLine, nextAfter } from '@/review';
 import { useColors } from '@/theme';
 
 export default function QueueScreen() {
   const colors = useColors();
-  const { conn, list, error, rejected, refresh } = useQueue();
+  const { conn, list, error, rejected, role, refresh } = useQueue();
   const [pulling, setPulling] = useState(false);
+  const { width } = useWindowDimensions();
+  const split = isSplit(width);
+  // null: follow the top of the queue. 'none': caught up — kept until the
+  // human taps a task, so the task just passed never flashes back while
+  // the refresh that drops it is still in flight.
+  const [selected, setSelected] = useState<number | 'none' | null>(null);
+  useEffect(() => {
+    if (!split) setSelected(null);
+  }, [split]);
+  const tasks = list?.tasks ?? [];
+  const shown = selected === 'none' ? null : selected ?? tasks[0]?.id ?? null;
 
   const onPull = useCallback(async () => {
     setPulling(true);
@@ -19,24 +32,31 @@ export default function QueueScreen() {
   if (rejected) return <Redirect href={{ pathname: '/connect', params: { reason: 'rejected' } }} />;
   if (!conn) return <Redirect href="/connect" />;
 
-  return (
-    <>
+  const header = (
       <Stack.Screen
         options={{
           headerRight: () => (
-            <Pressable
-              onPress={() => router.push('/connect')}
-              accessibilityRole="button"
-              accessibilityLabel="Connection settings"
-              hitSlop={12}
-            >
-              <Text style={{ color: colors.text, fontSize: 22 }}>⚙</Text>
-            </Pressable>
+            <View style={styles.headerRight}>
+              {role === 'tester' && (
+                <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>tester</Text>
+              )}
+              <Pressable
+                onPress={() => router.push('/connect')}
+                accessibilityRole="button"
+                accessibilityLabel="Connection settings"
+                hitSlop={12}
+              >
+                <Text style={{ color: colors.text, fontSize: 22 }}>⚙</Text>
+              </Pressable>
+            </View>
           ),
         }}
       />
+  );
+
+  const queue = (
       <FlatList
-        data={list?.tasks ?? []}
+        data={tasks}
         keyExtractor={(t) => String(t.id)}
         refreshControl={<RefreshControl refreshing={pulling} onRefresh={onPull} />}
         ListHeaderComponent={
@@ -54,8 +74,12 @@ export default function QueueScreen() {
         }
         renderItem={({ item }) => (
           <Pressable
-            onPress={() => router.push({ pathname: '/check/[id]', params: { id: String(item.id) } })}
-            style={[styles.row, { borderColor: colors.border }]}
+            onPress={() =>
+              split
+                ? setSelected(item.id)
+                : router.push({ pathname: '/check/[id]', params: { id: String(item.id) } })
+            }
+            style={[styles.row, { borderColor: colors.border }, split && item.id === shown && { backgroundColor: colors.card }]}
             accessibilityRole="button"
           >
             <Text style={[styles.id, { color: colors.muted }]}>#{item.id}</Text>
@@ -70,11 +94,38 @@ export default function QueueScreen() {
           </Pressable>
         )}
       />
+  );
+
+  if (!split) return (<>{header}{queue}</>);
+
+  return (
+    <>
+      {header}
+      <View style={styles.split}>
+        <View style={[styles.splitList, { borderColor: colors.border }]}>{queue}</View>
+        <View style={styles.splitPane}>
+          {shown === null ? (
+            <Text style={[styles.empty, { color: colors.muted }]}>All caught up.</Text>
+          ) : (
+            <CheckPane
+              key={shown}
+              id={shown}
+              leaveLabel="Next check"
+              onDone={() => setSelected(nextAfter(tasks, shown) ?? 'none')}
+            />
+          )}
+        </View>
+      </View>
     </>
   );
 }
 
 const styles = StyleSheet.create({
+  split: { flex: 1, flexDirection: 'row' },
+  splitList: { width: 340, borderRightWidth: StyleSheet.hairlineWidth },
+  splitPane: { flex: 1 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  pill: { fontSize: 12, fontWeight: '600', borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
   banner: { margin: 16, marginBottom: 0, padding: 10, borderWidth: 1, borderRadius: 8, fontSize: 14 },
   header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, fontSize: 13 },
   empty: { padding: 32, textAlign: 'center', fontSize: 15 },

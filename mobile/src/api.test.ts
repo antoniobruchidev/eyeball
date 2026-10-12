@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, isApiError, listTasks, setVerdict } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, roleOf, setVerdict } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok' };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -162,5 +162,25 @@ describe('describeError', () => {
   it('falls back for unknown errors', () => {
     expect(describeError(new Error('x'))).toBe('Something went wrong');
     expect(describeError(new ApiError('server', 'nope'))).toBe('nope');
+  });
+});
+
+describe('getConfig', () => {
+  it('reads /api/config with the cookie', async () => {
+    fetchMock.mockResolvedValue(respond(200, JSON.stringify({ role: 'tester' }), 'http://10.0.0.2:7317/api/config'));
+    expect(await getConfig(conn)).toEqual({ role: 'tester' });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/config');
+    expect(init.headers.cookie).toBe('eyeball_remote=tok');
+  });
+});
+
+describe('roleOf', () => {
+  it('is tester only when the server says so', () => {
+    expect(roleOf({ role: 'tester' })).toBe('tester');
+    expect(roleOf({ role: 'owner' })).toBe('owner');
+    expect(roleOf({})).toBe('owner'); // an older server
+    expect(roleOf(null)).toBe('owner');
+    expect(roleOf({ role: 42 })).toBe('owner');
   });
 });

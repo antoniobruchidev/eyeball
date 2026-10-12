@@ -1,9 +1,9 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { describeError, isApiError, listTasks, type TaskList } from './api';
+import { describeError, getConfig, isApiError, listTasks, roleOf, type TaskList } from './api';
 import { loadConnection, saveConnection } from './connection';
 import { startPolling } from './polling';
-import type { Connection } from './types';
+import type { Connection, Role } from './types';
 
 interface QueueState {
   ready: boolean;
@@ -11,6 +11,7 @@ interface QueueState {
   list: TaskList | null;
   error: string | null;
   rejected: boolean;
+  role: Role;
   refresh: () => Promise<void>;
   adopt: (conn: Connection, list: TaskList) => Promise<void>;
   markRejected: () => void;
@@ -26,6 +27,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [list, setList] = useState<TaskList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rejected, setRejected] = useState(false);
+  const [role, setRole] = useState<Role>('owner');
   const current = useRef<Connection | null>(null);
   const inFlight = useRef(false);
 
@@ -62,6 +64,17 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     return startPolling(refresh, POLL_MS, AppState);
   }, [conn, refresh]);
 
+  // Once per connection: the token's role does not change while it is held.
+  useEffect(() => {
+    setRole('owner');
+    if (!conn) return;
+    let live = true;
+    getConfig(conn)
+      .then((c) => { if (live && current.current === conn) setRole(roleOf(c)); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [conn]);
+
   const adopt = useCallback(async (next: Connection, nextList: TaskList) => {
     await saveConnection(next);
     current.current = next;
@@ -74,8 +87,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const markRejected = useCallback(() => setRejected(true), []);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, refresh, adopt, markRejected }),
-    [ready, conn, list, error, rejected, refresh, adopt, markRejected],
+    () => ({ ready, conn, list, error, rejected, role, refresh, adopt, markRejected }),
+    [ready, conn, list, error, rejected, role, refresh, adopt, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;

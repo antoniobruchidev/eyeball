@@ -23,7 +23,7 @@ function service(over: Partial<Service> = {}): Service {
     name: 'web', start: [step('npm run dev')], stop: [], cwd: '.', cwd_abs: '/repo',
     url: 'http://localhost:3000',
     state: 'down', ours: false, pid: null, started_at: null, exit_code: null,
-    phase: null, step: null, failure: null,
+    phase: null, step: null, failure: null, has_logs: true,
     ...over,
   }
 }
@@ -35,6 +35,12 @@ function markup(s: Service): string {
 }
 
 describe('ServicesStrip', () => {
+  it('says there is no log, and renders no log pane, when has_logs is false', () => {
+    const html = markup(service({ has_logs: false }))
+    expect(html).toContain('No log for this service.')
+    expect(html).not.toContain('<pre')
+  })
+
   it('hands a service it did not start back to the human, with no button at all', () => {
     // There is nothing eyeball can do here and nothing to copy — `stop` is
     // empty. The row used to carry a button labelled `Copy stop command`
@@ -225,5 +231,18 @@ describe('ServicesStrip env modal', () => {
     expect(away).toContain('Bring it back')
     expect(away).not.toContain('Detach')
     expect(away).not.toContain('loading')
+  })
+
+  it('offers no start/stop, no env editor and no process facts when read-only', () => {
+    const html = renderToStaticMarkup(
+      <ServicesStrip services={[service({ ours: true, pid: 9, state: 'up' })]}
+        error={null} onChanged={() => {}} readOnly />,
+    )
+    expect(html).not.toContain('service-toggle')
+    expect(html).not.toContain('Edit .env')
+    expect(html).not.toContain(HAND_OFF_NOTE)
+    expect(html).not.toContain('started by')
+    expect(html).not.toContain('>pid<')
+    expect(html).toContain('service-log')
   })
 })

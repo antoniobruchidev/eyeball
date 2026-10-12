@@ -169,3 +169,21 @@ def test_404_response_carries_the_security_headers_too(client):
     assert "connect-src 'none'" in r.headers["content-security-policy"]
     assert "form-action 'none'" in r.headers["content-security-policy"]
     assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_preview_app_lets_a_tester_cookie_through_and_redirects_a_wrong_one(eyeball_dir):
+    from eyeball import remoteauth
+
+    app = preview_app.create_preview_app(
+        eyeball_dir, dashboard_port=7317,
+        remote_token="owner-tok", tester_token="tester-tok",
+    )
+    tester = TestClient(app, follow_redirects=False)
+    tester.cookies.set(remoteauth.COOKIE, "tester-tok")
+    assert tester.get("/tasks/999/1").status_code == 404
+
+    wrong = TestClient(app, follow_redirects=False)
+    wrong.cookies.set(remoteauth.COOKIE, "nope")
+    response = wrong.get("/tasks/999/1")
+    assert response.status_code in (302, 303, 307)
+    assert "/login" in response.headers["location"]

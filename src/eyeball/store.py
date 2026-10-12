@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 5
 
 _PREVIEWS_TABLE = """
 CREATE TABLE IF NOT EXISTS previews (
@@ -180,6 +180,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
             for statement in _SCREENING_TABLES.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+        if version < 5:
+            # 4 was stamped by a retracted schema (screener_instructions),
+            # so databases at 4 arrive here too; the column check makes
+            # this idempotent for both.
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "verdict_by" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN verdict_by TEXT")
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -322,6 +329,10 @@ def _like_prefix(prefix: str) -> str:
 
 
 HUMAN = "human"
+# A person on the restricted tester token. Still a human — the structural
+# bar is against agents — but recorded apart so the owner can tell whose
+# sign-off a verdict is.
+TESTER = "tester"
 
 
 def _refuse_if_being_screened(conn: sqlite3.Connection, task_id: int) -> None:
@@ -368,7 +379,7 @@ def set_verdict(
     An unknown version is refused rather than falling back to the latest: a
     stale client should fail loudly, not record a quiet lie.
     """
-    if actor != HUMAN:
+    if actor not in (HUMAN, TESTER):
         raise PermissionDenied(
             "only a human can record an eyeball verdict; "
             "agents may call reopen_task or archive_task"
@@ -418,8 +429,8 @@ def set_verdict(
         now = _now()
         conn.execute(
             "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = ?, "
-            "verdict_preview_id = ? WHERE id = ?",
-            (new_status, new_note, now, now, verdict_preview_id, task_id),
+            "verdict_preview_id = ?, verdict_by = ? WHERE id = ?",
+            (new_status, new_note, now, now, verdict_preview_id, actor, task_id),
         )
         result = get_task(conn, task_id)
     return result
@@ -457,8 +468,8 @@ def reopen_task(
 
         note = _append_note(current["note"], f"reopened: {reason}")
         conn.execute(
-            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = NULL "
-            "WHERE id = ?",
+            "UPDATE tasks SET status = ?, note = ?, updated_at = ?, resolved_at = NULL, "
+            "verdict_by = NULL WHERE id = ?",
             (PENDING, note, _now(), task_id),
         )
         if html is not None:

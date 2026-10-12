@@ -11,11 +11,15 @@ stream and the nosniff middleware already documents that lesson.
 The token file lives in the repo, readable by any local agent — which
 grants it nothing new; a local agent can already curl loopback with the
 header. The token's threat model is the network, not the machine.
+
+A second, optional tester token resolves to a restricted role; see
+`tester_may`.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -23,6 +27,14 @@ from urllib.parse import parse_qs
 COOKIE = "eyeball_remote"
 LOGIN_PATH = "/login"
 MAX_LOGIN_BODY = 4096
+TESTER_TOKEN_FILE = "tester_token"
+
+OWNER = "owner"
+TESTER = "tester"
+# A dedicated scope key, not scope["state"]: that dict is seeded from
+# lifespan state and is not this layer's to write into.
+ROLE_KEY = "eyeball_role"
+TESTER_REFUSAL = b"not available with the tester token"
 
 _LOGIN_PAGE = b"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Eyeball login</title>
@@ -35,8 +47,8 @@ input{font:inherit;padding:6px 10px}</style></head>
 """
 
 
-def load_or_create_token(eyeball_dir: Path) -> str:
-    path = Path(eyeball_dir) / "remote_token"
+def load_or_create_token(eyeball_dir: Path, filename: str = "remote_token") -> str:
+    path = Path(eyeball_dir) / filename
     try:
         token = path.read_text(encoding="utf-8").strip()
         if token:
@@ -86,18 +98,84 @@ def _set_cookie_headers(token: str) -> list:
     return [(b"location", b"/"), (b"set-cookie", cookie)]
 
 
+def role_of(scope) -> str:
+    """Who this request is. Absent means no lock is installed (a loopback
+    bind) or the client is loopback — both of which are the owner."""
+    return scope.get(ROLE_KEY, OWNER)
+
+
+# Everything a tester may reach under /api, as (method, fullmatch). Deny by
+# default: a route added later is closed to testers until it is listed
+# here, and tests/test_tester_access.py fails until it is classified.
+_TESTER_API = tuple((method, re.compile(pattern)) for method, pattern in (
+    ("GET", r"/api/tasks"),
+    ("GET", r"/api/tasks/\d+/preview/\d+"),
+    ("POST", r"/api/tasks/\d+/verdict"),
+    ("GET", r"/api/config"),
+    ("GET", r"/api/events"),
+    ("GET", r"/api/screener"),
+    ("GET", r"/api/docs"),
+    ("GET", r"/api/screenings/\d+/shot/[^/]+"),
+    ("GET", r"/api/services"),
+    ("GET", r"/api/services/[^/]+/logs"),
+))
+# Outside /api a tester may GET pages and assets — except FastAPI's own
+# schema and docs, which list every owner route by name.
+# DOTALL because `.` skips "\n" and Starlette's route regexes end in `$`,
+# which matches before a trailing newline: "/api/x\n" must not slip past
+# this fullmatch yet still reach the owner route.
+_NEVER_FOR_TESTER = re.compile(
+    r"/api(/.*)?|/docs(/.*)?|/redoc(/.*)?|/openapi\.json", re.DOTALL
+)
+# Control characters never belong in a path a tester may use; refusing them
+# up front also covers the `[^/]+` segments in _TESTER_API.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def tester_may(method: str | None, path: str) -> bool:
+    """Whether the tester token opens this request. A websocket has no
+    method, so it never matches: the terminal is the one websocket there
+    is, and a tester never gets it."""
+    if _CONTROL_CHARS.search(path):
+        return False
+    if method == "HEAD":
+        method = "GET"
+    for allowed, pattern in _TESTER_API:
+        if method == allowed and pattern.fullmatch(path):
+            return True
+    return method == "GET" and not _NEVER_FOR_TESTER.fullmatch(path)
+
+
 class RemoteAuthMiddleware:
-    def __init__(self, app, token: str):
+    def __init__(self, app, token: str, tester_token: str | None = None):
         if not token:
             raise ValueError("RemoteAuthMiddleware requires a non-empty token")
+        if tester_token is not None and (not tester_token or tester_token == token):
+            # Equal tokens would make every owner a tester or the reverse,
+            # depending on which comparison ran first.
+            raise ValueError("the tester token must be non-empty and differ from the owner token")
         self.app = app
         self.token = token
+        self.tester_token = tester_token
         # Precomputed once: every comparison against supplied credentials
         # (cookie, login query, login form) happens in bytes, never str —
         # `secrets.compare_digest` raises TypeError on a str argument that
         # is not pure ASCII, and a remote client controls all three of
         # those inputs.
         self._token_bytes = token.encode()
+        self._tester_bytes = tester_token.encode() if tester_token else None
+
+    def _role_for(self, supplied: bytes) -> str | None:
+        """The role these credential bytes carry, or None. The owner wins."""
+        if not supplied:
+            return None
+        if secrets.compare_digest(supplied, self._token_bytes):
+            return OWNER
+        if self._tester_bytes is not None and secrets.compare_digest(
+            supplied, self._tester_bytes
+        ):
+            return TESTER
+        return None
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
@@ -105,6 +183,7 @@ class RemoteAuthMiddleware:
             return
         client = scope.get("client")
         if client and client[0] in ("127.0.0.1", "::1"):
+            scope[ROLE_KEY] = OWNER
             await self.app(scope, receive, send)
             return
         # http-only, and ahead of the cookie check, exactly where the
@@ -120,7 +199,17 @@ class RemoteAuthMiddleware:
         if scope["type"] == "http" and scope.get("path") == LOGIN_PATH:
             await self._login(scope, receive, send)
             return
-        if secrets.compare_digest(_cookie_value(scope), self._token_bytes):
+        role = self._role_for(_cookie_value(scope))
+        if role == TESTER and not tester_may(scope.get("method"), scope.get("path", "")):
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                await _respond(send, 403,
+                               [(b"content-type", b"text/plain; charset=utf-8")],
+                               TESTER_REFUSAL)
+            return
+        if role is not None:
+            scope[ROLE_KEY] = role
             await self.app(scope, receive, send)
             return
         if scope["type"] == "websocket":
@@ -175,8 +264,10 @@ class RemoteAuthMiddleware:
                     break
             form = parse_qs(body)
             supplied = (form.get(b"token") or [b""])[0]
-        if supplied and secrets.compare_digest(supplied, self._token_bytes):
-            await _respond(send, 303, _set_cookie_headers(self.token))
+        role = self._role_for(supplied)
+        if role is not None:
+            token = self.token if role == OWNER else self.tester_token
+            await _respond(send, 303, _set_cookie_headers(token))
         else:
             await _respond(send, 403,
                            [(b"content-type", b"text/plain; charset=utf-8")],

@@ -71,4 +71,22 @@ describe('VerdictPanel', () => {
     act(() => handle.current!.pass())
     expect(onVerdict).toHaveBeenCalledWith('pass', 'a bit tight')
   })
+
+  it('hides archive when it may not archive', () => {
+    render(
+      <VerdictPanel task={mk()} onVerdict={vi.fn(async () => {})} onArchive={async () => {}}
+        noteRef={createRef<HTMLTextAreaElement>()} canArchive={false} />,
+    )
+    expect(screen.queryByText(/archive/i)).toBeNull()
+  })
+
+  it('says when the verdict was a tester\u2019s', () => {
+    renderPanel(mk({ status: 'passed', verdict_by: 'tester' }))
+    expect(screen.getByText('Verdict by a tester')).toBeTruthy()
+  })
+
+  it('says nothing for a human verdict', () => {
+    renderPanel(mk({ status: 'passed', verdict_by: 'human' }))
+    expect(screen.queryByText('Verdict by a tester')).toBeNull()
+  })
 })

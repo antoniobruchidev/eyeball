@@ -33,6 +33,21 @@ function render(tasks: Task[]) {
 }
 
 describe('QueueRail', () => {
+  it('renders no selection checkboxes without a screener, and does with one', () => {
+    for (const [screener, expected] of [[null, 0], [IDLE, 3]] as const) {
+      const view = rtlRender(
+        <QueueRail
+          tasks={[task()]} counts={counts} selectedId={null} onSelect={() => {}}
+          screener={screener} onScreen={() => {}}
+        />,
+      )
+      fireEvent.click(view.container.querySelector('.page-head')!)
+      expect(view.container.textContent).toContain('Cart badge')
+      expect(view.container.querySelectorAll('input[type="checkbox"]').length).toBe(expected)
+      view.unmount()
+    }
+  })
+
   it('marks a preview row with a badge', () => {
     expect(render([preview()])).toContain('>preview<')
   })

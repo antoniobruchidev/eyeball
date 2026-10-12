@@ -1,5 +1,21 @@
 import type { Service } from '../types'
 
+/** What /api/services sends: a whole row to the owner, a status light to a tester. */
+export type ServerService =
+  | (Omit<Service, 'has_logs'> & { has_logs?: boolean })
+  | Pick<Service, 'name' | 'url' | 'state' | 'has_logs'>
+
+/** A tester's row filled out to a Service with nothing to act on, so the
+ *  strip renders one shape. The server omits the rest on purpose. */
+export function fromServer(raw: ServerService): Service {
+  return {
+    start: [], stop: [], cwd: '', cwd_abs: '', ours: false, pid: null,
+    started_at: null, exit_code: null, phase: null, step: null, failure: null,
+    has_logs: true,
+    ...raw,
+  } as Service
+}
+
 export type ToggleAction = 'start' | 'stop' | 'none'
 
 /** What the one button on a service row should do — or `none`, when the

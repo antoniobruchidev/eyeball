@@ -1,9 +1,20 @@
 import { Stack } from 'expo-router';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
+import { Dimensions } from 'react-native';
+import { isPhone } from '@/layout';
 import { QueueProvider } from '@/QueueContext';
 import { useColors } from '@/theme';
 
 export default function RootLayout() {
+  // Tablets rotate freely; phones keep the portrait layout they were built for.
+  useEffect(() => {
+    const { width, height } = Dimensions.get('screen');
+    if (isPhone(width, height)) {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    }
+  }, []);
   const colors = useColors();
   return (
     <QueueProvider>

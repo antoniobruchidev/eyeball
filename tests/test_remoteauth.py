@@ -3,7 +3,7 @@ import os
 import stat
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -401,3 +401,189 @@ def test_remote_websocket_with_the_cookie_is_allowed():
         client.cookies.set(remoteauth.COOKIE, "sekret")
         with client.websocket_connect("/api/terminal/ws") as socket:
             assert socket.receive_text() == "open"
+
+
+# ---- tester role ------------------------------------------------------
+
+def _roles_app():
+    inner = FastAPI()
+    seen = {}
+
+    @inner.get("/api/tasks")
+    def tasks(request: Request):
+        seen["role"] = remoteauth.role_of(request.scope)
+        return {"ok": True}
+
+    @inner.post("/api/tasks/{task_id}/verdict")
+    def verdict(task_id: int):
+        return {"ok": True}
+
+    @inner.get("/api/services/{name}/env")
+    def env(name: str):
+        return {"secret": "x"}
+
+    @inner.get("/api/config")
+    def config_route():
+        return {"ok": True}
+
+    @inner.get("/")
+    def index():
+        return {"home": True}
+
+    @inner.websocket("/api/terminal/ws")
+    async def socket(websocket: WebSocket):
+        await websocket.accept()
+        await websocket.send_text("open")
+        await websocket.close()
+
+    inner.add_middleware(
+        remoteauth.RemoteAuthMiddleware, token="owner-tok", tester_token="tester-tok"
+    )
+    return inner, seen
+
+
+def _as(cookie, **kw):
+    app, seen = _roles_app()
+    client = TestClient(app, follow_redirects=False, **kw)
+    client.cookies.set(remoteauth.COOKIE, cookie)
+    return client, seen
+
+
+def test_tester_token_file_is_separate_and_0600(eyeball_dir):
+    owner = remoteauth.load_or_create_token(eyeball_dir)
+    tester = remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
+    assert owner != tester
+    path = eyeball_dir / "tester_token"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert remoteauth.load_or_create_token(eyeball_dir, "tester_token") == tester
+
+
+def test_middleware_refuses_a_tester_token_equal_to_the_owner_token():
+    with pytest.raises(ValueError):
+        remoteauth.RemoteAuthMiddleware(FastAPI(), token="same", tester_token="same")
+
+
+def test_owner_cookie_resolves_owner():
+    client, seen = _as("owner-tok")
+    assert client.get("/api/tasks").status_code == 200
+    assert seen["role"] == "owner"
+
+
+def test_tester_cookie_resolves_tester():
+    client, seen = _as("tester-tok")
+    assert client.get("/api/tasks").status_code == 200
+    assert seen["role"] == "tester"
+
+
+def test_loopback_is_owner_even_with_a_tester_cookie():
+    client, seen = _as("tester-tok", client=("127.0.0.1", 999))
+    assert client.get("/api/tasks").status_code == 200
+    assert seen["role"] == "owner"
+
+
+def test_tester_may_verdict_but_not_read_env():
+    client, _ = _as("tester-tok")
+    assert client.post("/api/tasks/1/verdict").status_code == 200
+    r = client.get("/api/services/web/env")
+    assert r.status_code == 403
+    assert r.text == "not available with the tester token"
+
+
+def test_tester_head_on_a_refused_route_is_refused():
+    client, _ = _as("tester-tok")
+    assert client.head("/api/services/web/env").status_code == 403
+
+
+def test_tester_trailing_slash_is_refused():
+    client, _ = _as("tester-tok")
+    assert client.get("/api/config/").status_code == 403
+
+
+def test_tester_gets_static_pages_but_not_openapi():
+    client, _ = _as("tester-tok")
+    assert client.get("/").status_code == 200
+    for path in ("/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"):
+        assert client.get(path).status_code == 403, path
+
+
+def test_tester_websocket_is_closed_1008():
+    client, _ = _as("tester-tok", client=("10.0.0.9", 5555))
+    with pytest.raises(WebSocketDisconnect) as caught:
+        with client.websocket_connect("/api/terminal/ws"):
+            pass
+    assert caught.value.code == 1008
+
+
+def test_owner_websocket_still_opens():
+    client, _ = _as("owner-tok", client=("10.0.0.9", 5555))
+    with client.websocket_connect("/api/terminal/ws") as socket:
+        assert socket.receive_text() == "open"
+
+
+def test_login_with_the_tester_token_sets_the_tester_cookie():
+    app, _ = _roles_app()
+    client = TestClient(app, follow_redirects=False)
+    r = client.get("/login", params={"token": "tester-tok"})
+    assert r.status_code == 303
+    assert "eyeball_remote=tester-tok" in r.headers["set-cookie"]
+
+
+def test_login_form_with_the_tester_token():
+    app, _ = _roles_app()
+    client = TestClient(app, follow_redirects=False)
+    r = client.post("/login", data={"token": "tester-tok"})
+    assert r.status_code == 303
+    assert "eyeball_remote=tester-tok" in r.headers["set-cookie"]
+
+
+def test_without_a_tester_token_the_tester_cookie_is_just_wrong():
+    client = TestClient(_app(token="owner-tok"), follow_redirects=False)
+    client.cookies.set(remoteauth.COOKIE, "tester-tok")
+    assert client.get("/api/thing").status_code == 303
+
+
+@pytest.mark.parametrize("method,path,ok", [
+    ("GET", "/", True),
+    ("GET", "/assets/index-abc.js", True),
+    ("HEAD", "/", True),
+    ("GET", "/api/tasks", True),
+    ("GET", "/api/tasks/3/preview/2", True),
+    ("POST", "/api/tasks/3/verdict", True),
+    ("GET", "/api/config", True),
+    ("GET", "/api/events", True),
+    ("GET", "/api/screener", True),
+    ("GET", "/api/docs", True),
+    ("GET", "/api/screenings/4/shot/a.png", True),
+    ("GET", "/api/services", True),
+    ("GET", "/api/services/web/logs", True),
+    ("PUT", "/api/config", False),
+    ("POST", "/api/tasks/3/archive", False),
+    ("POST", "/api/screenings", False),
+    ("POST", "/api/services/web/start", False),
+    ("POST", "/api/services/web/stop", False),
+    ("GET", "/api/services/web/env", False),
+    ("GET", "/api/services/web/logs/../env", False),
+    ("DELETE", "/api/services/web/env/KEY", False),
+    ("GET", "/api/terminal/sessions", False),
+    ("POST", "/api/terminal/sessions", False),
+    ("GET", "/api/anything-new", False),
+    ("POST", "/", False),
+    ("GET", "/openapi.json", False),
+    (None, "/api/terminal/ws", False),
+    ("GET", "/api/services/web/env\n", False),
+    ("GET", "/api/config\n", False),
+    ("GET", "/api/tasks\n", False),
+    ("GET", "/\x00", False),
+])
+def test_tester_may(method, path, ok):
+    assert remoteauth.tester_may(method, path) is ok
+
+
+def test_tester_trailing_newline_path_is_refused():
+    client, _ = _as("tester-tok")
+    assert client.get("/api/services/web/env%0A").status_code == 403
+
+
+def test_tester_double_slash_path_is_not_served():
+    client, _ = _as("tester-tok")
+    assert client.get("//api/services/web/env").status_code != 200
