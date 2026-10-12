@@ -5,12 +5,12 @@
     "owner": "antoniobruchidevs-team",
     "scheme": "eyeball",
     "version": "0.1.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.timesxave.eyeball",
-      "supportsTablet": false,
+      "supportsTablet": true,
       "appleTeamId": "3GU4WFPCT2",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
