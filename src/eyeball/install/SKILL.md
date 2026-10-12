@@ -336,7 +336,7 @@ thing being checked. A new task loses it.
 |---|---|
 | `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, paid?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
 | `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
-| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?)` | No args: failed then pending. |
+| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, paid?)` | No args: failed then pending. role is an exact match; role-less tasks are not included. |
 | `get_eyeball(id)` | Read one task in full, including its preview history. |
 | `reopen_eyeball(id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
 | `update_eyeball(id, ...)` | Fix a badly-worded task. Cannot touch status. |

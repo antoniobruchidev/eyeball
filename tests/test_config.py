@@ -95,3 +95,23 @@ def test_load_turns_a_malformed_roles_off(tmp_path, stored):
 def test_loaded_roles_are_a_fresh_list(tmp_path):
     config.load(tmp_path)["roles"].append("leak")
     assert config.load(tmp_path)["roles"] == []
+
+
+def test_save_without_roles_keeps_a_malformed_hand_edit(tmp_path):
+    import json
+
+    (tmp_path / "config.json").write_text(json.dumps({"roles": ["a", "A"]}))
+    assert config.load(tmp_path)["roles"] == []
+    config.save(tmp_path, {"base_url": "http://x"})
+    stored = json.loads((tmp_path / "config.json").read_text())
+    assert stored["roles"] == ["a", "A"]
+    assert config.load(tmp_path)["roles"] == []
+
+
+def test_load_warns_when_it_drops_malformed_roles(tmp_path, caplog):
+    import json
+
+    (tmp_path / "config.json").write_text(json.dumps({"roles": ["a", "A"]}))
+    with caplog.at_level("WARNING"):
+        config.load(tmp_path)
+    assert "roles" in caplog.text

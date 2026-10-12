@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
 
 from fastmcp import FastMCP
+from pydantic import Strict
 
 from . import config, gitctx, store
 from .errors import ValidationError
@@ -49,8 +51,8 @@ def _declared_role(start: Path, role: object) -> str | None:
     declared = config.load(config.require_dir(start))["roles"]
     if not declared:
         raise ValidationError(
-            'this project declares no roles — add "roles" to '
-            ".eyeball/config.json first"
+            "this project declares no roles — propose the list to the "
+            'human, then add "roles" to .eyeball/config.json'
         )
     wanted = role.strip().casefold()
     for name in declared:
@@ -104,6 +106,15 @@ def list_eyeballs(
     role: str | None = None,
     paid: bool | None = None,
 ) -> list[dict]:
+    if isinstance(role, str):
+        role = role.strip()
+        wanted = role.casefold()
+        # List by the declared spelling when there is one; an undeclared
+        # (since removed) role still lists as typed. Never raises here.
+        for name in config.load(config.require_dir(start))["roles"]:
+            if name.casefold() == wanted:
+                role = name
+                break
     with _open(start) as conn:
         return store.list_tasks(
             conn,
@@ -172,7 +183,7 @@ def build_server(start: Path) -> FastMCP:
         files: list[str] | None = None,
         html: str | None = None,
         role: str | None = None,
-        paid: bool = False,
+        paid: Annotated[bool, Strict()] = False,
     ) -> dict:
         """File a visual-verification task for the human to eyeball in a browser.
 
@@ -210,7 +221,7 @@ def build_server(start: Path) -> FastMCP:
         path_prefix: str | None = None,
         file_prefix: str | None = None,
         role: str | None = None,
-        paid: bool | None = None,
+        paid: Annotated[bool, Strict()] | None = None,
     ) -> list[dict]:
         """List eyeball tasks. With no arguments: failed first, then pending.
 
@@ -255,7 +266,7 @@ def build_server(start: Path) -> FastMCP:
         priority: str | None = None,
         files: list[str] | None = None,
         role: str | None = None,
-        paid: bool | None = None,
+        paid: Annotated[bool, Strict()] | None = None,
     ) -> dict:
         """Edit a task's descriptive fields. Cannot change status or notes.
 

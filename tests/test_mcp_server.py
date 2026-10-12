@@ -221,3 +221,39 @@ def test_role_and_paid_are_parameters_of_the_exposed_tools():
     for name in ("create_eyeball", "update_eyeball", "list_eyeballs"):
         for param in ("role", "paid"):
             assert param in tools[name].parameters["properties"], (name, param)
+
+
+def test_list_canonicalises_the_role_filter_but_still_lists_undeclared(tools):
+    impls, project = tools
+    _declare(project, ["admin"])
+    impls["create_eyeball"](project, "t", "/x", "look", role="admin")
+    with mcp_server._open(project) as conn:
+        store.create_task(conn, title="o", path="/o", what_to_check="w", role="old")
+    assert len(impls["list_eyeballs"](project, role="Admin ")) == 1
+    found = impls["list_eyeballs"](project, role="old")
+    assert [t["title"] for t in found] == ["o"]
+
+
+def _call(project, name, args):
+    import asyncio
+
+    from fastmcp import Client
+
+    async def go():
+        async with Client(mcp_server.build_server(project)) as c:
+            return await c.call_tool(name, args)
+
+    return asyncio.run(go())
+
+
+def test_paid_is_strict_through_the_real_mcp_path(project):
+    base = {"title": "t", "path": "/x", "what_to_check": "look"}
+    for bad in ("true", 1):
+        with pytest.raises(Exception):
+            _call(project, "create_eyeball", {**base, "paid": bad})
+    with mcp_server._open(project) as conn:
+        assert not store.list_tasks(conn)
+    _call(project, "create_eyeball", {**base, "paid": True})
+    with mcp_server._open(project) as conn:
+        tasks = store.list_tasks(conn)
+    assert len(tasks) == 1 and tasks[0]["paid"] is True
