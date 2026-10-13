@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import socket
 import sys
 from pathlib import Path
@@ -212,6 +213,37 @@ def _command_reference(
     return f"eyeball {name} — {summary}\n" + "\n".join(
         ("  " + line) if line else line for line in body.splitlines()
     )
+
+
+# Tailscale's CGNAT range, and the MagicDNS resolver every tailnet node has.
+_TAILNET = ipaddress.ip_network("100.64.0.0/10")
+_TAILSCALE_DNS = "100.100.100.100"
+
+
+def _shown_host(host: str, allowed_hosts: list[str]) -> str:
+    """The host to print in serve's URLs: see the comment at its call."""
+    if host not in ("0.0.0.0", "::", "[::]"):
+        return host
+    if allowed_hosts:
+        return allowed_hosts[0]
+    return _tailnet_address() or host
+
+
+def _tailnet_address() -> str | None:
+    """This machine's Tailscale IPv4 address, or None without Tailscale.
+
+    Asks the routing table which local address would reach Tailscale's own
+    resolver: a UDP connect picks a source address and sends nothing.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((_TAILSCALE_DNS, 53))
+        address = sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    return address if ipaddress.ip_address(address) in _TAILNET else None
 
 
 def _is_loopback(host: str) -> bool:
@@ -555,9 +587,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # Only substituted for a wildcard bind. A specific `--host` is an
     # address the human chose and can dial, and replacing it with a name
     # would be us second-guessing them.
-    shown_host = args.host
-    if allowed_hosts and args.host in ("0.0.0.0", "::", "[::]"):
-        shown_host = allowed_hosts[0]
+    #
+    # Without a name, a Tailscale address is the next best thing: it is the
+    # one address a phone on the tailnet can dial, and an IP works in every
+    # client, including older iOS builds of the app that refuse names.
+    shown_host = _shown_host(args.host, allowed_hosts)
 
     print(f"Eyeball dashboard on http://{shown_host}:{port}")
     print(f"Previews served on   http://{shown_host}:{preview_port}")

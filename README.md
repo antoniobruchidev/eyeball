@@ -335,7 +335,8 @@ remote login:        http://0.0.0.0:7317/login?token=…
 
 Reach those from the tailnet (or tunnel) address instead of `0.0.0.0`
 itself — `0.0.0.0` means "every interface this machine has," not an
-address anything else can dial.
+address anything else can dial. When the machine is on Tailscale, serve
+prints its `100.x.y.z` tailnet address in place of `0.0.0.0` for you.
 
 Pass `--allowed-host` (see [The terminal](#the-terminal)) and the URLs are
 printed with that name in place of `0.0.0.0`, which saves rewriting them by
@@ -462,8 +463,10 @@ To connect it:
    back to another one), and the token from `.eyeball/remote_token`.
 
 The app talks plain HTTP, so the token crosses the LAN unencrypted. Use it
-on a network you trust. On iOS, enter an IP address or a `.local` name; a
-fully-qualified hostname is blocked by App Transport Security.
+on a network you trust, or over Tailscale, which encrypts it. On iOS any
+address works: an IP, a `.local` name, or a tailnet name such as
+`yourbox.tailnet.ts.net` (builds before 2026-10-13 accepted only an IP or
+a `.local` name on the LAN).
 
 On a tablet (window 768pt or wider) the queue and the check sit side by side,
 and a verdict moves on to the next check. Phones stay portrait. The tester

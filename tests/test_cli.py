@@ -1202,3 +1202,34 @@ def test_login_lines_include_the_probe_line():
         "remote login:        http://box:7317/login?token=own",
         "probe login:         http://box:7317/login?token=p",
     ]
+
+
+def test_a_wildcard_bind_prints_the_tailnet_address(monkeypatch):
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.101.102.103")
+    assert cli._shown_host("0.0.0.0", []) == "100.101.102.103"
+
+
+def test_an_allowed_host_still_wins_over_the_tailnet_address(monkeypatch):
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.101.102.103")
+    assert cli._shown_host("0.0.0.0", ["box.tailnet.ts.net"]) == "box.tailnet.ts.net"
+
+
+def test_without_tailscale_a_wildcard_bind_prints_as_given(monkeypatch):
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
+    assert cli._shown_host("0.0.0.0", []) == "0.0.0.0"
+
+
+def test_a_specific_host_is_printed_as_given(monkeypatch):
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.101.102.103")
+    assert cli._shown_host("192.168.1.82", []) == "192.168.1.82"
+
+
+def test_a_non_tailnet_route_is_not_reported_as_tailscale(monkeypatch):
+    class FakeSocket:
+        def __init__(self, *a): pass
+        def connect(self, addr): pass
+        def getsockname(self): return ("192.168.1.82", 40000)
+        def close(self): pass
+
+    monkeypatch.setattr(cli.socket, "socket", FakeSocket)
+    assert cli._tailnet_address() is None
