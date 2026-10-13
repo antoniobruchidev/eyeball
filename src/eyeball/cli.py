@@ -8,14 +8,110 @@ from pathlib import Path
 from . import config, digest as digest_mod, store
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="eyeball")
-    sub = parser.add_subparsers(dest="command", required=True)
+_RAW = argparse.RawDescriptionHelpFormatter
 
-    serve = sub.add_parser("serve", help="run the dashboard web server")
-    serve.add_argument("--port", type=int, default=None)
-    serve.add_argument("--preview-port", type=int, default=None)
-    serve.add_argument("--host", default="127.0.0.1")
+_TOP_DESCRIPTION = """\
+Eyeball is a review queue for the things an AI agent changed but cannot
+see. Agents file checks through the MCP server; you clear them in the
+dashboard, a browser page served by `eyeball serve`.
+
+Run `eyeball <command> --help` for that command's options and examples."""
+
+_TOP_EPILOG = """\
+typical use:
+  eyeball init                                 once per repository
+  eyeball serve                                local dashboard on http://127.0.0.1:7317
+  eyeball serve --host 0.0.0.0 --tester        share with a tester over Tailscale"""
+
+_SERVE_DESCRIPTION = """\
+Run the dashboard (default port 7317) and the preview server (the port
+after it) for the repository containing the current directory.
+
+Ports come from "port" and "preview_port" in .eyeball/config.json. Give
+each repository its own pair so dashboards never collide. If the
+configured pair is busy, serve moves to a spare pair (57317/57318,
+57327/57328, ...) and says so; it never moves when the ports were given
+with --port / --preview-port, or when --tester or --probe is on, because
+then someone else depends on that exact port.
+
+On loopback (the default --host) no login is needed. Any other --host
+turns on a token: serve prints a "remote login" URL, and only requests
+carrying it are let in. Requests from this machine are always the owner."""
+
+_SERVE_EPILOG = """\
+examples:
+  eyeball serve
+      local only, opens the dashboard window
+  eyeball serve --host 0.0.0.0
+      reachable over Tailscale/WireGuard; prints the owner login URL
+  eyeball serve --host 0.0.0.0 --tester --probe
+      also prints tester and probe login URLs to hand out
+  eyeball serve --host 0.0.0.0 --terminal --allowed-host box.tailnet.ts.net
+      adds a shell window; restrict the port with a tailnet ACL
+
+tokens live in .eyeball/remote_token, tester_token and probe_token
+(mode 0600). Delete one and restart serve to rotate it."""
+
+_MCP_DESCRIPTION = """\
+Run the MCP server on stdin/stdout. You do not normally start this by
+hand: `eyeball init` registers it in .mcp.json, and Claude Code launches
+it so agents can file, list, reopen and archive checks."""
+
+_DIGEST_DESCRIPTION = """\
+Print the failed checks, then the pending ones, for this repository.
+Prints nothing outside an eyeball repository, and always exits 0, so a
+broken tracker never breaks a session start. `eyeball init` installs it
+as a Claude Code SessionStart hook."""
+
+_INIT_DESCRIPTION = """\
+Set up eyeball in the current directory, which should be the repository
+root. Creates .eyeball/ (config and database), installs the agent skill,
+registers the MCP server in .mcp.json, adds the SessionStart digest hook
+and updates .gitignore. Safe to run again: existing files are merged,
+not replaced."""
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="eyeball",
+        description=_TOP_DESCRIPTION,
+        epilog=_TOP_EPILOG,
+        formatter_class=_RAW,
+    )
+    sub = parser.add_subparsers(
+        dest="command", required=True, metavar="<command>",
+        title="commands",
+    )
+
+    serve = sub.add_parser(
+        "serve",
+        help="run the dashboard and preview servers for this repository",
+        description=_SERVE_DESCRIPTION,
+        epilog=_SERVE_EPILOG,
+        formatter_class=_RAW,
+    )
+    serve.add_argument(
+        "--port", type=int, default=None,
+        help=(
+            "dashboard port (default: \"port\" in .eyeball/config.json, "
+            "7317); fails rather than moving if busy"
+        ),
+    )
+    serve.add_argument(
+        "--preview-port", type=int, default=None, metavar="PORT",
+        help=(
+            "preview server port (default: \"preview_port\" in "
+            ".eyeball/config.json, 7318); fails rather than moving if busy"
+        ),
+    )
+    serve.add_argument(
+        "--host", default="127.0.0.1",
+        help=(
+            "address to bind (default: 127.0.0.1, this machine only). "
+            "Use 0.0.0.0 to reach it over a tunnel such as Tailscale; "
+            "that turns on the login token"
+        ),
+    )
     serve.add_argument(
         "--no-window", action="store_true",
         help="do not open the owned browser window",
@@ -23,7 +119,10 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--terminal",
         action="store_true",
-        help="expose a shell in a dashboard terminal window (off by default)",
+        help=(
+            "expose a shell in a dashboard terminal window (off by "
+            "default; owner only)"
+        ),
     )
     serve.add_argument(
         "--allowed-host",
@@ -33,7 +132,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "extra Host name the --terminal guard accepts, alongside "
             "loopback, the --host bind, and IP literals (repeatable, "
-            "no wildcards)"
+            "no wildcards). The first one also replaces 0.0.0.0 in the "
+            "printed URLs"
         ),
     )
     serve.add_argument(
@@ -55,17 +155,35 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    mcp_parser = sub.add_parser("mcp", help="run the MCP stdio server")
+    mcp_parser = sub.add_parser(
+        "mcp",
+        help="run the MCP stdio server agents file checks through",
+        description=_MCP_DESCRIPTION,
+        formatter_class=_RAW,
+    )
     mcp_parser.add_argument(
         "--screener", type=int, default=None, metavar="BATCH_ID",
-        help="run the screener's report server for one batch instead",
+        help=(
+            "run the screener's report server for one batch instead "
+            "(started by the dashboard, not by hand)"
+        ),
     )
     mcp_parser.add_argument(
         "--dashboard-port", type=int, default=None, metavar="PORT",
         help="dashboard port the screener's ensure_service tool talks to",
     )
-    sub.add_parser("digest", help="print outstanding eyeballs (always exits 0)")
-    sub.add_parser("init", help="set up eyeball in this repository")
+    sub.add_parser(
+        "digest",
+        help="print the failed and pending checks (for a session-start hook)",
+        description=_DIGEST_DESCRIPTION,
+        formatter_class=_RAW,
+    )
+    sub.add_parser(
+        "init",
+        help="set up eyeball in this repository (run once, in the repo root)",
+        description=_INIT_DESCRIPTION,
+        formatter_class=_RAW,
+    )
     return parser
 
 
@@ -314,7 +432,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     wanted_port, wanted_preview = port, preview_port
     port, preview_port = _choose_ports(
         args.host, port, preview_port,
-        explicit=args.port is not None or args.preview_port is not None,
+        # A tester or prober reaches this server through an ACL that names
+        # one port pair; wandering to a spare pair would lock them out with
+        # nothing on their side to explain it. Fail where the owner sees it.
+        explicit=(
+            args.port is not None
+            or args.preview_port is not None
+            or args.tester
+            or args.probe
+        ),
     )
     if (port, preview_port) != (wanted_port, wanted_preview):
         print(
@@ -587,7 +713,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 f"and {preview_port} (previews); one may already be in "
                 f'use. Change "port" or "preview_port" in '
                 f"{eyeball_dir}/config.json, or pass --port / "
-                f"--preview-port.",
+                f"--preview-port."
+                + (
+                    " With --tester or --probe on, serve never moves to a "
+                    "spare pair: whoever you shared it with is let through "
+                    "to this exact port."
+                    if args.tester or args.probe
+                    else ""
+                ),
                 file=sys.stderr,
             )
             return 1

@@ -46,7 +46,7 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 
 | Command | What it does |
 |---|---|
-| `eyeball serve` | Starts two servers: the dashboard (`port`) and the preview host (`preview_port`), both from `.eyeball/config.json`. Also opens the owned browser window — see [The owned browser window](#the-owned-browser-window). |
+| `eyeball serve` | Starts two servers: the dashboard (`port`) and the preview host (`preview_port`), both from `.eyeball/config.json`. Give each repository its own pair (say 7327/7328) so two dashboards never collide. If the configured pair is busy, serve moves to a spare pair (57317/57318, 57327/57328, …) and says so — except with `--port`/`--preview-port`, `--tester` or `--probe`, where it fails instead, because a tester's firewall or tailnet rule names that exact port. Also opens the owned browser window — see [The owned browser window](#the-owned-browser-window). |
 | `eyeball mcp` | MCP stdio server. Started by your agent, not by you. |
 | `eyeball mcp --screener <batch>` | The screener's report server for one batch. Started by eyeball, not by you. |
 | `eyeball digest` | Prints outstanding eyeballs. Always exits 0. |

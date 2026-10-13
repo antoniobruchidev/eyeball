@@ -633,6 +633,46 @@ def test_an_explicit_port_never_wanders(monkeypatch):
         held.close()
 
 
+class _StopServe(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "flags, pinned",
+    [
+        ((), False),
+        (("--tester",), True),
+        (("--probe",), True),
+        (("--port", "7400"), True),
+    ],
+)
+def test_sharing_pins_the_configured_ports(tmp_path, monkeypatch, flags, pinned):
+    """A tester's ACL names one port pair: with --tester or --probe on, a
+    busy configured pair must fail rather than wander to a spare one."""
+    (tmp_path / ".eyeball").mkdir()
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+
+    def fake_choose(host, dashboard, preview, explicit):
+        seen["explicit"] = explicit
+        raise _StopServe
+
+    monkeypatch.setattr(cli, "_choose_ports", fake_choose)
+    with pytest.raises(_StopServe):
+        cli.main(_serve_args("--host", "0.0.0.0", *flags))
+    assert seen["explicit"] is pinned
+
+
+def test_help_lists_every_command(capsys):
+    try:
+        cli.main(["--help"])
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    for command in ("init", "serve", "mcp", "digest"):
+        assert f"  {command} " in out
+
+
 def test_serve_accepts_no_window():
     parser = cli._build_parser()
     args = parser.parse_args(["serve", "--no-window"])
