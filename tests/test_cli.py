@@ -670,7 +670,13 @@ def test_help_lists_every_command(capsys):
         pass
     out = capsys.readouterr().out
     for command in ("init", "serve", "mcp", "digest"):
-        assert f"  {command} " in out
+        assert f"eyeball {command} — " in out
+    # Every option of every command, not only the command names.
+    for name, command in cli._build_parser()._subparsers._group_actions[0].choices.items():
+        for action in command._actions:
+            for flag in action.option_strings:
+                if flag not in ("-h", "--help"):
+                    assert flag in out, f"{name} {flag} missing from eyeball --help"
 
 
 def test_serve_accepts_no_window():

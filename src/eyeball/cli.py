@@ -15,7 +15,8 @@ Eyeball is a review queue for the things an AI agent changed but cannot
 see. Agents file checks through the MCP server; you clear them in the
 dashboard, a browser page served by `eyeball serve`.
 
-Run `eyeball <command> --help` for that command's options and examples."""
+Every command and its options are listed below. `eyeball <command>
+--help` adds that command's full description and examples."""
 
 _TOP_EPILOG = """\
 typical use:
@@ -75,7 +76,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eyeball",
         description=_TOP_DESCRIPTION,
-        epilog=_TOP_EPILOG,
         formatter_class=_RAW,
     )
     sub = parser.add_subparsers(
@@ -184,7 +184,34 @@ def _build_parser() -> argparse.ArgumentParser:
         description=_INIT_DESCRIPTION,
         formatter_class=_RAW,
     )
+    # The top-level help lists every command's options too, built from the
+    # subparsers themselves so the overview can never drift from them.
+    summaries = {a.dest: a.help for a in sub._choices_actions}
+    reference = [
+        _command_reference(name, command, summaries[name])
+        for name, command in sub.choices.items()
+    ]
+    parser.epilog = "\n\n".join(["all commands and options:", *reference, _TOP_EPILOG])
     return parser
+
+
+def _command_reference(
+    name: str, command: argparse.ArgumentParser, summary: str
+) -> str:
+    """One command's summary, usage line and options, under its name."""
+    formatter = command._get_formatter()
+    formatter.add_usage(command.usage, command._actions, command._mutually_exclusive_groups)
+    for group in command._action_groups:
+        actions = [a for a in group._group_actions if a.dest != "help"]
+        if not actions:
+            continue
+        formatter.start_section(None)
+        formatter.add_arguments(actions)
+        formatter.end_section()
+    body = formatter.format_help().strip("\n")
+    return f"eyeball {name} — {summary}\n" + "\n".join(
+        ("  " + line) if line else line for line in body.splitlines()
+    )
 
 
 def _is_loopback(host: str) -> bool:
