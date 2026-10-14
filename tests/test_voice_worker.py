@@ -21,6 +21,8 @@ class Segment:
 
 class WhisperModel:
     def __init__(self, model, device, compute_type):
+        if model == "native-noise":
+            os.write(1, b"native noise\\n")
         if model == "missing":
             raise RuntimeError("no such model in the cache")
         self.args = (model, device, compute_type)
@@ -122,3 +124,10 @@ def test_language_and_model_arguments_reach_whisper(tmp_path):
 def test_no_language_means_auto_detect(tmp_path):
     _, replies = _run(tmp_path, _ask(1, _clip(tmp_path, "a", "lang")))
     assert replies[1]["text"] == "None"
+
+
+def test_native_writes_to_fd_1_do_not_reach_the_protocol(tmp_path):
+    # CTranslate2 and onnxruntime write from C++, past sys.stdout.
+    proc, replies = _run(tmp_path, model="native-noise")
+    assert replies == [{"ready": True}]
+    assert "native noise" in proc.stderr

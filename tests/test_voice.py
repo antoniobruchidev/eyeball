@@ -132,6 +132,29 @@ def test_clips_are_private_while_in_flight_and_gone_afterwards(tmp_path):
     assert list((tmp_path / "voice").iterdir()) == []
 
 
+def test_a_failed_write_leaves_no_clip_behind(tmp_path, monkeypatch):
+    class FullDisk:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.handle.close()
+
+        def write(self, data):
+            raise OSError(28, "No space left on device")
+
+    real = os.fdopen
+    monkeypatch.setattr(voice.os, "fdopen", lambda fd, mode: FullDisk(real(fd, mode)))
+    t = _transcriber(tmp_path)
+    # The OSError propagates as itself: it is a server fault, not a worker one.
+    with pytest.raises(OSError):
+        _run(t.transcribe(b"audio"))
+    assert list((tmp_path / "voice").iterdir()) == []
+
+
 def test_back_to_back_clips_are_answered_in_order(tmp_path):
     async def go():
         t = _transcriber(tmp_path)

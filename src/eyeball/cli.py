@@ -382,6 +382,20 @@ def _transcriber_for(eyeball_dir: Path):
     return voice.Transcriber(argv, eyeball_dir / "voice")
 
 
+def _serve_url_lines(tls: bool, shown_host: str, port: int, preview_port: int) -> list[str]:
+    scheme = "https" if tls else "http"
+    return [
+        f"Eyeball dashboard on {scheme}://{shown_host}:{port}",
+        f"Previews served on   {scheme}://{shown_host}:{preview_port}",
+    ]
+
+
+def _window_url(host: str, port: int, tls: bool) -> str:
+    # In TLS mode nothing binds args.host itself; the loopback listener is
+    # the window's way in, as the owner.
+    return f"http://{'127.0.0.1' if tls else host}:{port}"
+
+
 def _login_lines(
     shown_host: str,
     port: int,
@@ -782,8 +796,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     scheme = "https" if tls else "http"
     shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts)
 
-    print(f"Eyeball dashboard on {scheme}://{shown_host}:{port}")
-    print(f"Previews served on   {scheme}://{shown_host}:{preview_port}")
+    for line in _serve_url_lines(tls, shown_host, port, preview_port):
+        print(line)
     for line in _login_lines(
         shown_host, port, remote_token, tester_token, probe_token, scheme=scheme
     ):
@@ -847,10 +861,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # window has a URL to load.
         window_task = None
         if window is not None:
-            # In TLS mode nothing binds args.host itself; the loopback
-            # listener is the window's way in, as the owner.
-            window_host = "127.0.0.1" if tls else args.host
-            reason = window.launch(f"http://{window_host}:{port}")
+            reason = window.launch(_window_url(args.host, port, tls))
             if reason is None:
                 screener.cdp_endpoint = window.cdp_endpoint
                 window_task = asyncio.create_task(window.wait())

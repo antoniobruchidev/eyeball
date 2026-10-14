@@ -167,3 +167,17 @@ def test_the_handler_checks_the_role_itself(eyeball_dir):
         "/api/terminal/sessions/any/voice", content=b"a")
     assert r.status_code == 403
     assert fake.clips == []
+
+
+def test_a_body_without_a_content_length_is_capped_while_streaming(eyeball_dir):
+    fake = FakeTranscriber()
+
+    def chunks():  # an iterator body: sent chunked, so no Content-Length
+        for _ in range(voice.MAX_CLIP_BYTES // 65536 + 2):
+            yield b"x" * 65536
+
+    with TestClient(_app(eyeball_dir, fake), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        session_id, _ = _open_session(client)
+        r = client.post(f"/api/terminal/sessions/{session_id}/voice", content=chunks())
+    assert r.status_code == 413
+    assert fake.clips == []

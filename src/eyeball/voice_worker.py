@@ -35,8 +35,12 @@ def main(argv: list[str] | None = None) -> int:
     # network. Set before the import, which is when huggingface_hub reads it.
     os.environ["HF_HUB_OFFLINE"] = "1"
     # The protocol owns stdout. Anything a library prints while loading or
-    # transcribing goes to stderr instead of corrupting a reply.
-    out = sys.stdout
+    # transcribing goes to stderr instead of corrupting a reply. Rerouting
+    # sys.stdout only catches Python-level writes; CTranslate2 and onnxruntime
+    # write from native code straight to fd 1. So keep a private copy of the
+    # real stdout for the protocol and point fd 1 itself at stderr.
+    out = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
     sys.stdout = sys.stderr
 
     try:

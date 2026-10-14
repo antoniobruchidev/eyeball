@@ -226,3 +226,23 @@ def test_tls_ctrl_c_shuts_down_cleanly(tmp_path):
             proc.communicate(timeout=15)
     assert proc.returncode == 0
     assert "Traceback" not in stderr and "ERROR" not in stderr, stderr
+
+
+def test_the_owned_window_dials_loopback_over_http_in_tls_mode():
+    assert cli._window_url("0.0.0.0", 7317, tls=True) == "http://127.0.0.1:7317"
+
+
+def test_the_owned_window_dials_the_bind_host_without_tls():
+    assert cli._window_url("127.0.0.1", 7317, tls=False) == "http://127.0.0.1:7317"
+    assert cli._window_url("::1", 7317, tls=False) == "http://::1:7317"
+
+
+def test_the_printed_urls_are_https_in_tls_mode_and_http_otherwise():
+    assert cli._serve_url_lines(True, "box.tail.ts.net", 7317, 7318) == [
+        "Eyeball dashboard on https://box.tail.ts.net:7317",
+        "Previews served on   https://box.tail.ts.net:7318",
+    ]
+    assert cli._serve_url_lines(False, "127.0.0.1", 7317, 7318) == [
+        "Eyeball dashboard on http://127.0.0.1:7317",
+        "Previews served on   http://127.0.0.1:7318",
+    ]

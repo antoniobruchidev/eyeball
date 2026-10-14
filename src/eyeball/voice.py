@@ -128,7 +128,7 @@ class Transcriber:
         shutdown (a second Ctrl+C, a crash). It kills without waiting,
         because the loop that owns the process may already be gone."""
         proc = self._proc
-        if proc is not None and proc.returncode is None:
+        if proc is not None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -139,8 +139,13 @@ class Transcriber:
         path = self.scratch_dir / f"clip-{secrets.token_hex(8)}"
         # 0600 from the first byte: a voice clip is the owner's words.
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(audio)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(audio)
+        except BaseException:
+            # A partial clip (disk full) must not outlive the request.
+            path.unlink(missing_ok=True)
+            raise
         return path
 
     async def _ensure_started(self) -> None:
@@ -203,11 +208,12 @@ class Transcriber:
         drain, self._drain = self._drain, None
         if proc is None:
             return
-        if proc.returncode is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        # Unconditionally: a worker that already exited may have left a
+        # grandchild holding stderr open, and draining would wait on it forever.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         await proc.wait()
         if drain is not None:
             await drain
