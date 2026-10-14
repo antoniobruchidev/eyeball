@@ -521,3 +521,51 @@ def test_sessions_list_reports_the_agent_field(client):
     client.post("/api/terminal/sessions")
     sessions = client.get("/api/terminal/sessions").json()["sessions"]
     assert sessions[0]["agent"] is None  # the fixture runs /bin/sh
+
+
+def _ticket(client, session_id):
+    return client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+
+
+def test_a_passive_socket_gets_a_size_frame_and_cannot_type(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    session = client.app.state.terminals.get(session_id)
+    written = []
+    real_write = session.write
+    session.write = lambda data: written.append(data)
+    with client.websocket_connect(f"/api/terminal/ws?ticket={_ticket(client, session_id)}&passive=1") as socket:
+        size = None
+        for _ in range(50):
+            message = socket.receive()
+            if message.get("text"):
+                size = json.loads(message["text"])["size"]
+                break
+        assert size is not None and set(size) == {"cols", "rows"}
+        before = session.size
+        socket.send_bytes(b"echo typed\n")
+        socket.send_text(json.dumps({"resize": {"cols": 33, "rows": 11}}))
+        # A round trip on an interactive socket proves the passive frames were
+        # processed (and dropped) before we look.
+    with client.websocket_connect(f"/api/terminal/ws?ticket={_ticket(client, session_id)}") as desk:
+        desk.send_bytes(b"echo done-marker\n")
+    session.write = real_write
+    assert b"echo typed\n" not in written
+    assert session.size != (33, 11) and before != (33, 11)
+
+
+def test_an_interactive_socket_gets_no_size_frame(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={_ticket(client, session_id)}") as socket:
+        socket.send_bytes(b"echo plain\n")
+        seen_text = []
+        seen = bytearray()
+        for _ in range(200):
+            message = socket.receive()
+            if message.get("text"):
+                seen_text.append(message["text"])
+            if message.get("bytes"):
+                seen += message["bytes"]
+                # Once in the echoed command, once in its output.
+                if seen.count(b"plain") >= 2:
+                    break
+        assert seen_text == []

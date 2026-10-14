@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
 import logging
 import os
 import pty
@@ -215,9 +216,13 @@ def _set_winsize(fd: int, cols: int, rows: int) -> None:
 
 
 class Client:
-    """One attached viewer's queue, plus the size that viewer can render."""
+    """One attached viewer's queue, plus the size that viewer can render.
 
-    def __init__(self, cols: int, rows: int):
+    A `str` item is a control frame (sent as websocket text); a passive
+    client never votes on the size.
+    """
+
+    def __init__(self, cols: int, rows: int, passive: bool = False):
         # `None` is a sentinel, not a frame: real output is always
         # `bytes`. It is the only thing that can wake a consumer already
         # parked on `await queue.get()` once eviction (see `_fan_out`) has
@@ -225,9 +230,10 @@ class Client:
         # it — without it, a websocket pump that has drained the last real
         # frame would block on `get()` forever. On `None`, stop reading
         # and close.
-        self.queue: asyncio.Queue[bytes | None] = asyncio.Queue(CLIENT_QUEUE_FRAMES)
+        self.queue: asyncio.Queue[bytes | str | None] = asyncio.Queue(CLIENT_QUEUE_FRAMES)
         self.cols = cols
         self.rows = rows
+        self.passive = passive
         # Cleared in both paths that end a client, but only one of them
         # also queues the `None` sentinel above. Eviction (`_fan_out`,
         # queue full) does both: clears `alive` and queues `None`, because
@@ -248,6 +254,7 @@ class Session:
         master_fd: int,
         log_fd: int | None = None,
         clock=time.monotonic,
+        size: tuple[int, int] = (80, 24),
     ):
         self.id = session_id
         self.proc = proc
@@ -255,6 +262,7 @@ class Session:
         self.exit_status: int | None = None
         self.exited = asyncio.Event()
         self._clock = clock
+        self.size = size
         self.last_output_at = clock()
         self.exited_at: float | None = None
         self._clients: set[Client] = set()
@@ -310,34 +318,48 @@ class Session:
             del self._buffer[: len(self._buffer) - BUFFER_BYTES]
         self._write_log(chunk)
         for client in list(self._clients):
+            self._deliver(client, chunk)
+
+    def _deliver(self, client: Client, item: bytes | str) -> None:
+        """Queue one frame for one viewer, evicting it if it has fallen behind."""
+        try:
+            client.queue.put_nowait(item)
+        except asyncio.QueueFull:
+            # One stalled viewer must not stall the pty for the
+            # others, and must not let its queue grow forever.
+            client.alive = False
+            self._clients.discard(client)
+            # Make room for the sentinel: this client is being
+            # disconnected, so its backlog is already worthless, and
+            # the queue is full by definition here — without dropping
+            # something first, `put_nowait(None)` below would have
+            # nowhere to go and the consumer would never wake.
             try:
-                client.queue.put_nowait(chunk)
+                client.queue.get_nowait()
+                # Balance the `put_nowait` that queued the dropped
+                # item: the websocket route's `wait_for_exit` calls
+                # `queue.join()` to know the pump has caught up, and
+                # `join()` never returns while a `get`'d item is
+                # missing its matching `task_done()` — nobody else
+                # will call it for an item dropped here instead of
+                # consumed.
+                client.queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                client.queue.put_nowait(None)
             except asyncio.QueueFull:
-                # One stalled viewer must not stall the pty for the
-                # others, and must not let its queue grow forever.
-                client.alive = False
-                self._clients.discard(client)
-                # Make room for the sentinel: this client is being
-                # disconnected, so its backlog is already worthless, and
-                # the queue is full by definition here — without dropping
-                # something first, `put_nowait(None)` below would have
-                # nowhere to go and the consumer would never wake.
-                try:
-                    client.queue.get_nowait()
-                    # Balance the `put_nowait` that queued the dropped
-                    # item: the websocket route's `wait_for_exit` calls
-                    # `queue.join()` to know the pump has caught up, and
-                    # `join()` never returns while a `get`'d item is
-                    # missing its matching `task_done()` — nobody else
-                    # will call it for an item dropped here instead of
-                    # consumed.
-                    client.queue.task_done()
-                except asyncio.QueueEmpty:
-                    pass
-                try:
-                    client.queue.put_nowait(None)
-                except asyncio.QueueFull:
-                    pass
+                pass
+
+    def _size_frame(self) -> str:
+        cols, rows = self.size
+        return json.dumps({"size": {"cols": cols, "rows": rows}})
+
+    def _tell_passive_viewers(self) -> None:
+        frame = self._size_frame()
+        for client in list(self._clients):
+            if client.passive:
+                self._deliver(client, frame)
 
     def _write_log(self, chunk: bytes) -> None:
         """Record what appeared on screen. Not what was typed.
@@ -378,10 +400,14 @@ class Session:
     def replay(self) -> bytes:
         return bytes(self._buffer)
 
-    def attach(self, cols: int, rows: int) -> Client:
-        client = Client(cols, rows)
+    def attach(self, cols: int, rows: int, passive: bool = False) -> Client:
+        client = Client(cols, rows, passive)
         if self._buffer:
             client.queue.put_nowait(bytes(self._buffer))
+        if passive:
+            # After the replay, so the viewer sizes its terminal and then
+            # draws into it. The queue is fresh, so it cannot be full.
+            client.queue.put_nowait(self._size_frame())
         self._clients.add(client)
         # Trimming a raw byte buffer can cut a CSI sequence in half, so the
         # replay above may open mid-escape — xterm drops the fragment, but a
@@ -411,13 +437,14 @@ class Session:
         Two viewers share one pty, so one size has to serve both. Taking
         the minimum means a phone attaching reflows the laptop's view
         rather than wrapping unreadably on the phone.
+
+        Passive viewers (the phone app) never vote: the size is the
+        interactive viewers' business, and only theirs.
         """
-        if not self._clients:
+        voters = [c for c in self._clients if not c.passive]
+        if not voters:
             return
-        self.set_winsize(
-            min(c.cols for c in self._clients),
-            min(c.rows for c in self._clients),
-        )
+        self.set_winsize(min(c.cols for c in voters), min(c.rows for c in voters))
 
     def write(self, data: bytes) -> None:
         """Send keystrokes to the child. Never blocks the event loop.
@@ -514,7 +541,11 @@ class Session:
             return
         # Never below 2 rows: the drawer's collapsed state is a visual
         # clip, and a 1-row pty would destroy the layout it is peeking at.
-        _set_winsize(self.master_fd, max(cols, 2), max(rows, 2))
+        size = (max(cols, 2), max(rows, 2))
+        _set_winsize(self.master_fd, *size)
+        if size != self.size:
+            self.size = size
+            self._tell_passive_viewers()
 
     def _detach_reader(self) -> None:
         if self.master_fd < 0:
@@ -759,7 +790,10 @@ def start_session(
     except BaseException:
         os.close(log_fd)
         raise
-    return Session(session_id, proc, master, log_fd=log_fd, clock=clock)
+    return Session(
+        session_id, proc, master, log_fd=log_fd, clock=clock,
+        size=(max(cols, 2), max(rows, 2)),
+    )
 
 
 def default_argv() -> list[str]:

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -34,6 +35,8 @@ async def read_until(session, needle: bytes, timeout: float = 5.0) -> bytes:
                 raise AssertionError(
                     f"client was evicted before seeing {needle!r}; saw {bytes(seen)!r}"
                 )
+            if isinstance(frame, str):
+                continue
             seen += frame
         return bytes(seen)
     finally:
@@ -827,3 +830,91 @@ def test_process_name_of_a_missing_pid_is_none():
 
 def test_claude_is_the_only_known_agent_today():
     assert terminal.KNOWN_AGENTS == {"claude": "Claude"}
+
+
+def _drain_text(client) -> list[str]:
+    """Every text (control) frame queued so far, leaving bytes behind."""
+    texts, keep = [], []
+    while not client.queue.empty():
+        item = client.queue.get_nowait()
+        client.queue.task_done()
+        (texts if isinstance(item, str) else keep).append(item)
+    return texts
+
+
+def test_a_passive_viewer_never_changes_the_size(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=120, rows=40,
+        )
+        try:
+            viewer = session.attach(20, 10, passive=True)
+            session.apply_client_size()
+            assert session.size == (120, 40)
+            session.detach(viewer)
+            assert session.size == (120, 40)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_a_passive_viewer_gets_the_size_after_the_replay(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "echo hello; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=100, rows=30,
+        )
+        try:
+            await read_until(session, b"hello")
+            viewer = session.attach(80, 24, passive=True)
+            first = await asyncio.wait_for(viewer.queue.get(), 5)
+            second = await asyncio.wait_for(viewer.queue.get(), 5)
+            assert isinstance(first, bytes) and b"hello" in first
+            assert json.loads(second) == {"size": {"cols": 100, "rows": 30}}
+            session.detach(viewer)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_an_interactive_viewer_takes_the_size_and_passive_ones_hear_of_it(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=120, rows=40,
+        )
+        try:
+            viewer = session.attach(80, 24, passive=True)
+            _drain_text(viewer)  # the attach-time size frame
+            desk = session.attach(100, 30)
+            session.apply_client_size()
+            assert session.size == (100, 30)
+            assert [json.loads(t) for t in _drain_text(viewer)] == [{"size": {"cols": 100, "rows": 30}}]
+            assert _drain_text(desk) == []  # interactive viewers never get size frames
+            session.detach(desk)
+            session.detach(viewer)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_an_unchanged_size_sends_no_frame(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            viewer = session.attach(80, 24, passive=True)
+            _drain_text(viewer)
+            session.set_winsize(80, 24)
+            assert _drain_text(viewer) == []
+            session.detach(viewer)
+        finally:
+            await session.close()
+
+    run(go())

@@ -1231,7 +1231,9 @@ def create_app(
             return max(2, min(1000, int(value)))
 
         @app.websocket("/api/terminal/ws")
-        async def terminal_socket(socket: WebSocket, ticket: str = ""):
+        async def terminal_socket(
+            socket: WebSocket, ticket: str = "", passive: str = ""
+        ):
             # Origin checked BEFORE the ticket is redeemed: redeeming
             # first would spend a legitimate, single-use ticket on a
             # request that was always going to be refused for its
@@ -1251,9 +1253,11 @@ def create_app(
                 await socket.close(code=1008)
                 return
 
+            read_only = passive == "1"
             await socket.accept()
-            client = session.attach(80, 24)
-            session.apply_client_size()
+            client = session.attach(80, 24, passive=read_only)
+            if not read_only:
+                session.apply_client_size()
 
             # Set by whichever of `pump_out` / `wait_for_exit` closes the
             # socket first, and checked by the other before it tries to.
@@ -1311,7 +1315,10 @@ def create_app(
                             socket_closed = True
                             await socket.close(code=1013)
                         break
-                    await socket.send_bytes(chunk)
+                    if isinstance(chunk, str):
+                        await socket.send_text(chunk)
+                    else:
+                        await socket.send_bytes(chunk)
                     client.queue.task_done()
 
             async def wait_for_exit():
@@ -1351,6 +1358,13 @@ def create_app(
                     message = await socket.receive()
                     if message["type"] == "websocket.disconnect":
                         break
+                    if read_only:
+                        # A passive viewer (the phone app) only watches: its
+                        # keystrokes and resizes are dropped here, so
+                        # "read-only" never depends on the client behaving.
+                        if watcher.done():
+                            break
+                        continue
                     if message.get("bytes"):
                         session.write(message["bytes"])
                     elif message.get("text"):
