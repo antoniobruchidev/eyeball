@@ -18,6 +18,8 @@ export interface Task {
   paid?: boolean;
   /** "probe" checks a backend gate from a computer's dev console; absent counts as a check. */
   kind?: 'check' | 'probe';
+  /** Hosted preview versions; non-empty means the check is a preview, not a route. */
+  previews?: unknown[];
 }
 
 export interface Counts {
