@@ -2,6 +2,7 @@ import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } fr
 import { useEffect, useReducer, useRef } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { sendVoiceClip, VoiceUploadError } from './api';
+import { startRecording } from './startRecording';
 import { useColors } from './theme';
 import type { Connection } from './types';
 import { initialVoice, voiceReducer } from './voiceState';
@@ -14,18 +15,24 @@ export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: str
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [state, dispatch] = useReducer(voiceReducer, initialVoice);
   const prev = useRef(state.kind);
+  const generation = useRef(0);
 
   // Effects follow state transitions.
   useEffect(() => {
     const was = prev.current;
     prev.current = state.kind;
-    if (state.kind === 'asking') {
-      AudioModule.requestRecordingPermissionsAsync().then(async ({ granted }) => {
-        if (!granted) return dispatch({ type: 'denied' });
-        await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-        await recorder.prepareToRecordAsync();
-        recorder.record();
-        dispatch({ type: 'granted', now: Date.now() });
+    if (was === 'asking' && state.kind !== 'asking') generation.current += 1;
+    if (state.kind === 'asking' && was !== 'asking') {
+      const mine = ++generation.current;
+      startRecording({
+        requestPermission: async () => (await AudioModule.requestRecordingPermissionsAsync()).granted,
+        setMode: () => setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true }),
+        prepare: () => recorder.prepareToRecordAsync(),
+        record: () => recorder.record(),
+        stop: () => recorder.stop(),
+      }, () => generation.current !== mine).then((result) => {
+        if (result === 'denied') dispatch({ type: 'denied' });
+        else if (result === 'recording') dispatch({ type: 'granted', now: Date.now() });
       }).catch(() => dispatch({ type: 'failed', message: 'could not start recording', transcript: null }));
     }
     if (state.kind === 'sending' && was === 'recording') {
@@ -62,9 +69,13 @@ export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: str
   }, [state.kind]);
 
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => { if (s !== 'active') dispatch({ type: 'background' }); });
+    const sub = AppState.addEventListener('change', (s) => { if (s === 'background') {
+        generation.current += 1;
+        dispatch({ type: 'background' });
+      } });
     return () => {
       sub.remove();
+      generation.current += 1;
       dispatch({ type: 'unmount' });
       recorder.stop().catch(() => {});
     };
