@@ -5,6 +5,7 @@ import ipaddress
 import os
 import socket
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import config, digest as digest_mod, store
@@ -165,6 +166,19 @@ def _build_parser() -> argparse.ArgumentParser:
             "everything the tester token allows, plus probe tasks "
             "(needs a non-loopback --host)"
         ),
+    )
+    serve.add_argument(
+        "--tls-cert", default=None, metavar="PATH",
+        help=(
+            "serve https with this certificate (e.g. from `tailscale cert`) on "
+            "the tailnet address, keeping plain http on 127.0.0.1 only; needs "
+            "--tls-key and --allowed-host <the certificate's name> "
+            "(default: \"tls_cert\" in .eyeball/config.json)"
+        ),
+    )
+    serve.add_argument(
+        "--tls-key", default=None, metavar="PATH",
+        help="the certificate's private key (default: \"tls_key\" in .eyeball/config.json)",
     )
 
     mcp_parser = sub.add_parser(
@@ -374,21 +388,114 @@ def _login_lines(
     remote_token: str | None,
     tester_token: str | None,
     probe_token: str | None = None,
+    scheme: str = "http",
 ) -> list[str]:
     lines = []
     if remote_token is not None:
         lines.append(
-            f"remote login:        http://{shown_host}:{port}/login?token={remote_token}"
+            f"remote login:        {scheme}://{shown_host}:{port}/login?token={remote_token}"
         )
     if tester_token is not None:
         lines.append(
-            f"tester login:        http://{shown_host}:{port}/login?token={tester_token}"
+            f"tester login:        {scheme}://{shown_host}:{port}/login?token={tester_token}"
         )
     if probe_token is not None:
         lines.append(
-            f"probe login:         http://{shown_host}:{port}/login?token={probe_token}"
+            f"probe login:         {scheme}://{shown_host}:{port}/login?token={probe_token}"
         )
     return lines
+
+
+@dataclass(frozen=True)
+class Listener:
+    app: str  # "dashboard" or "previews"
+    host: str
+    port: int
+    tls: bool
+
+
+def _tls_files(args: argparse.Namespace, eyeball_dir: Path) -> tuple[str, str] | None:
+    """The certificate and key to serve https with, or None for plain http.
+
+    Every refusal happens here, before serve touches a socket or a file.
+    """
+    try:
+        server = config.load_server(eyeball_dir)
+    except ValidationError as exc:
+        raise ValueError(f"{exc} ({eyeball_dir}/config.json)") from None
+    cert = args.tls_cert or server["tls_cert"]
+    key = args.tls_key or server["tls_key"]
+    if not cert and not key:
+        return None
+    if not (cert and key):
+        raise ValueError(
+            "TLS needs both --tls-cert and --tls-key "
+            '(or "tls_cert" and "tls_key" in config.json)'
+        )
+    cert, key = os.path.expanduser(cert), os.path.expanduser(key)
+    for label, path in (("certificate", cert), ("key", key)):
+        if not (os.path.isfile(path) and os.access(path, os.R_OK)):
+            raise ValueError(f"cannot read the TLS {label} {path}")
+    if _is_loopback(args.host):
+        raise ValueError(
+            "TLS needs a non-loopback --host: loopback stays plain http, "
+            "and a phone cannot reach it"
+        )
+    if not args.allowed_host:
+        raise ValueError(
+            "TLS needs --allowed-host <the name on the certificate>, "
+            "e.g. --allowed-host box.tailnet.ts.net"
+        )
+    return cert, key
+
+
+def _tls_address(host: str) -> str:
+    """Where https listens. A wildcard becomes the tailnet address: in TLS
+    mode nothing binds 0.0.0.0, because 127.0.0.1 keeps a plain http
+    listener of its own on the same port."""
+    if host in ("0.0.0.0", "::", "[::]"):
+        address = _tailnet_address()
+        if address is None:
+            raise ValueError(
+                "TLS needs a specific address: pass --host <ip> "
+                "(this machine does not appear to be on Tailscale)"
+            )
+        return address
+    return host
+
+
+def _listeners(
+    host: str, port: int, preview_port: int, tls_address: str | None
+) -> list[Listener]:
+    """Every socket serve binds.
+
+    With TLS, each port is served twice: https on the TLS address for the
+    phone, and plain http on 127.0.0.1 for the three local flows that dial
+    loopback (the screener's browser, ensure_service, the owned window).
+    The certificate does not cover 127.0.0.1, and a loopback client is the
+    owner without a token, so those flows must keep exactly what they have.
+    """
+    if tls_address is None:
+        return [Listener("dashboard", host, port, False),
+                Listener("previews", host, preview_port, False)]
+    return [
+        Listener("dashboard", tls_address, port, True),
+        Listener("dashboard", "127.0.0.1", port, False),
+        Listener("previews", tls_address, preview_port, True),
+        Listener("previews", "127.0.0.1", preview_port, False),
+    ]
+
+
+def _uvicorn_config_kwargs(listener: Listener, tls: tuple[str, str] | None) -> dict:
+    kwargs = {"host": listener.host, "port": listener.port, "log_level": "warning"}
+    if listener.tls:
+        kwargs["ssl_certfile"], kwargs["ssl_keyfile"] = tls
+    elif tls is not None:
+        # The https listener serves the same app object and runs its
+        # lifespan. A second run would close terminals and the voice
+        # worker twice, concurrently.
+        kwargs["lifespan"] = "off"
+    return kwargs
 
 
 def cmd_digest(_: argparse.Namespace) -> int:
@@ -524,6 +631,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 1
+    try:
+        tls = _tls_files(args, eyeball_dir)
+        tls_address = _tls_address(args.host) if tls else None
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     store.init_db(config.db_path(eyeball_dir))
     settings = config.load(eyeball_dir)
     port = args.port if args.port is not None else settings["port"]
@@ -544,6 +657,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
             or args.preview_port is not None
             or args.tester
             or args.probe
+            # the phone and the tailnet ACL name exact ports
+            or tls is not None
         ),
     )
     if (port, preview_port) != (wanted_port, wanted_preview):
@@ -588,14 +703,20 @@ def cmd_serve(args: argparse.Namespace) -> int:
         bind_host=args.host,
         allowed_hosts=allowed_hosts,
     )
-    dashboard = uvicorn.Server(
-        uvicorn.Config(
-            dashboard_app,
-            host=args.host,
-            port=port,
-            log_level="warning",
-        )
+    preview_asgi = preview_app.create_preview_app(
+        eyeball_dir,
+        dashboard_port=port,
+        remote_token=remote_token,
+        tester_token=tester_token,
+        probe_token=probe_token,
     )
+    apps = {"dashboard": dashboard_app, "previews": preview_asgi}
+    servers = [
+        (listener, uvicorn.Server(uvicorn.Config(
+            apps[listener.app], **_uvicorn_config_kwargs(listener, tls))))
+        for listener in _listeners(args.host, port, preview_port, tls_address)
+    ]
+    dashboards = [server for listener, server in servers if listener.app == "dashboard"]
     # What makes Ctrl+C work. `/api/events` is an infinite stream, so an open
     # dashboard holds a connection that never completes — and since Python
     # 3.12 `asyncio.Server.wait_closed()` waits for every active connection
@@ -603,24 +724,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # while a tab was open. Not even a second Ctrl+C or a SIGTERM; only
     # SIGKILL. Handing the app a way to see `should_exit` lets the stream end
     # itself, which lets the connection close, which lets the server exit.
-    # Set here rather than inside `create_app` because the Server that owns
-    # the flag does not exist until now.
-    dashboard_app.state.should_stop = lambda: dashboard.should_exit
-
-    previews = uvicorn.Server(
-        uvicorn.Config(
-            preview_app.create_preview_app(
-                eyeball_dir,
-                dashboard_port=port,
-                remote_token=remote_token,
-                tester_token=tester_token,
-                probe_token=probe_token,
-            ),
-            host=args.host,
-            port=preview_port,
-            log_level="warning",
-        )
-    )
+    # Set here rather than inside `create_app` because the Servers that own
+    # the flag do not exist until now. Any dashboard server asking to exit
+    # ends the stream: run_all brings the rest down with it.
+    dashboard_app.state.should_stop = lambda: any(s.should_exit for s in dashboards)
 
     # What to print in the URLs, which is not always what we bound to.
     # `0.0.0.0` means "every interface this machine has", not an address
@@ -637,19 +744,26 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # Without a name, a Tailscale address is the next best thing: it is the
     # one address a phone on the tailnet can dial, and an IP works in every
     # client, including older iOS builds of the app that refuse names.
-    shown_host = _shown_host(args.host, allowed_hosts)
+    #
+    # With TLS, the first --allowed-host is the certificate's name, and the
+    # only one an https client can dial without a certificate error.
+    scheme = "https" if tls else "http"
+    shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts)
 
-    print(f"Eyeball dashboard on http://{shown_host}:{port}")
-    print(f"Previews served on   http://{shown_host}:{preview_port}")
+    print(f"Eyeball dashboard on {scheme}://{shown_host}:{port}")
+    print(f"Previews served on   {scheme}://{shown_host}:{preview_port}")
     for line in _login_lines(
-        shown_host, port, remote_token, tester_token, probe_token
+        shown_host, port, remote_token, tester_token, probe_token, scheme=scheme
     ):
         print(line)
+    if tls:
+        print(f"note:                https on {tls_address}, plain http on 127.0.0.1 only — "
+              "nothing listens on other addresses")
     if args.terminal:
         print("warning:             anyone who can open the dashboard can run commands on this machine")
         if not _is_loopback(args.host):
             print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
-    elif allowed_hosts:
+    elif allowed_hosts and not tls:
         # The allowlist it would feed is only ever installed with
         # --terminal on (see api.create_app) — silently accepting the
         # flag here would let someone believe it took effect when it did
@@ -658,7 +772,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if transcriber is not None:
         print("voice:               on — Whisper loads on the first clip (can take a minute on CPU)")
 
-    # Launch happens inside run_both, once the server tasks are created:
+    # Launch happens inside run_all, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode
     # window has something to load a beat later. Constructed here (not
     # launched) so `finally` below always has a `window` to check.
@@ -688,18 +802,23 @@ def cmd_serve(args: argparse.Namespace) -> int:
             return exc
         return None
 
-    async def run_both() -> None:
-        dashboard_task = asyncio.create_task(_serve_catching_exit(dashboard))
-        previews_task = asyncio.create_task(_serve_catching_exit(previews))
-        tasks = {dashboard_task, previews_task}
+    async def run_all() -> None:
+        server_tasks = {
+            asyncio.create_task(_serve_catching_exit(server)): server
+            for _, server in servers
+        }
+        tasks = set(server_tasks)
 
         # Launched here, not earlier: uvicorn's bind is faster than
-        # Chromium's own startup, so the two server tasks above are already
+        # Chromium's own startup, so the server tasks above are already
         # created (and about to be scheduled) by the time the app-mode
         # window has a URL to load.
         window_task = None
         if window is not None:
-            reason = window.launch(f"http://{args.host}:{port}")
+            # In TLS mode nothing binds args.host itself; the loopback
+            # listener is the window's way in, as the owner.
+            window_host = "127.0.0.1" if tls else args.host
+            reason = window.launch(f"http://{window_host}:{port}")
             if reason is None:
                 screener.cdp_endpoint = window.cdp_endpoint
                 window_task = asyncio.create_task(window.wait())
@@ -715,8 +834,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
             # come down, services stay up, and the still-running notice
             # still prints on the way out.
             print("browser window closed — shutting down")
-            dashboard.should_exit = True
-            previews.should_exit = True
+            for server in server_tasks.values():
+                server.should_exit = True
         else:
             for task in pending:
                 if task is window_task:
@@ -725,7 +844,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 # makes it take uvicorn's normal Server.shutdown() path
                 # (closing its listening socket) instead of being
                 # cancelled out from under it once we're done here.
-                (dashboard if task is dashboard_task else previews).should_exit = True
+                server_tasks[task].should_exit = True
             if window_task is not None and window_task in pending:
                 # A server exited on its own (a bind conflict at startup,
                 # or a real SIGINT/SIGTERM — the far more common case,
@@ -747,7 +866,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             done |= more_done
 
         try:
-            for task in (dashboard_task, previews_task):
+            for task in server_tasks:
                 result = task.result()
                 if isinstance(result, SystemExit):
                     raise result
@@ -773,10 +892,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # Each uvicorn Server wraps its own serve() in capture_signals(),
         # which does `signal.signal(sig, self.handle_exit)` and restores
         # whatever handler was previously registered when it's done. With
-        # two servers, that nests: the second server's "previous handler"
-        # is the first server's handle_exit, and the first server's
-        # "previous handler" is whatever was registered before either of
-        # them touched signal.signal() — this function. On a real SIGINT
+        # several servers, that nests the same way, one level per server:
+        # the second server's "previous handler" is the first server's
+        # handle_exit, and the first server's "previous handler" is
+        # whatever was registered before either of them touched
+        # signal.signal() — this function. On a real SIGINT
         # or SIGTERM, only ONE server's handle_exit is actually invoked by
         # the OS (whichever registered last); when it finishes shutting
         # down and its context manager exits, it calls
@@ -802,7 +922,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     }
     try:
         try:
-            asyncio.run(run_both())
+            asyncio.run(run_all())
         except KeyboardInterrupt:
             # Defense in depth: _absorb_signal above should make this
             # unreachable for a single Ctrl+C, but asyncio.Runner raises
@@ -839,10 +959,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # The backstop for every path that never reaches the ASGI
         # lifespan: a second Ctrl+C (caught above, which returns before
         # uvicorn's shutdown finishes), a bind failure, a crash in
-        # run_both. A terminal session is a shell on this machine, so
+        # run_all. A terminal session is a shell on this machine, so
         # "usually closed" is not good enough — and close_all is a no-op
         # when the lifespan already ran, because it empties the registry.
-        # A fresh loop, because the one run_both used is closed by now:
+        # A fresh loop, because the one run_all used is closed by now:
         # nothing in close() needs the old loop, and remove_reader on a
         # loop that never added the fd is a no-op, not an error.
         registry = getattr(dashboard_app.state, "terminals", None)
