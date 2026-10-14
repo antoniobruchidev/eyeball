@@ -65,31 +65,40 @@ class Transcriber:
         async with self._lock:
             path = self._write_clip(audio)
             try:
-                await self._ensure_started()
-                self._next_id += 1
-                request_id = self._next_id
-                request = json.dumps({"id": request_id, "path": str(path)}).encode() + b"\n"
-                try:
-                    self._proc.stdin.write(request)
-                    await self._proc.stdin.drain()
-                except (BrokenPipeError, ConnectionResetError):
-                    await self._kill()
-                    raise TranscriptionError(
-                        "the voice worker exited; it will restart on the next clip"
-                    ) from None
-                reply = await self._read_reply(self.request_timeout, "transcribe the clip")
-                if reply.get("id") != request_id:
-                    await self._kill()
-                    raise TranscriptionError("the voice worker answered a different request")
-                if "error" in reply:
-                    raise TranscriptionError(str(reply["error"]))
-                text = reply.get("text")
-                if not isinstance(text, str):
-                    await self._kill()
-                    raise TranscriptionError("the voice worker sent something that is not a reply")
-                return text.strip()
+                return await self._round_trip(path)
+            except asyncio.CancelledError:
+                # Cancelled mid-start or mid-request: the worker's reply (or
+                # its ready line) would stay unread and be taken for the next
+                # clip's answer. Kill it so the next clip starts clean.
+                await asyncio.shield(self._kill())
+                raise
             finally:
                 path.unlink(missing_ok=True)
+
+    async def _round_trip(self, path: Path) -> str:
+        await self._ensure_started()
+        self._next_id += 1
+        request_id = self._next_id
+        request = json.dumps({"id": request_id, "path": str(path)}).encode() + b"\n"
+        try:
+            self._proc.stdin.write(request)
+            await self._proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            await self._kill()
+            raise TranscriptionError(
+                "the voice worker exited; it will restart on the next clip"
+            ) from None
+        reply = await self._read_reply(self.request_timeout, "transcribe the clip")
+        if reply.get("id") != request_id:
+            await self._kill()
+            raise TranscriptionError("the voice worker answered a different request")
+        if "error" in reply:
+            raise TranscriptionError(str(reply["error"]))
+        text = reply.get("text")
+        if not isinstance(text, str):
+            await self._kill()
+            raise TranscriptionError("the voice worker sent something that is not a reply")
+        return text.strip()
 
     async def aclose(self) -> None:
         await self._kill()

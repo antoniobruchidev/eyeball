@@ -11,6 +11,8 @@ if mode == "fail-load":
     sys.exit(1)
 if mode == "slow-ready":
     time.sleep(30)
+if mode == "ready-delay":
+    time.sleep(0.5)
 print(json.dumps({"ready": True}), flush=True)
 print("fake worker ready", file=sys.stderr, flush=True)
 

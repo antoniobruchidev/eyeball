@@ -154,3 +154,35 @@ def test_aclose_ends_the_worker(tmp_path):
     pid = _run(go())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def test_cancelling_mid_request_leaves_no_stale_reply(tmp_path):
+    async def go():
+        t = _transcriber(tmp_path)
+        try:
+            task = asyncio.create_task(t.transcribe(b"sleep:0.5:first"))
+            await asyncio.sleep(0.2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            return await t.transcribe(b"next")
+        finally:
+            await t.aclose()
+    assert _run(go()) == "next"
+    assert list((tmp_path / "voice").iterdir()) == []
+
+
+def test_cancelling_during_startup_leaves_no_stale_ready_line(tmp_path):
+    async def go():
+        t = _transcriber(tmp_path, mode="ready-delay")
+        try:
+            task = asyncio.create_task(t.transcribe(b"first"))
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert t._proc is None
+            return await t.transcribe(b"after")
+        finally:
+            await t.aclose()
+    assert _run(go()) == "after"
