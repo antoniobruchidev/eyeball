@@ -711,8 +711,40 @@ def cmd_serve(args: argparse.Namespace) -> int:
         probe_token=probe_token,
     )
     apps = {"dashboard": dashboard_app, "previews": preview_asgi}
+
+    class _CascadeServer(uvicorn.Server):
+        # uvicorn's handle_exit reads a SIGINT that arrives while
+        # should_exit is already set as a second Ctrl+C, and sets
+        # force_exit — which skips the lifespan shutdown (the dashboard
+        # app's closes terminals and the voice worker) and logs a
+        # CancelledError traceback from it. That reading is right for a
+        # human pressing Ctrl+C twice, but should_exit can also have been
+        # set by run_all below, which asks every survivor to exit as soon
+        # as one server finishes. The one real Ctrl+C then still reaches
+        # the survivors, one at a time, through the capture_signals
+        # cascade described at _absorb_signal — and with several servers
+        # (TLS mode has four) run_all's request routinely gets there
+        # first, so the cascaded copy of that single Ctrl+C was being
+        # escalated to a force exit. Verified against a real subprocess;
+        # with two servers the cascade happened to win the race.
+        #
+        # So escalation is earned per server: only a SIGINT to a server
+        # that has already had a signal of its own may force it. A
+        # second Ctrl+C from the human still forces, because the handler
+        # it lands on always belongs to a server the cascade has
+        # already reached. Only public Server attributes are touched.
+        signalled = False
+
+        def handle_exit(self, sig, frame) -> None:
+            first_signal = not self.signalled
+            self.signalled = True
+            was_forced = self.force_exit
+            super().handle_exit(sig, frame)
+            if first_signal:
+                self.force_exit = was_forced
+
     servers = [
-        (listener, uvicorn.Server(uvicorn.Config(
+        (listener, _CascadeServer(uvicorn.Config(
             apps[listener.app], **_uvicorn_config_kwargs(listener, tls))))
         for listener in _listeners(args.host, port, preview_port, tls_address)
     ]

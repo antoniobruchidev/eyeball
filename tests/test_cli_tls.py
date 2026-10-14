@@ -1,6 +1,7 @@
 import argparse
 import json
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -125,8 +126,14 @@ def _free_port(host):
         return s.getsockname()[1]
 
 
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl")
-def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
+def _start_tls_serve(tmp_path):
+    """A real `eyeball serve` in TLS mode, answering on loopback http.
+
+    Returns (proc, address, port, preview_port, cert, eyeball_dir). The
+    caller owns proc: terminate (or signal) and communicate() it in finally.
+    """
+    if shutil.which("openssl") is None:
+        pytest.skip("needs openssl")
     address = _lan_address()
     if address is None:
         pytest.skip("no non-loopback IPv4 address")
@@ -150,8 +157,6 @@ def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
         cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     try:
-        context = ssl.create_default_context(cafile=str(cert))
-        https = f"https://{address}:{port}/api/config"
         deadline = time.monotonic() + 15
         while True:
             try:
@@ -161,6 +166,18 @@ def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
                 if time.monotonic() > deadline or proc.poll() is not None:
                     raise AssertionError(proc.stderr.read() if proc.poll() is not None else "timeout")
                 time.sleep(0.1)
+    except BaseException:
+        proc.terminate()
+        proc.communicate(timeout=15)
+        raise
+    return proc, address, port, preview_port, cert, d
+
+
+def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
+    proc, address, port, preview_port, cert, d = _start_tls_serve(tmp_path)
+    try:
+        context = ssl.create_default_context(cafile=str(cert))
+        https = f"https://{address}:{port}/api/config"
         # Loopback http: the owner, no token.
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=5) as r:
             assert json.loads(r.read())["role"] == "owner"
@@ -191,3 +208,21 @@ def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
     finally:
         proc.terminate()
         proc.communicate(timeout=15)
+
+
+def test_tls_ctrl_c_shuts_down_cleanly(tmp_path):
+    # Four servers in TLS mode. A SIGINT cascades through their nested
+    # handlers while run_all asks the survivors to exit; a server that
+    # already had should_exit set must not read the cascaded SIGINT as a
+    # second Ctrl+C and force-exit past the app's lifespan shutdown (which
+    # closes terminals and the voice worker), logging a CancelledError.
+    proc, *_ = _start_tls_serve(tmp_path)
+    try:
+        proc.send_signal(signal.SIGINT)
+        _, stderr = proc.communicate(timeout=15)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            proc.communicate(timeout=15)
+    assert proc.returncode == 0
+    assert "Traceback" not in stderr and "ERROR" not in stderr, stderr
