@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import shutil
 import stat
 from pathlib import Path
 
@@ -742,3 +743,87 @@ def test_concurrent_reap_calls_do_not_race(tmp_path):
             await registry.close_all()
 
     run(go())
+
+
+async def _agent_after(registry, session, until, timeout: float = 5.0):
+    """Poll `session_agent` until `until(agent)` holds; return the agent."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        agent = terminal.session_agent(session)
+        if until(agent) or loop.time() > deadline:
+            return agent
+        await asyncio.sleep(0.05)
+
+
+def _named_shell(tmp_path, name: str) -> str:
+    """A shell reachable under another name, so the child's comm is `name`.
+
+    Not `sleep`: on uutils coreutils (this machine's `sleep`) the multicall
+    binary refuses to run under any name but its own and exits at once.
+    dash does not care what it is called, so a symlink to it runs as
+    `name` and stays alive for the child it forks. A symlink, not a copy,
+    so no exec bit is needed on the tmp mount.
+    """
+    link = tmp_path / name
+    link.symlink_to(os.path.realpath(shutil.which("sh")))
+    return str(link)
+
+
+@pytest.mark.skipif(not terminal._HAS_PROC, reason="needs /proc")
+def test_a_session_running_claude_reports_it(tmp_path):
+    async def go():
+        claude = _named_shell(tmp_path, "claude")
+        # `sleep 30; echo done`: a lone command would be exec'd in place by
+        # dash, and comm would become `sleep` instead of `claude`.
+        registry = _registry(tmp_path, argv=[claude, "-c", "sleep 30; echo done"])
+        try:
+            session = registry.create()
+            agent = await _agent_after(registry, session, lambda a: a == "claude")
+            assert agent == "claude"
+            assert registry.list()[0]["agent"] == "claude"
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+@pytest.mark.skipif(not terminal._HAS_PROC, reason="needs /proc")
+def test_a_command_line_that_only_mentions_claude_is_not_an_agent(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30 # claude"])
+        try:
+            session = registry.create()
+            # Wait until sleep is really running, then the answer is settled.
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5
+            while "sleep" not in {terminal.process_name(p) for p in terminal.session_members(session.pid)}:
+                assert loop.time() < deadline, "sleep never started"
+                await asyncio.sleep(0.05)
+            assert terminal.session_agent(session) is None
+            assert registry.list()[0]["agent"] is None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_exited_session_has_no_agent(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "exit 0"])
+        try:
+            session = registry.create()
+            await asyncio.wait_for(session.exited.wait(), 5)
+            assert terminal.session_agent(session) is None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_process_name_of_a_missing_pid_is_none():
+    assert terminal.process_name(2**22 + 12345) is None
+
+
+def test_claude_is_the_only_known_agent_today():
+    assert terminal.KNOWN_AGENTS == {"claude": "Claude"}

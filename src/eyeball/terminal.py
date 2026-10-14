@@ -155,6 +155,39 @@ def session_members(sid: int) -> list[int]:
     return members
 
 
+# Agents the app offers voice and a terminal view for, by the exact process
+# name the kernel reports (/proc/<pid>/comm). The name, never the command
+# line: a shell script that merely mentions "claude" is not Claude. Codex
+# and others are one row each, later.
+KNOWN_AGENTS = {"claude": "Claude"}
+
+
+def process_name(pid: int) -> str | None:
+    """The kernel's name for `pid` (its comm), or None if it is gone."""
+    try:
+        return Path("/proc", str(pid), "comm").read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def session_agent(session: "Session") -> str | None:
+    """The known agent running inside this terminal session, or None.
+
+    Only the session's own members are looked at (see `session_members`),
+    which is what keeps this to eyeball's terminals: a `claude` started in
+    some other terminal on the machine is in a different session and never
+    counts. A tmux started inside the session moves its server to a new
+    session, so an agent under it is not seen; that is a known limit.
+    """
+    if session.exit_status is not None or session.master_fd < 0:
+        return None
+    for pid in session_members(session.pid):
+        name = process_name(pid)
+        if name in KNOWN_AGENTS:
+            return name
+    return None
+
+
 def _signal_session(sid: int, sig: int) -> None:
     """Signal the process GROUP led by `sid` — not the whole session.
 
@@ -810,6 +843,7 @@ class Registry:
                 "exited": s.exit_status is not None,
                 "exit_status": s.exit_status,
                 "clients": s.client_count,
+                "agent": session_agent(s),
             }
             for s in self._sessions.values()
         ]

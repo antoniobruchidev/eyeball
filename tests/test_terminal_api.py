@@ -515,3 +515,9 @@ def test_eviction_closes_the_socket_and_the_session_survives(client):
     assert session.exit_status is None
     assert session.proc.poll() is None
     assert client.app.state.terminals.get(session_id) is session
+
+
+def test_sessions_list_reports_the_agent_field(client):
+    client.post("/api/terminal/sessions")
+    sessions = client.get("/api/terminal/sessions").json()["sessions"]
+    assert sessions[0]["agent"] is None  # the fixture runs /bin/sh
