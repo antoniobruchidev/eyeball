@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -283,5 +283,16 @@ describe('sendVoiceClip', () => {
     expect(error).toBeInstanceOf(VoiceUploadError);
     expect(error.message).toBe('session ended');
     expect(error.transcript).toBe('my words');
+  });
+});
+
+describe('fetchReply', () => {
+  it('GETs the reply with the cookie and dashboard header', async () => {
+    const body = { id: 'r_1', created_at: '', markdown: 'x', segments: [{ kind: 'speak', text: 'x' }] };
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(body)));
+    await expect(fetchReply(conn, 'abc', 'r_1')).resolves.toEqual(body);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/replies/r_1');
+    expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
   });
 });

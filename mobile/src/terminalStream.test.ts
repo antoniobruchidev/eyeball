@@ -103,3 +103,19 @@ describe('afterClose', () => {
     expect(afterClose(1008, false)).toBe('refused');
   });
 });
+
+describe('reply notices', () => {
+  it('hands reply ids to the listener and keeps them out of the view data', () => {
+    const s = new TerminalStream();
+    const seen: string[] = [];
+    s.setReplyListener((id) => seen.push(id));
+    s.pushText(JSON.stringify({ reply: { id: 'r_12345678' } }));
+    s.pushText(JSON.stringify({ reply: { id: 5 } }));
+    expect(seen).toEqual(['r_12345678']);
+    expect(s.take().data).toBe('');
+  });
+  it('drops notices when no one listens', () => {
+    const s = new TerminalStream();
+    expect(() => s.pushText(JSON.stringify({ reply: { id: 'r_1' } }))).not.toThrow();
+  });
+});
