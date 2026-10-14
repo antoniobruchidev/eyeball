@@ -34,7 +34,12 @@
       "expo-router",
       "expo-status-bar",
       "expo-secure-store",
-      ["expo-audio", { "microphonePermission": "Allow $(PRODUCT_NAME) to use the microphone so you can talk to Claude." }],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow $(PRODUCT_NAME) to use the microphone so you can talk to Claude."
+        }
+      ],
       [
         "expo-build-properties",
         {
@@ -42,7 +47,8 @@
             "usesCleartextTraffic": true
           }
         }
-      ]
+      ],
+      "expo-asset"
     ],
     "experiments": {
       "typedRoutes": false
