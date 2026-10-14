@@ -16,6 +16,21 @@ DEFAULTS = {
     "roles": [],
 }
 
+# Settings `eyeball serve` reads at startup and the dashboard never writes:
+# `voice.python` names a program the server runs and `tls_*` name key files
+# it reads, so an HTTP request must not be able to change them. They live
+# in the same config.json but outside DEFAULTS, which is what keeps them
+# out of load() (and so out of GET /api/config) and out of save()'s
+# accepted keys.
+SERVER_KEYS = ("voice", "tls_cert", "tls_key")
+VOICE_DEFAULTS = {
+    "python": "~/.pyenv/versions/backend/bin/python",
+    "model": "Systran/faster-whisper-large-v3",
+    "device": "cpu",
+    "compute_type": "int8",
+    "language": None,
+}
+
 
 def find_dir(start: Path) -> Path | None:
     current = Path(start).resolve()
@@ -42,6 +57,40 @@ def db_path(eyeball_dir: Path) -> Path:
 
 def _config_path(eyeball_dir: Path) -> Path:
     return Path(eyeball_dir) / "config.json"
+
+
+def _stored(eyeball_dir: Path) -> dict:
+    """The file as written, or {} when it is missing or not a JSON object."""
+    try:
+        stored = json.loads(_config_path(eyeball_dir).read_text())
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def load_server(eyeball_dir: Path) -> dict:
+    """The server-only settings (see SERVER_KEYS), with voice defaults filled in.
+
+    Unlike load(), a wrong type here is an error rather than a silent
+    default: these are read once at serve startup, where a clean message is
+    better than a voice button that runs the wrong program.
+    """
+    stored = _stored(eyeball_dir)
+    raw_voice = stored.get("voice", {})
+    if not isinstance(raw_voice, dict):
+        raise ValidationError('"voice" in config.json must be an object')
+    voice = dict(VOICE_DEFAULTS)
+    voice.update({k: v for k, v in raw_voice.items() if k in VOICE_DEFAULTS})
+    for key, value in voice.items():
+        if key == "language" and value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ValidationError(f'"voice.{key}" in config.json must be non-empty text')
+    for key in ("tls_cert", "tls_key"):
+        value = stored.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ValidationError(f'"{key}" in config.json must be a file path')
+    return {"voice": voice, "tls_cert": stored.get("tls_cert"), "tls_key": stored.get("tls_key")}
 
 
 ROLE_MAX = 32
@@ -123,7 +172,13 @@ def save(eyeball_dir: Path, values: dict) -> dict:
     merged.update(values)
     if "base_url" in merged:
         merged["base_url"] = str(merged["base_url"]).rstrip("/")
+    # load() never returns the server-only keys, so without this a dashboard
+    # save would silently erase a hand-written voice or TLS block.
+    on_disk = _stored(eyeball_dir)
+    for key in SERVER_KEYS:
+        if key in on_disk:
+            merged[key] = on_disk[key]
     path = _config_path(eyeball_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(merged, indent=2) + "\n")
-    return merged
+    return {k: v for k, v in merged.items() if k not in SERVER_KEYS}
