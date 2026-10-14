@@ -726,7 +726,9 @@ def create_app(
         # capability to spawn shells must not be switchable by an HTTP
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
-        values["voice"] = app.state.transcriber is not None
+        values["voice"] = app.state.transcriber is not None and remoteauth.may_use_voice(
+            remoteauth.role_of(request.scope)
+        )
         values["role"] = remoteauth.role_of(request.scope)
         if is_restricted(request):
             # The middleware already refuses every terminal route to a
@@ -1447,7 +1449,7 @@ def create_app(
                 # probe tokens. This is the second, independent lock: voice
                 # types into a shell, so "owner only" must not rest on one
                 # allowlist.
-                if remoteauth.role_of(request.scope) != remoteauth.OWNER:
+                if not remoteauth.may_use_voice(remoteauth.role_of(request.scope)):
                     raise PermissionDenied("voice input is for the owner only")
                 if _gone(terminals.get(session_id)):
                     if terminals.get(session_id) is None:

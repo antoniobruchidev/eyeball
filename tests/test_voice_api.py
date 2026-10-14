@@ -181,3 +181,14 @@ def test_a_body_without_a_content_length_is_capped_while_streaming(eyeball_dir):
         r = client.post(f"/api/terminal/sessions/{session_id}/voice", content=chunks())
     assert r.status_code == 413
     assert fake.clips == []
+
+
+def test_config_and_endpoint_agree_with_may_use_voice(eyeball_dir, monkeypatch):
+    """The room feature will widen may_use_voice; both gates must follow it."""
+    monkeypatch.setattr(remoteauth, "may_use_voice", lambda role: False)
+    fake = FakeTranscriber()
+    with TestClient(_app(eyeball_dir, fake), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        assert client.get("/api/config").json()["voice"] is False
+        session_id, _ = _open_session(client)
+        assert _voice(client, session_id).status_code == 403
+    assert fake.clips == []
