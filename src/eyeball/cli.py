@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sys
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -525,6 +526,15 @@ def _uvicorn_config_kwargs(listener: Listener, tls: tuple[str, str] | None) -> d
     return kwargs
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a 3xx becomes an HTTPError; the token never leaves the reply URL
+
+
+# Loopback only: never route through an environment proxy, never follow a redirect.
+_REPLY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 def _send_reply(stdin_text: str, env) -> None:
     """Post a Stop hook's reply to its eyeball session; quiet when there is nothing to do."""
     url = env.get("EYEBALL_REPLY_URL")
@@ -544,8 +554,12 @@ def _send_reply(stdin_text: str, env) -> None:
         method="POST",
         headers={"content-type": "application/json", "x-eyeball-reply-token": token},
     )
-    with urllib.request.urlopen(request, timeout=5) as response:
-        response.read()
+    try:
+        with _REPLY_OPENER.open(request, timeout=5) as response:
+            response.read()
+    except urllib.error.HTTPError as exc:
+        exc.close()  # release the error body's file before it propagates
+        raise
 
 
 def cmd_reply(_: argparse.Namespace) -> int:

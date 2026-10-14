@@ -13,10 +13,12 @@ class _Recorder(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("content-length", 0))
-        _Recorder.received.append((self.path, dict(self.headers), self.rfile.read(length)))
+        type(self).received.append((self.path, dict(self.headers), self.rfile.read(length)))
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'{"id": "r_1"}')
+
+    do_GET = do_POST
 
     def log_message(self, *args):
         pass
@@ -76,3 +78,59 @@ def test_the_command_always_exits_zero(monkeypatch):
 def test_bad_stdin_still_exits_zero(monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO("{{{"))
     assert cli.main(["reply"]) == 0
+
+
+def _other_recorder():
+    class Other(_Recorder):
+        received: list = []
+
+    httpd = HTTPServer(("127.0.0.1", 0), Other)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd, thread, Other
+
+
+def _stop(httpd, thread):
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join()
+
+
+@pytest.mark.parametrize("var", ["http_proxy", "HTTP_PROXY"])
+def test_a_configured_proxy_is_bypassed(server, monkeypatch, var):
+    proxy, thread, Other = _other_recorder()
+    try:
+        monkeypatch.setenv(var, f"http://127.0.0.1:{proxy.server_address[1]}")
+        cli._send_reply(HOOK_INPUT, _env(server))
+        assert len(_Recorder.received) == 1
+        assert Other.received == []
+    finally:
+        _stop(proxy, thread)
+
+
+def test_a_redirect_is_not_followed(monkeypatch):
+    target, t1, Other = _other_recorder()
+
+    class Redirector(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/x")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    redirector = HTTPServer(("127.0.0.1", 0), Redirector)
+    t2 = threading.Thread(target=redirector.serve_forever, daemon=True)
+    t2.start()
+    try:
+        env = _env(f"http://127.0.0.1:{redirector.server_address[1]}")
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setattr("sys.stdin", io.StringIO(HOOK_INPUT))
+        assert cli.main(["reply"]) == 0
+        assert Other.received == []
+    finally:
+        _stop(redirector, t2)
+        _stop(target, t1)
