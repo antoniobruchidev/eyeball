@@ -10,6 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 from eyeball import api, config, remoteauth, store
 # tests/ is not a package; pytest's default prepend import mode puts it on sys.path.
 from test_api_services import StubSupervisor
+from voice_fakes import FakeTranscriber
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 
@@ -35,6 +36,7 @@ TESTER_REFUSED = {
     ("GET", "/redoc"),
     ("POST", "/api/tasks/{task_id}/archive"),
     ("PUT", "/api/config"),
+    ("POST", "/api/terminal/sessions/{session_id}/voice"),
     ("POST", "/api/services/{name}/start"),
     ("POST", "/api/services/{name}/stop"),
     ("GET", "/api/services/{name}/env"),
@@ -72,7 +74,7 @@ def _app(eyeball_dir, stub):
     return api.create_app(
         eyeball_dir, supervisor=stub, terminal=True,
         remote_token="owner-tok", tester_token="tester-tok",
-        probe_token="probe-tok",
+        probe_token="probe-tok", transcriber=FakeTranscriber(),
     )
 
 

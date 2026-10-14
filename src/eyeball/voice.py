@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 import signal
 from pathlib import Path
@@ -23,6 +24,25 @@ log = logging.getLogger(__name__)
 WORKER = Path(__file__).with_name("voice_worker.py")
 READY_TIMEOUT_SECONDS = 120.0
 REQUEST_TIMEOUT_SECONDS = 60.0
+
+MAX_CLIP_BYTES = 10 * 1024 * 1024
+PASTE_START = b"\x1b[200~"
+PASTE_END = b"\x1b[201~"
+# C0 controls except \t and \n, DEL, and the C1 range. A transcript is
+# speech: nothing in it should move a cursor, send a signal, or end the
+# bracketed paste early.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean_transcript(text: str) -> str:
+    text = text.replace(PASTE_END.decode(), "")
+    return _CONTROL.sub("", text).strip()
+
+
+def paste_bytes(text: str) -> bytes:
+    """A bracketed paste, then Enter. Claude Code treats a typed newline as
+    submit; inside a paste, line breaks stay part of one message."""
+    return PASTE_START + text.encode() + PASTE_END + b"\r"
 
 
 class TranscriptionError(Exception):

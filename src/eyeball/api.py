@@ -36,6 +36,7 @@ from . import (
     store,
     supervisor as supervisor_mod,
     terminal as terminal_mod,
+    voice as voice_mod,
 )
 from .errors import (
     Conflict,
@@ -486,6 +487,7 @@ def create_app(
     terminal: bool = False,
     bind_host: str | None = None,
     allowed_hosts: list[str] | None = None,
+    transcriber=None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -500,6 +502,9 @@ def create_app(
             # brings these down — not uvicorn's shutdown, not the exit of
             # this process.
             await registry.close_all()
+        voice_worker = getattr(built.state, "transcriber", None)
+        if voice_worker is not None:
+            await voice_worker.aclose()
 
     app = FastAPI(title="Eyeball Tracker", lifespan=lifespan)
     if terminal:
@@ -558,6 +563,8 @@ def create_app(
 
     app.state.terminals = terminal_mod.Registry(eyeball_dir) if terminal else None
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
+    # Voice types into a terminal session, so it exists only alongside one.
+    app.state.transcriber = transcriber if terminal else None
 
     def is_restricted(request: Request) -> bool:
         return remoteauth.role_of(request.scope) in remoteauth.RESTRICTED
@@ -719,11 +726,13 @@ def create_app(
         # capability to spawn shells must not be switchable by an HTTP
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
+        values["voice"] = app.state.transcriber is not None
         values["role"] = remoteauth.role_of(request.scope)
         if is_restricted(request):
             # The middleware already refuses every terminal route to a
             # tester; this keeps the dashboard from offering one.
             values["terminal"] = False
+            values["voice"] = False
         return values
 
     @app.put("/api/config")
@@ -1408,6 +1417,63 @@ def create_app(
                             )
                 finally:
                     session.detach(client)
+
+        if app.state.transcriber is not None:
+            transcriber_ = app.state.transcriber
+
+            def _gone(session) -> bool:
+                return session is None or session.exit_status is not None or session.master_fd < 0
+
+            @app.post(
+                "/api/terminal/sessions/{session_id}/voice",
+                dependencies=[Depends(_from_the_dashboard)],
+            )
+            async def voice_input(session_id: str, request: Request):
+                # The middleware already refuses /api/* to the tester and
+                # probe tokens. This is the second, independent lock: voice
+                # types into a shell, so "owner only" must not rest on one
+                # allowlist.
+                if remoteauth.role_of(request.scope) != remoteauth.OWNER:
+                    raise PermissionDenied("voice input is for the owner only")
+                if _gone(terminals.get(session_id)):
+                    if terminals.get(session_id) is None:
+                        raise NotFound(f"no terminal session {session_id!r}")
+                    raise Conflict("that terminal session has ended")
+                too_large = JSONResponse(
+                    status_code=413,
+                    content={"detail": "that recording is over 10 MB; keep clips under about 5 minutes"},
+                )
+                declared = request.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > voice_mod.MAX_CLIP_BYTES:
+                    return too_large
+                audio = bytearray()
+                async for chunk in request.stream():
+                    audio += chunk
+                    if len(audio) > voice_mod.MAX_CLIP_BYTES:
+                        return too_large
+                if not audio:
+                    raise ValidationError("the recording is empty")
+                try:
+                    text = await transcriber_.transcribe(bytes(audio))
+                except voice_mod.TranscriptionError as exc:
+                    return JSONResponse(status_code=503, content={"detail": str(exc)})
+                text = voice_mod.clean_transcript(text)
+                if not text:
+                    return {"text": "", "injected": False}
+                # Looked up again: Whisper took seconds, and the session may
+                # have ended meanwhile. Keep the words in the reply so they are
+                # not lost.
+                session = terminals.get(session_id)
+                if _gone(session):
+                    return JSONResponse(
+                        status_code=409,
+                        content={
+                            "detail": "the terminal session ended while you were talking; nothing was sent",
+                            "text": text,
+                        },
+                    )
+                session.write(voice_mod.paste_bytes(text))
+                return {"text": text, "injected": True}
 
     _mount_static(app)
     return app
