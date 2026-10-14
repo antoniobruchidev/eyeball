@@ -593,11 +593,12 @@ does nothing for Claude outside an eyeball terminal.
 With the 🔈 toggle on (remembered per connection), a new reply opens a
 sheet and is spoken while the app is in the foreground. Code blocks and
 tables are not read out: the voice says "See code block N" (or "See table
-N") and stops, and Continue resumes. Copy copies the block; Replay restarts
-the reply, Skip moves past the part being spoken, and Close ends it. With 🔇 nothing is spoken and a
-"reply ready ▶" chip appears instead. Replies are also not spoken while
-the mic is open: they wait, and show up as the same chip once the mic
-opens.
+N") and stops, and Continue resumes. Copy copies the block; Replay
+restarts the reply, Skip moves past the part being spoken, and Close ends
+it. With 🔇 nothing is spoken and a "reply ready ▶" chip appears instead.
+A reply that arrives while the mic is open shows the chip instead of
+speaking, and tapping the mic stops a reply that is being spoken; any
+replies still waiting show up as the chip.
 
 Only the owner token hears replies. They stay in server memory, the last
 20 per session, and are gone when the session ends or eyeball restarts.
