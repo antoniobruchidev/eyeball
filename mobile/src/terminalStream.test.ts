@@ -49,11 +49,44 @@ describe('TerminalStream', () => {
     s.pushBytes(bytes('old'));
     s.restart();
     s.pushBytes(bytes('replay'));
+    s.pushText(JSON.stringify({ size: { cols: 80, rows: 24 } }));
     const first = s.take();
     expect(first.reset).toBe(true);
     expect(text(first.data)).toBe('replay');
     expect(s.take().reset).toBe(false);
     expect(s.overflowed).toBe(false);
+  });
+});
+
+describe('TerminalStream after a restart', () => {
+  it('holds the replay back until the first size frame, then delivers both', () => {
+    const s = new TerminalStream();
+    s.pushText(JSON.stringify({ size: { cols: 10, rows: 5 } })); // stale, from before
+    s.restart();
+    s.pushBytes(bytes('replay'));
+    expect(s.take()).toEqual({ data: '', size: null, reset: false, ended: false });
+    s.pushText(JSON.stringify({ size: { cols: 120, rows: 40 } }));
+    const got = s.take();
+    expect(got.size).toEqual({ cols: 120, rows: 40 });
+    expect(got.reset).toBe(true);
+    expect(text(got.data)).toBe('replay');
+    s.pushBytes(bytes('more'));
+    expect(text(s.take().data)).toBe('more');
+  });
+
+  it('counts held bytes toward the cap', () => {
+    const s = new TerminalStream();
+    s.restart();
+    s.pushBytes(new Uint8Array(MAX_PENDING_BYTES).buffer as ArrayBuffer);
+    s.pushBytes(bytes('x'));
+    expect(s.overflowed).toBe(true);
+  });
+
+  it('lets the end through even if no size ever came', () => {
+    const s = new TerminalStream();
+    s.restart();
+    s.pushText(JSON.stringify({ exit: { status: 0 } }));
+    expect(s.take().ended).toBe(true);
   });
 });
 

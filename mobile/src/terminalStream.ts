@@ -23,6 +23,10 @@ export class TerminalStream {
   private size: { cols: number; rows: number } | null = null;
   private sizeChanged = false;
   private resetPending = false;
+  // The server queues the replay before the size frame, so after a restart
+  // the data is held until the size has arrived and the view can be sized
+  // before the replay is written into it.
+  private awaitingSize = false;
   overflowed = false;
   ended = false;
 
@@ -50,12 +54,16 @@ export class TerminalStream {
     if (f?.size && typeof f.size.cols === 'number' && typeof f.size.rows === 'number') {
       this.size = { cols: f.size.cols, rows: f.size.rows };
       this.sizeChanged = true;
+      this.awaitingSize = false;
     } else if (f?.exit) {
       this.ended = true;
     }
   }
 
   take(): PullResult {
+    if (this.awaitingSize && !this.ended) {
+      return { data: '', size: null, reset: false, ended: false };
+    }
     const all = new Uint8Array(this.pending);
     let at = 0;
     for (const c of this.chunks) {
@@ -82,6 +90,8 @@ export class TerminalStream {
     this.pending = 0;
     this.overflowed = false;
     this.resetPending = true;
+    this.sizeChanged = false;
+    this.awaitingSize = true;
   }
 }
 
