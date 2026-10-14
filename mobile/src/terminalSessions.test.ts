@@ -1,4 +1,4 @@
-import { agentSessions, showTerminalEntry, tabLabel } from './terminalSessions';
+import { agentSessions, shouldPollSessions, showTerminalEntry, tabLabel } from './terminalSessions';
 
 const claude = { id: '3f2a9c11aa00', agent: 'claude', exited: false };
 const shell = { id: 'bb00cc11dd22', agent: null, exited: false };
@@ -28,5 +28,23 @@ describe('tabLabel', () => {
   });
   it('falls back to the raw name for an agent it has no label for', () => {
     expect(tabLabel({ ...claude, agent: 'codex' })).toBe('codex · 3f2a');
+  });
+});
+
+describe('shouldPollSessions', () => {
+  const a = { host: 'a', port: 1, token: 't', secure: false };
+  const b = { host: 'b', port: 1, token: 'u', secure: false };
+  const cfg = { conn: a, role: 'owner' as const, flags: on };
+  it('polls for the owner connection the config was read for', () => {
+    expect(shouldPollSessions(cfg, a)).toBe(true);
+  });
+  it('does not poll a new connection on the strength of the old connection config', () => {
+    expect(shouldPollSessions(cfg, b)).toBe(false);
+  });
+  it('does not poll without a config, a connection, the owner or both flags', () => {
+    expect(shouldPollSessions(null, a)).toBe(false);
+    expect(shouldPollSessions(cfg, null)).toBe(false);
+    expect(shouldPollSessions({ ...cfg, role: 'tester' }, a)).toBe(false);
+    expect(shouldPollSessions({ ...cfg, flags: { terminal: true, voice: false } }, a)).toBe(false);
   });
 });

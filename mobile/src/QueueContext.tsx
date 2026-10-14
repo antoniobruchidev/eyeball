@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { describeError, appUrlOf, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, terminalFlagsOf, type AgentSession, type TaskList } from './api';
 import { loadConnection, saveConnection } from './connection';
 import { startPolling } from './polling';
-import { agentSessions } from './terminalSessions';
+import { agentSessions, shouldPollSessions, type TerminalConfig } from './terminalSessions';
 import type { Connection, Role } from './types';
 
 interface QueueState {
@@ -39,6 +39,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [appUrl, setAppUrl] = useState('');
   const [terminalFlags, setTerminalFlags] = useState({ terminal: false, voice: false });
   const [agentSessionsList, setAgentSessionsState] = useState<AgentSession[]>([]);
+  const [terminalCfg, setTerminalCfg] = useState<TerminalConfig | null>(null);
   const current = useRef<Connection | null>(null);
   const inFlight = useRef(false);
 
@@ -84,6 +85,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setRoles([]);
     setAppUrl('');
     setTerminalFlags({ terminal: false, voice: false });
+    setTerminalCfg(null);
     if (!conn) return;
     let live = true;
     getConfig(conn)
@@ -91,6 +93,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         if (live && current.current === conn) {
           setRole(roleOf(c));
           setTerminalFlags(terminalFlagsOf(c));
+          setTerminalCfg({ conn, role: roleOf(c), flags: terminalFlagsOf(c) });
           setRoles(rolesOf(c));
           setAppUrl(appUrlOf(c));
         }
@@ -103,7 +106,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   // to poll: the server refuses the sessions list to every other token.
   useEffect(() => {
     setAgentSessionsState([]);
-    if (!conn || role !== 'owner' || !terminalFlags.terminal || !terminalFlags.voice) return;
+    if (!conn || !shouldPollSessions(terminalCfg, conn)) return;
     let live = true;
     const tick = () => {
       listTerminalSessions(conn)
@@ -112,7 +115,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     };
     const stop = startPolling(tick, POLL_MS, AppState);
     return () => { live = false; stop(); };
-  }, [conn, role, terminalFlags.terminal, terminalFlags.voice]);
+  }, [conn, terminalCfg]);
 
   const adopt = useCallback(async (next: Connection, nextList: TaskList) => {
     await saveConnection(next);
