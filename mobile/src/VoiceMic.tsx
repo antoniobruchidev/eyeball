@@ -10,6 +10,10 @@ import { initialVoice, voiceReducer } from './voiceState';
 /** Tap to record, tap to send to the session on screen. Background or
  * leaving the screen discards the recording: nothing is ever sent that
  * the owner did not tap to send. */
+/** Recording mode is only needed while recording; leaving it on keeps the
+ * OS audio session in record mode. */
+const leaveRecordingMode = () => { setAudioModeAsync({ allowsRecording: false }).catch(() => {}); };
+
 export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: string }) {
   const colors = useColors();
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -30,15 +34,26 @@ export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: str
         prepare: () => recorder.prepareToRecordAsync(),
         record: () => recorder.record(),
         stop: () => recorder.stop(),
+        isBackground: () => AppState.currentState === 'background',
       }, () => generation.current !== mine).then((result) => {
-        if (result === 'denied') dispatch({ type: 'denied' });
-        else if (result === 'recording') dispatch({ type: 'granted', now: Date.now() });
-      }).catch(() => dispatch({ type: 'failed', message: 'could not start recording', transcript: null }));
+        if (result === 'recording') dispatch({ type: 'granted', now: Date.now() });
+        else {
+          leaveRecordingMode();
+          if (result === 'denied') dispatch({ type: 'denied' });
+          // Cancelled for the app being in the background: nothing else
+          // moved the state on. A newer start owns it if the generation moved.
+          else if (generation.current === mine) dispatch({ type: 'cancelled' });
+        }
+      }).catch(() => {
+        leaveRecordingMode();
+        dispatch({ type: 'failed', message: 'could not start recording', transcript: null });
+      });
     }
     if (state.kind === 'sending' && was === 'recording') {
       const target = state.target;
       (async () => {
         await recorder.stop();
+        leaveRecordingMode();
         const uri = recorder.uri;
         if (!uri) throw new VoiceUploadError('nothing was recorded', null);
         const clip = await (await fetch(uri)).blob();
@@ -53,6 +68,7 @@ export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: str
     if (state.kind === 'idle' && was === 'recording') {
       // Discarded (background or unmount): stop without sending.
       recorder.stop().catch(() => {});
+      leaveRecordingMode();
     }
   }, [state, recorder, conn]);
 
@@ -69,15 +85,17 @@ export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: str
   }, [state.kind]);
 
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'background') {
-        generation.current += 1;
-        dispatch({ type: 'background' });
-      } });
+    // Only a recording is discarded here. An 'asking' mic must survive:
+    // Android reports 'background' while its permission dialog is up.
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'background') dispatch({ type: 'background' });
+    });
     return () => {
       sub.remove();
       generation.current += 1;
       dispatch({ type: 'unmount' });
       recorder.stop().catch(() => {});
+      leaveRecordingMode();
     };
   }, [recorder]);
 

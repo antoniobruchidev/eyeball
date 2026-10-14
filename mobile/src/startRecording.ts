@@ -4,6 +4,8 @@ export interface RecordingDeps {
   prepare: () => Promise<void>;
   record: () => void;
   stop: () => Promise<void>;
+  /** The app is in the background right now. */
+  isBackground: () => boolean;
 }
 
 /** The permission-to-record chain, cancellable at every await. If the owner
@@ -17,6 +19,10 @@ export async function startRecording(
     const granted = await deps.requestPermission();
     if (isCancelled()) return 'cancelled';
     if (!granted) return 'denied';
+    // Android backgrounds the app under its own permission dialog, so that is
+    // not a reason to cancel while asking; but a grant that lands while the
+    // app is still in the background must not start a recording.
+    if (deps.isBackground()) return 'cancelled';
     await deps.setMode();
     if (isCancelled()) return 'cancelled';
     await deps.prepare();

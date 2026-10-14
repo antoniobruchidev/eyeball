@@ -38,6 +38,19 @@ describe('voiceReducer', () => {
     }
   });
 
+  it('background while asking leaves asking (Android backgrounds the app under its permission dialog)', () => {
+    const asking = at(initialVoice, { type: 'tap', now: 1, sessionId: 'a' });
+    expect(voiceReducer(asking, { type: 'background' })).toBe(asking);
+  });
+
+  it('unmount while asking, and a cancelled start, go back to idle', () => {
+    const asking = at(initialVoice, { type: 'tap', now: 1, sessionId: 'a' });
+    expect(voiceReducer(asking, { type: 'unmount' })).toEqual({ kind: 'idle' });
+    expect(voiceReducer(asking, { type: 'cancelled' })).toEqual({ kind: 'idle' });
+    const sending = at(asking, { type: 'granted', now: 1 }, { type: 'tap', now: 2, sessionId: 'a' });
+    expect(voiceReducer(sending, { type: 'cancelled' })).toBe(sending);
+  });
+
   it('auto-stops at five minutes', () => {
     const s = at(initialVoice, { type: 'tap', now: 0, sessionId: 'a' }, { type: 'granted', now: 0 },
       { type: 'tick', now: 5 * 60 * 1000 });

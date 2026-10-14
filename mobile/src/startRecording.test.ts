@@ -7,6 +7,7 @@ function deps(over: Partial<Parameters<typeof startRecording>[0]> = {}) {
     prepare: jest.fn(async () => {}),
     record: jest.fn(),
     stop: jest.fn(async () => {}),
+    isBackground: jest.fn(() => false),
     ...over,
   };
 }
@@ -41,6 +42,18 @@ describe('startRecording', () => {
     await expect(startRecording(d, () => cancelled)).resolves.toBe('cancelled');
     expect(d.record).toHaveBeenCalledTimes(1);
     expect(d.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not record when the permission is granted while the app is in the background', async () => {
+    let background = false;
+    const d = deps({
+      requestPermission: jest.fn(async () => { background = true; return true; }),
+      isBackground: jest.fn(() => background),
+    });
+    await expect(startRecording(d, () => false)).resolves.toBe('cancelled');
+    expect(d.setMode).not.toHaveBeenCalled();
+    expect(d.prepare).not.toHaveBeenCalled();
+    expect(d.record).not.toHaveBeenCalled();
   });
 
   it('does not prepare or record when denied', async () => {

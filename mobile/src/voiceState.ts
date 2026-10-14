@@ -17,6 +17,7 @@ export type VoiceEvent =
   | { type: 'failed'; message: string; transcript: string | null }
   | { type: 'background' }
   | { type: 'unmount' }
+  | { type: 'cancelled' }
   | { type: 'clear' };
 
 export const initialVoice: VoiceState = { kind: 'idle' };
@@ -44,8 +45,13 @@ export function voiceReducer(state: VoiceState, event: VoiceEvent): VoiceState {
     case 'failed':
       return { kind: 'error', message: event.transcript ? `${event.message} — you said: ${event.transcript}` : event.message };
     case 'background':
+      // Not while asking: Android reports 'background' while its own
+      // permission dialog is up, and that dialog is the thing being awaited.
+      return state.kind === 'recording' ? { kind: 'idle' } : state;
     case 'unmount':
       return state.kind === 'recording' || state.kind === 'asking' ? { kind: 'idle' } : state;
+    case 'cancelled':
+      return state.kind === 'asking' ? { kind: 'idle' } : state;
     case 'clear':
       return { kind: 'idle' };
   }
