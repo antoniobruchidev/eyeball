@@ -365,7 +365,7 @@ export default function App() {
         // "/(hosted preview)" — the literal label a hosted-preview task
         // carries as its path — which is a 404 on the dev server.
         window.open(
-          frameSrc(selected, config, window.location.hostname, selectedVersion),
+          frameSrc(selected, config, window.location.hostname, selectedVersion, window.location.protocol),
           '_blank',
         )
       }
@@ -433,7 +433,7 @@ export default function App() {
               showRole={roleList.length > 0}
               empty={pending.length > 0 ? 'Pick a check to verdict it.' : nothingToEyeball}
               src={selected && config
-                ? frameSrc(selected, config, window.location.hostname, selectedVersion)
+                ? frameSrc(selected, config, window.location.hostname, selectedVersion, window.location.protocol)
                 : null}
               onVerdict={handleVerdict}
               onArchive={handleArchive}
@@ -446,7 +446,7 @@ export default function App() {
       case 'preview':
         return selected && config ? (
           <PreviewPane
-            src={frameSrc(selected, config, window.location.hostname, selectedVersion)}
+            src={frameSrc(selected, config, window.location.hostname, selectedVersion, window.location.protocol)}
             task={selected}
             selectedVersion={displayedVersion}
             onSelectVersion={setSelectedVersion}

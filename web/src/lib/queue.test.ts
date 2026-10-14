@@ -150,6 +150,11 @@ describe('frameSrc', () => {
     expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, '127.0.0.1'))
       .toBe('http://localhost:3000/cart')
   })
+
+  it('follows the page protocol so an https dashboard frames https previews', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'box.tail.ts.net', null, 'https:'))
+      .toBe('https://box.tail.ts.net:7318/p/4/2')
+  })
 })
 
 describe('docSrc', () => {
@@ -157,6 +162,10 @@ describe('docSrc', () => {
     const config = { base_url: 'http://x', port: 7317, preview_port: 7318, terminal: false }
     expect(docSrc(config, '127.0.0.1', 'abc123'))
       .toBe('http://127.0.0.1:7318/doc/abc123')
+  })
+
+  it('builds an https doc URL on an https page', () => {
+    expect(docSrc(cfg, 'box.tail.ts.net', 'abc', 'https:')).toBe('https://box.tail.ts.net:7318/doc/abc')
   })
 })
 
