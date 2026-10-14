@@ -1,7 +1,7 @@
 # Voice input for the terminal — design
 
 Date: 2026-10-14
-Status: approved design, not yet implemented
+Status: implemented (feat/voice-input)
 
 ## Intent
 
