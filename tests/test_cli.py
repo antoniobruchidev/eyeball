@@ -1233,3 +1233,48 @@ def test_a_non_tailnet_route_is_not_reported_as_tailscale(monkeypatch):
 
     monkeypatch.setattr(cli.socket, "socket", FakeSocket)
     assert cli._tailnet_address() is None
+
+
+def _repo(tmp_path):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    return d
+
+
+def test_voice_needs_the_terminal(tmp_path, monkeypatch, capsys):
+    _repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(_serve_args("--voice")) == 1
+    assert "--voice needs --terminal" in capsys.readouterr().err
+
+
+def test_transcriber_for_uses_the_configured_python(tmp_path):
+    d = _repo(tmp_path)
+    python = tmp_path / "python"
+    python.write_text("#!/bin/sh\n")
+    python.chmod(0o755)
+    (d / "config.json").write_text(json.dumps({"voice": {"python": str(python), "language": "it"}}))
+    transcriber = cli._transcriber_for(d)
+    assert transcriber.argv[0] == str(python)
+    assert transcriber.argv[-2:] == ["--language", "it"]
+    assert transcriber.scratch_dir == d / "voice"
+
+
+@pytest.mark.parametrize("python", ["/nonexistent/python", "NOT_EXECUTABLE"])
+def test_transcriber_for_refuses_a_python_it_cannot_run(tmp_path, python):
+    d = _repo(tmp_path)
+    if python == "NOT_EXECUTABLE":
+        target = tmp_path / "python"
+        target.write_text("")
+        target.chmod(0o644)
+        python = str(target)
+    (d / "config.json").write_text(json.dumps({"voice": {"python": python}}))
+    with pytest.raises(ValueError, match="voice.python"):
+        cli._transcriber_for(d)
+
+
+def test_transcriber_for_reports_a_malformed_voice_block(tmp_path):
+    d = _repo(tmp_path)
+    (d / "config.json").write_text(json.dumps({"voice": "nope"}))
+    with pytest.raises(ValueError, match="voice"):
+        cli._transcriber_for(d)

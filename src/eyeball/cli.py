@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import os
 import socket
 import sys
 from pathlib import Path
 
 from . import config, digest as digest_mod, store
+from .errors import ValidationError
 
 
 _RAW = argparse.RawDescriptionHelpFormatter
@@ -123,6 +125,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "expose a shell in a dashboard terminal window (off by "
             "default; owner only)"
+        ),
+    )
+    serve.add_argument(
+        "--voice",
+        action="store_true",
+        help=(
+            "add a record button to the terminal window: speech is "
+            "transcribed on this machine by the Python in config.json "
+            "\"voice\" and typed into the session (needs --terminal; owner only)"
         ),
     )
     serve.add_argument(
@@ -333,6 +344,30 @@ def _probe_token_for(
     return token
 
 
+def _transcriber_for(eyeball_dir: Path):
+    """The voice transcriber, or a ValueError a human can act on.
+
+    The worker is checked for existence here and not started: loading
+    Whisper takes tens of seconds and gigabytes, and is paid on the first
+    clip instead of on every serve.
+    """
+    from . import voice
+
+    try:
+        settings = config.load_server(eyeball_dir)["voice"]
+    except ValidationError as exc:
+        raise ValueError(f"{exc} ({eyeball_dir}/config.json)") from None
+    argv = voice.worker_argv(settings)
+    python = argv[0]
+    if not (os.path.isfile(python) and os.access(python, os.X_OK)):
+        raise ValueError(
+            f"voice.python {python!r} is not an executable file; set "
+            f'"voice": {{"python": "/path/to/python-with-faster-whisper"}} '
+            f"in {eyeball_dir}/config.json"
+        )
+    return voice.Transcriber(argv, eyeball_dir / "voice")
+
+
 def _login_lines(
     shown_host: str,
     port: int,
@@ -477,8 +512,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.voice and not args.terminal:
+        print("--voice needs --terminal: it types into a terminal session", file=sys.stderr)
+        return 1
 
     eyeball_dir = config.require_dir(Path.cwd())
+    transcriber = None
+    if args.voice:
+        try:
+            transcriber = _transcriber_for(eyeball_dir)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     store.init_db(config.db_path(eyeball_dir))
     settings = config.load(eyeball_dir)
     port = args.port if args.port is not None else settings["port"]
@@ -537,6 +582,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         tester_token=tester_token,
         probe_token=probe_token,
         terminal=args.terminal,
+        transcriber=transcriber,
         # What the Host allowlist counts as ours, and only consulted with
         # --terminal on. See api._HostGuardMiddleware.
         bind_host=args.host,
@@ -609,6 +655,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # flag here would let someone believe it took effect when it did
         # nothing at all.
         print("warning:             --allowed-host has no effect without --terminal")
+    if transcriber is not None:
+        print("voice:               on — Whisper loads on the first clip (can take a minute on CPU)")
 
     # Launch happens inside run_both, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode
@@ -810,6 +858,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
                     "closed; check for stray shells.",
                     file=sys.stderr,
                 )
+        voice_worker = getattr(dashboard_app.state, "transcriber", None)
+        if voice_worker is not None:
+            voice_worker.kill_now()
         if window is not None:
             window.close()
         # adopt() re-verifies every recorded pid, so this reports what is
