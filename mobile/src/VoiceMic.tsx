@@ -73,9 +73,9 @@ export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: str
     }
   }, [state, recorder, conn]);
 
-  // Tell the reply sheet whether the microphone is open.
+  // Tell the reply sheet the microphone is (about to be) open.
   useEffect(() => {
-    setRecording(state.kind === 'recording');
+    setRecording(state.kind === 'asking' || state.kind === 'recording');
   }, [state.kind]);
   useEffect(() => () => setRecording(false), []);
 

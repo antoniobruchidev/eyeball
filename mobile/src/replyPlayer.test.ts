@@ -1,4 +1,4 @@
-import { CUE_PAUSE_MS, initialPlayer, playerReducer, utteranceFor, type PlayerState } from './replyPlayer';
+import { CUE_PAUSE_MS, initialPlayer, playerReducer, speakKey, utteranceFor, type PlayerState } from './replyPlayer';
 import type { Reply } from './api';
 
 const reply = (id: string, kinds: ('speak' | 'code' | 'table')[]): Reply => ({
@@ -90,6 +90,44 @@ describe('playerReducer', () => {
     expect(playerReducer(speaking, { type: 'continue' })).toBe(speaking);
     const waiting = run(initialPlayer, { type: 'arrived', reply: reply('a', ['code']), autoplay: true }, { type: 'utteranceDone' });
     expect(playerReducer(waiting, { type: 'utteranceDone' })).toBe(waiting);
+  });
+});
+
+describe('micOpened', () => {
+  const arrive = (id: string, autoplay = true) => ({ type: 'arrived' as const, reply: reply(id, ['speak']), autoplay });
+  it('ends the speaking reply and surfaces the next queued one as a chip', () => {
+    const s = run(initialPlayer, arrive('a'), arrive('b'), arrive('c'), { type: 'micOpened' });
+    expect(s).toMatchObject({ phase: 'ready', reply: { id: 'b' } });
+    expect(s.queue.map((q) => [q.reply.id, q.autoplay])).toEqual([['c', false]]);
+  });
+  it('demotes the queue behind a waiting block too', () => {
+    const s = run(initialPlayer,
+      { type: 'arrived', reply: reply('a', ['code']), autoplay: true }, { type: 'utteranceDone' },
+      arrive('b'), { type: 'micOpened' });
+    expect(s).toMatchObject({ phase: 'ready', reply: { id: 'b' } });
+  });
+  it('only demotes the queue when a chip is already showing', () => {
+    const s = run(initialPlayer, arrive('a', false), arrive('b'), { type: 'micOpened' });
+    expect(s).toMatchObject({ phase: 'ready', reply: { id: 'a' } });
+    expect(s.queue.map((q) => q.autoplay)).toEqual([false]);
+  });
+  it('stays idle when nothing is playing', () => {
+    expect(run(initialPlayer, { type: 'micOpened' })).toBe(initialPlayer);
+  });
+});
+
+describe('speakKey', () => {
+  it('changes whenever speaking starts, restarts or ends, so cleanup always runs', () => {
+    const speaking = run(initialPlayer, { type: 'arrived', reply: reply('a', ['speak']), autoplay: true });
+    const closed = run(speaking, { type: 'close' });
+    expect(closed.turn).toBe(speaking.turn);            // the old key alone would not change
+    expect(speakKey(closed)).not.toBe(speakKey(speaking));
+    expect(speakKey(speaking)).toBe(speaking.turn);
+    expect(speakKey(run(speaking, { type: 'replay' }))).not.toBe(speakKey(speaking));
+  });
+  it('is -1 off the speaking phase', () => {
+    const ready = run(initialPlayer, { type: 'arrived', reply: reply('a', ['speak']), autoplay: false });
+    expect(speakKey(ready)).toBe(-1);
   });
 });
 

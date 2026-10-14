@@ -5,7 +5,7 @@ import { useEffect, useReducer, useRef } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { fetchReply } from './api';
 import { isRecording, subscribeRecording } from './micState';
-import { CUE_PAUSE_MS, initialPlayer, isBlock, playerReducer, utteranceFor } from './replyPlayer';
+import { CUE_PAUSE_MS, initialPlayer, isBlock, playerReducer, speakKey, utteranceFor } from './replyPlayer';
 import type { TerminalStream } from './terminalStream';
 import { useColors } from './theme';
 import type { Connection } from './types';
@@ -15,8 +15,10 @@ const stopSpeech = () => { Speech.stop().catch(() => {}); };
 /** Reads Claude's finished replies aloud for the session on screen, stopping
  * at each code block or table until Continue. Speech never outlives the
  * screen, the foreground or an open microphone. */
-export function ReplySheet({ conn, sessionId, stream, speakerOn }: {
+export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 0 }: {
   conn: Connection; sessionId: string; stream: TerminalStream; speakerOn: boolean;
+  /** Height of what must stay tappable below the sheet (the mic row). */
+  bottomOffset?: number;
 }) {
   const colors = useColors();
   const [state, dispatch] = useReducer(playerReducer, initialPlayer);
@@ -49,27 +51,23 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn }: {
   useEffect(() => subscribeRecording((on) => {
     if (!on || (phase.current !== 'speaking' && phase.current !== 'waiting')) return;
     stopSpeech();
-    dispatch({ type: 'close' });
+    dispatch({ type: 'micOpened' });
   }), []);
 
   // Speak whatever segment the state machine says is current.
   const seg = state.reply && state.phase === 'speaking' ? state.reply.segments[state.index] : null;
+  const key = speakKey(state);
   useEffect(() => {
     if (!seg) return;
-    if (isRecording()) {
-      // A queued reply reached its turn with the mic open: drop it unspoken.
-      dispatch({ type: 'close' });
-      return;
-    }
     let cancelled = false;
     const timers: ReturnType<typeof setTimeout>[] = [];
     const block = isBlock(seg);
     const done = () => { if (!cancelled) dispatch({ type: 'utteranceDone' }); };
     const say = () => {
-      if (cancelled) return;
+      if (cancelled || isRecording()) return;
       // Only playsInSilentMode: this call resets every field it omits, and
-      // the mic's own recording mode must not be touched. Skipped while recording.
-      if (!isRecording()) setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+      // the mic's own recording mode must not be touched. `say` never runs while recording.
+      setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
       Speech.speak(utteranceFor(seg), {
         onDone: () => {
           if (cancelled) return;
@@ -86,7 +84,7 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn }: {
       timers.forEach(clearTimeout);
       stopSpeech();
     };
-  }, [state.turn]); // eslint-disable-line react-hooks/exhaustive-deps -- `turn` is the restart signal
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps -- `key` is the start/restart/end signal
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
@@ -112,7 +110,7 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn }: {
   }
   const current = state.reply.segments[state.index];
   return (
-    <View style={[styles.sheet, { backgroundColor: colors.page, borderColor: colors.border }]}>
+    <View style={[styles.sheet, { bottom: bottomOffset, backgroundColor: colors.page, borderColor: colors.border }]}>
       {isBlock(current) ? (
         <>
           <Text style={[styles.label, { color: colors.muted }]}>{utteranceFor(current)}</Text>

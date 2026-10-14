@@ -23,6 +23,7 @@ export type PlayerEvent =
   | { type: 'skip' }
   | { type: 'replay' }
   | { type: 'close' }
+  | { type: 'micOpened' }
   | { type: 'background' };
 
 export const initialPlayer: PlayerState = { phase: 'idle', reply: null, index: 0, queue: [], turn: 0 };
@@ -51,6 +52,10 @@ function advance(state: PlayerState): PlayerState {
   return { ...state, phase: 'speaking', index, turn: state.turn + 1 };
 }
 
+/** The speech effect's dependency: it changes whenever speaking starts,
+ * restarts or ends (turn alone does not change when the last reply closes). */
+export const speakKey = (s: PlayerState): number => (s.phase === 'speaking' ? s.turn : -1);
+
 /** A reply's whole playback as data; the sheet only performs speech and timers. */
 export function playerReducer(state: PlayerState, event: PlayerEvent): PlayerState {
   switch (event.type) {
@@ -72,6 +77,14 @@ export function playerReducer(state: PlayerState, event: PlayerEvent): PlayerSta
       return state.reply ? { ...state, phase: 'speaking', index: 0, turn: state.turn + 1 } : state;
     case 'close':
       return state.reply ? next(state) : state;
+    case 'micOpened': {
+      // Never speak into an open mic: end what is playing and demote the
+      // queue so the next reply waits behind a chip instead of being lost.
+      if (state.phase === 'idle') return state;
+      const queue = state.queue.map((q) => ({ ...q, autoplay: false }));
+      const demoted = { ...state, queue };
+      return state.phase === 'ready' ? demoted : next(demoted);
+    }
     case 'background':
       // Leaving the app drops everything queued: nothing should start
       // talking the moment the owner comes back.

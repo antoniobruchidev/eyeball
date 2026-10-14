@@ -17,6 +17,7 @@ function SessionView({ conn, sessionId, speakerOn }: { conn: Connection; session
   const { width } = useWindowDimensions();
   const stream = useMemo(() => new TerminalStream(), [sessionId]);
   const { status, error } = useTerminalSocket(conn, sessionId, stream);
+  const [micHeight, setMicHeight] = useState(0);
   const pull = useCallback(async () => stream.take(), [stream]);
   return (
     <View style={{ flex: 1 }}>
@@ -26,8 +27,10 @@ function SessionView({ conn, sessionId, speakerOn }: { conn: Connection; session
           {status === 'ended' ? 'session ended' : status === 'error' ? error : 'connecting…'}
         </Text>
       )}
-      <VoiceMic conn={conn} sessionId={sessionId} />
-      <ReplySheet conn={conn} sessionId={sessionId} stream={stream} speakerOn={speakerOn} />
+      <View onLayout={(e) => setMicHeight(e.nativeEvent.layout.height)}>
+        <VoiceMic conn={conn} sessionId={sessionId} />
+      </View>
+      <ReplySheet conn={conn} sessionId={sessionId} stream={stream} speakerOn={speakerOn} bottomOffset={micHeight} />
     </View>
   );
 }
