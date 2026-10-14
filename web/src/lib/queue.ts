@@ -77,8 +77,8 @@ export function frameSrc(
   task: Task,
   config: Config,
   hostname: string,
-  version?: number | null,
-  protocol: string = 'http:',
+  version: number | null | undefined,
+  protocol: string,
 ): string {
   if (hasPreview(task)) {
     const v = version ?? latestVersion(task)
@@ -90,6 +90,6 @@ export function frameSrc(
 /** The preview-origin URL for a rendered doc. `hostname` is explicit for
  * the same ::1-vs-127.0.0.1 reason `frameSrc` documents above, and
  * `protocol` is the page's own: an https page cannot frame http. */
-export function docSrc(config: Config, hostname: string, id: string, protocol: string = 'http:'): string {
+export function docSrc(config: Config, hostname: string, id: string, protocol: string): string {
   return `${protocol}//${hostname}:${config.preview_port}/doc/${id}`
 }
