@@ -43,9 +43,9 @@ function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
   return headers;
 }
 
-async function send(conn: Connection, path: string, init: RequestInit): Promise<Response> {
+async function send(conn: Connection, path: string, init: RequestInit, timeoutMs: number = TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     // 'omit' keeps the platform cookie jars out of it: the hand-set Cookie
     // header is then the only one sent, on iOS and Android alike.
@@ -156,4 +156,34 @@ export async function connect(conn: Connection): Promise<{ conn: Connection; lis
   }
   const plain = { ...conn, secure: false };
   return { conn: plain, list: await login(plain) };
+}
+
+export interface AgentSession {
+  id: string;
+  agent: string | null;
+  exited: boolean;
+}
+
+export async function listTerminalSessions(conn: Connection): Promise<AgentSession[]> {
+  const res = await send(conn, '/api/terminal/sessions', { headers: apiHeaders(conn, false) });
+  return (await parse<{ sessions: AgentSession[] }>(res)).sessions;
+}
+
+/** Single-use and short-lived: fetch one right before opening each socket. */
+export async function terminalTicket(conn: Connection, id: string): Promise<string> {
+  const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(id)}/ticket`, {
+    method: 'POST',
+    headers: apiHeaders(conn, false),
+  });
+  return (await parse<{ ticket: string }>(res)).ticket;
+}
+
+/** Always passive: the app watches, it never types or resizes. */
+export function terminalSocketUrl(conn: Connection, ticket: string): string {
+  return `${baseUrl(conn).replace(/^http/, 'ws')}/api/terminal/ws?ticket=${encodeURIComponent(ticket)}&passive=1`;
+}
+
+export function terminalFlagsOf(config: unknown): { terminal: boolean; voice: boolean } {
+  const c = config as { terminal?: unknown; voice?: unknown } | null;
+  return { terminal: c?.terminal === true, voice: c?.voice === true };
 }

@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, roleOf, rolesOf, setVerdict } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -233,5 +233,34 @@ describe('https', () => {
     fetchMock.mockResolvedValueOnce(respond(403, 'wrong token', 'https://box:7317/login'));
     expect(await kindOf(connect({ host: 'box', port: 7317, token: 'tok' }))).toBe('unauthorized');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('terminal helpers', () => {
+  it('lists sessions with the cookie and dashboard header', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ sessions: [{ id: 'a', agent: 'claude', exited: false }] })));
+    await expect(listTerminalSessions(conn)).resolves.toEqual([{ id: 'a', agent: 'claude', exited: false }]);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions');
+    expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
+  });
+
+  it('asks for a ticket with POST', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ ticket: 'T1', expires_in: 10 })));
+    await expect(terminalTicket(conn, 'abc')).resolves.toBe('T1');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/ticket');
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+  });
+
+  it('builds a passive ws URL, wss over https', () => {
+    expect(terminalSocketUrl(conn, 'T 1')).toBe('ws://10.0.0.2:7317/api/terminal/ws?ticket=T%201&passive=1');
+    expect(terminalSocketUrl({ ...conn, host: 'box.ts.net', secure: true }, 'T'))
+      .toBe('wss://box.ts.net:7317/api/terminal/ws?ticket=T&passive=1');
+  });
+
+  it('reads the terminal and voice flags, false when absent', () => {
+    expect(terminalFlagsOf({ terminal: true, voice: true })).toEqual({ terminal: true, voice: true });
+    expect(terminalFlagsOf({})).toEqual({ terminal: false, voice: false });
+    expect(terminalFlagsOf(null)).toEqual({ terminal: false, voice: false });
   });
 });

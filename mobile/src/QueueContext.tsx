@@ -1,8 +1,9 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { describeError, appUrlOf, getConfig, isApiError, listTasks, roleOf, rolesOf, type TaskList } from './api';
+import { describeError, appUrlOf, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, terminalFlagsOf, type AgentSession, type TaskList } from './api';
 import { loadConnection, saveConnection } from './connection';
 import { startPolling } from './polling';
+import { agentSessions } from './terminalSessions';
 import type { Connection, Role } from './types';
 
 interface QueueState {
@@ -15,6 +16,9 @@ interface QueueState {
   roles: string[];
   /** The project's base_url, for opening a task's route. */
   appUrl: string;
+  terminalFlags: { terminal: boolean; voice: boolean };
+  /** Live sessions with a known agent inside; empty unless the owner may use the terminal. */
+  agentSessions: AgentSession[];
   refresh: () => Promise<void>;
   adopt: (conn: Connection, list: TaskList) => Promise<void>;
   markRejected: () => void;
@@ -33,6 +37,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [role, setRole] = useState<Role>('owner');
   const [roles, setRoles] = useState<string[]>([]);
   const [appUrl, setAppUrl] = useState('');
+  const [terminalFlags, setTerminalFlags] = useState({ terminal: false, voice: false });
+  const [agentSessionsList, setAgentSessionsState] = useState<AgentSession[]>([]);
   const current = useRef<Connection | null>(null);
   const inFlight = useRef(false);
 
@@ -77,12 +83,14 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setRole('owner');
     setRoles([]);
     setAppUrl('');
+    setTerminalFlags({ terminal: false, voice: false });
     if (!conn) return;
     let live = true;
     getConfig(conn)
       .then((c) => {
         if (live && current.current === conn) {
           setRole(roleOf(c));
+          setTerminalFlags(terminalFlagsOf(c));
           setRoles(rolesOf(c));
           setAppUrl(appUrlOf(c));
         }
@@ -90,6 +98,21 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
     return () => { live = false; };
   }, [conn]);
+
+  // Only the owner, and only with the terminal and voice on, has anything
+  // to poll: the server refuses the sessions list to every other token.
+  useEffect(() => {
+    setAgentSessionsState([]);
+    if (!conn || role !== 'owner' || !terminalFlags.terminal || !terminalFlags.voice) return;
+    let live = true;
+    const tick = () => {
+      listTerminalSessions(conn)
+        .then((all) => { if (live && current.current === conn) setAgentSessionsState(agentSessions(all)); })
+        .catch(() => {});
+    };
+    const stop = startPolling(tick, POLL_MS, AppState);
+    return () => { live = false; stop(); };
+  }, [conn, role, terminalFlags.terminal, terminalFlags.voice]);
 
   const adopt = useCallback(async (next: Connection, nextList: TaskList) => {
     await saveConnection(next);
@@ -103,8 +126,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const markRejected = useCallback(() => setRejected(true), []);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, role, roles, appUrl, refresh, adopt, markRejected }),
-    [ready, conn, list, error, rejected, role, roles, appUrl, refresh, adopt, markRejected],
+    () => ({ ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessions: agentSessionsList, refresh, adopt, markRejected }),
+    [ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessionsList, refresh, adopt, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;
