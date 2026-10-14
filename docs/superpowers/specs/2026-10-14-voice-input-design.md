@@ -83,7 +83,7 @@ When a task has no hosted preview, its frame loads the app's own `base_url` (usu
 
 A short section on the one-time setup:
 
-1. `sudo tailscale cert <machine>.<tailnet>.ts.net`
+1. `sudo tailscale cert <machine>.<tailnet>.ts.net`, then `sudo chown "$USER"` on the `.crt` and `.key` (the key is written root-owned, 0600, and `serve` runs as the user). Or run `sudo tailscale set --operator=$USER` once and use `tailscale cert` without sudo.
 2. `eyeball serve --host 0.0.0.0 --terminal --voice --allowed-host <machine>.<tailnet>.ts.net --tls-cert … --tls-key …`
 3. Open `https://<machine>.<tailnet>.ts.net:<port>/login?token=…` on the phone.
 

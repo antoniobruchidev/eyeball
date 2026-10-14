@@ -476,11 +476,18 @@ certificate that matches the name you reach the box by works.
 
 ```bash
 sudo tailscale cert <machine>.<tailnet>.ts.net
+sudo chown "$USER" <machine>.<tailnet>.ts.net.crt <machine>.<tailnet>.ts.net.key
 eyeball serve --host 0.0.0.0 --terminal --voice \
   --allowed-host <machine>.<tailnet>.ts.net \
   --tls-cert <machine>.<tailnet>.ts.net.crt \
   --tls-key <machine>.<tailnet>.ts.net.key
 ```
+
+`tailscale cert` run under `sudo` leaves the key root-owned and mode 0600,
+which `serve` (running as you) cannot read, hence the `chown`. Alternatively,
+run `sudo tailscale set --operator=$USER` once, and from then on
+`tailscale cert <machine>.<tailnet>.ts.net` works without `sudo` and writes
+files you own.
 
 `--tls-cert` and `--tls-key` can instead be `tls_cert` and `tls_key` in
 `.eyeball/config.json`; the flags win when both are set. Like `voice`, these
@@ -528,8 +535,9 @@ To connect it:
 2. In the app, enter the dev box's LAN IP, the port (7317 unless serve fell
    back to another one), and the token from `.eyeball/remote_token`.
 
-By default the app talks plain HTTP, so the token crosses the LAN unencrypted. Use it
-on a network you trust, or over Tailscale, which encrypts it. On iOS any
+By default the app talks plain HTTP, so the token crosses the LAN
+unencrypted. Use it on a network you trust, or over Tailscale, which
+encrypts it. On iOS any
 address works: an IP, a `.local` name, or a tailnet name such as
 `yourbox.tailnet.ts.net` (builds before 2026-10-13 accepted only an IP or
 a `.local` name on the LAN).
@@ -537,7 +545,9 @@ a `.local` name on the LAN).
 For a server in TLS mode (see Remote access), type `https://<name>` in Host,
 for example `https://yourbox.tailnet.ts.net`. With no scheme the app tries
 https first. The app needs its update before TLS is switched on: a build
-without it cannot connect to an https server.
+without it cannot connect to an https server. After switching TLS on,
+re-enter the host as `https://<name>` in the app: a connection saved
+earlier keeps dialing http.
 
 On a tablet (window 768pt or wider) the queue and the check sit side by side,
 and a verdict moves on to the next check. Phones stay portrait. The tester
@@ -643,10 +653,11 @@ again; they are expected, not an error.
 `eyeball serve --terminal --voice` adds a microphone button to the terminal
 window. Record a sentence, and it is transcribed on this machine with
 faster-whisper, then pasted into the active session and submitted, so you can
-talk to Claude from a phone. The status line under the window shows
-`sent: …` with what was heard. An empty transcript sends nothing, and the line says `nothing heard`. The text
-goes in as a bracketed paste followed by Enter, so a transcript containing
-newlines or control characters arrives as text rather than as keystrokes.
+talk to Claude from a phone. The status in the terminal tab bar shows
+`sent: …` with what was heard. An empty transcript sends nothing, and the
+status says `nothing heard`. The text goes in as a bracketed paste followed by
+Enter, so newlines and tabs in a transcript stay inside the paste rather than
+acting as keystrokes. Other control characters are stripped.
 `--voice` needs `--terminal` and `serve` says so if it is missing.
 
 Browsers only expose the microphone on https or on localhost. On the
