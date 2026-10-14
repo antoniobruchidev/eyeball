@@ -31,7 +31,7 @@ export function describeError(e: unknown): string {
 
 export function baseUrl(conn: Connection): string {
   const host = conn.host.includes(':') ? `[${conn.host}]` : conn.host;
-  return `http://${host}:${conn.port}`;
+  return `${conn.secure ? 'https' : 'http'}://${host}:${conn.port}`;
 }
 
 function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
@@ -131,7 +131,7 @@ export function rolesOf(config: unknown): string[] {
   return Array.isArray(roles) ? roles.filter((r): r is string => typeof r === 'string') : [];
 }
 
-export async function connect(conn: Connection): Promise<TaskList> {
+async function login(conn: Connection): Promise<TaskList> {
   const res = await send(conn, '/login', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -139,4 +139,21 @@ export async function connect(conn: Connection): Promise<TaskList> {
   });
   if (res.status === 403) throw new ApiError('unauthorized', 'Token rejected');
   return listTasks(conn);
+}
+
+/** Log in and prove it with the queue. With no scheme known yet, https is
+ * tried first (a dashboard in TLS mode serves nothing else off-machine), and
+ * http only when https was unreachable — never after a refusal, so a wrong
+ * token is reported as one. Returns the connection that worked, so the
+ * caller saves the scheme and later requests skip the probe. */
+export async function connect(conn: Connection): Promise<{ conn: Connection; list: TaskList }> {
+  if (conn.secure !== undefined) return { conn, list: await login(conn) };
+  const secure = { ...conn, secure: true };
+  try {
+    return { conn: secure, list: await login(secure) };
+  } catch (e) {
+    if (!isApiError(e, 'unreachable')) throw e;
+  }
+  const plain = { ...conn, secure: false };
+  return { conn: plain, list: await login(plain) };
 }

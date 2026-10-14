@@ -1,6 +1,6 @@
 import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, roleOf, rolesOf, setVerdict } from './api';
 
-const conn = { host: '10.0.0.2', port: 7317, token: 'tok' };
+const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
 
 function respond(status: number, body: string, url = 'http://10.0.0.2:7317/api/tasks') {
@@ -122,7 +122,7 @@ describe('connect', () => {
     fetchMock
       .mockResolvedValueOnce(respond(200, '<html>dashboard</html>', 'http://10.0.0.2:7317/'))
       .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
-    await expect(connect(conn)).resolves.toEqual(LIST);
+    await expect(connect(conn)).resolves.toEqual({ conn, list: LIST });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.0.2:7317/login');
     expect(init.method).toBe('POST');
@@ -202,5 +202,36 @@ describe('roleOf with the probe token', () => {
     expect(roleOf({ role: 'probe' })).toBe('probe');
     expect(roleOf({ role: 'tester' })).toBe('tester');
     expect(roleOf({ role: 'root' })).toBe('owner');
+  });
+});
+
+describe('https', () => {
+  it('builds https URLs for a secure connection', () => {
+    expect(baseUrl({ ...conn, host: 'box.tail.ts.net', secure: true })).toBe('https://box.tail.ts.net:7317');
+  });
+
+  it('tries https first when the scheme is unknown, and remembers it', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(200, '<html>dashboard</html>', 'https://box:7317/'))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST), 'https://box:7317/api/tasks'));
+    const result = await connect({ host: 'box', port: 7317, token: 'tok' });
+    expect(fetchMock.mock.calls[0][0]).toBe('https://box:7317/login');
+    expect(result.conn.secure).toBe(true);
+  });
+
+  it('falls back to http only when https is unreachable', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(respond(200, '<html>dashboard</html>', 'http://box:7317/'))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    const result = await connect({ host: 'box', port: 7317, token: 'tok' });
+    expect(fetchMock.mock.calls[1][0]).toBe('http://box:7317/login');
+    expect(result.conn.secure).toBe(false);
+  });
+
+  it('never falls back after https rejected the token', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, 'wrong token', 'https://box:7317/login'));
+    expect(await kindOf(connect({ host: 'box', port: 7317, token: 'tok' }))).toBe('unauthorized');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,7 +20,7 @@ describe('parseConnection', () => {
 
   it('strips a scheme, trailing slashes and surrounding spaces from the host', () => {
     const r = parseConnection({ host: '  http://192.168.1.5/ ', port: '7317', token: 'abc' });
-    expect(r).toEqual({ ok: true, conn: { host: '192.168.1.5', port: 7317, token: 'abc' } });
+    expect(r).toEqual({ ok: true, conn: { host: '192.168.1.5', port: 7317, token: 'abc', secure: false } });
   });
 
   it('rejects a host that carries its own port', () => {
@@ -76,5 +76,21 @@ describe('connection storage', () => {
     await expect(loadConnection()).resolves.toBeNull();
     await SecureStore.setItemAsync('eyeball.connection', JSON.stringify({ host: 'x', port: '7317', token: 'y' }));
     await expect(loadConnection()).resolves.toBeNull();
+  });
+});
+
+describe('scheme', () => {
+  const base = { port: '', token: 't' };
+  it('reads https:// as secure', () => {
+    const parsed = parseConnection({ ...base, host: 'https://box.tail.ts.net' });
+    expect(parsed.ok && parsed.conn.secure).toBe(true);
+  });
+  it('reads http:// as not secure', () => {
+    const parsed = parseConnection({ ...base, host: 'http://10.0.0.2' });
+    expect(parsed.ok && parsed.conn.secure).toBe(false);
+  });
+  it('leaves it unknown without a scheme', () => {
+    const parsed = parseConnection({ ...base, host: '10.0.0.2' });
+    expect(parsed.ok && parsed.conn.secure).toBeUndefined();
   });
 });

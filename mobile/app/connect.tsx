@@ -36,8 +36,8 @@ export default function ConnectScreen() {
     setBusy(true);
     setError(null);
     try {
-      const list = await connect(parsed.conn);
-      await adopt(parsed.conn, list);
+      const result = await connect(parsed.conn);
+      await adopt(result.conn, result.list);
       if (router.canGoBack()) router.back();
       else router.replace('/queue');
     } catch (e) {
@@ -64,6 +64,7 @@ export default function ConnectScreen() {
           autoCorrect={false}
           keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'default'}
         />
+        <Text style={label}>With TLS on, use the https://name from `eyeball serve` — an IP fails the certificate.</Text>
         <Text style={label}>Port</Text>
         <TextInput
           style={input}
