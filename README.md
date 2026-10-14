@@ -560,6 +560,27 @@ through EAS (`npx eas-cli@latest build --profile preview`), using internal
 distribution: an ad-hoc build for registered iPhones and an APK for
 Android.
 
+### Terminal and voice
+
+The owner token also gets a Terminal button, shown only when `eyeball serve`
+runs with `--terminal --voice` and at least one Claude session is running
+directly in an eyeball terminal. The tester and probe tokens never see it.
+
+The view is read-only and passive: the app watches the session without
+sending a size, so the desktop terminal never resizes. Pinch to zoom, drag
+to pan.
+
+The mic sends speech to the session on screen: tap to record, tap again to
+send. A native app has no secure-origin rule for the microphone, so this
+works over plain http on the tailnet as well as over https. Going to the
+background discards an unsent recording; iOS "inactive" (the permission
+alert, control centre) counts as still in the app.
+
+Claude running inside tmux or screen is not detected, so its session does
+not offer the button. Shipping this needs a new EAS build for the native
+module `expo-audio`; the web view the terminal runs in comes with Expo, so
+nothing else is added. An OTA update won't deliver it.
+
 ## The terminal
 
 `eyeball serve --terminal` puts a shell in a Terminal window, opened from
