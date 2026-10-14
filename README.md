@@ -574,7 +574,8 @@ The mic sends speech to the session on screen: tap to record, tap again to
 send. A native app has no secure-origin rule for the microphone, so this
 works over plain http on the tailnet as well as over https. Going to the
 background discards an unsent recording; iOS "inactive" (the permission
-alert, control centre) counts as still in the app.
+alert, control centre) counts as still in the app. A recording stops and
+sends by itself at 5 minutes.
 
 Claude running inside tmux or screen is not detected, so its session does
 not offer the button. Shipping this needs a new EAS build for the native

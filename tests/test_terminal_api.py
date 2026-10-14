@@ -541,7 +541,6 @@ def test_a_passive_socket_gets_a_size_frame_and_cannot_type(client):
                 size = json.loads(message["text"])["size"]
                 break
         assert size is not None and set(size) == {"cols", "rows"}
-        before = session.size
         socket.send_bytes(b"echo typed\n")
         socket.send_text(json.dumps({"resize": {"cols": 33, "rows": 11}}))
         # A round trip on an interactive socket proves the passive frames were
@@ -549,8 +548,9 @@ def test_a_passive_socket_gets_a_size_frame_and_cannot_type(client):
     with client.websocket_connect(f"/api/terminal/ws?ticket={_ticket(client, session_id)}") as desk:
         desk.send_bytes(b"echo done-marker\n")
     session.write = real_write
+    assert b"echo done-marker\n" in written
     assert b"echo typed\n" not in written
-    assert session.size != (33, 11) and before != (33, 11)
+    assert session.size != (33, 11)
 
 
 def test_an_interactive_socket_gets_no_size_frame(client):

@@ -76,7 +76,7 @@ The server considers only the sessions in its own terminal registry, the ones op
   - the role is owner;
   - `config.terminal` and `config.voice` are true;
   - the sessions list contains at least one session whose `agent` is non-null.
-- The sessions list is polled with the existing polling helper, on the queue's rhythm, only while the queue screen is visible.
+- The sessions list is polled with the existing polling helper, on the queue's rhythm, while the app is in the foreground (the poll lives in the app-wide provider). (Amended during implementation: the spec first said only while the queue screen is visible.)
 
 ### The screen (`app/terminal.tsx`)
 

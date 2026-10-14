@@ -1292,7 +1292,8 @@ def create_app(
                 `wait_for_exit` blocked on `join()` forever.
 
                 `None` is the eviction sentinel (see `Client` in
-                terminal.py): `_fan_out` queues it, and ONLY it queues
+                terminal.py): `_deliver` (reached from `_fan_out` and
+                `_tell_passive_viewers`) queues it, and ONLY it queues
                 it, the moment this client is dropped for falling
                 behind — a natural session exit never does. So reaching
                 this point always means this viewer was evicted, never
@@ -1332,9 +1333,11 @@ def create_app(
                 # against a frame arriving after `exited` is set:
                 # `_finish()` only runs after `_detach_reader()` has
                 # already removed the pty's read callback, so nothing can
-                # call `_fan_out` (and therefore nothing can `put` onto
-                # this queue) once `exited` is set — there is no race to
-                # lose.
+                # call `_deliver` (via `_fan_out`) and therefore nothing
+                # can `put` onto this queue once `exited` is set. No size
+                # frame can arrive after exit either: `set_winsize`
+                # returns once `master_fd < 0`, before it would call
+                # `_tell_passive_viewers`. There is no race to lose.
                 await client.queue.join()
                 nonlocal socket_closed
                 if socket_closed:

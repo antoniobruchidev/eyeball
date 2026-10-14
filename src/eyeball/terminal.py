@@ -225,7 +225,7 @@ class Client:
     def __init__(self, cols: int, rows: int, passive: bool = False):
         # `None` is a sentinel, not a frame: real output is always
         # `bytes`. It is the only thing that can wake a consumer already
-        # parked on `await queue.get()` once eviction (see `_fan_out`) has
+        # parked on `await queue.get()` once eviction (see `_deliver`) has
         # removed the only producer that would otherwise deliver bytes to
         # it — without it, a websocket pump that has drained the last real
         # frame would block on `get()` forever. On `None`, stop reading
@@ -235,8 +235,9 @@ class Client:
         self.rows = rows
         self.passive = passive
         # Cleared in both paths that end a client, but only one of them
-        # also queues the `None` sentinel above. Eviction (`_fan_out`,
-        # queue full) does both: clears `alive` and queues `None`, because
+        # also queues the `None` sentinel above. Eviction (`_deliver`,
+        # reached from `_fan_out` and `_tell_passive_viewers`; queue full)
+        # does both: clears `alive` and queues `None`, because
         # the consumer is parked on `queue.get()` and only the sentinel
         # can wake it. Natural process exit (`_finish`) clears `alive` for
         # every remaining client but queues nothing — there is no need,
@@ -405,8 +406,10 @@ class Session:
         if self._buffer:
             client.queue.put_nowait(bytes(self._buffer))
         if passive:
-            # After the replay, so the viewer sizes its terminal and then
-            # draws into it. The queue is fresh, so it cannot be full.
+            # Queued after the replay, so a viewer receives the replay
+            # before the size; the app holds the replay back until this
+            # first size frame arrives, so it still sizes before drawing.
+            # The queue is fresh, so it cannot be full.
             client.queue.put_nowait(self._size_frame())
         self._clients.add(client)
         # Trimming a raw byte buffer can cut a CSI sequence in half, so the
