@@ -56,10 +56,10 @@ The server considers only the sessions in its own terminal registry, the ones op
   - is excluded from the "smallest client wins" size calculation, so attaching or detaching it never changes the PTY size;
   - has its input frames (keystrokes) and resize frames ignored by the server. Read-only is enforced on the server, not just in the UI;
   - still receives the replay buffer and live output like any other viewer.
-- **Size frame.** Every viewer, passive or not, receives a new control frame `{"size": {"cols": C, "rows": R}}`:
-  - on attach;
+- **Size frame.** A passive viewer receives a new control frame `{"size": {"cols": C, "rows": R}}`:
+  - on attach (right after the replay);
   - whenever the PTY size changes.
-  A passive viewer needs this to render at the real size. The dashboard's xterm ignores unknown control frames today (`decodeDown` returns `ignored`), so sending it to everyone is harmless.
+  It needs this to render at the real size. Interactive viewers choose the size themselves and do not get the frame. That keeps their stream byte-for-byte what it is today. (Amended while planning: `tests/test_terminal.py`'s helpers read every queued frame as bytes, and no interactive viewer needs the frame.)
 - If only passive clients are attached, the PTY keeps the size it had.
 
 ## 3. Voice access as one check
@@ -129,7 +129,7 @@ The server considers only the sessions in its own terminal registry, the ones op
   - attaching a passive client does not change the PTY size;
   - a passive client's keystrokes and resize frames do not reach the PTY;
   - a passive client receives replay and output;
-  - all viewers get a `size` frame on attach and on resize.
+  - a passive viewer gets a `size` frame on attach and on resize; an interactive viewer gets none.
 - **Voice access:** `may_use_voice` is owner-only, and the endpoint and `/api/config` agree with it.
 - **Access:** the existing route classification still refuses the sessions route and the websocket to tester and probe.
 
