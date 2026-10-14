@@ -82,3 +82,17 @@ def test_empty_input_has_no_segments(md):
 def test_html_tags_are_dropped_and_comparisons_kept():
     assert replies.segments("Hello <b>world</b>.") == [{"kind": "speak", "text": "Hello world."}]
     assert replies.segments("Use a < b when x > 2.") == [{"kind": "speak", "text": "Use a < b when x > 2."}]
+
+
+def test_known_html_tags_with_attributes_are_dropped():
+    md = 'Hello <b>world</b> and <span class="x">this</span>.<br/>'
+    assert replies.segments(md) == [{"kind": "speak", "text": "Hello world and this."}]
+
+
+@pytest.mark.parametrize("md", [
+    "if a<b and c>d",
+    "Use List<String> here.",
+    "Set <y> to 3.",
+])
+def test_angle_brackets_that_are_not_known_tags_stay_as_text(md):
+    assert replies.segments(md) == [{"kind": "speak", "text": md}]

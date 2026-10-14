@@ -20,9 +20,17 @@ _PATH = re.compile(r"(?:[\w.-]+/)+([\w-]+(?:\.[\w-]+)*\.\w+)")
 _SEPARATORS = re.compile(r"[_-]+")
 _SPACES = re.compile(r"\s+")
 _ENDS_SENTENCE = re.compile(r"[.!?:;]$")
-# Raw HTML arrives as literal text (html is off); tags are dropped before
-# speaking, while a bare "a < b" comparison is kept.
-_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>")
+# Raw HTML arrives as literal text (html is off). Only known tag names are
+# dropped before speaking; anything else in angle brackets ("a<b and c>d",
+# "List<String>") is prose. Attributes must be name=value pairs, so a bare
+# run of words after a tag name cannot be mistaken for a tag.
+_TAG = re.compile(
+    r"</?(?:b|i|em|strong|u|s|code|pre|br|p|div|span|a|sub|sup|kbd|mark|small"
+    r"|details|summary|img|ul|ol|li|table|thead|tbody|tr|td|th|h[1-6]|hr|blockquote)"
+    r"(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'<>=`]+))*"
+    r"\s*/?>",
+    re.IGNORECASE,
+)
 
 
 def _speak_path(match: re.Match) -> str:
