@@ -463,7 +463,7 @@ export default function App() {
           />
         )
       case 'terminal':
-        return <TerminalPanel fontSize={Math.round(13 * scale)} />
+        return <TerminalPanel fontSize={Math.round(13 * scale)} voice={config?.voice === true} />
     }
   }
 

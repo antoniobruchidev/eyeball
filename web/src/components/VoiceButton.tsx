@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { formatElapsed, MAX_RECORDING_MS, sendVoice, VoiceError, voiceBlocker } from '../lib/voice'
+
+type Phase =
+  | { kind: 'idle' }
+  | { kind: 'recording'; startedAt: number }
+  | { kind: 'sending' }
+  | { kind: 'done'; message: string }
+  | { kind: 'error'; message: string }
+
+/** Tap to record, tap again to send. The server transcribes the clip and
+ * types it into the session that was active when recording STARTED, so
+ * switching tabs while talking cannot redirect the words. */
+export function VoiceButton({ sessionId }: { sessionId: string | null }) {
+  const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
+  const [now, setNow] = useState(() => Date.now())
+  const recorder = useRef<MediaRecorder | null>(null)
+  const stream = useRef<MediaStream | null>(null)
+  const unmounted = useRef(false)
+  const blocker = voiceBlocker({
+    isSecureContext: window.isSecureContext,
+    navigator,
+    MediaRecorder: typeof MediaRecorder === 'undefined' ? undefined : MediaRecorder,
+  })
+
+  const release = () => {
+    stream.current?.getTracks().forEach(track => track.stop())
+    stream.current = null
+  }
+
+  const send = useCallback(async (clip: Blob, target: string) => {
+    try {
+      const result = await sendVoice(target, clip)
+      if (!unmounted.current) {
+        setPhase({ kind: 'done', message: result.injected ? `sent: ${result.text}` : 'nothing heard' })
+      }
+    } catch (e) {
+      if (unmounted.current) return
+      const message = e instanceof VoiceError && e.transcript
+        ? `${e.message} — you said: ${e.transcript}`
+        : e instanceof Error ? e.message : 'voice input failed'
+      setPhase({ kind: 'error', message })
+    }
+  }, [])
+
+  const start = async () => {
+    if (!sessionId) return
+    const target = sessionId
+    let media: MediaStream
+    try {
+      media = await navigator.mediaDevices.getUserMedia({ audio: true })
+    } catch {
+      setPhase({ kind: 'error', message: 'microphone permission was refused' })
+      return
+    }
+    stream.current = media
+    const chunks: Blob[] = []
+    const rec = new MediaRecorder(media)
+    rec.ondataavailable = event => { if (event.data.size > 0) chunks.push(event.data) }
+    rec.onstop = () => {
+      // Stopping the tracks is what turns off the phone's recording indicator.
+      release()
+      if (unmounted.current) return
+      void send(new Blob(chunks, { type: rec.mimeType }), target)
+    }
+    rec.start()
+    recorder.current = rec
+    const startedAt = Date.now()
+    setNow(startedAt)
+    setPhase({ kind: 'recording', startedAt })
+  }
+
+  const stop = useCallback(() => {
+    const rec = recorder.current
+    recorder.current = null
+    setPhase({ kind: 'sending' })
+    rec?.stop()
+  }, [])
+
+  useEffect(() => {
+    if (phase.kind !== 'recording') return
+    const timer = setInterval(() => {
+      const t = Date.now()
+      setNow(t)
+      if (t - phase.startedAt >= MAX_RECORDING_MS) stop()
+    }, 250)
+    return () => clearInterval(timer)
+  }, [phase, stop])
+
+  useEffect(() => {
+    if (phase.kind !== 'done') return
+    const timer = setTimeout(() => setPhase({ kind: 'idle' }), 4000)
+    return () => clearTimeout(timer)
+  }, [phase])
+
+  useEffect(() => {
+    unmounted.current = false
+    return () => {
+      unmounted.current = true
+      recorder.current = null
+      release()
+    }
+  }, [])
+
+  if (blocker) {
+    return <button className="terminal-tab terminal-mic" disabled title={blocker} aria-label="voice unavailable">🎤</button>
+  }
+  const recording = phase.kind === 'recording'
+  return (
+    <>
+      <button
+        className={recording ? 'terminal-tab terminal-mic is-recording' : 'terminal-tab terminal-mic'}
+        disabled={phase.kind === 'sending' || (!recording && !sessionId)}
+        aria-label={recording ? 'stop recording and send' : 'record a voice message'}
+        onClick={recording ? stop : () => { void start() }}
+      >
+        {recording ? `■ ${formatElapsed(now - phase.startedAt)}` : phase.kind === 'sending' ? '…' : '🎤'}
+      </button>
+      {(phase.kind === 'done' || phase.kind === 'error') && (
+        <span role="status" aria-live="polite" className={`terminal-voice-status is-${phase.kind}`}>
+          {phase.message}
+        </span>
+      )}
+    </>
+  )
+}
