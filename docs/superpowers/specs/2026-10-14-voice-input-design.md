@@ -15,7 +15,8 @@ The feature is only for the owner. Transcription runs locally; audio never leave
 |---|---|
 | Who may use it | The owner role only. Tester and probe tokens never can. Loopback is owner, as everywhere else. |
 | Client | The web dashboard (`web/`), opened in the phone's browser. Not the Expo app. |
-| HTTPS (the browser only allows the mic on a secure origin) | eyeball serves TLS itself, using certificate files from `tailscale cert`. `tailscale serve` is rejected because it proxies from loopback, and the middleware treats loopback as owner. |
+| HTTPS (the browser only allows the mic on a secure origin) | eyeball serves TLS itself, using certificate files from `tailscale cert`: https on the tailnet address, plus plain http kept on `127.0.0.1` for the local flows (§1). `tailscale serve` is rejected because it proxies from loopback, and the middleware treats loopback as owner. |
+| The mobile app | It learns https. It is a JS-only change, but the app needs an update (EAS) before TLS is switched on (§7). |
 | Whisper runtime | faster-whisper with `Systran/faster-whisper-large-v3` on the **CPU** (int8), run by a configured external Python (default: the `backend` pyenv). A GPU build of CTranslate2 later is a config change (`device`), not a redesign. |
 | What happens to the transcript | Paste and submit, hands-free: a bracketed paste followed by `\r`. No preview step. |
 | Where transcription and injection happen | On the server, in one request (approach A below). |
@@ -30,14 +31,63 @@ Transcription still lives in its own module (`voice.py`), so a later transcribe-
 
 ## 1. HTTPS
 
-- New options on `eyeball serve`: `--tls-cert PATH` and `--tls-key PATH`. They can also come from `.eyeball/config.json` (`tls_cert`, `tls_key`); the flags win.
-- Both or neither: one without the other is a startup error, raised before any side effect.
-- They are passed to uvicorn as `ssl_certfile` / `ssl_keyfile` **for the dashboard server only**. The preview server stays as it is.
-- Missing or unreadable files are a clean startup error, not a traceback.
-- With TLS on, serve prints `https://` for the dashboard URL and the login lines (owner, tester, probe).
-- Client IPs stay real, so `RemoteAuthMiddleware` and every role work unchanged.
-- `tls_cert` / `tls_key` are **not** writable through `PUT /api/config`: they name files the server reads at startup.
-- The README gets a short section covering the one-time setup: `tailscale cert <machine>.<tailnet>.ts.net`, pointing serve at the two files, and opening `https://<machine>.<tailnet>.ts.net:<port>/login?token=…`. It also covers renewal: the cert lasts 90 days; rerun `tailscale cert` and restart serve.
+### Why two listeners per port
+
+Three local flows dial plain `http://127.0.0.1`, and the README's remote-access section already explains why they can't lose it:
+
+- the screener's own browser, which loads preview URLs (`screener.py:280`);
+- `ensure_service`, which probes the dashboard (`screener_mcp.py:128`);
+- the owned window `serve` opens.
+
+The tailscale certificate doesn't cover `127.0.0.1`, and a loopback client is the owner without a token. So TLS cannot simply replace http on the ports.
+
+In TLS mode, therefore, **each port gets two listeners**:
+
+- **https on the TLS address.** This is for the phone, the laptop and the mobile app. Clients arrive from tailnet IPs, so the token and roles apply unchanged.
+- **plain http on `127.0.0.1`.** This is for the three local flows, which keep working byte-for-byte as today.
+
+The dashboard needs both listeners, and so does the preview server: an https dashboard frames previews, and a browser blocks an http frame inside an https page as mixed content.
+
+### Options and validation
+
+- New options on `eyeball serve`: `--tls-cert PATH` and `--tls-key PATH`.
+  - They can also come from `.eyeball/config.json` (`tls_cert`, `tls_key`); the flags win.
+  - `~` is expanded.
+- All of the following are refused before any side effect, each with a clean one-line error:
+  - one option without the other;
+  - a missing or unreadable file;
+  - TLS with a loopback `--host`;
+  - TLS without `--allowed-host`.
+- **TLS needs a name.** The first `--allowed-host` must be the name on the certificate (`<machine>.<tailnet>.ts.net`). It is the host printed in the https URLs and accepted by the host guard. With TLS, `--allowed-host` therefore takes effect even without `--terminal`, and the "no effect" warning is not printed.
+- **The TLS address:**
+  - With `--host 0.0.0.0`, it is this machine's tailnet address (`_tailnet_address()`); if the machine is not on Tailscale, serve exits with "TLS needs a specific address: pass --host <ip>".
+  - With a specific `--host`, it is that address.
+  - In TLS mode nothing binds `0.0.0.0`, so the dashboard is no longer reachable from the LAN without Tailscale. serve prints this as a note.
+- **Ports never move in TLS mode** (as with `--tester`/`--probe`): the phone and the ACL name exact ports. On a bind failure, the existing message names both ports.
+
+### Implementation points
+
+- **Servers:** `cmd_serve` builds four `uvicorn.Server`s instead of two: dashboard and previews, each with `ssl_certfile`/`ssl_keyfile` on the TLS address, and each again without TLS on `127.0.0.1`. The run loop handles a list of servers instead of a fixed pair. When one ends, all are told to exit; `dashboard_app.state.should_stop` is true once **any** dashboard server is exiting.
+- **Owned window:** in TLS mode it opens `http://127.0.0.1:{port}`, the loopback listener.
+- **Printed URLs:** with TLS on, serve prints `https://{name}:{port}` for the dashboard and previews, and in the owner, tester and probe login lines.
+- **Preview CSP:** `preview_app.build_csp` adds `https://{hostname}:{dashboard_port}` to `frame-ancestors`, next to the http origin it already derives from `Host`. Otherwise the https dashboard could not frame its previews.
+- **Frame URLs:** the dashboard builds preview and doc frame URLs with the page's own protocol (`window.location.protocol`) instead of a hard-coded `http:`. A page on https frames https previews; a page on loopback http frames http previews.
+- **Unchanged:** the token cookie is per host, not per port, so it already reaches both https ports.
+- **Not writable remotely:** `tls_cert` / `tls_key` cannot be set through `PUT /api/config`; they name files the server reads at startup.
+
+### Known limit
+
+When a task has no hosted preview, its frame loads the app's own `base_url` (usually `http://localhost:…`). On an https page that frame is blocked as mixed content. `Open ↗` in a new tab still works. The README says so.
+
+### README
+
+A short section on the one-time setup:
+
+1. `sudo tailscale cert <machine>.<tailnet>.ts.net`
+2. `eyeball serve --host 0.0.0.0 --terminal --voice --allowed-host <machine>.<tailnet>.ts.net --tls-cert … --tls-key …`
+3. Open `https://<machine>.<tailnet>.ts.net:<port>/login?token=…` on the phone.
+
+It also covers renewal (the cert lasts 90 days; rerun `tailscale cert` and restart serve) and the mobile app's https host field (§7).
 
 ## 2. Enabling voice
 
@@ -172,9 +222,19 @@ The tests never load Whisper: `Transcriber` points at a fake worker script that 
   - `--tls-cert` without `--tls-key` is an error;
   - a missing cert file is a clean error;
   - URLs print as `https://` when TLS is on.
+  - TLS validation:
+    - loopback `--host` is refused;
+    - a missing `--allowed-host` is refused;
+    - `0.0.0.0` with no tailnet address is refused.
+  - The server plan in TLS mode is four listeners: https on the TLS address and http on `127.0.0.1`, for both ports.
+  - The owned window opens `http://127.0.0.1:{port}` in TLS mode.
+  - `build_csp` lists the https dashboard origin in `frame-ancestors`.
+- **TLS for real:** an end-to-end test with a self-signed cert generated by `openssl` in a temp dir, skipped if `openssl` is missing. It checks that the https listener answers on a non-loopback address with the token enforced, and that the `127.0.0.1` http listener answers as owner.
 
 ### vitest
 
+- `frameSrc`/`docSrc` follow the page protocol (https page → https frame URL).
+- mobile: `parseConnection` scheme handling; `connect()` tries https then falls back to http on unreachable only, never after a 403.
 - The mic button is hidden when `voice` is false, and disabled in an insecure context.
 - State transitions, with `MediaRecorder` and `fetch` mocked.
 - The upload goes to the session that was active at start.
@@ -190,10 +250,25 @@ One real run of `voice_worker.py` on a short recorded clip, on CPU with large-v3
 - The toasts read correctly.
 - The disabled state shows over plain http.
 
+## 7. The mobile app learns https
+
+TLS mode takes plain http off the tailnet address, and the Expo app dials only `http://host:port` (`mobile/src/api.ts` `baseUrl`). So the app gains https:
+
+- `Connection` gains `secure?: boolean`.
+- `parseConnection` reads a scheme typed in the host field:
+  - `https://name` gives `secure: true`;
+  - `http://…` gives `secure: false`;
+  - no scheme leaves it `undefined`.
+- `baseUrl` uses `https` when `secure` is true.
+- `connect()` resolves an `undefined` scheme by trying https first, then falling back to http **only** when https was unreachable (never after a 403). It returns the connection it actually used, `secure` included. The caller saves that, so later requests skip the probe.
+- Saved connections from older builds have no `secure` field and load as `undefined`, so the next connect probes once.
+- With TLS, the host must be the certificate's name (an IP fails certificate validation). The connect screen's hint says so.
+- Shipping: an EAS update or build. This is the owner's step, listed in the plan's handoff; it is not done by the agent.
+
 ## Out of scope
 
 - A GPU runtime: possible later, through `voice.device` once a ROCm build of CTranslate2 exists.
-- Voice in the Expo mobile app.
+- Voice in the Expo mobile app (it only gains https, §7).
 - A preview or edit step before sending.
 - Streaming or partial transcription while recording.
 - Keeping audio or transcripts.
