@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 import { terminalSocketUrl, terminalTicket } from './api';
+import { runWhileForeground } from './foregroundConnection';
 import { TerminalConnection, type SocketLike, type TerminalStatus } from './terminalConnection';
 import type { TerminalStream } from './terminalStream';
 import type { Connection } from './types';
@@ -22,7 +24,7 @@ export function useTerminalSocket(conn: Connection, sessionId: string, stream: T
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const connection = new TerminalConnection({
+    return runWhileForeground(() => new TerminalConnection({
       stream,
       fetchTicket: () => terminalTicket(conn, sessionId),
       createSocket: (ticket) =>
@@ -33,9 +35,7 @@ export function useTerminalSocket(conn: Connection, sessionId: string, stream: T
         setStatus(s);
         setError(e);
       },
-    });
-    connection.start();
-    return () => connection.stop();
+    }), AppState);
   }, [conn, sessionId, stream]);
 
   return { status, error };
