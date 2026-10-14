@@ -187,3 +187,12 @@ def test_preview_app_lets_a_tester_cookie_through_and_redirects_a_wrong_one(eyeb
     response = wrong.get("/tasks/999/1")
     assert response.status_code in (302, 303, 307)
     assert "/login" in response.headers["location"]
+
+
+def test_frame_ancestors_include_the_https_dashboard(client, task):
+    csp = client.get(
+        f"/p/{task['id']}", headers={"host": "box.tail.ts.net:7318"}
+    ).headers["content-security-policy"]
+    ancestors = csp.split("frame-ancestors ")[1].split()
+    assert "https://box.tail.ts.net:7317" in ancestors
+    assert "http://box.tail.ts.net:7317" in ancestors

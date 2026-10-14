@@ -34,4 +34,6 @@ export interface Connection {
   host: string;
   port: number;
   token: string;
+  /** https (TLS mode) or http; undefined until a connect has found out. */
+  secure?: boolean;
 }

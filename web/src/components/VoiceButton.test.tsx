@@ -1,0 +1,132 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { VoiceButton } from './VoiceButton'
+
+class FakeRecorder {
+  static last: FakeRecorder | null = null
+  mimeType = 'audio/webm'
+  ondataavailable: ((e: { data: Blob }) => void) | null = null
+  onstop: (() => void) | null = null
+  stream: MediaStream
+  constructor(stream: MediaStream) { this.stream = stream; FakeRecorder.last = this }
+  start() {}
+  stop() {
+    this.ondataavailable?.({ data: new Blob(['clip'], { type: 'audio/webm' }) })
+    this.onstop?.()
+  }
+}
+
+let track: { stop: ReturnType<typeof vi.fn> }
+let fetchMock: ReturnType<typeof vi.fn>
+
+beforeEach(() => {
+  track = { stop: vi.fn() }
+  Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+  Object.defineProperty(navigator, 'mediaDevices', {
+    value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [track] }) },
+    configurable: true,
+  })
+  vi.stubGlobal('MediaRecorder', FakeRecorder)
+  fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ text: 'run the tests', injected: true }), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+async function record(sessionId = 'abc') {
+  const view = render(<VoiceButton sessionId={sessionId} />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'record a voice message' })) })
+  return view
+}
+
+describe('VoiceButton', () => {
+  it('is disabled with the reason on an insecure page', () => {
+    Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true })
+    render(<VoiceButton sessionId="abc" />)
+    const button = screen.getByRole('button')
+    expect(button).toHaveProperty('disabled', true)
+    expect(button.getAttribute('title')).toBe('voice needs HTTPS — see README')
+  })
+
+  it('records, sends to the session and shows what was sent', async () => {
+    await record()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('sent: run the tests'))
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/terminal/sessions/abc/voice')
+    expect(track.stop).toHaveBeenCalled()
+  })
+
+  it('sends to the session that was active when recording started', async () => {
+    const view = await record('abc')
+    view.rerender(<VoiceButton sessionId="def" />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/terminal/sessions/abc/voice')
+  })
+
+  it('says nothing was heard for an empty transcript', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ text: '', injected: false }), { status: 200 }))
+    await record()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('nothing heard'))
+  })
+
+  it('keeps the words when the session ended meanwhile', async () => {
+    fetchMock.mockResolvedValue(new Response(
+      JSON.stringify({ detail: 'the terminal session ended while you were talking; nothing was sent', text: 'my words' }),
+      { status: 409 }))
+    await record()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('you said: my words'))
+  })
+
+  it('reports a refused microphone instead of getting stuck', async () => {
+    ;(navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('denied'))
+    await record()
+    expect(screen.getByRole('status').textContent).toBe('microphone permission was refused')
+    expect(screen.getByRole('button', { name: 'record a voice message' })).toBeTruthy()
+  })
+
+  it('releases the microphone when unmounted mid-recording', async () => {
+    const view = await record()
+    view.unmount()
+    expect(track.stop).toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('releases a stream that arrives after unmount', async () => {
+    let resolve!: (s: unknown) => void
+    ;(navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>).mockReturnValue(
+      new Promise(r => { resolve = r }))
+    FakeRecorder.last = null
+    const view = render(<VoiceButton sessionId="abc" />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'record a voice message' })) })
+    view.unmount()
+    await act(async () => { resolve({ getTracks: () => [track] }) })
+    expect(track.stop).toHaveBeenCalled()
+    expect(FakeRecorder.last).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('ignores a second tap while the permission prompt is pending', async () => {
+    const getUserMedia = navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>
+    getUserMedia.mockReturnValue(new Promise(() => {}))
+    render(<VoiceButton sessionId="abc" />)
+    const button = screen.getByRole('button', { name: 'record a voice message' })
+    await act(async () => { fireEvent.click(button) })
+    await act(async () => { fireEvent.click(button) })
+    expect(getUserMedia).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases the microphone and reports when the recorder cannot start', async () => {
+    vi.stubGlobal('MediaRecorder', class { constructor() { throw new Error('nope') } })
+    await record()
+    expect(track.stop).toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toBe('could not start recording')
+    expect(screen.getByRole('button', { name: 'record a voice message' })).toBeTruthy()
+  })
+})

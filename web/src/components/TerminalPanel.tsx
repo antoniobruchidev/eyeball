@@ -7,11 +7,12 @@ import {
   openSession, openSocket, sendIfOpen, ticketFor,
 } from '../lib/terminal'
 import { TERMINAL_CLASS } from '../lib/hotkeys'
+import { VoiceButton } from './VoiceButton'
 import type { TerminalSession } from '../types'
 
 const PHONE_WIDTH = 700
 
-export function TerminalPanel({ fontSize }: { fontSize: number }) {
+export function TerminalPanel({ fontSize, voice = false }: { fontSize: number; voice?: boolean }) {
   const [sessions, setSessions] = useState<TerminalSession[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -289,6 +290,7 @@ export function TerminalPanel({ fontSize }: { fontSize: number }) {
             }
           }}
         >+</button>
+        {voice && <VoiceButton sessionId={activeId} />}
       </div>
       {error && <p className="terminal-error">{error}</p>}
       {evicted && (

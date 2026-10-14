@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from eyeball import config
@@ -115,3 +117,55 @@ def test_load_warns_when_it_drops_malformed_roles(tmp_path, caplog):
     with caplog.at_level("WARNING"):
         config.load(tmp_path)
     assert "roles" in caplog.text
+
+
+def _write(tmp_path, values):
+    (tmp_path / "config.json").write_text(json.dumps(values))
+
+
+def test_load_server_defaults(tmp_path):
+    server = config.load_server(tmp_path)
+    assert server["voice"] == config.VOICE_DEFAULTS
+    assert server["tls_cert"] is None and server["tls_key"] is None
+
+
+def test_load_server_merges_a_partial_voice_block(tmp_path):
+    _write(tmp_path, {"voice": {"device": "cuda", "bogus": 1}, "tls_cert": "/c.crt", "tls_key": "/c.key"})
+    server = config.load_server(tmp_path)
+    assert server["voice"]["device"] == "cuda"
+    assert server["voice"]["model"] == "Systran/faster-whisper-large-v3"
+    assert "bogus" not in server["voice"]
+    assert (server["tls_cert"], server["tls_key"]) == ("/c.crt", "/c.key")
+
+
+@pytest.mark.parametrize("stored", [
+    {"voice": {"python": 3}},
+    {"voice": {"language": 5}},
+    {"voice": "python"},
+    {"tls_cert": 1},
+])
+def test_load_server_refuses_wrong_types(tmp_path, stored):
+    _write(tmp_path, stored)
+    with pytest.raises(ValidationError):
+        config.load_server(tmp_path)
+
+
+def test_load_never_exposes_server_keys(tmp_path):
+    _write(tmp_path, {"voice": {"device": "cpu"}, "tls_cert": "/c.crt"})
+    loaded = config.load(tmp_path)
+    assert not set(config.SERVER_KEYS) & set(loaded)
+
+
+def test_a_dashboard_save_keeps_hand_written_server_keys(tmp_path):
+    _write(tmp_path, {"base_url": "http://a", "voice": {"device": "cuda"}, "tls_key": "/k"})
+    config.save(tmp_path, {"base_url": "http://b"})
+    on_disk = json.loads((tmp_path / "config.json").read_text())
+    assert on_disk["base_url"] == "http://b"
+    assert on_disk["voice"] == {"device": "cuda"}
+    assert on_disk["tls_key"] == "/k"
+
+
+@pytest.mark.parametrize("key", ["voice", "tls_cert", "tls_key"])
+def test_save_refuses_server_keys(tmp_path, key):
+    with pytest.raises(ValidationError):
+        config.save(tmp_path, {key: "x"})

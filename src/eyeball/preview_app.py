@@ -69,14 +69,18 @@ def build_csp(dashboard_port: int, host_header: str | None = None) -> str:
     `frame-ancestors http://127.0.0.1:7317`, which excludes them. A missing
     or malformed header falls back to the loopback pair rather than emitting
     a broken directive.
+
+    An https dashboard (TLS mode) frames over https, so the request's hostname
+    is listed under both schemes.
     """
     ancestors = [f"http://localhost:{dashboard_port}",
                  f"http://127.0.0.1:{dashboard_port}"]
     hostname = hostname_of(host_header)
     if hostname is not None:
-        origin = f"http://{hostname}:{dashboard_port}"
-        if origin not in ancestors:
-            ancestors.insert(0, origin)
+        # Both schemes: in TLS mode the dashboard is https on the tailnet
+        # name, while loopback stays http (see cli._listeners).
+        own = [f"http://{hostname}:{dashboard_port}", f"https://{hostname}:{dashboard_port}"]
+        ancestors = [o for o in own if o not in ancestors] + ancestors
     return "; ".join(
         (
             "default-src 'self' https: data:",

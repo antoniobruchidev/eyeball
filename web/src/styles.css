@@ -372,6 +372,12 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .terminal-tab.is-active { color: var(--text); border-color: var(--text); }
 .terminal-tab-close { margin-left: 6px; opacity: .6; }
 .terminal-error { color: var(--fail); font-size: 12px; margin: 0 10px 4px; }
+.terminal-mic.is-recording { background: var(--fail); color: #fff; font-variant-numeric: tabular-nums; }
+.terminal-voice-status {
+  margin-left: auto; min-width: 0; font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.terminal-voice-status.is-error { color: var(--fail); white-space: normal; }
 
 /* Evicted, not exited: the server dropped THIS viewer for falling behind,
    but the session is still running. Styled like a warning, not a failure

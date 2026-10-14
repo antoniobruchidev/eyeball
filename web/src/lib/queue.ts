@@ -71,22 +71,25 @@ export function latestVersion(task: Task): number | null {
  * any log. A default that silently reintroduces that mismatch would be
  * the wrong default, so callers must say which host they mean — in
  * practice, `window.location.hostname`, so the frame shares the parent
- * page's hostname by construction. */
+ * page's hostname by construction. `protocol` is the page's own
+ * (`window.location.protocol`): an https page cannot frame http. */
 export function frameSrc(
   task: Task,
   config: Config,
   hostname: string,
-  version?: number | null,
+  version: number | null | undefined,
+  protocol: string,
 ): string {
   if (hasPreview(task)) {
     const v = version ?? latestVersion(task)
-    return `http://${hostname}:${config.preview_port}/p/${task.id}/${v}`
+    return `${protocol}//${hostname}:${config.preview_port}/p/${task.id}/${v}`
   }
   return config.base_url.replace(/\/$/, '') + task.path
 }
 
 /** The preview-origin URL for a rendered doc. `hostname` is explicit for
- * the same ::1-vs-127.0.0.1 reason `frameSrc` documents above. */
-export function docSrc(config: Config, hostname: string, id: string): string {
-  return `http://${hostname}:${config.preview_port}/doc/${id}`
+ * the same ::1-vs-127.0.0.1 reason `frameSrc` documents above, and
+ * `protocol` is the page's own: an https page cannot frame http. */
+export function docSrc(config: Config, hostname: string, id: string, protocol: string): string {
+  return `${protocol}//${hostname}:${config.preview_port}/doc/${id}`
 }

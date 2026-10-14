@@ -328,16 +328,17 @@ lock on the door at the end of it, not the encryption itself: bind
 Tailscale box's `100.x.x.x` tailnet address, say), and the token guards
 every client that isn't loopback, tunnel or not. Binding a specific
 non-loopback IP instead — `--host 100.x.x.x` to name only the tailnet
-address, rather than every interface — is not supported yet: it unbinds
-`127.0.0.1` entirely, and three local flows depend on something listening
-there — the screener's own browser loading preview URLs over loopback,
-`ensure_service` probing loopback to find services eyeball already
-started, and the owned window `serve` opens, which connects to `--host`
-directly and so would arrive from a non-loopback address and hit the
-login page on every restart. `--host 0.0.0.0` keeps the loopback listener
-alongside the public one, so all three keep working exactly as they do
-today; let your firewall or tailnet ACLs be the reach limit, not a
-narrower bind address.
+address, rather than every interface — is not supported in plain http mode:
+it unbinds `127.0.0.1` entirely, and three local flows depend on something
+listening there — the screener's own browser loading preview URLs over
+loopback, `ensure_service` probing loopback to find services eyeball
+already started, and the owned window `serve` opens, which connects to
+`--host` directly and so would arrive from a non-loopback address and hit
+the login page on every restart. `--host 0.0.0.0` keeps the loopback
+listener alongside the public one, so all three keep working exactly as
+they do today; let your firewall or tailnet ACLs be the reach limit, not a
+narrower bind address. The supported way to get a specific bind is TLS
+mode, below, which keeps its own plain-http listener on loopback.
 
 How it works: on a non-loopback bind, serve loads or creates
 `.eyeball/remote_token` — written `0600` from the first byte, reused across
@@ -466,6 +467,61 @@ never shows.
   exist (gaps in task ids) but never what they say.
 - Probes are human-only: the screener refuses them.
 
+### TLS
+
+TLS mode serves the dashboard and the previews over https, which a phone
+needs before its browser will allow the microphone (see Voice input under
+The terminal). It is built for a Tailscale certificate, though any
+certificate that matches the name you reach the box by works.
+
+```bash
+sudo tailscale cert <machine>.<tailnet>.ts.net
+sudo chown "$USER" <machine>.<tailnet>.ts.net.crt <machine>.<tailnet>.ts.net.key
+eyeball serve --host 0.0.0.0 --terminal --voice \
+  --allowed-host <machine>.<tailnet>.ts.net \
+  --tls-cert <machine>.<tailnet>.ts.net.crt \
+  --tls-key <machine>.<tailnet>.ts.net.key
+```
+
+`tailscale cert` run under `sudo` leaves the key root-owned and mode 0600,
+which `serve` (running as you) cannot read, hence the `chown`. Alternatively,
+run `sudo tailscale set --operator=$USER` once, and from then on
+`tailscale cert <machine>.<tailnet>.ts.net` works without `sudo` and writes
+files you own.
+
+`--tls-cert` and `--tls-key` can instead be `tls_cert` and `tls_key` in
+`.eyeball/config.json`; the flags win when both are set. Like `voice`, these
+are server-only keys: the dashboard's settings save neither returns nor
+erases them, and no HTTP request can change them. `serve` refuses to start,
+before it binds anything, if only one of the two is given, if either file is
+unreadable, if `--host` is loopback, or if there is no `--allowed-host`. The
+first `--allowed-host` must be the certificate's name; it is also the host
+in the URLs `serve` prints.
+
+What it binds: https on the machine's Tailscale address (with
+`--host 0.0.0.0` that is looked up for you; pass `--host <ip>` to name an
+address yourself), and plain http on `127.0.0.1` only, for both the
+dashboard and the previews. Nothing binds `0.0.0.0`, so nothing is
+reachable on the LAN without Tailscale. The loopback listener is why the
+screener, `ensure_service` and the owned window keep working here where a
+bare specific `--host` would break them. Ports never move to a spare pair
+in this mode: a phone and your tailnet ACL name exact ports, so if the pair
+is taken, `serve` fails instead of wandering. Allow the same port numbers
+over https in the ACL that you allowed over http.
+
+Tailscale certificates last 90 days. Run `tailscale cert` again before the
+old one expires and restart `serve`; it reads the files once at startup.
+
+Two limits worth knowing:
+
+- A phone that went to sleep can leave an idle https connection open, and
+  on Ctrl+C `serve` waits for it to close. That wait can run to about 30
+  seconds before shutdown finishes.
+- A task with no hosted preview shows its `base_url` in the preview frame,
+  and an https dashboard blocks that frame as mixed content when the URL is
+  plain http. Use Open ↗ to open it in its own tab. Hosted previews and
+  docs are served over https too and load normally.
+
 ## Mobile app
 
 `mobile/` is a small Expo app for clearing the queue from a phone on the
@@ -479,11 +535,19 @@ To connect it:
 2. In the app, enter the dev box's LAN IP, the port (7317 unless serve fell
    back to another one), and the token from `.eyeball/remote_token`.
 
-The app talks plain HTTP, so the token crosses the LAN unencrypted. Use it
-on a network you trust, or over Tailscale, which encrypts it. On iOS any
+By default the app talks plain HTTP, so the token crosses the LAN
+unencrypted. Use it on a network you trust, or over Tailscale, which
+encrypts it. On iOS any
 address works: an IP, a `.local` name, or a tailnet name such as
 `yourbox.tailnet.ts.net` (builds before 2026-10-13 accepted only an IP or
 a `.local` name on the LAN).
+
+For a server in TLS mode (see Remote access), type `https://<name>` in Host,
+for example `https://yourbox.tailnet.ts.net`. With no scheme the app tries
+https first. The app needs its update before TLS is switched on: a build
+without it cannot connect to an https server. After switching TLS on,
+re-enter the host as `https://<name>` in the app: a connection saved
+earlier keeps dialing http.
 
 On a tablet (window 768pt or wider) the queue and the check sit side by side,
 and a verdict moves on to the next check. Phones stay portrait. The tester
@@ -583,6 +647,52 @@ machine — and, on a non-loopback bind, a second line that this includes
 every device that can reach the host, pointing at tailnet ACLs as the
 restriction. If you start `--terminal` and do not see those lines, look
 again; they are expected, not an error.
+
+### Voice input
+
+`eyeball serve --terminal --voice` adds a microphone button to the terminal
+window. Record a sentence, and it is transcribed on this machine with
+faster-whisper, then pasted into the active session and submitted, so you can
+talk to Claude from a phone. The status in the terminal tab bar shows
+`sent: …` with what was heard. An empty transcript sends nothing, and the
+status says `nothing heard`. The text goes in as a bracketed paste followed by
+Enter, so newlines and tabs in a transcript stay inside the paste rather than
+acting as keystrokes. Other control characters are stripped.
+`--voice` needs `--terminal` and `serve` says so if it is missing.
+
+Browsers only expose the microphone on https or on localhost. On the
+laptop, `http://127.0.0.1` works; from a phone you need TLS mode (see
+Remote access), and over plain http the button is disabled with a tooltip
+saying HTTPS is needed.
+
+eyeball does not depend on faster-whisper. The transcriber is a small worker
+run by a Python that has it installed, named in the server-only `voice` block
+of `.eyeball/config.json`. Every key is optional; these are the defaults:
+
+```json
+{
+  "voice": {
+    "python": "~/.pyenv/versions/backend/bin/python",
+    "model": "Systran/faster-whisper-large-v3",
+    "device": "cpu",
+    "compute_type": "int8",
+    "language": null
+  }
+}
+```
+
+`language: null` lets Whisper detect it. For a GPU, set `device` to `cuda`
+and `compute_type` to something like `float16`; that needs a GPU build of
+CTranslate2 in the Python you named. The worker loads the model from the
+local Hugging Face cache only (`HF_HUB_OFFLINE=1`), so download it once
+beforehand. It starts on the first clip, which can take a minute on CPU
+while the model loads; after that a clip takes a few seconds on CPU.
+
+Limits: voice is owner only, so tester and probe tokens cannot use it. A
+clip is capped at 10 MB, the browser stops recording after 5 minutes, and a
+single transcription is given 60 seconds. Audio is written to
+`.eyeball/voice/` (mode 0600) only for the length of the request and is
+deleted afterwards, success or failure; nothing is kept.
 
 ## The one guarantee
 

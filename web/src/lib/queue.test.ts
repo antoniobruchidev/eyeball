@@ -107,56 +107,65 @@ const withPreviews = (id: number, versions: number[]): Task => ({
 
 describe('frameSrc', () => {
   it('joins base_url and path for a normal task', () => {
-    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, 'localhost')).toBe('http://localhost:3000/cart')
+    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, 'localhost', undefined, 'http:')).toBe('http://localhost:3000/cart')
   })
 
   it('strips a trailing slash from base_url', () => {
     const slashed = { ...cfg, base_url: 'http://localhost:3000/' }
-    expect(frameSrc({ ...mk(1), path: '/cart' }, slashed, 'localhost'))
+    expect(frameSrc({ ...mk(1), path: '/cart' }, slashed, 'localhost', undefined, 'http:'))
       .toBe('http://localhost:3000/cart')
   })
 
   it('points a preview task at the preview port, latest version', () => {
-    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost'))
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost', undefined, 'http:'))
       .toBe('http://localhost:7318/p/4/2')
   })
 
   it('honours an explicitly selected version', () => {
-    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost', 1))
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'localhost', 1, 'http:'))
       .toBe('http://localhost:7318/p/4/1')
   })
 
   it('ignores base_url entirely for a preview task', () => {
     const odd = { ...cfg, base_url: 'http://example.test' }
-    expect(frameSrc(withPreviews(4, [1]), odd, 'localhost')).toContain('localhost:7318')
+    expect(frameSrc(withPreviews(4, [1]), odd, 'localhost', undefined, 'http:')).toContain('localhost:7318')
   })
 
   it('uses 127.0.0.1 hostname when provided', () => {
-    expect(frameSrc(withPreviews(4, [2]), cfg, '127.0.0.1'))
+    expect(frameSrc(withPreviews(4, [2]), cfg, '127.0.0.1', undefined, 'http:'))
       .toBe('http://127.0.0.1:7318/p/4/2')
   })
 
   it('respects hostname parameter over default localhost', () => {
-    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '192.168.1.1'))
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '192.168.1.1', undefined, 'http:'))
       .toBe('http://192.168.1.1:7318/p/4/2')
   })
 
   it('uses hostname with explicit version selection', () => {
-    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '127.0.0.1', 1))
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, '127.0.0.1', 1, 'http:'))
       .toBe('http://127.0.0.1:7318/p/4/1')
   })
 
   it('keeps using base_url hostname for normal tasks regardless of hostname parameter', () => {
-    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, '127.0.0.1'))
+    expect(frameSrc({ ...mk(1), path: '/cart' }, cfg, '127.0.0.1', undefined, 'http:'))
       .toBe('http://localhost:3000/cart')
+  })
+
+  it('follows the page protocol so an https dashboard frames https previews', () => {
+    expect(frameSrc(withPreviews(4, [1, 2]), cfg, 'box.tail.ts.net', null, 'https:'))
+      .toBe('https://box.tail.ts.net:7318/p/4/2')
   })
 })
 
 describe('docSrc', () => {
   it('points at the preview origin by explicit hostname', () => {
     const config = { base_url: 'http://x', port: 7317, preview_port: 7318, terminal: false }
-    expect(docSrc(config, '127.0.0.1', 'abc123'))
+    expect(docSrc(config, '127.0.0.1', 'abc123', 'http:'))
       .toBe('http://127.0.0.1:7318/doc/abc123')
+  })
+
+  it('builds an https doc URL on an https page', () => {
+    expect(docSrc(cfg, 'box.tail.ts.net', 'abc', 'https:')).toBe('https://box.tail.ts.net:7318/doc/abc')
   })
 })
 

@@ -109,7 +109,7 @@ export function HeaderDocs({ config }: { config: Config }) {
             <iframe
               className="doc-frame"
               title={open.title}
-              src={docSrc(config, window.location.hostname, open.id)}
+              src={docSrc(config, window.location.hostname, open.id, window.location.protocol)}
               /* allow-scripts ONLY — same reasoning as PreviewPane: adding
                  allow-same-origin would hand agent-authored content a real
                  origin back into the dashboard. */
