@@ -726,7 +726,9 @@ def create_app(
         # capability to spawn shells must not be switchable by an HTTP
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
-        values["voice"] = app.state.transcriber is not None
+        values["voice"] = app.state.transcriber is not None and remoteauth.may_use_voice(
+            remoteauth.role_of(request.scope)
+        )
         values["role"] = remoteauth.role_of(request.scope)
         if is_restricted(request):
             # The middleware already refuses every terminal route to a
@@ -1231,7 +1233,9 @@ def create_app(
             return max(2, min(1000, int(value)))
 
         @app.websocket("/api/terminal/ws")
-        async def terminal_socket(socket: WebSocket, ticket: str = ""):
+        async def terminal_socket(
+            socket: WebSocket, ticket: str = "", passive: str = ""
+        ):
             # Origin checked BEFORE the ticket is redeemed: redeeming
             # first would spend a legitimate, single-use ticket on a
             # request that was always going to be refused for its
@@ -1251,9 +1255,11 @@ def create_app(
                 await socket.close(code=1008)
                 return
 
+            read_only = passive == "1"
             await socket.accept()
-            client = session.attach(80, 24)
-            session.apply_client_size()
+            client = session.attach(80, 24, passive=read_only)
+            if not read_only:
+                session.apply_client_size()
 
             # Set by whichever of `pump_out` / `wait_for_exit` closes the
             # socket first, and checked by the other before it tries to.
@@ -1286,7 +1292,8 @@ def create_app(
                 `wait_for_exit` blocked on `join()` forever.
 
                 `None` is the eviction sentinel (see `Client` in
-                terminal.py): `_fan_out` queues it, and ONLY it queues
+                terminal.py): `_deliver` (reached from `_fan_out` and
+                `_tell_passive_viewers`) queues it, and ONLY it queues
                 it, the moment this client is dropped for falling
                 behind — a natural session exit never does. So reaching
                 this point always means this viewer was evicted, never
@@ -1311,7 +1318,10 @@ def create_app(
                             socket_closed = True
                             await socket.close(code=1013)
                         break
-                    await socket.send_bytes(chunk)
+                    if isinstance(chunk, str):
+                        await socket.send_text(chunk)
+                    else:
+                        await socket.send_bytes(chunk)
                     client.queue.task_done()
 
             async def wait_for_exit():
@@ -1323,9 +1333,11 @@ def create_app(
                 # against a frame arriving after `exited` is set:
                 # `_finish()` only runs after `_detach_reader()` has
                 # already removed the pty's read callback, so nothing can
-                # call `_fan_out` (and therefore nothing can `put` onto
-                # this queue) once `exited` is set — there is no race to
-                # lose.
+                # call `_deliver` (via `_fan_out`) and therefore nothing
+                # can `put` onto this queue once `exited` is set. No size
+                # frame can arrive after exit either: `set_winsize`
+                # returns once `master_fd < 0`, before it would call
+                # `_tell_passive_viewers`. There is no race to lose.
                 await client.queue.join()
                 nonlocal socket_closed
                 if socket_closed:
@@ -1351,6 +1363,13 @@ def create_app(
                     message = await socket.receive()
                     if message["type"] == "websocket.disconnect":
                         break
+                    if read_only:
+                        # A passive viewer (the phone app) only watches: its
+                        # keystrokes and resizes are dropped here, so
+                        # "read-only" never depends on the client behaving.
+                        if watcher.done():
+                            break
+                        continue
                     if message.get("bytes"):
                         session.write(message["bytes"])
                     elif message.get("text"):
@@ -1433,7 +1452,7 @@ def create_app(
                 # probe tokens. This is the second, independent lock: voice
                 # types into a shell, so "owner only" must not rest on one
                 # allowlist.
-                if remoteauth.role_of(request.scope) != remoteauth.OWNER:
+                if not remoteauth.may_use_voice(remoteauth.role_of(request.scope)):
                     raise PermissionDenied("voice input is for the owner only")
                 if _gone(terminals.get(session_id)):
                     if terminals.get(session_id) is None:

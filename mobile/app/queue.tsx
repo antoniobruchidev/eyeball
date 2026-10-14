@@ -8,11 +8,12 @@ import { loadPick, loadTier, savePick, saveTier } from '@/rolePick';
 import { isSplit } from '@/layout';
 import { useQueue } from '@/QueueContext';
 import { headerLine, nextAfter } from '@/review';
+import { showTerminalEntry } from '@/terminalSessions';
 import { useColors } from '@/theme';
 
 export default function QueueScreen() {
   const colors = useColors();
-  const { conn, list, error, rejected, role, roles, refresh } = useQueue();
+  const { conn, list, error, rejected, role, roles, refresh, terminalFlags, agentSessions } = useQueue();
   const [pulling, setPulling] = useState(false);
   const { width } = useWindowDimensions();
   const split = isSplit(width);
@@ -69,6 +70,16 @@ export default function QueueScreen() {
             <View style={styles.headerRight}>
               {role !== 'owner' && (
                 <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>{role}</Text>
+              )}
+              {showTerminalEntry(role, terminalFlags, agentSessions) && (
+                <Pressable
+                  onPress={() => router.push('/terminal')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Open the Claude terminal"
+                  hitSlop={12}
+                >
+                  <Text style={{ color: colors.text, fontSize: 20 }}>⌨</Text>
+                </Pressable>
               )}
               <Pressable
                 onPress={() => router.push('/connect')}

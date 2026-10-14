@@ -710,3 +710,11 @@ def test_middleware_itself_closes_restricted_websockets():
 ])
 def test_may_see_probes_is_deny_by_default(role, ok):
     assert remoteauth.may_see_probes(role) is ok
+
+
+@pytest.mark.parametrize("role,allowed", [
+    (remoteauth.OWNER, True), (remoteauth.TESTER, False), (remoteauth.PROBE, False),
+    ("bogus", False), ("", False),
+])
+def test_only_the_owner_may_use_voice_today(role, allowed):
+    assert remoteauth.may_use_voice(role) is allowed

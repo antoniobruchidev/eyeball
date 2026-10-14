@@ -30,6 +30,7 @@ export default function RootLayout() {
         <Stack.Screen name="connect" options={{ title: 'Connect' }} />
         <Stack.Screen name="queue" options={{ title: 'Eyeball' }} />
         <Stack.Screen name="check/[id]" options={{ title: 'Check' }} />
+        <Stack.Screen name="terminal" options={{ title: 'Terminal' }} />
       </Stack>
     </QueueProvider>
   );

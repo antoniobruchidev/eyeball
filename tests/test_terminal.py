@@ -1,6 +1,8 @@
 import asyncio
+import json
 import os
 import re
+import shutil
 import stat
 from pathlib import Path
 
@@ -33,6 +35,8 @@ async def read_until(session, needle: bytes, timeout: float = 5.0) -> bytes:
                 raise AssertionError(
                     f"client was evicted before seeing {needle!r}; saw {bytes(seen)!r}"
                 )
+            if isinstance(frame, str):
+                continue
             seen += frame
         return bytes(seen)
     finally:
@@ -740,5 +744,177 @@ def test_concurrent_reap_calls_do_not_race(tmp_path):
             assert close_calls[session_b.id] == 1
         finally:
             await registry.close_all()
+
+    run(go())
+
+
+async def _agent_after(registry, session, until, timeout: float = 5.0):
+    """Poll `session_agent` until `until(agent)` holds; return the agent."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        agent = terminal.session_agent(session)
+        if until(agent) or loop.time() > deadline:
+            return agent
+        await asyncio.sleep(0.05)
+
+
+def _named_shell(tmp_path, name: str) -> str:
+    """A shell reachable under another name, so the child's comm is `name`.
+
+    Not `sleep`: on uutils coreutils (this machine's `sleep`) the multicall
+    binary refuses to run under any name but its own and exits at once.
+    dash does not care what it is called, so a symlink to it runs as
+    `name` and stays alive for the child it forks. A symlink, not a copy,
+    so no exec bit is needed on the tmp mount.
+    """
+    link = tmp_path / name
+    link.symlink_to(os.path.realpath(shutil.which("sh")))
+    return str(link)
+
+
+@pytest.mark.skipif(not terminal._HAS_PROC, reason="needs /proc")
+def test_a_session_running_claude_reports_it(tmp_path):
+    async def go():
+        claude = _named_shell(tmp_path, "claude")
+        # `sleep 30; echo done`: a lone command would be exec'd in place by
+        # dash, and comm would become `sleep` instead of `claude`.
+        registry = _registry(tmp_path, argv=[claude, "-c", "sleep 30; echo done"])
+        try:
+            session = registry.create()
+            agent = await _agent_after(registry, session, lambda a: a == "claude")
+            assert agent == "claude"
+            assert registry.list()[0]["agent"] == "claude"
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+@pytest.mark.skipif(not terminal._HAS_PROC, reason="needs /proc")
+def test_a_command_line_that_only_mentions_claude_is_not_an_agent(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30 # claude"])
+        try:
+            session = registry.create()
+            # Wait until sleep is really running, then the answer is settled.
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5
+            while "sleep" not in {terminal.process_name(p) for p in terminal.session_members(session.pid)}:
+                assert loop.time() < deadline, "sleep never started"
+                await asyncio.sleep(0.05)
+            assert terminal.session_agent(session) is None
+            assert registry.list()[0]["agent"] is None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_exited_session_has_no_agent(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "exit 0"])
+        try:
+            session = registry.create()
+            await asyncio.wait_for(session.exited.wait(), 5)
+            assert terminal.session_agent(session) is None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_process_name_of_a_missing_pid_is_none():
+    assert terminal.process_name(2**22 + 12345) is None
+
+
+def test_claude_is_the_only_known_agent_today():
+    assert terminal.KNOWN_AGENTS == {"claude": "Claude"}
+
+
+def _drain_text(client) -> list[str]:
+    """Every text (control) frame queued so far, leaving bytes behind."""
+    texts, keep = [], []
+    while not client.queue.empty():
+        item = client.queue.get_nowait()
+        client.queue.task_done()
+        (texts if isinstance(item, str) else keep).append(item)
+    return texts
+
+
+def test_a_passive_viewer_never_changes_the_size(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=120, rows=40,
+        )
+        try:
+            viewer = session.attach(20, 10, passive=True)
+            session.apply_client_size()
+            assert session.size == (120, 40)
+            session.detach(viewer)
+            assert session.size == (120, 40)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_a_passive_viewer_gets_the_size_after_the_replay(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "echo hello; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=100, rows=30,
+        )
+        try:
+            await read_until(session, b"hello")
+            viewer = session.attach(80, 24, passive=True)
+            first = await asyncio.wait_for(viewer.queue.get(), 5)
+            second = await asyncio.wait_for(viewer.queue.get(), 5)
+            assert isinstance(first, bytes) and b"hello" in first
+            assert json.loads(second) == {"size": {"cols": 100, "rows": 30}}
+            session.detach(viewer)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_an_interactive_viewer_takes_the_size_and_passive_ones_hear_of_it(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=120, rows=40,
+        )
+        try:
+            viewer = session.attach(80, 24, passive=True)
+            _drain_text(viewer)  # the attach-time size frame
+            desk = session.attach(100, 30)
+            session.apply_client_size()
+            assert session.size == (100, 30)
+            assert [json.loads(t) for t in _drain_text(viewer)] == [{"size": {"cols": 100, "rows": 30}}]
+            assert _drain_text(desk) == []  # interactive viewers never get size frames
+            session.detach(desk)
+            session.detach(viewer)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_an_unchanged_size_sends_no_frame(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            viewer = session.attach(80, 24, passive=True)
+            _drain_text(viewer)
+            session.set_winsize(80, 24)
+            assert _drain_text(viewer) == []
+            session.detach(viewer)
+        finally:
+            await session.close()
 
     run(go())

@@ -1,7 +1,7 @@
 # Terminal view and voice in the mobile app — design
 
 Date: 2026-10-14
-Status: approved design, not yet implemented
+Status: implemented
 Builds on: `2026-10-14-voice-input-design.md` (the voice endpoint, the transcriber, owner-only access)
 
 ## Intent
@@ -76,7 +76,7 @@ The server considers only the sessions in its own terminal registry, the ones op
   - the role is owner;
   - `config.terminal` and `config.voice` are true;
   - the sessions list contains at least one session whose `agent` is non-null.
-- The sessions list is polled with the existing polling helper, on the queue's rhythm, only while the queue screen is visible.
+- The sessions list is polled with the existing polling helper, on the queue's rhythm, while the app is in the foreground (the poll lives in the app-wide provider). (Amended during implementation: the spec first said only while the queue screen is visible.)
 
 ### The screen (`app/terminal.tsx`)
 
@@ -106,7 +106,7 @@ The server considers only the sessions in its own terminal registry, the ones op
 
 ### Native dependencies
 
-- `expo-audio` (recording) and `react-native-webview` (which DOM components run on) are native modules. Shipping this needs one new EAS build, not an over-the-air update.
+- `expo-audio` (recording) is the new native module. DOM components on Expo SDK 56+ run on `@expo/dom-webview`, which ships with `expo`, so `react-native-webview` is not installed. Shipping this needs one new EAS build, not an over-the-air update. (amended during implementation)
 - `app.json` gains the microphone permission text through `expo-audio`'s config plugin.
 - Versions are installed with `npx expo install`. The recording and DOM APIs are checked against the Expo SDK 57 docs at implementation time, as `mobile/AGENTS.md` requires.
 

@@ -142,6 +142,12 @@ def may_see_probes(role: str) -> bool:
     return role in (OWNER, PROBE)
 
 
+def may_use_voice(role: str) -> bool:
+    """Owner only today. The dashboard "room" will widen this, here and
+    nowhere else: the voice endpoint and /api/config both ask this."""
+    return role == OWNER
+
+
 def tester_may(method: str | None, path: str) -> bool:
     """Whether the tester token opens this request. A websocket has no
     method, so it never matches: the terminal is the one websocket there
