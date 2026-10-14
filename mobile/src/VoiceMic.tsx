@@ -2,6 +2,7 @@ import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } fr
 import { useEffect, useReducer, useRef } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { sendVoiceClip, VoiceUploadError } from './api';
+import { setRecording } from './micState';
 import { startRecording } from './startRecording';
 import { useColors } from './theme';
 import type { Connection } from './types';
@@ -71,6 +72,12 @@ export function VoiceMic({ conn, sessionId }: { conn: Connection; sessionId: str
       leaveRecordingMode();
     }
   }, [state, recorder, conn]);
+
+  // Tell the reply sheet whether the microphone is open.
+  useEffect(() => {
+    setRecording(state.kind === 'recording');
+  }, [state.kind]);
+  useEffect(() => () => setRecording(false), []);
 
   useEffect(() => {
     if (state.kind !== 'recording') return;
