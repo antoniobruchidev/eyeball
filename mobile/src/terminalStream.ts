@@ -27,6 +27,7 @@ export class TerminalStream {
   // the data is held until the size has arrived and the view can be sized
   // before the replay is written into it.
   private awaitingSize = false;
+  private onReply: ((id: string) => void) | null = null;
   overflowed = false;
   ended = false;
 
@@ -43,11 +44,20 @@ export class TerminalStream {
     this.pending += chunk.length;
   }
 
+  setReplyListener(fn: ((id: string) => void) | null): void {
+    this.onReply = fn;
+  }
+
   pushText(text: string): void {
     let frame: unknown;
     try {
       frame = JSON.parse(text);
     } catch {
+      return;
+    }
+    const notice = (frame as { reply?: { id?: unknown } })?.reply;
+    if (notice && typeof notice.id === 'string') {
+      this.onReply?.(notice.id);
       return;
     }
     const f = frame as { size?: { cols?: unknown; rows?: unknown }; exit?: unknown };

@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useQueue } from '@/QueueContext';
 import TerminalView from '@/TerminalView';
+import { ReplySheet } from '@/ReplySheet';
+import { loadSpeaker, saveSpeaker } from '@/speakerPref';
 import { VoiceMic } from '@/VoiceMic';
 import { tabLabel } from '@/terminalSessions';
 import { TerminalStream } from '@/terminalStream';
@@ -10,11 +12,12 @@ import { useColors } from '@/theme';
 import { useTerminalSocket } from '@/useTerminalSocket';
 import type { Connection } from '@/types';
 
-function SessionView({ conn, sessionId }: { conn: Connection; sessionId: string }) {
+function SessionView({ conn, sessionId, speakerOn }: { conn: Connection; sessionId: string; speakerOn: boolean }) {
   const colors = useColors();
   const { width } = useWindowDimensions();
   const stream = useMemo(() => new TerminalStream(), [sessionId]);
   const { status, error } = useTerminalSocket(conn, sessionId, stream);
+  const [micHeight, setMicHeight] = useState(0);
   const pull = useCallback(async () => stream.take(), [stream]);
   return (
     <View style={{ flex: 1 }}>
@@ -24,7 +27,10 @@ function SessionView({ conn, sessionId }: { conn: Connection; sessionId: string 
           {status === 'ended' ? 'session ended' : status === 'error' ? error : 'connecting…'}
         </Text>
       )}
-      <VoiceMic conn={conn} sessionId={sessionId} />
+      <View onLayout={(e) => setMicHeight(e.nativeEvent.layout.height)}>
+        <VoiceMic conn={conn} sessionId={sessionId} />
+      </View>
+      <ReplySheet conn={conn} sessionId={sessionId} stream={stream} speakerOn={speakerOn} bottomOffset={micHeight} />
     </View>
   );
 }
@@ -33,6 +39,13 @@ export default function TerminalScreen() {
   const colors = useColors();
   const { conn, role, terminalFlags, agentSessions } = useQueue();
   const [selected, setSelected] = useState<string | null>(null);
+  const [speakerOn, setSpeakerOn] = useState(true);
+  useEffect(() => {
+    if (!conn) return;
+    let alive = true;
+    loadSpeaker(conn).then((on) => { if (alive) setSpeakerOn(on); });
+    return () => { alive = false; };
+  }, [conn]);
   const allowed = role === 'owner' && terminalFlags.terminal && terminalFlags.voice;
   useEffect(() => {
     if (!agentSessions.some((s) => s.id === selected)) setSelected(agentSessions[0]?.id ?? null);
@@ -44,7 +57,19 @@ export default function TerminalScreen() {
   }
   return (
     <View style={{ flex: 1 }}>
-      <Stack.Screen options={{ title: 'Terminal' }} />
+      <Stack.Screen options={{
+        title: 'Terminal',
+        headerRight: () => (
+          <Pressable
+            onPress={() => { const next = !speakerOn; setSpeakerOn(next); void saveSpeaker(conn, next); }}
+            accessibilityLabel={speakerOn ? 'Mute replies' : 'Read replies aloud'}
+            accessibilityRole="button"
+            hitSlop={12}
+          >
+            <Text style={{ fontSize: 20, color: colors.text }}>{speakerOn ? '🔈' : '🔇'}</Text>
+          </Pressable>
+        ),
+      }} />
       {agentSessions.length > 1 && (
         <View style={styles.tabs}>
           {agentSessions.map((s) => (
@@ -55,7 +80,7 @@ export default function TerminalScreen() {
           ))}
         </View>
       )}
-      {selected ? <SessionView key={selected} conn={conn} sessionId={selected} />
+      {selected ? <SessionView key={selected} conn={conn} sessionId={selected} speakerOn={speakerOn} />
         : <Text style={[styles.status, { color: colors.muted }]}>No Claude session is running.</Text>}
     </View>
   );

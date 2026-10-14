@@ -1,7 +1,7 @@
 # Spoken replies in the mobile app — design
 
 Date: 2026-10-14
-Status: approved design, not yet implemented
+Status: implemented
 Builds on: `2026-10-14-app-terminal-voice-design.md` (the app's Terminal screen, passive viewers, owner-only voice)
 
 ## Intent

@@ -582,6 +582,34 @@ not offer the button. Shipping this needs a new EAS build for the native
 module `expo-audio`; the web view the terminal runs in comes with Expo, so
 nothing else is added. An OTA update won't deliver it.
 
+### Spoken replies
+
+The app can read Claude's finished replies aloud on the Terminal screen.
+`eyeball init` installs an async Stop hook that runs `eyeball reply`, so a
+repo set up before this feature needs `eyeball init` run again. The hook
+posts the reply to the eyeball terminal session Claude is running in, and
+does nothing for Claude outside an eyeball terminal.
+
+With the 🔈 toggle on (remembered per connection), a new reply opens a
+sheet and is spoken while the app is in the foreground. Code blocks and
+tables are not read out: the voice says "See code block N" (or "See table
+N") and stops, and Continue resumes. Copy copies the block; Replay
+restarts the reply, Skip moves past the part being spoken, and Close ends
+it. With 🔇 nothing is spoken and a "reply ready ▶" chip appears instead;
+switching to 🔇 mid-reply stops the speech and turns that reply into the chip.
+A reply that arrives while the mic is open shows the chip instead of
+speaking, and tapping the mic stops a reply that is being spoken; any
+replies still waiting show up as the chip.
+
+Only the owner token hears replies. They stay in server memory, the last
+20 per session, and are gone when the session ends or eyeball restarts.
+The hook posts to `127.0.0.1`, so a non-TLS bind to a specific address
+(for example `--host ::1`) leaves replies silent; use `0.0.0.0` or TLS.
+
+It needs a new app build for the native modules `expo-speech` and
+`expo-clipboard`; an OTA update won't deliver it. On iPhone, replies play
+even in silent mode.
+
 ## The terminal
 
 `eyeball serve --terminal` puts a shell in a Terminal window, opened from

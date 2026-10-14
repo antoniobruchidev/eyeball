@@ -226,3 +226,24 @@ export async function sendVoiceClip(
   }
   return { text: typeof body.text === 'string' ? body.text : '', injected: body.injected === true };
 }
+
+export type ReplySegment =
+  | { kind: 'speak'; text: string }
+  | { kind: 'code'; n: number; lang: string; text: string }
+  | { kind: 'table'; n: number; text: string };
+
+export interface Reply {
+  id: string;
+  created_at: string;
+  segments: ReplySegment[];
+  markdown: string;
+}
+
+export async function fetchReply(conn: Connection, sessionId: string, replyId: string): Promise<Reply> {
+  const res = await send(
+    conn,
+    `/api/terminal/sessions/${encodeURIComponent(sessionId)}/replies/${encodeURIComponent(replyId)}`,
+    { headers: apiHeaders(conn, false) },
+  );
+  return parse<Reply>(res);
+}

@@ -44,9 +44,11 @@ import subprocess
 import termios
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import replies as replies_mod
 from .errors import Conflict
 from .supervisor import KILL_GRACE_SECONDS, LOGS_DIRNAME
 
@@ -64,6 +66,8 @@ CLIENT_QUEUE_FRAMES = 256
 BUFFER_BYTES = 256 * 1024
 
 MAX_SESSIONS = 4
+# The phone app replays recent replies; older ones fall away.
+REPLY_KEEP = 20
 
 # A session nobody is watching and nothing is writing to is a shell held
 # open by nothing. Eight hours is long enough that "start Claude, go to
@@ -256,6 +260,7 @@ class Session:
         log_fd: int | None = None,
         clock=time.monotonic,
         size: tuple[int, int] = (80, 24),
+        reply_token: str | None = None,
     ):
         self.id = session_id
         self.proc = proc
@@ -285,12 +290,40 @@ class Session:
         self._log_fd = log_fd
         self._logged = 0
         self.created_at = datetime.now(timezone.utc).isoformat()
+        # What the Claude Code Stop hook inside this session must present to
+        # post a reply; see `reply_token_matches`.
+        self.reply_token = reply_token or secrets.token_urlsafe(32)
+        self.replies: deque[dict] = deque(maxlen=REPLY_KEEP)
         loop = asyncio.get_running_loop()
         loop.add_reader(master_fd, self._on_readable)
 
     @property
     def pid(self) -> int:
         return self.proc.pid
+
+    def reply_token_matches(self, supplied: bytes) -> bool:
+        # Bytes on both sides: compare_digest raises on non-ASCII str, and the
+        # header is attacker-controlled.
+        return bool(supplied) and secrets.compare_digest(supplied, self.reply_token.encode())
+
+    def add_reply(self, markdown: str) -> dict:
+        reply = {
+            "id": f"r_{secrets.token_hex(4)}",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "segments": replies_mod.segments(markdown),
+            "markdown": markdown,
+        }
+        self.replies.append(reply)
+        frame = json.dumps({"reply": {"id": reply["id"]}})
+        # Passive viewers only: the browser dashboard's stream stays exactly
+        # what it was (same rule as the size frame).
+        for client in list(self._clients):
+            if client.passive:
+                self._deliver(client, frame)
+        return reply
+
+    def get_reply(self, reply_id: str) -> dict | None:
+        return next((r for r in self.replies if r["id"] == reply_id), None)
 
     def _on_readable(self) -> None:
         try:
@@ -725,6 +758,7 @@ def start_session(
     rows: int,
     env: dict | None = None,
     clock=time.monotonic,
+    reply_token: str | None = None,
 ) -> Session:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # 0600 from the first byte, same discipline as
@@ -796,6 +830,7 @@ def start_session(
     return Session(
         session_id, proc, master, log_fd=log_fd, clock=clock,
         size=(max(cols, 2), max(rows, 2)),
+        reply_token=reply_token,
     )
 
 
@@ -814,6 +849,11 @@ def child_env() -> dict:
     # be told properly via TIOCSWINSZ.
     env.pop("COLUMNS", None)
     env.pop("LINES", None)
+    # A serve started from inside an eyeball terminal must not hand its
+    # parent's reply credentials to its own children; `Registry.create` sets
+    # each session's own.
+    for stale in ("EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL"):
+        env.pop(stale, None)
     return env
 
 
@@ -837,8 +877,10 @@ class Registry:
         eyeball_dir: Path,
         argv: list[str] | None = None,
         clock=time.monotonic,
+        reply_base_url: str | None = None,
     ):
         self.eyeball_dir = Path(eyeball_dir)
+        self.reply_base_url = reply_base_url
         # The project root, not `gitctx.repo_root` and not a service's own
         # `cwd`: the same definition `supervisor.py` and `docsources.py`
         # use, so a terminal session lands wherever the rest of eyeball
@@ -856,6 +898,14 @@ class Registry:
                 "Close one before starting another."
             )
         session_id = uuid.uuid4().hex[:12]
+        reply_token = secrets.token_urlsafe(32)
+        env = child_env()
+        # What the Claude Code Stop hook (`eyeball reply`) needs to post this
+        # session's finished replies back; hooks inherit Claude's environment.
+        env["EYEBALL_TERMINAL_SESSION"] = session_id
+        env["EYEBALL_REPLY_TOKEN"] = reply_token
+        if self.reply_base_url:
+            env["EYEBALL_REPLY_URL"] = f"{self.reply_base_url}/api/terminal/sessions/{session_id}/replies"
         session = start_session(
             session_id,
             self.argv,
@@ -863,8 +913,9 @@ class Registry:
             log_path=self.eyeball_dir / LOGS_DIRNAME / f"terminal-{session_id}.log",
             cols=cols,
             rows=rows,
-            env=child_env(),
+            env=env,
             clock=self._clock,
+            reply_token=reply_token,
         )
         self._sessions[session_id] = session
         return session
