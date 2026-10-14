@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useQueue } from '@/QueueContext';
 import TerminalView from '@/TerminalView';
+import { VoiceMic } from '@/VoiceMic';
 import { tabLabel } from '@/terminalSessions';
 import { TerminalStream } from '@/terminalStream';
 import { useColors } from '@/theme';
@@ -23,7 +24,7 @@ function SessionView({ conn, sessionId }: { conn: Connection; sessionId: string 
           {status === 'ended' ? 'session ended' : status === 'error' ? error : 'connecting…'}
         </Text>
       )}
-      {/* voice slot: Task 7 */}
+      <VoiceMic conn={conn} sessionId={sessionId} />
     </View>
   );
 }

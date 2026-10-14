@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -262,5 +262,26 @@ describe('terminal helpers', () => {
     expect(terminalFlagsOf({ terminal: true, voice: true })).toEqual({ terminal: true, voice: true });
     expect(terminalFlagsOf({})).toEqual({ terminal: false, voice: false });
     expect(terminalFlagsOf(null)).toEqual({ terminal: false, voice: false });
+  });
+});
+
+describe('sendVoiceClip', () => {
+  it('POSTs the raw clip to the session voice route with the cookie', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ text: 'hi', injected: true })));
+    const clip = { size: 3 } as unknown as Blob;
+    await expect(sendVoiceClip(conn, 'abc', clip)).resolves.toEqual({ text: 'hi', injected: true });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/voice');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe(clip);
+    expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
+  });
+
+  it('carries the detail and the transcript of a 409', async () => {
+    fetchMock.mockResolvedValueOnce(respond(409, JSON.stringify({ detail: 'session ended', text: 'my words' })));
+    const error = await sendVoiceClip(conn, 'abc', {} as Blob).catch((e) => e);
+    expect(error).toBeInstanceOf(VoiceUploadError);
+    expect(error.message).toBe('session ended');
+    expect(error.transcript).toBe('my words');
   });
 });

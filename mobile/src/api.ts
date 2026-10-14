@@ -187,3 +187,42 @@ export function terminalFlagsOf(config: unknown): { terminal: boolean; voice: bo
   const c = config as { terminal?: unknown; voice?: unknown } | null;
   return { terminal: c?.terminal === true, voice: c?.voice === true };
 }
+
+/** A first clip waits for the server to load Whisper (up to 120 s) and
+ * transcribe (up to 60 s). */
+export const VOICE_TIMEOUT_MS = 200_000;
+
+export class VoiceUploadError extends Error {
+  readonly transcript: string | null;
+  constructor(message: string, transcript: string | null) {
+    super(message);
+    this.name = 'VoiceUploadError';
+    this.transcript = transcript;
+  }
+}
+
+export async function sendVoiceClip(
+  conn: Connection,
+  sessionId: string,
+  clip: Blob,
+): Promise<{ text: string; injected: boolean }> {
+  const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(sessionId)}/voice`, {
+    method: 'POST',
+    headers: { ...apiHeaders(conn, false), 'content-type': 'application/octet-stream' },
+    body: clip,
+  }, VOICE_TIMEOUT_MS);
+  if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
+  let body: { detail?: unknown; text?: unknown; injected?: unknown } = {};
+  try {
+    body = await res.json();
+  } catch {
+    // Fall through to the generic message below.
+  }
+  if (!res.ok) {
+    throw new VoiceUploadError(
+      typeof body.detail === 'string' ? body.detail : `Server error (HTTP ${res.status})`,
+      typeof body.text === 'string' ? body.text : null,
+    );
+  }
+  return { text: typeof body.text === 'string' ? body.text : '', injected: body.injected === true };
+}
