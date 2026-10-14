@@ -1,4 +1,4 @@
-import { CUE_PAUSE_MS, initialPlayer, playerReducer, speakKey, utteranceFor, type PlayerState } from './replyPlayer';
+import { chunkUtterance, CUE_PAUSE_MS, initialPlayer, playerReducer, speakKey, utteranceFor, type PlayerState } from './replyPlayer';
 import type { Reply } from './api';
 
 const reply = (id: string, kinds: ('speak' | 'code' | 'table')[]): Reply => ({
@@ -137,5 +137,75 @@ describe('utteranceFor', () => {
     expect(utteranceFor({ kind: 'code', n: 2, lang: 'py', text: 'x' })).toBe('See code block 2');
     expect(utteranceFor({ kind: 'table', n: 1, text: 'x' })).toBe('See table 1');
     expect(CUE_PAUSE_MS).toBe(600);
+  });
+});
+
+describe('muted', () => {
+  it('turns the speaking reply into the chip and demotes the queue', () => {
+    let s = run(initialPlayer, { type: 'arrived', reply: reply('a', ['speak', 'speak']), autoplay: true });
+    s = run(s, { type: 'utteranceDone' },
+      { type: 'arrived', reply: reply('b', ['speak']), autoplay: true },
+      { type: 'arrived', reply: reply('c', ['speak']), autoplay: true });
+    s = run(s, { type: 'muted' });
+    expect(s).toMatchObject({ phase: 'ready', index: 0 });
+    expect(s.reply?.id).toBe('a');
+    expect(s.queue.map((q) => q.autoplay)).toEqual([false, false]);
+    expect(speakKey(s)).toBe(-1);
+  });
+
+  it('turns a waiting reply into the chip', () => {
+    let s = run(initialPlayer, { type: 'arrived', reply: reply('a', ['code']), autoplay: true }, { type: 'utteranceDone' });
+    expect(s.phase).toBe('waiting');
+    expect(run(s, { type: 'muted' })).toMatchObject({ phase: 'ready', index: 0 });
+  });
+
+  it('leaves idle alone and keeps a ready chip while demoting its queue', () => {
+    expect(run(initialPlayer, { type: 'muted' })).toEqual(initialPlayer);
+    let s = run(initialPlayer, { type: 'arrived', reply: reply('a', ['speak']), autoplay: false },
+      { type: 'arrived', reply: reply('b', ['speak']), autoplay: true });
+    s = run(s, { type: 'muted' });
+    expect(s.phase).toBe('ready');
+    expect(s.queue[0].autoplay).toBe(false);
+  });
+});
+
+describe('resume', () => {
+  it('re-speaks the current segment by bumping turn', () => {
+    let s = run(initialPlayer, { type: 'arrived', reply: reply('a', ['speak', 'speak']), autoplay: true }, { type: 'utteranceDone' });
+    const after = run(s, { type: 'resume' });
+    expect(after).toMatchObject({ phase: 'speaking', index: 1, turn: s.turn + 1 });
+  });
+
+  it('does nothing outside speaking', () => {
+    const ready = run(initialPlayer, { type: 'arrived', reply: reply('a', ['speak']), autoplay: false });
+    expect(run(ready, { type: 'resume' })).toEqual(ready);
+    expect(run(initialPlayer, { type: 'resume' })).toEqual(initialPlayer);
+    const waiting = run(initialPlayer, { type: 'arrived', reply: reply('a', ['code']), autoplay: true }, { type: 'utteranceDone' });
+    expect(run(waiting, { type: 'resume' })).toEqual(waiting);
+  });
+});
+
+describe('chunkUtterance', () => {
+  it('returns short text whole', () => {
+    expect(chunkUtterance('Hello there.', 100)).toEqual(['Hello there.']);
+  });
+
+  it('cuts at sentence ends within the limit and keeps every word', () => {
+    const text = 'One sentence here. Another sentence here! A third one? Fourth sentence here.';
+    const chunks = chunkUtterance(text, 40);
+    expect(chunks.every((c) => c.length <= 40)).toBe(true);
+    expect(chunks.join(' ')).toBe(text);
+    expect(chunks[0]).toBe('One sentence here.');
+  });
+
+  it('hard-cuts a long sentence at a space, and a spaceless run at the limit', () => {
+    const words = Array(50).fill('word').join(' ');
+    const chunks = chunkUtterance(words, 30);
+    expect(chunks.every((c) => c.length <= 30)).toBe(true);
+    expect(chunks.join(' ')).toBe(words);
+    const run = 'x'.repeat(95);
+    const hard = chunkUtterance(run, 40);
+    expect(hard.every((c) => c.length <= 40)).toBe(true);
+    expect(hard.join('')).toBe(run);
   });
 });

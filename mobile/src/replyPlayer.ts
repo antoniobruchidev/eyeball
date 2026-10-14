@@ -24,9 +24,37 @@ export type PlayerEvent =
   | { type: 'replay' }
   | { type: 'close' }
   | { type: 'micOpened' }
+  | { type: 'muted' }
+  | { type: 'resume' }
   | { type: 'background' };
 
 export const initialPlayer: PlayerState = { phase: 'idle', reply: null, index: 0, queue: [], turn: 0 };
+
+/** Pieces of at most `max` characters, cut at sentence ends (at a space when
+ * one sentence is longer, mid-word only for a spaceless run). Android's
+ * TextToSpeech rejects longer input silently, so the sheet speaks these in turn. */
+export function chunkUtterance(text: string, max: number): string[] {
+  const chunks: string[] = [];
+  let current = '';
+  for (let sentence of text.split(/(?<=[.!?]) /)) {
+    while (sentence.length > max) {
+      const space = sentence.lastIndexOf(' ', max);
+      const cut = space > 0 ? space : max;
+      if (current) { chunks.push(current); current = ''; }
+      chunks.push(sentence.slice(0, cut));
+      sentence = sentence.slice(cut).replace(/^ /, '');
+    }
+    if (!sentence) continue;
+    if (current && current.length + 1 + sentence.length > max) {
+      chunks.push(current);
+      current = sentence;
+    } else {
+      current = current ? `${current} ${sentence}` : sentence;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
 
 export const isBlock = (s: ReplySegment) => s.kind !== 'speak';
 
@@ -85,6 +113,17 @@ export function playerReducer(state: PlayerState, event: PlayerEvent): PlayerSta
       const demoted = { ...state, queue };
       return state.phase === 'ready' ? demoted : next(demoted);
     }
+    case 'muted': {
+      // 🔇 means nothing is spoken: what is playing becomes the chip and
+      // nothing queued starts by itself.
+      if (state.phase === 'idle') return state;
+      const queue = state.queue.map((q) => ({ ...q, autoplay: false }));
+      return { ...state, phase: 'ready', index: 0, queue };
+    }
+    case 'resume':
+      // The mic closed under a reply that should be speaking: say the
+      // current segment again.
+      return state.phase === 'speaking' ? { ...state, turn: state.turn + 1 } : state;
     case 'background':
       // Leaving the app drops everything queued: nothing should start
       // talking the moment the owner comes back.

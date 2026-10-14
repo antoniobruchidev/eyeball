@@ -63,6 +63,7 @@ export default function TerminalScreen() {
           <Pressable
             onPress={() => { const next = !speakerOn; setSpeakerOn(next); void saveSpeaker(conn, next); }}
             accessibilityLabel={speakerOn ? 'Mute replies' : 'Read replies aloud'}
+            accessibilityRole="button"
             hitSlop={12}
           >
             <Text style={{ fontSize: 20, color: colors.text }}>{speakerOn ? '🔈' : '🔇'}</Text>

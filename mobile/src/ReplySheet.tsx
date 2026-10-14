@@ -5,7 +5,7 @@ import { useEffect, useReducer, useRef } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { fetchReply } from './api';
 import { isRecording, subscribeRecording } from './micState';
-import { CUE_PAUSE_MS, initialPlayer, isBlock, playerReducer, speakKey, utteranceFor } from './replyPlayer';
+import { chunkUtterance, CUE_PAUSE_MS, initialPlayer, isBlock, playerReducer, speakKey, utteranceFor } from './replyPlayer';
 import type { TerminalStream } from './terminalStream';
 import { useColors } from './theme';
 import type { Connection } from './types';
@@ -32,9 +32,14 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 
     // Runs inside the socket message handler: it must never throw.
     stream.setReplyListener((id) => {
       try {
-        const autoplay = speaker.current && !isRecording();
         fetchReply(conn, sessionId, id)
-          .then((reply) => { if (alive) dispatch({ type: 'arrived', reply, autoplay }); })
+          .then((reply) => {
+            if (!alive) return;
+            // Decided when the reply lands, not when the notice came: the
+            // mic may have opened or the app gone to the background since.
+            const autoplay = speaker.current && !isRecording() && AppState.currentState !== 'background';
+            dispatch({ type: 'arrived', reply, autoplay });
+          })
           .catch(() => {});
       } catch {
         // A reply that cannot be fetched is simply not read.
@@ -48,11 +53,23 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 
 
   // Opening the microphone ends playback: the phone would otherwise record
   // Claude's own spoken reply and send it back as the next prompt.
+  // When it closes under a reply that should be speaking, say it again.
   useEffect(() => subscribeRecording((on) => {
-    if (!on || (phase.current !== 'speaking' && phase.current !== 'waiting')) return;
-    stopSpeech();
-    dispatch({ type: 'micOpened' });
+    if (on) {
+      stopSpeech();
+      dispatch({ type: 'micOpened' });
+    } else if (phase.current === 'speaking') {
+      dispatch({ type: 'resume' });
+    }
   }), []);
+
+  // 🔇 silences at once: what is playing becomes the chip and nothing queued
+  // starts on its own.
+  useEffect(() => {
+    if (speakerOn) return;
+    stopSpeech();
+    dispatch({ type: 'muted' });
+  }, [speakerOn]);
 
   // Speak whatever segment the state machine says is current.
   const seg = state.reply && state.phase === 'speaking' ? state.reply.segments[state.index] : null;
@@ -63,22 +80,29 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 
     const timers: ReturnType<typeof setTimeout>[] = [];
     const block = isBlock(seg);
     const done = () => { if (!cancelled) dispatch({ type: 'utteranceDone' }); };
-    const say = () => {
+    const say = async () => {
       if (cancelled || isRecording()) return;
       // Only playsInSilentMode: this call resets every field it omits, and
-      // the mic's own recording mode must not be touched. `say` never runs while recording.
-      setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
-      Speech.speak(utteranceFor(seg), {
-        onDone: () => {
-          if (cancelled) return;
+      // the mic's own recording mode must not be touched. Awaited, because
+      // leaving the recording mode resets it and speech must not race that.
+      await setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+      if (cancelled || isRecording()) return;
+      // Android drops input over its limit without any callback, so a long
+      // utterance is spoken as sentence-sized chunks, one after another.
+      const chunks = chunkUtterance(utteranceFor(seg), Speech.maxSpeechInputLength || 1500);
+      const speakChunk = (i: number) => {
+        if (cancelled) return;
+        if (i >= chunks.length) {
           if (block) timers.push(setTimeout(done, CUE_PAUSE_MS));
           else done();
-        },
-        onError: done,
-      });
+          return;
+        }
+        Speech.speak(chunks[i], { onDone: () => speakChunk(i + 1), onError: done });
+      };
+      speakChunk(0);
     };
-    if (block) timers.push(setTimeout(say, CUE_PAUSE_MS));
-    else say();
+    if (block) timers.push(setTimeout(() => { void say(); }, CUE_PAUSE_MS));
+    else void say();
     return () => {
       cancelled = true;
       timers.forEach(clearTimeout);
@@ -102,8 +126,8 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 
   if (state.phase === 'idle' || !state.reply) return null;
   if (state.phase === 'ready') {
     return (
-      <Pressable onPress={() => dispatch({ type: 'play' })} accessibilityRole="button"
-        style={[styles.chip, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <Pressable onPress={() => { if (!isRecording()) dispatch({ type: 'play' }); }} accessibilityRole="button"
+        style={[styles.chip, { bottom: bottomOffset + 8, backgroundColor: colors.card, borderColor: colors.border }]}>
         <Text style={{ color: colors.text }}>reply ready ▶</Text>
       </Pressable>
     );
@@ -140,7 +164,7 @@ export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 
 
 const styles = StyleSheet.create({
   sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '55%', borderTopWidth: 1, padding: 12, gap: 8 },
-  chip: { position: 'absolute', right: 12, bottom: 84, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 8 },
+  chip: { position: 'absolute', right: 12, borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 8 },
   label: { fontSize: 13 },
   block: { maxHeight: 220, borderRadius: 6, padding: 8 },
   code: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 12 },

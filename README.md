@@ -595,7 +595,8 @@ sheet and is spoken while the app is in the foreground. Code blocks and
 tables are not read out: the voice says "See code block N" (or "See table
 N") and stops, and Continue resumes. Copy copies the block; Replay
 restarts the reply, Skip moves past the part being spoken, and Close ends
-it. With 🔇 nothing is spoken and a "reply ready ▶" chip appears instead.
+it. With 🔇 nothing is spoken and a "reply ready ▶" chip appears instead;
+switching to 🔇 mid-reply stops the speech and turns that reply into the chip.
 A reply that arrives while the mic is open shows the chip instead of
 speaking, and tapping the mic stops a reply that is being spoken; any
 replies still waiting show up as the chip.
