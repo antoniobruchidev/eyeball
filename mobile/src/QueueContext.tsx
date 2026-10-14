@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { describeError, getConfig, isApiError, listTasks, roleOf, rolesOf, type TaskList } from './api';
+import { describeError, appUrlOf, getConfig, isApiError, listTasks, roleOf, rolesOf, type TaskList } from './api';
 import { loadConnection, saveConnection } from './connection';
 import { startPolling } from './polling';
 import type { Connection, Role } from './types';
@@ -13,6 +13,8 @@ interface QueueState {
   rejected: boolean;
   role: Role;
   roles: string[];
+  /** The project's base_url, for opening a task's route. */
+  appUrl: string;
   refresh: () => Promise<void>;
   adopt: (conn: Connection, list: TaskList) => Promise<void>;
   markRejected: () => void;
@@ -30,6 +32,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [rejected, setRejected] = useState(false);
   const [role, setRole] = useState<Role>('owner');
   const [roles, setRoles] = useState<string[]>([]);
+  const [appUrl, setAppUrl] = useState('');
   const current = useRef<Connection | null>(null);
   const inFlight = useRef(false);
 
@@ -73,6 +76,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setRole('owner');
     setRoles([]);
+    setAppUrl('');
     if (!conn) return;
     let live = true;
     getConfig(conn)
@@ -80,6 +84,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         if (live && current.current === conn) {
           setRole(roleOf(c));
           setRoles(rolesOf(c));
+          setAppUrl(appUrlOf(c));
         }
       })
       .catch(() => {});
@@ -98,8 +103,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const markRejected = useCallback(() => setRejected(true), []);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, role, roles, refresh, adopt, markRejected }),
-    [ready, conn, list, error, rejected, role, roles, refresh, adopt, markRejected],
+    () => ({ ready, conn, list, error, rejected, role, roles, appUrl, refresh, adopt, markRejected }),
+    [ready, conn, list, error, rejected, role, roles, appUrl, refresh, adopt, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;

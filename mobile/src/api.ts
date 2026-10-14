@@ -119,6 +119,12 @@ export function roleOf(config: unknown): Role {
   return role === 'tester' || role === 'probe' ? role : 'owner';
 }
 
+/** The project's app URL (base_url), which task routes are joined to. */
+export function appUrlOf(config: unknown): string {
+  const url = (config as { base_url?: unknown } | null)?.base_url;
+  return typeof url === 'string' ? url : '';
+}
+
 /** The project's declared app roles; an older server sends none. */
 export function rolesOf(config: unknown): string[] {
   const roles = (config as { roles?: unknown } | null)?.roles;

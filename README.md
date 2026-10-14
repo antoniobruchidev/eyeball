@@ -8,6 +8,23 @@ to open, one thing to check, and why. You clear the queue whenever you like
 — no AI session required. When you fail something, your note becomes a
 scoped bug report the agent reads at the start of its next session.
 
+## Where it fits
+
+Brainstorming decides what to build; eyeball keeps track of whether it was
+built right.
+
+When the idea is still vague, a brainstorming workflow (questions, competing
+approaches, mockups to point at) is the right tool: it is how you find out
+what you want. Once something exists, eyeball takes over. Every "go look at
+this" becomes a numbered task with a checklist, your pass or fail and its
+note are recorded on it (pinned to the exact version, for a hosted preview),
+and the history stays with the repo — so
+neither you nor the next session has to remember what was approved, what was
+rejected, and why.
+
+Use both: brainstorm when you need to, and ask for previews and reviews when
+there is something to look at.
+
 ## Install
 
 Eyeball is installed **once per machine**, not once per project. The repos

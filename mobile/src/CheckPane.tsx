@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -13,6 +14,7 @@ import {
 import { Markdown } from './Markdown';
 import { describeError, isApiError, setVerdict } from '@/api';
 import { useQueue } from '@/QueueContext';
+import { openLink } from '@/openLink';
 import { findTask, notePayload, verdictButtons } from '@/review';
 import { useColors } from '@/theme';
 import type { Verdict } from '@/types';
@@ -27,7 +29,7 @@ interface Props {
 
 export function CheckPane({ id, onDone, leaveLabel }: Props) {
   const colors = useColors();
-  const { conn, list, refresh, markRejected } = useQueue();
+  const { conn, list, appUrl, refresh, markRejected } = useQueue();
   const task = list ? findTask(list, id) : undefined;
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -84,6 +86,23 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
           {task.role ? ` · role: ${task.role}` : ''}
           {task.paid === true ? ' · paid' : ''}
         </Text>
+        {(() => {
+          const link = openLink(task, appUrl);
+          if (!link) return null;
+          if ('reason' in link) {
+            return <Text style={[styles.meta, { color: colors.muted }]}>{link.reason}</Text>;
+          }
+          return (
+            <Pressable
+              onPress={() => { Linking.openURL(link.url).catch(() => {}); }}
+              style={[styles.button, { backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1 }]}
+              accessibilityRole="link"
+              accessibilityHint={link.url}
+            >
+              <Text style={[styles.buttonText, { color: colors.text }]}>Open {task.path} ↗</Text>
+            </Pressable>
+          );
+        })()}
         {task.kind === 'probe' && (
           <Text style={[styles.meta, { color: colors.fail }]}>Probe — run it on a computer, then record the verdict here.</Text>
         )}
