@@ -16,7 +16,13 @@ from markdown_it import MarkdownIt
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table")
 
 # A path in prose: one or more directories, then a file name with an extension.
-_PATH = re.compile(r"(?:[\w.-]+/)+([\w-]+(?:\.[\w-]+)*\.\w+)")
+# The lookbehind keeps a match from starting mid-token, so a long run of path
+# characters is scanned once instead of once per starting position.
+_PATH = re.compile(r"(?<![\w./-])(?:[\w.-]+/)+([\w-]+(?:\.[\w-]+)*\.\w+)")
+# Android's TextToSpeech rejects input over ~4000 characters without telling
+# anyone, so no spoken segment is longer than this.
+MAX_SPEAK = 1500
+_SENTENCE_END = re.compile(r"(?<=[.!?]) ")
 _SEPARATORS = re.compile(r"[_-]+")
 _SPACES = re.compile(r"\s+")
 _ENDS_SENTENCE = re.compile(r"[.!?:;]$")
@@ -56,9 +62,39 @@ def _inline(token) -> str:
     return _SPACES.sub(" ", "".join(parts)).strip()
 
 
+def _split_speech(text: str) -> list[str]:
+    """Pieces of at most MAX_SPEAK characters, cut at sentence ends (hard-cut
+    at a space when one sentence alone is longer). Joined with " " they give
+    back the text."""
+    pieces: list[str] = []
+    current = ""
+    for sentence in _SENTENCE_END.split(text):
+        while len(sentence) > MAX_SPEAK:
+            cut = sentence.rfind(" ", 0, MAX_SPEAK + 1)
+            if cut <= 0:
+                cut = MAX_SPEAK
+            head, sentence = sentence[:cut], sentence[cut:].lstrip(" ")
+            if current:
+                pieces.append(current)
+                current = ""
+            pieces.append(head)
+        if not sentence:
+            continue
+        if current and len(current) + 1 + len(sentence) > MAX_SPEAK:
+            pieces.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}" if current else sentence
+    if current:
+        pieces.append(current)
+    return pieces
+
+
 def segments(markdown: str) -> list[dict]:
     tokens = _MD.parse(markdown)
-    lines = markdown.splitlines()
+    # markdown-it counts only \n, \r\n and \r as line ends; str.splitlines()
+    # also cuts at \x0c, \x85, U+2028 and friends, which skews t.map.
+    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out: list[dict] = []
     prose: list[str] = []
     counts = {"code": 0, "table": 0}
@@ -67,8 +103,8 @@ def segments(markdown: str) -> list[dict]:
 
     def flush() -> None:
         text = " ".join(p for p in prose if p).strip()
-        if text:
-            out.append({"kind": "speak", "text": text})
+        for piece in _split_speech(text) if text else []:
+            out.append({"kind": "speak", "text": piece})
         prose.clear()
 
     i = 0
@@ -92,8 +128,8 @@ def segments(markdown: str) -> list[dict]:
             list_depth += 1
         elif t.type in ("bullet_list_close", "ordered_list_close"):
             list_depth -= 1
-            if list_depth == 0:
-                flush()
+        elif t.type == "list_item_close" and list_depth == 1:
+            flush()
         elif t.type == "heading_open":
             heading = True
         elif t.type == "inline":

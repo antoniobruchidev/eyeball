@@ -52,7 +52,8 @@ def test_headings_and_list_items_become_sentences_in_order():
     md = "## Summary\n\n- renamed the function\n- updated callers\n\nAll good."
     assert replies.segments(md) == [
         {"kind": "speak", "text": "Summary."},
-        {"kind": "speak", "text": "renamed the function. updated callers."},
+        {"kind": "speak", "text": "renamed the function."},
+        {"kind": "speak", "text": "updated callers."},
         {"kind": "speak", "text": "All good."},
     ]
 
@@ -96,3 +97,47 @@ def test_known_html_tags_with_attributes_are_dropped():
 ])
 def test_angle_brackets_that_are_not_known_tags_stay_as_text(md):
     assert replies.segments(md) == [{"kind": "speak", "text": md}]
+
+
+def test_a_long_bullet_list_is_one_segment_per_item():
+    items = [f"item number {i} is done" for i in range(50)]
+    segs = replies.segments("\n".join(f"- {t}" for t in items))
+    assert len(segs) == 50
+    assert [s["text"] for s in segs] == [t + "." for t in items]
+
+
+def test_nested_list_items_stay_with_their_top_level_item():
+    segs = replies.segments("- parent\n  - child one\n  - child two\n- second")
+    assert [s["text"] for s in segs] == ["parent. child one. child two.", "second."]
+
+
+def test_a_long_paragraph_splits_at_sentence_ends():
+    sentence = "This sentence is exactly fifty characters long ok."
+    md = " ".join([sentence] * 100)
+    segs = replies.segments(md)
+    assert len(segs) > 1
+    assert all(len(s["text"]) <= 1500 for s in segs)
+    assert " ".join(s["text"] for s in segs) == md
+    assert all(s["text"].endswith("ok.") for s in segs)
+
+
+def test_one_enormous_sentence_hard_splits_at_a_space():
+    md = " ".join(["word"] * 1000)
+    segs = replies.segments(md)
+    assert all(len(s["text"]) <= 1500 for s in segs)
+    assert " ".join(s["text"] for s in segs) == md
+
+
+def test_a_pathological_path_run_segments_quickly():
+    import time
+    start = time.perf_counter()
+    replies.segments("a/" * 30000 + "x")
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("sep", ["\x0c", " ", "\x1c", "\x85"])
+def test_odd_line_separators_do_not_shift_table_lines(sep):
+    md = f"intro{sep}text\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+    segs = replies.segments(md)
+    table = [s for s in segs if s["kind"] == "table"][0]
+    assert table["text"] == "| a | b |\n|---|---|\n| 1 | 2 |"

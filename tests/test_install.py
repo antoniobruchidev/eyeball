@@ -217,3 +217,16 @@ def test_init_keeps_existing_stop_hooks(tmp_path):
     setup.run_init(tmp_path)
     commands = [h["command"] for h in _stop_hooks(tmp_path)]
     assert "notify-send done" in commands and "eyeball reply" in commands
+
+
+def test_init_survives_malformed_stop_entries_and_still_installs(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [
+        {"hooks": [{"type": "command", "command": None}]},
+        {"hooks": "not a list"},
+        {"hooks": None},
+    ]}}))
+    setup.run_init(tmp_path)
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    installed = [h for e in data["hooks"]["Stop"] if isinstance(e.get("hooks"), list) for h in e["hooks"]]
+    assert {"type": "command", "command": "eyeball reply", "async": True} in installed

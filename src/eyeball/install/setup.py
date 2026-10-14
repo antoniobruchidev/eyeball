@@ -144,10 +144,10 @@ def _install_hook_entry(
     hooks[event] = entries
 
     already = any(
-        command in h.get("command", "")
+        isinstance(h.get("command"), str) and command in h["command"]
         for entry in entries
-        if isinstance(entry, dict)
-        for h in entry.get("hooks", [])
+        if isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
+        for h in entry["hooks"]
         if isinstance(h, dict)
     )
     if already:
