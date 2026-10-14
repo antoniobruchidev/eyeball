@@ -3,6 +3,7 @@ import { formatElapsed, MAX_RECORDING_MS, sendVoice, VoiceError, voiceBlocker } 
 
 type Phase =
   | { kind: 'idle' }
+  | { kind: 'starting' }
   | { kind: 'recording'; startedAt: number }
   | { kind: 'sending' }
   | { kind: 'done'; message: string }
@@ -46,24 +47,37 @@ export function VoiceButton({ sessionId }: { sessionId: string | null }) {
   const start = async () => {
     if (!sessionId) return
     const target = sessionId
+    setPhase({ kind: 'starting' })
     let media: MediaStream
     try {
       media = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch {
-      setPhase({ kind: 'error', message: 'microphone permission was refused' })
+      if (!unmounted.current) setPhase({ kind: 'error', message: 'microphone permission was refused' })
+      return
+    }
+    if (unmounted.current) {
+      // The permission prompt outlived the window: nobody is left to stop it.
+      media.getTracks().forEach(track => track.stop())
       return
     }
     stream.current = media
     const chunks: Blob[] = []
-    const rec = new MediaRecorder(media)
-    rec.ondataavailable = event => { if (event.data.size > 0) chunks.push(event.data) }
-    rec.onstop = () => {
-      // Stopping the tracks is what turns off the phone's recording indicator.
+    let rec: MediaRecorder
+    try {
+      rec = new MediaRecorder(media)
+      rec.ondataavailable = event => { if (event.data.size > 0) chunks.push(event.data) }
+      rec.onstop = () => {
+        // Stopping the tracks is what turns off the phone's recording indicator.
+        release()
+        if (unmounted.current) return
+        void send(new Blob(chunks, { type: rec.mimeType }), target)
+      }
+      rec.start()
+    } catch {
       release()
-      if (unmounted.current) return
-      void send(new Blob(chunks, { type: rec.mimeType }), target)
+      setPhase({ kind: 'error', message: 'could not start recording' })
+      return
     }
-    rec.start()
     recorder.current = rec
     const startedAt = Date.now()
     setNow(startedAt)
@@ -110,7 +124,7 @@ export function VoiceButton({ sessionId }: { sessionId: string | null }) {
     <>
       <button
         className={recording ? 'terminal-tab terminal-mic is-recording' : 'terminal-tab terminal-mic'}
-        disabled={phase.kind === 'sending' || (!recording && !sessionId)}
+        disabled={phase.kind === 'sending' || phase.kind === 'starting' || (!recording && !sessionId)}
         aria-label={recording ? 'stop recording and send' : 'record a voice message'}
         onClick={recording ? stop : () => { void start() }}
       >

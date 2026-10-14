@@ -97,4 +97,36 @@ describe('VoiceButton', () => {
     expect(track.stop).toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('releases a stream that arrives after unmount', async () => {
+    let resolve!: (s: unknown) => void
+    ;(navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>).mockReturnValue(
+      new Promise(r => { resolve = r }))
+    FakeRecorder.last = null
+    const view = render(<VoiceButton sessionId="abc" />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'record a voice message' })) })
+    view.unmount()
+    await act(async () => { resolve({ getTracks: () => [track] }) })
+    expect(track.stop).toHaveBeenCalled()
+    expect(FakeRecorder.last).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('ignores a second tap while the permission prompt is pending', async () => {
+    const getUserMedia = navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>
+    getUserMedia.mockReturnValue(new Promise(() => {}))
+    render(<VoiceButton sessionId="abc" />)
+    const button = screen.getByRole('button', { name: 'record a voice message' })
+    await act(async () => { fireEvent.click(button) })
+    await act(async () => { fireEvent.click(button) })
+    expect(getUserMedia).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases the microphone and reports when the recorder cannot start', async () => {
+    vi.stubGlobal('MediaRecorder', class { constructor() { throw new Error('nope') } })
+    await record()
+    expect(track.stop).toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toBe('could not start recording')
+    expect(screen.getByRole('button', { name: 'record a voice message' })).toBeTruthy()
+  })
 })
