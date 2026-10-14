@@ -1,0 +1,84 @@
+import pytest
+
+from eyeball import replies
+
+
+def test_prose_code_prose():
+    md = "I renamed it.\n\n```python\ndef f():\n    return 1\n```\n\nTests pass."
+    assert replies.segments(md) == [
+        {"kind": "speak", "text": "I renamed it."},
+        {"kind": "code", "n": 1, "lang": "python", "text": "def f():\n    return 1"},
+        {"kind": "speak", "text": "Tests pass."},
+    ]
+
+
+def test_two_code_blocks_in_a_row_are_two_stops():
+    md = "Run:\n\n```bash\na\n```\n\n```bash\nb\n```"
+    kinds = [(s["kind"], s.get("n")) for s in replies.segments(md)]
+    assert kinds == [("speak", None), ("code", 1), ("code", 2)]
+
+
+def test_a_table_is_its_own_stop_with_its_source():
+    md = "Results:\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone."
+    segs = replies.segments(md)
+    assert segs[1] == {"kind": "table", "n": 1, "text": "| a | b |\n|---|---|\n| 1 | 2 |"}
+    assert segs[2] == {"kind": "speak", "text": "Done."}
+
+
+def test_a_table_without_leading_pipes_is_still_a_table():
+    md = "a | b\n--|--\n1 | 2"
+    assert replies.segments(md)[0]["kind"] == "table"
+
+
+def test_inline_code_is_read_with_separators_as_spaces():
+    assert replies.segments("Call `load_server` and `run-all` now.") == [
+        {"kind": "speak", "text": "Call load server and run all now."}
+    ]
+
+
+def test_a_path_is_read_as_its_file_name():
+    assert replies.segments("I edited `src/eyeball/config.py` and tests/test_config.py.") == [
+        {"kind": "speak", "text": "I edited config dot py and test_config dot py."}
+    ]
+
+
+def test_links_keep_their_text_and_formatting_is_dropped():
+    assert replies.segments("See **the [docs](https://x.y/z)** _now_.") == [
+        {"kind": "speak", "text": "See the docs now."}
+    ]
+
+
+def test_headings_and_list_items_become_sentences_in_order():
+    md = "## Summary\n\n- renamed the function\n- updated callers\n\nAll good."
+    assert replies.segments(md) == [
+        {"kind": "speak", "text": "Summary."},
+        {"kind": "speak", "text": "renamed the function. updated callers."},
+        {"kind": "speak", "text": "All good."},
+    ]
+
+
+def test_a_fence_inside_a_list_item_is_still_a_code_stop():
+    md = "1. Run this:\n\n   ```bash\n   uv run pytest\n   ```\n\n2. Then commit."
+    kinds = [s["kind"] for s in replies.segments(md)]
+    assert kinds == ["speak", "code", "speak"]
+
+
+def test_a_tilde_fence_and_an_indented_block_are_code():
+    md = "~~~\nx = 1\n~~~\n\nThen:\n\n    y = 2\n"
+    segs = replies.segments(md)
+    assert segs[0] == {"kind": "code", "n": 1, "lang": "", "text": "x = 1"}
+    assert segs[2] == {"kind": "code", "n": 2, "lang": "", "text": "y = 2"}
+
+
+def test_only_a_code_block():
+    assert replies.segments("```\nls\n```") == [{"kind": "code", "n": 1, "lang": "", "text": "ls"}]
+
+
+@pytest.mark.parametrize("md", ["", "   \n\n  "])
+def test_empty_input_has_no_segments(md):
+    assert replies.segments(md) == []
+
+
+def test_html_tags_are_dropped_and_comparisons_kept():
+    assert replies.segments("Hello <b>world</b>.") == [{"kind": "speak", "text": "Hello world."}]
+    assert replies.segments("Use a < b when x > 2.") == [{"kind": "speak", "text": "Use a < b when x > 2."}]
