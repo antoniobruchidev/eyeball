@@ -191,3 +191,29 @@ def test_init_leaves_an_existing_services_file_alone(tmp_path):
     setup.run_init(tmp_path)
 
     assert "npm run dev" in path.read_text()
+
+
+def _stop_hooks(tmp_path):
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    return [h for entry in data["hooks"].get("Stop", []) for h in entry.get("hooks", [])]
+
+
+def test_init_installs_the_async_stop_reply_hook(tmp_path):
+    setup.run_init(tmp_path)
+    assert {"type": "command", "command": "eyeball reply", "async": True} in _stop_hooks(tmp_path)
+
+
+def test_init_does_not_duplicate_the_stop_hook(tmp_path):
+    setup.run_init(tmp_path)
+    actions = setup.run_init(tmp_path)
+    assert len([h for h in _stop_hooks(tmp_path) if h.get("command") == "eyeball reply"]) == 1
+    assert any("Stop" in a and "already present" in a for a in actions)
+
+
+def test_init_keeps_existing_stop_hooks(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(json.dumps(
+        {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}]}}))
+    setup.run_init(tmp_path)
+    commands = [h["command"] for h in _stop_hooks(tmp_path)]
+    assert "notify-send done" in commands and "eyeball reply" in commands

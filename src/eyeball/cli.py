@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import os
 import socket
 import sys
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -202,6 +204,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "digest",
         help="print the failed and pending checks (for a session-start hook)",
         description=_DIGEST_DESCRIPTION,
+        formatter_class=_RAW,
+    )
+    sub.add_parser(
+        "reply",
+        help="send Claude's finished reply to eyeball (run by the Claude Code Stop hook)",
+        description=(
+            "Reads a Claude Code Stop hook's JSON on stdin and posts its "
+            "last_assistant_message to the eyeball terminal session it ran in, "
+            "so the phone app can read it aloud. Does nothing outside an "
+            "eyeball terminal. Always exits 0."
+        ),
         formatter_class=_RAW,
     )
     sub.add_parser(
@@ -510,6 +523,41 @@ def _uvicorn_config_kwargs(listener: Listener, tls: tuple[str, str] | None) -> d
         # worker twice, concurrently.
         kwargs["lifespan"] = "off"
     return kwargs
+
+
+def _send_reply(stdin_text: str, env) -> None:
+    """Post a Stop hook's reply to its eyeball session; quiet when there is nothing to do."""
+    url = env.get("EYEBALL_REPLY_URL")
+    token = env.get("EYEBALL_REPLY_TOKEN")
+    if not (env.get("EYEBALL_TERMINAL_SESSION") and url and token):
+        return  # Claude is not running inside an eyeball terminal
+    try:
+        payload = json.loads(stdin_text)
+    except ValueError:
+        return
+    text = payload.get("last_assistant_message") if isinstance(payload, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"text": text}).encode(),
+        method="POST",
+        headers={"content-type": "application/json", "x-eyeball-reply-token": token},
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        response.read()
+
+
+def cmd_reply(_: argparse.Namespace) -> int:
+    """Run by the Stop hook. Never fails: on a Stop hook, exit 2 would send
+    Claude back to work, and any other failure would only print a notice
+    into the transcript. A reply that cannot be delivered is simply not
+    spoken."""
+    try:
+        _send_reply(sys.stdin.read(), os.environ)
+    except Exception:
+        pass
+    return 0
 
 
 def cmd_digest(_: argparse.Namespace) -> int:
@@ -1085,6 +1133,7 @@ def main(argv: list[str] | None = None) -> int:
         "serve": cmd_serve,
         "mcp": cmd_mcp,
         "digest": cmd_digest,
+        "reply": cmd_reply,
         "init": cmd_init,
     }
     handler = handlers.get(args.command)

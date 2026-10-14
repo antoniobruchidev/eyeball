@@ -7,6 +7,7 @@ from .. import config, services as services_mod, store
 
 HOOK_COMMAND = "eyeball digest"
 HOOK_TIMEOUT = 5
+REPLY_HOOK_COMMAND = "eyeball reply"
 
 
 class Unreadable(Exception):
@@ -102,7 +103,15 @@ def _install_mcp(root: Path, actions: list[str]) -> None:
     actions.append("registered the eyeball MCP server in .mcp.json")
 
 
-def _install_hook(root: Path, actions: list[str]) -> None:
+def _install_hook_entry(
+    root: Path,
+    actions: list[str],
+    event: str,
+    command: str,
+    hook: dict,
+    label: str,
+    missing_note: str,
+) -> None:
     path = root / ".claude" / "settings.json"
     try:
         data = _read_json(path)
@@ -111,8 +120,7 @@ def _install_hook(root: Path, actions: list[str]) -> None:
             _skipped(
                 ".claude/settings.json",
                 exc,
-                "the SessionStart digest hook is NOT installed, so new agent "
-                "sessions will not be told what is outstanding.",
+                missing_note,
             )
         )
         return
@@ -126,39 +134,56 @@ def _install_hook(root: Path, actions: list[str]) -> None:
         hooks = {}
     data["hooks"] = hooks
 
-    session_start = hooks.get("SessionStart")
-    if not isinstance(session_start, list):
-        if "SessionStart" in hooks:
+    entries = hooks.get(event)
+    if not isinstance(entries, list):
+        if event in hooks:
             actions.append(
-                "replaced a malformed 'SessionStart' value in .claude/settings.json"
+                f"replaced a malformed '{event}' value in .claude/settings.json"
             )
-        session_start = []
-    hooks["SessionStart"] = session_start
+        entries = []
+    hooks[event] = entries
 
     already = any(
-        HOOK_COMMAND in h.get("command", "")
-        for entry in session_start
+        command in h.get("command", "")
+        for entry in entries
         if isinstance(entry, dict)
         for h in entry.get("hooks", [])
         if isinstance(h, dict)
     )
     if already:
-        actions.append("SessionStart hook already present")
+        actions.append(f"{event} hook already present")
         return
 
-    session_start.append(
-        {
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": HOOK_COMMAND,
-                    "timeout": HOOK_TIMEOUT,
-                }
-            ]
-        }
-    )
+    entries.append({"hooks": [hook]})
     _write_json(path, data)
-    actions.append("added the SessionStart digest hook")
+    actions.append(f"added the {label}")
+
+
+def _install_hook(root: Path, actions: list[str]) -> None:
+    _install_hook_entry(
+        root,
+        actions,
+        "SessionStart",
+        HOOK_COMMAND,
+        {"type": "command", "command": HOOK_COMMAND, "timeout": HOOK_TIMEOUT},
+        "SessionStart digest hook",
+        "the SessionStart digest hook is NOT installed, so new agent "
+        "sessions will not be told what is outstanding.",
+    )
+
+
+def _install_reply_hook(root: Path, actions: list[str]) -> None:
+    _install_hook_entry(
+        root,
+        actions,
+        "Stop",
+        REPLY_HOOK_COMMAND,
+        # async: Claude never waits for it; `eyeball reply` always exits 0.
+        {"type": "command", "command": REPLY_HOOK_COMMAND, "async": True},
+        "Stop reply hook (the phone app reads Claude's replies aloud)",
+        "the Stop reply hook is NOT installed, so the phone app cannot read "
+        "Claude's replies aloud.",
+    )
 
 
 def _install_gitignore(root: Path, actions: list[str]) -> None:
@@ -178,5 +203,6 @@ def run_init(root: Path) -> list[str]:
     _install_skill(root, actions)
     _install_mcp(root, actions)
     _install_hook(root, actions)
+    _install_reply_hook(root, actions)
     _install_gitignore(root, actions)
     return actions
