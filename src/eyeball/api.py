@@ -20,6 +20,7 @@ from fastapi.responses import (
     FileResponse,
     JSONResponse,
     PlainTextResponse,
+    Response,
     StreamingResponse,
 )
 from pydantic import BaseModel
@@ -561,7 +562,15 @@ def create_app(
         screener.recover()
     app.state.screener = screener
 
-    app.state.terminals = terminal_mod.Registry(eyeball_dir) if terminal else None
+    app.state.terminals = (
+        terminal_mod.Registry(
+            eyeball_dir,
+            # Loopback http is served in TLS mode too.
+            reply_base_url=f"http://127.0.0.1:{live_ports[0]}" if live_ports else None,
+        )
+        if terminal
+        else None
+    )
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
     # Voice types into a terminal session, so it exists only alongside one.
     app.state.transcriber = transcriber if terminal else None
@@ -1436,6 +1445,51 @@ def create_app(
                             )
                 finally:
                     session.detach(client)
+
+        MAX_REPLY_BYTES = 256 * 1024
+
+        @app.post("/api/terminal/sessions/{session_id}/replies")
+        async def post_reply(session_id: str, request: Request):
+            # Called by the Stop hook on loopback, so no dashboard header and
+            # no cookie: the per-session token is the lock. It is what keeps
+            # other local programs from making the owner's phone speak.
+            session = terminals.get(session_id)
+            if session is None or session.exit_status is not None:
+                raise NotFound(f"no terminal session {session_id!r}")
+            supplied = request.headers.get("x-eyeball-reply-token", "").encode("latin-1", "replace")
+            if not session.reply_token_matches(supplied):
+                raise PermissionDenied("wrong reply token")
+            declared = request.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_REPLY_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "reply too large"})
+            body = bytearray()
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_REPLY_BYTES:
+                    return JSONResponse(status_code=413, content={"detail": "reply too large"})
+            try:
+                text = json.loads(body)["text"]
+            except (ValueError, KeyError, TypeError):
+                raise ValidationError('the body is {"text": "..."}') from None
+            if not isinstance(text, str):
+                raise ValidationError('the body is {"text": "..."}')
+            if not text.strip():
+                return Response(status_code=204)
+            return {"id": session.add_reply(text)["id"]}
+
+        @app.get(
+            "/api/terminal/sessions/{session_id}/replies/{reply_id}",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def get_reply(session_id: str, reply_id: str, request: Request):
+            if not remoteauth.may_hear_replies(remoteauth.role_of(request.scope)):
+                raise PermissionDenied("replies are for the owner only")
+            session = _require_session(session_id)
+            reply = session.get_reply(reply_id)
+            if reply is None:
+                raise NotFound(f"no reply {reply_id!r}")
+            return reply
+
 
         if app.state.transcriber is not None:
             transcriber_ = app.state.transcriber

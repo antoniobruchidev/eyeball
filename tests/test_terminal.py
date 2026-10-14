@@ -918,3 +918,105 @@ def test_an_unchanged_size_sends_no_frame(tmp_path):
             await session.close()
 
     run(go())
+
+
+def test_each_session_child_sees_its_reply_variables(tmp_path):
+    async def go():
+        eyeball_dir = tmp_path / ".eyeball"
+        eyeball_dir.mkdir(exist_ok=True)
+        registry = terminal.Registry(
+            eyeball_dir,
+            argv=["/bin/sh", "-c", 'echo "S=$EYEBALL_TERMINAL_SESSION U=$EYEBALL_REPLY_URL T=$EYEBALL_REPLY_TOKEN"; sleep 5'],
+            reply_base_url="http://127.0.0.1:7317",
+        )
+        try:
+            a = registry.create()
+            out = (await read_until(a, a.reply_token.encode())).decode()
+            assert f"S={a.id}" in out
+            assert f"U=http://127.0.0.1:7317/api/terminal/sessions/{a.id}/replies" in out
+            b = registry.create()
+            assert a.reply_token != b.reply_token and len(a.reply_token) >= 40
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_without_a_base_url_there_is_no_reply_url(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", 'echo "U=[$EYEBALL_REPLY_URL]"; sleep 5'])
+        try:
+            s = registry.create()
+            assert b"U=[]" in await read_until(s, b"U=[]")
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_children_do_not_inherit_stale_reply_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("EYEBALL_REPLY_TOKEN", "stale")
+    monkeypatch.setenv("EYEBALL_REPLY_URL", "http://stale")
+    monkeypatch.setenv("EYEBALL_TERMINAL_SESSION", "stale")
+    env = terminal.child_env()
+    assert not any(k in env for k in ("EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL", "EYEBALL_TERMINAL_SESSION"))
+
+
+def test_add_reply_stores_segments_and_tells_only_passive_viewers(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            phone = session.attach(80, 24, passive=True)
+            desk = session.attach(80, 24)
+            while not phone.queue.empty():
+                phone.queue.get_nowait(); phone.queue.task_done()
+            while not desk.queue.empty():
+                desk.queue.get_nowait(); desk.queue.task_done()
+            reply = session.add_reply("Hello.\n\n```\nls\n```")
+            assert reply["id"].startswith("r_") and len(reply["id"]) == 10
+            assert [s["kind"] for s in reply["segments"]] == ["speak", "code"]
+            assert session.get_reply(reply["id"]) == reply
+            assert json.loads(phone.queue.get_nowait()) == {"reply": {"id": reply["id"]}}
+            assert desk.queue.empty()
+            session.detach(phone); session.detach(desk)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_only_the_last_twenty_replies_are_kept(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            ids = [session.add_reply(f"reply {i}")["id"] for i in range(21)]
+            assert session.get_reply(ids[0]) is None
+            assert session.get_reply(ids[-1]) is not None
+            assert terminal.REPLY_KEEP == 20
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_reply_token_matches_only_its_own_bytes(tmp_path):
+    async def go():
+        session = terminal.start_session(
+            "abc123", ["/bin/sh", "-c", "sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            assert session.reply_token_matches(session.reply_token.encode())
+            assert not session.reply_token_matches(b"")
+            assert not session.reply_token_matches(b"nope")
+            assert not session.reply_token_matches("é".encode())
+        finally:
+            await session.close()
+
+    run(go())

@@ -148,6 +148,11 @@ def may_use_voice(role: str) -> bool:
     return role == OWNER
 
 
+def may_hear_replies(role: str) -> bool:
+    """Owner only today; widened for the dashboard "room", here and nowhere else."""
+    return role == OWNER
+
+
 def tester_may(method: str | None, path: str) -> bool:
     """Whether the tester token opens this request. A websocket has no
     method, so it never matches: the terminal is the one websocket there
