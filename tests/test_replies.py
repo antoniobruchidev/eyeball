@@ -128,6 +128,16 @@ def test_one_enormous_sentence_hard_splits_at_a_space():
     assert " ".join(s["text"] for s in segs) == md
 
 
+@pytest.mark.parametrize("text,spoken", [
+    ("Open /home/user/app/main.py now.", "Open main dot py now."),
+    ("Open ~/proj/x.py now.", "Open x dot py now."),
+    ("Open `/etc/eyeball/config.json` now.", "Open config dot json now."),
+    ("See https://x.y/z/index.html for it.", "See https://x.y/z/index.html for it."),
+])
+def test_absolute_and_home_paths_are_read_as_their_file_name(text, spoken):
+    assert replies.segments(text) == [{"kind": "speak", "text": spoken}]
+
+
 def test_a_pathological_path_run_segments_quickly():
     import time
     start = time.perf_counter()

@@ -18,7 +18,9 @@ _MD = MarkdownIt("commonmark", {"html": False}).enable("table")
 # A path in prose: one or more directories, then a file name with an extension.
 # The lookbehind keeps a match from starting mid-token, so a long run of path
 # characters is scanned once instead of once per starting position.
-_PATH = re.compile(r"(?<![\w./-])(?:[\w.-]+/)+([\w-]+(?:\.[\w-]+)*\.\w+)")
+# The lookbehind allows one start per token (linear time); the optional
+# `~/` or `/` lets absolute and home paths start there too.
+_PATH = re.compile(r"(?<![\w./~-])(?:~?/)?(?:[\w.-]+/)+([\w-]+(?:\.[\w-]+)*\.\w+)")
 # Android's TextToSpeech rejects input over ~4000 characters without telling
 # anyone, so no spoken segment is longer than this.
 MAX_SPEAK = 1500
