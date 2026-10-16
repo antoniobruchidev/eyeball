@@ -1,0 +1,173 @@
+import asyncio
+import logging
+import threading
+import time
+
+import pytest
+
+from eyeball import config, push, store
+
+TOKEN_A = "ExponentPushToken[aaa]"
+TOKEN_B = "ExponentPushToken[bbb]"
+
+
+@pytest.fixture
+def eyeball_dir(tmp_path):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    return d
+
+
+def _tokens(eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        return store.push_tokens(conn)
+    finally:
+        conn.close()
+
+
+def _register(eyeball_dir, *tokens):
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        for t in tokens:
+            store.add_push_token(conn, t)
+    finally:
+        conn.close()
+
+
+def test_a_permission_message_carries_a_title_and_no_body():
+    [msg] = push.messages(["ExponentPushToken[a]"], "permission", "backend", "s1")
+    assert msg == {
+        "to": "ExponentPushToken[a]",
+        "title": "Permission asked from backend",
+        "data": {"server": "s1", "kind": "permission"},
+        "sound": "default",
+    }
+    assert "body" not in msg
+
+
+def test_a_reply_message_says_reply_from_the_project():
+    [msg] = push.messages([TOKEN_A], "reply", "backend", "s1")
+    assert msg["title"] == "Reply from backend"
+    assert msg["data"] == {"server": "s1", "kind": "reply"}
+
+
+def test_send_returns_the_tokens_expo_says_are_not_registered():
+    calls = []
+
+    def post(url, payload):
+        calls.append((url, payload))
+        return {"data": [
+            {"status": "ok", "id": "x"},
+            {"status": "error", "message": "gone", "details": {"error": "DeviceNotRegistered"}},
+        ]}
+
+    msgs = push.messages([TOKEN_A, TOKEN_B], "reply", "p", "s")
+    assert push.send(msgs, post=post) == [TOKEN_B]
+    assert calls == [(push.EXPO_URL, msgs)]
+
+
+def test_other_errors_do_not_drop_the_token():
+    def post(url, payload):
+        return {"data": [{"status": "error", "details": {"error": "MessageRateExceeded"}}]}
+
+    assert push.send(push.messages([TOKEN_A], "reply", "p", "s"), post=post) == []
+
+
+def test_send_chunks_at_a_hundred_messages():
+    sizes = []
+
+    def post(url, payload):
+        sizes.append(len(payload))
+        return {"data": [{"status": "ok"} for _ in payload]}
+
+    tokens = [f"ExponentPushToken[t{i}]" for i in range(250)]
+    push.send(push.messages(tokens, "reply", "p", "s"), post=post)
+    assert sizes == [100, 100, 50]
+
+
+def test_send_with_nothing_posts_nothing():
+    def post(url, payload):
+        raise AssertionError("should not post")
+
+    assert push.send([], post=post) == []
+
+
+def _run(pusher, kind):
+    async def go():
+        pusher.notify(kind)
+        await asyncio.gather(*list(pusher._pending))
+    asyncio.run(go())
+
+
+def test_notify_sends_to_every_registered_token_and_drops_dead_ones(eyeball_dir):
+    _register(eyeball_dir, TOKEN_A, TOKEN_B)
+    sent = []
+
+    def post(url, payload):
+        sent.extend(payload)
+        return {"data": [
+            {"status": "ok"} if m["to"] == TOKEN_A
+            else {"status": "error", "details": {"error": "DeviceNotRegistered"}}
+            for m in payload
+        ]}
+
+    _run(push.Pusher(eyeball_dir, post=post), "reply")
+    assert sorted(m["to"] for m in sent) == [TOKEN_A, TOKEN_B]
+    assert {m["data"]["server"] for m in sent} == {config.server_id(eyeball_dir)}
+    assert {m["title"] for m in sent} == {f"Reply from {config.project_name(eyeball_dir)}"}
+    assert _tokens(eyeball_dir) == [TOKEN_A]
+
+
+def test_notify_without_tokens_sends_nothing(eyeball_dir):
+    def post(url, payload):
+        raise AssertionError("should not post")
+
+    _run(push.Pusher(eyeball_dir, post=post), "reply")
+
+
+def test_a_failing_send_is_logged_and_swallowed(eyeball_dir, caplog):
+    _register(eyeball_dir, TOKEN_A)
+
+    def post(url, payload):
+        raise OSError("network down")
+
+    with caplog.at_level(logging.ERROR, logger="eyeball"):
+        _run(push.Pusher(eyeball_dir, post=post), "reply")
+    assert "network down" in caplog.text
+    assert _tokens(eyeball_dir) == [TOKEN_A]
+
+
+def test_notify_returns_before_a_slow_send_finishes(eyeball_dir):
+    _register(eyeball_dir, TOKEN_A)
+    release = threading.Event()
+    done = []
+
+    def post(url, payload):
+        release.wait(2)
+        done.append(True)
+        return {"data": [{"status": "ok"}]}
+
+    pusher = push.Pusher(eyeball_dir, post=post)
+
+    async def go():
+        start = time.monotonic()
+        pusher.notify("reply")
+        elapsed = time.monotonic() - start
+        assert elapsed < 0.5
+        assert done == []
+        release.set()
+        await asyncio.gather(*list(pusher._pending))
+        assert done == [True]
+        assert pusher._pending == set()
+
+    asyncio.run(go())
+
+
+def test_notify_outside_an_event_loop_does_not_raise(eyeball_dir, caplog):
+    def post(url, payload):
+        raise AssertionError("should not post")
+
+    with caplog.at_level(logging.ERROR, logger="eyeball"):
+        push.Pusher(eyeball_dir, post=post).notify("reply")

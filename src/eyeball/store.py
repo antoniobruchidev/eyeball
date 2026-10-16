@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -1107,3 +1108,36 @@ def dismiss_item(conn: sqlite3.Connection, item_id: str) -> None:
         )
         if cur.rowcount == 0:
             raise NotFound(f"no inbox item {item_id!r}")
+
+
+# --- push tokens: the owner's phones that want a buzz -------------------------
+
+PUSH_TOKEN_PATTERN = re.compile(r"ExponentPushToken\[[A-Za-z0-9_-]+\]")
+
+
+def _require_push_token(token: object) -> str:
+    if not isinstance(token, str) or not PUSH_TOKEN_PATTERN.fullmatch(token):
+        raise ValidationError("token must look like ExponentPushToken[...]")
+    return token
+
+
+def add_push_token(conn: sqlite3.Connection, token: str) -> None:
+    """Register a phone; registering it again is a no-op."""
+    token = _require_push_token(token)
+    with _writing(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO push_tokens (token, created_at) VALUES (?, ?)",
+            (token, _now()),
+        )
+
+
+def remove_push_token(conn: sqlite3.Connection, token: str) -> None:
+    """Forget a phone; forgetting an unknown one is a no-op."""
+    token = _require_push_token(token)
+    with _writing(conn):
+        conn.execute("DELETE FROM push_tokens WHERE token = ?", (token,))
+
+
+def push_tokens(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute("SELECT token FROM push_tokens ORDER BY created_at, rowid").fetchall()
+    return [r["token"] for r in rows]

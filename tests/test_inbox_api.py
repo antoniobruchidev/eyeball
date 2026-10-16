@@ -1,0 +1,229 @@
+import threading
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from eyeball import api, config, push, remoteauth, store
+
+DASHBOARD = {api.DASHBOARD_HEADER: "1"}
+LOOPBACK_URL = "http://localhost:7317"
+TOKEN = "ExponentPushToken[abc_DEF-123]"
+
+
+@pytest.fixture
+def eyeball_dir(tmp_path):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    return d
+
+
+class RecordingPusher:
+    def __init__(self, fail=False):
+        self.kinds = []
+        self.fail = fail
+
+    def notify(self, kind):
+        self.kinds.append(kind)
+        if self.fail:
+            raise RuntimeError("push exploded")
+
+
+def _app(eyeball_dir, push_sender=None, **kw):
+    built = api.create_app(eyeball_dir, terminal=True,
+                           push_sender=push_sender or RecordingPusher(), **kw)
+    built.state.terminals.argv = ["/bin/sh"]
+    return built
+
+
+def _session(client):
+    sid = client.post("/api/terminal/sessions", headers=DASHBOARD).json()["id"]
+    return sid, client.app.state.terminals.get(sid)
+
+
+def _reply(client, sid, token, text="Done.\n\nAll good."):
+    return client.post(f"/api/terminal/sessions/{sid}/replies",
+                       headers={"x-eyeball-reply-token": token}, json={"text": text})
+
+
+def _notice(client, sid, token, message="Claude needs your permission to use Bash"):
+    return client.post(f"/api/terminal/sessions/{sid}/notices",
+                       headers={"x-eyeball-reply-token": token}, json={"message": message})
+
+
+def _stored_tokens(eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        return store.push_tokens(conn)
+    finally:
+        conn.close()
+
+
+# --- the pusher is called after each inbox insert ---------------------------
+
+
+def test_a_reply_and_a_notice_each_notify_once(eyeball_dir):
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        assert _reply(client, sid, session.reply_token).status_code == 200
+        assert _notice(client, sid, session.reply_token).status_code == 200
+    assert pusher.kinds == ["reply", "permission"]
+
+
+def test_with_buzz_off_nothing_is_notified(eyeball_dir):
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        client.put("/api/config", headers=DASHBOARD, json={"buzz": False})
+        assert _reply(client, sid, session.reply_token).status_code == 200
+        assert _notice(client, sid, session.reply_token).status_code == 200
+    assert pusher.kinds == []
+
+
+def test_a_failed_inbox_write_does_not_notify(eyeball_dir, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("disk")
+    monkeypatch.setattr(store, "add_reply_item", boom)
+    monkeypatch.setattr(store, "add_permission_item", boom)
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        assert _reply(client, sid, session.reply_token).status_code == 200
+        assert _notice(client, sid, session.reply_token).status_code == 200
+    assert pusher.kinds == []
+
+
+def test_a_raising_notify_does_not_fail_the_reply_or_notice(eyeball_dir):
+    pusher = RecordingPusher(fail=True)
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        assert _reply(client, sid, session.reply_token).status_code == 200
+        assert _notice(client, sid, session.reply_token).status_code == 200
+    assert pusher.kinds == ["reply", "permission"]
+
+
+@pytest.mark.parametrize("failure", ["slow", "raise"])
+def test_a_slow_or_failing_expo_does_not_hold_up_the_reply(eyeball_dir, failure):
+    conn = store.connect(config.db_path(eyeball_dir))
+    store.add_push_token(conn, TOKEN)
+    conn.close()
+    release = threading.Event()
+    posted = threading.Event()
+
+    def post(url, payload):
+        posted.set()
+        if failure == "slow":
+            release.wait(2)
+            return {"data": [{"status": "ok"}]}
+        raise OSError("expo unreachable")
+
+    real = push.Pusher(eyeball_dir, post=post)
+    try:
+        with TestClient(_app(eyeball_dir, real), base_url=LOOPBACK_URL) as client:
+            sid, session = _session(client)
+            start = time.monotonic()
+            r = _reply(client, sid, session.reply_token)
+            elapsed = time.monotonic() - start
+            assert r.status_code == 200
+            assert elapsed < 1.0
+            assert posted.wait(2)
+    finally:
+        release.set()
+
+
+def test_create_app_builds_a_real_pusher_by_default(eyeball_dir):
+    built = api.create_app(eyeball_dir, terminal=True)
+    assert isinstance(built.state.pusher, push.Pusher)
+
+
+# --- inbox routes -------------------------------------------------------------
+
+
+def test_inbox_list_get_dismiss_round_trip(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        rid = _reply(client, sid, session.reply_token).json()["id"]
+        items = client.get("/api/inbox", headers=DASHBOARD).json()["items"]
+        assert [(i["id"], i["kind"], i["first_line"]) for i in items] == [(rid, "reply", "Done.")]
+        got = client.get(f"/api/inbox/{rid}", headers=DASHBOARD)
+        assert got.status_code == 200
+        assert got.json()["markdown"].startswith("Done.")
+        r = client.post(f"/api/inbox/{rid}/dismiss", headers=DASHBOARD)
+        assert r.status_code == 204
+        assert client.get("/api/inbox", headers=DASHBOARD).json()["items"] == []
+
+
+def test_unknown_inbox_item_is_404(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        assert client.get("/api/inbox/r_nope", headers=DASHBOARD).status_code == 404
+        assert client.post("/api/inbox/r_nope/dismiss", headers=DASHBOARD).status_code == 404
+
+
+def test_inbox_routes_need_the_dashboard_header(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        assert client.get("/api/inbox").status_code == 403
+        assert client.get("/api/inbox/x").status_code == 403
+        assert client.post("/api/inbox/x/dismiss").status_code == 403
+        assert client.post("/api/push/tokens", json={"token": TOKEN}).status_code == 403
+        assert client.request("DELETE", "/api/push/tokens", json={"token": TOKEN}).status_code == 403
+
+
+def test_inbox_handlers_check_the_owner_role(eyeball_dir, monkeypatch):
+    # The middleware already refuses a tester every one of these; this is the
+    # handler's own check, so a later widening of the middleware is not enough.
+    monkeypatch.setattr(remoteauth, "role_of", lambda scope: remoteauth.TESTER)
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        assert client.get("/api/inbox", headers=DASHBOARD).status_code == 403
+        assert client.get("/api/inbox/x", headers=DASHBOARD).status_code == 403
+        assert client.post("/api/inbox/x/dismiss", headers=DASHBOARD).status_code == 403
+        assert client.post("/api/push/tokens", headers=DASHBOARD,
+                           json={"token": TOKEN}).status_code == 403
+        assert client.request("DELETE", "/api/push/tokens", headers=DASHBOARD,
+                              json={"token": TOKEN}).status_code == 403
+
+
+def test_tester_cookie_is_refused_every_inbox_route(eyeball_dir):
+    app = _app(eyeball_dir, remote_token="owner-tok", tester_token="tester-tok")
+    client = TestClient(app, base_url="http://localhost", headers=DASHBOARD,
+                        follow_redirects=False)
+    client.cookies.set(remoteauth.COOKIE, "tester-tok")
+    for method, path in [("GET", "/api/inbox"), ("GET", "/api/inbox/x"),
+                         ("POST", "/api/inbox/x/dismiss"), ("POST", "/api/push/tokens"),
+                         ("DELETE", "/api/push/tokens")]:
+        assert client.request(method, path, json={"token": TOKEN}).status_code == 403, path
+
+
+# --- push tokens ----------------------------------------------------------------
+
+
+def test_registering_a_token_twice_stores_one_row(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        for _ in range(2):
+            r = client.post("/api/push/tokens", headers=DASHBOARD, json={"token": TOKEN})
+            assert r.status_code == 204
+    assert _stored_tokens(eyeball_dir) == [TOKEN]
+
+
+def test_unregistering_a_token_removes_it(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        client.post("/api/push/tokens", headers=DASHBOARD, json={"token": TOKEN})
+        r = client.request("DELETE", "/api/push/tokens", headers=DASHBOARD, json={"token": TOKEN})
+        assert r.status_code == 204
+        # unknown token: still 204, nothing to do
+        r = client.request("DELETE", "/api/push/tokens", headers=DASHBOARD, json={"token": TOKEN})
+        assert r.status_code == 204
+    assert _stored_tokens(eyeball_dir) == []
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "ExponentPushToken[]", "ExponentPushToken[a b]",
+                                 "ExponentPushToken[a]x", "ExpoPushToken[a]",
+                                 "ExponentPushToken[a]\n"])
+def test_a_malformed_token_is_400(eyeball_dir, bad):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        r = client.post("/api/push/tokens", headers=DASHBOARD, json={"token": bad})
+        assert r.status_code == 400
+        r = client.request("DELETE", "/api/push/tokens", headers=DASHBOARD, json={"token": bad})
+        assert r.status_code == 400
+    assert _stored_tokens(eyeball_dir) == []

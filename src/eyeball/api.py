@@ -32,6 +32,7 @@ from . import (
     containerlog,
     docsources,
     envfile,
+    push as push_mod,
     remoteauth,
     screener as screener_mod,
     services as services_mod,
@@ -301,6 +302,10 @@ class ArchiveBody(BaseModel):
     reason: str
 
 
+class PushTokenBody(BaseModel):
+    token: str
+
+
 class ScreenBody(BaseModel):
     task_ids: list[int]
 
@@ -500,6 +505,7 @@ def create_app(
     bind_host: str | None = None,
     allowed_hosts: list[str] | None = None,
     transcriber=None,
+    push_sender=None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -585,6 +591,18 @@ def create_app(
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
     # Voice types into a terminal session, so it exists only alongside one.
     app.state.transcriber = transcriber if terminal else None
+
+    # Anything with a `notify(kind)` that returns at once; tests pass a fake.
+    if push_sender is None:
+        push_sender = push_mod.Pusher(eyeball_dir)
+    app.state.pusher = push_sender
+
+    def buzz(kind: str) -> None:
+        """Best-effort, like the inbox write it follows: never fail the hook."""
+        try:
+            app.state.pusher.notify(kind)
+        except Exception:
+            logger.exception("could not buzz the phone for a %s", kind)
 
     def is_restricted(request: Request) -> bool:
         return remoteauth.role_of(request.scope) in remoteauth.RESTRICTED
@@ -798,6 +816,58 @@ def create_app(
             "secure": request.url.scheme == "https",
             "token": remote_token,
         }
+
+    def _owner_only(request: Request, what: str) -> None:
+        if remoteauth.role_of(request.scope) != remoteauth.OWNER:
+            raise PermissionDenied(f"{what} is for the owner only")
+
+    @app.get("/api/inbox", dependencies=[Depends(_from_the_dashboard)])
+    def get_inbox(request: Request):
+        _owner_only(request, "the inbox")
+        conn = with_conn()
+        try:
+            return {"items": store.list_inbox(conn)}
+        finally:
+            conn.close()
+
+    @app.get("/api/inbox/{item_id}", dependencies=[Depends(_from_the_dashboard)])
+    def get_inbox_item(item_id: str, request: Request):
+        _owner_only(request, "the inbox")
+        conn = with_conn()
+        try:
+            return store.get_inbox_item(conn, item_id)
+        finally:
+            conn.close()
+
+    @app.post("/api/inbox/{item_id}/dismiss", dependencies=[Depends(_from_the_dashboard)])
+    def dismiss_inbox_item(item_id: str, request: Request):
+        _owner_only(request, "the inbox")
+        conn = with_conn()
+        try:
+            store.dismiss_item(conn, item_id)
+        finally:
+            conn.close()
+        return Response(status_code=204)
+
+    @app.post("/api/push/tokens", dependencies=[Depends(_from_the_dashboard)])
+    def add_push_token(body: PushTokenBody, request: Request):
+        _owner_only(request, "phone notifications")
+        conn = with_conn()
+        try:
+            store.add_push_token(conn, body.token)
+        finally:
+            conn.close()
+        return Response(status_code=204)
+
+    @app.delete("/api/push/tokens", dependencies=[Depends(_from_the_dashboard)])
+    def remove_push_token(body: PushTokenBody, request: Request):
+        _owner_only(request, "phone notifications")
+        conn = with_conn()
+        try:
+            store.remove_push_token(conn, body.token)
+        finally:
+            conn.close()
+        return Response(status_code=204)
 
     @app.put("/api/config")
     def put_config(body: ConfigBody):
@@ -1543,6 +1613,8 @@ def create_app(
                 except Exception:
                     # the reply was already spoken; a full disk must not turn that into a 500
                     logger.exception("could not keep reply %s in the inbox", reply["id"])
+                else:
+                    buzz("reply")
             return {"id": reply["id"]}
 
         MAX_NOTICE_BYTES = 16 * 1024
@@ -1582,6 +1654,8 @@ def create_app(
                         conn.close()
                 except Exception:
                     logger.exception("could not keep a permission notice in the inbox")
+                else:
+                    buzz("permission")
             return {"id": item_id}
 
         @app.get(
