@@ -169,3 +169,19 @@ def test_a_dashboard_save_keeps_hand_written_server_keys(tmp_path):
 def test_save_refuses_server_keys(tmp_path, key):
     with pytest.raises(ValidationError):
         config.save(tmp_path, {key: "x"})
+
+
+def test_server_id_is_created_once_and_stable(tmp_path):
+    first = config.server_id(tmp_path)
+    assert len(first) == 16 and config.server_id(tmp_path) == first
+    assert (tmp_path / "server_id").stat().st_mode & 0o777 == 0o600
+
+
+def test_project_name_is_the_repo_folder_unless_configured(tmp_path):
+    d = tmp_path / "myrepo" / ".eyeball"
+    d.mkdir(parents=True)
+    assert config.project_name(d) == "myrepo"
+    (d / "config.json").write_text('{"project": "Demo API"}')
+    assert config.project_name(d) == "Demo API"
+    (d / "config.json").write_text('{"project": "  "}')
+    assert config.project_name(d) == "myrepo"

@@ -739,6 +739,9 @@ def create_app(
             remoteauth.role_of(request.scope)
         )
         values["role"] = remoteauth.role_of(request.scope)
+        # Response-only, like `role`: identity and label for the phone.
+        values["server_id"] = config.server_id(eyeball_dir)
+        values["project"] = config.project_name(eyeball_dir)
         if is_restricted(request):
             # The middleware already refuses every terminal route to a
             # tester; this keeps the dashboard from offering one.

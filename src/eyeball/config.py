@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 from pathlib import Path
 
 from .errors import NotFound, ValidationError
@@ -66,6 +68,36 @@ def _stored(eyeball_dir: Path) -> dict:
     except (json.JSONDecodeError, OSError):
         return {}
     return stored if isinstance(stored, dict) else {}
+
+
+def server_id(eyeball_dir: Path) -> str:
+    """This server's identity for the phone, minted on first ask and then kept.
+
+    The phone holds several servers and must tell them apart even when a
+    tunnel URL changes, so the identity lives in a file next to the data
+    rather than being derived from the address. It is not a secret, but it is
+    written 0600 like the other files here so it never widens access.
+    """
+    path = Path(eyeball_dir) / "server_id"
+    try:
+        existing = path.read_text().strip()
+    except OSError:
+        existing = ""
+    if existing:
+        return existing
+    new = secrets.token_hex(8)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(new)
+    return new
+
+
+def project_name(eyeball_dir: Path) -> str:
+    """The label for this server's tab: the configured name, else the repo folder."""
+    name = _stored(eyeball_dir).get("project")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return Path(eyeball_dir).resolve().parent.name
 
 
 def load_server(eyeball_dir: Path) -> dict:

@@ -347,3 +347,9 @@ def test_an_empty_roles_list_switches_roles_off(client):
     client.put("/api/config", json={"roles": ["guest"]})
     client.put("/api/config", json={"roles": []})
     assert client.get("/api/config").json()["roles"] == []
+
+
+def test_config_reports_server_id_and_project(client, eyeball_dir):
+    body = client.get("/api/config").json()
+    assert body["server_id"] == config.server_id(eyeball_dir)
+    assert body["project"] == eyeball_dir.parent.name
