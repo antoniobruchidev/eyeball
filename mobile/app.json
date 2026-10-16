@@ -4,7 +4,7 @@
     "slug": "eyeball",
     "owner": "antoniobruchidevs-team",
     "scheme": "eyeball",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -58,6 +58,12 @@
       "eas": {
         "projectId": "d559e738-b645-4382-afd3-16897d71d06f"
       }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/d559e738-b645-4382-afd3-16897d71d06f"
     }
   }
 }
