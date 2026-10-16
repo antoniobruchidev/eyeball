@@ -6,6 +6,7 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 import stat
 import struct
 import tempfile
@@ -322,6 +323,15 @@ SOURCE_CSP = "default-src 'none'; sandbox"
 # because a Host header carries the bracketed form and `urlsplit` does not
 # strip it for us.
 LOOPBACK_HOST_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_loopback_name(name: str) -> bool:
+    if name == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
 
 
 def _host_name(raw: str) -> str:
@@ -748,6 +758,45 @@ def create_app(
             values["terminal"] = False
             values["voice"] = False
         return values
+
+    @app.get("/api/phone-link")
+    def get_phone_link(request: Request):
+        """What the dashboard encodes into the QR code the phone scans.
+
+        Owner only: the answer contains the owner token. A loopback-only
+        server has no token to hand out, so it says how to get one.
+        """
+        if remoteauth.role_of(request.scope) != remoteauth.OWNER:
+            raise PermissionDenied("the phone link is for the owner only")
+        if remote_token is None:
+            return JSONResponse(
+                {
+                    "detail": "this server only listens on loopback; restart "
+                    "it with --host 0.0.0.0 so a phone can reach it"
+                },
+                status_code=409,
+            )
+        hosts: list[str] = []
+
+        def add(name: str) -> None:
+            if name and name not in hosts:
+                hosts.append(name)
+
+        asked = _host_name(request.headers.get("host", ""))
+        if asked and not _is_loopback_name(asked):
+            add(asked)
+        cert = config.load_server(eyeball_dir).get("tls_cert")
+        if cert:
+            cert_name = Path(cert).name
+            add(cert_name[: -len(".crt")] if cert_name.endswith(".crt") else cert_name)
+        add(socket.gethostname())
+        port = live_ports[0] if live_ports is not None else config.load(eyeball_dir)["port"]
+        return {
+            "hosts": hosts,
+            "port": port,
+            "secure": request.url.scheme == "https",
+            "token": remote_token,
+        }
 
     @app.put("/api/config")
     def put_config(body: ConfigBody):
