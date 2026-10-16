@@ -631,11 +631,13 @@ even in silent mode.
 
 ### Phone buzzes
 
-The phone buzzes "Reply from <repo>" when Claude finishes in an eyeball
-terminal session, and "Permission asked from <repo>" when Claude has waited
+The phone buzzes `Reply from <repo>` when Claude finishes in an eyeball
+terminal session, and `Permission asked from <repo>` when Claude has waited
 on a permission prompt for about 6 seconds or more (Claude Code's own
-delay). Only that text leaves the server, through Expo's push service, so
-the server needs outbound internet. The reply text stays on the server.
+delay). The push goes through Expo's push service, so the server needs
+outbound internet. It carries that line, the phone's Expo push token, the
+server's id, the kind of item (reply or permission) and a sound setting;
+the reply text and the permission message stay on the server.
 Nothing plays until you tap.
 
 Only Claude sessions started in the dashboard's terminal report: they are
@@ -654,7 +656,8 @@ notification tap opens it) lists what you missed, grouped by repo:
 permission requests first, replies newest first. Tap a reply to play it, or
 Dismiss it; a reply played to the end leaves the list. Tapping a permission
 item opens that session's Terminal. The server keeps up to 20 waiting
-replies per repo, and they survive a restart.
+replies per repo, and they survive a restart. Dismissed items are deleted
+a week later.
 
 The app registers for buzzes per owner repo and asks for notification
 permission once. Removing a repo tells its server to stop.
