@@ -12,6 +12,7 @@ import { HeaderDocs } from './components/HeaderDocs'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { RolePicker } from './components/RolePicker'
+import { BuzzSwitch } from './components/BuzzSwitch'
 import { RolesField } from './components/RolesField'
 import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
@@ -527,6 +528,13 @@ export default function App() {
         )}
         {config && !isTester && (
           <button type="button" onClick={openPhone}>Connect phone</button>
+        )}
+        {config && !isTester && (
+          <BuzzSwitch
+            buzz={config.buzz}
+            onSaved={buzz => { setError(null); setConfig(c => c ? { ...c, buzz } : c) }}
+            onError={setError}
+          />
         )}
         {phone && (
           <ConnectPhone link={phone.link} error={phone.error} onClose={() => setPhone(null)} />

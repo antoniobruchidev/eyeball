@@ -109,6 +109,8 @@ export interface Config {
   role?: 'owner' | 'tester' | 'probe'
   /** The app roles the project declares; absent from older servers. */
   roles?: string[]
+  /** Phone notifications and the inbox are on (default); absent from older servers. */
+  buzz?: boolean
 }
 
 export interface TerminalSession {
