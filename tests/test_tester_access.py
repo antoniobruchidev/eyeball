@@ -36,6 +36,7 @@ TESTER_REFUSED = {
     ("GET", "/redoc"),
     ("POST", "/api/tasks/{task_id}/archive"),
     ("PUT", "/api/config"),
+    ("GET", "/api/phone-link"),
     ("POST", "/api/terminal/sessions/{session_id}/voice"),
     ("POST", "/api/terminal/sessions/{session_id}/replies"),
     ("GET", "/api/terminal/sessions/{session_id}/replies/{reply_id}"),
