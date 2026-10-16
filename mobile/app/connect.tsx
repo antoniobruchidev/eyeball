@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -11,16 +11,28 @@ import {
   TextInput,
 } from 'react-native';
 import { connect, describeError, getConfig, identityOf, isApiError } from '@/api';
+import { parseConnectLink } from '@/connectLink';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
 import { useQueue } from '@/QueueContext';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
+import type { Connection } from '@/types';
 
 export default function ConnectScreen() {
   const colors = useColors();
   const { conn } = useQueue();
-  const { add, select } = useServers();
-  const { reason, mode } = useLocalSearchParams<{ reason?: string; mode?: string }>();
+  const { add, select, servers } = useServers();
+  const params = useLocalSearchParams();
+  const { reason, mode } = params as { reason?: string; mode?: string };
+  // A scanned QR arrives as eyeball://connect?...; a partial link is just the form.
+  const link = useMemo(
+    () => parseConnectLink(params),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [params.host, params.port, params.secure, params.token],
+  );
+  const [pending, setPending] = useState<
+    { state: 'checking' } | { state: 'error'; message: string } | { state: 'ask'; conn: Connection; id: string; project: string } | null
+  >(null);
   // mode=add is a new server: nothing to prefill from the selected one.
   const prefill = mode === 'add' ? null : conn;
   const [host, setHost] = useState(prefill?.host ?? '');
@@ -30,6 +42,56 @@ export default function ConnectScreen() {
   const [error, setError] = useState<string | null>(
     reason === 'rejected' ? 'Token rejected — re-enter it' : null,
   );
+
+  useEffect(() => {
+    if (!link) {
+      setPending(null);
+      return;
+    }
+    let live = true;
+    setPending({ state: 'checking' });
+    (async () => {
+      try {
+        const result = await connect(link);
+        const identity = identityOf(await getConfig(result.conn));
+        if (!live) return;
+        setPending(
+          identity
+            ? { state: 'ask', conn: result.conn, ...identity }
+            : { state: 'error', message: 'Update eyeball on the computer: this server does not say which repo it serves' },
+        );
+      } catch (e) {
+        if (live) setPending({ state: 'error', message: isApiError(e, 'unauthorized') ? 'Token rejected' : describeError(e) });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [link]);
+
+  function leave() {
+    if (router.canGoBack()) router.back();
+    else router.replace('/queue');
+  }
+
+  function cancelLink() {
+    if (router.canGoBack()) router.back();
+    else if (servers.length > 0) router.replace('/queue');
+    else router.replace({ pathname: '/connect' });
+  }
+
+  async function onAdd(ask: { conn: Connection; id: string; project: string }) {
+    setBusy(true);
+    try {
+      await add({ id: ask.id, project: ask.project, conn: ask.conn });
+      select(ask.id);
+      leave();
+    } catch (e) {
+      setPending({ state: 'error', message: describeError(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function onConnect() {
     const parsed = parseConnection({ host, port, token });
@@ -48,8 +110,7 @@ export default function ConnectScreen() {
       }
       await add({ ...identity, conn: result.conn });
       select(identity.id);
-      if (router.canGoBack()) router.back();
-      else router.replace('/queue');
+      leave();
     } catch (e) {
       setError(isApiError(e, 'unauthorized') ? 'Wrong token' : describeError(e));
     } finally {
@@ -59,6 +120,34 @@ export default function ConnectScreen() {
 
   const input = [styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }];
   const label = [styles.label, { color: colors.muted }];
+
+  if (pending) {
+    const button = (bg: string) => [styles.button, { backgroundColor: bg }];
+    return (
+      <ScrollView contentContainerStyle={styles.body}>
+        {pending.state === 'checking' && <ActivityIndicator color={colors.text} />}
+        {pending.state === 'error' && <Text style={[styles.error, { color: colors.error }]}>{pending.message}</Text>}
+        {pending.state === 'ask' && (
+          <>
+            <Text style={[styles.question, { color: colors.text }]}>
+              Add {pending.project} at {pending.conn.host}:{pending.conn.port}?
+            </Text>
+            <Pressable
+              onPress={() => onAdd(pending)}
+              disabled={busy}
+              style={button(busy ? colors.disabled : colors.pass)}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.buttonText, { color: colors.onAccent }]}>Add</Text>
+            </Pressable>
+          </>
+        )}
+        <Pressable onPress={cancelLink} style={button(colors.card)} accessibilityRole="button">
+          <Text style={[styles.buttonText, { color: colors.text }]}>Cancel</Text>
+        </Pressable>
+      </ScrollView>
+    );
+  }
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -117,6 +206,7 @@ const styles = StyleSheet.create({
   body: { padding: 16, gap: 6 },
   label: { fontSize: 13, marginTop: 10 },
   input: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+  question: { fontSize: 18, marginTop: 12 },
   error: { marginTop: 12, fontSize: 14 },
   button: { marginTop: 20, borderRadius: 8, paddingVertical: 14, alignItems: 'center' },
   buttonText: { fontSize: 16, fontWeight: '600' },
