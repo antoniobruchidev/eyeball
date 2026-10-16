@@ -113,6 +113,30 @@ export async function getConfig(conn: Connection): Promise<unknown> {
   return parse<unknown>(res);
 }
 
+/** A 2xx with no body expected; the same refusals as `parse`. */
+async function expectOk(res: Response): Promise<void> {
+  if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
+  if (!res.ok) await parse<unknown>(res);
+}
+
+function pushTokens(conn: Connection, method: 'POST' | 'DELETE', token: string): Promise<Response> {
+  return send(conn, '/api/push/tokens', {
+    method,
+    headers: apiHeaders(conn, true),
+    body: JSON.stringify({ token }),
+  });
+}
+
+/** Ask this (owner) server to buzz this device. Idempotent. */
+export async function registerPush(conn: Connection, token: string): Promise<void> {
+  await expectOk(await pushTokens(conn, 'POST', token));
+}
+
+/** Stop this server buzzing this device. */
+export async function unregisterPush(conn: Connection, token: string): Promise<void> {
+  await expectOk(await pushTokens(conn, 'DELETE', token));
+}
+
 /** Which repo a server serves; null from a server too old to say. */
 export function identityOf(config: unknown): { id: string; project: string } | null {
   const c = config as { server_id?: unknown; project?: unknown } | null;

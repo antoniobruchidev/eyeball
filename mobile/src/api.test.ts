@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -309,5 +309,32 @@ describe('fetchReply', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/replies/r_1');
     expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
+  });
+});
+
+describe('push tokens', () => {
+  const TOKEN = 'ExponentPushToken[abc]';
+  it('registers the token with the owner cookie', async () => {
+    fetchMock.mockResolvedValue({ status: 204, ok: true, url: 'http://10.0.0.2:7317/api/push/tokens' });
+    await registerPush(conn, TOKEN);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/push/tokens');
+    expect(init.method).toBe('POST');
+    expect(init.headers.cookie).toBe('eyeball_remote=tok');
+    expect(init.headers['x-eyeball-dashboard']).toBe('1');
+    expect(JSON.parse(init.body)).toEqual({ token: TOKEN });
+  });
+  it('unregisters with DELETE', async () => {
+    fetchMock.mockResolvedValue({ status: 204, ok: true, url: 'http://10.0.0.2:7317/api/push/tokens' });
+    await unregisterPush(conn, TOKEN);
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.method).toBe('DELETE');
+    expect(JSON.parse(init.body)).toEqual({ token: TOKEN });
+  });
+  it('fails on a refused token', async () => {
+    fetchMock.mockResolvedValue(respond(401, '{}'));
+    expect(await kindOf(registerPush(conn, TOKEN))).toBe('unauthorized');
+    fetchMock.mockResolvedValue(respond(403, '{"detail":"owner only"}'));
+    expect(await kindOf(unregisterPush(conn, TOKEN))).toBe('server');
   });
 });

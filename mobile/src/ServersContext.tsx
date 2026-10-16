@@ -1,7 +1,8 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { getConfig, identityOf, listTasks } from './api';
+import { getConfig, identityOf, listTasks, registerPush, roleOf, unregisterPush } from './api';
 import { startPolling } from './polling';
+import { getPushToken, knownPushToken, shouldRegister } from './push';
 import { isCurrent, pollFailure, summarize, type PollResult, type ServerSummary } from './serverStatus';
 import {
   adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertServer,
@@ -20,7 +21,7 @@ interface ServersState {
   remove(key: string): Promise<void>;
   /** The selected server's own poll, from QueueProvider; dropped unless `conn` is still a listed server's. */
   report(conn: Connection, result: PollResult): void;
-  /** A config read for `conn`: a migrated (id-less) entry takes the server's identity from it. */
+  /** A config read for `conn`: a migrated (id-less) entry takes the server's identity from it, and an owner server is asked to buzz this device. */
   identify(conn: Connection, config: unknown): void;
 }
 
@@ -30,7 +31,11 @@ const ServersContext = createContext<ServersState | null>(null);
 
 /** Cleanup owed to a server once it leaves the list. */
 async function afterRemoval(removed: Server): Promise<void> {
-  if (removed.id !== null) await forgetPrefs(removed.id);
+  if (removed.id === null) return;
+  await forgetPrefs(removed.id);
+  // Best effort: a server out of reach keeps the token until Expo reports it dead.
+  const token = await knownPushToken();
+  if (token) await unregisterPush(removed.conn, token).catch(() => {});
 }
 
 function without<T>(record: Record<string, T>, key: string): Record<string, T> {
@@ -50,6 +55,9 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const generation = useRef(0);
   const saving = useRef<Promise<void>>(Promise.resolve());
   const polling = useRef(new Set<string>());
+  // Per launch: servers whose config has been read, and owner servers asked to buzz this device.
+  const configRead = useRef(new Set<string>());
+  const pushRegistered = useRef(new Set<string>());
 
   const commit = useCallback((next: Server[]) => {
     listRef.current = next;
@@ -79,9 +87,21 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     setSummaries((prev) => ({ ...prev, [key]: summarize(prev[key], result) }));
   }, []);
 
+  const registerForBuzzes = useCallback((conn: Connection, id: string) => {
+    if (pushRegistered.current.has(id)) return;
+    pushRegistered.current.add(id);
+    void (async () => {
+      const token = await getPushToken();
+      if (token) await registerPush(conn, token);
+    })().catch(() => pushRegistered.current.delete(id));
+  }, []);
+
   const identify = useCallback((conn: Connection, config: unknown) => {
     const identity = identityOf(config);
     if (!identity) return;
+    if (shouldRegister(roleOf(config)) && listRef.current.some((s) => s.conn === conn)) {
+      registerForBuzzes(conn, identity.id);
+    }
     const entry = listRef.current.find((s) => s.id === null && s.conn === conn);
     if (!entry) return;
     void (async () => {
@@ -93,7 +113,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       setSummaries((prev) => without(prev, serverKey(entry)));
       await commit(next);
     })();
-  }, [commit]);
+  }, [commit, registerForBuzzes]);
 
   const report = useCallback((conn: Connection, result: PollResult) => {
     const entry = listRef.current.find((s) => s.conn === conn);
@@ -109,9 +129,13 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       polling.current.add(key);
       const started = generation.current;
       try {
-        if (s.id === null) {
-          // A server too old to say who it is stays a host:port tab.
-          await getConfig(s.conn).then((c) => identify(s.conn, c), () => {});
+        if (s.id === null || !configRead.current.has(key)) {
+          // A server too old to say who it is stays a host:port tab; the others
+          // are read once a launch, so an owner server registers for buzzes.
+          await getConfig(s.conn).then((c) => {
+            configRead.current.add(key);
+            identify(s.conn, c);
+          }, () => {});
         }
         let result: PollResult;
         try {
@@ -151,6 +175,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     generation.current += 1;
     setSummaries((prev) => without(prev, key));
     setSelectedKey((k) => (k === key ? null : k));
+    configRead.current.delete(key);
+    if (removed.id !== null) pushRegistered.current.delete(removed.id);
     await commit(removeServer(listRef.current, key));
     await afterRemoval(removed).catch(() => {});
   }, [commit]);
