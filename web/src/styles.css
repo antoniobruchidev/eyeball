@@ -492,3 +492,11 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .check-pane { min-width: 0; min-height: 0; overflow-y: auto; }
 .check-pane .verdict { border-top: 0; }
 .check-pane .task-pane { padding: 0 0 12px; overflow: visible; }
+
+/* Connect phone dialog. */
+.phone-qr { width: 240px; max-width: 100%; margin: 8px auto; background: #fff; padding: 4px; }
+.phone-qr svg { display: block; width: 100%; height: auto; }
+.phone-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; margin: 8px 0; }
+.phone-details { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12px; margin: 0; }
+.phone-details dt { color: var(--muted); }
+.phone-details dd { margin: 0; word-break: break-all; }

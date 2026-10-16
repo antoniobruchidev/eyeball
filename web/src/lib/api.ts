@@ -242,3 +242,10 @@ export function subscribe(handlers: {
   if (handlers.screener) source.addEventListener('screener', handlers.screener)
   return () => source.close()
 }
+
+/** What the Connect phone dialog needs; 409 when the server is not reachable. */
+export function phoneLink() {
+  return json<{ hosts: string[]; port: number; secure: boolean; token: string }>(
+    fetch('/api/phone-link', { headers: DASHBOARD_HEADERS }),
+  )
+}

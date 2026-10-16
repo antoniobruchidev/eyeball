@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
+import { ConnectPhone } from './components/ConnectPhone'
+import type { PhoneLinkInfo } from './components/ConnectPhone'
 import { CheckPane } from './components/CheckPane'
 import { Dock } from './components/Dock'
 import type { DockItem } from './components/Dock'
@@ -379,6 +381,14 @@ export default function App() {
   const terminalOn = config?.terminal === true
   // Both restricted tokens get the same reduced dashboard; only the owner
   // sees host controls. Probe visibility is decided by the server.
+  const [phone, setPhone] = useState<{ link: PhoneLinkInfo | null; error: string | null } | null>(null)
+  const openPhone = () => {
+    setPhone({ link: null, error: null })
+    api.phoneLink().then(
+      link => setPhone({ link, error: null }),
+      (e: unknown) => setPhone({ link: null, error: e instanceof Error ? e.message : String(e) }),
+    )
+  }
   const isTester = config?.role === 'tester' || config?.role === 'probe'
   const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
   const rendered = visiblePanels(windows.mounted, ctx)
@@ -514,6 +524,12 @@ export default function App() {
         )}
         {config && !isTester && (
           <RolesField roles={config.roles ?? []} onSave={saveRoles} />
+        )}
+        {config && !isTester && (
+          <button type="button" onClick={openPhone}>Connect phone</button>
+        )}
+        {phone && (
+          <ConnectPhone link={phone.link} error={phone.error} onClose={() => setPhone(null)} />
         )}
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}
