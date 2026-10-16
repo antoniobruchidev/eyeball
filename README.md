@@ -535,6 +535,17 @@ To connect it:
 2. In the app, enter the dev box's LAN IP, the port (7317 unless serve fell
    back to another one), and the token from `.eyeball/remote_token`.
 
+The dashboard's Connect phone button is the quicker way: it shows a QR
+code, you open it with the phone camera, and the app asks to confirm
+before adding the server. It needs the server bound to a non-loopback
+host (`--host 0.0.0.0`); otherwise the button says so.
+
+The app keeps one tab per repo. Each tab shows a badge for the checks
+awaiting review and is polled in the background while the app is open, so
+a tab you are not looking at still updates. A tab whose server is stopped
+shows offline; one whose token was rejected says so. `+` adds a server by
+hand, and long-pressing a tab removes it.
+
 By default the app talks plain HTTP, so the token crosses the LAN
 unencrypted. Use it on a network you trust, or over Tailscale, which
 encrypts it. On iOS any
@@ -554,6 +565,11 @@ and a verdict moves on to the next check. Phones stay portrait. The tester
 token works here too, with a *tester* pill in the header. Tablet support needs
 a new EAS build (`supportsTablet`, `expo-screen-orientation`); an OTA update
 won't deliver it.
+
+JavaScript-only changes ship over the air: `eas update --channel preview`
+from `mobile/`. That needs a build that includes `expo-updates`; builds
+made before it need one more `eas build` first, and native changes still
+need a new build.
 
 Development (inside `mobile/`): `npm test`, `npm run typecheck`. Builds go
 through EAS (`npx eas-cli@latest build --profile preview`), using internal
