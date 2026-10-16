@@ -70,3 +70,31 @@ def test_list_inbox_rows_carry_first_line(conn):
     assert rows["reply"]["first_line"] == "Done" and rows["reply"]["message"] is None
     assert rows["permission"]["message"] == "Allow?"
     assert set(rows["reply"]) == {"id", "kind", "session_id", "created_at", "first_line", "message"}
+
+
+def _age_dismissal(conn, item_id, days):
+    from datetime import datetime, timedelta, timezone
+
+    when = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    conn.execute("UPDATE inbox SET dismissed_at = ? WHERE id = ?", (when, item_id))
+    conn.commit()
+
+
+def _ids_in_table(conn):
+    return {r[0] for r in conn.execute("SELECT id FROM inbox")}
+
+
+@pytest.mark.parametrize("add", [
+    lambda conn: _reply(conn, 99),
+    lambda conn: store.add_permission_item(conn, "s9", "Allow?"),
+])
+def test_an_insert_deletes_rows_dismissed_over_a_week_ago(conn, add):
+    _reply(conn, 1)
+    _reply(conn, 2)
+    store.dismiss_item(conn, "r_00000001")
+    store.dismiss_item(conn, "r_00000002")
+    _age_dismissal(conn, "r_00000001", 8)
+    _age_dismissal(conn, "r_00000002", 6)
+    add(conn)
+    ids = _ids_in_table(conn)
+    assert "r_00000001" not in ids and "r_00000002" in ids

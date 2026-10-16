@@ -5,7 +5,7 @@ import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .errors import Conflict, NotFound, PermissionDenied, TransitionError, ValidationError
@@ -1039,12 +1039,29 @@ def _dismiss_open_permissions(conn: sqlite3.Connection, session_id: str, now: st
     )
 
 
+INBOX_DISMISSED_KEPT_DAYS = 7
+
+
+def _forget_old_dismissals(conn: sqlite3.Connection) -> None:
+    """Delete rows dismissed over a week ago: the inbox is not an archive,
+    and the short random ids collide more often the more rows remain.
+    `_now()` is always UTC isoformat, so the text comparison is a time one."""
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(days=INBOX_DISMISSED_KEPT_DAYS)
+    ).isoformat()
+    conn.execute(
+        "DELETE FROM inbox WHERE dismissed_at IS NOT NULL AND dismissed_at < ?",
+        (cutoff,),
+    )
+
+
 def add_reply_item(
     conn: sqlite3.Connection, item_id: str, session_id: str, markdown: str, segments: list
 ) -> dict:
     now = _now()
     with _writing(conn):
         _dismiss_open_permissions(conn, session_id, now)
+        _forget_old_dismissals(conn)
         conn.execute(
             "INSERT INTO inbox (id, kind, session_id, created_at, markdown, segments) "
             "VALUES (?, 'reply', ?, ?, ?, ?)",
@@ -1064,6 +1081,7 @@ def add_permission_item(conn: sqlite3.Connection, session_id: str, message: str)
     item_id = f"p_{secrets.token_hex(4)}"
     with _writing(conn):
         _dismiss_open_permissions(conn, session_id, now)
+        _forget_old_dismissals(conn)
         conn.execute(
             "INSERT INTO inbox (id, kind, session_id, created_at, message) "
             "VALUES (?, 'permission', ?, ?, ?)",
