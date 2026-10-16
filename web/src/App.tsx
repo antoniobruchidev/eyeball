@@ -379,8 +379,6 @@ export default function App() {
   const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
-  // Both restricted tokens get the same reduced dashboard; only the owner
-  // sees host controls. Probe visibility is decided by the server.
   const [phone, setPhone] = useState<{ link: PhoneLinkInfo | null; error: string | null } | null>(null)
   const openPhone = () => {
     setPhone({ link: null, error: null })
@@ -389,6 +387,8 @@ export default function App() {
       (e: unknown) => setPhone({ link: null, error: e instanceof Error ? e.message : String(e) }),
     )
   }
+  // Both restricted tokens get the same reduced dashboard; only the owner
+  // sees host controls. Probe visibility is decided by the server.
   const isTester = config?.role === 'tester' || config?.role === 'probe'
   const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
   const rendered = visiblePanels(windows.mounted, ctx)

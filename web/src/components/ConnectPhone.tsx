@@ -13,8 +13,6 @@ interface Props {
   link: PhoneLinkInfo | null
   error: string | null
   onClose: () => void
-  /** Overrides the prefilled host (the first address); for tests. */
-  initialHost?: string
 }
 
 function qrSvg(text: string): string {
@@ -25,8 +23,11 @@ function qrSvg(text: string): string {
 }
 
 /** Presentational: the header button fetches the link and owns it. */
-export function ConnectPhone({ link, error, onClose, initialHost }: Props) {
-  const [host, setHost] = useState(initialHost ?? link?.hosts[0] ?? '')
+export function ConnectPhone({ link, error, onClose }: Props) {
+  // The default is derived, not initial state: the dialog mounts before the
+  // link arrives, and an edit must win over it once it has.
+  const [edited, setEdited] = useState<string | null>(null)
+  const host = edited ?? link?.hosts[0] ?? ''
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -59,8 +60,9 @@ export function ConnectPhone({ link, error, onClose, initialHost }: Props) {
             <label className="phone-field">
               Host
               <input
+                aria-label="Host"
                 value={host}
-                onChange={event => setHost(event.target.value)}
+                onChange={event => setEdited(event.target.value)}
                 list="phone-hosts"
               />
               <datalist id="phone-hosts">
