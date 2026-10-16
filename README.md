@@ -54,7 +54,9 @@ eyeball serve                           # dashboard on http://localhost:7317
 `init` creates `.eyeball/`, installs the agent skill into
 `.claude/skills/eyeball/`, registers the MCP server in `.mcp.json` as
 `eyeball mcp`, and adds a SessionStart hook that tells every new agent
-session what is outstanding. It merges into existing config files, and
+session what is outstanding, a Stop hook (`eyeball reply`) and a Notification
+hook (`eyeball notify`, matcher `permission_prompt`) that feed the phone app
+(see Phone buzzes). It merges into existing config files, and
 skips — loudly — any it cannot parse. Safe to re-run.
 
 To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
@@ -617,14 +619,49 @@ A reply that arrives while the mic is open shows the chip instead of
 speaking, and tapping the mic stops a reply that is being spoken; any
 replies still waiting show up as the chip.
 
-Only the owner token hears replies. They stay in server memory, the last
-20 per session, and are gone when the session ends or eyeball restarts.
+Only the owner token hears replies. The live ones stay in server memory, the
+last 20 per session, and are gone when the session ends or eyeball restarts
+(replies kept for the phone are separate; see Phone buzzes).
 The hook posts to `127.0.0.1`, so a non-TLS bind to a specific address
 (for example `--host ::1`) leaves replies silent; use `0.0.0.0` or TLS.
 
 It needs a new app build for the native modules `expo-speech` and
 `expo-clipboard`; an OTA update won't deliver it. On iPhone, replies play
 even in silent mode.
+
+### Phone buzzes
+
+The phone buzzes "Reply from <repo>" when Claude finishes in an eyeball
+terminal session, and "Permission asked from <repo>" when Claude has waited
+on a permission prompt for about 6 seconds or more (Claude Code's own
+delay). Only that text leaves the server, through Expo's push service, so
+the server needs outbound internet. The reply text stays on the server.
+Nothing plays until you tap.
+
+Only Claude sessions started in the dashboard's terminal report: they are
+the ones given the reply environment variables. `eyeball init` installs the
+Notification hook (`eyeball notify`, matcher `permission_prompt`) next to
+the Stop hook (`eyeball reply`); run `eyeball init` again in repos set up
+before this feature.
+
+The dashboard's *Buzz my phone* switch (owner only, on by default, saved as
+`buzz` in `.eyeball/config.json`) turns it off while you are at the desk:
+no pushes are sent and nothing is kept for later. The Terminal screen's live
+reply still works.
+
+The catch-up screen (the icon in the tab row, with the total waiting; a
+notification tap opens it) lists what you missed, grouped by repo:
+permission requests first, replies newest first. Tap a reply to play it, or
+Dismiss it; a reply played to the end leaves the list. Tapping a permission
+item opens that session's Terminal. The server keeps up to 20 waiting
+replies per repo, and they survive a restart.
+
+The app registers for buzzes per owner repo and asks for notification
+permission once. Removing a repo tells its server to stop.
+
+One-time setup for builds: add push credentials in EAS (`eas credentials`:
+an APNs key for iOS, an FCM V1 key for Android), then make a new build.
+`expo-notifications` is native, so an OTA update can't add it.
 
 ## The terminal
 
