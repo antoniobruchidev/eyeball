@@ -83,7 +83,7 @@ def test_migration_from_v6_makes_every_row_a_check(db_path):
     store.init_db(db_path)
     c = store.connect(db_path)
     try:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert c.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
         assert store.get_task(c, tid)["kind"] == "check"
     finally:
         c.close()

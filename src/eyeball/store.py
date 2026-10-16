@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -46,7 +47,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 7
+_SCHEMA_VERSION = 8
 
 _PREVIEWS_TABLE = """
 CREATE TABLE IF NOT EXISTS previews (
@@ -85,6 +86,25 @@ CREATE TABLE IF NOT EXISTS screenings (
 CREATE INDEX IF NOT EXISTS idx_screenings_task  ON screenings(task_id);
 CREATE INDEX IF NOT EXISTS idx_screenings_batch ON screenings(batch_id);
 """
+
+_INBOX_TABLES = """
+CREATE TABLE IF NOT EXISTS inbox (
+  id           TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL CHECK(kind IN ('reply','permission')),
+  session_id   TEXT NOT NULL,
+  created_at   TEXT NOT NULL,
+  markdown     TEXT,
+  segments     TEXT,
+  message      TEXT,
+  dismissed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS push_tokens (
+  token      TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL
+);
+"""
+
+INBOX_REPLIES_KEPT = 20
 
 
 def _now() -> str:
@@ -207,6 +227,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
                     "ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'check'"
                 )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_kind ON tasks(kind)")
+        if version < 8:
+            for statement in _INBOX_TABLES.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -992,3 +1016,94 @@ def unreported_task_ids(conn: sqlite3.Connection, batch_id: int) -> list[int]:
         )
     }
     return [t for t in batch["task_ids"] if t not in reported]
+
+
+# --- inbox: replies and permission prompts kept for the phone ---------------
+
+
+def first_line(markdown: str) -> str:
+    """The first non-blank line, without heading/list/quote marks, <= 120 chars."""
+    for line in markdown.splitlines():
+        text = line.strip().lstrip("#-*> ").strip()
+        if line.strip():
+            return text[:120]
+    return ""
+
+
+def _dismiss_open_permissions(conn: sqlite3.Connection, session_id: str, now: str) -> None:
+    conn.execute(
+        "UPDATE inbox SET dismissed_at = ? "
+        "WHERE session_id = ? AND kind = 'permission' AND dismissed_at IS NULL",
+        (now, session_id),
+    )
+
+
+def add_reply_item(
+    conn: sqlite3.Connection, item_id: str, session_id: str, markdown: str, segments: list
+) -> dict:
+    now = _now()
+    with _writing(conn):
+        _dismiss_open_permissions(conn, session_id, now)
+        conn.execute(
+            "INSERT INTO inbox (id, kind, session_id, created_at, markdown, segments) "
+            "VALUES (?, 'reply', ?, ?, ?, ?)",
+            (item_id, session_id, now, markdown, json.dumps(segments)),
+        )
+        conn.execute(
+            "DELETE FROM inbox WHERE kind = 'reply' AND dismissed_at IS NULL AND id NOT IN ("
+            "SELECT id FROM inbox WHERE kind = 'reply' AND dismissed_at IS NULL "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+            (INBOX_REPLIES_KEPT,),
+        )
+    return get_inbox_item(conn, item_id)
+
+
+def add_permission_item(conn: sqlite3.Connection, session_id: str, message: str) -> dict:
+    now = _now()
+    item_id = f"p_{secrets.token_hex(4)}"
+    with _writing(conn):
+        _dismiss_open_permissions(conn, session_id, now)
+        conn.execute(
+            "INSERT INTO inbox (id, kind, session_id, created_at, message) "
+            "VALUES (?, 'permission', ?, ?, ?)",
+            (item_id, session_id, now, message),
+        )
+    return get_inbox_item(conn, item_id)
+
+
+def _inbox_summary(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "session_id": row["session_id"],
+        "created_at": row["created_at"],
+        "first_line": first_line(row["markdown"] or ""),
+        "message": row["message"],
+    }
+
+
+def list_inbox(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM inbox WHERE dismissed_at IS NULL ORDER BY created_at DESC, rowid DESC"
+    ).fetchall()
+    return [_inbox_summary(r) for r in rows]
+
+
+def get_inbox_item(conn: sqlite3.Connection, item_id: str) -> dict:
+    row = conn.execute("SELECT * FROM inbox WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        raise NotFound(f"no inbox item {item_id!r}")
+    item = _inbox_summary(row)
+    item["markdown"] = row["markdown"]
+    item["segments"] = json.loads(row["segments"]) if row["segments"] else None
+    return item
+
+
+def dismiss_item(conn: sqlite3.Connection, item_id: str) -> None:
+    with _writing(conn):
+        cur = conn.execute(
+            "UPDATE inbox SET dismissed_at = coalesce(dismissed_at, ?) WHERE id = ?",
+            (_now(), item_id),
+        )
+        if cur.rowcount == 0:
+            raise NotFound(f"no inbox item {item_id!r}")

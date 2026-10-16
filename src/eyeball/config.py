@@ -16,6 +16,7 @@ DEFAULTS = {
     "port": 7317,
     "preview_port": 7318,
     "roles": [],
+    "buzz": True,
 }
 
 # Settings `eyeball serve` reads at startup and the dashboard never writes:
@@ -163,6 +164,8 @@ def load(eyeball_dir: Path) -> dict:
             stored = {}
         if isinstance(stored, dict):
             values.update({k: v for k, v in stored.items() if k in DEFAULTS})
+    if not isinstance(values["buzz"], bool):
+        values["buzz"] = DEFAULTS["buzz"]
     try:
         values["roles"] = normalize_roles(values["roles"])
     except ValidationError:
@@ -188,6 +191,8 @@ def save(eyeball_dir: Path, values: dict) -> dict:
             raise ValidationError(f"{key} must be an integer")
     if "base_url" in values and not str(values["base_url"]).strip():
         raise ValidationError("base_url must be non-empty")
+    if "buzz" in values and not isinstance(values["buzz"], bool):
+        raise ValidationError("buzz must be true or false")
     if "roles" in values:
         values = {**values, "roles": normalize_roles(values["roles"])}
 

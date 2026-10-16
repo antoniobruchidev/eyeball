@@ -138,3 +138,21 @@ def test_v2_database_gains_screening_tables(tmp_path):
         assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
     finally:
         conn.close()
+
+
+def test_v7_database_migrates_to_8_with_the_inbox_tables(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    raw = sqlite3.connect(str(db))
+    raw.execute("DROP TABLE inbox")
+    raw.execute("DROP TABLE push_tokens")
+    raw.execute("PRAGMA user_version = 7")
+    raw.commit()
+    raw.close()
+
+    store.init_db(db)
+    conn = store.connect(db)
+    tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"inbox", "push_tokens"} <= tables
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+    conn.close()

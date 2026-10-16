@@ -310,6 +310,7 @@ class ConfigBody(BaseModel):
     port: int | None = None
     preview_port: int | None = None
     roles: list[str] | None = None
+    buzz: bool | None = None
 
 
 # The Source route returns agent-authored bytes from the dashboard's own
@@ -1527,7 +1528,18 @@ def create_app(
                 raise ValidationError('the body is {"text": "..."}')
             if not text.strip():
                 return Response(status_code=204)
-            return {"id": session.add_reply(text)["id"]}
+            reply = session.add_reply(text)
+            # The live frame has gone out; keeping it for the phone is the
+            # part the "Buzz my phone" switch controls.
+            if config.load(eyeball_dir)["buzz"]:
+                conn = with_conn()
+                try:
+                    store.add_reply_item(
+                        conn, reply["id"], session_id, reply["markdown"], reply["segments"]
+                    )
+                finally:
+                    conn.close()
+            return {"id": reply["id"]}
 
         @app.get(
             "/api/terminal/sessions/{session_id}/replies/{reply_id}",

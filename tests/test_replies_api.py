@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -102,3 +104,38 @@ def test_the_registry_gets_the_live_reply_base_url(eyeball_dir):
     app = _app(eyeball_dir, live_ports=(7317, 7318))
     assert app.state.terminals.reply_base_url == "http://127.0.0.1:7317"
     assert _app(eyeball_dir).state.terminals.reply_base_url is None
+
+
+def _inbox(eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        return store.list_inbox(conn)
+    finally:
+        conn.close()
+
+
+def test_a_reply_is_kept_in_the_inbox_with_the_same_id(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        rid = _post(client, sid, session.reply_token).json()["id"]
+        assert [i["id"] for i in _inbox(eyeball_dir)] == [rid]
+
+
+def test_with_buzz_off_the_reply_is_live_but_not_in_the_inbox(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        assert client.put("/api/config", headers=DASHBOARD, json={"buzz": False}).status_code == 200
+        # attach arms a repaint timer, so it must run on the app's event loop
+        viewer = client.portal.call(lambda: session.attach(80, 24, passive=True))
+        r = _post(client, sid, session.reply_token)
+        assert r.status_code == 200
+        rid = r.json()["id"]
+        assert _inbox(eyeball_dir) == []
+        assert any(r["id"] == rid for r in session.replies)
+        frames = []
+        while not viewer.queue.empty():
+            item = viewer.queue.get_nowait()
+            if isinstance(item, str):
+                frames.append(json.loads(item))
+        assert any("reply" in f and f["reply"]["id"] == rid for f in frames)
+        client.portal.call(session.detach, viewer)
