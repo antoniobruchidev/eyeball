@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import type { Connection } from './types';
 
 export const DEFAULT_PORT = 7317;
-const KEY = 'eyeball.connection';
+export const LEGACY_KEY = 'eyeball.connection';
 
 export interface ConnectionInput {
   host: string;
@@ -39,20 +39,24 @@ export function parseConnection(input: ConnectionInput): Parsed {
   return { ok: true, conn: { host, port, token, ...(secure === undefined ? {} : { secure }) } };
 }
 
+/** Shape-check a parsed value; null when it is not a usable Connection. */
+export function validConnection(c: any): Connection | null {
+  if (typeof c?.host === 'string' && typeof c?.port === 'number' && typeof c?.token === 'string') {
+    return { host: c.host, port: c.port, token: c.token, ...(typeof c.secure === 'boolean' ? { secure: c.secure } : {}) };
+  }
+  return null;
+}
+
 export async function loadConnection(): Promise<Connection | null> {
   try {
-    const raw = await SecureStore.getItemAsync(KEY);
+    const raw = await SecureStore.getItemAsync(LEGACY_KEY);
     if (!raw) return null;
-    const c = JSON.parse(raw);
-    if (typeof c?.host === 'string' && typeof c?.port === 'number' && typeof c?.token === 'string') {
-      return { host: c.host, port: c.port, token: c.token, ...(typeof c.secure === 'boolean' ? { secure: c.secure } : {}) };
-    }
-    return null;
+    return validConnection(JSON.parse(raw));
   } catch {
     return null;
   }
 }
 
 export async function saveConnection(conn: Connection): Promise<void> {
-  await SecureStore.setItemAsync(KEY, JSON.stringify(conn));
+  await SecureStore.setItemAsync(LEGACY_KEY, JSON.stringify(conn));
 }
