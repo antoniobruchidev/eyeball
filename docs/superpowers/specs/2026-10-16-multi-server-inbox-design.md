@@ -1,6 +1,6 @@
 # Several repos in the app, and a buzz when Claude answers
 
-Date: 2026-10-16. Status: design, awaiting approval.
+Date: 2026-10-16. Status: design, awaiting approval. Builder-checked.
 
 ## Why
 
@@ -85,13 +85,25 @@ the latest reply, and goes silent in the background.
 
 ## The design
 
-Two parts, one design, built in order. **A** ships without a new app
-build; **B** needs one.
+Two parts, one design, built in order, each shipped as its own EAS build
+(owner's decision). The app has no over-the-air updates today, so **A's
+build adds `expo-updates`** with an update channel and `runtimeVersion`;
+from then on JS-only changes (including the keep-awake fix already on
+main) reach the phone with `eas update`. **B** still needs one more build,
+because `expo-notifications` is native. The owner sets up the update
+channel in EAS during A, and push credentials during B.
 
 ### Part A — several repos, one tab each
 
 **Server**
 
+- `GET /api/config` also returns `server_id`: a random id generated once
+  into `.eyeball/server_id`. It is the app's identity for a server, so the
+  same repo added under two names (LAN address and tailnet name) is one
+  tab, one push registration and one buzz. Adding a server whose id is
+  already known updates that entry's host, port and token instead of
+  adding a tab. Per-server prefs move from `pickKey` keys to `server_id`
+  keys on migration.
 - `GET /api/config` also returns `project`: the repo directory's name
   (owner's call: the folder name is what they recognise; overridable by a
   `"project"` key in `.eyeball/config.json`).
@@ -108,12 +120,12 @@ build; **B** needs one.
 **App**
 
 - Connections become a list in SecureStore (`eyeball.connections`), each
-  entry keyed by `pickKey`. On first launch the old `eyeball.connection`
+  entry keyed by `server_id`. On first launch the old `eyeball.connection`
   becomes the first entry and the old key is deleted.
 - `eyeball://connect?...` opens a confirmation: "Add **<project>** at
   <host>:<port>?" — fetched live from `/api/config` with the token, so a
   bad token or unreachable host fails here, not later. Confirm adds it (or
-  replaces the token if that host:port is already there) and opens its tab.
+  updates the entry with the same `server_id`) and opens its tab.
   The camera app scanning the QR is what opens the link; the app needs no
   camera feature. The existing manual form stays, now adding a server.
 - A tab row across the top of the queue screen, one tab per server,
@@ -126,7 +138,7 @@ build; **B** needs one.
   badge); it is never removed automatically. A 401 shows "token rejected"
   on that tab only.
 - **Remove**: long-press a tab → "Remove <project>". It forgets the
-  connection and its prefs (`pickKey` keys), and in part B first tells the
+  connection and its prefs, and in part B first tells the
   server to forget this phone's push token (best effort). Removing the
   last server returns to the connect screen.
 
@@ -154,9 +166,14 @@ build; **B** needs one.
 - Owner-only routes: list the inbox, dismiss an item, fetch a reply (the
   existing fetch route reads from the inbox so old replies still play), and
   register / unregister a push token.
-- **Push**: on each new inbox item the server sends one Expo push per
+- **Buzz switch** (owner's decision): the dashboard has a switch, e.g.
+  "Buzz my phone", stored in `.eyeball/` so it survives a restart. While it
+  is off — the owner is at the desk — no push is sent, and new replies and
+  permission requests are not added to the inbox (they are being watched
+  live; the Terminal screen's chip still works as today). On by default.
+- **Push**: while the buzz switch is on, each new inbox item sends one Expo push per
   registered token: title "Reply from <project>" or "Permission asked from
-  <project>", no body text, data `{server: <pickKey>, kind}`. Failures are
+  <project>", no body text, data `{server: <server_id>, kind}`. Failures are
   logged and never block the reply route. Tokens Expo reports as
   unregistered are dropped.
 
@@ -188,6 +205,9 @@ build; **B** needs one.
 
 ## Calls made without the owner (check these)
 
+- The buzz switch is per server (one per repo dashboard), on by default,
+  and when off the inbox skips new items as well as the push.
+- A stable `server_id` in `.eyeball/` identifies a server, not host:port.
 - Repo name = the folder name, overridable in `.eyeball/config.json`.
 - QR host prefill order (dashboard host → TLS cert name → hostname).
 - Deep links always confirm before adding a server.
