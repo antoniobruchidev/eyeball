@@ -53,3 +53,82 @@ def test_tester_cannot_read_the_phone_link(eyeball_dir):
             "/api/phone-link", headers={**DASHBOARD, "cookie": "eyeball_remote=" + "U" * 43}
         )
     assert r.status_code == 403
+
+
+OWNER = {**DASHBOARD, "cookie": "eyeball_remote=" + TOKEN}
+
+
+@pytest.fixture
+def local_ips(monkeypatch):
+    """Pin what the machine's own addresses look like."""
+    monkeypatch.setattr(
+        api, "_local_ipv4_addresses", lambda: ["100.64.0.7", "192.168.1.5"], raising=False
+    )
+    monkeypatch.setattr(api.socket, "gethostname", lambda: "devbox")
+
+
+def test_tls_server_read_over_loopback_is_secure(eyeball_dir, local_ips):
+    # In TLS mode the owned window reads the dashboard over plain http on
+    # 127.0.0.1, while every host handed to the phone only speaks https.
+    app = api.create_app(
+        eyeball_dir,
+        remote_token=TOKEN,
+        live_ports=(7400, 7401),
+        tls_cert="/x/devbox.tail1.ts.net.crt",
+        terminal=True,
+        bind_host="0.0.0.0",
+        allowed_hosts=["devbox.tail1.ts.net"],
+    )
+    with TestClient(app, base_url=LOOPBACK_URL) as c:
+        body = c.get("/api/phone-link", headers=OWNER).json()
+    assert body["secure"] is True
+    assert body["hosts"][0] == "devbox.tail1.ts.net"
+
+
+def test_terminal_app_offers_only_hosts_the_guard_accepts(eyeball_dir, local_ips):
+    app = api.create_app(
+        eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401),
+        terminal=True, bind_host="0.0.0.0",
+    )
+    with TestClient(app, base_url=LOOPBACK_URL) as c:
+        body = c.get("/api/phone-link", headers=OWNER).json()
+    assert "devbox" not in body["hosts"]
+    assert "100.64.0.7" in body["hosts"]
+    with TestClient(app, base_url=LOOPBACK_URL) as c:
+        for h in body["hosts"]:
+            assert c.get("/api/config", headers={**OWNER, "host": f"{h}:7400"}).status_code != 421
+
+
+def test_terminal_app_keeps_an_allowed_request_host_first(eyeball_dir, local_ips):
+    app = api.create_app(
+        eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401),
+        terminal=True, bind_host="0.0.0.0", allowed_hosts=["box.ts.net"],
+    )
+    with TestClient(app, base_url="http://box.ts.net:7400") as c:
+        body = c.get("/api/phone-link", headers=OWNER).json()
+    assert body["hosts"][0] == "box.ts.net"
+    assert "devbox" not in body["hosts"]
+
+
+def test_wildcard_address_is_never_offered(eyeball_dir, local_ips):
+    app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
+    with TestClient(app, base_url="http://0.0.0.0:7400") as c:
+        body = c.get("/api/phone-link", headers=OWNER).json()
+    assert "0.0.0.0" not in body["hosts"] and "::" not in body["hosts"]
+    # without a guard, today's behaviour: the machine name is still offered
+    assert "devbox" in body["hosts"] and "192.168.1.5" in body["hosts"]
+
+
+def test_cert_name_without_crt_suffix_is_skipped(eyeball_dir, local_ips):
+    app = api.create_app(
+        eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401), tls_cert="/x/server.pem"
+    )
+    with TestClient(app, base_url=LOOPBACK_URL) as c:
+        body = c.get("/api/phone-link", headers=OWNER).json()
+    assert "server.pem" not in body["hosts"]
+
+
+def test_local_ipv4_addresses_skip_loopback_and_link_local():
+    for a in api._local_ipv4_addresses():
+        ip = api.ipaddress.ip_address(a)
+        assert ip.version == 4 and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)

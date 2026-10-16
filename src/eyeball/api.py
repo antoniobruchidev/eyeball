@@ -371,6 +371,50 @@ def _host_is_allowed(raw: str, allowed: frozenset[str]) -> bool:
     return True
 
 
+def _local_ipv4_addresses() -> list[str]:
+    """This machine's own IPv4 addresses a phone could dial, best first.
+
+    No new dependency: the routing table's choice for an outside address
+    (a UDP connect sends nothing), then whatever the machine's name
+    resolves to. Loopback, link-local and wildcard addresses are dropped.
+    IPv4 only, because the hosts go into a URL unbracketed.
+    """
+    found: list[str] = []
+
+    def keep(address: str) -> None:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return
+        if ip.version != 4 or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+            return
+        if address not in found:
+            found.append(address)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("192.0.2.1", 9))  # TEST-NET-1: routed, never sent to
+        keep(sock.getsockname()[0])
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        infos = []
+    for info in infos:
+        keep(info[4][0])
+    return found
+
+
+def _is_wildcard_name(name: str) -> bool:
+    try:
+        return ipaddress.ip_address(name).is_unspecified
+    except ValueError:
+        return False
+
+
 class _HostGuardMiddleware:
     """Refuse a request whose `Host` is not a name this server answers to.
 
@@ -506,6 +550,7 @@ def create_app(
     allowed_hosts: list[str] | None = None,
     transcriber=None,
     push_sender=None,
+    tls_cert: str | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -525,6 +570,9 @@ def create_app(
             await voice_worker.aclose()
 
     app = FastAPI(title="Eyeball Tracker", lifespan=lifespan)
+    # What the Host guard accepts, or None when no guard is installed. The
+    # phone link offers only names in it, so it never hands out a 421.
+    guard_allowed: frozenset[str] | None = None
     if terminal:
         # Only with the terminal on, and the reason is the same one that
         # makes this finding critical rather than theoretical: rebinding
@@ -537,17 +585,17 @@ def create_app(
         # Added first, so it ends up innermost and its refusals still exit
         # through _NosniffMiddleware. See RemoteAuthMiddleware below for
         # the same reasoning at length.
-        app.add_middleware(
-            _HostGuardMiddleware,
-            allowed=LOOPBACK_HOST_NAMES
+        guard_allowed = (
+            LOOPBACK_HOST_NAMES
             | ({_host_name(bind_host or "")} - {""})
             # Same normalisation as `bind_host` above, run through the
             # same helper — a name here matches with or without a port
             # suffix for the same reason the bound host already does.
             # Validated at the CLI layer (`cmd_serve`): no wildcards, no
             # empty strings reach here.
-            | {_host_name(h) for h in (allowed_hosts or ())},
+            | {_host_name(h) for h in (allowed_hosts or ())}
         )
+        app.add_middleware(_HostGuardMiddleware, allowed=guard_allowed)
     if remote_token is not None:
         # Innermost lock: added *before* _NosniffMiddleware so it ends up
         # wrapped BY it, not wrapping it. RemoteAuthMiddleware's refusal
@@ -795,25 +843,54 @@ def create_app(
                 },
                 status_code=409,
             )
+        # TLS is a property of how serve is bound, not of this request: in
+        # TLS mode the owned window reads us over plain http on 127.0.0.1
+        # while every host handed to the phone only speaks https. cmd_serve
+        # passes the certificate (flag or config); config is the fallback
+        # for an app built without it.
+        cert = tls_cert
+        if cert is None:
+            server = config.load_server(eyeball_dir)
+            if server.get("tls_cert") and server.get("tls_key"):
+                cert = server["tls_cert"]
+        tls = cert is not None
         hosts: list[str] = []
 
         def add(name: str) -> None:
-            if name and name not in hosts:
-                hosts.append(name)
+            if not name or name in hosts:
+                return
+            if _is_loopback_name(name) or _is_wildcard_name(name):
+                return
+            if guard_allowed is not None and not _host_is_allowed(name, guard_allowed):
+                return
+            hosts.append(name)
 
-        asked = _host_name(request.headers.get("host", ""))
-        if asked and not _is_loopback_name(asked):
-            add(asked)
-        cert = config.load_server(eyeball_dir).get("tls_cert")
-        if cert:
+        add(_host_name(request.headers.get("host", "")))
+        if tls:
             cert_name = Path(cert).name
-            add(cert_name[: -len(".crt")] if cert_name.endswith(".crt") else cert_name)
+            # A Tailscale certificate is named after the host it covers;
+            # any other filename says nothing about a name, so skip it.
+            if cert_name.endswith(".crt"):
+                add(cert_name[: -len(".crt")])
+        for name in allowed_hosts or ():
+            add(_host_name(name))
         add(socket.gethostname())
+        if not tls:
+            # IP literals pass the Host guard, so there is a working
+            # default even when the dashboard is read over loopback. Not in
+            # TLS mode: no certificate covers an address.
+            bound = _host_name(bind_host or "")
+            try:
+                specific = not ipaddress.ip_address(bound).is_unspecified
+            except ValueError:
+                specific = False
+            for address in [bound] if specific else _local_ipv4_addresses():
+                add(address)
         port = live_ports[0] if live_ports is not None else config.load(eyeball_dir)["port"]
         return {
             "hosts": hosts,
             "port": port,
-            "secure": request.url.scheme == "https",
+            "secure": request.url.scheme == "https" or tls,
             "token": remote_token,
         }
 

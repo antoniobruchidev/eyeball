@@ -12,7 +12,7 @@ import urllib.request
 
 import pytest
 
-from eyeball import cli, config, remoteauth, store
+from eyeball import api, cli, config, remoteauth, store
 
 
 def _args(**overrides):
@@ -246,3 +246,21 @@ def test_the_printed_urls_are_https_in_tls_mode_and_http_otherwise():
         "Eyeball dashboard on http://127.0.0.1:7317",
         "Previews served on   http://127.0.0.1:7318",
     ]
+
+
+def test_phone_link_read_over_loopback_says_secure_with_the_tls_flag(tmp_path):
+    # The certificate came from --tls-cert, not config.json, and the
+    # dashboard is read over the plain loopback listener: the hosts handed
+    # to the phone only speak https all the same.
+    proc, address, port, preview_port, cert, d = _start_tls_serve(tmp_path)
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/phone-link",
+            headers={api.DASHBOARD_HEADER: "1"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as r:
+            body = json.loads(r.read())
+        assert body["secure"] is True
+    finally:
+        proc.terminate()
+        proc.communicate(timeout=40)

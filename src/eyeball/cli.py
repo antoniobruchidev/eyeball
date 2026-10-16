@@ -831,6 +831,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # --terminal on. See api._HostGuardMiddleware.
         bind_host=args.host,
         allowed_hosts=allowed_hosts,
+        # The phone link says https whenever serve does, even to a page
+        # read over the plain loopback listener.
+        tls_cert=tls[0] if tls else None,
     )
     preview_asgi = preview_app.create_preview_app(
         eyeball_dir,
