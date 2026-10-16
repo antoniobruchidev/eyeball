@@ -3,17 +3,21 @@ import { AppState } from 'react-native';
 import { getConfig, identityOf, listTasks } from './api';
 import { startPolling } from './polling';
 import { isCurrent, pollFailure, summarize, type PollResult, type ServerSummary } from './serverStatus';
-import { adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, saveServers, upsertServer, type Server } from './servers';
+import {
+  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertServer,
+  type Server,
+} from './servers';
 import type { Connection } from './types';
 
+/** Tabs, summaries, `select` and `remove` go by `serverKey`: the id, or host:port while a migrated entry has none. */
 interface ServersState {
   ready: boolean;
   servers: Server[];
   selected: Server | null;
   summaries: Record<string, ServerSummary>;
-  select(id: string): void;
+  select(key: string): void;
   add(s: Server & { id: string }): Promise<void>;
-  remove(id: string): Promise<void>;
+  remove(key: string): Promise<void>;
   /** The selected server's own poll, from QueueProvider; dropped unless `conn` is still a listed server's. */
   report(conn: Connection, result: PollResult): void;
   /** A config read for `conn`: a migrated (id-less) entry takes the server's identity from it. */
@@ -25,14 +29,19 @@ const POLL_MS = 5000;
 const ServersContext = createContext<ServersState | null>(null);
 
 /** Cleanup owed to a server once it leaves the list. */
-async function afterRemoval(removed: Server & { id: string }): Promise<void> {
-  await forgetPrefs(removed.id);
+async function afterRemoval(removed: Server): Promise<void> {
+  if (removed.id !== null) await forgetPrefs(removed.id);
+}
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _dropped, ...rest } = record;
+  return rest;
 }
 
 export function ServersProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [servers, setServers] = useState<Server[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [summaries, setSummaries] = useState<Record<string, ServerSummary>>({});
   // Refs mirror the state for async callbacks, which must see the list as it is now.
   const listRef = useRef<Server[]>([]);
@@ -45,7 +54,9 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const commit = useCallback((next: Server[]) => {
     listRef.current = next;
     setServers(next);
-    const write = saving.current.then(() => saveServers(next)).catch(() => {});
+    const write = saving.current
+      .then(() => saveServers(next))
+      .catch((e) => console.warn('eyeball: could not save the server list', e));
     saving.current = write;
     return write;
   }, []);
@@ -59,13 +70,13 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const selected = useMemo(
-    () => servers.find((s) => s.id !== null && s.id === selectedId) ?? servers[0] ?? null,
-    [servers, selectedId],
+    () => servers.find((s) => serverKey(s) === selectedKey) ?? servers[0] ?? null,
+    [servers, selectedKey],
   );
   selectedRef.current = selected;
 
-  const setSummary = useCallback((id: string, result: PollResult) => {
-    setSummaries((prev) => ({ ...prev, [id]: summarize(prev[id], result) }));
+  const setSummary = useCallback((key: string, result: PollResult) => {
+    setSummaries((prev) => ({ ...prev, [key]: summarize(prev[key], result) }));
   }, []);
 
   const identify = useCallback((conn: Connection, config: unknown) => {
@@ -78,28 +89,29 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       await migratePrefs(conn, identity.id).catch(() => {});
       const next = adoptIdentity(listRef.current, conn, identity.id, identity.project);
       if (next === listRef.current) return;
-      if (selectedRef.current === entry) setSelectedId(identity.id);
+      if (selectedRef.current === entry) setSelectedKey(identity.id);
+      setSummaries((prev) => without(prev, serverKey(entry)));
       await commit(next);
     })();
   }, [commit]);
 
   const report = useCallback((conn: Connection, result: PollResult) => {
     const entry = listRef.current.find((s) => s.conn === conn);
-    if (entry?.id) setSummary(entry.id, result);
+    if (entry) setSummary(serverKey(entry), result);
   }, [setSummary]);
 
-  // The other tabs: their task count, or their identity while a migrated entry has none.
+  // The other tabs: their task count, and their identity while a migrated entry has none.
   useEffect(() => {
     if (!ready) return;
     const pollOne = async (s: Server) => {
-      const key = s.id ?? `${s.conn.host}:${s.conn.port}`;
+      const key = serverKey(s);
       if (polling.current.has(key)) return;
       polling.current.add(key);
       const started = generation.current;
       try {
         if (s.id === null) {
-          identify(s.conn, await getConfig(s.conn));
-          return;
+          // A server too old to say who it is stays a host:port tab.
+          await getConfig(s.conn).then((c) => identify(s.conn, c), () => {});
         }
         let result: PollResult;
         try {
@@ -107,9 +119,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         } catch (e) {
           result = pollFailure(e);
         }
-        if (isCurrent(started, listRef.current, s.id, generation.current)) setSummary(s.id, result);
-      } catch {
-        // An unreachable migrated entry is asked again on the next tick.
+        if (isCurrent(started, listRef.current, key, generation.current)) setSummary(key, result);
       } finally {
         polling.current.delete(key);
       }
@@ -121,27 +131,28 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     return startPolling(tick, POLL_MS, AppState);
   }, [ready, identify, setSummary]);
 
-  const select = useCallback((id: string) => setSelectedId(id), []);
+  const select = useCallback((key: string) => setSelectedKey(key), []);
 
   const add = useCallback(async (s: Server & { id: string }) => {
     generation.current += 1;
-    setSummaries((prev) => {
-      const { [s.id]: _dropped, ...rest } = prev;
-      return rest;
-    });
+    // The migrated entry this one replaces, if any, hands over its prefs.
+    const replaced = listRef.current.find((e) => e.id === null && sameAddress(e.conn, s.conn));
+    if (replaced) {
+      await migratePrefs(replaced.conn, s.id).catch(() => {});
+      setSummaries((prev) => without(prev, serverKey(replaced)));
+    }
+    setSummaries((prev) => without(prev, s.id));
     await commit(upsertServer(listRef.current, s));
   }, [commit]);
 
-  const remove = useCallback(async (id: string) => {
-    const removed = listRef.current.find((s) => s.id === id);
+  const remove = useCallback(async (key: string) => {
+    const removed = listRef.current.find((s) => serverKey(s) === key);
     if (!removed) return;
     generation.current += 1;
-    setSummaries((prev) => {
-      const { [id]: _dropped, ...rest } = prev;
-      return rest;
-    });
-    await commit(removeServer(listRef.current, id));
-    await afterRemoval({ ...removed, id }).catch(() => {});
+    setSummaries((prev) => without(prev, key));
+    setSelectedKey((k) => (k === key ? null : k));
+    await commit(removeServer(listRef.current, key));
+    await afterRemoval(removed).catch(() => {});
   }, [commit]);
 
   const value = useMemo(

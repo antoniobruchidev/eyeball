@@ -45,25 +45,43 @@ export async function loadServers(): Promise<Server[]> {
   }
 }
 
-export function upsertServer(list: Server[], s: Server & { id: string }): Server[] {
-  return list.some((e) => e.id === s.id)
-    ? list.map((e) => (e.id === s.id ? { id: s.id, project: s.project, conn: s.conn } : e))
-    : [...list, s];
+/** A tab's identity: the server id, or host:port while a migrated entry has none. */
+export function serverKey(s: Server): string {
+  return s.id ?? `${s.conn.host}:${s.conn.port}`;
 }
 
-export function removeServer(list: Server[], id: string): Server[] {
-  return list.filter((e) => e.id !== id);
+export function sameAddress(a: Connection, b: Connection): boolean {
+  return a.host === b.host && a.port === b.port;
+}
+
+/** Adds or updates the entry with `s.id`. An id-less entry at the same
+ * address is the same server under its migrated name: it is replaced. */
+export function upsertServer(list: Server[], s: Server & { id: string }): Server[] {
+  const entry = { id: s.id, project: s.project, conn: s.conn };
+  const stale = (e: Server) => e.id === null && sameAddress(e.conn, s.conn);
+  if (list.some((e) => e.id === s.id)) {
+    return list.filter((e) => !stale(e)).map((e) => (e.id === s.id ? entry : e));
+  }
+  const idx = list.findIndex(stale);
+  if (idx < 0) return [...list, entry];
+  return list.map((e, i) => (i === idx ? entry : e)).filter((e, i) => i === idx || !stale(e));
+}
+
+/** Drops the entry whose `serverKey` is `key`. */
+export function removeServer(list: Server[], key: string): Server[] {
+  return list.filter((e) => serverKey(e) !== key);
 }
 
 /** Fills the migrated (id-less) entry for `conn`; if another entry already
- * has that id, the two become one, keeping the fresher connection. */
+ * has that id, the two become one, keeping that entry's connection: it was
+ * added after the migration, so it is the fresher one. */
 export function adoptIdentity(list: Server[], conn: Connection, id: string, project: string): Server[] {
-  const idx = list.findIndex((e) => e.id === null && e.conn.host === conn.host && e.conn.port === conn.port);
+  const idx = list.findIndex((e) => e.id === null && sameAddress(e.conn, conn));
   if (idx < 0) return list;
   const existing = list.findIndex((e) => e.id === id);
   if (existing < 0) return list.map((e, i) => (i === idx ? { id, project, conn: list[idx].conn } : e));
   return list
-    .map((e, i) => (i === existing ? { id, project, conn: list[idx].conn } : e))
+    .map((e, i) => (i === existing ? { id, project, conn: e.conn } : e))
     .filter((_, i) => i !== idx);
 }
 

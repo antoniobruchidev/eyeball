@@ -20,10 +20,12 @@ export default function ConnectScreen() {
   const colors = useColors();
   const { conn } = useQueue();
   const { add, select } = useServers();
-  const { reason } = useLocalSearchParams<{ reason?: string }>();
-  const [host, setHost] = useState(conn?.host ?? '');
-  const [port, setPort] = useState(String(conn?.port ?? DEFAULT_PORT));
-  const [token, setToken] = useState(conn?.token ?? '');
+  const { reason, mode } = useLocalSearchParams<{ reason?: string; mode?: string }>();
+  // mode=add is a new server: nothing to prefill from the selected one.
+  const prefill = mode === 'add' ? null : conn;
+  const [host, setHost] = useState(prefill?.host ?? '');
+  const [port, setPort] = useState(String(prefill?.port ?? DEFAULT_PORT));
+  const [token, setToken] = useState(prefill?.token ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(
     reason === 'rejected' ? 'Token rejected — re-enter it' : null,

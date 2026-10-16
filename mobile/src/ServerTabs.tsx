@@ -1,36 +1,36 @@
+import { router } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useServers } from './ServersContext';
-import type { Server } from './servers';
+import { serverKey } from './servers';
 import { useColors } from './theme';
 
-/** One tab per repo: tap to switch, long-press to remove. */
+/** One tab per repo: tap to switch, long-press to remove; + adds a server. */
 export function ServerTabs() {
   const colors = useColors();
   const { servers, selected, summaries, select, remove } = useServers();
 
-  const confirmRemove = (s: Server, label: string) => {
-    const id = s.id;
-    if (id === null) return;
+  const confirmRemove = (key: string, label: string) => {
     Alert.alert(`Remove ${label}`, 'Its checks stop showing on this phone.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => void remove(id) },
+      { text: 'Remove', style: 'destructive', onPress: () => void remove(key) },
     ]);
   };
 
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bar} contentContainerStyle={styles.row}>
       {servers.map((s) => {
+        const key = serverKey(s);
         const label = s.project ?? s.conn.host;
         const on = s === selected;
-        const summary = s.id ? summaries[s.id] : undefined;
+        const summary = summaries[key];
         const offline = summary?.status === 'offline';
         const rejected = summary?.status === 'rejected';
         const badge = summary?.status === 'ok' ? summary.pending + summary.inbox : 0;
         return (
           <Pressable
-            key={s.id ?? `${s.conn.host}:${s.conn.port}`}
-            onPress={() => { if (s.id) select(s.id); }}
-            onLongPress={() => confirmRemove(s, label)}
+            key={key}
+            onPress={() => select(key)}
+            onLongPress={() => confirmRemove(key, label)}
             accessibilityRole="tab"
             accessibilityState={{ selected: on }}
             accessibilityHint={offline ? 'offline' : rejected ? 'token rejected' : undefined}
@@ -50,6 +50,15 @@ export function ServerTabs() {
           </Pressable>
         );
       })}
+      <Pressable
+        onPress={() => router.push({ pathname: '/connect', params: { mode: 'add' } })}
+        accessibilityRole="button"
+        accessibilityLabel="Add a server"
+        hitSlop={8}
+        style={[styles.tab, { borderColor: colors.border }]}
+      >
+        <Text style={{ color: colors.muted, fontSize: 14 }}>+</Text>
+      </Pressable>
     </ScrollView>
   );
 }

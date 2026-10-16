@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import {
   loadServers, saveServers, upsertServer, removeServer, adoptIdentity,
-  prefKey, migratePrefs, forgetPrefs,
+  prefKey, migratePrefs, forgetPrefs, serverKey,
 } from './servers';
 import { pickKey } from './roles';
 
@@ -74,14 +74,47 @@ describe('list edits', () => {
     const next = adoptIdentity([{ id: null, project: null, conn }], conn, ID_A, 'proj');
     expect(next).toEqual([{ id: ID_A, project: 'proj', conn }]);
   });
-  it('adoptIdentity merges a migrated entry into an existing one with that id', () => {
-    const fresh = { ...conn, host: '10.0.0.7', token: 'fresh' };
+  it('adoptIdentity merges a migrated entry into an existing one with that id, keeping the newer connection', () => {
+    // The entry with an id was added after the migration, so its connection is the fresher one.
+    const legacy = { ...conn, host: '10.0.0.7', token: 'old' };
     const next = adoptIdentity(
-      [{ id: ID_A, project: 'old', conn }, { id: null, project: null, conn: fresh }],
-      fresh, ID_A, 'proj',
+      [{ id: ID_A, project: 'old', conn }, { id: null, project: null, conn: legacy }],
+      legacy, ID_A, 'proj',
     );
     expect(next).toHaveLength(1);
-    expect(next[0]).toEqual({ id: ID_A, project: 'proj', conn: fresh });
+    expect(next[0]).toEqual({ id: ID_A, project: 'proj', conn });
+  });
+  it('upsertServer replaces the id-less entry at the same host and port, with the new connection', () => {
+    const legacy = { ...conn, token: 'rotated-away' };
+    const other = { ...conn, host: '10.0.0.3' };
+    const next = upsertServer(
+      [{ id: null, project: null, conn: legacy }, { id: ID_B, project: 'q', conn: other }],
+      { id: ID_A, project: 'p', conn: { ...conn, token: 'new' } },
+    );
+    expect(next).toEqual([
+      { id: ID_A, project: 'p', conn: { ...conn, token: 'new' } },
+      { id: ID_B, project: 'q', conn: other },
+    ]);
+  });
+  it('upsertServer with a known id also drops an id-less entry at the same host and port', () => {
+    const next = upsertServer(
+      [{ id: ID_A, project: 'p', conn: { ...conn, host: '10.0.0.9' } }, { id: null, project: null, conn }],
+      { id: ID_A, project: 'p', conn },
+    );
+    expect(next).toEqual([{ id: ID_A, project: 'p', conn }]);
+  });
+  it('upsertServer leaves an id-less entry at another address alone', () => {
+    const other = { ...conn, host: '10.0.0.3' };
+    const next = upsertServer([{ id: null, project: null, conn: other }], { id: ID_A, project: 'p', conn });
+    expect(next.map((s) => s.id)).toEqual([null, ID_A]);
+  });
+  it('serverKey is the id, or host:port while the id is unknown', () => {
+    expect(serverKey({ id: ID_A, project: 'p', conn })).toBe(ID_A);
+    expect(serverKey({ id: null, project: null, conn })).toBe('10.0.0.2:7317');
+  });
+  it('removeServer drops an id-less entry by its key', () => {
+    const next = removeServer([{ id: null, project: null, conn }, { id: ID_B, project: 'q', conn }], '10.0.0.2:7317');
+    expect(next.map((s) => s.id)).toEqual([ID_B]);
   });
 });
 

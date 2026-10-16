@@ -1,5 +1,5 @@
 import { isApiError } from './api';
-import type { Server } from './servers';
+import { serverKey, type Server } from './servers';
 
 export type ServerStatus = 'ok' | 'offline' | 'rejected';
 
@@ -24,9 +24,10 @@ export function summarize(prev: ServerSummary | undefined, result: PollResult): 
   return { status: 'offline', pending: 0, inbox };
 }
 
-/** A poll's answer counts only while its server is still listed and the list
- * has not been removed from or added to since the poll started (`started` vs
- * `now`): otherwise a removed tab, or an old token's 401, would come back. */
+/** A poll's answer counts only while its server (`id` is its `serverKey`) is
+ * still listed and the list has not been removed from or added to since the
+ * poll started (`started` vs `now`): otherwise a removed tab, or an old
+ * token's 401, would come back. */
 export function isCurrent(started: number, servers: Server[], id: string, now: number): boolean {
-  return started === now && servers.some((s) => s.id === id);
+  return started === now && servers.some((s) => serverKey(s) === id);
 }

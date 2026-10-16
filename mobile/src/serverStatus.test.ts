@@ -56,6 +56,11 @@ describe('isCurrent', () => {
     const readded = upsertServer(removeServer(list, ID_A), { id: ID_A, project: 'alpha', conn: { ...conn, token: 'new' } });
     expect(isCurrent(started, readded, ID_A, started + 2)).toBe(false);
   });
+  it('keeps a poll for an id-less entry by its host:port key, and drops it once removed', () => {
+    const withLegacy: Server[] = [...list, { id: null, project: null, conn: { ...conn, host: '10.0.0.4' } }];
+    expect(isCurrent(5, withLegacy, '10.0.0.4:7317', 5)).toBe(true);
+    expect(isCurrent(5, removeServer(withLegacy, '10.0.0.4:7317'), '10.0.0.4:7317', 6)).toBe(false);
+  });
   it('discards a poll for a server that was never listed', () => {
     expect(isCurrent(5, list, 'cccccccccccccccc', 5)).toBe(false);
   });
