@@ -57,6 +57,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const polling = useRef(new Set<string>());
   // Per launch: servers whose config has been read, and owner servers asked to buzz this device.
   const configRead = useRef(new Set<string>());
+  // Servers whose config read failed: not read again until they answer a poll, so an offline tab costs one request.
+  const configFailed = useRef(new Set<string>());
   const pushRegistered = useRef(new Set<string>());
 
   const commit = useCallback((next: Server[]) => {
@@ -129,17 +131,18 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       polling.current.add(key);
       const started = generation.current;
       try {
-        if (s.id === null || !configRead.current.has(key)) {
+        if ((s.id === null || !configRead.current.has(key)) && !configFailed.current.has(key)) {
           // A server too old to say who it is stays a host:port tab; the others
           // are read once a launch, so an owner server registers for buzzes.
           await getConfig(s.conn).then((c) => {
             configRead.current.add(key);
             identify(s.conn, c);
-          }, () => {});
+          }, () => { configFailed.current.add(key); });
         }
         let result: PollResult;
         try {
           result = { ok: true, pending: (await listTasks(s.conn)).tasks.length };
+          configFailed.current.delete(key);
         } catch (e) {
           result = pollFailure(e);
         }
@@ -176,6 +179,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     setSummaries((prev) => without(prev, key));
     setSelectedKey((k) => (k === key ? null : k));
     configRead.current.delete(key);
+    configFailed.current.delete(key);
     if (removed.id !== null) pushRegistered.current.delete(removed.id);
     await commit(removeServer(listRef.current, key));
     await afterRemoval(removed).catch(() => {});

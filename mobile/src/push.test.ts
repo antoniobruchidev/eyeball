@@ -147,3 +147,43 @@ describe('quietForeground', () => {
     });
   });
 });
+
+describe('startRoute', () => {
+  const { startRoute } = freshPush();
+  it('opens the queue, or Connect with no servers, when no tap started the app', () => {
+    expect(startRoute(undefined, servers)).toBe('/queue');
+    expect(startRoute(undefined, [])).toBe('/connect');
+  });
+  it('opens the catch-up screen a cold-start tap names', () => {
+    expect(startRoute({ server: ID_A, kind: 'reply' }, servers)).toBe(`/inbox?server=${ID_A}`);
+    expect(startRoute({ server: 'ffffffffffffffff' }, servers)).toBe('/inbox');
+  });
+  it('falls back to the queue for a tap that is not a buzz', () => {
+    expect(startRoute({ foo: 1 }, servers)).toBe('/queue');
+    expect(startRoute(null, servers)).toBe('/queue');
+  });
+  it('sends a tap to Connect when there are no servers', () => {
+    expect(startRoute({ server: ID_A }, [])).toBe('/connect');
+  });
+});
+
+describe('claimTap', () => {
+  it('claims each response once', () => {
+    const { claimTap } = freshPush();
+    const r = { notification: { request: { identifier: 'n1' } } };
+    expect(claimTap(r)).toBe(true);
+    expect(claimTap(r)).toBe(false);
+    expect(claimTap({ notification: { request: { identifier: 'n2' } } })).toBe(true);
+  });
+});
+
+describe('getPushToken retries', () => {
+  it('retries after a failed token fetch, but not after a refusal', async () => {
+    N.getPermissionsAsync.mockResolvedValue(granted('granted'));
+    N.getExpoPushTokenAsync.mockRejectedValueOnce(new Error('network'));
+    const { getPushToken } = freshPush();
+    expect(await getPushToken()).toBeNull();
+    expect(await getPushToken()).toBe('ExponentPushToken[abc]');
+    expect(N.getExpoPushTokenAsync).toHaveBeenCalledTimes(2);
+  });
+});

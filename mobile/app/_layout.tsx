@@ -5,36 +5,26 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
 import { Dimensions } from 'react-native';
 import { isPhone } from '@/layout';
-import { quietForeground, routeForNotification } from '@/push';
+import { claimTap, quietForeground, routeForNotification } from '@/push';
 import { QueueProvider } from '@/QueueContext';
 import { ServersProvider, useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
 
 quietForeground();
 
-/** A tapped buzz opens the catch-up screen, and only that: nothing starts playing. */
+/** A buzz tapped while the app runs opens the catch-up screen, and only that: nothing starts playing. The cold-start tap is index's. */
 function NotificationTaps() {
   const router = useRouter();
   const { ready, servers } = useServers();
   const serversRef = useRef(servers);
   serversRef.current = servers;
-  // The cold-start tap can also reach the listener; open it once.
-  const handled = useRef(new Set<string>());
-
   useEffect(() => {
     if (!ready) return;
     const open = (response: Notifications.NotificationResponse) => {
-      const id = response.notification.request.identifier;
-      if (handled.current.has(id)) return;
-      handled.current.add(id);
+      if (!claimTap(response)) return;
       const route = routeForNotification(response.notification.request.content.data, serversRef.current);
       if (route) router.push(route);
     };
-    const last = Notifications.getLastNotificationResponse();
-    if (last) {
-      open(last);
-      Notifications.clearLastNotificationResponse();
-    }
     const sub = Notifications.addNotificationResponseReceivedListener(open);
     return () => sub.remove();
   }, [ready, router]);

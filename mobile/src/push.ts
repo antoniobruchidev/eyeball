@@ -28,35 +28,54 @@ export function quietForeground(): void {
   });
 }
 
+/** A tap is acted on once, whether it reaches the start route or the listener first. */
+const claimedTaps = new Set<string>();
+
+/** True the first time a notification response is claimed, false after. */
+export function claimTap(response: { notification: { request: { identifier: string } } }): boolean {
+  const id = response.notification.request.identifier;
+  if (claimedTaps.has(id)) return false;
+  claimedTaps.add(id);
+  return true;
+}
+
+/** Where the app opens: the server a cold-start tap names, else the queue, or Connect with no servers at all. */
+export function startRoute(tapData: unknown | undefined, servers: Server[]): string {
+  if (servers.length === 0) return '/connect';
+  return (tapData !== undefined && routeForNotification(tapData, servers)) || '/queue';
+}
+
+/** Null when permission is refused; throws when the token can't be had (a simulator, no network). */
 async function tokenIfAllowed(ask: boolean): Promise<string | null> {
-  try {
-    // Android shows nothing without a channel, and asks for permission only once one exists.
-    if (Platform.OS === 'android') {
-      await Notifications.setNotificationChannelAsync('default', {
-        name: 'Claude',
-        importance: Notifications.AndroidImportance.HIGH,
-      });
-    }
-    let { granted } = await Notifications.getPermissionsAsync();
-    if (!granted && ask) granted = (await Notifications.requestPermissionsAsync()).granted;
-    if (!granted) return null;
-    const projectId = (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId;
-    return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-  } catch {
-    // A simulator, or no network to reach Expo: no buzzes this launch.
-    return null;
+  // Android shows nothing without a channel, and asks for permission only once one exists.
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'Claude',
+      importance: Notifications.AndroidImportance.HIGH,
+    });
   }
+  let { granted } = await Notifications.getPermissionsAsync();
+  if (!granted && ask) granted = (await Notifications.requestPermissionsAsync()).granted;
+  if (!granted) return null;
+  const projectId = (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId;
+  return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
 }
 
 let pushToken: Promise<string | null> | null = null;
 
-/** This device's Expo push token, worked out once per launch (asking permission at most once); null when refused or unavailable. */
+/**
+ * This device's Expo push token, worked out once per launch (asking permission at most once).
+ * Null when refused, which holds for the launch; null when unavailable, which a later call retries.
+ */
 export function getPushToken(): Promise<string | null> {
-  pushToken ??= tokenIfAllowed(true);
+  pushToken ??= tokenIfAllowed(true).catch(() => {
+    pushToken = null;
+    return null;
+  });
   return pushToken;
 }
 
 /** The token without ever asking for permission: for unregistering, which must not prompt. */
 export function knownPushToken(): Promise<string | null> {
-  return pushToken ?? tokenIfAllowed(false);
+  return pushToken ?? tokenIfAllowed(false).catch(() => null);
 }
