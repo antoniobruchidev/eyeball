@@ -113,6 +113,14 @@ export async function getConfig(conn: Connection): Promise<unknown> {
   return parse<unknown>(res);
 }
 
+/** Which repo a server serves; null from a server too old to say. */
+export function identityOf(config: unknown): { id: string; project: string } | null {
+  const c = config as { server_id?: unknown; project?: unknown } | null;
+  return typeof c?.server_id === 'string' && typeof c?.project === 'string'
+    ? { id: c.server_id, project: c.project }
+    : null;
+}
+
 /** The restricted roles are the tester and the probe; an older server sends no role, and that was always the owner's token. */
 export function roleOf(config: unknown): Role {
   const role = (config as { role?: unknown } | null)?.role;

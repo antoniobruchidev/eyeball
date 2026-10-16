@@ -1,0 +1,68 @@
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useServers } from './ServersContext';
+import type { Server } from './servers';
+import { useColors } from './theme';
+
+/** One tab per repo: tap to switch, long-press to remove. */
+export function ServerTabs() {
+  const colors = useColors();
+  const { servers, selected, summaries, select, remove } = useServers();
+
+  const confirmRemove = (s: Server, label: string) => {
+    const id = s.id;
+    if (id === null) return;
+    Alert.alert(`Remove ${label}`, 'Its checks stop showing on this phone.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => void remove(id) },
+    ]);
+  };
+
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.bar} contentContainerStyle={styles.row}>
+      {servers.map((s) => {
+        const label = s.project ?? s.conn.host;
+        const on = s === selected;
+        const summary = s.id ? summaries[s.id] : undefined;
+        const offline = summary?.status === 'offline';
+        const rejected = summary?.status === 'rejected';
+        const badge = summary?.status === 'ok' ? summary.pending + summary.inbox : 0;
+        return (
+          <Pressable
+            key={s.id ?? `${s.conn.host}:${s.conn.port}`}
+            onPress={() => { if (s.id) select(s.id); }}
+            onLongPress={() => confirmRemove(s, label)}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            accessibilityHint={offline ? 'offline' : rejected ? 'token rejected' : undefined}
+            style={[
+              styles.tab,
+              { borderColor: on ? colors.text : colors.border, backgroundColor: on ? colors.card : 'transparent' },
+              offline && styles.offline,
+            ]}
+          >
+            <View style={styles.line}>
+              <Text style={{ color: colors.text, fontSize: 14 }} numberOfLines={1}>{label}</Text>
+              {badge > 0 && (
+                <Text style={[styles.badge, { color: colors.onAccent, backgroundColor: colors.fail }]}>{badge}</Text>
+              )}
+            </View>
+            {rejected && <Text style={[styles.note, { color: colors.error }]}>token rejected</Text>}
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  bar: { flexGrow: 0 },
+  row: { gap: 8, paddingHorizontal: 16, paddingTop: 10, alignItems: 'center' },
+  tab: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6, maxWidth: 220 },
+  offline: { opacity: 0.45 },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  badge: {
+    fontSize: 11, fontWeight: '700', minWidth: 18, textAlign: 'center',
+    borderRadius: 9, paddingHorizontal: 5, overflow: 'hidden', fontVariant: ['tabular-nums'],
+  },
+  note: { fontSize: 11, marginTop: 1 },
+});

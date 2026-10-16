@@ -10,14 +10,16 @@ import {
   Text,
   TextInput,
 } from 'react-native';
-import { connect, describeError, isApiError } from '@/api';
+import { connect, describeError, getConfig, identityOf, isApiError } from '@/api';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
 import { useQueue } from '@/QueueContext';
+import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
 
 export default function ConnectScreen() {
   const colors = useColors();
-  const { conn, adopt } = useQueue();
+  const { conn } = useQueue();
+  const { add, select } = useServers();
   const { reason } = useLocalSearchParams<{ reason?: string }>();
   const [host, setHost] = useState(conn?.host ?? '');
   const [port, setPort] = useState(String(conn?.port ?? DEFAULT_PORT));
@@ -37,7 +39,13 @@ export default function ConnectScreen() {
     setError(null);
     try {
       const result = await connect(parsed.conn);
-      await adopt(result.conn, result.list);
+      const identity = identityOf(await getConfig(result.conn));
+      if (!identity) {
+        setError('Update eyeball on the computer: this server does not say which repo it serves');
+        return;
+      }
+      await add({ ...identity, conn: result.conn });
+      select(identity.id);
       if (router.canGoBack()) router.back();
       else router.replace('/queue');
     } catch (e) {

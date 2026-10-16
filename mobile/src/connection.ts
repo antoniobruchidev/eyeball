@@ -1,4 +1,3 @@
-import * as SecureStore from 'expo-secure-store';
 import type { Connection } from './types';
 
 export const DEFAULT_PORT = 7317;
@@ -45,18 +44,4 @@ export function validConnection(c: any): Connection | null {
     return { host: c.host, port: c.port, token: c.token, ...(typeof c.secure === 'boolean' ? { secure: c.secure } : {}) };
   }
   return null;
-}
-
-export async function loadConnection(): Promise<Connection | null> {
-  try {
-    const raw = await SecureStore.getItemAsync(LEGACY_KEY);
-    if (!raw) return null;
-    return validConnection(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
-export async function saveConnection(conn: Connection): Promise<void> {
-  await SecureStore.setItemAsync(LEGACY_KEY, JSON.stringify(conn));
 }

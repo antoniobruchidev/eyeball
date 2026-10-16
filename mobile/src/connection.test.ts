@@ -1,14 +1,4 @@
-import { DEFAULT_PORT, loadConnection, parseConnection, saveConnection } from './connection';
-
-jest.mock('expo-secure-store', () => {
-  const store = new Map<string, string>();
-  return {
-    getItemAsync: jest.fn(async (key: string) => store.get(key) ?? null),
-    setItemAsync: jest.fn(async (key: string, value: string) => {
-      store.set(key, value);
-    }),
-  };
-});
+import { DEFAULT_PORT, parseConnection } from './connection';
 
 describe('parseConnection', () => {
   it('accepts a plain IP, port and token', () => {
@@ -60,22 +50,6 @@ describe('parseConnection', () => {
   it('rejects a host with a path or inner spaces', () => {
     expect(parseConnection({ host: '10.0.0.2/x', port: '7317', token: 'abc' })).toEqual({ ok: false, error: 'Host must be an IP address or name' });
     expect(parseConnection({ host: '10.0 .0.2', port: '7317', token: 'abc' })).toEqual({ ok: false, error: 'Host must be an IP address or name' });
-  });
-});
-
-describe('connection storage', () => {
-  it('round-trips a saved connection', async () => {
-    const conn = { host: '10.0.0.2', port: 7317, token: 'abc' };
-    await saveConnection(conn);
-    await expect(loadConnection()).resolves.toEqual(conn);
-  });
-
-  it('returns null for a corrupt stored value', async () => {
-    const SecureStore = jest.requireMock('expo-secure-store');
-    await SecureStore.setItemAsync('eyeball.connection', '{not json');
-    await expect(loadConnection()).resolves.toBeNull();
-    await SecureStore.setItemAsync('eyeball.connection', JSON.stringify({ host: 'x', port: '7317', token: 'y' }));
-    await expect(loadConnection()).resolves.toBeNull();
   });
 });
 

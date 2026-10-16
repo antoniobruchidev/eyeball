@@ -1,8 +1,9 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { describeError, appUrlOf, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, terminalFlagsOf, type AgentSession, type TaskList } from './api';
-import { loadConnection, saveConnection } from './connection';
 import { startPolling } from './polling';
+import { pollFailure } from './serverStatus';
+import { useServers } from './ServersContext';
 import { agentSessions, shouldPollSessions, type TerminalConfig } from './terminalSessions';
 import type { Connection, Role } from './types';
 
@@ -20,7 +21,6 @@ interface QueueState {
   /** Live sessions with a known agent inside; empty unless the owner may use the terminal. */
   agentSessions: AgentSession[];
   refresh: () => Promise<void>;
-  adopt: (conn: Connection, list: TaskList) => Promise<void>;
   markRejected: () => void;
 }
 
@@ -28,9 +28,10 @@ const POLL_MS = 5000;
 
 const QueueContext = createContext<QueueState | null>(null);
 
+/** The queue of the server selected in ServersProvider. */
 export function QueueProvider({ children }: { children: ReactNode }) {
-  const [ready, setReady] = useState(false);
-  const [conn, setConn] = useState<Connection | null>(null);
+  const { ready, selected, report, identify } = useServers();
+  const conn = selected?.conn ?? null;
   const [list, setList] = useState<TaskList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rejected, setRejected] = useState(false);
@@ -40,16 +41,18 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [terminalFlags, setTerminalFlags] = useState({ terminal: false, voice: false });
   const [agentSessionsList, setAgentSessionsState] = useState<AgentSession[]>([]);
   const [terminalCfg, setTerminalCfg] = useState<TerminalConfig | null>(null);
-  const current = useRef<Connection | null>(null);
+  // Updated during render, so a reply landing after a tab switch already sees the new connection.
+  const current = useRef<Connection | null>(conn);
+  current.current = conn;
   const inFlight = useRef(false);
 
+  // Another server's tasks, error or rejection must not show under this one.
   useEffect(() => {
-    loadConnection().then((saved) => {
-      current.current = saved;
-      setConn(saved);
-      setReady(true);
-    });
-  }, []);
+    setList(null);
+    setError(null);
+    setRejected(false);
+    inFlight.current = false;
+  }, [conn]);
 
   const refresh = useCallback(async () => {
     if (!conn || inFlight.current) return;
@@ -60,14 +63,16 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       if (current.current !== conn) return;
       setList(next);
       setError(null);
+      report(conn, { ok: true, pending: next.tasks.length });
     } catch (e) {
       if (current.current !== conn) return;
       if (isApiError(e, 'unauthorized')) setRejected(true);
       else setError(describeError(e));
+      report(conn, pollFailure(e));
     } finally {
-      inFlight.current = false;
+      if (current.current === conn) inFlight.current = false;
     }
-  }, [conn]);
+  }, [conn, report]);
 
   // Polls on every screen, not just the queue: an open check has to notice
   // when a verdict given elsewhere takes it out of the queue.
@@ -91,6 +96,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     getConfig(conn)
       .then((c) => {
         if (live && current.current === conn) {
+          identify(conn, c);
           setRole(roleOf(c));
           setTerminalFlags(terminalFlagsOf(c));
           setTerminalCfg({ conn, role: roleOf(c), flags: terminalFlagsOf(c) });
@@ -100,7 +106,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
     return () => { live = false; };
-  }, [conn]);
+  }, [conn, identify]);
 
   // Only the owner, and only with the terminal and voice on, has anything
   // to poll: the server refuses the sessions list to every other token.
@@ -117,20 +123,14 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     return () => { live = false; stop(); };
   }, [conn, terminalCfg]);
 
-  const adopt = useCallback(async (next: Connection, nextList: TaskList) => {
-    await saveConnection(next);
-    current.current = next;
-    setConn(next);
-    setList(nextList);
-    setError(null);
-    setRejected(false);
-  }, []);
-
-  const markRejected = useCallback(() => setRejected(true), []);
+  const markRejected = useCallback(() => {
+    setRejected(true);
+    if (conn) report(conn, { ok: false, kind: 'unauthorized' });
+  }, [conn, report]);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessions: agentSessionsList, refresh, adopt, markRejected }),
-    [ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessionsList, refresh, adopt, markRejected],
+    () => ({ ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessions: agentSessionsList, refresh, markRejected }),
+    [ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessionsList, refresh, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;

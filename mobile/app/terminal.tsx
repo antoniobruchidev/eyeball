@@ -3,6 +3,7 @@ import { Stack } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useQueue } from '@/QueueContext';
+import { useServers } from '@/ServersContext';
 import TerminalView from '@/TerminalView';
 import { ReplySheet } from '@/ReplySheet';
 import { loadSpeaker, saveSpeaker } from '@/speakerPref';
@@ -61,14 +62,16 @@ function SessionView({ conn, sessionId, speakerOn }: { conn: Connection; session
 export default function TerminalScreen() {
   const colors = useColors();
   const { conn, role, terminalFlags, agentSessions } = useQueue();
+  const serverId = useServers().selected?.id ?? null;
   const [selected, setSelected] = useState<string | null>(null);
   const [speakerOn, setSpeakerOn] = useState(true);
   useEffect(() => {
-    if (!conn) return;
+    setSpeakerOn(true);
+    if (!serverId) return;
     let alive = true;
-    loadSpeaker(conn).then((on) => { if (alive) setSpeakerOn(on); });
+    loadSpeaker(serverId).then((on) => { if (alive) setSpeakerOn(on); });
     return () => { alive = false; };
-  }, [conn]);
+  }, [serverId]);
   const allowed = role === 'owner' && terminalFlags.terminal && terminalFlags.voice;
   useEffect(() => {
     if (!agentSessions.some((s) => s.id === selected)) setSelected(agentSessions[0]?.id ?? null);
@@ -84,7 +87,7 @@ export default function TerminalScreen() {
         title: 'Terminal',
         headerRight: () => (
           <Pressable
-            onPress={() => { const next = !speakerOn; setSpeakerOn(next); void saveSpeaker(conn, next); }}
+            onPress={() => { const next = !speakerOn; setSpeakerOn(next); if (serverId) void saveSpeaker(serverId, next); }}
             accessibilityLabel={speakerOn ? 'Mute replies' : 'Read replies aloud'}
             accessibilityRole="button"
             hitSlop={12}

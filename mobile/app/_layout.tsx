@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { Dimensions } from 'react-native';
 import { isPhone } from '@/layout';
 import { QueueProvider } from '@/QueueContext';
+import { ServersProvider } from '@/ServersContext';
 import { useColors } from '@/theme';
 
 export default function RootLayout() {
@@ -17,21 +18,23 @@ export default function RootLayout() {
   }, []);
   const colors = useColors();
   return (
-    <QueueProvider>
-      <StatusBar style="auto" />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: colors.page },
-          headerTintColor: colors.text,
-          contentStyle: { backgroundColor: colors.page },
-        }}
-      >
-        <Stack.Screen name="index" options={{ headerShown: false }} />
-        <Stack.Screen name="connect" options={{ title: 'Connect' }} />
-        <Stack.Screen name="queue" options={{ title: 'Eyeball' }} />
-        <Stack.Screen name="check/[id]" options={{ title: 'Check' }} />
-        <Stack.Screen name="terminal" options={{ title: 'Terminal' }} />
-      </Stack>
-    </QueueProvider>
+    <ServersProvider>
+      <QueueProvider>
+        <StatusBar style="auto" />
+        <Stack
+          screenOptions={{
+            headerStyle: { backgroundColor: colors.page },
+            headerTintColor: colors.text,
+            contentStyle: { backgroundColor: colors.page },
+          }}
+        >
+          <Stack.Screen name="index" options={{ headerShown: false }} />
+          <Stack.Screen name="connect" options={{ title: 'Connect' }} />
+          <Stack.Screen name="queue" options={{ title: 'Eyeball' }} />
+          <Stack.Screen name="check/[id]" options={{ title: 'Check' }} />
+          <Stack.Screen name="terminal" options={{ title: 'Terminal' }} />
+        </Stack>
+      </QueueProvider>
+    </ServersProvider>
   );
 }

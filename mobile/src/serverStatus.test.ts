@@ -1,0 +1,62 @@
+import { ApiError } from './api';
+import { isCurrent, pollFailure, summarize } from './serverStatus';
+import { removeServer, upsertServer, type Server } from './servers';
+
+const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
+const ID_A = 'aaaaaaaaaaaaaaaa';
+const ID_B = 'bbbbbbbbbbbbbbbb';
+const list: Server[] = [
+  { id: ID_A, project: 'alpha', conn },
+  { id: ID_B, project: 'beta', conn: { ...conn, host: '10.0.0.3' } },
+];
+
+describe('summarize', () => {
+  it('a successful poll is ok with its count', () => {
+    expect(summarize(undefined, { ok: true, pending: 3 })).toEqual({ status: 'ok', pending: 3, inbox: 0 });
+  });
+  it('a 401 is rejected, without a badge', () => {
+    const prev = { status: 'ok' as const, pending: 4, inbox: 0 };
+    expect(summarize(prev, { ok: false, kind: 'unauthorized' })).toEqual({ status: 'rejected', pending: 0, inbox: 0 });
+  });
+  it('a network error is offline with badge 0', () => {
+    const prev = { status: 'ok' as const, pending: 4, inbox: 0 };
+    expect(summarize(prev, { ok: false, kind: 'unreachable' })).toEqual({ status: 'offline', pending: 0, inbox: 0 });
+  });
+  it('a server error keeps what was known, or is offline when nothing was', () => {
+    const prev = { status: 'ok' as const, pending: 4, inbox: 0 };
+    expect(summarize(prev, { ok: false, kind: 'other' })).toBe(prev);
+    expect(summarize(undefined, { ok: false, kind: 'other' })).toEqual({ status: 'offline', pending: 0, inbox: 0 });
+  });
+  it('keeps the inbox count across polls', () => {
+    const prev = { status: 'offline' as const, pending: 0, inbox: 2 };
+    expect(summarize(prev, { ok: true, pending: 1 })).toEqual({ status: 'ok', pending: 1, inbox: 2 });
+  });
+});
+
+describe('pollFailure', () => {
+  it('maps API errors to the kinds summarize reads', () => {
+    expect(pollFailure(new ApiError('unauthorized', 'x'))).toEqual({ ok: false, kind: 'unauthorized' });
+    expect(pollFailure(new ApiError('unreachable', 'x'))).toEqual({ ok: false, kind: 'unreachable' });
+    expect(pollFailure(new ApiError('server', 'x'))).toEqual({ ok: false, kind: 'other' });
+    expect(pollFailure(new Error('x'))).toEqual({ ok: false, kind: 'other' });
+  });
+});
+
+describe('isCurrent', () => {
+  it('keeps a poll whose server is still listed and nothing changed since it started', () => {
+    expect(isCurrent(5, list, ID_A, 5)).toBe(true);
+  });
+  it('discards a poll started before remove(id)', () => {   // Review Focus 4
+    const started = 5;
+    const after = removeServer(list, ID_A);
+    expect(isCurrent(started, after, ID_A, started + 1)).toBe(false);
+  });
+  it('discards a poll for a server removed and added back while it was in flight', () => {
+    const started = 5;
+    const readded = upsertServer(removeServer(list, ID_A), { id: ID_A, project: 'alpha', conn: { ...conn, token: 'new' } });
+    expect(isCurrent(started, readded, ID_A, started + 2)).toBe(false);
+  });
+  it('discards a poll for a server that was never listed', () => {
+    expect(isCurrent(5, list, 'cccccccccccccccc', 5)).toBe(false);
+  });
+});

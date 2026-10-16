@@ -1,21 +1,20 @@
 import * as SecureStore from 'expo-secure-store';
-import { pickKey } from './roles';
-import type { Connection } from './types';
+import { prefKey } from './servers';
 
-const key = (conn: Connection) => `${pickKey(conn)}.speaker`;
+const key = (serverId: string) => `${prefKey(serverId)}.speaker`;
 
 /** Whether replies play by themselves; on unless the owner turned it off. */
-export async function loadSpeaker(conn: Connection): Promise<boolean> {
+export async function loadSpeaker(serverId: string): Promise<boolean> {
   try {
-    return (await SecureStore.getItemAsync(key(conn))) !== 'off';
+    return (await SecureStore.getItemAsync(key(serverId))) !== 'off';
   } catch {
     return true;
   }
 }
 
-export async function saveSpeaker(conn: Connection, on: boolean): Promise<void> {
+export async function saveSpeaker(serverId: string, on: boolean): Promise<void> {
   try {
-    await SecureStore.setItemAsync(key(conn), on ? 'on' : 'off');
+    await SecureStore.setItemAsync(key(serverId), on ? 'on' : 'off');
   } catch {
     // Not remembered; the toggle still works for this visit.
   }

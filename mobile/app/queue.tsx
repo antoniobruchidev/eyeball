@@ -7,6 +7,8 @@ import { byTier, hasPaid, pickerRoles, resolvePick, resolveTier, visible, type T
 import { loadPick, loadTier, savePick, saveTier } from '@/rolePick';
 import { isSplit } from '@/layout';
 import { useQueue } from '@/QueueContext';
+import { ServerTabs } from '@/ServerTabs';
+import { useServers } from '@/ServersContext';
 import { headerLine, nextAfter } from '@/review';
 import { showTerminalEntry } from '@/terminalSessions';
 import { useColors } from '@/theme';
@@ -14,6 +16,8 @@ import { useColors } from '@/theme';
 export default function QueueScreen() {
   const colors = useColors();
   const { conn, list, error, rejected, role, roles, refresh, terminalFlags, agentSessions } = useQueue();
+  // Per-server prefs wait for the id: a migrated entry has none until its first config read.
+  const serverId = useServers().selected?.id ?? null;
   const [pulling, setPulling] = useState(false);
   const { width } = useWindowDimensions();
   const split = isSplit(width);
@@ -29,12 +33,13 @@ export default function QueueScreen() {
   useEffect(() => {
     setPick(null);
     setTierPick(null);
-    if (!conn) return;
+    setSelected(null);
+    if (!serverId) return;
     let live = true;
-    loadPick(conn).then((p) => { if (live) setPick(p); });
-    loadTier(conn).then((t) => { if (live) setTierPick(t); });
+    loadPick(serverId).then((p) => { if (live) setPick(p); });
+    loadTier(serverId).then((t) => { if (live) setTierPick(t); });
     return () => { live = false; };
-  }, [conn]);
+  }, [serverId]);
   const all = list?.tasks ?? [];
   const pickerList = pickerRoles(roles, all);
   const effective = resolvePick(pick, pickerList);
@@ -45,12 +50,12 @@ export default function QueueScreen() {
     setPick(next);
     // Back to "follow the top" of the new list: the open check may be hidden now.
     setSelected(null);
-    if (conn) void savePick(conn, next);
+    if (serverId) void savePick(serverId, next);
   };
   const chooseTier = (next: Tier | null) => {
     setTierPick(next);
     setSelected(null);
-    if (conn) void saveTier(conn, next);
+    if (serverId) void saveTier(serverId, next);
   };
   const shown = selected === 'none' ? null : selected ?? tasks[0]?.id ?? null;
 
@@ -60,7 +65,6 @@ export default function QueueScreen() {
     setPulling(false);
   }, [refresh]);
 
-  if (rejected) return <Redirect href={{ pathname: '/connect', params: { reason: 'rejected' } }} />;
   if (!conn) return <Redirect href="/connect" />;
 
   const header = (
@@ -107,7 +111,21 @@ export default function QueueScreen() {
     />
   );
 
-  const queue = (
+  // Only this tab's token is refused: the other tabs stay reachable above.
+  const refused = (
+    <View style={styles.refused}>
+      <Text style={[styles.empty, { color: colors.error }]}>Token rejected — re-enter it</Text>
+      <Pressable
+        onPress={() => router.push({ pathname: '/connect', params: { reason: 'rejected' } })}
+        style={[styles.button, { backgroundColor: colors.pass }]}
+        accessibilityRole="button"
+      >
+        <Text style={{ color: colors.onAccent, fontSize: 16, fontWeight: '600' }}>Re-enter token</Text>
+      </Pressable>
+    </View>
+  );
+
+  const queue = rejected ? refused : (
       <FlatList
         data={tasks}
         keyExtractor={(t) => String(t.id)}
@@ -161,15 +179,15 @@ export default function QueueScreen() {
       />
   );
 
-  if (!split) return (<>{header}<View style={{ flex: 1 }}>{picker}{queue}</View></>);
+  if (!split) return (<>{header}<View style={{ flex: 1 }}><ServerTabs />{picker}{queue}</View></>);
 
   return (
     <>
       {header}
       <View style={styles.split}>
-        <View style={[styles.splitList, { borderColor: colors.border }]}>{picker}{queue}</View>
+        <View style={[styles.splitList, { borderColor: colors.border }]}><ServerTabs />{picker}{queue}</View>
         <View style={styles.splitPane}>
-          {shown === null ? (
+          {shown === null || rejected ? (
             <Text style={[styles.empty, { color: colors.muted }]}>All caught up.</Text>
           ) : (
             <CheckPane
@@ -194,6 +212,8 @@ const styles = StyleSheet.create({
   banner: { margin: 16, marginBottom: 0, padding: 10, borderWidth: 1, borderRadius: 8, fontSize: 14 },
   header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, fontSize: 13 },
   empty: { padding: 32, textAlign: 'center', fontSize: 15 },
+  refused: { alignItems: 'center' },
+  button: { borderRadius: 8, paddingVertical: 12, paddingHorizontal: 24 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

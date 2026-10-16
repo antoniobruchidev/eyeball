@@ -1,8 +1,8 @@
 import { Redirect } from 'expo-router';
-import { useQueue } from '@/QueueContext';
+import { useServers } from '@/ServersContext';
 
 export default function Index() {
-  const { ready, conn } = useQueue();
+  const { ready, servers } = useServers();
   if (!ready) return null;
-  return <Redirect href={conn ? '/queue' : '/connect'} />;
+  return <Redirect href={servers.length > 0 ? '/queue' : '/connect'} />;
 }

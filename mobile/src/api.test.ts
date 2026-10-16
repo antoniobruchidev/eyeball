@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -172,6 +172,21 @@ describe('getConfig', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.0.2:7317/api/config');
     expect(init.headers.cookie).toBe('eyeball_remote=tok');
+  });
+});
+
+describe('identityOf', () => {
+  it('reads the server id and project', () => {
+    expect(identityOf({ server_id: '0123456789abcdef', project: 'alpha', role: 'owner' }))
+      .toEqual({ id: '0123456789abcdef', project: 'alpha' });
+  });
+  it('is null when either is missing or not a string (an older server)', () => {
+    expect(identityOf({ role: 'owner' })).toBeNull();
+    expect(identityOf({ server_id: '0123456789abcdef' })).toBeNull();
+    expect(identityOf({ project: 'alpha' })).toBeNull();
+    expect(identityOf({ server_id: 12, project: 'alpha' })).toBeNull();
+    expect(identityOf({ server_id: '0123456789abcdef', project: null })).toBeNull();
+    expect(identityOf(null)).toBeNull();
   });
 });
 
