@@ -89,6 +89,11 @@ LOG_CAP_BYTES = 16 * 1024 * 1024
 # the same discipline `_fan_out` applies to a viewer that falls behind.
 OUTBOUND_BUFFER_BYTES = 256 * 1024
 
+# How long a reattach holds the pty one row short before restoring it; see
+# `Session._nudge_repaint`. Long enough for Node to read the short size in
+# its own tick, short enough that nobody sees the extra frame.
+REPAINT_NUDGE_SECONDS = 0.25
+
 # Decided once at import, the same reasoning (and the same name) as
 # `supervisor._HAS_PROC`: whether this machine has a /proc at all is a
 # property of the platform, not of a pid, and re-testing it per signal
@@ -287,6 +292,8 @@ class Session:
         self._outbuf = bytearray()
         self._writing = False
         self._buffer = bytearray()
+        # The pending half of a `_nudge_repaint`, if one is under way.
+        self._nudge: asyncio.TimerHandle | None = None
         self._log_fd = log_fd
         self._logged = 0
         self.created_at = datetime.now(timezone.utc).isoformat()
@@ -447,16 +454,39 @@ class Session:
         self._clients.add(client)
         # Trimming a raw byte buffer can cut a CSI sequence in half, so the
         # replay above may open mid-escape — xterm drops the fragment, but a
-        # full-screen app would be left rendering from a half-truth. SIGWINCH
-        # makes Claude, vim, and anything else TUI-shaped repaint in full, so
-        # the first complete frame after a reattach is authoritative rather
-        # than reconstructed.
+        # full-screen app would be left rendering from a half-truth. Worse,
+        # Claude's renderer only writes the cells that changed, so once its
+        # first full frame has been trimmed away the replay is nothing but
+        # spinner and token-count updates on a black screen. A resize makes
+        # Claude, vim, and anything else TUI-shaped repaint in full, so the
+        # first complete frame after a reattach is authoritative rather than
+        # reconstructed. See `_nudge_repaint` for why it has to be a real one.
         if self._poll() is None:
-            try:
-                os.killpg(self.pid, signal.SIGWINCH)
-            except OSError:
-                pass
+            self._nudge_repaint()
         return client
+
+    def _nudge_repaint(self) -> None:
+        """Shrink the pty by a row, then put it back a moment later.
+
+        A bare SIGWINCH does nothing for Claude: Node emits 'resize' only
+        when the size it reads differs from the last one it saw. Both steps
+        have to land in separate Node ticks, too — two changes inside one
+        tick read as the original size and are dropped just the same, hence
+        the delay. The transient size is the pty's alone: `self.size` and
+        the passive viewers never hear of it. See `set_winsize` for a size
+        vote that arrives meanwhile.
+        """
+        if self.master_fd < 0 or self._nudge is not None:
+            return
+        cols, rows = self.size
+        _set_winsize(self.master_fd, cols, rows - 1 if rows > 2 else rows + 1)
+
+        def restore() -> None:
+            self._nudge = None
+            if self.master_fd >= 0:
+                _set_winsize(self.master_fd, *self.size)
+
+        self._nudge = asyncio.get_running_loop().call_later(REPAINT_NUDGE_SECONDS, restore)
 
     def detach(self, client: Client) -> None:
         self._clients.discard(client)
@@ -578,6 +608,15 @@ class Session:
         # Never below 2 rows: the drawer's collapsed state is a visual
         # clip, and a 1-row pty would destroy the layout it is peeking at.
         size = (max(cols, 2), max(rows, 2))
+        if self._nudge is not None:
+            # Mid-nudge, the same size again is left to the restore: writing
+            # it now would undo the nudge inside one Node tick and cost the
+            # repaint. A different size is a real resize, which repaints on
+            # its own, so it lands at once and the nudge is dropped.
+            if size == self.size:
+                return
+            self._nudge.cancel()
+            self._nudge = None
         _set_winsize(self.master_fd, *size)
         if size != self.size:
             self.size = size
@@ -591,6 +630,9 @@ class Session:
         # to next.
         self._stop_writing()
         self._outbuf.clear()
+        if self._nudge is not None:
+            self._nudge.cancel()
+            self._nudge = None
         asyncio.get_running_loop().remove_reader(self.master_fd)
         os.close(self.master_fd)
         self.master_fd = -1

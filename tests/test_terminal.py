@@ -60,7 +60,9 @@ def test_shell_output_reaches_the_master(tmp_path):
 def test_winsize_is_what_the_child_sees(tmp_path):
     async def go():
         session = terminal.start_session(
-            "abc123", ["/bin/sh", "-c", "sleep 0.2; stty size"],
+            # Past the attach's repaint nudge, which holds the pty a row
+            # short for `REPAINT_NUDGE_SECONDS`.
+            "abc123", ["/bin/sh", "-c", "sleep 0.6; stty size"],
             cwd=tmp_path, log_path=tmp_path / "t.log", cols=100, rows=30,
         )
         try:
@@ -1016,6 +1018,109 @@ def test_reply_token_matches_only_its_own_bytes(tmp_path):
             assert not session.reply_token_matches(b"")
             assert not session.reply_token_matches(b"nope")
             assert not session.reply_token_matches("é".encode())
+        finally:
+            await session.close()
+
+    run(go())
+
+
+# Behaves like Node's tty.WriteStream, which is what Claude Code redraws
+# from: it emits 'resize' (and so repaints) only when SIGWINCH finds a size
+# different from the one it last saw. A SIGWINCH at an unchanged size is
+# ignored, which is why a plain signal on reattach never repainted Claude.
+_REPAINT_ON_RESIZE = r"""
+import fcntl, signal, struct, sys, termios, time
+def size():
+    rows, cols = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))[:2]
+    return cols, rows
+last = size()
+def on_winch(*_):
+    global last
+    now = size()
+    if now != last:
+        last = now
+        sys.stdout.write("REPAINT %dx%d\n" % now)
+        sys.stdout.flush()
+signal.signal(signal.SIGWINCH, on_winch)
+print("READY", flush=True)
+while True:
+    time.sleep(0.02)
+"""
+
+
+def _repaint_child(tmp_path):
+    return terminal.start_session(
+        "abc123", ["python3", "-I", "-c", _REPAINT_ON_RESIZE],
+        cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+    )
+
+
+async def _collect_until(client, needle: bytes, timeout: float = 5.0):
+    seen, frames = bytearray(), []
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while needle not in seen:
+        frame = await asyncio.wait_for(client.queue.get(), deadline - loop.time())
+        if isinstance(frame, str):
+            frames.append(json.loads(frame))
+        else:
+            seen += frame
+    return bytes(seen), frames
+
+
+def test_a_passive_attach_makes_a_resize_only_app_repaint(tmp_path):
+    async def go():
+        session = _repaint_child(tmp_path)
+        try:
+            await read_until(session, b"READY")
+            phone = session.attach(80, 24, passive=True)
+            try:
+                _, frames = await _collect_until(phone, b"REPAINT 80x24")
+                # The nudge is invisible to the size the phone is told.
+                assert frames == [{"size": {"cols": 80, "rows": 24}}]
+                assert session.size == (80, 24)
+            finally:
+                session.detach(phone)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_an_interactive_attach_at_the_same_size_still_repaints(tmp_path):
+    async def go():
+        session = _repaint_child(tmp_path)
+        try:
+            await read_until(session, b"READY")
+            desk = session.attach(80, 24)
+            # api.py votes right after attaching; the vote must not cancel the nudge.
+            session.apply_client_size()
+            try:
+                await _collect_until(desk, b"REPAINT 80x24")
+                assert session.size == (80, 24)
+            finally:
+                session.detach(desk)
+        finally:
+            await session.close()
+
+    run(go())
+
+
+def test_a_real_resize_during_the_nudge_lands_at_once(tmp_path):
+    async def go():
+        session = _repaint_child(tmp_path)
+        try:
+            await read_until(session, b"READY")
+            desk = session.attach(80, 24)
+            session.set_winsize(111, 33)
+            try:
+                # Well inside REPAINT_NUDGE_SECONDS: nothing waits for the restore.
+                await _collect_until(desk, b"REPAINT 111x33", timeout=terminal.REPAINT_NUDGE_SECONDS / 2)
+                await asyncio.sleep(terminal.REPAINT_NUDGE_SECONDS * 2)
+                assert session.size == (111, 33)
+                assert terminal.os.get_terminal_size(session.master_fd) == (111, 33)
+            finally:
+                session.detach(desk)
         finally:
             await session.close()
 
