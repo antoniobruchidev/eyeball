@@ -1,14 +1,14 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { getConfig, identityOf, listTasks, registerPush, roleOf, unregisterPush } from './api';
+import { getConfig, identityOf, listInbox, listTasks, registerPush, roleOf, unregisterPush } from './api';
 import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
-import { isCurrent, pollFailure, summarize, type PollResult, type ServerSummary } from './serverStatus';
+import { isCurrent, pollFailure, summarize, withInbox, type PollResult, type ServerSummary } from './serverStatus';
 import {
   adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertServer,
   type Server,
 } from './servers';
-import type { Connection } from './types';
+import type { Connection, Role } from './types';
 
 /** Tabs, summaries, `select` and `remove` go by `serverKey`: the id, or host:port while a migrated entry has none. */
 interface ServersState {
@@ -16,6 +16,8 @@ interface ServersState {
   servers: Server[];
   selected: Server | null;
   summaries: Record<string, ServerSummary>;
+  /** Each identified server's token role, by server id, once its config has been read. */
+  roles: Record<string, Role>;
   select(key: string): void;
   add(s: Server & { id: string }): Promise<void>;
   remove(key: string): Promise<void>;
@@ -48,6 +50,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const [servers, setServers] = useState<Server[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [summaries, setSummaries] = useState<Record<string, ServerSummary>>({});
+  const [roles, setRoles] = useState<Record<string, Role>>({});
+  const rolesRef = useRef<Record<string, Role>>({});
   // Refs mirror the state for async callbacks, which must see the list as it is now.
   const listRef = useRef<Server[]>([]);
   const selectedRef = useRef<Server | null>(null);
@@ -55,6 +59,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const generation = useRef(0);
   const saving = useRef<Promise<void>>(Promise.resolve());
   const polling = useRef(new Set<string>());
+  const inboxPolling = useRef(new Set<string>());
   // Per launch: servers whose config has been read, and owner servers asked to buzz this device.
   const configRead = useRef(new Set<string>());
   // Servers whose config read failed: not read again until they answer a poll, so an offline tab costs one request.
@@ -98,9 +103,16 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     })().catch(() => pushRegistered.current.delete(id));
   }, []);
 
+  const setRole = useCallback((id: string, role: Role | null) => {
+    if ((rolesRef.current[id] ?? null) === role) return;
+    rolesRef.current = role === null ? without(rolesRef.current, id) : { ...rolesRef.current, [id]: role };
+    setRoles(rolesRef.current);
+  }, []);
+
   const identify = useCallback((conn: Connection, config: unknown) => {
     const identity = identityOf(config);
     if (!identity) return;
+    if (listRef.current.some((s) => s.conn === conn)) setRole(identity.id, roleOf(config));
     if (shouldRegister(roleOf(config)) && listRef.current.some((s) => s.conn === conn)) {
       registerForBuzzes(conn, identity.id);
     }
@@ -115,7 +127,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       setSummaries((prev) => without(prev, serverKey(entry)));
       await commit(next);
     })();
-  }, [commit, registerForBuzzes]);
+  }, [commit, registerForBuzzes, setRole]);
 
   const report = useCallback((conn: Connection, result: PollResult) => {
     const entry = listRef.current.find((s) => s.conn === conn);
@@ -151,9 +163,30 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         polling.current.delete(key);
       }
     };
+    // Only an owner token may read the inbox; a refusal or failure keeps the
+    // last count and never marks the tab offline (the task poll decides that).
+    const pollInbox = async (s: Server) => {
+      if (s.id === null || rolesRef.current[s.id] !== 'owner') return;
+      const key = serverKey(s);
+      if (inboxPolling.current.has(key)) return;
+      inboxPolling.current.add(key);
+      const started = generation.current;
+      try {
+        const count = (await listInbox(s.conn)).length;
+        if (isCurrent(started, listRef.current, key, generation.current)) {
+          setSummaries((prev) => ({ ...prev, [key]: withInbox(prev[key], count) }));
+        }
+      } catch {
+        // Nothing new is known.
+      } finally {
+        inboxPolling.current.delete(key);
+      }
+    };
     const tick = () => {
       // The selected tab is QueueProvider's: it polls, reports and identifies it.
       for (const s of listRef.current) if (s !== selectedRef.current) void pollOne(s);
+      // Its inbox is counted here, with everyone else's.
+      for (const s of listRef.current) void pollInbox(s);
     };
     return startPolling(tick, POLL_MS, AppState);
   }, [ready, identify, setSummary]);
@@ -169,8 +202,11 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       setSummaries((prev) => without(prev, serverKey(replaced)));
     }
     setSummaries((prev) => without(prev, s.id));
+    // A new token may hold another role: learn it again from a fresh config read.
+    setRole(s.id, null);
+    configRead.current.delete(s.id);
     await commit(upsertServer(listRef.current, s));
-  }, [commit]);
+  }, [commit, setRole]);
 
   const remove = useCallback(async (key: string) => {
     const removed = listRef.current.find((s) => serverKey(s) === key);
@@ -180,14 +216,17 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     setSelectedKey((k) => (k === key ? null : k));
     configRead.current.delete(key);
     configFailed.current.delete(key);
-    if (removed.id !== null) pushRegistered.current.delete(removed.id);
+    if (removed.id !== null) {
+      pushRegistered.current.delete(removed.id);
+      setRole(removed.id, null);
+    }
     await commit(removeServer(listRef.current, key));
     await afterRemoval(removed).catch(() => {});
-  }, [commit]);
+  }, [commit, setRole]);
 
   const value = useMemo(
-    () => ({ ready, servers, selected, summaries, select, add, remove, report, identify }),
-    [ready, servers, selected, summaries, select, add, remove, report, identify],
+    () => ({ ready, servers, selected, summaries, roles, select, add, remove, report, identify }),
+    [ready, servers, selected, summaries, roles, select, add, remove, report, identify],
   );
 
   return <ServersContext.Provider value={value}>{children}</ServersContext.Provider>;

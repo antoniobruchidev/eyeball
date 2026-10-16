@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -336,5 +336,31 @@ describe('push tokens', () => {
     expect(await kindOf(registerPush(conn, TOKEN))).toBe('unauthorized');
     fetchMock.mockResolvedValue(respond(403, '{"detail":"owner only"}'));
     expect(await kindOf(unregisterPush(conn, TOKEN))).toBe('server');
+  });
+});
+
+describe('inbox', () => {
+  const ITEM = { id: 'r_1', kind: 'reply', session_id: 's', created_at: '', first_line: 'hi', message: null };
+  it('lists the undismissed items', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ items: [ITEM] })));
+    await expect(listInbox(conn)).resolves.toEqual([ITEM]);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/inbox');
+    expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
+  });
+  it('fetches one item with its segments', async () => {
+    const body = { ...ITEM, markdown: 'hi', segments: [{ kind: 'speak', text: 'hi' }] };
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(body)));
+    await expect(getInboxItem(conn, 'r 1')).resolves.toEqual(body);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/inbox/r%201');
+  });
+  it('dismisses with a POST and refuses like the others', async () => {
+    fetchMock.mockResolvedValueOnce({ status: 204, ok: true, url: 'http://10.0.0.2:7317/api/inbox/r_1/dismiss' });
+    await dismissInboxItem(conn, 'r_1');
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/inbox/r_1/dismiss');
+    expect(init.method).toBe('POST');
+    fetchMock.mockResolvedValueOnce(respond(403, '{"detail":"owner only"}'));
+    expect(await kindOf(dismissInboxItem(conn, 'r_1'))).toBe('server');
   });
 });

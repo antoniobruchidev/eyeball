@@ -2,12 +2,14 @@ import { router } from 'expo-router';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useServers } from './ServersContext';
 import { serverKey } from './servers';
+import { inboxTotal } from './serverStatus';
 import { useColors } from './theme';
 
-/** One tab per repo: tap to switch, long-press to remove; + adds a server. */
+/** One tab per repo: tap to switch, long-press to remove; the tray opens the catch-up screen; + adds a server. */
 export function ServerTabs() {
   const colors = useColors();
   const { servers, selected, summaries, select, remove } = useServers();
+  const waiting = inboxTotal(summaries);
 
   const confirmRemove = (key: string, label: string) => {
     Alert.alert(`Remove ${label}`, 'Its checks stop showing on this phone.', [
@@ -50,6 +52,20 @@ export function ServerTabs() {
           </Pressable>
         );
       })}
+      <Pressable
+        onPress={() => router.push('/inbox')}
+        accessibilityRole="button"
+        accessibilityLabel={waiting > 0 ? `Catch up, ${waiting} waiting` : 'Catch up'}
+        hitSlop={8}
+        style={[styles.tab, { borderColor: colors.border }]}
+      >
+        <View style={styles.line}>
+          <Text style={{ color: colors.muted, fontSize: 14 }}>📥</Text>
+          {waiting > 0 && (
+            <Text style={[styles.badge, { color: colors.onAccent, backgroundColor: colors.fail }]}>{waiting}</Text>
+          )}
+        </View>
+      </Pressable>
       <Pressable
         onPress={() => router.push({ pathname: '/connect', params: { mode: 'add' } })}
         accessibilityRole="button"

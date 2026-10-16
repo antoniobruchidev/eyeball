@@ -279,3 +279,38 @@ export async function fetchReply(conn: Connection, sessionId: string, replyId: s
   );
   return parse<Reply>(res);
 }
+
+/** Something Claude left for the owner: a finished reply, or a permission prompt waiting in a session. */
+export interface InboxItem {
+  id: string;
+  kind: 'reply' | 'permission';
+  session_id: string;
+  created_at: string;
+  first_line: string;
+  message: string | null;
+}
+
+export interface InboxItemDetail extends InboxItem {
+  markdown: string | null;
+  segments: ReplySegment[] | null;
+}
+
+/** What is still undismissed on this (owner) server, newest first. */
+export async function listInbox(conn: Connection): Promise<InboxItem[]> {
+  const res = await send(conn, '/api/inbox', { headers: apiHeaders(conn, false) });
+  return (await parse<{ items: InboxItem[] }>(res)).items;
+}
+
+export async function getInboxItem(conn: Connection, id: string): Promise<InboxItemDetail> {
+  const res = await send(conn, `/api/inbox/${encodeURIComponent(id)}`, { headers: apiHeaders(conn, false) });
+  return parse<InboxItemDetail>(res);
+}
+
+/** Idempotent: an item already dismissed stays dismissed. */
+export async function dismissInboxItem(conn: Connection, id: string): Promise<void> {
+  const res = await send(conn, `/api/inbox/${encodeURIComponent(id)}/dismiss`, {
+    method: 'POST',
+    headers: apiHeaders(conn, false),
+  });
+  await expectOk(res);
+}

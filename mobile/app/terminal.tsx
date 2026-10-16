@@ -1,5 +1,5 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { Stack } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useQueue } from '@/QueueContext';
@@ -63,6 +63,8 @@ export default function TerminalScreen() {
   const colors = useColors();
   const { conn, role, terminalFlags, agentSessions } = useQueue();
   const serverId = useServers().selected?.id ?? null;
+  // Set when the catch-up screen opens a session waiting on a permission prompt.
+  const { session: wanted } = useLocalSearchParams<{ session?: string }>();
   const [selected, setSelected] = useState<string | null>(null);
   const [speakerOn, setSpeakerOn] = useState(true);
   useEffect(() => {
@@ -74,8 +76,9 @@ export default function TerminalScreen() {
   }, [serverId]);
   const allowed = role === 'owner' && terminalFlags.terminal && terminalFlags.voice;
   useEffect(() => {
-    if (!agentSessions.some((s) => s.id === selected)) setSelected(agentSessions[0]?.id ?? null);
-  }, [agentSessions, selected]);
+    if (agentSessions.some((s) => s.id === selected)) return;
+    setSelected(agentSessions.some((s) => s.id === wanted) ? wanted! : agentSessions[0]?.id ?? null);
+  }, [agentSessions, selected, wanted]);
   if (!conn) return null;
   // The route is reachable by deep link for any token; only the owner may open a socket.
   if (!allowed) {

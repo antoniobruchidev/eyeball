@@ -1,5 +1,5 @@
 import { ApiError } from './api';
-import { isCurrent, pollFailure, summarize } from './serverStatus';
+import { inboxTotal, isCurrent, pollFailure, summarize, withInbox } from './serverStatus';
 import { removeServer, upsertServer, type Server } from './servers';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
@@ -63,5 +63,28 @@ describe('isCurrent', () => {
   });
   it('discards a poll for a server that was never listed', () => {
     expect(isCurrent(5, list, 'cccccccccccccccc', 5)).toBe(false);
+  });
+});
+
+describe('withInbox', () => {
+  it('sets the inbox count and leaves the status alone', () => {
+    const prev = { status: 'offline' as const, pending: 0, inbox: 1 };
+    expect(withInbox(prev, 4)).toEqual({ status: 'offline', pending: 0, inbox: 4 });
+    expect(withInbox({ status: 'ok', pending: 2, inbox: 0 }, 3)).toEqual({ status: 'ok', pending: 2, inbox: 3 });
+  });
+  it('an inbox answer before any task poll means the server is up', () => {
+    expect(withInbox(undefined, 2)).toEqual({ status: 'ok', pending: 0, inbox: 2 });
+  });
+});
+
+describe('inboxTotal', () => {
+  it('adds the inboxes of the tabs that are up', () => {
+    expect(inboxTotal({
+      a: { status: 'ok', pending: 1, inbox: 2 },
+      b: { status: 'ok', pending: 0, inbox: 3 },
+      c: { status: 'offline', pending: 0, inbox: 7 },
+      d: { status: 'rejected', pending: 0, inbox: 1 },
+    })).toBe(5);
+    expect(inboxTotal({})).toBe(0);
   });
 });
