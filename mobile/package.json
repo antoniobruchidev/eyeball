@@ -11,6 +11,7 @@
     "expo-build-properties": "~57.0.22",
     "expo-clipboard": "~57.0.2",
     "expo-constants": "~57.0.20",
+    "expo-keep-awake": "~57.0.2",
     "expo-linking": "~57.0.13",
     "expo-router": "~57.0.27",
     "expo-screen-orientation": "~57.0.3",

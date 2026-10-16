@@ -1,3 +1,4 @@
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Stack } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -8,9 +9,29 @@ import { loadSpeaker, saveSpeaker } from '@/speakerPref';
 import { VoiceMic } from '@/VoiceMic';
 import { tabLabel } from '@/terminalSessions';
 import { TerminalStream } from '@/terminalStream';
+import { staysAwake } from '@/keepAwake';
 import { useColors } from '@/theme';
 import { useTerminalSocket } from '@/useTerminalSocket';
 import type { Connection } from '@/types';
+
+const AWAKE_CHECK_MS = 2000;
+
+/** Holds the phone awake while Claude is answering (see `staysAwake`), and
+ * releases it when the answer is over or the screen closes. */
+function useHoldAwake(stream: TerminalStream, speaking: boolean, tag: string) {
+  const [awake, setAwake] = useState(false);
+  useEffect(() => {
+    const check = () => setAwake(staysAwake({ now: Date.now(), lastOutputAt: stream.lastOutputAt, speaking }));
+    check();
+    const timer = setInterval(check, AWAKE_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [stream, speaking]);
+  useEffect(() => {
+    if (!awake) return;
+    activateKeepAwakeAsync(tag).catch(() => {});
+    return () => { deactivateKeepAwake(tag).catch(() => {}); };
+  }, [awake, tag]);
+}
 
 function SessionView({ conn, sessionId, speakerOn }: { conn: Connection; sessionId: string; speakerOn: boolean }) {
   const colors = useColors();
@@ -19,6 +40,8 @@ function SessionView({ conn, sessionId, speakerOn }: { conn: Connection; session
   const { status, error } = useTerminalSocket(conn, sessionId, stream);
   const [micHeight, setMicHeight] = useState(0);
   const pull = useCallback(async () => stream.take(), [stream]);
+  const [speaking, setSpeaking] = useState(false);
+  useHoldAwake(stream, speaking, sessionId);
   return (
     <View style={{ flex: 1 }}>
       <TerminalView pull={pull} viewportWidth={width} dom={{ style: { flex: 1 }, scrollEnabled: false }} />
@@ -30,7 +53,7 @@ function SessionView({ conn, sessionId, speakerOn }: { conn: Connection; session
       <View onLayout={(e) => setMicHeight(e.nativeEvent.layout.height)}>
         <VoiceMic conn={conn} sessionId={sessionId} />
       </View>
-      <ReplySheet conn={conn} sessionId={sessionId} stream={stream} speakerOn={speakerOn} bottomOffset={micHeight} />
+      <ReplySheet conn={conn} sessionId={sessionId} stream={stream} speakerOn={speakerOn} bottomOffset={micHeight} onSpeaking={setSpeaking} />
     </View>
   );
 }

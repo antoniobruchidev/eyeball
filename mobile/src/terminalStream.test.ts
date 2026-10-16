@@ -119,3 +119,18 @@ describe('reply notices', () => {
     expect(() => s.pushText(JSON.stringify({ reply: { id: 'r_1' } }))).not.toThrow();
   });
 });
+
+describe('TerminalStream.lastOutputAt', () => {
+  it('is null until bytes arrive, then the time of the latest bytes', () => {
+    const s = new TerminalStream(() => 42);
+    expect(s.lastOutputAt).toBeNull();
+    s.pushBytes(new Uint8Array([65]).buffer);
+    expect(s.lastOutputAt).toBe(42);
+  });
+
+  it('is not moved by text frames', () => {
+    const s = new TerminalStream(() => 7);
+    s.pushText(JSON.stringify({ size: { cols: 80, rows: 24 } }));
+    expect(s.lastOutputAt).toBeNull();
+  });
+});

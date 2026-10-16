@@ -30,8 +30,13 @@ export class TerminalStream {
   private onReply: ((id: string) => void) | null = null;
   overflowed = false;
   ended = false;
+  /** When output last arrived; whether Claude is still working. */
+  lastOutputAt: number | null = null;
+
+  constructor(private now: () => number = Date.now) {}
 
   pushBytes(buf: ArrayBuffer): void {
+    this.lastOutputAt = this.now();
     if (this.overflowed) return;
     const chunk = new Uint8Array(buf);
     if (this.pending + chunk.length > MAX_PENDING_BYTES) {

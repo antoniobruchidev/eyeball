@@ -15,13 +15,17 @@ const stopSpeech = () => { Speech.stop().catch(() => {}); };
 /** Reads Claude's finished replies aloud for the session on screen, stopping
  * at each code block or table until Continue. Speech never outlives the
  * screen, the foreground or an open microphone. */
-export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 0 }: {
+export function ReplySheet({ conn, sessionId, stream, speakerOn, bottomOffset = 0, onSpeaking }: {
   conn: Connection; sessionId: string; stream: TerminalStream; speakerOn: boolean;
   /** Height of what must stay tappable below the sheet (the mic row). */
   bottomOffset?: number;
+  /** Told when a reply starts and stops being read aloud. */
+  onSpeaking?: (on: boolean) => void;
 }) {
   const colors = useColors();
   const [state, dispatch] = useReducer(playerReducer, initialPlayer);
+  const speaking = state.phase === 'speaking';
+  useEffect(() => { onSpeaking?.(speaking); }, [speaking, onSpeaking]);
   const speaker = useRef(speakerOn);
   speaker.current = speakerOn;
   const phase = useRef(state.phase);
