@@ -230,3 +230,23 @@ def test_init_survives_malformed_stop_entries_and_still_installs(tmp_path):
     data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
     installed = [h for e in data["hooks"]["Stop"] if isinstance(e.get("hooks"), list) for h in e["hooks"]]
     assert {"type": "command", "command": "eyeball reply", "async": True} in installed
+
+
+def _notification_entries(tmp_path):
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    return data["hooks"].get("Notification", [])
+
+
+def test_init_installs_the_async_permission_prompt_notification_hook(tmp_path):
+    setup.run_init(tmp_path)
+    assert _notification_entries(tmp_path) == [{
+        "matcher": "permission_prompt",
+        "hooks": [{"type": "command", "command": "eyeball notify", "async": True}],
+    }]
+
+
+def test_init_does_not_duplicate_the_notification_hook(tmp_path):
+    setup.run_init(tmp_path)
+    actions = setup.run_init(tmp_path)
+    assert len(_notification_entries(tmp_path)) == 1
+    assert any("Notification" in a and "already present" in a for a in actions)

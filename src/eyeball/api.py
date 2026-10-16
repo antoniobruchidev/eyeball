@@ -1532,14 +1532,57 @@ def create_app(
             # The live frame has gone out; keeping it for the phone is the
             # part the "Buzz my phone" switch controls.
             if config.load(eyeball_dir)["buzz"]:
-                conn = with_conn()
                 try:
-                    store.add_reply_item(
-                        conn, reply["id"], session_id, reply["markdown"], reply["segments"]
-                    )
-                finally:
-                    conn.close()
+                    conn = with_conn()
+                    try:
+                        store.add_reply_item(
+                            conn, reply["id"], session_id, reply["markdown"], reply["segments"]
+                        )
+                    finally:
+                        conn.close()
+                except Exception:
+                    # the reply was already spoken; a full disk must not turn that into a 500
+                    logger.exception("could not keep reply %s in the inbox", reply["id"])
             return {"id": reply["id"]}
+
+        MAX_NOTICE_BYTES = 16 * 1024
+
+        @app.post("/api/terminal/sessions/{session_id}/notices")
+        async def post_notice(session_id: str, request: Request):
+            # Called by the Notification hook on loopback; same lock as replies.
+            session = terminals.get(session_id)
+            if session is None or session.exit_status is not None:
+                raise NotFound(f"no terminal session {session_id!r}")
+            supplied = request.headers.get("x-eyeball-reply-token", "").encode("latin-1", "replace")
+            if not session.reply_token_matches(supplied):
+                raise PermissionDenied("wrong reply token")
+            declared = request.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_NOTICE_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "notice too large"})
+            body = bytearray()
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_NOTICE_BYTES:
+                    return JSONResponse(status_code=413, content={"detail": "notice too large"})
+            try:
+                message = json.loads(body)["message"]
+            except (ValueError, KeyError, TypeError):
+                raise ValidationError('the body is {"message": "..."}') from None
+            if not isinstance(message, str):
+                raise ValidationError('the body is {"message": "..."}')
+            if not message.strip():
+                return Response(status_code=204)
+            item_id = None
+            if config.load(eyeball_dir)["buzz"]:
+                try:
+                    conn = with_conn()
+                    try:
+                        item_id = store.add_permission_item(conn, session_id, message)["id"]
+                    finally:
+                        conn.close()
+                except Exception:
+                    logger.exception("could not keep a permission notice in the inbox")
+            return {"id": item_id}
 
         @app.get(
             "/api/terminal/sessions/{session_id}/replies/{reply_id}",

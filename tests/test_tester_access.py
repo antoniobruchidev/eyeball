@@ -39,6 +39,7 @@ TESTER_REFUSED = {
     ("GET", "/api/phone-link"),
     ("POST", "/api/terminal/sessions/{session_id}/voice"),
     ("POST", "/api/terminal/sessions/{session_id}/replies"),
+    ("POST", "/api/terminal/sessions/{session_id}/notices"),
     ("GET", "/api/terminal/sessions/{session_id}/replies/{reply_id}"),
     ("POST", "/api/services/{name}/start"),
     ("POST", "/api/services/{name}/stop"),

@@ -208,6 +208,17 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=_RAW,
     )
     sub.add_parser(
+        "notify",
+        help="send Claude's permission prompts to eyeball (run by the Claude Code Notification hook)",
+        description=(
+            "Reads a Claude Code Notification hook's JSON on stdin and, for a "
+            "permission prompt, posts its message to the eyeball terminal "
+            "session it ran in, so the phone inbox can show it. Does nothing "
+            "outside an eyeball terminal. Always exits 0."
+        ),
+        formatter_class=_RAW,
+    )
+    sub.add_parser(
         "reply",
         help="send Claude's finished reply to eyeball (run by the Claude Code Stop hook)",
         description=(
@@ -569,6 +580,48 @@ def cmd_reply(_: argparse.Namespace) -> int:
     spoken."""
     try:
         _send_reply(sys.stdin.read(), os.environ)
+    except Exception:
+        pass
+    return 0
+
+
+def _send_notice(stdin_text: str, env) -> None:
+    """Post a Notification hook's permission prompt to its eyeball session;
+    quiet when there is nothing to do."""
+    url = env.get("EYEBALL_REPLY_URL")
+    token = env.get("EYEBALL_REPLY_TOKEN")
+    if not (env.get("EYEBALL_TERMINAL_SESSION") and url and token):
+        return  # Claude is not running inside an eyeball terminal
+    try:
+        payload = json.loads(stdin_text)
+    except ValueError:
+        return
+    if not isinstance(payload, dict) or payload.get("notification_type") != "permission_prompt":
+        return
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return
+    if not url.endswith("/replies"):
+        return
+    request = urllib.request.Request(
+        url[: -len("/replies")] + "/notices",
+        data=json.dumps({"message": message}).encode(),
+        method="POST",
+        headers={"content-type": "application/json", "x-eyeball-reply-token": token},
+    )
+    try:
+        with _REPLY_OPENER.open(request, timeout=5) as response:
+            response.read()
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
+
+
+def cmd_notify(_: argparse.Namespace) -> int:
+    """Run by the Notification hook. Never fails: a notice that cannot be
+    delivered is simply not shown."""
+    try:
+        _send_notice(sys.stdin.read(), os.environ)
     except Exception:
         pass
     return 0
@@ -1148,6 +1201,7 @@ def main(argv: list[str] | None = None) -> int:
         "mcp": cmd_mcp,
         "digest": cmd_digest,
         "reply": cmd_reply,
+        "notify": cmd_notify,
         "init": cmd_init,
     }
     handler = handlers.get(args.command)

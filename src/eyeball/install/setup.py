@@ -8,6 +8,7 @@ from .. import config, services as services_mod, store
 HOOK_COMMAND = "eyeball digest"
 HOOK_TIMEOUT = 5
 REPLY_HOOK_COMMAND = "eyeball reply"
+NOTIFY_HOOK_COMMAND = "eyeball notify"
 
 
 class Unreadable(Exception):
@@ -111,6 +112,7 @@ def _install_hook_entry(
     hook: dict,
     label: str,
     missing_note: str,
+    matcher: str | None = None,
 ) -> None:
     path = root / ".claude" / "settings.json"
     try:
@@ -154,7 +156,10 @@ def _install_hook_entry(
         actions.append(f"{event} hook already present")
         return
 
-    entries.append({"hooks": [hook]})
+    entry: dict = {"hooks": [hook]}
+    if matcher is not None:
+        entry = {"matcher": matcher, **entry}
+    entries.append(entry)
     _write_json(path, data)
     actions.append(f"added the {label}")
 
@@ -186,6 +191,21 @@ def _install_reply_hook(root: Path, actions: list[str]) -> None:
     )
 
 
+def _install_notify_hook(root: Path, actions: list[str]) -> None:
+    _install_hook_entry(
+        root,
+        actions,
+        "Notification",
+        NOTIFY_HOOK_COMMAND,
+        # async: Claude never waits for it; `eyeball notify` always exits 0.
+        {"type": "command", "command": NOTIFY_HOOK_COMMAND, "async": True},
+        "Notification hook (permission prompts reach the phone inbox)",
+        "the Notification hook is NOT installed, so Claude's permission "
+        "prompts will not reach the phone inbox.",
+        matcher="permission_prompt",
+    )
+
+
 def _install_gitignore(root: Path, actions: list[str]) -> None:
     path = root / ".gitignore"
     existing = path.read_text() if path.exists() else ""
@@ -204,5 +224,6 @@ def run_init(root: Path) -> list[str]:
     _install_mcp(root, actions)
     _install_hook(root, actions)
     _install_reply_hook(root, actions)
+    _install_notify_hook(root, actions)
     _install_gitignore(root, actions)
     return actions
