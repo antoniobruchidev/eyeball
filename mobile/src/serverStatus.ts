@@ -42,3 +42,11 @@ export function inboxTotal(summaries: Record<string, ServerSummary>): number {
 export function isCurrent(started: number, servers: Server[], id: string, now: number): boolean {
   return started === now && servers.some((s) => serverKey(s) === id);
 }
+
+/** Whether a tab's /api/config is still to be read this launch. Read once,
+ * keyed by `serverKey`: a server too old to send its id never gains one, so
+ * the id cannot be what decides. A failed read waits for the server to
+ * answer a task poll again. */
+export function needsConfig(key: string, read: Set<string>, failed: Set<string>): boolean {
+  return !read.has(key) && !failed.has(key);
+}

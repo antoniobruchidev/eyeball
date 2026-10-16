@@ -2,7 +2,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { dismissInboxItem, getInboxItem, listInbox, type InboxItem, type Reply } from '@/api';
-import { ageOf, groupInbox } from '@/inbox';
+import { ageOf, groupInbox, unreachableNames } from '@/inbox';
 import { isRecording } from '@/micState';
 import { startPolling } from '@/polling';
 import { ReplyControls } from '@/ReplyControls';
@@ -19,7 +19,7 @@ const POLL_MS = 5000;
 export default function InboxScreen() {
   const colors = useColors();
   const { server: focus } = useLocalSearchParams<{ server?: string }>();
-  const { servers, roles, select } = useServers();
+  const { servers, roles, summaries, select } = useServers();
   const owners = useMemo(() => servers.filter((s) => s.id !== null && roles[s.id] === 'owner'), [servers, roles]);
   const ownersRef = useRef(owners);
   ownersRef.current = owners;
@@ -53,6 +53,12 @@ export default function InboxScreen() {
   // Until some server's role is known (its config read on launch), an empty list proves nothing.
   const anyRoleKnown = servers.some((s) => s.id !== null && roles[s.id] !== undefined);
   const settled = loaded && anyRoleKnown;
+  // Every server's first poll failed (a buzz tapped with the laptop asleep):
+  // say so rather than load forever. Polling goes on, so it recovers.
+  const unreachable = unreachableNames(servers, roles, summaries);
+  const emptyText = unreachable
+    ? `Can't reach ${unreachable.join(', ')}. Is it awake and on the network?`
+    : settled ? 'Nothing to catch up on.' : 'Loading…';
 
   const groups = groupInbox(owners.filter((s) => byId[s.id!]).map((s) => ({ server: s, items: byId[s.id!] })));
 
@@ -117,7 +123,7 @@ export default function InboxScreen() {
     <View style={{ flex: 1 }}>
       <ScrollView ref={scroll} contentContainerStyle={styles.list}>
         {groups.length === 0 && (
-          <Text style={[styles.empty, { color: colors.muted }]}>{settled ? 'Nothing to catch up on.' : 'Loading…'}</Text>
+          <Text style={[styles.empty, { color: colors.muted }]}>{emptyText}</Text>
         )}
         {groups.map(({ server, items }) => (
           <View key={server.id!} onLayout={(e) => onGroupLayout(server, e.nativeEvent.layout.y)} style={styles.group}>

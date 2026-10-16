@@ -2,7 +2,7 @@ import * as Speech from 'expo-speech';
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { InboxItem, Reply } from './api';
-import { ageOf, groupInbox } from './inbox';
+import { ageOf, groupInbox, unreachableNames } from './inbox';
 import { setRecording } from './micState';
 import type { Server } from './servers';
 import { useReplyPlayer } from './useReplyPlayer';
@@ -174,5 +174,27 @@ describe('useReplyPlayer', () => {
     expect(player.state.phase).toBe('ready');
     expect(Speech.stop).toHaveBeenCalled();
     expect(onFinished).not.toHaveBeenCalled();
+  });
+});
+
+describe('unreachableNames', () => {
+  const a = server('alpha');
+  const b = server('beta');
+  const ok = { status: 'ok' as const, pending: 0, inbox: 0 };
+  const off = { status: 'offline' as const, pending: 0, inbox: 0 };
+  it('is null while some server has not answered its first poll', () => {
+    expect(unreachableNames([a, b], {}, { alpha: off })).toBeNull();
+  });
+  it('is null once any server is up', () => {
+    expect(unreachableNames([a, b], {}, { alpha: off, beta: ok })).toBeNull();
+  });
+  it('names every server when none is up and no role is known', () => {
+    expect(unreachableNames([a, b], {}, { alpha: off, beta: off })).toEqual(['alpha', 'beta']);
+  });
+  it('names only the owner servers once roles are known', () => {
+    expect(unreachableNames([a, b], { alpha: 'owner', beta: 'tester' }, { alpha: off, beta: ok })).toEqual(['alpha']);
+  });
+  it('is null with no servers at all', () => {
+    expect(unreachableNames([], {}, {})).toBeNull();
   });
 });

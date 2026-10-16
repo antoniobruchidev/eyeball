@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { getConfig, identityOf, listInbox, listTasks, registerPush, roleOf, unregisterPush } from './api';
 import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
-import { isCurrent, pollFailure, summarize, withInbox, type PollResult, type ServerSummary } from './serverStatus';
+import { isCurrent, needsConfig, pollFailure, summarize, withInbox, type PollResult, type ServerSummary } from './serverStatus';
 import {
   adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertServer,
   type Server,
@@ -143,7 +143,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       polling.current.add(key);
       const started = generation.current;
       try {
-        if ((s.id === null || !configRead.current.has(key)) && !configFailed.current.has(key)) {
+        if (needsConfig(key, configRead.current, configFailed.current)) {
           // A server too old to say who it is stays a host:port tab; the others
           // are read once a launch, so an owner server registers for buzzes.
           await getConfig(s.conn).then((c) => {

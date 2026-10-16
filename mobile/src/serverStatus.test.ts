@@ -1,5 +1,5 @@
 import { ApiError } from './api';
-import { inboxTotal, isCurrent, pollFailure, summarize, withInbox } from './serverStatus';
+import { inboxTotal, isCurrent, needsConfig, pollFailure, summarize, withInbox } from './serverStatus';
 import { removeServer, upsertServer, type Server } from './servers';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
@@ -86,5 +86,16 @@ describe('inboxTotal', () => {
       d: { status: 'rejected', pending: 0, inbox: 1 },
     })).toBe(5);
     expect(inboxTotal({})).toBe(0);
+  });
+});
+
+describe('needsConfig', () => {
+  it('reads a server once a launch, even one too old to send its id', () => {
+    expect(needsConfig('10.0.0.2:7317', new Set(), new Set())).toBe(true);
+    // Read already: an id-less server never gains an id, so it must not be read every tick.
+    expect(needsConfig('10.0.0.2:7317', new Set(['10.0.0.2:7317']), new Set())).toBe(false);
+  });
+  it('a failed read waits for the server to answer again', () => {
+    expect(needsConfig(ID_A, new Set(), new Set([ID_A]))).toBe(false);
   });
 });

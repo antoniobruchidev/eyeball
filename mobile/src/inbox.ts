@@ -1,5 +1,7 @@
 import type { InboxItem } from './api';
-import type { Server } from './servers';
+import type { ServerSummary } from './serverStatus';
+import { serverKey, type Server } from './servers';
+import type { Role } from './types';
 
 export interface InboxGroup { server: Server; items: InboxItem[] }
 
@@ -29,4 +31,22 @@ export function ageOf(createdAt: string, now: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+/** The servers the catch-up screen can't reach, or null while that is not
+ * known (or something is up). The owner servers once any role is known;
+ * every server before then, since a cold start with the laptop asleep never
+ * learns a role. Unknown until each of them has a first poll result. */
+export function unreachableNames(
+  servers: Server[],
+  roles: Record<string, Role>,
+  summaries: Record<string, ServerSummary>,
+): string[] | null {
+  const owners = servers.filter((s) => s.id !== null && roles[s.id] === 'owner');
+  const anyRoleKnown = servers.some((s) => s.id !== null && roles[s.id] !== undefined);
+  const watched = anyRoleKnown ? owners : servers;
+  if (watched.length === 0) return null;
+  const statuses = watched.map((s) => summaries[serverKey(s)]?.status);
+  if (statuses.some((st) => st === undefined || st === 'ok')) return null;
+  return watched.map((s) => s.project ?? s.conn.host);
 }
