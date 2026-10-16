@@ -15,7 +15,8 @@ interface Tracked { player: PlayerState; finished: { id: string; seq: number } |
 
 /** Whether `event` takes `s` past its reply's last segment: the last
  * utterance ending, or Continue (or Skip) past a last block whose cue was
- * read. A reply cut short by the mic, the background, mute or Close is not. */
+ * read. A reply cut short by the mic, the background, mute, Close or a
+ * speech error is not. */
 function passesEnd(s: PlayerState, event: PlayerEvent): boolean {
   if (!s.reply || s.index !== s.reply.segments.length - 1) return false;
   const last = s.reply.segments[s.index];
@@ -24,9 +25,15 @@ function passesEnd(s: PlayerState, event: PlayerEvent): boolean {
   return false;
 }
 
-function tracked(t: Tracked, event: PlayerEvent): Tracked {
-  const player = playerReducer(t.player, event);
-  if (!passesEnd(t.player, event)) return player === t.player ? t : { ...t, player };
+/** Speech that failed moves playback on like a finished utterance, but
+ * nothing it ends counts as heard. Internal to the hook. */
+type TrackedEvent = PlayerEvent | { type: 'utteranceFailed' };
+
+function tracked(t: Tracked, event: TrackedEvent): Tracked {
+  const failed = event.type === 'utteranceFailed';
+  const step: PlayerEvent = failed ? { type: 'utteranceDone' } : event;
+  const player = playerReducer(t.player, step);
+  if (failed || !passesEnd(t.player, step)) return player === t.player ? t : { ...t, player };
   return { player, finished: { id: t.player.reply!.id, seq: (t.finished?.seq ?? 0) + 1 } };
 }
 
@@ -76,6 +83,7 @@ export function useReplyPlayer(
     const timers: ReturnType<typeof setTimeout>[] = [];
     const block = isBlock(seg);
     const done = () => { if (!cancelled) dispatch({ type: 'utteranceDone' }); };
+    const failed = () => { if (!cancelled) dispatch({ type: 'utteranceFailed' }); };
     const say = async () => {
       if (cancelled || isRecording()) return;
       // Only playsInSilentMode: this call resets every field it omits, and
@@ -93,7 +101,7 @@ export function useReplyPlayer(
           else done();
           return;
         }
-        Speech.speak(chunks[i], { onDone: () => speakChunk(i + 1), onError: done });
+        Speech.speak(chunks[i], { onDone: () => speakChunk(i + 1), onError: failed });
       };
       speakChunk(0);
     };

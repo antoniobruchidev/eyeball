@@ -1,11 +1,11 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { dismissInboxItem, getInboxItem, listInbox, type InboxItem, type Reply } from '@/api';
 import { ageOf, groupInbox } from '@/inbox';
 import { isRecording } from '@/micState';
 import { startPolling } from '@/polling';
-import { isBlock, utteranceFor } from '@/replyPlayer';
+import { ReplyControls } from '@/ReplyControls';
 import { serverKey, type Server } from '@/servers';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
@@ -28,8 +28,11 @@ export default function InboxScreen() {
   const [loaded, setLoaded] = useState(false);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
+  // Bumped by every dismiss: a load begun before one would bring the item back.
+  const dismissals = useRef(0);
 
   const load = useCallback(async () => {
+    const started = dismissals.current;
     const answers = await Promise.all(ownersRef.current.map(async (s) => {
       try {
         return [s.id!, await listInbox(s.conn)] as const;
@@ -37,20 +40,31 @@ export default function InboxScreen() {
         return null;
       }
     }));
-    if (!alive.current) return;
+    if (!alive.current || started !== dismissals.current) return;
     setById(Object.fromEntries(answers.filter((a) => a !== null)));
     setLoaded(true);
   }, []);
 
   const ownerIds = owners.map((s) => s.id).join(' ');
-  useEffect(() => startPolling(() => { void load(); }, POLL_MS, AppState), [ownerIds, load]);
+  useEffect(() => {
+    setLoaded(false);
+    return startPolling(() => { void load(); }, POLL_MS, AppState);
+  }, [ownerIds, load]);
+  // Until some server's role is known (its config read on launch), an empty list proves nothing.
+  const anyRoleKnown = servers.some((s) => s.id !== null && roles[s.id] !== undefined);
+  const settled = loaded && anyRoleKnown;
 
   const groups = groupInbox(owners.filter((s) => byId[s.id!]).map((s) => ({ server: s, items: byId[s.id!] })));
 
   // Which server each reply on the player came from, to dismiss it there.
   const playedFrom = useRef(new Map<string, Server>());
   const dismiss = useCallback((server: Server, id: string) => {
-    dismissInboxItem(server.conn, id).catch(() => {}).then(() => load());
+    dismissals.current += 1;
+    dismissInboxItem(server.conn, id).catch(() => {}).then(() => {
+      // Loads begun while the dismiss was on its way may still list the item.
+      dismissals.current += 1;
+      return load();
+    });
   }, [load]);
   const heard = useCallback((id: string) => {
     const server = playedFrom.current.get(id);
@@ -58,6 +72,9 @@ export default function InboxScreen() {
   }, [dismiss]);
   // Tapping is the only way anything plays here, so the speaker pref does not apply.
   const { state, dispatch } = useReplyPlayer(true, heard);
+  // Another screen on top (a permission item opens the terminal, which has
+  // its own player) ends playback here: two players would fight over speech.
+  useFocusEffect(useCallback(() => () => dispatch({ type: 'close' }), [dispatch]));
 
   const play = (server: Server, item: InboxItem) => {
     if (AppState.currentState !== 'active') return;
@@ -99,8 +116,8 @@ export default function InboxScreen() {
   return (
     <View style={{ flex: 1 }}>
       <ScrollView ref={scroll} contentContainerStyle={styles.list}>
-        {loaded && groups.length === 0 && (
-          <Text style={[styles.empty, { color: colors.muted }]}>Nothing to catch up on.</Text>
+        {groups.length === 0 && (
+          <Text style={[styles.empty, { color: colors.muted }]}>{settled ? 'Nothing to catch up on.' : 'Loading…'}</Text>
         )}
         {groups.map(({ server, items }) => (
           <View key={server.id!} onLayout={(e) => onGroupLayout(server, e.nativeEvent.layout.y)} style={styles.group}>
@@ -135,32 +152,18 @@ export default function InboxScreen() {
       {state.reply && state.phase !== 'idle' && (
         <View style={[styles.player, { backgroundColor: colors.page, borderColor: colors.border }]}>
           {state.phase === 'ready' ? (
-            <Text style={{ color: colors.muted }}>Paused</Text>
-          ) : isBlock(state.reply.segments[state.index]) ? (
-            <>
-              <Text style={{ color: colors.muted, fontSize: 13 }}>{utteranceFor(state.reply.segments[state.index])}</Text>
-              <ScrollView style={[styles.block, { backgroundColor: colors.card }]}>
-                <Text selectable style={[styles.code, { color: colors.text }]}>{state.reply.segments[state.index].text}</Text>
-              </ScrollView>
-            </>
-          ) : (
-            <Text style={{ color: colors.text, fontSize: 15, lineHeight: 21 }} numberOfLines={6}>{state.reply.segments[state.index].text}</Text>
-          )}
-          <View style={styles.row}>
-            {state.phase === 'ready' && (
+            <View style={styles.row}>
+              <Text style={[styles.paused, { color: colors.muted }]}>Paused</Text>
               <Pressable onPress={() => { if (!isRecording()) dispatch({ type: 'play' }); }} style={styles.button}>
                 <Text style={{ color: colors.text }}>Play</Text>
               </Pressable>
-            )}
-            {state.phase === 'waiting' && (
-              <Pressable onPress={() => dispatch({ type: 'continue' })} style={styles.button}>
-                <Text style={{ color: colors.text }}>Continue</Text>
+              <Pressable onPress={() => dispatch({ type: 'close' })} style={styles.button}>
+                <Text style={{ color: colors.muted }}>Close</Text>
               </Pressable>
-            )}
-            <Pressable onPress={() => dispatch({ type: 'close' })} style={styles.button}>
-              <Text style={{ color: colors.muted }}>Stop</Text>
-            </Pressable>
-          </View>
+            </View>
+          ) : (
+            <ReplyControls state={state} dispatch={dispatch} />
+          )}
         </View>
       )}
     </View>
@@ -176,8 +179,7 @@ const styles = StyleSheet.create({
   itemBody: { flex: 1, paddingVertical: 10, gap: 2 },
   meta: { fontSize: 12 },
   player: { borderTopWidth: 1, padding: 12, gap: 8, maxHeight: '55%' },
-  block: { maxHeight: 220, borderRadius: 6, padding: 8 },
-  code: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 12 },
+  paused: { flex: 1, alignSelf: 'center' },
   row: { flexDirection: 'row', gap: 16, justifyContent: 'flex-end' },
   button: { minHeight: 44, minWidth: 44, justifyContent: 'center', paddingHorizontal: 8 },
 });

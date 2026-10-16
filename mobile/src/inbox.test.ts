@@ -141,6 +141,31 @@ describe('useReplyPlayer', () => {
     expect(onFinished).not.toHaveBeenCalled();
   });
 
+  it('speech that fails on the last segment still moves on but is not heard', async () => {
+    speak.mockImplementation((t: string, o: { onDone: () => void; onError: () => void }) => {
+      setTimeout(t === 's1' ? o.onError : o.onDone, 0);
+    });
+    await mount();
+    await act(async () => { player.dispatch({ type: 'arrived', reply: reply('g', ['speak', 'speak']), autoplay: true }); });
+    await settle();
+    await settle();
+    expect(speak).toHaveBeenCalledTimes(2);
+    expect(player.state.phase).toBe('idle');
+    expect(onFinished).not.toHaveBeenCalled();
+  });
+
+  it('Close (as when the screen loses focus) stops speech at once', async () => {
+    await mount();
+    await act(async () => { player.dispatch({ type: 'arrived', reply: reply('h', ['speak']), autoplay: true }); });
+    await settle();
+    expect(speak).toHaveBeenCalledTimes(1);
+    (Speech.stop as jest.Mock).mockClear();
+    await act(async () => { player.dispatch({ type: 'close' }); });
+    expect(Speech.stop).toHaveBeenCalled();
+    expect(player.state.phase).toBe('idle');
+    expect(onFinished).not.toHaveBeenCalled();
+  });
+
   it('mute stops speech and holds the reply as ready', async () => {
     await mount();
     await act(async () => { player.dispatch({ type: 'arrived', reply: reply('f', ['speak']), autoplay: true }); });
