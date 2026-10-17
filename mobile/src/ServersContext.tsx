@@ -5,7 +5,7 @@ import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
 import { isCurrent, needsConfig, pollFailure, summarize, withInbox, type PollResult, type ServerSummary } from './serverStatus';
 import {
-  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer,
+  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer, saveDevice,
   type Server,
 } from './servers';
 import type { Connection, Role } from './types';
@@ -90,13 +90,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   // moment any response carries it, before the next poll reads the list again.
   useEffect(() => {
     setDeviceListener((conn, secret) => {
-      const entry = listRef.current.find((s) => s.conn === conn)
-        ?? listRef.current.find((s) => sameAddress(s.conn, conn));
-      if (!entry || entry.conn.device === secret) return;
-      // Two requests sent before the first answer each mint a device; the first
-      // saved one is kept, so the other is never used (the owner can forget it).
-      if (conn.device === undefined && entry.conn.device !== undefined) return;
-      void commit(listRef.current.map((s) => (s === entry ? { ...s, conn: { ...s.conn, device: secret } } : s)));
+      const next = saveDevice(listRef.current, conn, secret);
+      if (next) void commit(next);
     });
     return () => setDeviceListener(null);
   }, [commit]);

@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import {
   loadServers, saveServers, upsertServer, removeServer, adoptIdentity,
-  prefKey, migratePrefs, forgetPrefs, serverKey, upsertPending,
+  prefKey, migratePrefs, forgetPrefs, serverKey, upsertPending, saveDevice,
 } from './servers';
 import { pickKey } from './roles';
 
@@ -167,5 +167,27 @@ describe('upsertPending', () => {
     const list = [{ id: ID_A, project: 'p', conn }];
     const next = { ...conn, token: 'new', device: 'd' };
     expect(upsertPending(list, next)).toEqual([{ id: ID_A, project: 'p', conn: next }]);
+  });
+});
+
+describe('saveDevice', () => {
+  const list = [{ id: ID_A, project: 'p', conn }];
+  it('saves a minted secret into the entry of that connection', () => {
+    expect(saveDevice(list, conn, 's1')).toEqual([{ id: ID_A, project: 'p', conn: { ...conn, device: 's1' } }]);
+  });
+  it('finds the entry by address when the connection object was replaced', () => {
+    expect(saveDevice(list, { ...conn }, 's1')?.[0].conn.device).toBe('s1');
+  });
+  it('is null for an unknown server or the secret already held', () => {
+    expect(saveDevice(list, { ...conn, host: 'other' }, 's1')).toBeNull();
+    expect(saveDevice([{ ...list[0], conn: { ...conn, device: 's1' } }], conn, 's1')).toBeNull();
+  });
+  it('a request sent before the first secret was saved cannot overwrite it', () => {
+    const saved = [{ id: ID_A, project: 'p', conn: { ...conn, device: 's1' } }];
+    expect(saveDevice(saved, conn, 's2')).toBeNull();
+  });
+  it('a held secret the server no longer knows is replaced', () => {
+    const saved = [{ id: ID_A, project: 'p', conn: { ...conn, device: 's1' } }];
+    expect(saveDevice(saved, saved[0].conn, 's2')?.[0].conn.device).toBe('s2');
   });
 });

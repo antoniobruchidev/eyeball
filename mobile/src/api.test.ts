@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, resetDeviceGate } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -17,6 +17,7 @@ function respond(status: number, body: string, url = 'http://10.0.0.2:7317/api/t
 const fetchMock = jest.fn();
 beforeEach(() => {
   fetchMock.mockReset();
+  resetDeviceGate();
   global.fetch = fetchMock as unknown as typeof fetch;
 });
 afterEach(() => jest.useRealTimers());
@@ -435,5 +436,45 @@ describe('device key', () => {
     const err = await connect(conn).catch((e) => e);
     expect(isApiError(err, 'pending')).toBe(true);
     expect(err.conn).toEqual({ ...conn, device: 'mint' });
+  });
+
+  it('parallel device-less requests mint one device: the second waits and carries the first secret', async () => {
+    let release!: (r: Response) => void;
+    fetchMock
+      .mockReturnValueOnce(new Promise((r) => { release = r; }))
+      .mockResolvedValueOnce(respond(200, JSON.stringify({})));
+    const first = listTasks(conn);
+    const second = getConfig(conn);
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    release(respond(200, JSON.stringify(LIST), undefined, { 'x-eyeball-device': 'one' }));
+    await Promise.all([first, second]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1].headers.cookie).toBe('eyeball_remote=tok');
+    expect(fetchMock.mock.calls[1][1].headers.cookie).toBe('eyeball_remote=tok; eyeball_device=one');
+  });
+
+  it('a stale connection saved before the secret still sends it', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST), undefined, { 'x-eyeball-device': 'one' }))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    await listTasks(conn);
+    await listTasks(conn);
+    expect(fetchMock.mock.calls[1][1].headers.cookie).toBe('eyeball_remote=tok; eyeball_device=one');
+  });
+
+  it('a failed first request clears the gate so the next one mints for itself', async () => {
+    let fail!: (e: Error) => void;
+    fetchMock
+      .mockReturnValueOnce(new Promise((_r, rej) => { fail = rej; }))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    const first = listTasks(conn).catch(() => 'failed');
+    const second = listTasks(conn);
+    await Promise.resolve();
+    fail(new Error('down'));
+    expect(await first).toBe('failed');
+    await second;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].headers.cookie).toBe('eyeball_remote=tok');
   });
 });

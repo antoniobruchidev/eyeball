@@ -76,6 +76,16 @@ export function upsertPending(list: Server[], conn: Connection): Server[] {
   return [...list, { id: null, project: null, conn }];
 }
 
+/** Saves a device secret a response carried into the entry it belongs to (the same connection, or failing that the
+ * same address); null when there is nothing to save. A response to a request sent with a stale device (or none)
+ * loses to a secret already saved, so parallel requests that each minted one keep only the first. */
+export function saveDevice(list: Server[], conn: Connection, secret: string): Server[] | null {
+  const entry = list.find((s) => s.conn === conn) ?? list.find((s) => sameAddress(s.conn, conn));
+  if (!entry || entry.conn.device === secret) return null;
+  if (entry.conn.device !== undefined && entry.conn.device !== conn.device) return null;
+  return list.map((s) => (s === entry ? { ...s, conn: { ...s.conn, device: secret } } : s));
+}
+
 /** Drops the entry whose `serverKey` is `key`. */
 export function removeServer(list: Server[], key: string): Server[] {
   return list.filter((e) => serverKey(e) !== key);

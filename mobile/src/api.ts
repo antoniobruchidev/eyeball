@@ -14,8 +14,6 @@ export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server' | 'pending'
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
-  /** The device secret the refusing server minted for this phone, if its response carried one. */
-  device?: string;
   /** Set by `connect` on a pending refusal: the connection that reached the server, device included, so the caller can keep it. */
   conn?: Connection;
 
@@ -57,9 +55,27 @@ export function baseUrl(conn: Connection): string {
   return `${conn.secure ? 'https' : 'http'}://${host}:${conn.port}`;
 }
 
+function cookieFor(conn: Connection): string {
+  return conn.device ? `eyeball_remote=${conn.token}; eyeball_device=${conn.device}` : `eyeball_remote=${conn.token}`;
+}
+
+// A server mints a device for every request that arrives without one, so
+// requests sent in parallel before the first answer would each leave a pending
+// row on the owner's dashboard. One mint per address is in flight at a time:
+// the others wait for its secret and send with it. `lastMinted` covers a
+// request built from a connection saved before the secret was (a stale list entry).
+const mintGate = new Map<string, Promise<string | undefined>>();
+const lastMinted = new Map<string, string>();
+
+/** Test hook: forget what was minted. */
+export function resetDeviceGate(): void {
+  mintGate.clear();
+  lastMinted.clear();
+}
+
 function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
   const headers: Record<string, string> = {
-    cookie: conn.device ? `eyeball_remote=${conn.token}; eyeball_device=${conn.device}` : `eyeball_remote=${conn.token}`,
+    cookie: cookieFor(conn),
     'x-eyeball-dashboard': '1',
     'x-eyeball-device-name': deviceName(),
   };
@@ -69,23 +85,49 @@ function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
 }
 
 async function send(conn: Connection, path: string, init: RequestInit, timeoutMs: number = TIMEOUT_MS): Promise<Response> {
+  const key = baseUrl(conn);
+  let held = conn;
+  let settle: ((secret: string | undefined) => void) | null = null;
+  while (!held.device) {
+    const inflight = mintGate.get(key);
+    if (!inflight) {
+      const known = lastMinted.get(key);
+      if (known) {
+        held = { ...held, device: known };
+        break;
+      }
+      const gate = new Promise<string | undefined>((resolve) => { settle = resolve; });
+      mintGate.set(key, gate);
+      // Cleared as soon as it settles, so a failed mint lets the next call try.
+      void gate.then(() => { if (mintGate.get(key) === gate) mintGate.delete(key); });
+      break;
+    }
+    const secret = await inflight;
+    if (secret) held = { ...held, device: secret };
+  }
+  const sent = init.headers as Record<string, string> | undefined;
+  const headers = sent && held !== conn && 'cookie' in sent ? { ...sent, cookie: cookieFor(held) } : sent;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let minted: string | undefined;
   try {
     // 'omit' keeps the platform cookie jars out of it: the hand-set Cookie
     // header is then the only one sent, on iOS and Android alike.
     const res = await fetch(`${baseUrl(conn)}${path}`, {
       ...init,
+      headers,
       credentials: 'omit',
       signal: controller.signal,
     });
-    const minted = res.headers?.get('x-eyeball-device');
-    if (minted && minted !== conn.device) deviceListener?.(conn, minted);
+    minted = res.headers?.get('x-eyeball-device') ?? undefined;
+    if (minted) lastMinted.set(key, minted);
+    if (minted && minted !== held.device) deviceListener?.(conn, minted);
     return res;
   } catch {
     throw new ApiError('unreachable', `Can't reach ${conn.host}:${conn.port}`);
   } finally {
     clearTimeout(timer);
+    (settle as ((s: string | undefined) => void) | null)?.(minted);
   }
 }
 
@@ -111,7 +153,6 @@ async function deviceRefusal(res: Response): Promise<ApiError | null> {
     detail === 'device_pending' ? 'pending' : 'denied',
     detail === 'device_pending' ? 'Waiting for approval' : 'This phone is not allowed',
   );
-  err.device = res.headers?.get('x-eyeball-device') ?? undefined;
   return err;
 }
 
