@@ -463,6 +463,65 @@ describe('device key', () => {
     expect(fetchMock.mock.calls[1][1].headers.cookie).toBe('eyeball_remote=tok; eyeball_device=one');
   });
 
+  it('after Deny then Forget, parallel requests with the stale secret mint one device', async () => {
+    const stale = { ...conn, device: 'old' };
+    // Denied: the secret is known but refused, so the address is unsettled.
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'device_denied' })));
+    expect(await kindOf(listTasks(stale))).toBe('denied');
+    // The owner forgets the phone; the next tick fires three requests at once.
+    let release!: (r: Response) => void;
+    fetchMock
+      .mockReturnValueOnce(new Promise((r) => { release = r; }))
+      .mockResolvedValue(respond(403, JSON.stringify({ detail: 'device_pending' })));
+    const tick = [listTasks(stale), getConfig(stale), listInbox(stale)].map(kindOf);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(2); // only one of the three went out
+    release(respond(403, JSON.stringify({ detail: 'device_pending' }), undefined, { 'x-eyeball-device': 'new1' }));
+    expect(await Promise.all(tick)).toEqual(['pending', 'pending', 'pending']);
+    const cookies = fetchMock.mock.calls.slice(1).map((c) => c[1].headers.cookie);
+    expect(cookies).toEqual([
+      'eyeball_remote=tok; eyeball_device=old',
+      'eyeball_remote=tok; eyeball_device=new1',
+      'eyeball_remote=tok; eyeball_device=new1',
+    ]);
+  });
+
+  it('a replaced secret is not sent again: later requests carry the new one, one at a time', async () => {
+    const stale = { ...conn, device: 'old' };
+    fetchMock.mockResolvedValueOnce(
+      respond(403, JSON.stringify({ detail: 'device_pending' }), undefined, { 'x-eyeball-device': 'new1' }),
+    );
+    expect(await kindOf(listTasks(stale))).toBe('pending');
+    let release!: (r: Response) => void;
+    fetchMock
+      .mockReturnValueOnce(new Promise((r) => { release = r; }))
+      .mockResolvedValue(respond(200, JSON.stringify(LIST)));
+    const both = [listTasks(stale), listTasks(stale)];
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    release(respond(200, JSON.stringify(LIST)));
+    await Promise.all(both);
+    expect(fetchMock.mock.calls.slice(1).map((c) => c[1].headers.cookie)).toEqual([
+      'eyeball_remote=tok; eyeball_device=new1',
+      'eyeball_remote=tok; eyeball_device=new1',
+    ]);
+  });
+
+  it('a settled secret goes back to parallel requests', async () => {
+    const dev = { ...conn, device: 'good' };
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'device_pending' })));
+    await kindOf(listTasks(dev));
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    await listTasks(dev); // allowed now: settled
+    fetchMock.mockReturnValue(new Promise(() => {}));
+    void listTasks(dev);
+    void listTasks(dev);
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it('a failed first request clears the gate so the next one mints for itself', async () => {
     let fail!: (e: Error) => void;
     fetchMock

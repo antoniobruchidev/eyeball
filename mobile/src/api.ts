@@ -64,13 +64,31 @@ function cookieFor(conn: Connection): string {
 // row on the owner's dashboard. One mint per address is in flight at a time:
 // the others wait for its secret and send with it. `lastMinted` covers a
 // request built from a connection saved before the secret was (a stale list entry).
+//
+// A secret the server no longer honours is as good as none: after a Forget
+// (or Deny then Forget) every request carrying it would mint a row and buzz
+// the owner. So an address whose secret was just replaced, or refused with
+// device_pending/denied, is `unsettled`: its requests go through the same
+// gate one at a time until a response accepts the secret it was sent. A
+// replaced secret is remembered in `staleSecrets` and swapped for the newest
+// one on any request still built with it.
 const mintGate = new Map<string, Promise<string | undefined>>();
 const lastMinted = new Map<string, string>();
+const unsettled = new Set<string>();
+const staleSecrets = new Set<string>();
 
 /** Test hook: forget what was minted. */
 export function resetDeviceGate(): void {
   mintGate.clear();
   lastMinted.clear();
+  unsettled.clear();
+  staleSecrets.clear();
+}
+
+async function isDeviceRefusal(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  const detail = await detailOf(res);
+  return detail === 'device_pending' || detail === 'device_denied';
 }
 
 function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
@@ -88,22 +106,20 @@ async function send(conn: Connection, path: string, init: RequestInit, timeoutMs
   const key = baseUrl(conn);
   let held = conn;
   let settle: ((secret: string | undefined) => void) | null = null;
-  while (!held.device) {
+  for (;;) {
+    const known = lastMinted.get(key);
+    if (known && (!held.device || staleSecrets.has(`${key} ${held.device}`))) held = { ...held, device: known };
+    if (held.device && !unsettled.has(key)) break;
     const inflight = mintGate.get(key);
     if (!inflight) {
-      const known = lastMinted.get(key);
-      if (known) {
-        held = { ...held, device: known };
-        break;
-      }
       const gate = new Promise<string | undefined>((resolve) => { settle = resolve; });
       mintGate.set(key, gate);
       // Cleared as soon as it settles, so a failed mint lets the next call try.
       void gate.then(() => { if (mintGate.get(key) === gate) mintGate.delete(key); });
       break;
     }
-    const secret = await inflight;
-    if (secret) held = { ...held, device: secret };
+    // Whatever it minted is picked up from `lastMinted` at the top.
+    await inflight;
   }
   const sent = init.headers as Record<string, string> | undefined;
   const headers = sent && held !== conn && 'cookie' in sent ? { ...sent, cookie: cookieFor(held) } : sent;
@@ -121,6 +137,16 @@ async function send(conn: Connection, path: string, init: RequestInit, timeoutMs
     });
     minted = res.headers?.get('x-eyeball-device') ?? undefined;
     if (minted) lastMinted.set(key, minted);
+    if (held.device) {
+      if (minted && minted !== held.device) {
+        staleSecrets.add(`${key} ${held.device}`);
+        unsettled.add(key);
+      } else if (await isDeviceRefusal(res)) {
+        unsettled.add(key);
+      } else {
+        unsettled.delete(key);
+      }
+    }
     if (minted && minted !== held.device) deviceListener?.(conn, minted);
     return res;
   } catch {
