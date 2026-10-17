@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 9
+_SCHEMA_VERSION = 10
 
 # Remote devices (v9). secret_hash is sha256 hex of the device secret; the
 # secret itself is never stored. The migration also adds
@@ -257,6 +257,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
             columns = {r["name"] for r in conn.execute("PRAGMA table_info(push_tokens)")}
             if "device_id" not in columns:
                 conn.execute("ALTER TABLE push_tokens ADD COLUMN device_id TEXT")
+        if version < 10:
+            # Sharing (v10): NULL is unshared, which is what every existing
+            # row becomes — a tester sees nothing until the owner says so.
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "shared_at" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN shared_at TEXT")
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -268,6 +274,7 @@ def _row_to_task(row: sqlite3.Row) -> dict:
     task = dict(row)
     task["files"] = json.loads(task["files"] or "[]")
     task["paid"] = bool(task.get("paid"))
+    task["shared"] = task.get("shared_at") is not None
     # A short-lived schema v4 added screener_instructions; the field was
     # retracted, but databases stamped 4 keep the column. Dropped here so
     # both shapes serve identical rows.
@@ -377,14 +384,88 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict:
 
 
 def require_visible(
-    conn: sqlite3.Connection, task_id: int, include_probes: bool
+    conn: sqlite3.Connection,
+    task_id: int,
+    include_probes: bool = True,
+    shared_only: bool = False,
 ) -> dict:
-    """The task, or the same NotFound a missing id gets when it is a probe
-    the caller may not see, so the answer gives nothing away."""
+    """The task, or the same NotFound a missing id gets when it is one the
+    caller may not see (a probe, or a task the owner has not shared), so
+    the answer gives nothing away."""
     task = get_task(conn, task_id)
-    if not include_probes and task["kind"] == PROBE_KIND:
+    if (not include_probes and task["kind"] == PROBE_KIND) or (
+        shared_only and not task["shared"]
+    ):
         raise NotFound(f"no eyeball task with id {task_id}")
     return task
+
+
+def _visibility_where(include_probes: bool, shared_only: bool) -> str:
+    """The one visibility rule, as SQL. Literal constants only, no input."""
+    clauses = []
+    if not include_probes:
+        clauses.append(f"kind != '{PROBE_KIND}'")
+    if shared_only:
+        clauses.append("shared_at IS NOT NULL")
+    return " AND ".join(clauses)
+
+
+def hidden_ids(
+    conn: sqlite3.Connection,
+    task_ids: list[int],
+    *,
+    include_probes: bool,
+    shared_only: bool,
+) -> set[int]:
+    """Which of these existing ids the caller may not know exist.
+
+    Unknown ids are not "hidden": they are already absent, and a caller
+    filtering a list by this set drops nothing it could not see anyway."""
+    rule = _visibility_where(include_probes, shared_only)
+    if not task_ids or not rule:
+        return set()
+    marks = ",".join("?" * len(task_ids))
+    rows = conn.execute(
+        f"SELECT id FROM tasks WHERE id IN ({marks}) AND NOT ({rule})",
+        list(task_ids),
+    )
+    return {r["id"] for r in rows}
+
+
+MAX_SHARE_IDS = 1000
+
+
+def set_shared(conn: sqlite3.Connection, ids: list[int], shared: bool) -> int:
+    """Share or unshare tasks; returns how many changed state.
+
+    Sharing an already-shared task keeps its original shared_at. Touching
+    updated_at is what moves change_token, so open dashboards refresh."""
+    shared = _require_bool(shared, "shared")
+    if not isinstance(ids, (list, tuple)) or not all(
+        isinstance(i, int) and not isinstance(i, bool) for i in ids
+    ):
+        raise ValidationError("ids must be a list of task ids")
+    if not ids:
+        raise ValidationError("ids must name at least one task")
+    if len(ids) > MAX_SHARE_IDS:
+        raise ValidationError(f"at most {MAX_SHARE_IDS} ids at a time")
+    marks = ",".join("?" * len(ids))
+    now = _now()
+    with _writing(conn):
+        if shared:
+            cur = conn.execute(
+                f"UPDATE tasks SET shared_at = ?, updated_at = ? "
+                f"WHERE shared_at IS NULL AND id IN ({marks})",
+                [now, now, *ids],
+            )
+        else:
+            cur = conn.execute(
+                f"UPDATE tasks SET shared_at = NULL, updated_at = ? "
+                f"WHERE shared_at IS NOT NULL AND id IN ({marks})",
+                [now, *ids],
+            )
+        changed = cur.rowcount
+    return changed
 
 
 def probe_ids(conn: sqlite3.Connection, task_ids: list[int]) -> list[int]:
@@ -416,6 +497,7 @@ def list_tasks(
     paid: bool | None = None,
     kind: str | None = None,
     include_probes: bool = True,
+    shared_only: bool = False,
 ) -> list[dict]:
     where: list[str] = []
     params: list[object] = []
@@ -444,9 +526,9 @@ def list_tasks(
     if kind is not None:
         where.append("kind = ?")
         params.append(_require_kind(kind))
-    if not include_probes:
-        where.append("kind != ?")
-        params.append(PROBE_KIND)
+    rule = _visibility_where(include_probes, shared_only)
+    if rule:
+        where.append(rule)
     if path_prefix is not None:
         where.append("path LIKE ? ESCAPE '\\'")
         params.append(_like_prefix(path_prefix))
@@ -694,9 +776,12 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
     return result
 
 
-def counts(conn: sqlite3.Connection, include_probes: bool = True) -> dict:
+def counts(
+    conn: sqlite3.Connection, include_probes: bool = True, shared_only: bool = False
+) -> dict:
     out = {s: 0 for s in STATUSES}
-    where = "" if include_probes else f" WHERE kind != '{PROBE_KIND}'"
+    rule = _visibility_where(include_probes, shared_only)
+    where = f" WHERE {rule}" if rule else ""
     for row in conn.execute(
         f"SELECT status, count(*) AS n FROM tasks{where} GROUP BY status"
     ):
@@ -704,12 +789,17 @@ def counts(conn: sqlite3.Connection, include_probes: bool = True) -> dict:
     return out
 
 
-def change_token(conn: sqlite3.Connection, include_probes: bool = True) -> str:
+def change_token(
+    conn: sqlite3.Connection, include_probes: bool = True, shared_only: bool = False
+) -> str:
     """Cheap fingerprint of table state, for cross-process change detection.
 
-    Without probes, a probe being filed or edited moves nothing: the
-    restricted tester's stream must not even learn that one changed."""
-    where = "" if include_probes else f" WHERE kind != '{PROBE_KIND}'"
+    Over only what the caller may see: a probe or an unshared task being
+    filed or edited moves nothing, so a restricted stream must not even
+    learn that one changed. Sharing or unsharing changes the count, so the
+    tester's stream still hears about it."""
+    rule = _visibility_where(include_probes, shared_only)
+    where = f" WHERE {rule}" if rule else ""
     row = conn.execute(
         f"SELECT count(*) AS n, coalesce(max(updated_at), '') AS m FROM tasks{where}"
     ).fetchone()

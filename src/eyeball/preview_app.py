@@ -169,8 +169,7 @@ def create_preview_app(
         conn = store.connect(db)
         try:
             store.require_visible(
-                conn, task_id,
-                remoteauth.may_see_probes(remoteauth.role_of(request.scope)),
+                conn, task_id, **remoteauth.visibility(remoteauth.role_of(request.scope))
             )
             preview = store.get_preview(conn, task_id, version)
         finally:

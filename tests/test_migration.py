@@ -85,6 +85,7 @@ def test_migration_preserves_every_existing_row_byte_for_byte(tmp_path):
     assert after.pop("role") is None
     assert after.pop("paid") == 0
     assert after.pop("kind") == "check"
+    assert after.pop("shared_at") is None
     assert after == original
 
 
@@ -176,5 +177,28 @@ def test_v8_database_migrates_to_9_with_devices(tmp_path):
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(push_tokens)")}
     assert "device_id" in cols
     assert [r["token"] for r in conn.execute("SELECT token FROM push_tokens")] == ["keep"]
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
+    conn.close()
+
+
+def test_v9_database_migrates_to_10_with_tasks_unshared(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    raw = sqlite3.connect(str(db))
+    raw.execute("ALTER TABLE tasks DROP COLUMN shared_at")
+    raw.execute(
+        "INSERT INTO tasks (title, path, what_to_check, status, created_at, updated_at) "
+        "VALUES ('old', '/old', 'w', 'pending', 'x', 'x')"
+    )
+    raw.execute("PRAGMA user_version = 9")
+    raw.commit()
+    raw.close()
+
+    store.init_db(db)
+    conn = store.connect(db)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+    assert "shared_at" in cols
+    assert [r["shared_at"] for r in conn.execute("SELECT shared_at FROM tasks")] == [None]
+    assert store.list_tasks(conn)[0]["shared"] is False
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     conn.close()

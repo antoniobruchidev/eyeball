@@ -202,6 +202,7 @@ async def _event_stream(
     devices_snapshot=None,
     should_stop=None,
     include_probes: bool = True,
+    shared_only: bool = False,
 ):
     """Poll cheap fingerprints and push a frame whenever one moves.
 
@@ -249,7 +250,9 @@ async def _event_stream(
 
         conn = store.connect(db_path)
         try:
-            token = store.change_token(conn, include_probes=include_probes)
+            token = store.change_token(
+                conn, include_probes=include_probes, shared_only=shared_only
+            )
         finally:
             conn.close()
 
@@ -315,6 +318,11 @@ class VerdictBody(BaseModel):
 
 class ArchiveBody(BaseModel):
     reason: str
+
+
+class ShareBody(BaseModel):
+    ids: list[int]
+    shared: bool
 
 
 class PushTokenBody(BaseModel):
@@ -689,8 +697,10 @@ def create_app(
     def is_restricted(request: Request) -> bool:
         return remoteauth.role_of(request.scope) in remoteauth.RESTRICTED
 
-    def can_see_probes(request: Request) -> bool:
-        return remoteauth.may_see_probes(remoteauth.role_of(request.scope))
+    def visibility(request: Request) -> dict:
+        """The store keyword arguments that hide what this caller may not
+        know exists. Every task-showing route goes through this."""
+        return remoteauth.visibility(remoteauth.role_of(request.scope))
 
     def with_conn():
         return store.connect(db)
@@ -699,14 +709,15 @@ def create_app(
         """The reduced batch view, minus tasks the caller may not know exist."""
         if batch is None:
             return None
-        hidden = ()
-        if not can_see_probes(request):
-            conn = with_conn()
-            try:
-                hidden = set(store.probe_ids(
-                    conn, list(batch.get("task_ids") or []) + list(batch.get("done_ids") or [])))
-            finally:
-                conn.close()
+        conn = with_conn()
+        try:
+            hidden = store.hidden_ids(
+                conn,
+                list(batch.get("task_ids") or []) + list(batch.get("done_ids") or []),
+                **visibility(request),
+            )
+        finally:
+            conn.close()
         return _tester_screener_batch(batch, hidden)
 
     @app.exception_handler(NotFound)
@@ -739,7 +750,7 @@ def create_app(
         *,
         request: Request,
     ):
-        include_probes = can_see_probes(request)
+        seen = visibility(request)
         conn = with_conn()
         try:
             tasks = store.list_tasks(
@@ -748,7 +759,7 @@ def create_app(
                 feature=feature,
                 path_prefix=path_prefix,
                 file_prefix=file_prefix,
-                include_probes=include_probes,
+                **seen,
             )
             # One extra query for the whole page rather than one per task.
             grouped = store.previews_for(conn, [t["id"] for t in tasks])
@@ -759,7 +770,7 @@ def create_app(
             )
             for task in tasks:
                 task["screenings"] = grouped_screenings.get(task["id"], [])
-            return {"tasks": tasks, "counts": store.counts(conn, include_probes=include_probes)}
+            return {"tasks": tasks, "counts": store.counts(conn, **seen)}
         finally:
             conn.close()
 
@@ -771,7 +782,7 @@ def create_app(
         try:
             # The dashboard and the mobile app are the human-facing surfaces;
             # which human is the token's role.
-            store.require_visible(conn, task_id, can_see_probes(request))
+            store.require_visible(conn, task_id, **visibility(request))
             return store.set_verdict(
                 conn,
                 task_id,
@@ -790,6 +801,16 @@ def create_app(
         conn = with_conn()
         try:
             return store.archive_task(conn, task_id, body.reason)
+        finally:
+            conn.close()
+
+    @app.post("/api/tasks/share", dependencies=[Depends(_from_the_dashboard)])
+    def share(body: ShareBody):
+        """Owner only: not in remoteauth's tester allowlist, so a restricted
+        token never reaches this. Unknown ids are ignored, not refused."""
+        conn = with_conn()
+        try:
+            return {"changed": store.set_shared(conn, body.ids, body.shared)}
         finally:
             conn.close()
 
@@ -817,7 +838,7 @@ def create_app(
         """
         conn = with_conn()
         try:
-            store.require_visible(conn, task_id, can_see_probes(request))
+            store.require_visible(conn, task_id, **visibility(request))
             preview = store.get_preview(conn, task_id, version)
             return PlainTextResponse(
                 preview["html"],
@@ -1134,7 +1155,7 @@ def create_app(
                 screener_snapshot=screener_snapshot,
                 devices_snapshot=devices_snapshot if owner_stream and devices else None,
                 should_stop=should_stop,
-                include_probes=can_see_probes(request),
+                **visibility(request),
             ),
             media_type="text/event-stream",
         )
@@ -1439,9 +1460,7 @@ def create_app(
         conn = with_conn()
         try:
             screening = store.get_screening(conn, screening_id)
-            if not can_see_probes(request) and store.probe_ids(
-                conn, [screening["task_id"]]
-            ):
+            if store.hidden_ids(conn, [screening["task_id"]], **visibility(request)):
                 # Same body as a screening that does not exist.
                 raise NotFound(f"no screening with id {screening_id}")
         finally:

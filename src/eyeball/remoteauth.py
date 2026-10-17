@@ -204,6 +204,15 @@ def may_see_probes(role: str) -> bool:
     return role in (OWNER, PROBE)
 
 
+def visibility(role: str) -> dict:
+    """Which tasks this role may know exist, as store keyword arguments.
+
+    The one rule every task-showing path asks: probes only for the owner
+    and the probe token, and only shared tasks for any restricted role.
+    The owner is never filtered."""
+    return {"include_probes": may_see_probes(role), "shared_only": role in RESTRICTED}
+
+
 def may_use_voice(role: str) -> bool:
     """Owner only today. The dashboard "room" will widen this, here and
     nowhere else: the voice endpoint and /api/config both ask this."""

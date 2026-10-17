@@ -27,6 +27,9 @@ def ids(eyeball_dir):
             conn, title="p", path="/p", what_to_check="w", kind="probe",
             html="<!doctype html><title>p</title>",
         )["id"]
+        # Shared, so these tests isolate the probe rule from the sharing
+        # rule (tests/test_sharing.py covers that one).
+        store.set_shared(conn, [check, probe], True)
     finally:
         conn.close()
     return check, probe
@@ -168,6 +171,7 @@ def _flipped_screening(eyeball_dir):
         )
         store.finish_batch(conn, batch["id"], store.BATCH_FINISHED)
         store.update_task(conn, tid, kind="probe")
+        store.set_shared(conn, [tid], True)
     finally:
         conn.close()
     d = eyeball_dir / "screenings" / str(tid) / str(screening["id"])

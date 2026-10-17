@@ -35,6 +35,7 @@ TESTER_REFUSED = {
     ("GET", "/docs/oauth2-redirect"),
     ("GET", "/redoc"),
     ("POST", "/api/tasks/{task_id}/archive"),
+    ("POST", "/api/tasks/share"),
     ("PUT", "/api/config"),
     ("GET", "/api/phone-link"),
     ("GET", "/api/devices"),
@@ -173,6 +174,7 @@ def test_services_are_whole_for_the_owner(eyeball_dir, stub):
 def test_tester_verdict_is_recorded_as_tester(eyeball_dir, stub):
     conn = store.connect(config.db_path(eyeball_dir))
     tid = store.create_task(conn, title="t", path="/x", what_to_check="look")["id"]
+    store.set_shared(conn, [tid], True)  # a tester only reaches shared tasks
     conn.close()
     client = _client(_app(eyeball_dir, stub), "tester-tok")
     r = client.post(f"/api/tasks/{tid}/verdict", json={"verdict": "pass"})

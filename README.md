@@ -462,6 +462,16 @@ the env editor, archive, screener runs or config changes. Those are refused by t
 server, not just hidden. Of the services, a tester sees only each one's
 name, state, URL and log: no commands, paths or failure detail.
 
+**Sharing with testers.** A tester sees only the tasks you have shared, and
+so does the probe token; you always see everything. Every task starts
+unshared, including every task that existed before this feature. Sharing
+is a server rule, not a dashboard filter: an unshared task is missing from
+the tester's list, counts, live updates, screener progress and screenshots,
+and opening or judging it by id gets the same "no eyeball task" answer as an
+id that does not exist. Reopening, editing or republishing a task keeps it
+shared. The owner shares and unshares with `POST /api/tasks/share`
+(`{"ids": [...], "shared": true}`, at most 1,000 ids at a time).
+
 - Logs can contain whatever a service prints, secrets included; a tester
   reads them.
 - The tester can read every doc the docs strip shows: this repo's
