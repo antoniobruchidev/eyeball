@@ -113,12 +113,51 @@ def test_rotate_gives_a_working_token_and_cuts_the_old_one(app, gate):
         assert [d for d in gate.list() if d["kind"] == "tester" and d["state"] == "allowed"] == []
 
 
-def test_rotating_the_owner_token_logs_the_old_cookie_out(app, gate):
+def test_rotating_the_owner_token_keeps_the_caller_and_forgets_the_rest(app, gate):
+    with _client(app) as c:
+        owner, own_id = _admit(c, gate, OWNER_TOK)
+        other, other_id = _admit(c, gate, OWNER_TOK)
+        closed = []
+        gate.track(other_id, lambda: closed.append("other"))
+        gate.track(own_id, lambda: closed.append("self"))
+        r = c.post("/api/tokens/owner/rotate", headers=owner)
+        assert r.status_code == 200
+        new = r.json()["token"]
+        assert new != OWNER_TOK
+        cookie = r.headers["set-cookie"]
+        assert cookie == f"eyeball_remote={new}; HttpOnly; SameSite=Lax; Path=/"
+        # the caller's device is still allowed and the new cookie works
+        device = owner["cookie"].split("eyeball_device=")[1]
+        assert c.get("/api/tasks", headers=_cookies(new, device)).status_code == 200
+        assert c.get("/api/tasks", headers=owner).status_code in (303, 401)
+    assert [d["id"] for d in gate.list() if d["kind"] == "owner"] == [own_id]
+    assert closed == ["other"]
+
+
+def test_a_failing_forget_is_a_500(app, gate, monkeypatch):
+    def boom(kind, keep=None):
+        raise RuntimeError("database is locked")
+
     with _client(app) as c:
         owner, _ = _admit(c, gate, OWNER_TOK)
-        new = c.post("/api/tokens/owner/rotate", headers=owner).json()["token"]
-        assert c.get("/api/tasks", headers=owner).status_code in (303, 401)
-    assert new != OWNER_TOK
+        monkeypatch.setattr(gate, "forget_kind", boom)
+        c2 = TestClient(app, headers=DASHBOARD, follow_redirects=False,
+                        raise_server_exceptions=False)
+        r = c2.post("/api/tokens/tester/rotate", headers=owner)
+    assert r.status_code == 500
+
+
+def test_push_token_remembers_the_callers_device(app, gate, eyeball_dir):
+    with _client(app) as c:
+        owner, own_id = _admit(c, gate, OWNER_TOK)
+        r = c.post("/api/push/tokens", json={"token": "ExponentPushToken[abc]"}, headers=owner)
+        assert r.status_code == 204
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        row = conn.execute("SELECT device_id FROM push_tokens").fetchone()
+    finally:
+        conn.close()
+    assert row["device_id"] == own_id
 
 
 def test_rotate_a_disabled_kind_is_409_and_unknown_is_400(app, gate):

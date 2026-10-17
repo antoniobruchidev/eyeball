@@ -26,7 +26,6 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from pydantic import BaseModel
-from starlette.background import BackgroundTask
 from starlette.datastructures import MutableHeaders
 
 from . import (
@@ -1037,14 +1036,22 @@ def create_app(
         if keyring is None or not keyring.enabled(kind):
             raise Conflict("that token is not on")
         token = keyring.rotate(kind)
-        # Forgetting cuts the open streams of that kind's devices, and the
-        # caller may be one of them (an owner rotating the owner token):
-        # doing it after the response is sent lets the new token reach them.
-        # The keyring already swapped, so the old token is dead meanwhile.
-        return JSONResponse(
-            {"kind": kind, "token": token},
-            background=BackgroundTask(devices.forget_kind, kind) if devices else None,
-        )
+        # Everyone else on the old token is forgotten (their streams cut)
+        # inline, so a failure is a 500 the owner sees. The caller's own
+        # device stays: cutting it would cut this very response.
+        caller = remoteauth.device_of(request.scope)
+        if devices is not None:
+            devices.forget_kind(kind, keep=caller["id"] if caller else None)
+        response = JSONResponse({"kind": kind, "token": token})
+        if caller is not None and caller["kind"] == kind:
+            # The caller's browser holds the old token as its login cookie;
+            # hand it the new one so it stays signed in (same shape as the
+            # login cookie).
+            response.headers.append(
+                "set-cookie",
+                f"{remoteauth.COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/",
+            )
+        return response
 
     @app.put("/api/config")
     def put_config(body: ConfigBody):

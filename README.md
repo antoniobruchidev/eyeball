@@ -441,8 +441,8 @@ ten minutes of silence is mentioned in the panel.
 - **Forget** removes a device and cuts any stream it has open; it has to
   be approved again to return.
 - **Rotate** makes a new token of one kind (owner, tester or probe), shows
-  it once, and forgets that kind's devices. Anyone holding the old token is
-  logged out.
+  it once, and forgets that kind's other devices. Everyone else on the
+  old token is signed out; the device you rotated from stays signed in.
 - Scanning the Connect phone QR code approves that phone automatically:
   the code in the link works once and expires after ten minutes. Nothing
   else is ever approved without you.

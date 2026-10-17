@@ -339,10 +339,13 @@ class DeviceGate:
     def forget(self, device_id: str) -> None:
         self._forget(device_id=device_id)
 
-    def forget_kind(self, kind: str) -> int:
-        return self._forget(kind=kind)
+    def forget_kind(self, kind: str, keep: str | None = None) -> int:
+        """Forget every device of a kind except `keep` (the one asking)."""
+        return self._forget(kind=kind, keep=keep)
 
-    def _forget(self, device_id: str | None = None, kind: str | None = None) -> int:
+    def _forget(
+        self, device_id: str | None = None, kind: str | None = None, keep: str | None = None
+    ) -> int:
         conn = store.connect(self._db)
         try:
             with self._lock:
@@ -352,7 +355,7 @@ class DeviceGate:
                     found = conn.execute("SELECT id FROM devices WHERE id = ?", (device_id,))
                 else:
                     found = conn.execute("SELECT id FROM devices WHERE kind = ?", (kind,))
-                ids = [r["id"] for r in found]
+                ids = [r["id"] for r in found if r["id"] != keep]
                 marks = ",".join("?" * len(ids))
                 removed = 0
                 if ids:
