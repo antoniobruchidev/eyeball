@@ -231,3 +231,36 @@ def test_event_stream_announces_the_room(eyeball_dir):
         return frames
 
     assert any(f.startswith("event: room") for f in asyncio.run(go()))
+
+
+def test_a_typed_tester_message_buzzes_through_the_real_pusher(eyeball_dir, gate):
+    # The text route is a sync def, so FastAPI runs it on a worker thread
+    # where there is no running loop; the real Pusher must still send.
+    import threading
+
+    posted = threading.Event()
+    sent = []
+
+    def post(url, payload):
+        sent.extend(m["data"]["kind"] for m in payload)
+        posted.set()
+        return {"data": [{"status": "ok"} for _ in payload]}
+
+    real = push.Pusher(eyeball_dir, post=post)
+    built = api.create_app(
+        eyeball_dir, remote_token=OWNER_TOK, tester_token=TESTER_TOK,
+        devices=gate, push_sender=real,
+    )
+    config.save(eyeball_dir, {"buzz": False})  # no "device" push from _admit
+    with _client(built) as c:
+        tester, _ = _admit(c, gate, TESTER_TOK)
+        conn = store.connect(config.db_path(eyeball_dir))
+        try:
+            store.add_push_token(conn, "ExponentPushToken[owner]")
+        finally:
+            conn.close()
+        config.save(eyeball_dir, {"buzz": True})
+        r = c.post("/api/room/messages", json={"body": "typed"}, headers=tester)
+        assert r.status_code == 200
+        assert posted.wait(3)
+    assert sent == ["message"]

@@ -185,3 +185,39 @@ def test_notify_outside_an_event_loop_does_not_raise(eyeball_dir, caplog):
 
     with caplog.at_level(logging.ERROR, logger="eyeball"):
         push.Pusher(eyeball_dir, post=post).notify("reply")
+
+
+def test_notify_from_a_worker_thread_sends_on_the_bound_loop(eyeball_dir):
+    # A sync FastAPI route runs on a worker thread with no running loop.
+    _register(eyeball_dir, TOKEN_A)
+    posted = threading.Event()
+
+    def post(url, payload):
+        posted.set()
+        return {"data": [{"status": "ok"}]}
+
+    pusher = push.Pusher(eyeball_dir, post=post)
+
+    async def go():
+        pusher.bind(asyncio.get_running_loop())
+        await asyncio.to_thread(pusher.notify, "message")
+        for _ in range(100):
+            if pusher._pending or posted.is_set():
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.gather(*list(pusher._pending))
+
+    asyncio.run(go())
+    assert posted.is_set()
+
+
+def test_notify_with_no_loop_at_all_still_sends(eyeball_dir):
+    _register(eyeball_dir, TOKEN_A)
+    posted = threading.Event()
+
+    def post(url, payload):
+        posted.set()
+        return {"data": [{"status": "ok"}]}
+
+    push.Pusher(eyeball_dir, post=post).notify("reply")
+    assert posted.wait(3)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -80,16 +81,52 @@ class Pusher:
         self._post = post
         # Strong references, or the event loop may collect a running task.
         self._pending: set[asyncio.Task] = set()
+        # The app's loop, bound at startup and remembered from any call
+        # made on it. A sync route runs on a worker thread with no running
+        # loop of its own, and its buzz must still go out.
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
 
     def notify(self, kind: str) -> None:
+        """Callable from the loop or from any thread; never raises."""
         try:
-            loop = asyncio.get_running_loop()
-            task = loop.create_task(self._send_in_background(kind))
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not None:
+                self._loop = running
+                self._schedule(kind)
+                return
+            loop = self._loop
+            if loop is not None and loop.is_running() and not loop.is_closed():
+                loop.call_soon_threadsafe(self._schedule, kind)
+                return
+            # No loop to hand it to (a script, or a loop already gone):
+            # a short-lived thread still keeps it off the caller's path.
+            threading.Thread(
+                target=self._send_logged, args=(kind,), daemon=True,
+                name="eyeball-push",
+            ).start()
+        except Exception:
+            logger.exception("could not schedule a %s push", kind)
+
+    def _schedule(self, kind: str) -> None:
+        try:
+            task = asyncio.get_running_loop().create_task(self._send_in_background(kind))
         except Exception:
             logger.exception("could not schedule a %s push", kind)
             return
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
+
+    def _send_logged(self, kind: str) -> None:
+        try:
+            self._send(kind)
+        except Exception:
+            logger.exception("could not send a %s push", kind)
 
     async def _send_in_background(self, kind: str) -> None:
         try:

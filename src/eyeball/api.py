@@ -610,6 +610,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(built: FastAPI):
+        # A buzz from a sync route arrives on a worker thread; the pusher
+        # needs this loop to hand it to.
+        bind = getattr(getattr(built.state, "pusher", None), "bind", None)
+        if bind is not None:
+            bind(asyncio.get_running_loop())
         yield
         registry = getattr(built.state, "terminals", None)
         if registry is not None:
