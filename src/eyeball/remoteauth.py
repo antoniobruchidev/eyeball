@@ -167,54 +167,102 @@ def tester_may(method: str | None, path: str) -> bool:
     return method == "GET" and not _NEVER_FOR_TESTER.fullmatch(path)
 
 
+TOKEN_FILES = {OWNER: "remote_token", TESTER: TESTER_TOKEN_FILE, PROBE: PROBE_TOKEN_FILE}
+
+
+class Keyring:
+    """The live tokens, one per role, and the only place their bytes live.
+
+    The middleware asks this on every request instead of caching, so a
+    rotation takes effect on the very next request: the old token and every
+    cookie carrying it stop matching, with no restart.
+    """
+
+    def __init__(
+        self,
+        eyeball_dir: Path | None,
+        owner: str,
+        tester: str | None = None,
+        probe: str | None = None,
+    ):
+        if not owner:
+            raise ValueError("RemoteAuthMiddleware requires a non-empty token")
+        if tester is not None and (not tester or tester == owner):
+            # Equal tokens would make every owner a tester or the reverse,
+            # depending on which comparison ran first.
+            raise ValueError("the tester token must be non-empty and differ from the owner token")
+        if probe is not None and (not probe or probe == owner or probe == tester):
+            raise ValueError(
+                "the probe token must be non-empty and differ from the owner and tester tokens"
+            )
+        self.eyeball_dir = Path(eyeball_dir) if eyeball_dir is not None else None
+        self._tokens: dict[str, str | None] = {OWNER: owner, TESTER: tester, PROBE: probe}
+        # Every comparison against supplied credentials (cookie, login
+        # query, login form) happens in bytes, never str —
+        # `secrets.compare_digest` raises TypeError on a str argument that
+        # is not pure ASCII, and a remote client controls all three of
+        # those inputs. Kept in step with `_tokens` by `_install`.
+        self._bytes: dict[str, bytes | None] = {
+            kind: token.encode() if token else None for kind, token in self._tokens.items()
+        }
+
+    def token(self, kind: str) -> str | None:
+        return self._tokens.get(kind)
+
+    def enabled(self, kind: str) -> bool:
+        return self._tokens.get(kind) is not None
+
+    def role_for(self, supplied: bytes) -> str | None:
+        """The role these credential bytes carry, or None. The owner wins."""
+        if not supplied:
+            return None
+        for kind in (OWNER, TESTER, PROBE):
+            expected = self._bytes[kind]
+            if expected is not None and secrets.compare_digest(supplied, expected):
+                return kind
+        return None
+
+    def rotate(self, kind: str) -> str:
+        """Mint a fresh token for an enabled kind, persist it, swap it in."""
+        if not self.enabled(kind):
+            raise ValueError(f"no {kind} token to rotate")
+        if self.eyeball_dir is None:
+            raise ValueError("no eyeball directory to persist a rotated token in")
+        token = secrets.token_urlsafe(32)
+        # Same discipline as load_or_create_token: 0600 from the first
+        # byte. The file already exists, so O_TRUNC rewrites it in place
+        # (and a file someone loosened keeps its mode; the mode argument
+        # only matters on create).
+        fd = os.open(self.eyeball_dir / TOKEN_FILES[kind],
+                     os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+        self._tokens[kind] = token
+        self._bytes[kind] = token.encode()
+        return token
+
+
 class RemoteAuthMiddleware:
     def __init__(
         self,
         app,
-        token: str,
+        token: str | None = None,
         tester_token: str | None = None,
         probe_token: str | None = None,
+        keyring: Keyring | None = None,
+        devices=None,
+        may_mint: bool = True,
     ):
-        if not token:
-            raise ValueError("RemoteAuthMiddleware requires a non-empty token")
-        if tester_token is not None and (not tester_token or tester_token == token):
-            # Equal tokens would make every owner a tester or the reverse,
-            # depending on which comparison ran first.
-            raise ValueError("the tester token must be non-empty and differ from the owner token")
-        if probe_token is not None and (
-            not probe_token or probe_token == token or probe_token == tester_token
-        ):
-            raise ValueError(
-                "the probe token must be non-empty and differ from the owner and tester tokens"
-            )
         self.app = app
-        self.token = token
-        self.tester_token = tester_token
-        self.probe_token = probe_token
-        # Precomputed once: every comparison against supplied credentials
-        # (cookie, login query, login form) happens in bytes, never str —
-        # `secrets.compare_digest` raises TypeError on a str argument that
-        # is not pure ASCII, and a remote client controls all three of
-        # those inputs.
-        self._token_bytes = token.encode()
-        self._tester_bytes = tester_token.encode() if tester_token else None
-        self._probe_bytes = probe_token.encode() if probe_token else None
+        self.keyring = keyring if keyring is not None else Keyring(
+            None, token or "", tester_token, probe_token
+        )
+        # Accepted now, consulted once the device gate lands.
+        self.devices = devices
+        self.may_mint = may_mint
 
     def _role_for(self, supplied: bytes) -> str | None:
-        """The role these credential bytes carry, or None. The owner wins."""
-        if not supplied:
-            return None
-        if secrets.compare_digest(supplied, self._token_bytes):
-            return OWNER
-        if self._tester_bytes is not None and secrets.compare_digest(
-            supplied, self._tester_bytes
-        ):
-            return TESTER
-        if self._probe_bytes is not None and secrets.compare_digest(
-            supplied, self._probe_bytes
-        ):
-            return PROBE
-        return None
+        return self.keyring.role_for(supplied)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
@@ -305,9 +353,7 @@ class RemoteAuthMiddleware:
             supplied = (form.get(b"token") or [b""])[0]
         role = self._role_for(supplied)
         if role is not None:
-            token = {OWNER: self.token, TESTER: self.tester_token,
-                     PROBE: self.probe_token}[role]
-            await _respond(send, 303, _set_cookie_headers(token))
+            await _respond(send, 303, _set_cookie_headers(self.keyring.token(role)))
         else:
             await _respond(send, 403,
                            [(b"content-type", b"text/plain; charset=utf-8")],

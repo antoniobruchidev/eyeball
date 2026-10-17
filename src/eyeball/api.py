@@ -551,6 +551,8 @@ def create_app(
     transcriber=None,
     push_sender=None,
     tls_cert: str | None = None,
+    keyring: remoteauth.Keyring | None = None,
+    devices=None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -596,7 +598,12 @@ def create_app(
             | {_host_name(h) for h in (allowed_hosts or ())}
         )
         app.add_middleware(_HostGuardMiddleware, allowed=guard_allowed)
-    if remote_token is not None:
+    if keyring is None and remote_token is not None:
+        keyring = remoteauth.Keyring(
+            eyeball_dir, remote_token, tester_token, probe_token
+        )
+    app.state.keyring = keyring
+    if keyring is not None:
         # Innermost lock: added *before* _NosniffMiddleware so it ends up
         # wrapped BY it, not wrapping it. RemoteAuthMiddleware's refusal
         # responses (303/401/login page) are sent directly — they never
@@ -608,9 +615,8 @@ def create_app(
         # loopback-only deployments are byte-identical to before.
         app.add_middleware(
             remoteauth.RemoteAuthMiddleware,
-            token=remote_token,
-            tester_token=tester_token,
-            probe_token=probe_token,
+            keyring=keyring,
+            devices=devices,
         )
     app.add_middleware(_NosniffMiddleware)
 
@@ -835,7 +841,7 @@ def create_app(
         """
         if remoteauth.role_of(request.scope) != remoteauth.OWNER:
             raise PermissionDenied("the phone link is for the owner only")
-        if remote_token is None:
+        if keyring is None:
             return JSONResponse(
                 {
                     "detail": "this server only listens on loopback; restart "
@@ -891,7 +897,7 @@ def create_app(
             "hosts": hosts,
             "port": port,
             "secure": request.url.scheme == "https" or tls,
-            "token": remote_token,
+            "token": keyring.token(remoteauth.OWNER),
         }
 
     def _owner_only(request: Request, what: str) -> None:

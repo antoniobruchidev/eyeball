@@ -102,6 +102,8 @@ def create_preview_app(
     remote_token: str | None = None,
     tester_token: str | None = None,
     probe_token: str | None = None,
+    keyring: remoteauth.Keyring | None = None,
+    devices=None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -113,7 +115,12 @@ def create_preview_app(
         title="Eyeball Previews", docs_url=None, redoc_url=None, openapi_url=None
     )
 
-    if remote_token is not None:
+    if keyring is None and remote_token is not None:
+        keyring = remoteauth.Keyring(
+            eyeball_dir, remote_token, tester_token, probe_token
+        )
+    app.state.keyring = keyring
+    if keyring is not None:
         # Innermost lock: added *before* _security_headers is registered
         # below, so it ends up wrapped BY that middleware, not wrapping
         # it. RemoteAuthMiddleware's refusal responses (303/401/login
@@ -126,9 +133,8 @@ def create_preview_app(
         # deployments are byte-identical to before.
         app.add_middleware(
             remoteauth.RemoteAuthMiddleware,
-            token=remote_token,
-            tester_token=tester_token,
-            probe_token=probe_token,
+            keyring=keyring,
+            devices=devices,
         )
 
     # Headers are stamped here, once, for every response this app returns —
