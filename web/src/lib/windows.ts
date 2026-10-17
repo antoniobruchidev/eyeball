@@ -5,9 +5,9 @@
  * DOM that knows how to drag.
  */
 
-export type PanelId = 'queue' | 'preview' | 'services' | 'terminal' | 'devices'
+export type PanelId = 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room'
 
-export const PANELS: PanelId[] = ['queue', 'preview', 'services', 'terminal', 'devices']
+export const PANELS: PanelId[] = ['queue', 'preview', 'services', 'terminal', 'devices', 'room']
 
 /** A service's log, detached from the Services panel into its own window.
  * One per service, keyed by name; collapsing it puts the log back. */
@@ -27,6 +27,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   services: 'Services',
   terminal: 'Terminal',
   devices: 'Devices',
+  room: 'Room',
 }
 
 /** The size at which a panel's content renders at scale 1. Fixed numbers
@@ -39,6 +40,7 @@ export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
   services: { w: 900, h: 360 },
   terminal: { w: 900, h: 320 },
   devices: { w: 760, h: 420 },
+  room: { w: 520, h: 600 },
 }
 
 export const LOG_SIZE = { w: 640, h: 360 }
@@ -89,6 +91,7 @@ export function defaultRect(id: WindowId, b: Bounds, stagger = 0): Rect {
     case 'services': return at(16, 16)
     case 'terminal': return at(16, b.h - h - 16)
     case 'devices': return at(16, 16)
+    case 'room': return at(b.w - w - 16, 16)
   }
 }
 

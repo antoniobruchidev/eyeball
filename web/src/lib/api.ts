@@ -1,5 +1,5 @@
 import type { ServerService } from './services'
-import type { DeviceList, TokenKind, Config, Counts, DocGroup, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
+import type { DeviceList, RoomPage, TokenKind, Config, Counts, DocGroup, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
  *
@@ -247,12 +247,14 @@ export function subscribe(handlers: {
   services?: () => void
   screener?: () => void
   devices?: () => void
+  room?: () => void
 }): () => void {
   const source = new EventSource('/api/events')
   if (handlers.tasks) source.addEventListener('tasks', handlers.tasks)
   if (handlers.services) source.addEventListener('services', handlers.services)
   if (handlers.screener) source.addEventListener('screener', handlers.screener)
   if (handlers.devices) source.addEventListener('devices', handlers.devices)
+  if (handlers.room) source.addEventListener('room', handlers.room)
   return () => source.close()
 }
 
@@ -299,4 +301,52 @@ export function rotateToken(kind: TokenKind) {
   return json<{ kind: TokenKind; token: string }>(
     fetch(`/api/tokens/${kind}/rotate`, { method: 'POST', headers: DASHBOARD_HEADERS }),
   )
+}
+
+/** The room: messages and voice notes between the owner and testers. */
+export function fetchRoom(after = 0) {
+  return json<RoomPage>(fetch(`/api/room?after=${after}`, { headers: DASHBOARD_HEADERS }))
+}
+
+export function fetchRoomUnread() {
+  return json<{ unread: number }>(fetch('/api/room/unread', { headers: DASHBOARD_HEADERS }))
+}
+
+export function sendRoomMessage(body: string, secret: boolean) {
+  return json<unknown>(
+    fetch('/api/room/messages', {
+      method: 'POST', headers: DASHBOARD_HEADERS, body: JSON.stringify({ body, secret }),
+    }),
+  )
+}
+
+export function sendRoomVoice(clip: Blob, durationMs: number, secret: boolean) {
+  return json<unknown>(
+    fetch(`/api/room/voice?duration_ms=${Math.round(durationMs)}&secret=${secret ? 1 : 0}`, {
+      method: 'POST',
+      headers: { 'x-eyeball-dashboard': '1', 'content-type': 'audio/mp4' },
+      body: clip,
+    }),
+  )
+}
+
+async function noContent(responsePromise: Promise<Response>): Promise<void> {
+  const response = await responsePromise
+  if (response.ok) return
+  const body = await response.json().catch(() => ({ detail: response.statusText }))
+  throw new Error(typeof body.detail === 'string' ? body.detail : 'request failed')
+}
+
+export function deleteRoomMessage(id: number) {
+  return noContent(fetch(`/api/room/messages/${id}`, { method: 'DELETE', headers: DASHBOARD_HEADERS }))
+}
+
+export function markRoomRead(lastId: number) {
+  return noContent(fetch('/api/room/read', {
+    method: 'POST', headers: DASHBOARD_HEADERS, body: JSON.stringify({ last_id: lastId }),
+  }))
+}
+
+export function clearRoom() {
+  return noContent(fetch('/api/room', { method: 'DELETE', headers: DASHBOARD_HEADERS }))
 }

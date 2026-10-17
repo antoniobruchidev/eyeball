@@ -525,3 +525,26 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .share { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .share-some { font-size: 11px; color: var(--muted, inherit); }
 .check-pane-head { display: flex; padding: 6px 12px 0; }
+
+/* Room */
+.room { display: flex; flex-direction: column; height: 100%; font-size: 13px; }
+.room-bar { padding: 6px 12px; border-bottom: 1px solid var(--line); text-align: right; }
+.room-log { flex: 1; overflow: auto; padding: 8px 12px; }
+.room-msg { margin-bottom: 10px; }
+.room-meta { display: flex; gap: 8px; align-items: baseline; color: var(--muted); font-size: 12px; }
+.room-meta strong { color: inherit; }
+.room-delete { margin-left: auto; font-size: 11px; }
+.room-text { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.room-deleted { color: var(--muted); font-style: italic; }
+.room-secret { position: relative; }
+.room-blur .room-text { filter: blur(6px); user-select: none; }
+.room-reveal { position: absolute; inset: 0; z-index: 1; background: none; border: 0;
+  cursor: pointer; color: var(--text); }
+.room-voice { display: flex; gap: 8px; align-items: center; margin-top: 2px; }
+.room-composer { border-top: 1px solid var(--line); padding: 8px 12px; }
+.room-composer textarea { width: 100%; box-sizing: border-box; resize: none; }
+.room-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.room-actions .room-counter { margin-left: auto; color: var(--muted); }
+.room-actions button:last-child { margin-left: auto; }
+.room-counter + button { margin-left: 0; }
+.room-actions .is-recording { color: var(--bad, #c0392b); }

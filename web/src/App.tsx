@@ -5,6 +5,7 @@ import { ConnectPhone } from './components/ConnectPhone'
 import type { PhoneLinkInfo } from './components/ConnectPhone'
 import { DevicePrompts } from './components/DevicePrompts'
 import { DevicesPanel } from './components/DevicesPanel'
+import { RoomPanel } from './components/RoomPanel'
 import { CheckPane } from './components/CheckPane'
 import { Dock } from './components/Dock'
 import type { DockItem } from './components/Dock'
@@ -80,6 +81,14 @@ export default function App() {
   const [deviceList, setDeviceList] = useState<DeviceList | null>(null)
   const seenReturns = useRef<DeviceReturn[] | null>(null)
   const refreshDevicesRef = useRef<() => void>(() => {})
+  // The Room window refetches when `roomTick` moves; the dock badge is `roomUnread`.
+  const [roomTick, setRoomTick] = useState(0)
+  const [roomUnread, setRoomUnread] = useState(0)
+  const refreshUnread = useCallback(() => {
+    api.fetchRoomUnread().then(r => setRoomUnread(r.unread), () => {})
+  }, [])
+  const refreshUnreadRef = useRef(refreshUnread)
+  refreshUnreadRef.current = refreshUnread
   const [services, setServices] = useState<Service[]>([])
   const [servicesError, setServicesError] = useState<string | null>(null)
   const [screener, setScreener] = useState<ScreenerInfo | null>(null)
@@ -151,6 +160,7 @@ export default function App() {
     refresh()
     refreshServices()
     refreshScreener()
+    refreshUnreadRef.current()
     api.getConfig()
       .then(adoptServerConfig)
       .catch(e => setError(e instanceof Error ? e.message : 'failed to load config'))
@@ -159,6 +169,7 @@ export default function App() {
       services: refreshServices,
       screener: () => { refresh(); refreshScreener() },
       devices: () => refreshDevicesRef.current(),
+      room: () => { setRoomTick(t => t + 1); refreshUnreadRef.current() },
     })
   }, [refresh, refreshServices, refreshScreener, adoptServerConfig])
 
@@ -443,6 +454,8 @@ export default function App() {
     { id: 'services' as const },
     ...(terminalOn ? [{ id: 'terminal' as const }] : []),
     ...(devicesOn ? [{ id: 'devices' as const, badge: waiting(deviceList.devices).length }] : []),
+    // Owner and testers alike; the badge is a count, never a preview of text.
+    ...(configLoaded ? [{ id: 'room' as const, badge: roomUnread }] : []),
   ].map(item => ({ title: PANEL_TITLES[item.id], ...item }))
 
   const nothingToEyeball = (
@@ -517,6 +530,13 @@ export default function App() {
         return deviceList ? (
           <DevicesPanel list={deviceList} onChanged={refreshDevices} onConnectPhone={openPhone} />
         ) : null
+      case 'room':
+        return (
+          <RoomPanel
+            isTester={isTester} active={windows.layout.open.includes('room')}
+            tick={roomTick} onRead={refreshUnread}
+          />
+        )
       case 'terminal':
         return <TerminalPanel fontSize={Math.round(13 * scale)} voice={config?.voice === true} />
     }
