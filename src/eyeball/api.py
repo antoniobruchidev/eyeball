@@ -36,6 +36,7 @@ from . import (
     envfile,
     push as push_mod,
     remoteauth,
+    room as room_mod,
     screener as screener_mod,
     services as services_mod,
     store,
@@ -200,6 +201,7 @@ async def _event_stream(
     services_snapshot=None,
     screener_snapshot=None,
     devices_snapshot=None,
+    room_snapshot=None,
     should_stop=None,
     include_probes: bool = True,
     shared_only: bool = False,
@@ -239,6 +241,7 @@ async def _event_stream(
     last_services = None
     last_screener = None
     last_devices = None
+    last_room = None
     keepalive_ticks = 0
     while True:
         if should_stop is not None and should_stop():
@@ -298,6 +301,17 @@ async def _event_stream(
                 pushed = True
                 yield f"event: devices\ndata: {json.dumps({'token': snapshot})}\n\n"
 
+        if room_snapshot is not None:
+            try:
+                snapshot = await room_snapshot()
+            except Exception as exc:
+                # Same contract as the snapshots above.
+                snapshot = f"error:{exc}"
+            if snapshot != last_room:
+                last_room = snapshot
+                pushed = True
+                yield f"event: room\ndata: {json.dumps({'token': snapshot})}\n\n"
+
         if pushed:
             keepalive_ticks = 0
         else:
@@ -314,6 +328,15 @@ class VerdictBody(BaseModel):
     # The preview version the dashboard had on screen when the human decided.
     # Absent (an older client, or a task with no previews) means "the latest".
     preview_version: int | None = None
+
+
+class RoomBody(BaseModel):
+    body: str
+    secret: bool = False
+
+
+class RoomReadBody(BaseModel):
+    last_id: int
 
 
 class ArchiveBody(BaseModel):
@@ -1136,6 +1159,14 @@ def create_app(
         async def devices_snapshot() -> str:
             return devices.fingerprint()
 
+        async def room_snapshot() -> str:
+            # The same for every role: a fingerprint carries no text.
+            conn = with_conn()
+            try:
+                return room_mod.fingerprint(conn)
+            finally:
+                conn.close()
+
         def should_stop() -> bool:
             """Has the server begun shutting down?
 
@@ -1154,6 +1185,7 @@ def create_app(
                 services_snapshot=services_snapshot,
                 screener_snapshot=screener_snapshot,
                 devices_snapshot=devices_snapshot if owner_stream and devices else None,
+                room_snapshot=room_snapshot,
                 should_stop=should_stop,
                 **visibility(request),
             ),
@@ -1936,6 +1968,143 @@ def create_app(
                     )
                 session.write(voice_mod.paste_bytes(text))
                 return {"text": text, "injected": True}
+
+    # -- the room: one chat between the owner and the allowed devices --------
+
+    room_dir = eyeball_dir / "room"
+
+    def room_sender(request: Request) -> dict:
+        """Who is speaking. Loopback and the owner's own devices are the one
+        sender "owner"; a restricted role is never taken for the owner, even
+        on a server with no device gate."""
+        role = remoteauth.role_of(request.scope)
+        if role == remoteauth.OWNER:
+            return {"id": room_mod.OWNER_ID, "name": "Owner", "kind": "owner"}
+        device = remoteauth.device_of(request.scope)
+        if device is not None:
+            return {"id": device["id"], "name": device["name"], "kind": device["kind"]}
+        return {"id": role, "name": role.title(), "kind": role}
+
+    def room_reader(request: Request) -> str:
+        """The key the unread mark is kept under: this device, else the role."""
+        device = remoteauth.device_of(request.scope)
+        if device is not None:
+            return device["id"]
+        role = remoteauth.role_of(request.scope)
+        return "local" if role == remoteauth.OWNER else role
+
+    def room_posted(request: Request, sender: dict) -> None:
+        # Only others' messages buzz the owner, and only while the Buzz
+        # switch is on. The push carries no text, so a secret message
+        # needs no special case here.
+        if sender["kind"] != "owner" and config.load(eyeball_dir)["buzz"]:
+            buzz("message")
+
+    @app.get("/api/room")
+    def get_room(request: Request, after: int = 0):
+        sender = room_sender(request)
+        conn = with_conn()
+        try:
+            return {
+                "messages": room_mod.list_messages(conn, after=after, viewer=sender["id"]),
+                "unread": room_mod.unread(conn, room_reader(request), sender["id"]),
+            }
+        finally:
+            conn.close()
+
+    @app.get("/api/room/unread")
+    def get_room_unread(request: Request):
+        conn = with_conn()
+        try:
+            return {
+                "unread": room_mod.unread(
+                    conn, room_reader(request), room_sender(request)["id"]
+                )
+            }
+        finally:
+            conn.close()
+
+    @app.post("/api/room/messages", dependencies=[Depends(_from_the_dashboard)])
+    def post_room_message(body: RoomBody, request: Request):
+        sender = room_sender(request)
+        conn = with_conn()
+        try:
+            message = room_mod.post_text(conn, sender, body.body, body.secret)
+        finally:
+            conn.close()
+        room_posted(request, sender)
+        return message
+
+    @app.post("/api/room/voice", dependencies=[Depends(_from_the_dashboard)])
+    async def post_room_voice(request: Request):
+        # Parsed by hand so a bad number is a plain 400, like every other
+        # refusal here, not FastAPI's 422.
+        try:
+            duration_ms = int(request.query_params["duration_ms"])
+        except (KeyError, ValueError):
+            raise ValidationError("duration_ms is required, in milliseconds")
+        secret = request.query_params.get("secret") == "1"
+        too_big = ValidationError("a voice note is at most 4 MiB")
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > room_mod.MAX_VOICE_BYTES:
+            raise too_big
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > room_mod.MAX_VOICE_BYTES:
+                raise too_big  # stop reading: the rest is never buffered
+        sender = room_sender(request)
+        conn = with_conn()
+        try:
+            message = room_mod.post_voice(
+                conn, room_dir, sender, bytes(data),
+                request.headers.get("content-type", ""), duration_ms, secret,
+            )
+        finally:
+            conn.close()
+        room_posted(request, sender)
+        return message
+
+    @app.get("/api/room/messages/{message_id}/audio")
+    def get_room_audio(message_id: int):
+        conn = with_conn()
+        try:
+            path = room_mod.audio_path(conn, room_dir, message_id)
+        finally:
+            conn.close()
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            raise NotFound(f"no voice note {message_id}")
+        return Response(content=data, media_type="audio/mp4", headers={"cache-control": "no-store"})
+
+    @app.delete("/api/room/messages/{message_id}", dependencies=[Depends(_from_the_dashboard)])
+    def delete_room_message(message_id: int, request: Request):
+        conn = with_conn()
+        try:
+            room_mod.delete(conn, room_dir, message_id, room_sender(request))
+        finally:
+            conn.close()
+        return Response(status_code=204)
+
+    @app.post("/api/room/read", dependencies=[Depends(_from_the_dashboard)])
+    def mark_room_read(body: RoomReadBody, request: Request):
+        conn = with_conn()
+        try:
+            room_mod.mark_read(conn, room_reader(request), body.last_id)
+        finally:
+            conn.close()
+        return Response(status_code=204)
+
+    @app.delete("/api/room", dependencies=[Depends(_from_the_dashboard)])
+    def clear_room(request: Request):
+        _owner_only(request, "clearing the room")
+        conn = with_conn()
+        try:
+            room_mod.clear(conn, room_dir)
+        finally:
+            conn.close()
+        return Response(status_code=204)
 
     _mount_static(app)
     return app

@@ -28,6 +28,13 @@ TESTER_ALLOWED = {
     ("GET", "/api/docs"),
     ("GET", "/api/services"),
     ("GET", "/api/services/{name}/logs"),
+    ("GET", "/api/room"),
+    ("GET", "/api/room/unread"),
+    ("POST", "/api/room/messages"),
+    ("POST", "/api/room/voice"),
+    ("GET", "/api/room/messages/{message_id}/audio"),
+    ("DELETE", "/api/room/messages/{message_id}"),
+    ("POST", "/api/room/read"),
 }
 TESTER_REFUSED = {
     ("GET", "/openapi.json"),
@@ -63,10 +70,11 @@ TESTER_REFUSED = {
     ("DELETE", "/api/terminal/sessions/{session_id}"),
     ("POST", "/api/terminal/sessions/{session_id}/ticket"),
     ("WS", "/api/terminal/ws"),
+    ("DELETE", "/api/room"),
 }
 SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",
           "key": "K", "session_id": "s", "reply_id": "r_00000000",
-          "item_id": "r_00000000", "device_id": "d", "kind": "tester"}
+          "item_id": "r_00000000", "device_id": "d", "kind": "tester", "message_id": "1"}
 
 
 @pytest.fixture

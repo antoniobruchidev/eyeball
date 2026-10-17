@@ -200,5 +200,23 @@ def test_v9_database_migrates_to_10_with_tasks_unshared(tmp_path):
     assert "shared_at" in cols
     assert [r["shared_at"] for r in conn.execute("SELECT shared_at FROM tasks")] == [None]
     assert store.list_tasks(conn)[0]["shared"] is False
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
+    conn.close()
+
+
+def test_v10_database_migrates_to_11_with_the_room(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    raw = sqlite3.connect(str(db))
+    raw.execute("DROP TABLE room_messages")
+    raw.execute("DROP TABLE room_reads")
+    raw.execute("PRAGMA user_version = 10")
+    raw.commit()
+    raw.close()
+
+    store.init_db(db)
+    conn = store.connect(db)
+    tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"room_messages", "room_reads"} <= tables
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
     conn.close()

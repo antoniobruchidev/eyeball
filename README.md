@@ -501,6 +501,12 @@ never shows.
   exist (gaps in task ids) but never what they say.
 - Probes are human-only: the screener refuses them.
 
+### The room
+
+Each repo has one chat room between you and the testers and probes you have let in: short text messages and voice notes of up to two minutes. Everyone allowed in can read it, post, and delete their own messages; you can delete any message or clear the whole room (`DELETE /api/room`, owner only). Voice notes are stored as `.m4a` files in `.eyeball/room/`, which is private to you.
+
+A message from a tester buzzes your phone as "Message from {project}" while the Buzz switch is on. The push never carries the text, and a message marked secret is never shown in a preview or the inbox.
+
 ### TLS
 
 TLS mode serves the dashboard and the previews over https, which a phone

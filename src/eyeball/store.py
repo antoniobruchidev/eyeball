@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 10
+_SCHEMA_VERSION = 11
 
 # Remote devices (v9). secret_hash is sha256 hex of the device secret; the
 # secret itself is never stored. The migration also adds
@@ -66,6 +66,28 @@ CREATE TABLE IF NOT EXISTS devices (
   last_ip     TEXT NOT NULL DEFAULT '',
   created_at  TEXT NOT NULL,
   last_seen   TEXT NOT NULL
+)
+"""
+
+# The room (v11): one chat between the owner and the allowed devices. A
+# deleted message keeps its row (a tombstone, so the others' views and the
+# unread count stay consistent) but loses its text and its file.
+_ROOM_TABLES = """
+CREATE TABLE IF NOT EXISTS room_messages (
+  id          INTEGER PRIMARY KEY,
+  created_at  TEXT NOT NULL,
+  sender      TEXT NOT NULL,
+  sender_name TEXT,
+  sender_kind TEXT,
+  body        TEXT,
+  audio       TEXT,
+  duration_ms INTEGER,
+  secret      INTEGER NOT NULL DEFAULT 0,
+  deleted_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS room_reads (
+  reader       TEXT PRIMARY KEY,
+  last_read_id INTEGER NOT NULL
 )
 """
 
@@ -263,6 +285,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
             columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
             if "shared_at" not in columns:
                 conn.execute("ALTER TABLE tasks ADD COLUMN shared_at TEXT")
+        if version < 11:
+            for statement in _ROOM_TABLES.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()

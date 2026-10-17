@@ -434,6 +434,7 @@ def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatc
             # in this test — drained so it doesn't get mistaken below for
             # the second services frame.
             screener_frame = await _next_frame(frames)
+            await _next_frame(frames)  # room: stable too
             stub.state = "up"
             second = await _next_frame(frames)
         finally:

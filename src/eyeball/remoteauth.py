@@ -185,6 +185,14 @@ _TESTER_API = tuple((method, re.compile(pattern)) for method, pattern in (
     ("GET", r"/api/screenings/\d+/shot/[^/]+"),
     ("GET", r"/api/services"),
     ("GET", r"/api/services/[^/]+/logs"),
+    # The room. `DELETE /api/room` (clear it) is deliberately absent.
+    ("GET", r"/api/room"),
+    ("GET", r"/api/room/unread"),
+    ("POST", r"/api/room/messages"),
+    ("POST", r"/api/room/voice"),
+    ("GET", r"/api/room/messages/\d+/audio"),
+    ("DELETE", r"/api/room/messages/\d+"),
+    ("POST", r"/api/room/read"),
 ))
 # Outside /api a tester may GET pages and assets — except FastAPI's own
 # schema and docs, which list every owner route by name.
@@ -214,13 +222,13 @@ def visibility(role: str) -> dict:
 
 
 def may_use_voice(role: str) -> bool:
-    """Owner only today. The dashboard "room" will widen this, here and
-    nowhere else: the voice endpoint and /api/config both ask this."""
+    """Owner only: voice input types into a shell. The voice endpoint and
+    /api/config both ask this, and nowhere else."""
     return role == OWNER
 
 
 def may_hear_replies(role: str) -> bool:
-    """Owner only today; widened for the dashboard "room", here and nowhere else."""
+    """Owner only: a reply is the agent's own words about the owner's work."""
     return role == OWNER
 
 
