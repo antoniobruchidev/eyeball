@@ -48,7 +48,26 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 8
+_SCHEMA_VERSION = 9
+
+# Remote devices (v9). secret_hash is sha256 hex of the device secret; the
+# secret itself is never stored. The migration also adds
+# push_tokens.device_id, tying a push token to the device that registered it
+# so forgetting a device drops its pushes.
+_DEVICES_TABLE = """
+CREATE TABLE IF NOT EXISTS devices (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  state       TEXT NOT NULL,
+  secret_hash TEXT NOT NULL UNIQUE,
+  user_agent  TEXT NOT NULL DEFAULT '',
+  first_ip    TEXT NOT NULL DEFAULT '',
+  last_ip     TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL,
+  last_seen   TEXT NOT NULL
+)
+"""
 
 _PREVIEWS_TABLE = """
 CREATE TABLE IF NOT EXISTS previews (
@@ -232,6 +251,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
             for statement in _INBOX_TABLES.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+        if version < 9:
+            conn.execute(_DEVICES_TABLE)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_kind ON devices(kind, state)")
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(push_tokens)")}
+            if "device_id" not in columns:
+                conn.execute("ALTER TABLE push_tokens ADD COLUMN device_id TEXT")
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()

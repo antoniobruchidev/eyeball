@@ -1,0 +1,235 @@
+import sqlite3
+
+import pytest
+
+from eyeball import store
+from eyeball.devices import (
+    ALLOWED, DENIED, PENDING, DeviceGate, default_name,
+)
+from eyeball.remoteauth import OWNER, TESTER
+
+IPHONE = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
+ANDROID = (
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def waiting():
+    return []
+
+
+@pytest.fixture
+def gate(tmp_path, clock, waiting):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    return DeviceGate(db, clock=clock, on_waiting=waiting.append)
+
+
+def test_new_secretless_request_mints_pending(gate, waiting):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    assert d.state == PENDING
+    assert d.new_secret
+    assert d.device["name"] == default_name(IPHONE)
+    assert len(waiting) == 1
+
+
+def test_known_secret_returns_its_state(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.allow(d.device["id"], "Anto phone")
+    again = gate.check(TESTER, d.new_secret.encode(), IPHONE, "10.0.0.2")
+    assert again.state == ALLOWED
+    assert again.new_secret is None
+
+
+def test_other_kind_is_a_new_device(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.allow(d.device["id"], "Phone")
+    other = gate.check(OWNER, d.new_secret.encode(), IPHONE, "10.0.0.2")
+    assert other.state == PENDING
+    assert other.new_secret and other.new_secret != d.new_secret
+    assert len(gate.list()) == 2
+
+
+def test_denied_stays_denied(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.deny(d.device["id"])
+    assert gate.check(TESTER, d.new_secret.encode(), IPHONE, "10.0.0.2").state == DENIED
+    assert len(gate.list()) == 1
+
+
+def test_forget_lets_it_ask_again(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.deny(d.device["id"])
+    gate.forget(d.device["id"])
+    again = gate.check(TESTER, d.new_secret.encode(), IPHONE, "10.0.0.2")
+    assert again.state == PENDING
+    assert again.new_secret != d.new_secret
+
+
+def test_pending_cap(gate):
+    for _ in range(20):
+        assert gate.check(TESTER, b"", ANDROID, "10.0.0.3").state == PENDING
+    capped = gate.check(TESTER, b"", ANDROID, "10.0.0.3")
+    assert capped.state == "capped"
+    assert capped.device is None and capped.new_secret is None
+    assert len(gate.list()) == 20
+    assert gate.check(OWNER, b"", ANDROID, "10.0.0.3").state == PENDING
+
+
+def test_pairing_allows_owner_once(gate, clock):
+    code = gate.mint_pairing()
+    d = gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode())
+    assert d.state == ALLOWED and d.new_secret
+    second = gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode())
+    assert second.state == PENDING
+
+    code = gate.mint_pairing()
+    assert gate.check(TESTER, b"", IPHONE, "10.0.0.2", pair=code.encode()).state == PENDING
+    # a tester attempt must not burn the code
+    assert gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode()).state == ALLOWED
+
+    code = gate.mint_pairing()
+    clock.t += 601
+    assert gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode()).state == PENDING
+
+
+def test_pairing_uses_the_name_hint(gate):
+    code = gate.mint_pairing()
+    d = gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode(), name_hint="Front desk iPad")
+    assert d.device["name"] == "Front desk iPad"
+
+
+def test_no_mint_mode_never_writes(gate):
+    d = gate.check(TESTER, b"nope", IPHONE, "10.0.0.2", may_mint=False)
+    assert d.state == DENIED and d.device is None and d.new_secret is None
+    assert gate.list() == []
+
+
+def test_return_announced_after_600s(gate, clock):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.allow(d.device["id"], "Phone")
+    secret = d.new_secret.encode()
+    gate.check(TESTER, secret, IPHONE, "10.0.0.2")
+    clock.t += 599
+    gate.check(TESTER, secret, IPHONE, "10.0.0.2")
+    assert gate.returns(0) == []
+    clock.t += 601
+    gate.check(TESTER, secret, IPHONE, "10.0.0.2")
+    returns = gate.returns(0)
+    assert len(returns) == 1
+    assert returns[0]["device_id"] == d.device["id"]
+    assert returns[0]["name"] == "Phone"
+
+
+def test_last_seen_writes_are_throttled(gate, clock):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    secret = d.new_secret.encode()
+    first = gate.list()[0]["last_seen"]
+    clock.t += 30
+    gate.check(TESTER, secret, IPHONE, "10.0.0.9")
+    assert gate.list()[0]["last_seen"] == first
+    clock.t += 31
+    gate.check(TESTER, secret, IPHONE, "10.0.0.9")
+    row = gate.list()[0]
+    assert row["last_seen"] != first and row["last_ip"] == "10.0.0.9"
+
+
+def test_forget_drops_push_tokens(gate, tmp_path):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    raw = sqlite3.connect(str(tmp_path / "db.sqlite"))
+    raw.execute(
+        "INSERT INTO push_tokens (token, created_at, device_id) VALUES ('t1', 'x', ?)",
+        (d.device["id"],),
+    )
+    raw.execute("INSERT INTO push_tokens (token, created_at) VALUES ('t2', 'x')")
+    raw.commit()
+    gate.forget(d.device["id"])
+    left = [r[0] for r in raw.execute("SELECT token FROM push_tokens")]
+    raw.close()
+    assert left == ["t2"]
+
+
+def test_forget_kind_removes_only_that_kind(gate):
+    gate.check(TESTER, b"", IPHONE, "1.1.1.1")
+    gate.check(TESTER, b"", IPHONE, "1.1.1.1")
+    gate.check(OWNER, b"", IPHONE, "1.1.1.1")
+    assert gate.forget_kind(TESTER) == 2
+    assert [d["kind"] for d in gate.list()] == [OWNER]
+
+
+def test_forget_calls_closers(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    other = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    calls = []
+
+    def boom():
+        calls.append("boom")
+        raise RuntimeError("already closed")
+
+    gate.track(d.device["id"], lambda: calls.append("a"))
+    gate.track(d.device["id"], boom)
+    untrack = gate.track(other.device["id"], lambda: calls.append("other"))
+    gate.forget(d.device["id"])
+    assert sorted(calls) == ["a", "boom"]
+    gate.forget(d.device["id"])  # registry was cleared
+    assert len(calls) == 2
+    untrack()
+    gate.forget_kind(TESTER)
+    assert "other" not in calls
+
+
+def test_allow_and_deny_validate(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    with pytest.raises(KeyError):
+        gate.allow("nope", "x")
+    with pytest.raises(KeyError):
+        gate.deny("nope")
+    with pytest.raises(ValueError):
+        gate.allow(d.device["id"], "   ")
+    with pytest.raises(ValueError):
+        gate.allow(d.device["id"], "x" * 61)
+    assert gate.allow(d.device["id"], "  Phone ")["name"] == "Phone"
+
+
+def test_list_never_exposes_hash(gate):
+    gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    row = gate.list()[0]
+    assert set(row) == {
+        "id", "name", "kind", "state", "user_agent", "first_ip", "last_ip",
+        "created_at", "last_seen",
+    }
+
+
+def test_fingerprint_changes_with_the_list(gate):
+    before = gate.fingerprint()
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    minted = gate.fingerprint()
+    assert minted != before
+    gate.allow(d.device["id"], "Phone")
+    assert gate.fingerprint() != minted
+
+
+def test_default_name():
+    assert default_name(IPHONE) == "iPhone Safari"
+    assert default_name(ANDROID) == "Android Chrome"
+    assert default_name("") == "Unknown device"
+    assert default_name("", "  Den  ") == "Den"
+    assert default_name("Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:120.0) Gecko/20100101 Firefox/120.0") == "Mac Firefox"

@@ -154,5 +154,27 @@ def test_v7_database_migrates_to_8_with_the_inbox_tables(tmp_path):
     conn = store.connect(db)
     tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"inbox", "push_tokens"} <= tables
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
+    conn.close()
+
+
+def test_v8_database_migrates_to_9_with_devices(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    raw = sqlite3.connect(str(db))
+    raw.execute("DROP TABLE devices")
+    raw.execute("ALTER TABLE push_tokens DROP COLUMN device_id")
+    raw.execute("INSERT INTO push_tokens (token, created_at) VALUES ('keep', 'x')")
+    raw.execute("PRAGMA user_version = 8")
+    raw.commit()
+    raw.close()
+
+    store.init_db(db)
+    conn = store.connect(db)
+    tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "devices" in tables
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(push_tokens)")}
+    assert "device_id" in cols
+    assert [r["token"] for r in conn.execute("SELECT token FROM push_tokens")] == ["keep"]
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
     conn.close()
