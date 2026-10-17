@@ -1,5 +1,5 @@
 import type { ServerService } from './services'
-import type { Config, Counts, DocGroup, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
+import type { DeviceList, TokenKind, Config, Counts, DocGroup, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
  *
@@ -235,17 +235,57 @@ export function subscribe(handlers: {
   tasks?: () => void
   services?: () => void
   screener?: () => void
+  devices?: () => void
 }): () => void {
   const source = new EventSource('/api/events')
   if (handlers.tasks) source.addEventListener('tasks', handlers.tasks)
   if (handlers.services) source.addEventListener('services', handlers.services)
   if (handlers.screener) source.addEventListener('screener', handlers.screener)
+  if (handlers.devices) source.addEventListener('devices', handlers.devices)
   return () => source.close()
 }
 
 /** What the Connect phone dialog needs; 409 when the server is not reachable. */
 export function phoneLink() {
-  return json<{ hosts: string[]; port: number; secure: boolean; token: string }>(
+  return json<{ hosts: string[]; port: number; secure: boolean; token: string; pair?: string }>(
     fetch('/api/phone-link', { headers: DASHBOARD_HEADERS }),
+  )
+}
+
+/** The owner's device list. A 404 means a loopback-only server with no
+ * remote access, so there is nothing to approve: callers hide the UI. */
+export async function listDevices(): Promise<DeviceList | null> {
+  const response = await fetch('/api/devices', { headers: DASHBOARD_HEADERS })
+  if (response.status === 404) return null
+  return json<DeviceList>(Promise.resolve(response))
+}
+
+export function allowDevice(id: string, name: string) {
+  return json<unknown>(
+    fetch(`/api/devices/${encodeURIComponent(id)}/allow`, {
+      method: 'POST', headers: DASHBOARD_HEADERS, body: JSON.stringify({ name }),
+    }),
+  )
+}
+
+export function denyDevice(id: string) {
+  return json<unknown>(
+    fetch(`/api/devices/${encodeURIComponent(id)}/deny`, {
+      method: 'POST', headers: DASHBOARD_HEADERS,
+    }),
+  )
+}
+
+/** 204, so no body to parse. */
+export async function forgetDevice(id: string) {
+  const response = await fetch(`/api/devices/${encodeURIComponent(id)}`, {
+    method: 'DELETE', headers: DASHBOARD_HEADERS,
+  })
+  if (!response.ok) await json<never>(Promise.resolve(response))
+}
+
+export function rotateToken(kind: TokenKind) {
+  return json<{ kind: TokenKind; token: string }>(
+    fetch(`/api/tokens/${kind}/rotate`, { method: 'POST', headers: DASHBOARD_HEADERS }),
   )
 }

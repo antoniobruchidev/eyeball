@@ -1,0 +1,108 @@
+import { useState } from 'react'
+import * as api from '../lib/api'
+import { relativeTime } from '../lib/devices'
+import type { DeviceList, TokenKind } from '../types'
+
+interface Props {
+  list: DeviceList
+  now?: number
+  onChanged: () => void
+  onConnectPhone: () => void
+}
+
+const KINDS: TokenKind[] = ['owner', 'tester', 'probe']
+
+type Rotation =
+  | { step: 'confirm'; kind: TokenKind }
+  | { step: 'done'; kind: TokenKind; token: string }
+
+export function DevicesPanel({ list, now, onChanged, onConnectPhone }: Props) {
+  const [rotation, setRotation] = useState<Rotation | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
+
+  function rotate(kind: TokenKind) {
+    setError(null)
+    api.rotateToken(kind).then(
+      r => { setRotation({ step: 'done', kind, token: r.token }); onChanged() },
+      fail,
+    )
+  }
+
+  function forget(id: string) {
+    setError(null)
+    api.forgetDevice(id).then(onChanged, fail)
+  }
+
+  const loginLink = (token: string) => `${window.location.origin}/login?token=${token}`
+
+  return (
+    <div className="devices">
+      {list.devices.length === 0 ? (
+        <p className="modal-note">No devices yet.</p>
+      ) : (
+        <table className="devices-table">
+          <thead>
+            <tr>
+              <th>Name</th><th>Token</th><th>State</th><th>Last seen</th>
+              <th>First IP</th><th>Last IP</th><th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.devices.map(d => (
+              <tr key={d.id}>
+                <td>{d.name}</td>
+                <td>{d.kind}</td>
+                <td>{d.state}</td>
+                <td>{relativeTime(d.last_seen, now)}</td>
+                <td>{d.first_ip}</td>
+                <td>{d.last_ip}</td>
+                <td><button type="button" onClick={() => forget(d.id)}>Forget</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <div className="devices-rotate">
+        {KINDS.filter(k => list.tokens[k]).map(k => (
+          <button key={k} type="button"
+            onClick={() => { setError(null); setCopied(false); setRotation({ step: 'confirm', kind: k }) }}>
+            Rotate {k} token
+          </button>
+        ))}
+      </div>
+
+      {rotation?.step === 'confirm' && (
+        <div className="devices-confirm" role="group" aria-label="Confirm rotate">
+          <p>
+            Rotate the {rotation.kind} token? Everyone using it is signed out and its devices are forgotten.
+            {rotation.kind === 'owner' && ' Your phone will need the Connect phone QR code again.'}
+          </p>
+          <button type="button" onClick={() => rotate(rotation.kind)}>Rotate</button>
+          <button type="button" onClick={() => setRotation(null)}>Cancel</button>
+        </div>
+      )}
+
+      {rotation?.step === 'done' && (
+        <div className="devices-confirm" role="status">
+          <p>New {rotation.kind} token:</p>
+          <p><code>{rotation.token}</code></p>
+          <p><code>{loginLink(rotation.token)}</code></p>
+          <button type="button" onClick={() => {
+            navigator.clipboard?.writeText(loginLink(rotation.token)).then(
+              () => setCopied(true), () => {})
+          }}>{copied ? 'Copied' : 'Copy'}</button>
+          {rotation.kind === 'owner' && (
+            <button type="button" onClick={onConnectPhone}>Connect phone</button>
+          )}
+          <button type="button" onClick={() => setRotation(null)}>Done</button>
+        </div>
+      )}
+
+      {error && <p className="modal-error">{error}</p>}
+    </div>
+  )
+}

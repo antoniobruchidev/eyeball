@@ -8,4 +8,9 @@ describe('phoneLinkUrl', () => {
     expect(phoneLinkUrl({ host: '10.0.0.5', port: 80, secure: false, token: 't' }))
       .toBe('eyeball://connect?host=10.0.0.5&port=80&secure=0&token=t')
   })
+
+  it('appends the one-time pairing code when there is one', () => {
+    expect(phoneLinkUrl({ host: 'h', port: 1, secure: false, token: 't', pair: 'a b/c' }))
+      .toBe('eyeball://connect?host=h&port=1&secure=0&token=t&pair=a%20b%2Fc')
+  })
 })

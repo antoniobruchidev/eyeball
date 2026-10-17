@@ -7,6 +7,7 @@ export interface PhoneLinkInfo {
   port: number
   secure: boolean
   token: string
+  pair?: string
 }
 
 interface Props {

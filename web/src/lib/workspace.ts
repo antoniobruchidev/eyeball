@@ -5,10 +5,11 @@ import type { PanelId } from './windows'
  * place for the next preview task instead of re-opening at its default. */
 export function visiblePanels(
   open: PanelId[],
-  ctx: { hasPreview: boolean; terminal: boolean },
+  ctx: { hasPreview: boolean; terminal: boolean; devices?: boolean },
 ): PanelId[] {
   return open.filter(id =>
-    (id !== 'preview' || ctx.hasPreview) && (id !== 'terminal' || ctx.terminal))
+    (id !== 'preview' || ctx.hasPreview) && (id !== 'terminal' || ctx.terminal) &&
+    (id !== 'devices' || ctx.devices === true))
 }
 
 /** Something the human asked the note to do while the Verdict window may

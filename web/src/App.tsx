@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
 import { ConnectPhone } from './components/ConnectPhone'
 import type { PhoneLinkInfo } from './components/ConnectPhone'
+import { DevicePrompts } from './components/DevicePrompts'
+import { DevicesPanel } from './components/DevicesPanel'
 import { CheckPane } from './components/CheckPane'
 import { Dock } from './components/Dock'
 import type { DockItem } from './components/Dock'
@@ -21,6 +23,7 @@ import { TierPicker } from './components/TierPicker'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
+import { newReturns, waiting } from './lib/devices'
 import type { Flash, FlashKind } from './lib/flash'
 import { isTypingTarget } from './lib/hotkeys'
 import { dockBadges, frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
@@ -38,7 +41,7 @@ import type { PanelId, Rect, WindowId } from './lib/windows'
 import { applyNoteIntent, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
 import { fromServer } from './lib/services'
-import type { Config, Counts, ScreenerInfo, Service, Task } from './types'
+import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
 
 const ALL_ACTIVE = 'pending,failed,passed,screened'
@@ -72,6 +75,10 @@ export default function App() {
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
   const [flash, setFlash] = useState<Flash | null>(null)
   const flashSeq = useRef(0)
+  // null until fetched, and again when the server has no remote access (404).
+  const [deviceList, setDeviceList] = useState<DeviceList | null>(null)
+  const seenReturns = useRef<DeviceReturn[] | null>(null)
+  const refreshDevicesRef = useRef<() => void>(() => {})
   const [services, setServices] = useState<Service[]>([])
   const [servicesError, setServicesError] = useState<string | null>(null)
   const [screener, setScreener] = useState<ScreenerInfo | null>(null)
@@ -150,6 +157,7 @@ export default function App() {
       tasks: refresh,
       services: refreshServices,
       screener: () => { refresh(); refreshScreener() },
+      devices: () => refreshDevicesRef.current(),
     })
   }, [refresh, refreshServices, refreshScreener, adoptServerConfig])
 
@@ -252,6 +260,25 @@ export default function App() {
     flashSeq.current += 1
     setFlash({ id: flashSeq.current, kind, title })
   }, [])
+
+  const refreshDevices = useCallback(() => {
+    api.listDevices().then(
+      fresh => {
+        setDeviceList(fresh)
+        if (!fresh) return
+        // The first fetch only records what is already there: a page load
+        // must not announce a return that happened before it.
+        const prev = seenReturns.current
+        seenReturns.current = fresh.returns
+        if (!prev) return
+        const latest = newReturns(prev, fresh.returns).at(-1)
+        if (latest) announce('info', `${latest.name} connected (${latest.kind})`)
+      },
+      // A transient failure keeps what is on screen; the next event retries.
+      () => {},
+    )
+  }, [announce])
+  refreshDevicesRef.current = refreshDevices
 
   // Keyed on the id rather than on the object so a second verdict restarts
   // the clock instead of inheriting the remains of the first one's.
@@ -391,7 +418,13 @@ export default function App() {
   // Both restricted tokens get the same reduced dashboard; only the owner
   // sees host controls. Probe visibility is decided by the server.
   const isTester = config?.role === 'tester' || config?.role === 'probe'
-  const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn }
+  // Device approval is the owner's alone; a tester never even asks.
+  const configLoaded = config !== null
+  useEffect(() => {
+    if (configLoaded && !isTester) refreshDevices()
+  }, [configLoaded, isTester, refreshDevices])
+  const devicesOn = !isTester && deviceList !== null
+  const ctx = { hasPreview: selectedHasPreview, terminal: terminalOn, devices: devicesOn }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
   const shownPanels = visiblePanels(openPanels, ctx)
@@ -408,6 +441,7 @@ export default function App() {
     },
     { id: 'services' as const },
     ...(terminalOn ? [{ id: 'terminal' as const }] : []),
+    ...(devicesOn ? [{ id: 'devices' as const, badge: waiting(deviceList.devices).length }] : []),
   ].map(item => ({ title: PANEL_TITLES[item.id], ...item }))
 
   const nothingToEyeball = (
@@ -473,6 +507,10 @@ export default function App() {
             readOnly={isTester}
           />
         )
+      case 'devices':
+        return deviceList ? (
+          <DevicesPanel list={deviceList} onChanged={refreshDevices} onConnectPhone={openPhone} />
+        ) : null
       case 'terminal':
         return <TerminalPanel fontSize={Math.round(13 * scale)} voice={config?.voice === true} />
     }
@@ -543,6 +581,9 @@ export default function App() {
         {error && <span className="error">{error}</span>}
         {flash && <FlashToast key={flash.id} flash={flash} />}
       </header>
+      {devicesOn && (
+        <DevicePrompts devices={waiting(deviceList.devices)} onAnswered={refreshDevices} />
+      )}
 
       <div className="canvas" ref={canvasRef}>
         {shownPanels.length === 0 && logWindows.length === 0 && (

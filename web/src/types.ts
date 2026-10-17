@@ -204,3 +204,30 @@ export interface DocGroup {
   scope: string
   docs: DocInfo[]
 }
+
+export type TokenKind = 'owner' | 'tester' | 'probe'
+
+export interface Device {
+  id: string
+  name: string
+  kind: TokenKind
+  state: 'pending' | 'allowed' | 'denied'
+  user_agent: string
+  first_ip: string
+  last_ip: string
+  created_at: string
+  last_seen: string
+}
+
+export interface DeviceReturn {
+  device_id: string
+  name: string
+  kind: TokenKind
+  at: number
+}
+
+export interface DeviceList {
+  devices: Device[]
+  returns: DeviceReturn[]
+  tokens: Record<TokenKind, boolean>
+}

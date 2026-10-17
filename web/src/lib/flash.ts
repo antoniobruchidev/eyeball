@@ -6,7 +6,7 @@
  * So say what happened, and say where the task went — the zone name is the
  * part that turns "something moved" into "I know where to find it again".
  */
-export type FlashKind = 'pass' | 'fail' | 'archive'
+export type FlashKind = 'pass' | 'fail' | 'archive' | 'info'
 
 export interface Flash {
   /** Distinguishes two identical messages in a row, so passing three tasks
@@ -27,5 +27,6 @@ export interface FlashContent {
 export function flashContent({ kind, title }: Pick<Flash, 'kind' | 'title'>): FlashContent {
   if (kind === 'pass') return { mark: '✓', text: `Passed · ${title}`, zone: 'Verified' }
   if (kind === 'fail') return { mark: '✕', text: `Failed · ${title}`, zone: 'Awaiting fix' }
+  if (kind === 'info') return { mark: '•', text: title, zone: null }
   return { mark: '⊘', text: `Archived · ${title}`, zone: null }
 }

@@ -182,7 +182,7 @@ describe('persistence', () => {
     const l = readLayout()
     expect(l.open).toEqual(['queue'])
     expect(l.rects).toEqual({})
-    expect(PANELS).toEqual(['queue', 'preview', 'services', 'terminal'])
+    expect(PANELS).toEqual(['queue', 'preview', 'services', 'terminal', 'devices'])
   })
 
   it('sizes the Queue for its list and its pane', () => {

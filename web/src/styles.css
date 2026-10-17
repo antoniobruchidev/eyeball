@@ -500,3 +500,25 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .phone-details { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12px; margin: 0; }
 .phone-details dt { color: var(--muted); }
 .phone-details dd { margin: 0; word-break: break-all; }
+
+/* Pinned top-right, under the flash toast: a stranger knocking should not
+   wait for the owner to open a panel. */
+.device-prompts { position: fixed; top: 52px; right: 20px; z-index: 25;
+  display: flex; flex-direction: column; gap: 8px; width: min(380px, 92vw); }
+.device-prompt { background: var(--bg-rail); border: 1px solid var(--accent);
+  border-radius: 6px; box-shadow: 0 6px 20px #00000080; padding: 10px 12px;
+  font-size: 13px; }
+.device-prompt-text { margin: 0 0 8px; }
+.device-prompt-row { display: flex; gap: 6px; }
+.device-prompt-row input { flex: 1; min-width: 0; }
+
+.devices { padding: 10px 12px; font-size: 13px; overflow: auto; height: 100%; }
+.devices-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+.devices-table th { text-align: left; color: var(--muted); font-weight: 500;
+  font-size: 12px; padding: 4px 8px; }
+.devices-table td { padding: 5px 8px; border-top: 1px solid var(--line); }
+.devices-rotate { display: flex; gap: 8px; flex-wrap: wrap; }
+.devices-confirm { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--bg-rail); }
+.devices-confirm p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.devices-confirm button { margin-right: 6px; }
