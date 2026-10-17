@@ -13,6 +13,7 @@ of the code.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
 import threading
@@ -24,6 +25,8 @@ from typing import Callable
 
 from eyeball import store
 from eyeball.remoteauth import OWNER
+
+log = logging.getLogger(__name__)
 
 PENDING = "pending"
 ALLOWED = "allowed"
@@ -139,20 +142,56 @@ class DeviceGate:
         conn = store.connect(self._db)
         try:
             with self._lock:
-                row = None
-                if secret:
-                    row = conn.execute(
-                        "SELECT * FROM devices WHERE secret_hash = ?", (_hash(secret),)
-                    ).fetchone()
-                # A secret minted for another kind is just an unknown secret
-                # here: a tester device must not become an owner by replay.
-                if row is not None and row["kind"] == kind:
-                    return self._known(conn, row, ip, now)
-                if not may_mint:
-                    return Decision(DENIED, None, None)
-                return self._mint(conn, kind, user_agent, ip, pair, name_hint, now)
+                decision = self._decide(
+                    conn, kind, secret, user_agent, ip, pair, may_mint, name_hint, now
+                )
         finally:
             conn.close()
+        # Called with no lock held and the connection closed: the callback
+        # may do network work, and a failure there must not lose the secret
+        # of a row that is already committed.
+        if (
+            decision.state == PENDING
+            and decision.new_secret is not None
+            and self._on_waiting is not None
+        ):
+            try:
+                self._on_waiting(decision.device)
+            except Exception:
+                log.exception("on_waiting failed for a new pending device")
+        return decision
+
+    def _decide(
+        self, conn, kind, secret, user_agent, ip, pair, may_mint, name_hint, now
+    ) -> Decision:
+        row = None
+        if secret:
+            row = conn.execute(
+                "SELECT * FROM devices WHERE secret_hash = ?", (_hash(secret),)
+            ).fetchone()
+        # A secret minted for another kind is just an unknown secret
+        # here: a tester device must not become an owner by replay.
+        if row is not None and row["kind"] == kind:
+            if (
+                kind == OWNER
+                and row["state"] == PENDING
+                and self._consume_pair(pair, now)
+            ):
+                # A pending owner device that scans a valid code is
+                # approved in place rather than minted a second row.
+                conn.execute(
+                    "UPDATE devices SET state = ?, name = ? WHERE id = ?",
+                    (ALLOWED, (name_hint or "").strip()[:NAME_MAX] or row["name"], row["id"]),
+                )
+                conn.commit()
+                self._version += 1
+                row = conn.execute(
+                    "SELECT * FROM devices WHERE id = ?", (row["id"],)
+                ).fetchone()
+            return self._known(conn, row, ip, now)
+        if not may_mint:
+            return Decision(DENIED, None, None)
+        return self._mint(conn, kind, user_agent, ip, pair, name_hint, now)
 
     def _known(self, conn, row, ip: str, now: float) -> Decision:
         device_id = row["id"]
@@ -179,6 +218,7 @@ class DeviceGate:
             )
             conn.commit()
             self._written[device_id] = now
+            self._version += 1
             row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
         return Decision(row["state"], self._public(row), None)
 
@@ -209,8 +249,6 @@ class DeviceGate:
         device = self._public(
             conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
         )
-        if state == PENDING and self._on_waiting is not None:
-            self._on_waiting(device)
         return Decision(state, device, new_secret)
 
     def _consume_pair(self, pair: bytes, now: float) -> bool:
@@ -233,6 +271,10 @@ class DeviceGate:
     def mint_pairing(self) -> str:
         code = secrets.token_urlsafe(16)
         with self._lock:
+            now = self._clock()
+            for old, expires in list(self._pairs.items()):
+                if expires <= now:
+                    del self._pairs[old]
             self._pairs[code.encode()] = self._clock() + PAIR_TTL_SECONDS
         return code
 
@@ -286,27 +328,34 @@ class DeviceGate:
         return self._set_state(device_id, ALLOWED, name)
 
     def deny(self, device_id: str) -> dict:
-        return self._set_state(device_id, DENIED, None)
+        device = self._set_state(device_id, DENIED, None)
+        self.close_streams(device_id)
+        return device
 
     def forget(self, device_id: str) -> None:
-        self._forget([device_id], "id = ?", (device_id,))
+        self._forget(device_id=device_id)
 
     def forget_kind(self, kind: str) -> int:
-        conn = store.connect(self._db)
-        try:
-            ids = [r["id"] for r in conn.execute("SELECT id FROM devices WHERE kind = ?", (kind,))]
-        finally:
-            conn.close()
-        return self._forget(ids, "kind = ?", (kind,))
+        return self._forget(kind=kind)
 
-    def _forget(self, ids: list[str], where: str, params: tuple) -> int:
+    def _forget(self, device_id: str | None = None, kind: str | None = None) -> int:
         conn = store.connect(self._db)
         try:
             with self._lock:
+                # Ids are chosen and deleted in one locked section, so the
+                # streams closed below are exactly the rows removed.
+                if device_id is not None:
+                    found = conn.execute("SELECT id FROM devices WHERE id = ?", (device_id,))
+                else:
+                    found = conn.execute("SELECT id FROM devices WHERE kind = ?", (kind,))
+                ids = [r["id"] for r in found]
                 marks = ",".join("?" * len(ids))
+                removed = 0
                 if ids:
                     conn.execute(f"DELETE FROM push_tokens WHERE device_id IN ({marks})", ids)
-                removed = conn.execute(f"DELETE FROM devices WHERE {where}", params).rowcount
+                    removed = conn.execute(
+                        f"DELETE FROM devices WHERE id IN ({marks})", ids
+                    ).rowcount
                 conn.commit()
                 for device_id in ids:
                     self._seen.pop(device_id, None)

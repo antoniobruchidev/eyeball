@@ -233,3 +233,81 @@ def test_default_name():
     assert default_name("") == "Unknown device"
     assert default_name("", "  Den  ") == "Den"
     assert default_name("Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:120.0) Gecko/20100101 Firefox/120.0") == "Mac Firefox"
+
+
+def test_on_waiting_failure_still_returns_the_secret(tmp_path, clock):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+
+    def boom(device):
+        raise RuntimeError("push down")
+
+    gate = DeviceGate(db, clock=clock, on_waiting=boom)
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    assert d.state == PENDING and d.new_secret
+    assert gate.check(TESTER, d.new_secret.encode(), IPHONE, "10.0.0.2").state == PENDING
+
+
+def test_on_waiting_only_for_pending_mints(gate, waiting):
+    code = gate.mint_pairing()
+    paired = gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode())
+    assert paired.state == ALLOWED and waiting == []
+    gate.check(OWNER, paired.new_secret.encode(), IPHONE, "10.0.0.2")
+    assert waiting == []
+    pending = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.check(TESTER, pending.new_secret.encode(), IPHONE, "10.0.0.2")
+    assert len(waiting) == 1
+
+
+def test_deny_closes_streams(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    calls = []
+    gate.track(d.device["id"], lambda: calls.append("x"))
+    gate.deny(d.device["id"])
+    assert calls == ["x"]
+
+
+def test_forget_kind_closes_exactly_the_removed(gate):
+    t = gate.check(TESTER, b"", IPHONE, "1.1.1.1")
+    o = gate.check(OWNER, b"", IPHONE, "1.1.1.1")
+    calls = []
+    gate.track(t.device["id"], lambda: calls.append("t"))
+    gate.track(o.device["id"], lambda: calls.append("o"))
+    gate.forget_kind(TESTER)
+    assert calls == ["t"]
+
+
+def test_fingerprint_changes_on_last_seen_write(gate, clock):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    before = gate.fingerprint()
+    clock.t += 61
+    gate.check(TESTER, d.new_secret.encode(), IPHONE, "10.0.0.2")
+    assert gate.fingerprint() != before
+
+
+def test_mint_pairing_prunes_expired_codes(gate, clock):
+    gate.mint_pairing()
+    clock.t += 601
+    gate.mint_pairing()
+    assert len(gate._pairs) == 1
+
+
+def test_pairing_approves_a_known_pending_owner_device(gate):
+    d = gate.check(OWNER, b"", IPHONE, "10.0.0.2")
+    code = gate.mint_pairing()
+    r = gate.check(OWNER, d.new_secret.encode(), IPHONE, "10.0.0.2",
+                   pair=code.encode(), name_hint="Den iPad")
+    assert r.state == ALLOWED and r.new_secret is None
+    assert r.device["id"] == d.device["id"] and r.device["name"] == "Den iPad"
+    assert len(gate.list()) == 1
+    # code was consumed
+    assert gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode()).state == PENDING
+
+
+def test_pairing_does_not_flip_denied_or_consume_code(gate):
+    d = gate.check(OWNER, b"", IPHONE, "10.0.0.2")
+    gate.deny(d.device["id"])
+    code = gate.mint_pairing()
+    r = gate.check(OWNER, d.new_secret.encode(), IPHONE, "10.0.0.2", pair=code.encode())
+    assert r.state == DENIED
+    assert gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode()).state == ALLOWED
