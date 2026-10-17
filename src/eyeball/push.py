@@ -25,6 +25,8 @@ _TIMEOUT_SECONDS = 10
 _TITLES = {
     "reply": "Reply from {project}",
     "permission": "Permission asked from {project}",
+    "device": "Device waiting at {project}",
+    "message": "Message from {project}",
 }
 
 

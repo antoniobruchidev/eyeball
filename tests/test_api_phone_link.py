@@ -132,3 +132,27 @@ def test_local_ipv4_addresses_skip_loopback_and_link_local():
     for a in api._local_ipv4_addresses():
         ip = api.ipaddress.ip_address(a)
         assert ip.version == 4 and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)
+
+
+def test_phone_link_carries_pair_code(eyeball_dir):
+    from eyeball.devices import DeviceGate
+
+    gate = DeviceGate(config.db_path(eyeball_dir))
+    app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401), devices=gate)
+    with TestClient(app, base_url=LOOPBACK_URL) as c:
+        # the dashboard's own device must be let in before it can ask
+        secret = c.get("/api/tasks", headers=OWNER).headers["x-eyeball-device"]
+        gate.allow(gate.list()[0]["id"], "Dashboard")
+        mine = {**OWNER, "cookie": OWNER["cookie"] + "; eyeball_device=" + secret}
+        code = c.get("/api/phone-link", headers=mine).json()["pair"]
+        assert code
+        # the code lets a new owner device in on its first request, no waiting
+        r = c.get("/api/tasks", headers={**OWNER, "x-eyeball-pair": code})
+        assert r.status_code == 200 and r.headers["x-eyeball-device"]
+        assert sorted(d["state"] for d in gate.list()) == ["allowed", "allowed"]
+
+
+def test_phone_link_has_no_pair_code_without_a_gate(eyeball_dir):
+    app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
+    with TestClient(app, base_url=LOOPBACK_URL) as c:
+        assert "pair" not in c.get("/api/phone-link", headers=OWNER).json()

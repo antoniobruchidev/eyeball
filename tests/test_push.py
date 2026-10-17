@@ -53,6 +53,20 @@ def test_a_reply_message_says_reply_from_the_project():
     assert msg["data"] == {"server": "s1", "kind": "reply"}
 
 
+def test_a_device_message_names_the_project():
+    [msg] = push.messages([TOKEN_A], "device", "backend", "s1")
+    assert msg["title"] == "Device waiting at backend"
+    assert msg["data"] == {"server": "s1", "kind": "device"}
+    assert "body" not in msg
+
+
+def test_a_message_message_names_the_project():
+    [msg] = push.messages([TOKEN_A], "message", "backend", "s1")
+    assert msg["title"] == "Message from backend"
+    assert msg["data"] == {"server": "s1", "kind": "message"}
+    assert "body" not in msg
+
+
 def test_send_returns_the_tokens_expo_says_are_not_registered():
     calls = []
 

@@ -37,6 +37,11 @@ TESTER_REFUSED = {
     ("POST", "/api/tasks/{task_id}/archive"),
     ("PUT", "/api/config"),
     ("GET", "/api/phone-link"),
+    ("GET", "/api/devices"),
+    ("POST", "/api/devices/{device_id}/allow"),
+    ("POST", "/api/devices/{device_id}/deny"),
+    ("DELETE", "/api/devices/{device_id}"),
+    ("POST", "/api/tokens/{kind}/rotate"),
     ("GET", "/api/inbox"),
     ("GET", "/api/inbox/{item_id}"),
     ("POST", "/api/inbox/{item_id}/dismiss"),
@@ -60,7 +65,7 @@ TESTER_REFUSED = {
 }
 SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",
           "key": "K", "session_id": "s", "reply_id": "r_00000000",
-          "item_id": "r_00000000"}
+          "item_id": "r_00000000", "device_id": "d", "kind": "tester"}
 
 
 @pytest.fixture

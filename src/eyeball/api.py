@@ -11,6 +11,7 @@ import stat
 import struct
 import tempfile
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -25,11 +26,13 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from starlette.datastructures import MutableHeaders
 
 from . import (
     config,
     containerlog,
+    devices as devices_mod,
     docsources,
     envfile,
     push as push_mod,
@@ -197,6 +200,7 @@ async def _event_stream(
     poll_seconds: float = POLL_SECONDS,
     services_snapshot=None,
     screener_snapshot=None,
+    devices_snapshot=None,
     should_stop=None,
     include_probes: bool = True,
 ):
@@ -234,6 +238,7 @@ async def _event_stream(
     last_token = None
     last_services = None
     last_screener = None
+    last_devices = None
     keepalive_ticks = 0
     while True:
         if should_stop is not None and should_stop():
@@ -280,6 +285,17 @@ async def _event_stream(
                 pushed = True
                 yield f"event: screener\ndata: {json.dumps({'token': snapshot})}\n\n"
 
+        if devices_snapshot is not None:
+            try:
+                snapshot = await devices_snapshot()
+            except Exception as exc:
+                # Same contract as the snapshots above.
+                snapshot = f"error:{exc}"
+            if snapshot != last_devices:
+                last_devices = snapshot
+                pushed = True
+                yield f"event: devices\ndata: {json.dumps({'token': snapshot})}\n\n"
+
         if pushed:
             keepalive_ticks = 0
         else:
@@ -304,6 +320,10 @@ class ArchiveBody(BaseModel):
 
 class PushTokenBody(BaseModel):
     token: str
+
+
+class AllowDeviceBody(BaseModel):
+    name: str
 
 
 class ScreenBody(BaseModel):
@@ -658,6 +678,15 @@ def create_app(
         except Exception:
             logger.exception("could not buzz the phone for a %s", kind)
 
+    if devices is not None:
+        def device_waiting(_device: dict) -> None:
+            # The Buzz switch gates this exactly as it gates a reply.
+            if config.load(eyeball_dir)["buzz"]:
+                buzz("device")
+
+        devices.set_on_waiting(device_waiting)
+    app.state.devices = devices
+
     def is_restricted(request: Request) -> bool:
         return remoteauth.role_of(request.scope) in remoteauth.RESTRICTED
 
@@ -898,6 +927,9 @@ def create_app(
             "port": port,
             "secure": request.url.scheme == "https" or tls,
             "token": keyring.token(remoteauth.OWNER),
+            # One-time, 10 minutes: scanning the QR lets the phone in without
+            # a visit to the Devices panel. Only the owner can read this.
+            **({"pair": devices.mint_pairing()} if devices is not None else {}),
         }
 
     def _owner_only(request: Request, what: str) -> None:
@@ -937,7 +969,8 @@ def create_app(
         _owner_only(request, "phone notifications")
         conn = with_conn()
         try:
-            store.add_push_token(conn, body.token)
+            device = remoteauth.device_of(request.scope)
+            store.add_push_token(conn, body.token, device["id"] if device else None)
         finally:
             conn.close()
         return Response(status_code=204)
@@ -951,6 +984,67 @@ def create_app(
         finally:
             conn.close()
         return Response(status_code=204)
+
+    def _gate() -> devices_mod.DeviceGate:
+        if devices is None:
+            raise NotFound("no remote access")
+        return devices
+
+    @app.get("/api/devices", dependencies=[Depends(_from_the_dashboard)])
+    def list_devices(request: Request):
+        _owner_only(request, "the device list")
+        gate = _gate()
+        return {
+            "devices": gate.list(),
+            "returns": gate.returns(time.time() - devices_mod.RETURN_AFTER_SECONDS),
+            "tokens": {
+                kind: keyring is not None and keyring.enabled(kind)
+                for kind in (remoteauth.OWNER, remoteauth.TESTER, remoteauth.PROBE)
+            },
+        }
+
+    @app.post("/api/devices/{device_id}/allow", dependencies=[Depends(_from_the_dashboard)])
+    def allow_device(device_id: str, body: AllowDeviceBody, request: Request):
+        _owner_only(request, "the device list")
+        gate = _gate()
+        try:
+            return gate.allow(device_id, body.name)
+        except KeyError:
+            raise NotFound(f"no device {device_id!r}")
+        except ValueError as exc:
+            raise ValidationError(str(exc))
+
+    @app.post("/api/devices/{device_id}/deny", dependencies=[Depends(_from_the_dashboard)])
+    def deny_device(device_id: str, request: Request):
+        _owner_only(request, "the device list")
+        gate = _gate()
+        try:
+            return gate.deny(device_id)
+        except KeyError:
+            raise NotFound(f"no device {device_id!r}")
+
+    @app.delete("/api/devices/{device_id}", dependencies=[Depends(_from_the_dashboard)])
+    def forget_device(device_id: str, request: Request):
+        _owner_only(request, "the device list")
+        _gate().forget(device_id)
+        return Response(status_code=204)
+
+    @app.post("/api/tokens/{kind}/rotate", dependencies=[Depends(_from_the_dashboard)])
+    def rotate_token(kind: str, request: Request):
+        _owner_only(request, "token rotation")
+        if kind not in (remoteauth.OWNER, remoteauth.TESTER, remoteauth.PROBE):
+            raise ValidationError(f"unknown token kind {kind!r}")
+        if keyring is None or not keyring.enabled(kind):
+            raise Conflict("that token is not on")
+        token = keyring.rotate(kind)
+        # Forgetting cuts the open streams of that kind's devices, and the
+        # caller may be one of them (an owner rotating the owner token):
+        # doing it after the response is sent lets the new token reach them.
+        # The keyring already swapped, so the old token is dead meanwhile.
+        return JSONResponse(
+            {"kind": kind, "token": token},
+            background=BackgroundTask(devices.forget_kind, kind) if devices else None,
+        )
 
     @app.put("/api/config")
     def put_config(body: ConfigBody):
@@ -971,6 +1065,7 @@ def create_app(
     @app.get("/api/events")
     async def events(request: Request):
         tester = is_restricted(request)
+        owner_stream = remoteauth.role_of(request.scope) == remoteauth.OWNER
 
         async def services_snapshot() -> str:
             """Total by contract: `_event_stream` needs a fingerprint, never a raise.
@@ -1010,6 +1105,9 @@ def create_app(
             except Exception as exc:
                 return "error" if tester else f"error:{exc}"
 
+        async def devices_snapshot() -> str:
+            return devices.fingerprint()
+
         def should_stop() -> bool:
             """Has the server begun shutting down?
 
@@ -1027,6 +1125,7 @@ def create_app(
                 db,
                 services_snapshot=services_snapshot,
                 screener_snapshot=screener_snapshot,
+                devices_snapshot=devices_snapshot if owner_stream and devices else None,
                 should_stop=should_stop,
                 include_probes=can_see_probes(request),
             ),

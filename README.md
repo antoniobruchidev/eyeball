@@ -429,6 +429,28 @@ Four honesty notes, worth reading before you point this at a real network:
   rather than being admitted as something it isn't. The flag does
   nothing without `--terminal` — `serve` says so if you pass it anyway.
 
+### Who's at the door
+
+A valid token is not enough from another machine: each browser or phone
+must also be approved. The first time a device shows a good token it waits
+on a "Waiting for the owner" page, and the Devices panel on the dashboard
+lists it as pending (with a push to your phone if Buzz is on). Name it and
+choose **Allow**, or **Deny** to keep it out. A device that comes back after
+ten minutes of silence is mentioned in the panel.
+
+- **Forget** removes a device and cuts any stream it has open; it has to
+  be approved again to return.
+- **Rotate** makes a new token of one kind (owner, tester or probe), shows
+  it once, and forgets that kind's devices. Anyone holding the old token is
+  logged out.
+- Scanning the Connect phone QR code approves that phone automatically:
+  the code in the link works once and expires after ten minutes. Nothing
+  else is ever approved without you.
+- Requests that arrive from this machine, or through a tunnel that forwards
+  from localhost, count as loopback: they are the owner and are never asked.
+  Use a tunnel that connects from its own address (Tailscale, WireGuard),
+  not one proxying from this host.
+
 ### Sharing with a tester
 
 `eyeball serve --host 0.0.0.0 --tester` also prints a **tester login** line.

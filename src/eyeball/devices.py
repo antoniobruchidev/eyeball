@@ -126,6 +126,10 @@ class DeviceGate:
         self._streams: dict[str, list[Callable[[], None]]] = {}
         self._version = 0  # bumped on any change to the list or returns
 
+    def set_on_waiting(self, callback: Callable[[dict], None] | None) -> None:
+        """The gate is built before the app that knows how to buzz."""
+        self._on_waiting = callback
+
     # -- decisions ---------------------------------------------------------
 
     def check(

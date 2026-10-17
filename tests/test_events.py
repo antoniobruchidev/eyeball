@@ -325,6 +325,47 @@ def test_a_raising_screener_snapshot_does_not_kill_the_stream(db_path):
     assert third.startswith("event: tasks\n")
 
 
+def test_a_devices_frame_is_pushed_when_the_snapshot_moves(db_path):
+    store.init_db(db_path)
+    current = {"value": "1"}
+
+    async def snapshot():
+        return current["value"]
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, devices_snapshot=snapshot)
+        try:
+            await _next_frame(gen)   # tasks
+            first = await _next_frame(gen)
+            current["value"] = "2"
+            return first, await _next_frame(gen)
+        finally:
+            await gen.aclose()
+
+    first, second = asyncio.run(run())
+    assert first.startswith("event: devices\n")
+    assert json.loads(second.split("data: ", 1)[1])["token"] == "2"
+
+
+def test_a_raising_devices_snapshot_does_not_kill_the_stream(db_path):
+    store.init_db(db_path)
+
+    async def snapshot():
+        raise RuntimeError("boom")
+
+    async def run():
+        gen = api._event_stream(db_path, poll_seconds=0.01, devices_snapshot=snapshot)
+        try:
+            await _next_frame(gen)
+            return await _next_frame(gen)
+        finally:
+            await gen.aclose()
+
+    frame = asyncio.run(run())
+    assert frame.startswith("event: devices\n")
+    assert json.loads(frame.split("data: ", 1)[1])["token"].startswith("error:")
+
+
 class _StubSupervisor:
     """Enough of a Supervisor for `/api/events` to fingerprint. Spawns nothing."""
 
@@ -408,3 +449,40 @@ def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatc
     up = json.loads(json.loads(second.split("data: ", 1)[1])["token"])
     assert down == [["web", "down", False, None, None, None, None]]
     assert up == [["web", "up", True, None, None, None, None]]
+
+
+def _devices_snapshot_passed(tmp_path, monkeypatch, token_cookie):
+    from fastapi.testclient import TestClient
+
+    from eyeball.devices import DeviceGate
+
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    store.init_db(config.db_path(eyeball_dir))
+    gate = DeviceGate(config.db_path(eyeball_dir))
+    seen = {}
+
+    async def fake_stream(db_path, **kwargs):
+        seen.update(kwargs)
+        yield ": done\n\n"
+
+    monkeypatch.setattr(api, "_event_stream", fake_stream)
+    app = api.create_app(
+        eyeball_dir, remote_token="owner-tok", tester_token="tester-tok", devices=gate
+    )
+    with TestClient(app, headers={api.DASHBOARD_HEADER: "1"}) as c:
+        r = c.get("/api/tasks", headers={"cookie": f"eyeball_remote={token_cookie}"})
+        gate.allow(gate.list()[0]["id"], "x")
+        cookie = f"eyeball_remote={token_cookie}; eyeball_device={r.headers['x-eyeball-device']}"
+        c.get("/api/events", headers={"cookie": cookie})
+    return seen, gate
+
+
+def test_the_route_hands_the_owner_the_gate_fingerprint(tmp_path, monkeypatch):
+    seen, gate = _devices_snapshot_passed(tmp_path, monkeypatch, "owner-tok")
+    assert asyncio.run(seen["devices_snapshot"]()) == gate.fingerprint()
+
+
+def test_the_route_does_not_hand_a_tester_the_devices_snapshot(tmp_path, monkeypatch):
+    seen, _ = _devices_snapshot_passed(tmp_path, monkeypatch, "tester-tok")
+    assert seen["devices_snapshot"] is None

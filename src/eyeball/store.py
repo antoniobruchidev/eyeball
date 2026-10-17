@@ -1164,13 +1164,17 @@ def _require_push_token(token: object) -> str:
     return token
 
 
-def add_push_token(conn: sqlite3.Connection, token: str) -> None:
-    """Register a phone; registering it again is a no-op."""
+def add_push_token(
+    conn: sqlite3.Connection, token: str, device_id: str | None = None
+) -> None:
+    """Register a phone; registering it again is a no-op (the first device
+    that registered it keeps the claim)."""
     token = _require_push_token(token)
     with _writing(conn):
         conn.execute(
-            "INSERT OR IGNORE INTO push_tokens (token, created_at) VALUES (?, ?)",
-            (token, _now()),
+            "INSERT OR IGNORE INTO push_tokens (token, created_at, device_id)"
+            " VALUES (?, ?, ?)",
+            (token, _now(), device_id),
         )
 
 
