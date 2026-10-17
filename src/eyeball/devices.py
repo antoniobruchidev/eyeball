@@ -37,6 +37,7 @@ PENDING_CAP = 20  # per kind, so one noisy client cannot flood the list
 RETURN_AFTER_SECONDS = 600
 PAIR_TTL_SECONDS = 600
 SEEN_WRITE_SECONDS = 60
+COLLAPSE_SECONDS = 10
 RETURNS_KEPT = 20
 NAME_MAX = 60
 
@@ -51,6 +52,8 @@ class Decision:
     state: str  # PENDING, ALLOWED, DENIED or CAPPED
     device: dict | None
     new_secret: str | None
+    # True only for the request that inserted the row: the one that buzzes.
+    minted: bool = False
 
 
 def default_name(user_agent: str, hint: str = "") -> str:
@@ -124,6 +127,19 @@ class DeviceGate:
         self._pairs: dict[bytes, float] = {}  # live code -> expiry, epoch
         self._returns: list[dict] = []
         self._streams: dict[str, list[Callable[[], None]]] = {}
+        # (kind, user agent, ip) -> (device id, plaintext secret, minted at).
+        # The app sends a poll tick's requests in parallel, so after a
+        # Forget several arrive with a dead secret at once; each would mint
+        # its own pending row and its own buzz. Requests from the same
+        # phone within COLLAPSE_SECONDS get the first row back, with the
+        # *same* secret. Re-issuing a fresh secret per request instead
+        # would leave only the last-hashed one working, and the client
+        # cannot know which response that was (responses race too), so it
+        # could save a dead secret and mint again on the next tick. The
+        # plaintext lives only here, in memory, for those seconds — never
+        # in sqlite — and is no more exposed than the response that
+        # already carried it.
+        self._recent: dict[tuple[str, str, str], tuple[str, str, float]] = {}
         self._version = 0  # bumped on any change to the list or returns
 
     def set_on_waiting(self, callback: Callable[[dict], None] | None) -> None:
@@ -156,7 +172,7 @@ class DeviceGate:
         # of a row that is already committed.
         if (
             decision.state == PENDING
-            and decision.new_secret is not None
+            and decision.minted
             and self._on_waiting is not None
         ):
             try:
@@ -228,6 +244,19 @@ class DeviceGate:
 
     def _mint(self, conn, kind, user_agent, ip, pair, name_hint, now) -> Decision:
         paired = kind == OWNER and self._consume_pair(pair, now)
+        key = (kind, user_agent or "", ip)
+        for old, (_, _, at) in list(self._recent.items()):
+            if now - at >= COLLAPSE_SECONDS:
+                del self._recent[old]
+        if not paired and key in self._recent:
+            device_id, secret, _ = self._recent[key]
+            row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+            # Only a row still waiting: once the owner has allowed, denied
+            # or forgotten it, a secret-less request is a new question.
+            if row is not None and row["state"] == PENDING:
+                known = self._known(conn, row, ip, now)
+                return Decision(known.state, known.device, secret)
+            del self._recent[key]
         if not paired:
             pending = conn.execute(
                 "SELECT COUNT(*) FROM devices WHERE kind = ? AND state = ?",
@@ -250,10 +279,12 @@ class DeviceGate:
         conn.commit()
         self._seen[device_id] = self._written[device_id] = now
         self._version += 1
+        if not paired:
+            self._recent[key] = (device_id, new_secret, now)
         device = self._public(
             conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
         )
-        return Decision(state, device, new_secret)
+        return Decision(state, device, new_secret, minted=True)
 
     def _consume_pair(self, pair: bytes, now: float) -> bool:
         if not pair:
@@ -367,6 +398,10 @@ class DeviceGate:
                 for device_id in ids:
                     self._seen.pop(device_id, None)
                     self._written.pop(device_id, None)
+                gone = set(ids)
+                for key, (device_id, _, _) in list(self._recent.items()):
+                    if device_id in gone:
+                        del self._recent[key]
                 self._version += 1
         finally:
             conn.close()
@@ -386,9 +421,28 @@ class DeviceGate:
 
         Returns the function that unregisters it. Forgetting or denying a
         device must cut its live streams, not just refuse the next request.
+
+        The middleware checks a device and only then tracks its stream, so
+        a forget or deny can land in between and find no closer to call.
+        The state is read again here, under the same lock those writes
+        commit under, and a device that is no longer allowed is cut at once.
         """
-        with self._lock:
-            self._streams.setdefault(device_id, []).append(closer)
+        conn = store.connect(self._db)
+        try:
+            with self._lock:
+                row = conn.execute(
+                    "SELECT state FROM devices WHERE id = ?", (device_id,)
+                ).fetchone()
+                live = row is not None and row["state"] == ALLOWED
+                if live:
+                    self._streams.setdefault(device_id, []).append(closer)
+        finally:
+            conn.close()
+        if not live:
+            try:
+                closer()
+            except Exception:
+                pass
 
         def untrack() -> None:
             with self._lock:

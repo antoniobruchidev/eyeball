@@ -1289,13 +1289,17 @@ def _require_push_token(token: object) -> str:
 def add_push_token(
     conn: sqlite3.Connection, token: str, device_id: str | None = None
 ) -> None:
-    """Register a phone; registering it again is a no-op (the first device
-    that registered it keeps the claim)."""
+    """Register a phone. Registering it again from a device claims it for
+    that device, so a token kept from before devices existed (device_id
+    NULL) is dropped by Forget like any other; a device-less registration
+    never clears a claim."""
     token = _require_push_token(token)
     with _writing(conn):
         conn.execute(
-            "INSERT OR IGNORE INTO push_tokens (token, created_at, device_id)"
-            " VALUES (?, ?, ?)",
+            "INSERT INTO push_tokens (token, created_at, device_id)"
+            " VALUES (?, ?, ?)"
+            " ON CONFLICT(token) DO UPDATE SET device_id = excluded.device_id"
+            " WHERE excluded.device_id IS NOT NULL",
             (token, _now(), device_id),
         )
 

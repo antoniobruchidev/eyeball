@@ -85,8 +85,9 @@ def test_forget_lets_it_ask_again(gate):
 
 
 def test_pending_cap(gate):
-    for _ in range(20):
-        assert gate.check(TESTER, b"", ANDROID, "10.0.0.3").state == PENDING
+    # Distinct addresses: one phone's racing requests collapse into one row.
+    for i in range(20):
+        assert gate.check(TESTER, b"", ANDROID, f"10.0.1.{i}").state == PENDING
     capped = gate.check(TESTER, b"", ANDROID, "10.0.0.3")
     assert capped.state == "capped"
     assert capped.device is None and capped.new_secret is None
@@ -169,7 +170,7 @@ def test_forget_drops_push_tokens(gate, tmp_path):
 
 def test_forget_kind_removes_only_that_kind(gate):
     gate.check(TESTER, b"", IPHONE, "1.1.1.1")
-    gate.check(TESTER, b"", IPHONE, "1.1.1.1")
+    gate.check(TESTER, b"", IPHONE, "1.1.1.2")
     gate.check(OWNER, b"", IPHONE, "1.1.1.1")
     assert gate.forget_kind(TESTER) == 2
     assert [d["kind"] for d in gate.list()] == [OWNER]
@@ -177,7 +178,9 @@ def test_forget_kind_removes_only_that_kind(gate):
 
 def test_forget_calls_closers(gate):
     d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
-    other = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    other = gate.check(TESTER, b"", IPHONE, "10.0.0.3")
+    gate.allow(d.device["id"], "Ann")  # only an allowed device has streams
+    gate.allow(other.device["id"], "Bob")
     calls = []
 
     def boom():
@@ -270,6 +273,8 @@ def test_deny_closes_streams(gate):
 def test_forget_kind_closes_exactly_the_removed(gate):
     t = gate.check(TESTER, b"", IPHONE, "1.1.1.1")
     o = gate.check(OWNER, b"", IPHONE, "1.1.1.1")
+    gate.allow(t.device["id"], "T")  # only an allowed device has streams
+    gate.allow(o.device["id"], "O")
     calls = []
     gate.track(t.device["id"], lambda: calls.append("t"))
     gate.track(o.device["id"], lambda: calls.append("o"))
@@ -311,3 +316,107 @@ def test_pairing_does_not_flip_denied_or_consume_code(gate):
     r = gate.check(OWNER, d.new_secret.encode(), IPHONE, "10.0.0.2", pair=code.encode())
     assert r.state == DENIED
     assert gate.check(OWNER, b"", IPHONE, "10.0.0.2", pair=code.encode()).state == ALLOWED
+
+
+def test_a_legacy_token_is_claimed_by_the_device_that_registers_it_again(gate, tmp_path):
+    db = tmp_path / "db.sqlite"
+    conn = store.connect(db)
+    try:
+        store.add_push_token(conn, "ExponentPushToken[legacy]")  # pre-v9: no device
+        d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+        store.add_push_token(conn, "ExponentPushToken[legacy]", d.device["id"])
+        row = conn.execute("SELECT device_id FROM push_tokens").fetchone()
+        assert row["device_id"] == d.device["id"]
+        # A later device-less registration does not drop the claim.
+        store.add_push_token(conn, "ExponentPushToken[legacy]")
+        assert conn.execute("SELECT device_id FROM push_tokens").fetchone()[0] == d.device["id"]
+        gate.forget(d.device["id"])
+        assert store.push_tokens(conn) == []
+    finally:
+        conn.close()
+
+
+def test_racing_mints_from_one_phone_collapse_into_one_device(gate, waiting):
+    # After a Forget the app's next poll tick sends several requests at
+    # once, each with a secret the server no longer knows.
+    decisions = [
+        gate.check(TESTER, secret, ANDROID, "10.0.0.7")
+        for secret in (b"", b"stale", b"stale", b"")
+    ]
+    assert len(gate.list()) == 1
+    assert len(waiting) == 1
+    secrets_seen = {d.new_secret for d in decisions}
+    assert len(secrets_seen) == 1 and None not in secrets_seen
+    for d in decisions:
+        again = gate.check(TESTER, d.new_secret.encode(), ANDROID, "10.0.0.7")
+        assert again.state == PENDING and again.device["id"] == decisions[0].device["id"]
+        assert again.new_secret is None
+
+
+def test_racing_mints_from_threads_collapse_too(gate, waiting):
+    import threading
+
+    out = []
+    barrier = threading.Barrier(4)
+
+    def hit():
+        barrier.wait()
+        out.append(gate.check(TESTER, b"stale", ANDROID, "10.0.0.7"))
+
+    threads = [threading.Thread(target=hit) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(gate.list()) == 1 and len(waiting) == 1
+    assert len({d.new_secret for d in out}) == 1
+    assert gate.check(TESTER, out[0].new_secret.encode(), ANDROID, "10.0.0.7").state == PENDING
+
+
+def test_collapse_is_per_phone_and_lasts_ten_seconds(gate, clock, waiting):
+    a = gate.check(TESTER, b"", ANDROID, "10.0.0.7")
+    assert gate.check(TESTER, b"", ANDROID, "10.0.0.8").device["id"] != a.device["id"]
+    assert gate.check(TESTER, b"", IPHONE, "10.0.0.7").device["id"] != a.device["id"]
+    assert gate.check(OWNER, b"", ANDROID, "10.0.0.7").device["id"] != a.device["id"]
+    clock.t += 11
+    later = gate.check(TESTER, b"", ANDROID, "10.0.0.7")
+    assert later.device["id"] != a.device["id"] and later.new_secret != a.new_secret
+    assert len(waiting) == 5
+
+
+def test_a_forgotten_collapse_target_is_not_handed_out_again(gate, waiting):
+    a = gate.check(TESTER, b"", ANDROID, "10.0.0.7")
+    gate.forget(a.device["id"])
+    b = gate.check(TESTER, b"", ANDROID, "10.0.0.7")
+    assert b.device["id"] != a.device["id"] and b.new_secret != a.new_secret
+    assert len(waiting) == 2
+
+
+def test_track_after_a_forget_closes_at_once(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.allow(d.device["id"], "Ann")
+    gate.check(TESTER, d.new_secret.encode(), IPHONE, "10.0.0.2")  # middleware's check()
+    gate.forget(d.device["id"])  # ...a forget lands before track()
+    closed = []
+    gate.track(d.device["id"], lambda: closed.append(True))
+    assert closed == [True]
+
+
+def test_track_after_a_deny_closes_at_once(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.allow(d.device["id"], "Ann")
+    gate.deny(d.device["id"])
+    closed = []
+    gate.track(d.device["id"], lambda: closed.append(True))
+    assert closed == [True]
+
+
+def test_track_of_an_allowed_device_does_not_close(gate):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    gate.allow(d.device["id"], "Ann")
+    closed = []
+    untrack = gate.track(d.device["id"], lambda: closed.append(True))
+    assert closed == []
+    gate.forget(d.device["id"])
+    assert closed == [True]
+    untrack()
