@@ -2008,6 +2008,7 @@ def create_app(
             return {
                 "messages": room_mod.list_messages(conn, after=after, viewer=sender["id"]),
                 "unread": room_mod.unread(conn, room_reader(request), sender["id"]),
+                "cleared_through": room_mod.cleared_through(conn),
             }
         finally:
             conn.close()
@@ -2072,11 +2073,11 @@ def create_app(
             path = room_mod.audio_path(conn, room_dir, message_id)
         finally:
             conn.close()
-        try:
-            data = path.read_bytes()
-        except FileNotFoundError:
-            raise NotFound(f"no voice note {message_id}")
-        return Response(content=data, media_type="audio/mp4", headers={"cache-control": "no-store"})
+        # FileResponse answers Range requests (206), which iOS and Safari
+        # need before they will play audio.
+        return FileResponse(
+            path, media_type="audio/mp4", headers={"cache-control": "no-store"}
+        )
 
     @app.delete("/api/room/messages/{message_id}", dependencies=[Depends(_from_the_dashboard)])
     def delete_room_message(message_id: int, request: Request):

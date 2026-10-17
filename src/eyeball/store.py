@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS devices (
 # unread count stay consistent) but loses its text and its file.
 _ROOM_TABLES = """
 CREATE TABLE IF NOT EXISTS room_messages (
-  id          INTEGER PRIMARY KEY,
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at  TEXT NOT NULL,
   sender      TEXT NOT NULL,
   sender_name TEXT,
@@ -88,6 +88,12 @@ CREATE TABLE IF NOT EXISTS room_messages (
 CREATE TABLE IF NOT EXISTS room_reads (
   reader       TEXT PRIMARY KEY,
   last_read_id INTEGER NOT NULL
+);
+-- cleared_through: the highest id the owner has ever cleared. AUTOINCREMENT
+-- never reuses ids, so a client drops cached messages with id <= this.
+CREATE TABLE IF NOT EXISTS room_meta (
+  key   TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
 )
 """
 

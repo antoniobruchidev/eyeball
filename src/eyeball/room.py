@@ -9,6 +9,7 @@ Nothing here knows about HTTP: the routes build the sender from the request.
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -70,8 +71,11 @@ def post_text(conn: Conn, sender: dict, body: str, secret: bool) -> dict:
 
 def _write_private(path: Path, data: bytes) -> None:
     # 0600 from the first byte, like the token files: a voice note is
-    # someone's voice, so it is never briefly world-readable.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # someone's voice, so it is never briefly world-readable. O_EXCL and
+    # O_NOFOLLOW so a planted symlink in the room directory is never followed.
+    fd = os.open(
+        path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+    )
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
 
@@ -96,37 +100,48 @@ def post_voice(
         raise ValidationError("duration_ms must be a positive number")
     if duration_ms > MAX_VOICE_MS:
         raise ValidationError("a voice note is at most two minutes")
-    # The row id names the file, so the row goes in first; if the write
-    # fails the whole insert is rolled back and no half message is left.
-    path = None
-    with _writing(conn):
-        cur = conn.execute(
-            "INSERT INTO room_messages "
-            "(created_at, sender, sender_name, sender_kind, duration_ms, secret) "
-            "VALUES (?,?,?,?,?,?)",
-            (_now(), sender["id"], sender["name"], sender["kind"], duration_ms, int(bool(secret))),
-        )
-        message_id = cur.lastrowid
-        room_dir.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(room_dir, 0o700)
-        path = room_dir / f"{message_id}.m4a"
-        try:
-            _write_private(path, data)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        conn.execute("UPDATE room_messages SET audio = ? WHERE id = ?", (path.name, message_id))
+    room_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(room_dir, 0o700)
+    # The row id names the file, but the 4 MiB write must not run inside the
+    # write lock: write a private temp file first, then insert the row and
+    # rename it into place. Any failure rolls the row back and removes both.
+    temp = room_dir / f".{secrets.token_hex(8)}.tmp"
+    final = None
+    try:
+        _write_private(temp, data)
+        with _writing(conn):
+            cur = conn.execute(
+                "INSERT INTO room_messages "
+                "(created_at, sender, sender_name, sender_kind, duration_ms, secret) "
+                "VALUES (?,?,?,?,?,?)",
+                (_now(), sender["id"], sender["name"], sender["kind"], duration_ms, int(bool(secret))),
+            )
+            message_id = cur.lastrowid
+            final = room_dir / f"{message_id}.m4a"
+            os.replace(temp, final)
+            conn.execute("UPDATE room_messages SET audio = ? WHERE id = ?", (final.name, message_id))
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        if final is not None:
+            final.unlink(missing_ok=True)
+        raise
     return _message(_get(conn, message_id), sender["id"])
 
 
 def list_messages(
     conn: Conn, after: int = 0, limit: int = 200, viewer: str | None = None
 ) -> list[dict]:
-    """The newest `limit` messages after `after`, oldest first."""
-    rows = conn.execute(
-        "SELECT * FROM room_messages WHERE id > ? ORDER BY id DESC LIMIT ?", (after, limit)
-    ).fetchall()
-    return [_message(r, viewer) for r in reversed(rows)]
+    """Oldest first. From the start (after=0) the newest `limit`; after an id,
+    the oldest `limit` following it, so a client can page forward."""
+    if after > 0:
+        rows = conn.execute(
+            "SELECT * FROM room_messages WHERE id > ? ORDER BY id LIMIT ?", (after, limit)
+        ).fetchall()
+    else:
+        rows = list(reversed(conn.execute(
+            "SELECT * FROM room_messages ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()))
+    return [_message(r, viewer) for r in rows]
 
 
 def audio_path(conn: Conn, room_dir: Path, message_id: int) -> Path:
@@ -156,13 +171,28 @@ def delete(conn: Conn, room_dir: Path, message_id: int, by: dict) -> dict:
 
 
 def clear(conn: Conn, room_dir: Path) -> None:
-    conn.execute("DELETE FROM room_messages")
-    # Ids start again from 1, so a stale read mark would hide new messages.
-    conn.execute("DELETE FROM room_reads")
-    conn.commit()
+    # Ids are never reused (AUTOINCREMENT), so read marks stay valid and are
+    # kept. Clients learn of the clear from cleared_through and drop what
+    # they cached at or below it.
+    with _writing(conn):
+        top = conn.execute(
+            "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'room_messages'), 0) AS n"
+        ).fetchone()["n"]
+        conn.execute("DELETE FROM room_messages")
+        conn.execute(
+            "INSERT INTO room_meta (key, value) VALUES ('cleared_through', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
+            (top,),
+        )
     if room_dir.is_dir():
-        for path in room_dir.glob("*.m4a"):
-            path.unlink(missing_ok=True)
+        for pattern in ("*.m4a", ".*.tmp"):
+            for path in room_dir.glob(pattern):
+                path.unlink(missing_ok=True)
+
+
+def cleared_through(conn: Conn) -> int:
+    row = conn.execute("SELECT value FROM room_meta WHERE key = 'cleared_through'").fetchone()
+    return row["value"] if row else 0
 
 
 def unread(conn: Conn, reader: str, sender_id: str | None = None) -> int:
@@ -180,6 +210,9 @@ def unread(conn: Conn, reader: str, sender_id: str | None = None) -> int:
 
 
 def mark_read(conn: Conn, reader: str, last_id: int) -> None:
+    # Clamped to what exists, so a client cannot mark messages not yet sent.
+    top = conn.execute("SELECT coalesce(max(id), 0) AS n FROM room_messages").fetchone()["n"]
+    last_id = min(last_id, top)
     conn.execute(
         "INSERT INTO room_reads (reader, last_read_id) VALUES (?, ?) "
         "ON CONFLICT(reader) DO UPDATE SET last_read_id = max(last_read_id, excluded.last_read_id)",
@@ -192,4 +225,4 @@ def fingerprint(conn: Conn) -> str:
     row = conn.execute(
         "SELECT count(*) AS n, coalesce(max(id), 0) AS m, count(deleted_at) AS d FROM room_messages"
     ).fetchone()
-    return f"{row['n']}:{row['m']}:{row['d']}"
+    return f"{row['n']}:{row['m']}:{row['d']}:{cleared_through(conn)}"

@@ -149,8 +149,12 @@ def test_tester_cannot_clear_the_room_but_owner_can(app, gate):
         assert r.status_code == 403 and r.text == "not available with the tester token"
         owner, _ = _admit(c, gate, OWNER_TOK)
         assert len(c.get("/api/room", headers=owner).json()["messages"]) == 1
+        assert c.get("/api/room", headers=owner).json()["cleared_through"] == 0
         assert c.delete("/api/room", headers=owner).status_code == 204
-        assert c.get("/api/room", headers=owner).json()["messages"] == []
+        body = c.get("/api/room", headers=owner).json()
+        assert body["messages"] == [] and body["cleared_through"] == 1
+        new = c.post("/api/room/messages", json={"body": "b"}, headers=tester).json()
+        assert new["id"] > body["cleared_through"]
 
 
 def test_delete_is_yours_only_unless_owner(app, gate):
@@ -178,6 +182,9 @@ def test_voice_round_trip(app, gate, eyeball_dir, pusher):
         assert got.status_code == 200 and got.content == AUDIO
         assert got.headers["content-type"] == "audio/mp4"
         assert got.headers["cache-control"] == "no-store"
+        part = c.get(f"/api/room/messages/{msg['id']}/audio",
+                     headers={**tester, "range": "bytes=0-9"})
+        assert part.status_code == 206 and part.content == AUDIO[:10]
         assert (eyeball_dir / "room" / f"{msg['id']}.m4a").exists()
         c.delete(f"/api/room/messages/{msg['id']}", headers=tester)
         assert c.get(f"/api/room/messages/{msg['id']}/audio", headers=tester).status_code == 404

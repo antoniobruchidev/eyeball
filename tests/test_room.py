@@ -73,6 +73,26 @@ def test_failed_write_leaves_no_row(conn, tmp_path):
     assert room.list_messages(conn) == []
 
 
+def test_failure_after_the_temp_write_cleans_up(conn, room_dir, monkeypatch):
+    def boom(*_a):
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(room.os, "replace", boom)
+    with pytest.raises(OSError):
+        voice(conn, room_dir)
+    assert room.list_messages(conn) == []
+    assert list(room_dir.iterdir()) == []  # no temp file, no .m4a
+
+
+def test_a_planted_symlink_is_not_followed(tmp_path):
+    target = tmp_path / "victim"
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        room._write_private(link, b"x")
+    assert not target.exists()
+
+
 def test_delete_by_sender_owner_but_not_another_tester(conn, room_dir):
     msg = voice(conn, room_dir, ANN)
     with pytest.raises(PermissionDenied):
@@ -95,8 +115,31 @@ def test_clear_removes_rows_and_files(conn, room_dir):
     room.clear(conn, room_dir)
     assert room.list_messages(conn) == []
     assert list(room_dir.glob("*.m4a")) == []
-    room.post_text(conn, ANN, "again", False)
-    assert room.unread(conn, "local", "owner") == 1  # old read mark is gone too
+    again = room.post_text(conn, ANN, "again", False)
+    assert again["id"] == 3  # ids are never reused
+    assert room.cleared_through(conn) == 2
+    assert room.unread(conn, "local", "owner") == 1
+
+
+def test_clear_twice_keeps_the_highest_mark_and_moves_the_fingerprint(conn, room_dir):
+    room.post_text(conn, ANN, "a", False)
+    before = room.fingerprint(conn)
+    room.clear(conn, room_dir)
+    assert room.fingerprint(conn) != before
+    assert room.cleared_through(conn) == 1
+    room.clear(conn, room_dir)  # nothing left: the mark does not fall back
+    assert room.cleared_through(conn) == 1
+
+
+def test_a_fresh_room_was_never_cleared(conn):
+    assert room.cleared_through(conn) == 0
+
+
+def test_mark_read_is_clamped_to_what_exists(conn):
+    m = room.post_text(conn, ANN, "a", False)
+    room.mark_read(conn, "local", 10_000)
+    assert room.post_text(conn, ANN, "b", False)["id"] > m["id"]
+    assert room.unread(conn, "local", "owner") == 1
 
 
 def test_unread_skips_own_and_deleted_and_respects_the_mark(conn, room_dir):
@@ -129,6 +172,8 @@ def test_list_after_and_limit(conn):
     ids = [room.post_text(conn, ANN, str(i), False)["id"] for i in range(5)]
     assert [m["id"] for m in room.list_messages(conn, after=ids[2])] == ids[3:]
     assert [m["id"] for m in room.list_messages(conn, limit=2)] == ids[3:]
+    # after an id the oldest come first, so a client can page forward
+    assert [m["id"] for m in room.list_messages(conn, after=ids[0], limit=2)] == ids[1:3]
 
 
 def test_fingerprint_moves_on_post_and_delete(conn, room_dir):
