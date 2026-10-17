@@ -26,7 +26,11 @@ export function useVoiceMessage(send: (target: VoiceTarget, clip: Blob) => Promi
   const sendRef = useRef(send);
   sendRef.current = send;
 
-  const stopPlayback = useCallback(() => { try { player.pause(); } catch { /* released */ } }, [player]);
+  // Only pause what is playing: on iOS a pause deactivates the shared audio session
+  // ~100ms later, which silently cuts off a recording that has just started.
+  const stopPlayback = useCallback(() => {
+    try { if (player.playing) player.pause(); } catch { /* released */ }
+  }, [player]);
 
   // Effects follow state transitions.
   useEffect(() => {
@@ -126,9 +130,11 @@ export function useVoiceMessage(send: (target: VoiceTarget, clip: Blob) => Promi
   const replay = useCallback(() => {
     if (!uri) return;
     if (player.playing) { player.pause(); return; }
-    setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
-    player.replace({ uri });
-    player.play();
+    // Playback waits for the session to leave record mode, or iOS routes it to the earpiece.
+    setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {}).then(() => {
+      player.replace({ uri });
+      player.play();
+    });
   }, [player, uri]);
 
   return { state, record, stop, send: sendTake, discard, replay, replaying };
