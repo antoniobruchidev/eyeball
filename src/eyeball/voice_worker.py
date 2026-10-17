@@ -29,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--compute-type", default="int8")
     parser.add_argument("--language", default=None)
+    # Without --language: when Whisper detects anything but --expect-language,
+    # the clip is decoded again forced to --fallback-language.
+    parser.add_argument("--expect-language", default=None)
+    parser.add_argument("--fallback-language", default=None)
     args = parser.parse_args(argv)
 
     # Only the local cache: a voice clip must never wait on, or reach, the
@@ -65,9 +69,20 @@ def main(argv: list[str] | None = None) -> int:
             continue
         request_id = request.get("id")
         try:
-            segments, _info = model.transcribe(
+            segments, info = model.transcribe(
                 request["path"], language=args.language or None, vad_filter=True
             )
+            if (
+                not args.language
+                and args.expect_language
+                and args.fallback_language
+                and info.language != args.expect_language
+            ):
+                # Detection happens before any decoding, and the segments are
+                # a lazy generator: dropping them unread costs nothing.
+                segments, _info = model.transcribe(
+                    request["path"], language=args.fallback_language, vad_filter=True
+                )
             # A generator: the decoding happens here, inside the try.
             text = " ".join(segment.text.strip() for segment in segments).strip()
         except Exception as exc:

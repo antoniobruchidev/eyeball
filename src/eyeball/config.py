@@ -32,7 +32,12 @@ VOICE_DEFAULTS = {
     "device": "cpu",
     "compute_type": "int8",
     "language": None,
+    # Detect the language; anything but `expect_language` is transcribed
+    # again forced to `fallback_language`. Both or neither. `language` wins.
+    "expect_language": None,
+    "fallback_language": None,
 }
+_OPTIONAL_VOICE = ("language", "expect_language", "fallback_language")
 
 
 def find_dir(start: Path) -> Path | None:
@@ -115,10 +120,14 @@ def load_server(eyeball_dir: Path) -> dict:
     voice = dict(VOICE_DEFAULTS)
     voice.update({k: v for k, v in raw_voice.items() if k in VOICE_DEFAULTS})
     for key, value in voice.items():
-        if key == "language" and value is None:
+        if key in _OPTIONAL_VOICE and value is None:
             continue
         if not isinstance(value, str) or not value.strip():
             raise ValidationError(f'"voice.{key}" in config.json must be non-empty text')
+    if (voice["expect_language"] is None) != (voice["fallback_language"] is None):
+        raise ValidationError(
+            '"voice.expect_language" and "voice.fallback_language" in config.json go together'
+        )
     for key in ("tls_cert", "tls_key"):
         value = stored.get(key)
         if value is not None and not isinstance(value, str):

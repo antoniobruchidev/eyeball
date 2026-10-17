@@ -820,12 +820,20 @@ of `.eyeball/config.json`. Every key is optional; these are the defaults:
     "model": "Systran/faster-whisper-large-v3",
     "device": "cpu",
     "compute_type": "int8",
-    "language": null
+    "language": null,
+    "expect_language": null,
+    "fallback_language": null
   }
 }
 ```
 
-`language: null` lets Whisper detect it. For a GPU, set `device` to `cuda`
+`language: null` lets Whisper detect it. To speak mostly one language and
+sometimes another, set `expect_language` and `fallback_language` together,
+say `"it"` and `"en"`: a clip detected as anything but Italian is
+transcribed again forced to English, which costs almost nothing because
+Whisper detects the language before it decodes. A fixed `language` wins
+over both. On an AMD card, the ROCm build of CTranslate2 (published on its
+GitHub releases page, not on PyPI) also takes `device: "cuda"`. For a GPU, set `device` to `cuda`
 and `compute_type` to something like `float16`; that needs a GPU build of
 CTranslate2 in the Python you named. The worker loads the model from the
 local Hugging Face cache only (`HF_HUB_OFFLINE=1`), so download it once

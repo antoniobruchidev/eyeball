@@ -19,6 +19,10 @@ class Segment:
     def __init__(self, text):
         self.text = text
 
+class Info:
+    def __init__(self, language):
+        self.language = language
+
 class WhisperModel:
     def __init__(self, model, device, compute_type):
         if model == "native-noise":
@@ -36,6 +40,12 @@ class WhisperModel:
             return iter([Segment(os.environ.get("HF_HUB_OFFLINE", "unset"))]), None
         if content == "lang":
             return iter([Segment(str(language))]), None
+        if content.startswith("heard:"):
+            # "heard:es": Whisper detects Spanish unless told the language.
+            detected = language or content.split(":", 1)[1]
+            def decode():
+                yield Segment("text in " + detected)
+            return decode(), Info(detected)
         if content == "args":
             return iter([Segment("|".join(self.args))]), None
         return iter([Segment(" " + p + " ") for p in content.split("|")]), None
@@ -131,3 +141,29 @@ def test_native_writes_to_fd_1_do_not_reach_the_protocol(tmp_path):
     proc, replies = _run(tmp_path, model="native-noise")
     assert replies == [{"ready": True}]
     assert "native noise" in proc.stderr
+
+
+LANGS = ("--expect-language", "it", "--fallback-language", "en")
+
+
+def test_the_expected_language_is_kept(tmp_path):
+    _, replies = _run(tmp_path, _ask(1, _clip(tmp_path, "a", "heard:it")), extra=LANGS)
+    assert replies[1] == {"id": 1, "text": "text in it"}
+
+
+def test_any_other_detection_is_redone_in_the_fallback_language(tmp_path):
+    _, replies = _run(
+        tmp_path,
+        _ask(1, _clip(tmp_path, "a", "heard:es")),
+        _ask(2, _clip(tmp_path, "b", "heard:en")),
+        extra=LANGS,
+    )
+    assert replies[1] == {"id": 1, "text": "text in en"}
+    assert replies[2] == {"id": 2, "text": "text in en"}
+
+
+def test_a_fixed_language_wins_over_the_expected_one(tmp_path):
+    _, replies = _run(
+        tmp_path, _ask(1, _clip(tmp_path, "a", "heard:es")), extra=("--language", "fr", *LANGS)
+    )
+    assert replies[1] == {"id": 1, "text": "text in fr"}

@@ -59,6 +59,9 @@ def worker_argv(settings: dict) -> list[str]:
     ]
     if settings.get("language"):
         argv += ["--language", settings["language"]]
+    if settings.get("expect_language") and settings.get("fallback_language"):
+        argv += ["--expect-language", settings["expect_language"],
+                 "--fallback-language", settings["fallback_language"]]
     return argv
 
 

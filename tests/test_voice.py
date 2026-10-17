@@ -224,3 +224,9 @@ def test_paste_bytes_brackets_and_submits():
 ])
 def test_clean_transcript(raw, clean):
     assert voice.clean_transcript(raw) == clean
+
+
+def test_worker_argv_passes_the_language_rule():
+    argv = voice.worker_argv({"python": "/p", "model": "M", "device": "cpu", "compute_type": "int8",
+                              "language": None, "expect_language": "it", "fallback_language": "en"})
+    assert argv[-4:] == ["--expect-language", "it", "--fallback-language", "en"]

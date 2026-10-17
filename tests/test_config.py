@@ -141,6 +141,9 @@ def test_load_server_merges_a_partial_voice_block(tmp_path):
 @pytest.mark.parametrize("stored", [
     {"voice": {"python": 3}},
     {"voice": {"language": 5}},
+    {"voice": {"expect_language": "it"}},
+    {"voice": {"fallback_language": "en"}},
+    {"voice": {"expect_language": "", "fallback_language": "en"}},
     {"voice": "python"},
     {"tls_cert": 1},
 ])
@@ -148,6 +151,12 @@ def test_load_server_refuses_wrong_types(tmp_path, stored):
     _write(tmp_path, stored)
     with pytest.raises(ValidationError):
         config.load_server(tmp_path)
+
+
+def test_load_server_accepts_the_language_rule(tmp_path):
+    _write(tmp_path, {"voice": {"expect_language": "it", "fallback_language": "en"}})
+    voice = config.load_server(tmp_path)["voice"]
+    assert (voice["expect_language"], voice["fallback_language"]) == ("it", "en")
 
 
 def test_load_never_exposes_server_keys(tmp_path):
