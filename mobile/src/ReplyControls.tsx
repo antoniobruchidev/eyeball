@@ -34,7 +34,10 @@ export function ReplyControls({ state, dispatch }: { state: PlayerState; dispatc
           </View>
         </>
       ) : (
-        <Text style={[styles.prose, { color: colors.text }]} numberOfLines={6}>{current.text}</Text>
+        // Whole, never cut: a long passage scrolls inside the player instead.
+        <ScrollView style={styles.proseBox}>
+          <Text selectable style={[styles.prose, { color: colors.text }]}>{current.text}</Text>
+        </ScrollView>
       )}
       <View style={styles.row}>
         <Pressable onPress={() => dispatch({ type: 'replay' })} style={styles.button}><Text style={{ color: colors.muted }}>Replay</Text></Pressable>
@@ -75,6 +78,7 @@ const styles = StyleSheet.create({
   label: { fontSize: 13 },
   block: { maxHeight: 220, borderRadius: 6, padding: 8 },
   code: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 12 },
+  proseBox: { flexShrink: 1 },
   prose: { fontSize: 15, lineHeight: 21 },
   row: { flexDirection: 'row', gap: 16, justifyContent: 'flex-end' },
   button: { minHeight: 44, minWidth: 44, justifyContent: 'center', paddingHorizontal: 8 },
