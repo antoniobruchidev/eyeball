@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -514,5 +514,63 @@ describe('device management', () => {
   it('surfaces a refusal as an error', async () => {
     fetchMock.mockResolvedValueOnce(respond(500, JSON.stringify({ detail: 'nope' })));
     expect(await kindOf(forgetDevice(conn, 'd1'))).toBe('server');
+  });
+});
+
+describe('room', () => {
+  it('reads a page after an id, and the unread count', async () => {
+    const page = { messages: [], unread: 2, cleared_through: 0 };
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(page)));
+    await expect(getRoom(conn, 7)).resolves.toEqual(page);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/room?after=7');
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ unread: 3 })));
+    await expect(roomUnread(conn)).resolves.toBe(3);
+    expect(fetchMock.mock.calls[1][0]).toBe('http://10.0.0.2:7317/api/room/unread');
+  });
+
+  it('posts text with the secret flag', async () => {
+    fetchMock.mockResolvedValue(respond(200, '{}'));
+    await sendRoomMessage(conn, 'hi', true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/room/messages');
+    expect(JSON.parse(init.body)).toEqual({ body: 'hi', secret: true });
+    expect(init.headers['x-eyeball-dashboard']).toBe('1');
+  });
+
+  it('uploads a voice note as raw audio/mp4 with its duration and secret flag', async () => {
+    fetchMock.mockResolvedValue(respond(200, '{}'));
+    const clip = { size: 3 } as unknown as Blob;
+    await sendRoomVoice(conn, clip, 4321, true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/room/voice?duration_ms=4321&secret=1');
+    expect(init.method).toBe('POST');
+    expect(init.headers['content-type']).toBe('audio/mp4');
+    expect(init.headers.cookie).toBe('eyeball_remote=tok');
+    expect(init.body).toBe(clip);
+    await sendRoomVoice(conn, clip, 1000, false);
+    expect(fetchMock.mock.calls[1][0]).toContain('secret=0');
+  });
+
+  it('a refused upload is a server error carrying its detail', async () => {
+    fetchMock.mockResolvedValueOnce(respond(400, JSON.stringify({ detail: 'a voice note is at most 4 MiB' })));
+    await expect(sendRoomVoice(conn, {} as Blob, 1, false)).rejects.toThrow('a voice note is at most 4 MiB');
+  });
+
+  it('plays with the same cookie and dashboard header the requests send', () => {
+    expect(roomAudioSource({ ...conn, device: 'dev1' }, 5)).toEqual({
+      uri: 'http://10.0.0.2:7317/api/room/messages/5/audio',
+      headers: { cookie: 'eyeball_remote=tok; eyeball_device=dev1', 'x-eyeball-dashboard': '1' },
+    });
+  });
+
+  it('deletes, marks read and clears', async () => {
+    fetchMock.mockResolvedValue(respond(204, 'null'));
+    await deleteRoomMessage(conn, 5);
+    await markRoomRead(conn, 9);
+    await clearRoom(conn);
+    const calls = fetchMock.mock.calls;
+    expect([calls[0][0], calls[0][1].method]).toEqual(['http://10.0.0.2:7317/api/room/messages/5', 'DELETE']);
+    expect([calls[1][0], calls[1][1].method, JSON.parse(calls[1][1].body)]).toEqual(['http://10.0.0.2:7317/api/room/read', 'POST', { last_id: 9 }]);
+    expect([calls[2][0], calls[2][1].method]).toEqual(['http://10.0.0.2:7317/api/room', 'DELETE']);
   });
 });

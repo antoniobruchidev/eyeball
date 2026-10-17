@@ -41,3 +41,27 @@ export interface Connection {
   /** A one-time pairing code from the dashboard's QR link. Never saved: it rides the first requests only. */
   pair?: string;
 }
+
+export interface RoomSender {
+  id: string;
+  name: string;
+  kind: Role;
+}
+
+export interface RoomMessage {
+  id: number;
+  created_at: string;
+  sender: RoomSender;
+  mine: boolean;
+  body: string | null;
+  audio: boolean;
+  duration_ms: number | null;
+  secret: boolean;
+  deleted: boolean;
+}
+
+export interface RoomPage {
+  messages: RoomMessage[];
+  unread: number;
+  cleared_through: number;
+}

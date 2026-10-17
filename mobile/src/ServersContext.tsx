@@ -1,10 +1,10 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { getConfig, identityOf, listDevices, listInbox, listTasks, registerPush, roleOf, setDeviceListener, unregisterPush } from './api';
+import { getConfig, identityOf, listDevices, listInbox, listTasks, roomUnread, registerPush, roleOf, setDeviceListener, unregisterPush } from './api';
 import { startPolling } from './polling';
 import { waitingCount } from './devices';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
-import { isCurrent, needsConfig, pollFailure, summarize, withInbox, type PollResult, type ServerSummary } from './serverStatus';
+import { isCurrent, needsConfig, pollFailure, summarize, withInbox, withRoom, type PollResult, type ServerSummary } from './serverStatus';
 import {
   adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer, saveDevice, saveToken,
   type Server,
@@ -34,6 +34,8 @@ interface ServersState {
   updateToken(conn: Connection, token: string): Promise<void>;
   /** Re-reads one server's waiting devices now, rather than at the next poll. */
   setWaiting(id: string, n: number): void;
+  /** Sets one tab's unread room count now (the room screen has just read it), rather than at the next poll. */
+  setRoom(key: string, n: number): void;
 }
 
 const POLL_MS = 5000;
@@ -73,6 +75,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const saving = useRef<Promise<void>>(Promise.resolve());
   const polling = useRef(new Set<string>());
   const inboxPolling = useRef(new Set<string>());
+  const roomPolling = useRef(new Set<string>());
   // Per launch: servers whose config has been read, and owner servers asked to buzz this device.
   const configRead = useRef(new Set<string>());
   // Servers whose config read failed: not read again until they answer a poll, so an offline tab costs one request.
@@ -205,6 +208,24 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         inboxPolling.current.delete(key);
       }
     };
+    // The unread room count, for every role: testers and probes chat too. A
+    // refusal or failure keeps the last count (an older server has no room).
+    const pollRoom = async (s: Server) => {
+      const key = serverKey(s);
+      if (roomPolling.current.has(key)) return;
+      roomPolling.current.add(key);
+      const started = generation.current;
+      try {
+        const count = await roomUnread(s.conn);
+        if (isCurrent(started, listRef.current, key, generation.current)) {
+          setSummaries((prev) => (prev[key]?.room === count ? prev : { ...prev, [key]: withRoom(prev[key], count) }));
+        }
+      } catch {
+        // Nothing new is known.
+      } finally {
+        roomPolling.current.delete(key);
+      }
+    };
     // The owner's waiting devices, for owner servers that have remote access.
     const pollDevices = async (s: Server) => {
       if (s.id === null || rolesRef.current[s.id] !== 'owner' || noDevices.current.has(s.id)) return;
@@ -230,6 +251,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       for (const s of listRef.current) if (s !== selectedRef.current) void pollOne(s);
       // Its inbox is counted here, with everyone else's.
       for (const s of listRef.current) void pollInbox(s);
+      for (const s of listRef.current) void pollRoom(s);
       for (const s of listRef.current) void pollDevices(s);
     };
     return startPolling(tick, POLL_MS, AppState);
@@ -242,6 +264,10 @@ export function ServersProvider({ children }: { children: ReactNode }) {
 
   const setWaiting = useCallback((id: string, n: number) => {
     setWaitingDevices((prev) => (prev[id] === n ? prev : { ...prev, [id]: n }));
+  }, []);
+
+  const setRoom = useCallback((key: string, n: number) => {
+    setSummaries((prev) => (prev[key] && prev[key].room !== n ? { ...prev, [key]: withRoom(prev[key], n) } : prev));
   }, []);
 
   const select = useCallback((key: string) => setSelectedKey(key), []);
@@ -290,8 +316,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, [commit, setRole]);
 
   const value = useMemo(
-    () => ({ ready, servers, selected, summaries, roles, waitingDevices, select, add, addPending, remove, report, identify, updateToken, setWaiting }),
-    [ready, servers, selected, summaries, roles, waitingDevices, select, add, addPending, remove, report, identify, updateToken, setWaiting],
+    () => ({ ready, servers, selected, summaries, roles, waitingDevices, select, add, addPending, remove, report, identify, updateToken, setWaiting, setRoom }),
+    [ready, servers, selected, summaries, roles, waitingDevices, select, add, addPending, remove, report, identify, updateToken, setWaiting, setRoom],
   );
 
   return <ServersContext.Provider value={value}>{children}</ServersContext.Provider>;

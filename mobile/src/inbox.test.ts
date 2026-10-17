@@ -180,8 +180,8 @@ describe('useReplyPlayer', () => {
 describe('unreachableNames', () => {
   const a = server('alpha');
   const b = server('beta');
-  const ok = { status: 'ok' as const, pending: 0, inbox: 0 };
-  const off = { status: 'offline' as const, pending: 0, inbox: 0 };
+  const ok = { status: 'ok' as const, pending: 0, inbox: 0, room: 0 };
+  const off = { status: 'offline' as const, pending: 0, inbox: 0, room: 0 };
   it('is null while some server has not answered its first poll', () => {
     expect(unreachableNames([a, b], {}, { alpha: off })).toBeNull();
   });

@@ -9,6 +9,7 @@ import { isSplit } from '@/layout';
 import { useQueue } from '@/QueueContext';
 import { ServerTabs } from '@/ServerTabs';
 import { useServers } from '@/ServersContext';
+import { serverKey } from '@/servers';
 import { headerLine, nextAfter } from '@/review';
 import { waitingLine } from '@/devices';
 import { showTerminalEntry } from '@/terminalSessions';
@@ -18,7 +19,8 @@ export default function QueueScreen() {
   const colors = useColors();
   const { conn, list, error, rejected, access, role, roles, refresh, terminalFlags, agentSessions } = useQueue();
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
-  const { selected: server, waitingDevices } = useServers();
+  const { selected: server, waitingDevices, summaries } = useServers();
+  const roomUnread = server ? summaries[serverKey(server)]?.room ?? 0 : 0;
   const serverId = server?.id ?? null;
   const [pulling, setPulling] = useState(false);
   const { width } = useWindowDimensions();
@@ -76,6 +78,21 @@ export default function QueueScreen() {
             <View style={styles.headerRight}>
               {role !== 'owner' && (
                 <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>{role}</Text>
+              )}
+              {!access && !rejected && (
+                <Pressable
+                  onPress={() => router.push({ pathname: '/room', params: serverId ? { server: serverId } : {} })}
+                  accessibilityRole="button"
+                  accessibilityLabel={roomUnread > 0 ? `Room, ${roomUnread} unread` : 'Room'}
+                  hitSlop={12}
+                >
+                  <Text style={{ color: colors.text, fontSize: 20 }}>💬</Text>
+                  {roomUnread > 0 && (
+                    <View style={[styles.badge, { backgroundColor: colors.fail }]}>
+                      <Text style={{ color: colors.onAccent, fontSize: 10, fontWeight: '700' }}>{roomUnread > 99 ? '99+' : roomUnread}</Text>
+                    </View>
+                  )}
+                </Pressable>
               )}
               {showTerminalEntry(role, terminalFlags, agentSessions) && (
                 <Pressable
@@ -232,6 +249,7 @@ const styles = StyleSheet.create({
   splitList: { width: 340, borderRightWidth: StyleSheet.hairlineWidth },
   splitPane: { flex: 1 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  badge: { position: 'absolute', top: -6, right: -10, minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
   pill: { fontSize: 12, fontWeight: '600', borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
   banner: { margin: 16, marginBottom: 0, padding: 10, borderWidth: 1, borderRadius: 8, fontSize: 14 },
   header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, fontSize: 13 },

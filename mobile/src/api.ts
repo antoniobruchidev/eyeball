@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import type { Connection, Counts, Role, Task, Verdict } from './types';
+import type { Connection, Counts, Role, RoomPage, Task, Verdict } from './types';
 
 export const TIMEOUT_MS = 5000;
 
@@ -469,4 +469,61 @@ export async function rotateToken(conn: Connection, kind: TokenKind): Promise<{ 
     headers: apiHeaders(conn, false),
   });
   return parse<{ kind: TokenKind; token: string }>(res);
+}
+
+/** One page of the room: `after` 0 is the newest 200, otherwise the oldest 200 after that id. */
+export async function getRoom(conn: Connection, after: number): Promise<RoomPage> {
+  const res = await send(conn, `/api/room?after=${after}`, { headers: apiHeaders(conn, false) });
+  return parse<RoomPage>(res);
+}
+
+export async function roomUnread(conn: Connection): Promise<number> {
+  const res = await send(conn, '/api/room/unread', { headers: apiHeaders(conn, false) });
+  const unread = (await parse<{ unread?: unknown }>(res)).unread;
+  return typeof unread === 'number' ? unread : 0;
+}
+
+export async function sendRoomMessage(conn: Connection, body: string, secret: boolean): Promise<void> {
+  await expectOk(await send(conn, '/api/room/messages', {
+    method: 'POST',
+    headers: apiHeaders(conn, true),
+    body: JSON.stringify({ body, secret }),
+  }));
+}
+
+/** A 4 MiB note on a phone connection is not a 5 s request. */
+const ROOM_VOICE_TIMEOUT_MS = 60_000;
+
+/** The recording as it came off the recorder (AAC in MP4), sent raw. */
+export async function sendRoomVoice(conn: Connection, clip: Blob, durationMs: number, secret: boolean): Promise<void> {
+  await expectOk(await send(conn, `/api/room/voice?duration_ms=${Math.round(durationMs)}&secret=${secret ? 1 : 0}`, {
+    method: 'POST',
+    headers: { ...apiHeaders(conn, false), 'content-type': 'audio/mp4' },
+    body: clip,
+  }, ROOM_VOICE_TIMEOUT_MS));
+}
+
+/** What the player needs to fetch a note: the player sends these headers itself, so they are the ones `send` sets by hand. */
+export function roomAudioSource(conn: Connection, id: number): { uri: string; headers: Record<string, string> } {
+  return {
+    uri: `${baseUrl(conn)}/api/room/messages/${id}/audio`,
+    headers: { cookie: cookieFor(conn), 'x-eyeball-dashboard': '1' },
+  };
+}
+
+export async function deleteRoomMessage(conn: Connection, id: number): Promise<void> {
+  await expectOk(await send(conn, `/api/room/messages/${id}`, { method: 'DELETE', headers: apiHeaders(conn, false) }));
+}
+
+export async function markRoomRead(conn: Connection, lastId: number): Promise<void> {
+  await expectOk(await send(conn, '/api/room/read', {
+    method: 'POST',
+    headers: apiHeaders(conn, true),
+    body: JSON.stringify({ last_id: lastId }),
+  }));
+}
+
+/** Owner only: every message and voice note goes. */
+export async function clearRoom(conn: Connection): Promise<void> {
+  await expectOk(await send(conn, '/api/room', { method: 'DELETE', headers: apiHeaders(conn, false) }));
 }

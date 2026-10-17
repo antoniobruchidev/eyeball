@@ -5,7 +5,7 @@ import { serverKey, type Server } from './servers';
 export type ServerStatus = 'ok' | 'offline' | 'rejected' | 'waiting' | 'denied';
 
 /** What a tab shows: `pending` is the checks awaiting review; `inbox` the undismissed replies and prompts (owner servers only). */
-export interface ServerSummary { status: ServerStatus; pending: number; inbox: number }
+export interface ServerSummary { status: ServerStatus; pending: number; inbox: number; room: number }
 
 export type PollFailure = { ok: false; kind: 'unauthorized' | 'unreachable' | 'pending' | 'denied' | 'other' };
 export type PollResult = { ok: true; pending: number } | PollFailure;
@@ -21,18 +21,29 @@ export function pollFailure(e: unknown): PollFailure {
 /** Offline, rejected, waiting and denied tabs carry no badge; a server error says nothing new, so what was known stays. */
 export function summarize(prev: ServerSummary | undefined, result: PollResult): ServerSummary {
   const inbox = prev?.inbox ?? 0;
-  if (result.ok) return { status: 'ok', pending: result.pending, inbox };
-  if (result.kind === 'pending') return { status: 'waiting', pending: 0, inbox };
-  if (result.kind === 'denied') return { status: 'denied', pending: 0, inbox };
-  if (result.kind === 'unauthorized') return { status: 'rejected', pending: 0, inbox };
+  const room = prev?.room ?? 0;
+  if (result.ok) return { status: 'ok', pending: result.pending, inbox, room };
+  if (result.kind === 'pending') return { status: 'waiting', pending: 0, inbox, room };
+  if (result.kind === 'denied') return { status: 'denied', pending: 0, inbox, room };
+  if (result.kind === 'unauthorized') return { status: 'rejected', pending: 0, inbox, room };
   if (result.kind === 'other' && prev) return prev;
-  return { status: 'offline', pending: 0, inbox };
+  return { status: 'offline', pending: 0, inbox, room };
 }
 
 /** A fresh inbox count. The inbox never decides a tab's status: a refused
  * or failed inbox read just leaves the last count. */
 export function withInbox(prev: ServerSummary | undefined, inbox: number): ServerSummary {
-  return { ...(prev ?? { status: 'ok', pending: 0 }), inbox };
+  return { ...(prev ?? { status: 'ok', pending: 0, room: 0 }), inbox };
+}
+
+/** A fresh unread-room count; like the inbox, it never decides a tab's status. */
+export function withRoom(prev: ServerSummary | undefined, room: number): ServerSummary {
+  return { ...(prev ?? { status: 'ok', pending: 0, inbox: 0 }), room };
+}
+
+/** Unread room messages across the tabs that are up. */
+export function roomTotal(summaries: Record<string, ServerSummary>): number {
+  return Object.values(summaries).reduce((n, s) => n + (s.status === 'ok' ? s.room : 0), 0);
 }
 
 /** What the catch-up icon shows: everything waiting on the tabs that are up. */
