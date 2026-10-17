@@ -412,3 +412,61 @@ export async function dismissInboxItem(conn: Connection, id: string): Promise<vo
   });
   await expectOk(res);
 }
+
+export type TokenKind = 'owner' | 'tester' | 'probe';
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: TokenKind;
+  state: 'pending' | 'allowed' | 'denied';
+  user_agent: string;
+  first_ip: string;
+  last_ip: string;
+  created_at: string;
+  last_seen: string;
+}
+
+export interface DeviceList {
+  devices: Device[];
+  tokens: Record<TokenKind, boolean>;
+}
+
+/** The owner's device list; null when the server has no remote access (404), so there is nothing to approve. */
+export async function listDevices(conn: Connection): Promise<DeviceList | null> {
+  const res = await send(conn, '/api/devices', { headers: apiHeaders(conn, false) });
+  if (res.status === 404) return null;
+  return parse<DeviceList>(res);
+}
+
+export async function allowDevice(conn: Connection, id: string, name: string): Promise<void> {
+  await expectOk(await send(conn, `/api/devices/${encodeURIComponent(id)}/allow`, {
+    method: 'POST',
+    headers: apiHeaders(conn, true),
+    body: JSON.stringify({ name }),
+  }));
+}
+
+export async function denyDevice(conn: Connection, id: string): Promise<void> {
+  await expectOk(await send(conn, `/api/devices/${encodeURIComponent(id)}/deny`, {
+    method: 'POST',
+    headers: apiHeaders(conn, false),
+  }));
+}
+
+/** 204, so no body to parse. */
+export async function forgetDevice(conn: Connection, id: string): Promise<void> {
+  await expectOk(await send(conn, `/api/devices/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: apiHeaders(conn, false),
+  }));
+}
+
+/** Signs out everyone on that token and forgets its devices except the one calling. */
+export async function rotateToken(conn: Connection, kind: TokenKind): Promise<{ kind: TokenKind; token: string }> {
+  const res = await send(conn, `/api/tokens/${kind}/rotate`, {
+    method: 'POST',
+    headers: apiHeaders(conn, false),
+  });
+  return parse<{ kind: TokenKind; token: string }>(res);
+}

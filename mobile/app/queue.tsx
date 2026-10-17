@@ -10,6 +10,7 @@ import { useQueue } from '@/QueueContext';
 import { ServerTabs } from '@/ServerTabs';
 import { useServers } from '@/ServersContext';
 import { headerLine, nextAfter } from '@/review';
+import { waitingLine } from '@/devices';
 import { showTerminalEntry } from '@/terminalSessions';
 import { useColors } from '@/theme';
 
@@ -17,7 +18,7 @@ export default function QueueScreen() {
   const colors = useColors();
   const { conn, list, error, rejected, access, role, roles, refresh, terminalFlags, agentSessions } = useQueue();
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
-  const { selected: server } = useServers();
+  const { selected: server, waitingDevices } = useServers();
   const serverId = server?.id ?? null;
   const [pulling, setPulling] = useState(false);
   const { width } = useWindowDimensions();
@@ -135,6 +136,18 @@ export default function QueueScreen() {
     </Text>
   );
 
+  // Owner servers only: the poll never counts devices for any other role.
+  const waiting = serverId && role === 'owner' ? waitingDevices[serverId] ?? 0 : 0;
+  const deviceBanner = waiting > 0 ? (
+    <Pressable
+      onPress={() => router.push({ pathname: '/devices', params: { server: serverId! } })}
+      style={[styles.banner, { borderColor: colors.border, backgroundColor: colors.card }]}
+      accessibilityRole="button"
+    >
+      <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>{waitingLine(waiting)}</Text>
+    </Pressable>
+  ) : null;
+
   const queue = access ? gated : rejected ? refused : (
       <FlatList
         data={tasks}
@@ -142,6 +155,7 @@ export default function QueueScreen() {
         refreshControl={<RefreshControl refreshing={pulling} onRefresh={onPull} />}
         ListHeaderComponent={
           <View>
+            {deviceBanner}
             {error && <Text style={[styles.banner, { color: colors.error, borderColor: colors.error }]}>{error}</Text>}
             {list && <Text style={[styles.header, { color: colors.muted }]}>{headerLine({ ...list, tasks })}</Text>}
           </View>

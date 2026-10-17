@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, resetDeviceGate } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -476,5 +476,43 @@ describe('device key', () => {
     await second;
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][1].headers.cookie).toBe('eyeball_remote=tok');
+  });
+});
+
+describe('device management', () => {
+  it('lists devices, and gives null when the server has no remote access', async () => {
+    const body = { devices: [], returns: [], tokens: { owner: true, tester: false, probe: false } };
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(body)));
+    await expect(listDevices(conn)).resolves.toEqual(body);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/devices');
+    fetchMock.mockResolvedValueOnce(respond(404, JSON.stringify({ detail: 'Not Found' })));
+    await expect(listDevices(conn)).resolves.toBeNull();
+  });
+
+  it('allows with a name, denies, and forgets', async () => {
+    fetchMock.mockResolvedValue(respond(200, '{}'));
+    await allowDevice(conn, 'd1', 'My iPad');
+    let [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/devices/d1/allow');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ name: 'My iPad' });
+    await denyDevice(conn, 'd1');
+    [url, init] = fetchMock.mock.calls[1];
+    expect([url, init.method]).toEqual(['http://10.0.0.2:7317/api/devices/d1/deny', 'POST']);
+    fetchMock.mockResolvedValueOnce(respond(204, 'null'));
+    await forgetDevice(conn, 'd1');
+    [url, init] = fetchMock.mock.calls[2];
+    expect([url, init.method]).toEqual(['http://10.0.0.2:7317/api/devices/d1', 'DELETE']);
+  });
+
+  it('rotates a token and returns the new one', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ kind: 'tester', token: 'new' })));
+    await expect(rotateToken(conn, 'tester')).resolves.toEqual({ kind: 'tester', token: 'new' });
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/tokens/tester/rotate');
+  });
+
+  it('surfaces a refusal as an error', async () => {
+    fetchMock.mockResolvedValueOnce(respond(500, JSON.stringify({ detail: 'nope' })));
+    expect(await kindOf(forgetDevice(conn, 'd1'))).toBe('server');
   });
 });

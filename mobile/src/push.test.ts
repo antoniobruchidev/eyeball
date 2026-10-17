@@ -57,6 +57,14 @@ describe('routeForNotification', () => {
   it('opens the whole catch-up list for a server the app no longer knows', () => {
     expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'permission' }, servers)).toBe('/inbox');
   });
+  it('opens the dashboard of devices for a device buzz, and the room for a message', () => {
+    expect(routeForNotification({ server: ID_A, kind: 'device' }, servers)).toBe(`/devices?server=${ID_A}`);
+    expect(routeForNotification({ server: ID_A, kind: 'message' }, servers)).toBe(`/room?server=${ID_A}`);
+  });
+  it('sends a device or message buzz from an unknown server to the catch-up list', () => {
+    expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'device' }, servers)).toBe('/inbox');
+    expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'message' }, servers)).toBe('/inbox');
+  });
   it('ignores anything that is not a buzz', () => {
     expect(routeForNotification(null, servers)).toBeNull();
     expect(routeForNotification(undefined, servers)).toBeNull();

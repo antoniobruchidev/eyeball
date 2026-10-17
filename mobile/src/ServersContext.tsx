@@ -1,11 +1,12 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { getConfig, identityOf, listInbox, listTasks, registerPush, roleOf, setDeviceListener, unregisterPush } from './api';
+import { getConfig, identityOf, listDevices, listInbox, listTasks, registerPush, roleOf, setDeviceListener, unregisterPush } from './api';
 import { startPolling } from './polling';
+import { waitingCount } from './devices';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
 import { isCurrent, needsConfig, pollFailure, summarize, withInbox, type PollResult, type ServerSummary } from './serverStatus';
 import {
-  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer, saveDevice,
+  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer, saveDevice, saveToken,
   type Server,
 } from './servers';
 import type { Connection, Role } from './types';
@@ -18,6 +19,8 @@ interface ServersState {
   summaries: Record<string, ServerSummary>;
   /** Each identified server's token role, by server id, once its config has been read. */
   roles: Record<string, Role>;
+  /** Devices waiting for the owner's answer, by server id; owner servers with remote access only. */
+  waitingDevices: Record<string, number>;
   select(key: string): void;
   add(s: Server & { id: string }): Promise<void>;
   /** A server that has not approved this phone yet: kept as a host:port tab until it can say who it is. Returns the tab's key. */
@@ -27,6 +30,10 @@ interface ServersState {
   report(conn: Connection, result: PollResult): void;
   /** A config read for `conn`: a migrated (id-less) entry takes the server's identity from it, and an owner server is asked to buzz this device. */
   identify(conn: Connection, config: unknown): void;
+  /** A rotated owner token for the server holding `conn`; the device secret stays. */
+  updateToken(conn: Connection, token: string): Promise<void>;
+  /** Re-reads one server's waiting devices now, rather than at the next poll. */
+  setWaiting(id: string, n: number): void;
 }
 
 const POLL_MS = 5000;
@@ -54,6 +61,10 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const [summaries, setSummaries] = useState<Record<string, ServerSummary>>({});
   const [roles, setRoles] = useState<Record<string, Role>>({});
   const rolesRef = useRef<Record<string, Role>>({});
+  const [waitingDevices, setWaitingDevices] = useState<Record<string, number>>({});
+  const devicePolling = useRef(new Set<string>());
+  // Servers that answered the device list with a 404 (no remote access): not asked again this run.
+  const noDevices = useRef(new Set<string>());
   // Refs mirror the state for async callbacks, which must see the list as it is now.
   const listRef = useRef<Server[]>([]);
   const selectedRef = useRef<Server | null>(null);
@@ -194,14 +205,44 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         inboxPolling.current.delete(key);
       }
     };
+    // The owner's waiting devices, for owner servers that have remote access.
+    const pollDevices = async (s: Server) => {
+      if (s.id === null || rolesRef.current[s.id] !== 'owner' || noDevices.current.has(s.id)) return;
+      const id = s.id;
+      if (devicePolling.current.has(id)) return;
+      devicePolling.current.add(id);
+      const started = generation.current;
+      try {
+        const list = await listDevices(s.conn);
+        if (list === null) { noDevices.current.add(id); return; }
+        if (isCurrent(started, listRef.current, serverKey(s), generation.current)) {
+          const n = waitingCount(list.devices);
+          setWaitingDevices((prev) => (prev[id] === n ? prev : { ...prev, [id]: n }));
+        }
+      } catch {
+        // Nothing new is known.
+      } finally {
+        devicePolling.current.delete(id);
+      }
+    };
     const tick = () => {
       // The selected tab is QueueProvider's: it polls, reports and identifies it.
       for (const s of listRef.current) if (s !== selectedRef.current) void pollOne(s);
       // Its inbox is counted here, with everyone else's.
       for (const s of listRef.current) void pollInbox(s);
+      for (const s of listRef.current) void pollDevices(s);
     };
     return startPolling(tick, POLL_MS, AppState);
   }, [ready, identify, setSummary]);
+
+  const updateToken = useCallback(async (conn: Connection, token: string) => {
+    const next = saveToken(listRef.current, conn, token);
+    if (next) await commit(next);
+  }, [commit]);
+
+  const setWaiting = useCallback((id: string, n: number) => {
+    setWaitingDevices((prev) => (prev[id] === n ? prev : { ...prev, [id]: n }));
+  }, []);
 
   const select = useCallback((key: string) => setSelectedKey(key), []);
 
@@ -240,6 +281,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     configFailed.current.delete(key);
     if (removed.id !== null) {
       pushRegistered.current.delete(removed.id);
+      noDevices.current.delete(removed.id);
+      setWaitingDevices((prev) => without(prev, removed.id!));
       setRole(removed.id, null);
     }
     await commit(removeServer(listRef.current, key));
@@ -247,8 +290,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, [commit, setRole]);
 
   const value = useMemo(
-    () => ({ ready, servers, selected, summaries, roles, select, add, addPending, remove, report, identify }),
-    [ready, servers, selected, summaries, roles, select, add, addPending, remove, report, identify],
+    () => ({ ready, servers, selected, summaries, roles, waitingDevices, select, add, addPending, remove, report, identify, updateToken, setWaiting }),
+    [ready, servers, selected, summaries, roles, waitingDevices, select, add, addPending, remove, report, identify, updateToken, setWaiting],
   );
 
   return <ServersContext.Provider value={value}>{children}</ServersContext.Provider>;
