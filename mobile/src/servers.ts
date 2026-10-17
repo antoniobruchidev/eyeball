@@ -86,6 +86,13 @@ export function saveDevice(list: Server[], conn: Connection, secret: string): Se
   return list.map((s) => (s === entry ? { ...s, conn: { ...s.conn, device: secret } } : s));
 }
 
+/** Moves the entry at `conn`'s address to https, once that address was found answering only there. */
+export function saveSecure(list: Server[], conn: Connection): Server[] | null {
+  const entry = list.find((s) => sameAddress(s.conn, conn));
+  if (!entry || entry.conn.secure) return null;
+  return list.map((s) => (s === entry ? { ...s, conn: { ...s.conn, secure: true } } : s));
+}
+
 /** Swaps in a rotated token for the entry holding `conn`; the device secret stays, because the server kept this phone's device through the rotation. */
 export function saveToken(list: Server[], conn: Connection, token: string): Server[] | null {
   const entry = list.find((s) => s.conn === conn) ?? list.find((s) => sameAddress(s.conn, conn));

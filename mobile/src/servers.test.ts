@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import {
   loadServers, saveServers, upsertServer, removeServer, adoptIdentity,
-  prefKey, migratePrefs, forgetPrefs, serverKey, upsertPending, saveDevice,
+  prefKey, migratePrefs, forgetPrefs, serverKey, upsertPending, saveDevice, saveSecure,
 } from './servers';
 import { pickKey } from './roles';
 
@@ -189,5 +189,17 @@ describe('saveDevice', () => {
   it('a held secret the server no longer knows is replaced', () => {
     const saved = [{ id: ID_A, project: 'p', conn: { ...conn, device: 's1' } }];
     expect(saveDevice(saved, saved[0].conn, 's2')?.[0].conn.device).toBe('s2');
+  });
+});
+
+describe('saveSecure', () => {
+  const list = [{ id: ID_A, project: 'p', conn }];
+  it('moves the entry at that address to https, keeping its device', () => {
+    const held = [{ ...list[0], conn: { ...conn, device: 's1' } }];
+    expect(saveSecure(held, { ...conn })?.[0].conn).toEqual({ ...conn, device: 's1', secure: true });
+  });
+  it('is null for an unknown server or one already on https', () => {
+    expect(saveSecure(list, { ...conn, host: 'other' })).toBeNull();
+    expect(saveSecure([{ ...list[0], conn: { ...conn, secure: true } }], conn)).toBeNull();
   });
 });

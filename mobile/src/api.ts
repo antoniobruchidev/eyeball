@@ -33,6 +33,14 @@ export function setDeviceListener(listener: DeviceListener | null): void {
   deviceListener = listener;
 }
 
+type SchemeListener = (conn: Connection) => void;
+let schemeListener: SchemeListener | null = null;
+
+/** Where an http server found answering over https is reported (ServersContext saves it as secure). */
+export function setSchemeListener(listener: SchemeListener | null): void {
+  schemeListener = listener;
+}
+
 /** The name the owner sees when approving this phone. Header values must be printable ASCII. */
 export function deviceName(): string {
   const raw = Constants.deviceName ?? (Platform.OS === 'ios' ? 'iPhone' : 'Android phone');
@@ -77,12 +85,26 @@ const lastMinted = new Map<string, string>();
 const unsettled = new Set<string>();
 const staleSecrets = new Set<string>();
 
+// A server saved as http and later restarted in TLS mode answers only https on
+// the same port. An unreachable http address is retried over https, at most
+// once a minute; once https answers, the address stays on https for this run
+// and the listener saves it. Never the other way: falling back from https to
+// http would let anyone who can block https read the token in the clear.
+const UPGRADE_RETRY_MS = 60_000;
+const upgradeTried = new Map<string, number>();
+const upgraded = new Set<string>();
+// A timeout says the host is down, not that it changed scheme: a TLS port
+// refuses plain http at once. Only a refusal is worth an https retry.
+const timedOut = new WeakSet<ApiError>();
+
 /** Test hook: forget what was minted. */
 export function resetDeviceGate(): void {
   mintGate.clear();
   lastMinted.clear();
   unsettled.clear();
   staleSecrets.clear();
+  upgradeTried.clear();
+  upgraded.clear();
 }
 
 async function isDeviceRefusal(res: Response): Promise<boolean> {
@@ -103,6 +125,29 @@ function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
 }
 
 async function send(conn: Connection, path: string, init: RequestInit, timeoutMs: number = TIMEOUT_MS): Promise<Response> {
+  if (conn.secure !== false) return sendAs(conn, path, init, timeoutMs);
+  const plain = baseUrl(conn);
+  const secure = { ...conn, secure: true };
+  if (upgraded.has(plain)) return sendAs(secure, path, init, timeoutMs);
+  try {
+    return await sendAs(conn, path, init, timeoutMs);
+  } catch (e) {
+    const last = upgradeTried.get(plain);
+    if (!isApiError(e, 'unreachable') || timedOut.has(e) || (last !== undefined && Date.now() - last < UPGRADE_RETRY_MS)) throw e;
+    upgradeTried.set(plain, Date.now());
+    let res: Response;
+    try {
+      res = await sendAs(secure, path, init, timeoutMs);
+    } catch {
+      throw e;
+    }
+    upgraded.add(plain);
+    schemeListener?.(conn);
+    return res;
+  }
+}
+
+async function sendAs(conn: Connection, path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const key = baseUrl(conn);
   let held = conn;
   let settle: ((secret: string | undefined) => void) | null = null;
@@ -150,7 +195,9 @@ async function send(conn: Connection, path: string, init: RequestInit, timeoutMs
     if (minted && minted !== held.device) deviceListener?.(conn, minted);
     return res;
   } catch {
-    throw new ApiError('unreachable', `Can't reach ${conn.host}:${conn.port}`);
+    const err = new ApiError('unreachable', `Can't reach ${conn.host}:${conn.port}`);
+    if (controller.signal.aborted) timedOut.add(err);
+    throw err;
   } finally {
     clearTimeout(timer);
     (settle as ((s: string | undefined) => void) | null)?.(minted);

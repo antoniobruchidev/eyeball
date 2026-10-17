@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -527,8 +527,9 @@ describe('device key', () => {
     fetchMock
       .mockReturnValueOnce(new Promise((_r, rej) => { fail = rej; }))
       .mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
-    const first = listTasks(conn).catch(() => 'failed');
-    const second = listTasks(conn);
+    const tls = { ...conn, secure: true };
+    const first = listTasks(tls).catch(() => 'failed');
+    const second = listTasks(tls);
     await Promise.resolve();
     fail(new Error('down'));
     expect(await first).toBe('failed');
@@ -631,5 +632,67 @@ describe('room', () => {
     expect([calls[0][0], calls[0][1].method]).toEqual(['http://10.0.0.2:7317/api/room/messages/5', 'DELETE']);
     expect([calls[1][0], calls[1][1].method, JSON.parse(calls[1][1].body)]).toEqual(['http://10.0.0.2:7317/api/room/read', 'POST', { last_id: 9 }]);
     expect([calls[2][0], calls[2][1].method]).toEqual(['http://10.0.0.2:7317/api/room', 'DELETE']);
+  });
+});
+
+describe('scheme upgrade', () => {
+  afterEach(() => setSchemeListener(null));
+  const refused = () => Promise.reject(new TypeError('Network request failed'));
+
+  it('retries an unreachable http server over https and reports the upgrade', async () => {
+    const seen: unknown[] = [];
+    setSchemeListener((c) => seen.push(c));
+    fetchMock.mockImplementationOnce(refused).mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    await expect(listTasks(conn)).resolves.toEqual(LIST);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      'http://10.0.0.2:7317/api/tasks?status=pending,screened',
+      'https://10.0.0.2:7317/api/tasks?status=pending,screened',
+    ]);
+    expect(seen).toEqual([conn]);
+  });
+
+  it('keeps using https for that address once it worked', async () => {
+    fetchMock.mockImplementationOnce(refused).mockResolvedValue(respond(200, JSON.stringify(LIST)));
+    await listTasks(conn);
+    await listTasks(conn);
+    expect(fetchMock.mock.calls[2][0]).toBe('https://10.0.0.2:7317/api/tasks?status=pending,screened');
+  });
+
+  it('does not retry after a timeout: the host is down, not on another scheme', async () => {
+    jest.useFakeTimers();
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_res, rej) => init.signal?.addEventListener('abort', () => rej(new Error('aborted')))),
+    );
+    const p = kindOf(listTasks(conn));
+    await jest.advanceTimersByTimeAsync(TIMEOUT_MS);
+    expect(await p).toBe('unreachable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never falls back from https to http', async () => {
+    fetchMock.mockImplementation(refused);
+    expect(await kindOf(listTasks({ ...conn, secure: true }))).toBe('unreachable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when http answered, even with a refusal', async () => {
+    fetchMock.mockResolvedValueOnce(respond(401, 'no'));
+    expect(await kindOf(listTasks(conn))).toBe('unauthorized');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the http failure and waits a minute before trying https again', async () => {
+    jest.useFakeTimers({ now: 1_000_000, doNotFake: ['setTimeout', 'clearTimeout'] });
+    const seen: unknown[] = [];
+    setSchemeListener((c) => seen.push(c));
+    fetchMock.mockImplementation(refused);
+    expect(await kindOf(listTasks(conn))).toBe('unreachable');
+    expect(await kindOf(listTasks(conn))).toBe('unreachable');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    jest.setSystemTime(1_000_000 + 60_000);
+    expect(await kindOf(listTasks(conn))).toBe('unreachable');
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(seen).toEqual([]);
   });
 });

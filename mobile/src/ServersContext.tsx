@@ -1,12 +1,12 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { getConfig, identityOf, listDevices, listInbox, listTasks, roomUnread, registerPush, roleOf, setDeviceListener, unregisterPush } from './api';
+import { getConfig, identityOf, listDevices, listInbox, listTasks, roomUnread, registerPush, roleOf, setDeviceListener, setSchemeListener, unregisterPush } from './api';
 import { startPolling } from './polling';
 import { waitingCount } from './devices';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
 import { isCurrent, needsConfig, pollFailure, summarize, withInbox, withRoom, type PollResult, type ServerSummary } from './serverStatus';
 import {
-  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer, saveDevice, saveToken,
+  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer, saveDevice, saveSecure, saveToken,
   type Server,
 } from './servers';
 import type { Connection, Role } from './types';
@@ -108,6 +108,15 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       if (next) void commit(next);
     });
     return () => setDeviceListener(null);
+  }, [commit]);
+
+  // A server restarted in TLS mode answers only https: save the upgrade so the next launch starts there.
+  useEffect(() => {
+    setSchemeListener((conn) => {
+      const next = saveSecure(listRef.current, conn);
+      if (next) void commit(next);
+    });
+    return () => setSchemeListener(null);
   }, [commit]);
 
   const selected = useMemo(
