@@ -1278,3 +1278,57 @@ def test_transcriber_for_reports_a_malformed_voice_block(tmp_path):
     (d / "config.json").write_text(json.dumps({"voice": "nope"}))
     with pytest.raises(ValueError, match="voice"):
         cli._transcriber_for(d)
+
+
+class _StopServe(Exception):
+    pass
+
+
+def _serve_captured(tmp_path, monkeypatch, *extra):
+    """Run cmd_serve up to the app factories, recording what each got."""
+    from eyeball import api as api_mod
+    from eyeball import preview_app as preview_mod
+
+    d = tmp_path / ".eyeball"
+    d.mkdir(exist_ok=True)
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    original_create_app = api_mod.create_app
+
+    def _wrapped_create_app(eyeball_dir, **kwargs):
+        seen["dashboard"] = kwargs
+        return original_create_app(eyeball_dir, **kwargs)
+
+    def _stop_at_preview(eyeball_dir, **kwargs):
+        seen["previews"] = kwargs
+        raise _StopServe
+
+    monkeypatch.setattr(api_mod, "create_app", _wrapped_create_app)
+    monkeypatch.setattr(preview_mod, "create_preview_app", _stop_at_preview)
+    with pytest.raises(_StopServe):
+        cli.main(_serve_args(*extra))
+    return seen
+
+
+def test_serve_passes_device_gate(tmp_path, monkeypatch):
+    from eyeball import devices as devices_mod
+    from eyeball import remoteauth
+
+    seen = _serve_captured(tmp_path, monkeypatch, "--host", "0.0.0.0")
+    gate = seen["dashboard"]["devices"]
+    keyring = seen["dashboard"]["keyring"]
+    assert isinstance(gate, devices_mod.DeviceGate)
+    assert isinstance(keyring, remoteauth.Keyring)
+    # One gate and one keyring, shared: an approval or a rotation made
+    # through the dashboard holds on the preview origin too.
+    assert seen["previews"]["devices"] is gate
+    assert seen["previews"]["keyring"] is keyring
+    assert keyring.token(remoteauth.OWNER) == seen["dashboard"]["remote_token"]
+
+
+def test_serve_on_loopback_has_no_device_gate(tmp_path, monkeypatch):
+    seen = _serve_captured(tmp_path, monkeypatch)
+    assert seen["dashboard"].get("devices") is None
+    assert seen["previews"].get("devices") is None
+    assert seen["dashboard"].get("keyring") is None

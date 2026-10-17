@@ -13,6 +13,7 @@ import urllib.request
 import pytest
 
 from eyeball import api, cli, config, remoteauth, store
+from eyeball.devices import DeviceGate
 
 
 def _args(**overrides):
@@ -194,14 +195,26 @@ def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
         # 30 s SSL close_notify wait, past the communicate() timeout below.
         refused.value.close()
         token = (d / "remote_token").read_text().strip()
+        # The token alone is not enough: serve always gates devices, so the
+        # first visit waits and is handed a device secret.
         request = urllib.request.Request(https, headers={"cookie": f"{remoteauth.COOKIE}={token}"})
+        with pytest.raises(urllib.error.HTTPError) as waiting:
+            urllib.request.urlopen(request, context=context, timeout=5)
+        assert waiting.value.code == 403
+        secret = waiting.value.headers["x-eyeball-device"]
+        assert "Secure" in waiting.value.headers["set-cookie"]
+        waiting.value.close()
+        gate = DeviceGate(config.db_path(d))
+        gate.allow(gate.list()[0]["id"], "Test laptop")
+        both = {"cookie": f"{remoteauth.COOKIE}={token}; {remoteauth.DEVICE_COOKIE}={secret}"}
+        request = urllib.request.Request(https, headers=both)
         with urllib.request.urlopen(request, context=context, timeout=5) as r:
             assert json.loads(r.read())["role"] == "owner"
         # Previews answer over https too.
         with pytest.raises(urllib.error.HTTPError) as missing:
             urllib.request.urlopen(
                 urllib.request.Request(f"https://{address}:{preview_port}/p/999/1",
-                                       headers={"cookie": f"{remoteauth.COOKIE}={token}"}),
+                                       headers=both),
                 context=context, timeout=5)
         assert missing.value.code == 404
         missing.value.close()

@@ -135,6 +135,11 @@ def create_preview_app(
             remoteauth.RemoteAuthMiddleware,
             keyring=keyring,
             devices=devices,
+            # The preview origin only ever admits devices the dashboard
+            # already knows: it serves agent-written pages, so it is the
+            # last place a stranger should be able to add itself to the
+            # owner's waiting list.
+            may_mint=False,
         )
 
     # Headers are stamped here, once, for every response this app returns —

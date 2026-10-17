@@ -19,6 +19,9 @@ held to the very same allowlist.
 
 from __future__ import annotations
 
+import asyncio
+import html
+import json
 import os
 import re
 import secrets
@@ -40,6 +43,23 @@ RESTRICTED = frozenset({TESTER, PROBE})
 # lifespan state and is not this layer's to write into.
 ROLE_KEY = "eyeball_role"
 TESTER_REFUSAL = b"not available with the tester token"
+
+# The device gate (see devices.DeviceGate). A remote request whose token is
+# valid must also carry a device secret the owner has let in.
+DEVICE_COOKIE = "eyeball_device"
+PAIR_HEADER = b"x-eyeball-pair"
+NAME_HEADER = b"x-eyeball-device-name"
+# Carries a newly minted secret for clients without a cookie jar (the app).
+DEVICE_HEADER = b"x-eyeball-device"
+# Same reasoning as ROLE_KEY: a dedicated scope key, absent for loopback.
+DEVICE_KEY = "eyeball_device"
+DEVICE_MAX_AGE = 31536000
+# The close code a kicked stream ends with, so a client can tell "this
+# device was forgotten" from an ordinary drop and stop reconnecting.
+KICKED_CODE = 4001
+# devices.ALLOWED / devices.DENIED, spelled out: devices imports this module.
+_ALLOWED = "allowed"
+_DENIED = "denied"
 
 _LOGIN_PAGE = b"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Eyeball login</title>
@@ -71,9 +91,10 @@ def load_or_create_token(eyeball_dir: Path, filename: str = "remote_token") -> s
 
 
 _COOKIE_NAME_BYTES = COOKIE.encode()
+_DEVICE_COOKIE_BYTES = DEVICE_COOKIE.encode()
 
 
-def _cookie_value(scope) -> bytes:
+def _cookie_value(scope, cookie: bytes = _COOKIE_NAME_BYTES) -> bytes:
     """The raw cookie bytes, never decoded.
 
     Cookie values are compared byte-for-byte against the token, so this
@@ -86,8 +107,15 @@ def _cookie_value(scope) -> bytes:
         if name == b"cookie":
             for part in value.split(b";"):
                 key, _, val = part.strip().partition(b"=")
-                if key == _COOKIE_NAME_BYTES:
+                if key == cookie:
                     return val
+    return b""
+
+
+def _header(scope, name: bytes) -> bytes:
+    for key, value in scope.get("headers") or []:
+        if key == name:
+            return value
     return b""
 
 
@@ -101,6 +129,40 @@ def _set_cookie_headers(token: str) -> list:
     cookie = (f"{COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/"
               .encode("latin-1"))
     return [(b"location", b"/"), (b"set-cookie", cookie)]
+
+
+def _device_cookie_headers(secret: str, secure: bool) -> list:
+    cookie = (f"{DEVICE_COOKIE}={secret}; HttpOnly; SameSite=Lax; Path=/;"
+              f" Max-Age={DEVICE_MAX_AGE}")
+    if secure:
+        cookie += "; Secure"
+    return [(b"set-cookie", cookie.encode("latin-1")),
+            (DEVICE_HEADER, secret.encode("latin-1"))]
+
+
+def _waiting_page(name: str) -> bytes:
+    # The name may come from the client's own header, so it is escaped:
+    # this page must never render markup a stranger chose.
+    shown = f"<p>{html.escape(name)}</p>" if name else ""
+    return (
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\">"
+        "<meta http-equiv=\"refresh\" content=\"5\">"
+        "<title>Eyeball</title>"
+        "<style>body{font:16px system-ui;display:grid;place-items:center;"
+        "min-height:100vh;margin:0;text-align:center}</style></head>"
+        "<body><main><p>Waiting for the owner to let this device in.</p>"
+        f"{shown}</main></body></html>\n"
+    ).encode()
+
+
+def _is_api(path: str) -> bool:
+    return path == "/api" or path.startswith("/api/")
+
+
+def device_of(scope) -> dict | None:
+    """The device record a remote request came from, or None for loopback
+    (or an app built without a gate)."""
+    return scope.get(DEVICE_KEY)
 
 
 def role_of(scope) -> str:
@@ -257,7 +319,8 @@ class RemoteAuthMiddleware:
         self.keyring = keyring if keyring is not None else Keyring(
             None, token or "", tester_token, probe_token
         )
-        # Accepted now, consulted once the device gate lands.
+        # A devices.DeviceGate, or None for no device gating at all (the
+        # library default; `eyeball serve` always passes one with a token).
         self.devices = devices
         self.may_mint = may_mint
 
@@ -287,17 +350,32 @@ class RemoteAuthMiddleware:
             await self._login(scope, receive, send)
             return
         role = self._role_for(_cookie_value(scope))
+        device_headers: list = []
+        if role is not None and self.devices is not None:
+            decision = self._check_device(scope, role)
+            if decision.new_secret is not None:
+                device_headers = _device_cookie_headers(
+                    decision.new_secret, scope.get("scheme") in ("https", "wss")
+                )
+            if decision.state != _ALLOWED:
+                await self._refuse_device(scope, send, decision, device_headers)
+                return
+            scope[DEVICE_KEY] = decision.device
         if role in RESTRICTED and not tester_may(scope.get("method"), scope.get("path", "")):
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             else:
                 await _respond(send, 403,
-                               [(b"content-type", b"text/plain; charset=utf-8")],
+                               [(b"content-type", b"text/plain; charset=utf-8")]
+                               + device_headers,
                                TESTER_REFUSAL)
             return
         if role is not None:
             scope[ROLE_KEY] = role
-            await self.app(scope, receive, send)
+            if self.devices is None:
+                await self.app(scope, receive, send)
+            else:
+                await self._run_tracked(scope, receive, send, device_headers)
             return
         if scope["type"] == "websocket":
             # A websocket handshake has no 303 to be bounced with and no
@@ -315,6 +393,123 @@ class RemoteAuthMiddleware:
             await _respond(send, 401,
                            [(b"content-type", b"text/plain; charset=utf-8")],
                            b"remote access requires login")
+
+    def _check_device(self, scope, role):
+        client = scope.get("client")
+        # Synchronous sqlite on the loop: a couple of short local queries,
+        # the same trade the rest of the request path already makes.
+        return self.devices.check(
+            role,
+            _cookie_value(scope, _DEVICE_COOKIE_BYTES),
+            _header(scope, b"user-agent").decode("latin-1"),
+            client[0] if client else "",
+            pair=_header(scope, PAIR_HEADER),
+            # A websocket handshake has no response a new secret could
+            # ride on, so minting for one would only leave a pending row
+            # nobody can ever claim: an unknown device there is refused.
+            may_mint=self.may_mint and scope["type"] == "http",
+            name_hint=_header(scope, NAME_HEADER).decode("utf-8", "replace"),
+        )
+
+    async def _refuse_device(self, scope, send, decision, extra):
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        api = _is_api(scope.get("path", ""))
+        if decision.state == _DENIED:
+            if api:
+                await _respond(send, 403, [(b"content-type", b"application/json")] + extra,
+                               json.dumps({"detail": "device_denied"}).encode())
+            else:
+                await _respond(send, 403,
+                               [(b"content-type", b"text/plain; charset=utf-8")] + extra,
+                               b"This device is not allowed.")
+            return
+        # Pending, or capped (the waiting list is full): both wait.
+        if not api and scope.get("method") == "GET":
+            name = (decision.device or {}).get("name", "")
+            await _respond(send, 200,
+                           [(b"content-type", b"text/html; charset=utf-8"),
+                            (b"cache-control", b"no-store")] + extra,
+                           _waiting_page(name))
+            return
+        await _respond(send, 403, [(b"content-type", b"application/json")] + extra,
+                       json.dumps({"detail": "device_pending"}).encode())
+
+    async def _run_tracked(self, scope, receive, send, extra_headers):
+        """Run the app for an allowed device so the gate can cut it off.
+
+        Forgetting or denying a device must end the streams it already has
+        open (an SSE feed, the terminal socket), not just refuse its next
+        request. The closer may run on a worker thread or on the loop, so
+        it only ever hops onto this loop to set an event; the wrapped
+        receive races the real one against that event and, once it is set,
+        tells the app the client went away.
+        """
+        loop = asyncio.get_running_loop()
+        cut = asyncio.Event()
+        websocket = scope["type"] == "websocket"
+        closed = False  # a websocket.close went out, from the app or from us
+
+        def closer():
+            loop.call_soon_threadsafe(cut.set)
+
+        async def close_socket():
+            nonlocal closed
+            if websocket and not closed:
+                closed = True
+                try:
+                    await send({"type": "websocket.close", "code": KICKED_CODE})
+                except Exception:
+                    pass  # the connection is already gone; nothing to tell
+
+        def gone():
+            if websocket:
+                return {"type": "websocket.disconnect", "code": KICKED_CODE}
+            return {"type": "http.disconnect"}
+
+        async def guarded_receive():
+            if cut.is_set():
+                await close_socket()
+                return gone()
+            real = asyncio.ensure_future(receive())
+            kicked = asyncio.ensure_future(cut.wait())
+            try:
+                await asyncio.wait({real, kicked}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                kicked.cancel()
+                if not real.done():
+                    real.cancel()
+            if real.done() and not real.cancelled():
+                # A message that arrived alongside the kick is still
+                # delivered; the kick shows on the very next receive.
+                return real.result()
+            await close_socket()
+            return gone()
+
+        async def guarded_send(message):
+            nonlocal closed
+            if cut.is_set():
+                if websocket:
+                    await close_socket()
+                    return  # nothing more reaches a forgotten device
+                # Starlette only listens for http.disconnect on older ASGI
+                # spec versions; failing the send ends a stream either way.
+                raise OSError("device was cut off")
+            if message["type"] == "websocket.close":
+                if closed:
+                    return
+                closed = True
+            if extra_headers and message["type"] in ("http.response.start", "websocket.accept"):
+                message = dict(message)
+                message["headers"] = list(message.get("headers") or []) + extra_headers
+            await send(message)
+
+        untrack = self.devices.track(scope[DEVICE_KEY]["id"], closer)
+        try:
+            await self.app(scope, guarded_receive, guarded_send)
+        finally:
+            untrack()
 
     async def _login(self, scope, receive, send):
         # Bytes end-to-end here too: `parse_qs` accepts (and, given bytes

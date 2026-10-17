@@ -817,6 +817,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    # One keyring and one gate for both apps: a rotation or an approval
+    # made through the dashboard holds on the preview origin too. Built
+    # whenever there is a token, so a remote bind is always device-gated.
+    keyring = devices = None
+    if remote_token is not None:
+        from . import devices as devices_mod
+        from . import remoteauth
+
+        keyring = remoteauth.Keyring(eyeball_dir, remote_token, tester_token, probe_token)
+        devices = devices_mod.DeviceGate(config.db_path(eyeball_dir))
 
     dashboard_app = api.create_app(
         eyeball_dir,
@@ -834,6 +844,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # The phone link says https whenever serve does, even to a page
         # read over the plain loopback listener.
         tls_cert=tls[0] if tls else None,
+        keyring=keyring,
+        devices=devices,
     )
     preview_asgi = preview_app.create_preview_app(
         eyeball_dir,
@@ -841,6 +853,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         remote_token=remote_token,
         tester_token=tester_token,
         probe_token=probe_token,
+        keyring=keyring,
+        devices=devices,
     )
     apps = {"dashboard": dashboard_app, "previews": preview_asgi}
 
