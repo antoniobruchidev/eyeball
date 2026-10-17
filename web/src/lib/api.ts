@@ -58,6 +58,17 @@ export function setVerdict(
   )
 }
 
+/** Share tasks with the tester token, or take them back. Owner only. */
+export function shareTasks(ids: number[], shared: boolean) {
+  return json<{ changed: number }>(
+    fetch('/api/tasks/share', {
+      method: 'POST',
+      headers: DASHBOARD_HEADERS,
+      body: JSON.stringify({ ids, shared }),
+    }),
+  )
+}
+
 export function archive(id: number, reason: string) {
   return json<Task>(
     fetch(`/api/tasks/${id}/archive`, {

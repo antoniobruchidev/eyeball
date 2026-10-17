@@ -390,4 +390,19 @@ describe('QueueRail probes', () => {
     )
     expect(view.container.querySelector('[aria-label="select all pending tasks"]')).toBeNull()
   })
+
+  it('renders a Share button per page group for the owner and none otherwise', () => {
+    const tasks = [task(), task({ id: 3, path: '/cart' }), task({ id: 4, path: '/home' })]
+    const owner = rtlRender(
+      <QueueRail tasks={tasks} counts={counts} selectedId={null} onSelect={() => {}}
+        screener={null} onScreen={() => {}} canShare onShared={() => {}} />,
+    )
+    expect(owner.getAllByRole('button', { name: /^Share page .* with testers$/ })).toHaveLength(2)
+    owner.unmount()
+    const tester = rtlRender(
+      <QueueRail tasks={tasks} counts={counts} selectedId={null} onSelect={() => {}}
+        screener={null} onScreen={() => {}} />,
+    )
+    expect(tester.queryAllByRole('button', { name: /with testers$/ })).toHaveLength(0)
+  })
 })

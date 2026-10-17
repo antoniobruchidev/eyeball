@@ -13,6 +13,7 @@ import { FloatingWindow } from './components/FloatingWindow'
 import { HeaderDocs } from './components/HeaderDocs'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
+import { ShareButton } from './components/ShareButton'
 import { RolePicker } from './components/RolePicker'
 import { BuzzSwitch } from './components/BuzzSwitch'
 import { RolesField } from './components/RolesField'
@@ -462,10 +463,14 @@ export default function App() {
               tasks={shown} counts={shownCounts} selectedId={selectedId}
               onSelect={selectTask} screener={isTester ? null : screener} onScreen={handleScreen}
               roleTags={roleList.length ? (pick === null ? 'all' : 'one') : undefined}
+              canShare={configLoaded && !isTester} onShared={refresh}
               header={
                 <div className="pick-bar">
                   <RolePicker roles={roleList} pick={pick}
                     count={p => pendingCount(inTier, p)} onPick={choosePick} />
+                  {configLoaded && !isTester && pick !== null && (
+                    <ShareButton scope={`role ${pick}`} tasks={shown} onDone={refresh} />
+                  )}
                   {hasPaid(tasks) && (
                     <TierPicker tier={tier}
                       count={t => pendingCount(byTier(tasks, t), pick)} onPick={chooseTier} />
@@ -485,6 +490,7 @@ export default function App() {
               noteRef={noteRef}
               verdictRef={verdictPanelRef}
               canArchive={!isTester}
+              canShare={configLoaded && !isTester} onShared={refresh}
             />
           </div>
         )

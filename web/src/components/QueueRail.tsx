@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { groupByPage, pageKey } from '../lib/pages'
 import { partition, search } from '../lib/queue'
+import { ShareButton } from './ShareButton'
 import { allSelected, prune, toggle, withAll } from '../lib/selection'
 import type { BridgeEntry, Counts, RateLimitInfo, ScreenerInfo, Task } from '../types'
 
@@ -16,6 +17,9 @@ interface Props {
   header?: ReactNode
   /** 'all' tags each row with its role; 'one' tags the role-less rows. */
   roleTags?: 'all' | 'one'
+  /** Owner only: shows a Share button on every page group. */
+  canShare?: boolean
+  onShared?: () => void
 }
 
 /** The per-task token split from a finished batch's usage — rough by
@@ -60,7 +64,7 @@ function zoneOf(task: Task): ZoneName {
 }
 
 export function QueueRail({
-  tasks, counts, selectedId, onSelect, screener, onScreen, header, roleTags,
+  tasks, counts, selectedId, onSelect, screener, onScreen, header, roleTags, canShare, onShared,
 }: Props) {
   const zones = partition(tasks)
   const [showFailed, setShowFailed] = useState(false)
@@ -149,6 +153,7 @@ export function QueueRail({
           onToggle={id => setPicked(toggle(selection, id))}
           onTogglePage={(ids, on) => setPicked(withAll(selection, ids, on))}
           running={running} roleTags={roleTags}
+          canShare={canShare} onShared={onShared}
         />
       </Zone>
 
@@ -208,7 +213,8 @@ export function QueueRail({
         onToggle={() => setShowScreened(v => !v)}
       >
         <Pages zone="screened" tasks={zones.screened} selectedId={selectedId}
-          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags} />
+          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags}
+          canShare={canShare} onShared={onShared} />
       </Zone>
 
       <Zone
@@ -218,7 +224,8 @@ export function QueueRail({
         onToggle={() => setShowFailed(v => !v)}
       >
         <Pages zone="failed" tasks={zones.failed} selectedId={selectedId}
-          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags} />
+          onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags}
+          canShare={canShare} onShared={onShared} />
       </Zone>
 
       {/* The one zone that grows without bound, so it is the one that has to
@@ -241,7 +248,8 @@ export function QueueRail({
           <p className="zone-empty">No verified task matches “{query}”.</p>
         ) : (
           <Pages zone="passed" tasks={found} selectedId={selectedId}
-            onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags} />
+            onSelect={onSelect} expanded={expanded} onToggleExpanded={toggleExpanded} roleTags={roleTags}
+          canShare={canShare} onShared={onShared} />
         )}
       </Zone>
     </nav>
@@ -283,11 +291,13 @@ interface PagesProps {
   onTogglePage?: (ids: number[], on: boolean) => void
   running?: Set<number>
   roleTags?: 'all' | 'one'
+  canShare?: boolean
+  onShared?: () => void
 }
 
 function Pages({
   zone, tasks, selectedId, onSelect, expanded, onToggleExpanded,
-  selection, onToggle, onTogglePage, running, roleTags,
+  selection, onToggle, onTogglePage, running, roleTags, canShare, onShared,
 }: PagesProps) {
   if (!tasks.length) return <p className="zone-empty">Nothing here.</p>
   return (
@@ -324,6 +334,10 @@ function Pages({
                 )}
                 <span className="dock-badge page-count">{group.tasks.length}</span>
               </button>
+              {canShare && (
+                <ShareButton scope={`page ${group.label}`} tasks={group.tasks}
+                  onDone={() => onShared?.()} />
+              )}
             </div>
             {open && (
               <ul className="checks">

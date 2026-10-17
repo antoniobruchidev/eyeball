@@ -36,6 +36,8 @@ export interface Task {
   kind?: 'check' | 'probe'
   /** True when the check concerns a paid tier of the app. Absent from older servers: treat as free. */
   paid?: boolean
+  /** True when the owner shared this task with testers. Absent from older servers: not shared. */
+  shared?: boolean
   title: string
   path: string
   what_to_check: string

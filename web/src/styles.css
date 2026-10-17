@@ -522,3 +522,6 @@ body { margin: 0; background: var(--bg); color: var(--text);
   border-radius: 6px; background: var(--bg-rail); }
 .devices-confirm p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .devices-confirm button { margin-right: 6px; }
+.share { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.share-some { font-size: 11px; color: var(--muted, inherit); }
+.check-pane-head { display: flex; padding: 6px 12px 0; }
