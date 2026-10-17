@@ -1,3 +1,4 @@
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -7,6 +8,7 @@ import {
 } from '@/api';
 import { ClaudeVoiceCard } from '@/ClaudeVoiceCard';
 import { ageOf, groupInbox, unreachableNames } from '@/inbox';
+import { staysAwake } from '@/keepAwake';
 import { isRecording } from '@/micState';
 import { startPolling } from '@/polling';
 import { ReplyControls } from '@/ReplyControls';
@@ -114,6 +116,14 @@ export default function InboxScreen() {
   }, [dismiss]);
   // Tapping is the only way anything plays here, so the speaker pref does not apply.
   const { state, dispatch } = useReplyPlayer(true, heard);
+
+  const awake = staysAwake(state.phase, voice.state.kind);
+  useEffect(() => {
+    if (!awake) return;
+    const tag = 'catch-up';
+    activateKeepAwakeAsync(tag).catch(() => {});
+    return () => { deactivateKeepAwake(tag).catch(() => {}); };
+  }, [awake]);
   // Another screen on top ends playback here: speech is for this screen only.
   useFocusEffect(useCallback(() => () => dispatch({ type: 'close' }), [dispatch]));
 
