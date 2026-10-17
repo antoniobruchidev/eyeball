@@ -44,6 +44,10 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
   const recorder = useRef<MediaRecorder | null>(null)
   const stream = useRef<MediaStream | null>(null)
   const unmounted = useRef(false)
+  const starting = useRef(false)
+  const busy = useRef(false)
+  const loadSeq = useRef(0)
+  const [pending, setPending] = useState(false)
   const log = useRef<HTMLDivElement>(null)
   const recordable = canRecord({ MediaRecorder: typeof MediaRecorder === 'undefined' ? undefined : MediaRecorder })
 
@@ -57,9 +61,11 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
   }, [active, onRead])
 
   const load = useCallback(async () => {
+    // A slower, earlier response must not overwrite a newer merge.
+    const seq = ++loadSeq.current
     try {
       const next = await syncRoom(cache.current, api.fetchRoom)
-      if (unmounted.current) return
+      if (unmounted.current || seq !== loadSeq.current) return
       cache.current = next
       setMessages(next)
       setLoaded(true)
@@ -97,26 +103,43 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
 
   async function send() {
     const body = draft.trim()
-    if (!body) return
+    if (!body || busy.current) return
+    busy.current = true
+    setPending(true)
     setError(null)
     try {
       await api.sendRoomMessage(body, secret)
       setDraft('')
       setSecret(false)
       void load()
-    } catch (e) { fail(e) }
+    } catch (e) { fail(e) } finally {
+      busy.current = false
+      if (!unmounted.current) setPending(false)
+    }
   }
 
   async function startRecording() {
+    // getUserMedia can sit on a permission prompt: without this guard a
+    // second click opens a second stream and the first is never stopped.
+    if (starting.current || recorder.current || busy.current) return
     setError(null)
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('Recording needs a secure (https) page.')
+      return
+    }
+    starting.current = true
+    setPending(true)
     let media: MediaStream
     try {
       media = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch {
-      if (!unmounted.current) setError('microphone permission was refused')
+      starting.current = false
+      if (!unmounted.current) { setPending(false); setError('microphone permission was refused') }
       return
     }
-    if (unmounted.current) { media.getTracks().forEach(t => t.stop()); return }
+    starting.current = false
+    if (!unmounted.current) setPending(false)
+    if (unmounted.current || recorder.current) { media.getTracks().forEach(t => t.stop()); return }
     stream.current = media
     const chunks: Blob[] = []
     const startedAt = Date.now()
@@ -124,12 +147,21 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
     try {
       const rec = new MediaRecorder(media, { mimeType: NOTE_TYPE })
       rec.ondataavailable = event => { if (event.data.size > 0) chunks.push(event.data) }
+      rec.onerror = () => {
+        release()
+        recorder.current = null
+        if (!unmounted.current) { setRecording(null); setError('recording failed') }
+      }
       rec.onstop = () => {
         release()
         if (unmounted.current) return
         const duration = Date.now() - startedAt
+        if (busy.current) return
+        busy.current = true
+        setPending(true)
         api.sendRoomVoice(new Blob(chunks, { type: NOTE_TYPE }), Math.min(duration, MAX_NOTE_MS), asSecret)
           .then(() => { setSecret(false); void load() }, fail)
+          .finally(() => { busy.current = false; if (!unmounted.current) setPending(false) })
       }
       rec.start()
       recorder.current = rec
@@ -213,7 +245,7 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
                       {m.duration_ms != null && <span>{formatElapsed(m.duration_ms)}</span>}
                     </div>
                   )}
-                  {!m.audio && <Body text={hidden ? '••••••••' : m.body ?? ''} />}
+                  {(!m.audio || hidden) && <Body text={hidden ? '••••••••' : m.body ?? ''} />}
                 </div>
               )}
             </div>
@@ -239,13 +271,13 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
           <button
             type="button"
             className={recording ? 'is-recording' : undefined}
-            disabled={!recordable}
+            disabled={!recordable || (pending && !recording)}
             title={recordable ? undefined : NO_RECORD}
             onClick={recording ? stopRecording : () => { void startRecording() }}
           >
             {recording ? `Stop ${formatElapsed(now - recording.startedAt)}` : 'Record'}
           </button>
-          <button type="button" onClick={() => { void send() }} disabled={!draft.trim()}>Send</button>
+          <button type="button" onClick={() => { void send() }} disabled={!draft.trim() || pending}>Send</button>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../lib/api'
 import { RoomPanel } from './RoomPanel'
@@ -63,6 +63,23 @@ describe('RoomPanel', () => {
     await waitFor(() => expect(api.clearRoom).toHaveBeenCalled())
   })
 
+  it('confirms before deleting, then calls the API', async () => {
+    const ask = vi.fn(() => true)
+    vi.stubGlobal('confirm', ask)
+    mount(false, [msg(5)])
+    fireEvent.click(await screen.findByText('Delete for everyone'))
+    expect(ask).toHaveBeenCalled()
+    await waitFor(() => expect(api.deleteRoomMessage).toHaveBeenCalledWith(5))
+  })
+
+  it('reveals a hidden secret voice note', async () => {
+    const { container } = mount(true, [msg(8, { audio: true, secret: true, body: '', duration_ms: 3000 })])
+    expect(container.querySelector('audio')).toBeNull()
+    fireEvent.click(await screen.findByText('Secret, tap to show'))
+    expect(container.querySelector('audio')).toBeTruthy()
+  })
+
+
   it('sends with the secret flag on Enter', async () => {
     mount(false, [])
     const box = await screen.findByLabelText('Message')
@@ -97,6 +114,58 @@ describe('RoomPanel', () => {
     const { container } = mount(true, [msg(7, { audio: true, body: '', duration_ms: 65_000 })])
     await screen.findByText('1:05')
     expect(container.querySelector('audio')!.getAttribute('src')).toBe('/api/room/messages/7/audio')
+  })
+})
+
+describe('RoomPanel recording', () => {
+  let getUserMedia: ReturnType<typeof vi.fn>
+  let stopTrack: ReturnType<typeof vi.fn>
+  let recorders: { stop: ReturnType<typeof vi.fn> }[]
+  beforeEach(() => {
+    stopTrack = vi.fn()
+    recorders = []
+    getUserMedia = vi.fn(() => new Promise(r => setTimeout(() => r({ getTracks: () => [{ stop: stopTrack }] }), 10)))
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+    class FakeRecorder {
+      static isTypeSupported = () => true
+      ondataavailable: unknown; onstop: (() => void) | null = null; onerror: unknown
+      stop = vi.fn(() => { this.onstop?.() })
+      start = vi.fn()
+      constructor() { recorders.push(this) }
+    }
+    vi.stubGlobal('MediaRecorder', FakeRecorder)
+    vi.mocked(api.sendRoomVoice).mockResolvedValue({})
+  })
+
+  it('opens one stream for two rapid clicks', async () => {
+    mount(false, [])
+    const record = await screen.findByText('Record')
+    fireEvent.click(record)
+    fireEvent.click(record)
+    await screen.findByText(/^Stop/)
+    expect(getUserMedia).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops the tracks on unmount', async () => {
+    const { unmount } = mount(false, [])
+    fireEvent.click(await screen.findByText('Record'))
+    await screen.findByText(/^Stop/)
+    unmount()
+    expect(stopTrack).toHaveBeenCalled()
+  })
+
+  it('stops by itself at 120 seconds', async () => {
+    mount(false, [])
+    const record = await screen.findByText('Record')
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      fireEvent.click(record)
+      await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+      expect(recorders).toHaveLength(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(121_000) })
+    } finally { vi.useRealTimers() }
+    expect(recorders[0].stop).toHaveBeenCalled()
+    await waitFor(() => expect(api.sendRoomVoice).toHaveBeenCalled())
   })
 })
 
