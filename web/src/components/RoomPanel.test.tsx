@@ -167,6 +167,24 @@ describe('RoomPanel recording', () => {
     expect(recorders[0].stop).toHaveBeenCalled()
     await waitFor(() => expect(api.sendRoomVoice).toHaveBeenCalled())
   })
+
+  it('queues a finished note behind a text send that is still in flight', async () => {
+    let finishText!: () => void
+    vi.mocked(api.sendRoomMessage).mockReturnValue(new Promise(r => { finishText = () => r({}) }))
+    mount(false, [])
+    fireEvent.click(await screen.findByText('Record'))
+    const stop = await screen.findByText(/^Stop/)
+    const box = screen.getByLabelText('Message')
+    fireEvent.change(box, { target: { value: 'typed' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(api.sendRoomMessage).toHaveBeenCalledWith('typed', false))
+    fireEvent.click(stop)
+    await act(async () => { await Promise.resolve() })
+    // Not dropped, and not sent alongside: it waits for the text to land.
+    expect(api.sendRoomVoice).not.toHaveBeenCalled()
+    await act(async () => { finishText() })
+    await waitFor(() => expect(api.sendRoomVoice).toHaveBeenCalledTimes(1))
+  })
 })
 
 describe('Dock room badge', () => {

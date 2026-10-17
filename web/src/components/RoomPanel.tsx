@@ -46,6 +46,8 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
   const unmounted = useRef(false)
   const starting = useRef(false)
   const busy = useRef(false)
+  // What `busy` is waiting on, so a finished voice note can queue behind it.
+  const inflight = useRef<Promise<void> | null>(null)
   const loadSeq = useRef(0)
   const [pending, setPending] = useState(false)
   const log = useRef<HTMLDivElement>(null)
@@ -107,6 +109,8 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
     busy.current = true
     setPending(true)
     setError(null)
+    let done!: () => void
+    inflight.current = new Promise<void>(resolve => { done = resolve })
     try {
       await api.sendRoomMessage(body, secret)
       setDraft('')
@@ -114,6 +118,28 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
       void load()
     } catch (e) { fail(e) } finally {
       busy.current = false
+      inflight.current = null
+      done()
+      if (!unmounted.current) setPending(false)
+    }
+  }
+
+  async function uploadNote(note: Blob, duration: number, asSecret: boolean) {
+    // A text send may still be in flight: the note waits its turn rather
+    // than being dropped, since a recording cannot be made again.
+    while (busy.current && inflight.current) await inflight.current
+    busy.current = true
+    setPending(true)
+    let done!: () => void
+    inflight.current = new Promise<void>(resolve => { done = resolve })
+    try {
+      await api.sendRoomVoice(note, Math.min(duration, MAX_NOTE_MS), asSecret)
+      setSecret(false)
+      void load()
+    } catch (e) { fail(e) } finally {
+      busy.current = false
+      inflight.current = null
+      done()
       if (!unmounted.current) setPending(false)
     }
   }
@@ -155,13 +181,7 @@ export function RoomPanel({ isTester, active, tick, onRead }: Props) {
       rec.onstop = () => {
         release()
         if (unmounted.current) return
-        const duration = Date.now() - startedAt
-        if (busy.current) return
-        busy.current = true
-        setPending(true)
-        api.sendRoomVoice(new Blob(chunks, { type: NOTE_TYPE }), Math.min(duration, MAX_NOTE_MS), asSecret)
-          .then(() => { setSecret(false); void load() }, fail)
-          .finally(() => { busy.current = false; if (!unmounted.current) setPending(false) })
+        void uploadNote(new Blob(chunks, { type: NOTE_TYPE }), Date.now() - startedAt, asSecret)
       }
       rec.start()
       recorder.current = rec
