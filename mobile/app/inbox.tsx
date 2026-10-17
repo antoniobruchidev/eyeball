@@ -1,25 +1,32 @@
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { dismissInboxItem, getInboxItem, listInbox, type InboxItem, type Reply } from '@/api';
+import {
+  dismissInboxItem, getConfig, getInboxItem, listInbox, listTerminalSessions, sendVoiceClip, terminalFlagsOf,
+  type AgentSession, type InboxItem, type Reply,
+} from '@/api';
+import { ClaudeVoiceCard } from '@/ClaudeVoiceCard';
 import { ageOf, groupInbox, unreachableNames } from '@/inbox';
 import { isRecording } from '@/micState';
 import { startPolling } from '@/polling';
 import { ReplyControls } from '@/ReplyControls';
 import { serverKey, type Server } from '@/servers';
 import { useServers } from '@/ServersContext';
+import { agentSessions } from '@/terminalSessions';
 import { useColors } from '@/theme';
 import { useReplyPlayer } from '@/useReplyPlayer';
+import { useVoiceMessage } from '@/useVoiceMessage';
+import type { VoiceTarget } from '@/voiceState';
 
 const POLL_MS = 5000;
 
-/** Everything Claude left while the owner was away, one section per repo:
- * a reply plays when tapped, a permission prompt opens its terminal session.
- * Nothing plays by itself. */
+/** Everything Claude left while the owner was away, one section per repo: a
+ * reply plays when tapped. Nothing plays by itself. Above it, one card per repo
+ * with Claude running: record a message, listen back, then send or discard it. */
 export default function InboxScreen() {
   const colors = useColors();
   const { server: focus } = useLocalSearchParams<{ server?: string }>();
-  const { servers, roles, summaries, select } = useServers();
+  const { servers, roles, summaries } = useServers();
   const owners = useMemo(() => servers.filter((s) => s.id !== null && roles[s.id] === 'owner'), [servers, roles]);
   const ownersRef = useRef(owners);
   ownersRef.current = owners;
@@ -30,6 +37,35 @@ export default function InboxScreen() {
   useEffect(() => () => { alive.current = false; }, []);
   // Bumped by every dismiss: a load begun before one would bring the item back.
   const dismissals = useRef(0);
+  // Each owner server's running Claude sessions, when it has the terminal and voice on.
+  const [claude, setClaude] = useState<Record<string, AgentSession[]>>({});
+  // Whether a server can take voice at all: read once per server, from its config.
+  const voiceOn = useRef(new Map<string, boolean>());
+  // Which session a new message goes to, per server.
+  const [picked, setPicked] = useState<Record<string, string>>({});
+
+  const loadClaude = useCallback(async () => {
+    const answers = await Promise.all(ownersRef.current.map(async (s) => {
+      try {
+        if (!voiceOn.current.has(s.id!)) {
+          const flags = terminalFlagsOf(await getConfig(s.conn));
+          voiceOn.current.set(s.id!, flags.terminal && flags.voice);
+        }
+        if (!voiceOn.current.get(s.id!)) return null;
+        return [s.id!, agentSessions(await listTerminalSessions(s.conn))] as const;
+      } catch {
+        return null;
+      }
+    }));
+    if (!alive.current) return;
+    setClaude(Object.fromEntries(answers.filter((a) => a !== null && a[1].length > 0) as [string, AgentSession[]][]));
+  }, []);
+
+  const voice = useVoiceMessage(useCallback(async (target: VoiceTarget, clip: Blob) => {
+    const server = ownersRef.current.find((s) => serverKey(s) === target.server);
+    if (!server) throw new Error('that repo is no longer connected');
+    return sendVoiceClip(server.conn, target.session, clip);
+  }, []));
 
   const load = useCallback(async () => {
     const started = dismissals.current;
@@ -48,8 +84,8 @@ export default function InboxScreen() {
   const ownerIds = owners.map((s) => s.id).join(' ');
   useEffect(() => {
     setLoaded(false);
-    return startPolling(() => { void load(); }, POLL_MS, AppState);
-  }, [ownerIds, load]);
+    return startPolling(() => { void load(); void loadClaude(); }, POLL_MS, AppState);
+  }, [ownerIds, load, loadClaude]);
   // Until some server's role is known (its config read on launch), an empty list proves nothing.
   const anyRoleKnown = servers.some((s) => s.id !== null && roles[s.id] !== undefined);
   const settled = loaded && anyRoleKnown;
@@ -78,8 +114,7 @@ export default function InboxScreen() {
   }, [dismiss]);
   // Tapping is the only way anything plays here, so the speaker pref does not apply.
   const { state, dispatch } = useReplyPlayer(true, heard);
-  // Another screen on top (a permission item opens the terminal, which has
-  // its own player) ends playback here: two players would fight over speech.
+  // Another screen on top ends playback here: speech is for this screen only.
   useFocusEffect(useCallback(() => () => dispatch({ type: 'close' }), [dispatch]));
 
   const play = (server: Server, item: InboxItem) => {
@@ -96,11 +131,6 @@ export default function InboxScreen() {
         dispatch({ type: 'arrived', reply, autoplay });
       })
       .catch(() => {});
-  };
-
-  const openSession = (server: Server, item: InboxItem) => {
-    select(serverKey(server));
-    router.push({ pathname: '/terminal', params: { session: item.session_id } });
   };
 
   const remove = (server: Server, item: InboxItem) => {
@@ -122,6 +152,17 @@ export default function InboxScreen() {
   return (
     <View style={{ flex: 1 }}>
       <ScrollView ref={scroll} contentContainerStyle={styles.list}>
+        {owners.filter((s) => claude[s.id!] || ('target' in voice.state && voice.state.target?.server === serverKey(s)))
+          .map((s) => {
+            const sessions = claude[s.id!] ?? [];
+            const session = sessions.some((x) => x.id === picked[s.id!]) ? picked[s.id!] : sessions[0]?.id;
+            return (
+              <ClaudeVoiceCard key={`claude-${s.id}`} serverKey={serverKey(s)}
+                title={`Claude · ${s.project ?? s.conn.host}`} sessions={sessions}
+                session={session ?? ''} onSession={(id) => setPicked((prev) => ({ ...prev, [s.id!]: id }))}
+                voice={voice} />
+            );
+          })}
         {groups.length === 0 && (
           <Text style={[styles.empty, { color: colors.muted }]}>{emptyText}</Text>
         )}
@@ -135,9 +176,10 @@ export default function InboxScreen() {
                 <View key={item.id} style={[styles.item, { borderColor: playing ? colors.text : colors.border, backgroundColor: colors.card }]}>
                   <Pressable
                     style={styles.itemBody}
-                    onPress={() => (permission ? openSession(server, item) : play(server, item))}
-                    accessibilityRole="button"
-                    accessibilityHint={permission ? 'Opens the terminal session' : 'Reads the reply aloud'}
+                    onPress={() => { if (!permission) play(server, item); }}
+                    disabled={permission}
+                    accessibilityRole={permission ? 'text' : 'button'}
+                    accessibilityHint={permission ? undefined : 'Reads the reply aloud'}
                   >
                     <Text style={[styles.meta, { color: permission ? colors.fail : colors.muted }]}>
                       {permission ? 'needs permission' : 'reply'} · {ageOf(item.created_at, now)}

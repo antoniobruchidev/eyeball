@@ -372,20 +372,6 @@ export async function listTerminalSessions(conn: Connection): Promise<AgentSessi
   return (await parse<{ sessions: AgentSession[] }>(res)).sessions;
 }
 
-/** Single-use and short-lived: fetch one right before opening each socket. */
-export async function terminalTicket(conn: Connection, id: string): Promise<string> {
-  const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(id)}/ticket`, {
-    method: 'POST',
-    headers: apiHeaders(conn, false),
-  });
-  return (await parse<{ ticket: string }>(res)).ticket;
-}
-
-/** Always passive: the app watches, it never types or resizes. */
-export function terminalSocketUrl(conn: Connection, ticket: string): string {
-  return `${baseUrl(conn).replace(/^http/, 'ws')}/api/terminal/ws?ticket=${encodeURIComponent(ticket)}&passive=1`;
-}
-
 export function terminalFlagsOf(config: unknown): { terminal: boolean; voice: boolean } {
   const c = config as { terminal?: unknown; voice?: unknown } | null;
   return { terminal: c?.terminal === true, voice: c?.voice === true };
@@ -440,15 +426,6 @@ export interface Reply {
   created_at: string;
   segments: ReplySegment[];
   markdown: string;
-}
-
-export async function fetchReply(conn: Connection, sessionId: string, replyId: string): Promise<Reply> {
-  const res = await send(
-    conn,
-    `/api/terminal/sessions/${encodeURIComponent(sessionId)}/replies/${encodeURIComponent(replyId)}`,
-    { headers: apiHeaders(conn, false) },
-  );
-  return parse<Reply>(res);
 }
 
 /** Something Claude left for the owner: a finished reply, or a permission prompt waiting in a session. */

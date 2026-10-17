@@ -4,7 +4,6 @@
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/metro-runtime": "~57.0.17",
-    "@xterm/xterm": "^6.0.0",
     "expo": "~57.0.29",
     "expo-asset": "~57.0.20",
     "expo-audio": "~57.0.5",

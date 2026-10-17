@@ -616,46 +616,36 @@ through EAS (`npx eas-cli@latest build --profile preview`), using internal
 distribution: an ad-hoc build for registered iPhones and an APK for
 Android.
 
-### Terminal and voice
+### Talking to Claude
 
-The owner token also gets a Terminal button, shown only when `eyeball serve`
-runs with `--terminal --voice` and at least one Claude session is running
-directly in an eyeball terminal. The tester and probe tokens never see it.
+When `eyeball serve` runs with `--terminal --voice` and Claude is running
+directly in an eyeball terminal, the owner's Catch up screen shows a card
+for that repo with a red record button. If the repo has more than one
+Claude session, pick one first. Tap to record and tap again to stop; the
+message waits for you to `Replay` it, `Send` it, or `Discard` it. Nothing
+is uploaded until you press `Send`. The server transcribes the message and
+types it into the session. If sending fails, the recording is kept so you
+can try again. The tester and probe tokens never see the card.
 
-The view is read-only and passive: the app watches the session without
-sending a size, so the desktop terminal never resizes. Pinch to zoom, drag
-to pan.
-
-The mic sends speech to the session on screen: tap to record, tap again to
-send. A native app has no secure-origin rule for the microphone, so this
-works over plain http on the tailnet as well as over https. Going to the
-background discards an unsent recording; iOS "inactive" (the permission
-alert, control centre) counts as still in the app. A recording stops and
-sends by itself at 5 minutes.
+A native app has no secure-origin rule for the microphone, so this works
+over plain http on the tailnet as well as over https. Going to the
+background while recording discards the recording; one waiting for review
+is kept. A recording stops at 5 minutes and waits for review.
 
 Claude running inside tmux or screen is not detected, so its session does
-not offer the button. Shipping this needs a new EAS build for the native
-module `expo-audio`; the web view the terminal runs in comes with Expo, so
-nothing else is added. An OTA update won't deliver it.
+not get a card. The app has no terminal view; the desktop dashboard still
+has one.
 
 ### Spoken replies
 
-The app can read Claude's finished replies aloud on the Terminal screen.
 `eyeball init` installs an async Stop hook that runs `eyeball reply`, so a
 repo set up before this feature needs `eyeball init` run again. The hook
 posts the reply to the eyeball terminal session Claude is running in, and
-does nothing for Claude outside an eyeball terminal.
-
-With the 🔈 toggle on (remembered per connection), a new reply opens a
-sheet and is spoken while the app is in the foreground. Code blocks and
-tables are not read out: the voice says "See code block N" (or "See table
-N") and stops, and Continue resumes. Copy copies the block; Replay
-restarts the reply, Skip moves past the part being spoken, and Close ends
-it. With 🔇 nothing is spoken and a "reply ready ▶" chip appears instead;
-switching to 🔇 mid-reply stops the speech and turns that reply into the chip.
-A reply that arrives while the mic is open shows the chip instead of
-speaking, and tapping the mic stops a reply that is being spoken; any
-replies still waiting show up as the chip.
+does nothing for Claude outside an eyeball terminal. In the app, finished
+replies appear in Catch up; tap one to hear it. Code blocks and tables are
+not read out: the voice says "See code block N" (or "See table N") and
+stops, and Continue resumes. Copy copies the block; Replay restarts the
+reply, Skip moves past the part being spoken, and Close ends it.
 
 Only the owner token hears replies. The live ones stay in server memory, the
 last 20 per session, and are gone when the session ends or eyeball restarts
@@ -686,14 +676,14 @@ before this feature.
 
 The dashboard's *Buzz my phone* switch (owner only, on by default, saved as
 `buzz` in `.eyeball/config.json`) turns it off while you are at the desk:
-no pushes are sent and nothing is kept for later. The Terminal screen's live
-reply still works.
+no pushes are sent and nothing is kept for later, so the app's Catch up
+screen gets no replies while it is off.
 
 The catch-up screen (the icon in the tab row, with the total waiting; a
 notification tap opens it) lists what you missed, grouped by repo:
 permission requests first, replies newest first. Tap a reply to play it, or
-Dismiss it; a reply played to the end leaves the list. Tapping a permission
-item opens that session's Terminal. The server keeps up to 20 waiting
+Dismiss it; a reply played to the end leaves the list. A permission item
+shows what Claude is asking; answer it at the desk. The server keeps up to 20 waiting
 replies per repo, and they survive a restart. Dismissed items are deleted
 a week later.
 

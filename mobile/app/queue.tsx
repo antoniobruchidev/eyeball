@@ -12,12 +12,11 @@ import { useServers } from '@/ServersContext';
 import { serverKey } from '@/servers';
 import { headerLine, nextAfter } from '@/review';
 import { waitingLine } from '@/devices';
-import { showTerminalEntry } from '@/terminalSessions';
 import { useColors } from '@/theme';
 
 export default function QueueScreen() {
   const colors = useColors();
-  const { conn, list, error, rejected, access, role, roles, refresh, terminalFlags, agentSessions } = useQueue();
+  const { conn, list, error, rejected, access, role, roles, refresh } = useQueue();
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
   const { selected: server, waitingDevices, summaries } = useServers();
   const roomUnread = server ? summaries[serverKey(server)]?.room ?? 0 : 0;
@@ -92,16 +91,6 @@ export default function QueueScreen() {
                       <Text style={{ color: colors.onAccent, fontSize: 10, fontWeight: '700' }}>{roomUnread > 99 ? '99+' : roomUnread}</Text>
                     </View>
                   )}
-                </Pressable>
-              )}
-              {showTerminalEntry(role, terminalFlags, agentSessions) && (
-                <Pressable
-                  onPress={() => router.push('/terminal')}
-                  accessibilityRole="button"
-                  accessibilityLabel="Open the Claude terminal"
-                  hitSlop={12}
-                >
-                  <Text style={{ color: colors.text, fontSize: 20 }}>⌨</Text>
                 </Pressable>
               )}
               <Pressable

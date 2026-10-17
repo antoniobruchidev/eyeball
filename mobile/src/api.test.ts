@@ -1,4 +1,4 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -263,19 +263,6 @@ describe('terminal helpers', () => {
     expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
   });
 
-  it('asks for a ticket with POST', async () => {
-    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ ticket: 'T1', expires_in: 10 })));
-    await expect(terminalTicket(conn, 'abc')).resolves.toBe('T1');
-    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/ticket');
-    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
-  });
-
-  it('builds a passive ws URL, wss over https', () => {
-    expect(terminalSocketUrl(conn, 'T 1')).toBe('ws://10.0.0.2:7317/api/terminal/ws?ticket=T%201&passive=1');
-    expect(terminalSocketUrl({ ...conn, host: 'box.ts.net', secure: true }, 'T'))
-      .toBe('wss://box.ts.net:7317/api/terminal/ws?ticket=T&passive=1');
-  });
-
   it('reads the terminal and voice flags, false when absent', () => {
     expect(terminalFlagsOf({ terminal: true, voice: true })).toEqual({ terminal: true, voice: true });
     expect(terminalFlagsOf({})).toEqual({ terminal: false, voice: false });
@@ -301,17 +288,6 @@ describe('sendVoiceClip', () => {
     expect(error).toBeInstanceOf(VoiceUploadError);
     expect(error.message).toBe('session ended');
     expect(error.transcript).toBe('my words');
-  });
-});
-
-describe('fetchReply', () => {
-  it('GETs the reply with the cookie and dashboard header', async () => {
-    const body = { id: 'r_1', created_at: '', markdown: 'x', segments: [{ kind: 'speak', text: 'x' }] };
-    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(body)));
-    await expect(fetchReply(conn, 'abc', 'r_1')).resolves.toEqual(body);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/replies/r_1');
-    expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
   });
 });
 

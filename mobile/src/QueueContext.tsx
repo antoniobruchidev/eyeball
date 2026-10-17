@@ -1,10 +1,9 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { describeError, appUrlOf, getConfig, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, terminalFlagsOf, type AgentSession, type TaskList } from './api';
+import { describeError, appUrlOf, getConfig, isApiError, listTasks, roleOf, rolesOf, type TaskList } from './api';
 import { startPolling } from './polling';
 import { pollFailure } from './serverStatus';
 import { useServers } from './ServersContext';
-import { agentSessions, shouldPollSessions, type TerminalConfig } from './terminalSessions';
 import type { Connection, Role } from './types';
 
 interface QueueState {
@@ -19,9 +18,6 @@ interface QueueState {
   roles: string[];
   /** The project's base_url, for opening a task's route. */
   appUrl: string;
-  terminalFlags: { terminal: boolean; voice: boolean };
-  /** Live sessions with a known agent inside; empty unless the owner may use the terminal. */
-  agentSessions: AgentSession[];
   refresh: () => Promise<void>;
   markRejected: () => void;
 }
@@ -41,9 +37,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [role, setRole] = useState<Role>('owner');
   const [roles, setRoles] = useState<string[]>([]);
   const [appUrl, setAppUrl] = useState('');
-  const [terminalFlags, setTerminalFlags] = useState({ terminal: false, voice: false });
-  const [agentSessionsList, setAgentSessionsState] = useState<AgentSession[]>([]);
-  const [terminalCfg, setTerminalCfg] = useState<TerminalConfig | null>(null);
   // Updated during render, so a reply landing after a tab switch already sees the new connection.
   const current = useRef<Connection | null>(conn);
   current.current = conn;
@@ -97,8 +90,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setRole('owner');
     setRoles([]);
     setAppUrl('');
-    setTerminalFlags({ terminal: false, voice: false });
-    setTerminalCfg(null);
     // A phone the owner has not let in is told nothing: read again once it is.
     if (!conn || access) return;
     let live = true;
@@ -107,8 +98,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         if (live && current.current === conn) {
           identify(conn, c);
           setRole(roleOf(c));
-          setTerminalFlags(terminalFlagsOf(c));
-          setTerminalCfg({ conn, role: roleOf(c), flags: terminalFlagsOf(c) });
           setRoles(rolesOf(c));
           setAppUrl(appUrlOf(c));
         }
@@ -117,29 +106,14 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     return () => { live = false; };
   }, [conn, identify, access]);
 
-  // Only the owner, and only with the terminal and voice on, has anything
-  // to poll: the server refuses the sessions list to every other token.
-  useEffect(() => {
-    setAgentSessionsState([]);
-    if (!conn || !shouldPollSessions(terminalCfg, conn)) return;
-    let live = true;
-    const tick = () => {
-      listTerminalSessions(conn)
-        .then((all) => { if (live && current.current === conn) setAgentSessionsState(agentSessions(all)); })
-        .catch(() => {});
-    };
-    const stop = startPolling(tick, POLL_MS, AppState);
-    return () => { live = false; stop(); };
-  }, [conn, terminalCfg]);
-
   const markRejected = useCallback(() => {
     setRejected(true);
     if (conn) report(conn, { ok: false, kind: 'unauthorized' });
   }, [conn, report]);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, access, role, roles, appUrl, terminalFlags, agentSessions: agentSessionsList, refresh, markRejected }),
-    [ready, conn, list, error, rejected, access, role, roles, appUrl, terminalFlags, agentSessionsList, refresh, markRejected],
+    () => ({ ready, conn, list, error, rejected, access, role, roles, appUrl, refresh, markRejected }),
+    [ready, conn, list, error, rejected, access, role, roles, appUrl, refresh, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;
