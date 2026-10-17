@@ -1,4 +1,4 @@
-import { canDelete, clampDuration, linkify, merge, MAX_NOTE_MS, senderLabel, syncRoom } from './room';
+import { canDelete, clampDuration, linkify, merge, MAX_NOTE_MS, roomView, senderLabel, syncRoom } from './room';
 import type { RoomMessage, RoomPage } from './types';
 
 function msg(id: number, over: Partial<RoomMessage> = {}): RoomMessage {
@@ -70,5 +70,18 @@ describe('syncRoom', () => {
   it('applies a clear', async () => {
     const out = await syncRoom([msg(1), msg(2)], async () => page([msg(3)], 2));
     expect(out.map((m) => m.id)).toEqual([3]);
+  });
+});
+
+describe('roomView', () => {
+  it('is the owner only for a server whose config said owner', () => {
+    expect(roomView({ a: 'owner' }, 'a')).toEqual({ owner: true, role: 'owner' });
+    expect(roomView({ a: 'tester' }, 'a')).toEqual({ owner: false, role: 'tester' });
+    expect(roomView({ a: 'probe' }, 'a')).toEqual({ owner: false, role: 'probe' });
+  });
+
+  it('treats a role not read yet, or a server not identified, as not the owner', () => {
+    expect(roomView({ a: 'owner' }, 'b')).toEqual({ owner: false, role: 'tester' });
+    expect(roomView({}, null)).toEqual({ owner: false, role: 'tester' });
   });
 });

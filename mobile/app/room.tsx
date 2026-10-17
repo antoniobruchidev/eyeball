@@ -8,8 +8,7 @@ import {
 } from '@/api';
 import { relativeTime } from '@/devices';
 import { startPolling } from '@/polling';
-import { COUNTER_FROM, canDelete, formatElapsed, linkify, MAX_CHARS, senderLabel, syncRoom } from '@/room';
-import { useQueue } from '@/QueueContext';
+import { COUNTER_FROM, canDelete, formatElapsed, linkify, MAX_CHARS, roomView, senderLabel, syncRoom } from '@/room';
 import { serverKey } from '@/servers';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
@@ -22,16 +21,14 @@ const POLL_MS = 5000;
 export default function RoomScreen() {
   const colors = useColors();
   const { server: focus } = useLocalSearchParams<{ server?: string }>();
-  const { servers, selected, setRoom } = useServers();
-  const { role } = useQueue();
+  const { servers, selected, roles, setRoom } = useServers();
   const server = servers.find((s) => s.id === focus) ?? selected;
   const serverRef = useRef(server);
   serverRef.current = server;
   const key = server ? serverKey(server) : null;
   const conn = server?.conn ?? null;
-  // QueueProvider's role is the selected server's; a buzz can open another server's room, which the owner's token owns.
-  const isOwnerView = server === selected ? role === 'owner' : true;
-  const viewRole = isOwnerView ? 'owner' : role;
+  // This server's own role (a buzz can open a room that is not the selected server's); unknown is not the owner.
+  const { owner: isOwnerView, role: viewRole } = roomView(roles, server?.id ?? null);
 
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [loaded, setLoaded] = useState(false);

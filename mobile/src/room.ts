@@ -39,6 +39,16 @@ export async function syncRoom(
   return out;
 }
 
+/** How the room renders for one server. The role comes from that server's own
+ * config read (ServersContext's `roles`), never from QueueContext, whose role
+ * is the selected server's and reads 'owner' before its config has loaded.
+ * Unknown is not the owner: owner controls appear only once the server said so.
+ * The server still decides every action; this only hides buttons. */
+export function roomView(roles: Record<string, Role>, serverId: string | null): { owner: boolean; role: Role } {
+  const known = serverId !== null ? roles[serverId] : undefined;
+  return { owner: known === 'owner', role: known ?? 'tester' };
+}
+
 /** Everyone may delete their own; only the owner may delete another's. The server decides; this only hides the button. */
 export function canDelete(m: RoomMessage, role: Role): boolean {
   return m.mine || role === 'owner';
