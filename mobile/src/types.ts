@@ -36,4 +36,8 @@ export interface Connection {
   token: string;
   /** https (TLS mode) or http; undefined until a connect has found out. */
   secure?: boolean;
+  /** This phone's secret on that server, minted by it on first contact; the owner approves the device it names. */
+  device?: string;
+  /** A one-time pairing code from the dashboard's QR link. Never saved: it rides the first requests only. */
+  pair?: string;
 }

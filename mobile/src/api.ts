@@ -1,3 +1,5 @@
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 import type { Connection, Counts, Role, Task, Verdict } from './types';
 
 export const TIMEOUT_MS = 5000;
@@ -7,16 +9,37 @@ export interface TaskList {
   counts: Counts;
 }
 
-export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server';
+/** `pending` and `denied`: the server knows this phone but the owner has not (or will not) let it in. */
+export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server' | 'pending' | 'denied';
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
+  /** The device secret the refusing server minted for this phone, if its response carried one. */
+  device?: string;
+  /** Set by `connect` on a pending refusal: the connection that reached the server, device included, so the caller can keep it. */
+  conn?: Connection;
 
   constructor(kind: ApiErrorKind, message: string) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;
   }
+}
+
+type DeviceListener = (conn: Connection, secret: string) => void;
+let deviceListener: DeviceListener | null = null;
+
+/** Where a freshly minted device secret goes (ServersContext saves it). Every response that carries one is reported,
+ * the refusals included: the first request to a server is exactly the one that mints it. */
+export function setDeviceListener(listener: DeviceListener | null): void {
+  deviceListener = listener;
+}
+
+/** The name the owner sees when approving this phone. Header values must be printable ASCII. */
+export function deviceName(): string {
+  const raw = Constants.deviceName ?? (Platform.OS === 'ios' ? 'iPhone' : 'Android phone');
+  const clean = raw.replace(/[^\x20-\x7e]/g, '').trim().slice(0, 60);
+  return clean || (Platform.OS === 'ios' ? 'iPhone' : 'Android phone');
 }
 
 export function isApiError(e: unknown, kind?: ApiErrorKind): e is ApiError {
@@ -36,9 +59,11 @@ export function baseUrl(conn: Connection): string {
 
 function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
   const headers: Record<string, string> = {
-    cookie: `eyeball_remote=${conn.token}`,
+    cookie: conn.device ? `eyeball_remote=${conn.token}; eyeball_device=${conn.device}` : `eyeball_remote=${conn.token}`,
     'x-eyeball-dashboard': '1',
+    'x-eyeball-device-name': deviceName(),
   };
+  if (conn.pair) headers['x-eyeball-pair'] = conn.pair;
   if (json) headers['content-type'] = 'application/json';
   return headers;
 }
@@ -49,11 +74,14 @@ async function send(conn: Connection, path: string, init: RequestInit, timeoutMs
   try {
     // 'omit' keeps the platform cookie jars out of it: the hand-set Cookie
     // header is then the only one sent, on iOS and Android alike.
-    return await fetch(`${baseUrl(conn)}${path}`, {
+    const res = await fetch(`${baseUrl(conn)}${path}`, {
       ...init,
       credentials: 'omit',
       signal: controller.signal,
     });
+    const minted = res.headers?.get('x-eyeball-device');
+    if (minted && minted !== conn.device) deviceListener?.(conn, minted);
+    return res;
   } catch {
     throw new ApiError('unreachable', `Can't reach ${conn.host}:${conn.port}`);
   } finally {
@@ -66,17 +94,35 @@ function landedOnLogin(url: string | undefined): boolean {
   return !!url && /^[a-z]+:\/\/[^/]+\/login(?:[?#]|$)/i.test(url);
 }
 
+async function detailOf(res: Response): Promise<unknown> {
+  try {
+    return (await res.clone().json())?.detail;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The device refusals, which are 403s with their own detail; anything else is not one. */
+async function deviceRefusal(res: Response): Promise<ApiError | null> {
+  if (res.status !== 403) return null;
+  const detail = await detailOf(res);
+  if (detail !== 'device_pending' && detail !== 'device_denied') return null;
+  const err = new ApiError(
+    detail === 'device_pending' ? 'pending' : 'denied',
+    detail === 'device_pending' ? 'Waiting for approval' : 'This phone is not allowed',
+  );
+  err.device = res.headers?.get('x-eyeball-device') ?? undefined;
+  return err;
+}
+
 async function parse<T>(res: Response): Promise<T> {
   if (res.status === 401 || landedOnLogin(res.url)) {
     throw new ApiError('unauthorized', 'Token rejected');
   }
   if (!res.ok) {
-    let detail: unknown;
-    try {
-      detail = (await res.json())?.detail;
-    } catch {
-      detail = undefined;
-    }
+    const refusal = await deviceRefusal(res);
+    if (refusal) throw refusal;
+    const detail = await detailOf(res);
     throw new ApiError('server', typeof detail === 'string' ? detail : `Server error (HTTP ${res.status})`);
   }
   try {
@@ -163,14 +209,27 @@ export function rolesOf(config: unknown): string[] {
   return Array.isArray(roles) ? roles.filter((r): r is string => typeof r === 'string') : [];
 }
 
-async function login(conn: Connection): Promise<TaskList> {
+async function login(conn: Connection): Promise<{ conn: Connection; list: TaskList }> {
   const res = await send(conn, '/login', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: `token=${encodeURIComponent(conn.token)}`,
   });
   if (res.status === 403) throw new ApiError('unauthorized', 'Token rejected');
-  return listTasks(conn);
+  // /login is ahead of the device gate, so the phone's device is minted by this
+  // read, and the connection returned must carry it into every request after.
+  const tasks = await send(conn, '/api/tasks?status=pending,screened', { headers: apiHeaders(conn, false) });
+  const held = withDevice(conn, tasks.headers?.get('x-eyeball-device') ?? undefined);
+  try {
+    return { conn: held, list: await parse<TaskList>(tasks) };
+  } catch (e) {
+    if (isApiError(e, 'pending') || isApiError(e, 'denied')) e.conn = held;
+    throw e;
+  }
+}
+
+function withDevice(conn: Connection, device: string | undefined): Connection {
+  return device ? { ...conn, device } : conn;
 }
 
 /** Log in and prove it with the queue. With no scheme known yet, https is
@@ -179,15 +238,13 @@ async function login(conn: Connection): Promise<TaskList> {
  * token is reported as one. Returns the connection that worked, so the
  * caller saves the scheme and later requests skip the probe. */
 export async function connect(conn: Connection): Promise<{ conn: Connection; list: TaskList }> {
-  if (conn.secure !== undefined) return { conn, list: await login(conn) };
-  const secure = { ...conn, secure: true };
+  if (conn.secure !== undefined) return login(conn);
   try {
-    return { conn: secure, list: await login(secure) };
+    return await login({ ...conn, secure: true });
   } catch (e) {
     if (!isApiError(e, 'unreachable')) throw e;
   }
-  const plain = { ...conn, secure: false };
-  return { conn: plain, list: await login(plain) };
+  return login({ ...conn, secure: false });
 }
 
 export interface AgentSession {

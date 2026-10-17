@@ -13,6 +13,8 @@ interface QueueState {
   list: TaskList | null;
   error: string | null;
   rejected: boolean;
+  /** The owner has not approved this phone yet, or has refused it; null while the server lets it in. */
+  access: 'pending' | 'denied' | null;
   role: Role;
   roles: string[];
   /** The project's base_url, for opening a task's route. */
@@ -35,6 +37,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [list, setList] = useState<TaskList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rejected, setRejected] = useState(false);
+  const [access, setAccess] = useState<'pending' | 'denied' | null>(null);
   const [role, setRole] = useState<Role>('owner');
   const [roles, setRoles] = useState<string[]>([]);
   const [appUrl, setAppUrl] = useState('');
@@ -51,6 +54,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setList(null);
     setError(null);
     setRejected(false);
+    setAccess(null);
     inFlight.current = false;
   }, [conn]);
 
@@ -63,11 +67,15 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       if (current.current !== conn) return;
       setList(next);
       setError(null);
+      setAccess(null);
       report(conn, { ok: true, pending: next.tasks.length });
     } catch (e) {
       if (current.current !== conn) return;
       if (isApiError(e, 'unauthorized')) setRejected(true);
-      else setError(describeError(e));
+      else if (isApiError(e, 'pending') || isApiError(e, 'denied')) {
+        setAccess(e.kind as 'pending' | 'denied');
+        setError(null);
+      } else setError(describeError(e));
       report(conn, pollFailure(e));
     } finally {
       if (current.current === conn) inFlight.current = false;
@@ -91,7 +99,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setAppUrl('');
     setTerminalFlags({ terminal: false, voice: false });
     setTerminalCfg(null);
-    if (!conn) return;
+    // A phone the owner has not let in is told nothing: read again once it is.
+    if (!conn || access) return;
     let live = true;
     getConfig(conn)
       .then((c) => {
@@ -106,7 +115,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
     return () => { live = false; };
-  }, [conn, identify]);
+  }, [conn, identify, access]);
 
   // Only the owner, and only with the terminal and voice on, has anything
   // to poll: the server refuses the sessions list to every other token.
@@ -129,8 +138,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   }, [conn, report]);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessions: agentSessionsList, refresh, markRejected }),
-    [ready, conn, list, error, rejected, role, roles, appUrl, terminalFlags, agentSessionsList, refresh, markRejected],
+    () => ({ ready, conn, list, error, rejected, access, role, roles, appUrl, terminalFlags, agentSessions: agentSessionsList, refresh, markRejected }),
+    [ready, conn, list, error, rejected, access, role, roles, appUrl, terminalFlags, agentSessionsList, refresh, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;

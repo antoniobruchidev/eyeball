@@ -67,6 +67,15 @@ export function upsertServer(list: Server[], s: Server & { id: string }): Server
   return list.map((e, i) => (i === idx ? entry : e)).filter((e, i) => i === idx || !stale(e));
 }
 
+/** A server that has not approved this phone yet cannot say who it is, so it is kept as an id-less entry
+ * (a host:port tab) until it does. An entry already at that address keeps its identity and takes the fresh connection. */
+export function upsertPending(list: Server[], conn: Connection): Server[] {
+  if (list.some((e) => sameAddress(e.conn, conn))) {
+    return list.map((e) => (sameAddress(e.conn, conn) ? { ...e, conn } : e));
+  }
+  return [...list, { id: null, project: null, conn }];
+}
+
 /** Drops the entry whose `serverKey` is `key`. */
 export function removeServer(list: Server[], key: string): Server[] {
   return list.filter((e) => serverKey(e) !== key);

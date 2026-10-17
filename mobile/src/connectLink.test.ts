@@ -1,6 +1,15 @@
 import { parseConnectLink } from './connectLink';
 
 describe('parseConnectLink', () => {
+  it('keeps the pairing code, apart from the saved fields', () => {
+    expect(parseConnectLink({ host: 'a.b', token: 't', pair: 'code9' })).toEqual({
+      host: 'a.b', port: 7317, token: 't', pair: 'code9',
+    });
+  });
+  it('ignores an empty or repeated pair', () => {
+    expect(parseConnectLink({ host: 'a.b', token: 't', pair: '' })).toEqual({ host: 'a.b', port: 7317, token: 't' });
+    expect(parseConnectLink({ host: 'a.b', token: 't', pair: ['x', 'y'] })).toEqual({ host: 'a.b', port: 7317, token: 't' });
+  });
   it('reads a full link', () => {
     expect(parseConnectLink({ host: '192.168.1.5', port: '8000', secure: '1', token: 'abc' })).toEqual({
       host: '192.168.1.5', port: 8000, token: 'abc', secure: true,

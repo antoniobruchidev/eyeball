@@ -13,25 +13,37 @@ import {
 import { connect, describeError, getConfig, identityOf, isApiError } from '@/api';
 import { parseConnectLink } from '@/connectLink';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
+import { sameAddress } from '@/servers';
 import { useQueue } from '@/QueueContext';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
 import type { Connection } from '@/types';
 
+/** The one-time pairing code rides the first requests only; what is saved never carries it. */
+function withoutPair(conn: Connection): Connection {
+  const { pair: _pair, ...kept } = conn;
+  return kept;
+}
+
 export default function ConnectScreen() {
   const colors = useColors();
   const { conn } = useQueue();
-  const { add, select, servers } = useServers();
+  const { add, addPending, select, servers } = useServers();
   const params = useLocalSearchParams();
   const { reason, mode } = params as { reason?: string; mode?: string };
   // A scanned QR arrives as eyeball://connect?...; a partial link is just the form.
   const link = useMemo(
     () => parseConnectLink(params),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [params.host, params.port, params.secure, params.token],
+    [params.host, params.port, params.secure, params.token, params.pair],
   );
   const [pending, setPending] = useState<
-    { state: 'checking' } | { state: 'error'; message: string } | { state: 'ask'; conn: Connection; id: string; project: string } | null
+    | { state: 'checking' }
+    | { state: 'error'; message: string }
+    | { state: 'ask'; conn: Connection; id: string; project: string }
+    // Reached, token accepted, but the owner has not let this phone in: it can only be kept and waited on.
+    | { state: 'waiting'; conn: Connection }
+    | null
   >(null);
   // mode=add is a new server: nothing to prefill from the selected one.
   const prefill = mode === 'add' ? null : conn;
@@ -43,6 +55,12 @@ export default function ConnectScreen() {
     reason === 'rejected' ? 'Token rejected — re-enter it' : null,
   );
 
+  // A server already listed keeps its device: a new one would need approving all over again.
+  const withKnownDevice = (c: Connection): Connection => {
+    const device = servers.find((s) => sameAddress(s.conn, c))?.conn.device;
+    return device && !c.device ? { ...c, device } : c;
+  };
+
   useEffect(() => {
     if (!link) {
       setPending(null);
@@ -52,7 +70,7 @@ export default function ConnectScreen() {
     setPending({ state: 'checking' });
     (async () => {
       try {
-        const result = await connect(link);
+        const result = await connect(withKnownDevice(link));
         const identity = identityOf(await getConfig(result.conn));
         if (!live) return;
         setPending(
@@ -61,7 +79,9 @@ export default function ConnectScreen() {
             : { state: 'error', message: 'Update eyeball on the computer: this server does not say which repo it serves' },
         );
       } catch (e) {
-        if (live) setPending({ state: 'error', message: isApiError(e, 'unauthorized') ? 'Token rejected' : describeError(e) });
+        if (!live) return;
+        if (isApiError(e, 'pending') && e.conn) setPending({ state: 'waiting', conn: e.conn });
+        else setPending({ state: 'error', message: isApiError(e, 'unauthorized') ? 'Token rejected' : describeError(e) });
       }
     })();
     return () => {
@@ -83,8 +103,20 @@ export default function ConnectScreen() {
   async function onAdd(ask: { conn: Connection; id: string; project: string }) {
     setBusy(true);
     try {
-      await add({ id: ask.id, project: ask.project, conn: ask.conn });
+      await add({ id: ask.id, project: ask.project, conn: withoutPair(ask.conn) });
       select(ask.id);
+      leave();
+    } catch (e) {
+      setPending({ state: 'error', message: describeError(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onKeepWaiting(conn: Connection) {
+    setBusy(true);
+    try {
+      select(await addPending(withoutPair(conn)));
       leave();
     } catch (e) {
       setPending({ state: 'error', message: describeError(e) });
@@ -102,16 +134,21 @@ export default function ConnectScreen() {
     setBusy(true);
     setError(null);
     try {
-      const result = await connect(parsed.conn);
+      const result = await connect(withKnownDevice(parsed.conn));
       const identity = identityOf(await getConfig(result.conn));
       if (!identity) {
         setError('Update eyeball on the computer: this server does not say which repo it serves');
         return;
       }
-      await add({ ...identity, conn: result.conn });
+      await add({ ...identity, conn: withoutPair(result.conn) });
       select(identity.id);
       leave();
     } catch (e) {
+      if (isApiError(e, 'pending') && e.conn) {
+        // The server cannot say which repo it is until it lets this phone in: keep it as a tab and wait there.
+        await onKeepWaiting(e.conn);
+        return;
+      }
       setError(isApiError(e, 'unauthorized') ? 'Wrong token' : describeError(e));
     } finally {
       setBusy(false);
@@ -127,6 +164,21 @@ export default function ConnectScreen() {
       <ScrollView contentContainerStyle={styles.body}>
         {pending.state === 'checking' && <ActivityIndicator color={colors.text} />}
         {pending.state === 'error' && <Text style={[styles.error, { color: colors.error }]}>{pending.message}</Text>}
+        {pending.state === 'waiting' && (
+          <>
+            <Text style={[styles.question, { color: colors.text }]}>
+              {pending.conn.host}:{pending.conn.port} has not let this phone in yet. Add it and wait for the owner to allow it?
+            </Text>
+            <Pressable
+              onPress={() => onKeepWaiting(pending.conn)}
+              disabled={busy}
+              style={button(busy ? colors.disabled : colors.pass)}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.buttonText, { color: colors.onAccent }]}>Add and wait</Text>
+            </Pressable>
+          </>
+        )}
         {pending.state === 'ask' && (
           <>
             <Text style={[styles.question, { color: colors.text }]}>

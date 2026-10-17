@@ -41,7 +41,11 @@ export function parseConnection(input: ConnectionInput): Parsed {
 /** Shape-check a parsed value; null when it is not a usable Connection. */
 export function validConnection(c: any): Connection | null {
   if (typeof c?.host === 'string' && typeof c?.port === 'number' && typeof c?.token === 'string') {
-    return { host: c.host, port: c.port, token: c.token, ...(typeof c.secure === 'boolean' ? { secure: c.secure } : {}) };
+    return {
+      host: c.host, port: c.port, token: c.token,
+      ...(typeof c.secure === 'boolean' ? { secure: c.secure } : {}),
+      ...(typeof c.device === 'string' && c.device ? { device: c.device } : {}),
+    };
   }
   return null;
 }

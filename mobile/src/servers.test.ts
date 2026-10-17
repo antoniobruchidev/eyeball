@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import {
   loadServers, saveServers, upsertServer, removeServer, adoptIdentity,
-  prefKey, migratePrefs, forgetPrefs, serverKey,
+  prefKey, migratePrefs, forgetPrefs, serverKey, upsertPending,
 } from './servers';
 import { pickKey } from './roles';
 
@@ -41,6 +41,16 @@ describe('loadServers', () => {
       'junk',
     ]);
     expect(await loadServers()).toEqual([{ id: ID_A, project: 'p', conn }]);
+  });
+  it('a stored device survives a load; a non-string one is dropped', async () => {
+    store['eyeball.connections'] = JSON.stringify([
+      { id: ID_A, project: 'p', conn: { ...conn, device: 'sek' } },
+      { id: ID_B, project: 'q', conn: { ...conn, device: 7, pair: 'leak' } },
+    ]);
+    expect(await loadServers()).toEqual([
+      { id: ID_A, project: 'p', conn: { ...conn, device: 'sek' } },
+      { id: ID_B, project: 'q', conn },
+    ]);
   });
   it('round-trips through saveServers', async () => {
     const list = [{ id: ID_A, project: 'p', conn }];
@@ -146,5 +156,16 @@ describe('per-server preferences', () => {
     for (const s of ['rolePick', 'tier', 'speaker']) store[`${prefKey(ID_A)}.${s}`] = 'x';
     await forgetPrefs(ID_A);
     expect(Object.keys(store)).toEqual([]);
+  });
+});
+
+describe('upsertPending', () => {
+  it('adds an id-less entry for an unknown address', () => {
+    expect(upsertPending([], conn)).toEqual([{ id: null, project: null, conn }]);
+  });
+  it('refreshes the connection of the entry at the same address, keeping its identity', () => {
+    const list = [{ id: ID_A, project: 'p', conn }];
+    const next = { ...conn, token: 'new', device: 'd' };
+    expect(upsertPending(list, next)).toEqual([{ id: ID_A, project: 'p', conn: next }]);
   });
 });

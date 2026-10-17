@@ -1,24 +1,29 @@
 import { isApiError } from './api';
 import { serverKey, type Server } from './servers';
 
-export type ServerStatus = 'ok' | 'offline' | 'rejected';
+/** `waiting`: the owner has not yet approved this phone; `denied`: the owner refused it. */
+export type ServerStatus = 'ok' | 'offline' | 'rejected' | 'waiting' | 'denied';
 
 /** What a tab shows: `pending` is the checks awaiting review; `inbox` the undismissed replies and prompts (owner servers only). */
 export interface ServerSummary { status: ServerStatus; pending: number; inbox: number }
 
-export type PollFailure = { ok: false; kind: 'unauthorized' | 'unreachable' | 'other' };
+export type PollFailure = { ok: false; kind: 'unauthorized' | 'unreachable' | 'pending' | 'denied' | 'other' };
 export type PollResult = { ok: true; pending: number } | PollFailure;
 
 export function pollFailure(e: unknown): PollFailure {
   if (isApiError(e, 'unauthorized')) return { ok: false, kind: 'unauthorized' };
+  if (isApiError(e, 'pending')) return { ok: false, kind: 'pending' };
+  if (isApiError(e, 'denied')) return { ok: false, kind: 'denied' };
   if (isApiError(e, 'unreachable')) return { ok: false, kind: 'unreachable' };
   return { ok: false, kind: 'other' };
 }
 
-/** Offline and rejected tabs carry no badge; a server error says nothing new, so what was known stays. */
+/** Offline, rejected, waiting and denied tabs carry no badge; a server error says nothing new, so what was known stays. */
 export function summarize(prev: ServerSummary | undefined, result: PollResult): ServerSummary {
   const inbox = prev?.inbox ?? 0;
   if (result.ok) return { status: 'ok', pending: result.pending, inbox };
+  if (result.kind === 'pending') return { status: 'waiting', pending: 0, inbox };
+  if (result.kind === 'denied') return { status: 'denied', pending: 0, inbox };
   if (result.kind === 'unauthorized') return { status: 'rejected', pending: 0, inbox };
   if (result.kind === 'other' && prev) return prev;
   return { status: 'offline', pending: 0, inbox };

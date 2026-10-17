@@ -1,13 +1,15 @@
-import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem } from './api';
+import { ApiError, fetchReply, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, terminalSocketUrl, terminalTicket, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
 
-function respond(status: number, body: string, url = 'http://10.0.0.2:7317/api/tasks') {
+function respond(status: number, body: string, url = 'http://10.0.0.2:7317/api/tasks', headers: Record<string, string> = {}) {
   return {
     status,
     ok: status >= 200 && status < 300,
     url,
+    headers: { get: (k: string) => headers[k.toLowerCase()] ?? null },
+    clone() { return this; },
     json: async () => JSON.parse(body),
   } as unknown as Response;
 }
@@ -362,5 +364,76 @@ describe('inbox', () => {
     expect(init.method).toBe('POST');
     fetchMock.mockResolvedValueOnce(respond(403, '{"detail":"owner only"}'));
     expect(await kindOf(dismissInboxItem(conn, 'r_1'))).toBe('server');
+  });
+});
+
+describe('device key', () => {
+  afterEach(() => setDeviceListener(null));
+
+  it('sends the device next to the token, and the phone name', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    await listTasks({ ...conn, device: 'sekret' });
+    const headers = fetchMock.mock.calls[0][1].headers;
+    expect(headers.cookie).toBe('eyeball_remote=tok; eyeball_device=sekret');
+    expect(typeof headers['x-eyeball-device-name']).toBe('string');
+  });
+
+  it('sends only the token before a device is known', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(LIST)));
+    await listTasks(conn);
+    expect(fetchMock.mock.calls[0][1].headers.cookie).toBe('eyeball_remote=tok');
+  });
+
+  it('reports a minted device from any response, even a refusal', async () => {
+    const seen: [unknown, string][] = [];
+    setDeviceListener((c, d) => seen.push([c, d]));
+    fetchMock.mockResolvedValueOnce(
+      respond(403, JSON.stringify({ detail: 'device_pending' }), undefined, { 'x-eyeball-device': 'new1' }),
+    );
+    await listTasks(conn).catch(() => {});
+    expect(seen).toEqual([[conn, 'new1']]);
+  });
+
+  it('stays quiet when the device is the one already held', async () => {
+    const seen: string[] = [];
+    setDeviceListener((_c, d) => seen.push(d));
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(LIST), undefined, { 'x-eyeball-device': 'same' }));
+    await listTasks({ ...conn, device: 'same' });
+    expect(seen).toEqual([]);
+  });
+
+  it('maps device_pending and device_denied to their own kinds', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'device_pending' })));
+    expect(await kindOf(listTasks(conn))).toBe('pending');
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'device_denied' })));
+    expect(await kindOf(listTasks(conn))).toBe('denied');
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'nope' })));
+    expect(await kindOf(listTasks(conn))).toBe('server');
+  });
+
+  it('sends the pairing code when the connection carries one', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({})));
+    await getConfig({ ...conn, pair: 'code1' });
+    expect(fetchMock.mock.calls[0][1].headers['x-eyeball-pair']).toBe('code1');
+  });
+
+  it('connect keeps the minted device for the requests after /login', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(303, '', 'http://10.0.0.2:7317/login'))
+      .mockResolvedValueOnce(respond(200, JSON.stringify(LIST), undefined, { 'x-eyeball-device': 'mint' }));
+    const out = await connect({ ...conn, pair: 'c' });
+    expect(fetchMock.mock.calls[1][1].headers['x-eyeball-pair']).toBe('c');
+    expect(out.conn).toEqual({ ...conn, pair: 'c', device: 'mint' });
+  });
+
+  it('connect to a server that has not approved the phone fails as pending, carrying the connection to save', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(303, '', 'http://10.0.0.2:7317/login'))
+      .mockResolvedValueOnce(
+        respond(403, JSON.stringify({ detail: 'device_pending' }), undefined, { 'x-eyeball-device': 'mint' }),
+      );
+    const err = await connect(conn).catch((e) => e);
+    expect(isApiError(err, 'pending')).toBe(true);
+    expect(err.conn).toEqual({ ...conn, device: 'mint' });
   });
 });

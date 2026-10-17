@@ -11,6 +11,17 @@ const list: Server[] = [
 ];
 
 describe('summarize', () => {
+  it('a pending device is waiting, without a badge', () => {
+    const prev = { status: 'ok' as const, pending: 4, inbox: 2 };
+    expect(summarize(prev, { ok: false, kind: 'pending' })).toEqual({ status: 'waiting', pending: 0, inbox: 2 });
+  });
+  it('a denied device is denied, without a badge', () => {
+    expect(summarize(undefined, { ok: false, kind: 'denied' })).toEqual({ status: 'denied', pending: 0, inbox: 0 });
+  });
+  it('pollFailure tells pending and denied apart', () => {
+    expect(pollFailure(new ApiError('pending', 'x'))).toEqual({ ok: false, kind: 'pending' });
+    expect(pollFailure(new ApiError('denied', 'x'))).toEqual({ ok: false, kind: 'denied' });
+  });
   it('a successful poll is ok with its count', () => {
     expect(summarize(undefined, { ok: true, pending: 3 })).toEqual({ status: 'ok', pending: 3, inbox: 0 });
   });

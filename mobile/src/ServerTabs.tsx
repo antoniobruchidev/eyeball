@@ -27,6 +27,8 @@ export function ServerTabs() {
         const summary = summaries[key];
         const offline = summary?.status === 'offline';
         const rejected = summary?.status === 'rejected';
+        const awaiting = summary?.status === 'waiting';
+        const denied = summary?.status === 'denied';
         const badge = summary?.status === 'ok' ? summary.pending + summary.inbox : 0;
         return (
           <Pressable
@@ -35,7 +37,7 @@ export function ServerTabs() {
             onLongPress={() => confirmRemove(key, label)}
             accessibilityRole="tab"
             accessibilityState={{ selected: on }}
-            accessibilityHint={offline ? 'offline' : rejected ? 'token rejected' : undefined}
+            accessibilityHint={offline ? 'offline' : rejected ? 'token rejected' : awaiting ? 'waiting for approval' : denied ? 'not allowed' : undefined}
             style={[
               styles.tab,
               { borderColor: on ? colors.text : colors.border, backgroundColor: on ? colors.card : 'transparent' },
@@ -49,6 +51,8 @@ export function ServerTabs() {
               )}
             </View>
             {rejected && <Text style={[styles.note, { color: colors.error }]}>token rejected</Text>}
+            {awaiting && <Text style={[styles.note, { color: colors.muted }]}>Waiting for approval</Text>}
+            {denied && <Text style={[styles.note, { color: colors.error }]}>Not allowed</Text>}
           </Pressable>
         );
       })}

@@ -15,9 +15,10 @@ import { useColors } from '@/theme';
 
 export default function QueueScreen() {
   const colors = useColors();
-  const { conn, list, error, rejected, role, roles, refresh, terminalFlags, agentSessions } = useQueue();
+  const { conn, list, error, rejected, access, role, roles, refresh, terminalFlags, agentSessions } = useQueue();
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
-  const serverId = useServers().selected?.id ?? null;
+  const { selected: server } = useServers();
+  const serverId = server?.id ?? null;
   const [pulling, setPulling] = useState(false);
   const { width } = useWindowDimensions();
   const split = isSplit(width);
@@ -125,7 +126,16 @@ export default function QueueScreen() {
     </View>
   );
 
-  const queue = rejected ? refused : (
+  // The server knows this phone but the owner has not (or will not) let it in; the 5 s poll flips this to the queue.
+  const gated = (
+    <Text style={[styles.empty, { color: access === 'denied' ? colors.error : colors.muted }]}>
+      {access === 'denied'
+        ? `This phone is not allowed on ${server?.project ?? conn.host}.`
+        : 'Waiting for the owner to let this phone in.'}
+    </Text>
+  );
+
+  const queue = access ? gated : rejected ? refused : (
       <FlatList
         data={tasks}
         keyExtractor={(t) => String(t.id)}
@@ -187,7 +197,7 @@ export default function QueueScreen() {
       <View style={styles.split}>
         <View style={[styles.splitList, { borderColor: colors.border }]}><ServerTabs />{picker}{queue}</View>
         <View style={styles.splitPane}>
-          {shown === null || rejected ? (
+          {access ? null : shown === null || rejected ? (
             <Text style={[styles.empty, { color: colors.muted }]}>All caught up.</Text>
           ) : (
             <CheckPane

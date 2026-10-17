@@ -1,11 +1,11 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { getConfig, identityOf, listInbox, listTasks, registerPush, roleOf, unregisterPush } from './api';
+import { getConfig, identityOf, listInbox, listTasks, registerPush, roleOf, setDeviceListener, unregisterPush } from './api';
 import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
 import { isCurrent, needsConfig, pollFailure, summarize, withInbox, type PollResult, type ServerSummary } from './serverStatus';
 import {
-  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertServer,
+  adoptIdentity, forgetPrefs, loadServers, migratePrefs, removeServer, sameAddress, saveServers, serverKey, upsertPending, upsertServer,
   type Server,
 } from './servers';
 import type { Connection, Role } from './types';
@@ -20,6 +20,8 @@ interface ServersState {
   roles: Record<string, Role>;
   select(key: string): void;
   add(s: Server & { id: string }): Promise<void>;
+  /** A server that has not approved this phone yet: kept as a host:port tab until it can say who it is. Returns the tab's key. */
+  addPending(conn: Connection): Promise<string>;
   remove(key: string): Promise<void>;
   /** The selected server's own poll, from QueueProvider; dropped unless `conn` is still a listed server's. */
   report(conn: Connection, result: PollResult): void;
@@ -83,6 +85,21 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       setReady(true);
     });
   }, []);
+
+  // A server mints this phone's device secret on first contact. It is saved the
+  // moment any response carries it, before the next poll reads the list again.
+  useEffect(() => {
+    setDeviceListener((conn, secret) => {
+      const entry = listRef.current.find((s) => s.conn === conn)
+        ?? listRef.current.find((s) => sameAddress(s.conn, conn));
+      if (!entry || entry.conn.device === secret) return;
+      // Two requests sent before the first answer each mint a device; the first
+      // saved one is kept, so the other is never used (the owner can forget it).
+      if (conn.device === undefined && entry.conn.device !== undefined) return;
+      void commit(listRef.current.map((s) => (s === entry ? { ...s, conn: { ...s.conn, device: secret } } : s)));
+    });
+    return () => setDeviceListener(null);
+  }, [commit]);
 
   const selected = useMemo(
     () => servers.find((s) => serverKey(s) === selectedKey) ?? servers[0] ?? null,
@@ -208,6 +225,16 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     await commit(upsertServer(listRef.current, s));
   }, [commit, setRole]);
 
+  const addPending = useCallback(async (conn: Connection) => {
+    generation.current += 1;
+    const next = upsertPending(listRef.current, conn);
+    const entry = next.find((e) => sameAddress(e.conn, conn))!;
+    setSummaries((prev) => without(prev, serverKey(entry)));
+    configRead.current.delete(serverKey(entry));
+    await commit(next);
+    return serverKey(entry);
+  }, [commit]);
+
   const remove = useCallback(async (key: string) => {
     const removed = listRef.current.find((s) => serverKey(s) === key);
     if (!removed) return;
@@ -225,8 +252,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   }, [commit, setRole]);
 
   const value = useMemo(
-    () => ({ ready, servers, selected, summaries, roles, select, add, remove, report, identify }),
-    [ready, servers, selected, summaries, roles, select, add, remove, report, identify],
+    () => ({ ready, servers, selected, summaries, roles, select, add, addPending, remove, report, identify }),
+    [ready, servers, selected, summaries, roles, select, add, addPending, remove, report, identify],
   );
 
   return <ServersContext.Provider value={value}>{children}</ServersContext.Provider>;
