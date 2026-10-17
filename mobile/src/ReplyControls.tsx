@@ -1,7 +1,9 @@
 import * as Clipboard from 'expo-clipboard';
 import type { Dispatch } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { ReplySegment } from './api';
 import { isBlock, utteranceFor, type PlayerEvent, type PlayerState } from './replyPlayer';
+import { parseTable } from './table';
 import { useColors } from './theme';
 
 /** The reply being played: its current segment (a code block or table shown
@@ -17,7 +19,10 @@ export function ReplyControls({ state, dispatch }: { state: PlayerState; dispatc
         <>
           <Text style={[styles.label, { color: colors.muted }]}>{utteranceFor(current)}</Text>
           <ScrollView style={[styles.block, { backgroundColor: colors.card }]}>
-            <Text selectable style={[styles.code, { color: colors.text }]}>{current.text}</Text>
+            {/* Sideways scroll: code keeps its lines and a table its columns instead of wrapping. */}
+            <ScrollView horizontal>
+              <BlockBody segment={current} />
+            </ScrollView>
           </ScrollView>
           <View style={styles.row}>
             <Pressable onPress={() => Clipboard.setStringAsync(current.text).catch(() => {})} style={styles.button}>
@@ -40,7 +45,33 @@ export function ReplyControls({ state, dispatch }: { state: PlayerState; dispatc
   );
 }
 
+/** A code block as monospace lines; a table as a grid, or its raw text when it does not parse. */
+function BlockBody({ segment }: { segment: ReplySegment }) {
+  const colors = useColors();
+  const table = segment.kind === 'table' ? parseTable(segment.text) : null;
+  if (!table) {
+    return <Text selectable style={[styles.code, { color: colors.text }]}>{segment.text}</Text>;
+  }
+  // Column by column, so every cell in a column shares its widest cell's width.
+  return (
+    <View style={styles.table}>
+      {table.header.map((head, col) => (
+        <View key={col} style={[styles.column, col > 0 && { borderLeftWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]}>
+          <Text style={[styles.cell, styles.head, { color: colors.text, textAlign: table.align[col], borderColor: colors.border }]}>{head}</Text>
+          {table.rows.map((row, r) => (
+            <Text key={r} selectable style={[styles.cell, { color: colors.text, textAlign: table.align[col] }]}>{row[col]}</Text>
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  table: { flexDirection: 'row' },
+  column: { flexDirection: 'column' },
+  cell: { fontSize: 13, lineHeight: 18, paddingHorizontal: 8, paddingVertical: 4 },
+  head: { fontWeight: '600', borderBottomWidth: StyleSheet.hairlineWidth },
   label: { fontSize: 13 },
   block: { maxHeight: 220, borderRadius: 6, padding: 8 },
   code: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 12 },
