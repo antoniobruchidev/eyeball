@@ -363,6 +363,41 @@ def _two_free_ports():
     return ports
 
 
+def _free_run(*offsets):
+    """A base port where base+offset is free for every offset, with each of
+    those ports bound and held so nothing else takes one meanwhile.
+
+    Returns (base, sockets); close the sockets just before the call under
+    test. Picking `base` alone and assuming its neighbours are free is what
+    made the ladder tests flaky on a busy machine.
+    """
+    span = max(offsets)
+    for _ in range(200):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        base = probe.getsockname()[1]
+        probe.close()
+        if base + span > 65535:
+            continue
+        held = []
+        try:
+            for offset in offsets:
+                s = socket.socket()
+                held.append(s)
+                s.bind(("127.0.0.1", base + offset))
+        except OSError:
+            for s in held:
+                s.close()
+            continue
+        return base, held
+    raise RuntimeError("no free run of ports found")
+
+
+def _release(sockets):
+    for s in sockets:
+        s.close()
+
+
 def _dashboard_request(method, url):
     from eyeball import api as api_mod
 
@@ -586,10 +621,12 @@ def test_the_configured_pair_is_used_when_it_is_free():
 
 
 def test_an_occupied_pair_falls_back_to_the_first_rung(monkeypatch):
+    # Reserved first, so the pair below cannot land inside the run.
+    base, reserved = _free_run(0, 1)
     dashboard, preview = _two_free_ports()
-    base, _ = _two_free_ports()
     monkeypatch.setattr(cli, "FALLBACK_BASE", base)
     held = _occupy(dashboard)
+    _release(reserved)
     try:
         assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=False) == (
             base, base + 1
@@ -605,10 +642,12 @@ def test_a_rung_is_taken_as_a_pair(monkeypatch):
     builds preview URLs from that relationship — a rung where only half is
     free would break it.
     """
+    # Reserved first, so the pair below cannot land inside the run.
+    base, reserved = _free_run(0, 1, 10, 11)
     dashboard, preview = _two_free_ports()
-    base, _ = _two_free_ports()
     monkeypatch.setattr(cli, "FALLBACK_BASE", base)
     monkeypatch.setattr(cli, "FALLBACK_STEP", 10)
+    _release(reserved)
     busy = [_occupy(dashboard), _occupy(base + 1)]
     try:
         assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=False) == (
