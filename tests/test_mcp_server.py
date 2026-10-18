@@ -469,9 +469,12 @@ def test_switching_roles_to_duties_is_refused_while_open_tasks_have_a_role(tools
     impls, project = tools
     _declare(project, ["admin"])
     tid = _make(impls, project, role="admin")["id"]
-    with pytest.raises(ValidationError, match=rf"role 'admin'.*#{tid}"):
+    with pytest.raises(
+        ValidationError, match=rf"role 'admin'.*#{tid}.*update_eyeball"
+    ) as err:
         _declare_dims(project, tiers=[], duties={"browse": None})
-    impls["archive_eyeball"](project, tid, "gone")
+    assert "archive" not in str(err.value)
+    impls["update_eyeball"](project, tid, role="")
     out = _declare_dims(project, tiers=[], duties={"browse": None})
     assert out["roles"] == [] and out["duties"] == {"browse": None}
 
@@ -482,6 +485,28 @@ def test_switching_duties_to_roles_is_refused_while_open_tasks_have_duties(tools
     tid = _make(impls, project, duties=["browse"])["id"]
     with pytest.raises(ValidationError, match=rf"duty 'browse'.*#{tid}"):
         _declare_dims(project, tiers=[], roles=["admin"])
+
+
+def test_declaring_only_duties_keeps_the_tiers(tools):
+    _, project = tools
+    _declare_dims(project, tiers=TIERS, duties=DUTIES)
+    more = {**DUTIES, "audit": "pro"}
+    out = _declare_dims(project, duties=more)
+    assert out["tiers"] == TIERS and out["duties"] == more
+
+
+def test_omitting_tiers_keeps_them_for_roles_too(tools):
+    _, project = tools
+    _declare_dims(project, tiers=TIERS)
+    out = _declare_dims(project, roles=["admin"])
+    assert out["tiers"] == TIERS and out["roles"] == ["admin"]
+
+
+def test_omitting_duties_keeps_them(tools):
+    _, project = tools
+    _declare_dims(project, tiers=TIERS, duties=DUTIES)
+    out = _declare_dims(project, tiers=TIERS + ["ultra"])
+    assert out["duties"] == DUTIES and out["tiers"] == TIERS + ["ultra"]
 
 
 def test_declare_validates_through_config(tools):

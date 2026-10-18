@@ -85,7 +85,7 @@ describe('groupQueue', () => {
       [task({ role: 'zed' }), task({ role: 'staff' }), task({ role: 'admin' }), task({ role: null })],
       roles,
     )
-    expect(r[0].groups.map(w => w.label)).toEqual(['Anyone', 'admin', 'staff', 'zed (undeclared)'])
+    expect(r[0].groups.map(w => w.label)).toEqual(['admin', 'staff', 'Anyone', 'zed (undeclared)'])
   })
 
   it('leaves the who-group headerless when no roles or duties are declared', () => {

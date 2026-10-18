@@ -159,11 +159,20 @@ extra, pro, max; duties classes from free, coaching from pro?") and write it
 only after they agree, with `declare_eyeball_dimensions(tiers, roles?,
 duties?)`: `tiers` lowest first, `roles` a list of names, or `duties` a map
 from duty name to the lowest tier that has it (`null` only when there are no
-tiers). It refuses to drop a tier, role or duty that open tasks still use,
-and naming roles when duties are declared (or the reverse) is a switch, held
-to the same rule. You can declare again later for a new duty or tier. The
-tools do not let you change eyeball's database; the declaration is all that
-varies per repo.
+tiers). Each dimension you pass replaces the whole list or map, and one you
+leave out is kept; so read `.eyeball/config.json` first and pass complete
+lists, because a value you leave out is dropped even when only verified
+tasks use it. It refuses to drop a tier, role or duty that open tasks still
+use. You can declare again later for a new duty or tier, passing the old
+ones too. The tools do not let you change eyeball's database; the
+declaration is all that varies per repo.
+
+**Switching roles to duties (or back).** Naming duties when roles are
+declared replaces the roles, and the reverse. It is refused while open
+tasks use what would go, and those checks still apply, so do not archive
+them. Instead: (1) clear each open task's role with
+`update_eyeball(task_id, role="")`; (2) declare the duties; (3) set duties
+(and tier) on each with `update_eyeball`.
 
 **File against it.**
 
@@ -198,8 +207,9 @@ with no duties (book a class) and one with `duties=["classes"]`
 
 **Re-file old paid tasks.** Tasks filed before this update may carry the old
 `paid` flag, shown as tier `paid`. When this repo declares tiers of its
-own, find them with `list_eyeballs(tier="paid")` and move each to the right
-tier with `update_eyeball(id, tier=...)`. Status is untouched. Where the
+own, find the open ones with `list_eyeballs(tier="paid")` and the verified
+ones with `list_eyeballs(tier="paid", status="passed")`, and move each to
+the right tier with `update_eyeball(id, tier=...)`. Status is untouched. Where the
 check applies to several tiers, file the extra tasks.
 
 ### Probe tasks

@@ -76,7 +76,8 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 
 Eyeball sits on any repo, so the repo describes how its checks vary. The
 agent proposes, you agree, and it writes the declaration to
-`.eyeball/config.json` with `declare_eyeball_dimensions`. It never touches
+`.eyeball/config.json` with `declare_eyeball_dimensions` (each list or map it
+is given replaces the whole one, so the agent reads the file first). It never touches
 eyeball's database; tasks are stored against the description.
 
 Plain roles, as before:

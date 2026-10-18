@@ -308,13 +308,15 @@ def update_eyeball(start: Path, task_id: int, **fields) -> dict:
 
 def declare_eyeball_dimensions(
     start: Path,
-    tiers: list[str],
+    tiers: list[str] | None = None,
     roles: list[str] | None = None,
     duties: dict[str, str | None] | None = None,
 ) -> dict:
     eyeball_dir = config.require_dir(start)
     current = config.load(eyeball_dir)
-    new_tiers = config.normalize_tiers(tiers)
+    new_tiers = (
+        config.normalize_tiers(tiers) if tiers is not None else current["tiers"]
+    )
     new_roles = (
         config.normalize_roles(roles) if roles is not None else current["roles"]
     )
@@ -323,7 +325,9 @@ def declare_eyeball_dimensions(
         if duties is not None
         else current["duties"]
     )
-    values: dict = {"tiers": new_tiers}
+    values: dict = {}
+    if tiers is not None:
+        values["tiers"] = new_tiers
     # Declaring one of roles/duties replaces the other: a switch.
     if roles is not None:
         values["roles"] = new_roles
@@ -364,7 +368,11 @@ def declare_eyeball_dimensions(
             refs = ", ".join(f"#{i}" for i in sorted(ids))
             raise ValidationError(
                 f"{kind} {name!r} is still used by open tasks {refs} — "
-                "archive or edit them first"
+                "re-file them first with update_eyeball: clear a role with "
+                'role="", or set another tier, role or duties. To switch '
+                "roles to duties, clear each open task's role, declare the "
+                "duties, then set duties on each. Archive only tasks that "
+                "no longer apply"
             )
     saved = config.save(eyeball_dir, values)
     return {k: saved[k] for k in ("tiers", "roles", "duties")}
@@ -542,11 +550,15 @@ def build_server(start: Path) -> FastMCP:
 
     @mcp.tool(name="declare_eyeball_dimensions")
     def declare_eyeball_dimensions_tool(
-        tiers: list[str],
+        tiers: list[str] | None = None,
         roles: list[str] | None = None,
         duties: dict[str, str | None] | None = None,
     ) -> dict:
         """Declare the project's tiers and who signs in, once the human agrees.
+
+        Every argument you pass replaces that WHOLE list or map; one you
+        leave out is kept as declared. Read .eyeball/config.json first and
+        pass complete lists, or you drop values that verified tasks use.
 
         tiers: the subscription levels, lowest first (empty for none).
         roles: the app roles to file tasks under. Passing roles replaces

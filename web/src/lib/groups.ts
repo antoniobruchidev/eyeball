@@ -47,12 +47,13 @@ function whoOf(task: Task, decl: Declaration): Ranked {
   }
   if (task.role) {
     const i = rolesKind ? decl.roles.indexOf(task.role) : -1
-    if (i >= 0) return { rank: 1, order: i, label: task.role, key: task.role }
+    if (i >= 0) return { rank: 0, order: i, label: task.role, key: task.role }
     return { rank: 2, order: 0, label: task.role + UNDECLARED, key: task.role }
   }
   // Nothing to tell "anyone" apart from, so the heading would only repeat itself.
   const label = dutiesKind ? 'Anyone in the workplace' : rolesKind ? 'Anyone' : ''
-  return { rank: 0, order: 0, label, key: '*' }
+  // Duties repos put Anyone first; roles repos list it after the declared roles.
+  return { rank: rolesKind ? 1 : 0, order: rolesKind ? Number.MAX_SAFE_INTEGER : 0, label, key: '*' }
 }
 
 function compareWho(a: Ranked, b: Ranked): number {
