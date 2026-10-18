@@ -194,3 +194,100 @@ def test_project_name_is_the_repo_folder_unless_configured(tmp_path):
     assert config.project_name(d) == "Demo API"
     (d / "config.json").write_text('{"project": "  "}')
     assert config.project_name(d) == "myrepo"
+
+
+# --- tiers and duties -------------------------------------------------------
+
+def test_tiers_and_duties_round_trip(tmp_path):
+    declared = {
+        "tiers": ["free", "extra", "pro", "max"],
+        "duties": {"classes": "free", "coaching": "pro", "analytics": "max"},
+    }
+    config.save(tmp_path, declared)
+    loaded = config.load(tmp_path)
+    assert loaded["tiers"] == declared["tiers"]
+    assert loaded["duties"] == declared["duties"]
+
+
+def test_tiers_and_duties_default_to_empty(tmp_path):
+    loaded = config.load(tmp_path)
+    assert loaded["tiers"] == []
+    assert loaded["duties"] == {}
+
+
+def test_duty_tier_must_be_declared(tmp_path):
+    with pytest.raises(ValidationError, match="gold"):
+        config.save(tmp_path, {"duties": {"coaching": "gold"}, "tiers": ["free", "pro"]})
+
+
+def test_duties_without_tiers_take_null(tmp_path):
+    config.save(tmp_path, {"duties": {"bookings": None}})
+    assert config.load(tmp_path)["duties"] == {"bookings": None}
+    with pytest.raises(ValidationError):
+        config.save(tmp_path, {"duties": {"bookings": "pro"}})
+
+
+def test_roles_and_duties_are_exclusive(tmp_path):
+    with pytest.raises(ValidationError, match="declare roles or duties, not both"):
+        config.save(tmp_path, {"roles": ["admin"], "duties": {"bookings": None}})
+
+
+def test_bad_duty_tier_switches_dimensions_off(tmp_path, caplog):
+    import logging
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"tiers": ["free"], "duties": {"coaching": "prro"}})
+    )
+    with caplog.at_level(logging.WARNING, logger="eyeball.config"):
+        loaded = config.load(tmp_path)
+    assert loaded["tiers"] == ["free"]
+    assert loaded["duties"] == {}
+    assert "duties" in caplog.text
+
+
+def test_save_without_tiers_or_duties_keeps_a_hand_edit(tmp_path):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"tiers": ["free"], "duties": {"coaching": "prro"}})
+    )
+    config.save(tmp_path, {"buzz": False})
+    stored = json.loads((tmp_path / "config.json").read_text())
+    assert stored["tiers"] == ["free"]
+    assert stored["duties"] == {"coaching": "prro"}
+
+
+def test_saving_duties_keeps_the_tiers_on_disk(tmp_path):
+    config.save(tmp_path, {"tiers": ["free", "pro"]})
+    config.save(tmp_path, {"duties": {"coaching": "pro"}})
+    assert config.load(tmp_path)["duties"] == {"coaching": "pro"}
+
+
+@pytest.mark.parametrize("key", ["tiers", "duties"])
+@pytest.mark.parametrize(
+    "names, message",
+    [
+        ([" "], "empty"),
+        (["x" * 33], "longer than 32"),
+        (["Pro", "pro"], "twice"),
+    ],
+)
+def test_tier_and_duty_names_follow_the_role_rules(tmp_path, key, names, message):
+    value = names if key == "tiers" else dict.fromkeys(names)
+    if message == "twice" and key == "duties":
+        value = {"Pro": None, "pro": None}  # a dict cannot repeat an exact key
+    with pytest.raises(ValidationError, match=message):
+        config.save(tmp_path, {key: value})
+
+
+@pytest.mark.parametrize(
+    "key, value", [("tiers", ["a", 3]), ("tiers", "a"), ("duties", ["a"]), ("duties", {3: None})]
+)
+def test_tiers_and_duties_must_have_the_right_shape(tmp_path, key, value):
+    with pytest.raises(ValidationError):
+        config.save(tmp_path, {key: value})
+
+
+@pytest.mark.parametrize("key", ["tiers", "duties"])
+def test_tier_and_duty_names_are_trimmed(tmp_path, key):
+    value = [" a ", "b"] if key == "tiers" else {" a ": None, "b": None}
+    saved = config.save(tmp_path, {key: value})[key]
+    assert list(saved) == ["a", "b"]

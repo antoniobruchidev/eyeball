@@ -16,6 +16,8 @@ DEFAULTS = {
     "port": 7317,
     "preview_port": 7318,
     "roles": [],
+    "tiers": [],
+    "duties": {},
     "buzz": True,
 }
 
@@ -135,7 +137,27 @@ def load_server(eyeball_dir: Path) -> dict:
     return {"voice": voice, "tls_cert": stored.get("tls_cert"), "tls_key": stored.get("tls_key")}
 
 
-ROLE_MAX = 32
+NAME_MAX = 32
+ROLE_MAX = NAME_MAX
+
+
+def _clean_names(names: list, what: str) -> list[str]:
+    """Trim `names`, refusing empty, over-long and case-insensitive repeats."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in names:
+        name = raw.strip()
+        if not name:
+            raise ValidationError(f"{what}s must not contain an empty name")
+        if len(name) > NAME_MAX:
+            raise ValidationError(
+                f"{what} {name!r} is longer than {NAME_MAX} characters"
+            )
+        if name.casefold() in seen:
+            raise ValidationError(f"{what} {name!r} is declared twice")
+        seen.add(name.casefold())
+        cleaned.append(name)
+    return cleaned
 
 
 def normalize_roles(value: object) -> list[str]:
@@ -146,21 +168,37 @@ def normalize_roles(value: object) -> list[str]:
     """
     if not isinstance(value, list) or not all(isinstance(r, str) for r in value):
         raise ValidationError("roles must be a list of strings")
-    roles: list[str] = []
-    seen: set[str] = set()
-    for raw in value:
-        role = raw.strip()
-        if not role:
-            raise ValidationError("roles must not contain an empty name")
-        if len(role) > ROLE_MAX:
+    return _clean_names(value, "role")
+
+
+def normalize_tiers(value: object) -> list[str]:
+    """The repo's tiers, lowest first, under the same name rules as roles."""
+    if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
+        raise ValidationError("tiers must be a list of strings")
+    return _clean_names(value, "tier")
+
+
+def normalize_duties(value: object, tiers: list[str]) -> dict[str, str | None]:
+    """Duty name -> the lowest tier that has it, or None when it has no tier.
+
+    A named tier must be one of `tiers` (exact, after trimming), so a typo
+    cannot silently put a duty out of everyone's reach.
+    """
+    if not isinstance(value, dict) or not all(isinstance(d, str) for d in value):
+        raise ValidationError("duties must be an object keyed by duty name")
+    names = _clean_names(list(value), "duty")
+    duties: dict[str, str | None] = {}
+    for name, raw in zip(names, value.values()):
+        if raw is None:
+            duties[name] = None
+            continue
+        tier = raw.strip() if isinstance(raw, str) else None
+        if tier not in tiers:
             raise ValidationError(
-                f"role {role!r} is longer than {ROLE_MAX} characters"
+                f"duty {name!r} names tier {raw!r}, which is not a declared tier"
             )
-        if role.casefold() in seen:
-            raise ValidationError(f"role {role!r} is declared twice")
-        seen.add(role.casefold())
-        roles.append(role)
-    return roles
+        duties[name] = tier
+    return duties
 
 
 def load(eyeball_dir: Path) -> dict:
@@ -186,6 +224,24 @@ def load(eyeball_dir: Path) -> dict:
             path,
         )
         values["roles"] = []
+    try:
+        values["tiers"] = normalize_tiers(values["tiers"])
+    except ValidationError:
+        log.warning(
+            "ignoring malformed %s \"tiers\" — tiers are switched off until "
+            "it is fixed",
+            path,
+        )
+        values["tiers"] = []
+    try:
+        values["duties"] = normalize_duties(values["duties"], values["tiers"])
+    except ValidationError:
+        log.warning(
+            "ignoring malformed %s \"duties\" — duties are switched off until "
+            "it is fixed",
+            path,
+        )
+        values["duties"] = {}
     return values
 
 
@@ -206,21 +262,27 @@ def save(eyeball_dir: Path, values: dict) -> dict:
         values = {**values, "roles": normalize_roles(values["roles"])}
 
     merged = load(eyeball_dir)
-    if "roles" not in values:
-        # Keep what is on disk, even malformed: load() normalised it to [] and
-        # writing that back would silently destroy a hand edit.
-        try:
-            stored = json.loads(_config_path(eyeball_dir).read_text())
-        except (json.JSONDecodeError, OSError):
-            stored = None
-        if isinstance(stored, dict) and "roles" in stored:
-            merged["roles"] = stored["roles"]
+    # Keep what is on disk for a key not being written, even malformed:
+    # load() normalised it away and writing that back would silently destroy
+    # a hand edit.
+    on_disk = _stored(eyeball_dir)
+    for key in ("roles", "tiers", "duties"):
+        if key not in values and key in on_disk:
+            merged[key] = on_disk[key]
+    if "tiers" in values:
+        values = {**values, "tiers": normalize_tiers(values["tiers"])}
+    if "duties" in values:
+        tiers = values["tiers"] if "tiers" in values else merged["tiers"]
+        if not isinstance(tiers, list) or not all(isinstance(t, str) for t in tiers):
+            tiers = []
+        values = {**values, "duties": normalize_duties(values["duties"], tiers)}
     merged.update(values)
+    if merged["roles"] and merged["duties"]:
+        raise ValidationError("declare roles or duties, not both")
     if "base_url" in merged:
         merged["base_url"] = str(merged["base_url"]).rstrip("/")
     # load() never returns the server-only keys, so without this a dashboard
     # save would silently erase a hand-written voice or TLS block.
-    on_disk = _stored(eyeball_dir)
     for key in SERVER_KEYS:
         if key in on_disk:
             merged[key] = on_disk[key]
