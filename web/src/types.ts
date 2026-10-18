@@ -34,6 +34,10 @@ export interface Task {
   role?: string | null
   /** "probe" steps around the UI to check a backend gate; absent from older servers (a check). */
   kind?: 'check' | 'probe'
+  /** The plan tier this check applies to; null is "any tier". Absent from older servers. */
+  tier?: string | null
+  /** The duties (sorted, unique) of the employee this check is judged as; null is "anyone". Absent from older servers. */
+  duties?: string[] | null
   /** True when the check concerns a paid tier of the app. Absent from older servers: treat as free. */
   paid?: boolean
   /** True when the owner shared this task with testers. Absent from older servers: not shared. */
@@ -111,6 +115,10 @@ export interface Config {
   role?: 'owner' | 'tester' | 'probe'
   /** The app roles the project declares; absent from older servers. */
   roles?: string[]
+  /** The plan tiers the project declares, lowest first; absent from older servers. */
+  tiers?: string[]
+  /** Declared duties mapped to the lowest tier that has them; absent from older servers. */
+  duties?: Record<string, string | null>
   /** Phone notifications and the inbox are on (default); absent from older servers. */
   buzz?: boolean
 }
