@@ -1,6 +1,6 @@
 # Repo-shaped queue: tiers, who, and route chips
 
-Status: approved for planning pending owner review, 2026-10-18.
+Status: ready for owner review, 2026-10-18.
 
 ## Intent
 
