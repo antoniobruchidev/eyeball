@@ -14,7 +14,11 @@ export interface Task {
   priority: Priority;
   /** The app role this check is judged as; null or absent is "any role". */
   role?: string | null;
-  /** True when the check concerns a paid tier; absent counts as free. */
+  /** The workplace tier this check applies to; null or absent is "any tier". */
+  tier?: string | null;
+  /** The duties (sorted) of the employee this check is judged as; null or absent is "anyone". */
+  duties?: string[] | null;
+  /** Legacy flag from before tiers were declared; the grouping reads `tier`. */
   paid?: boolean;
   /** "probe" checks a backend gate from a computer's dev console; absent counts as a check. */
   kind?: 'check' | 'probe';

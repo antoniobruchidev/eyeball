@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
+import type { Declaration } from './groups';
 import type { Connection, Counts, Role, RoomPage, Task, Verdict } from './types';
 
 export const TIMEOUT_MS = 5000;
@@ -321,6 +322,17 @@ export function appUrlOf(config: unknown): string {
 export function rolesOf(config: unknown): string[] {
   const roles = (config as { roles?: unknown } | null)?.roles;
   return Array.isArray(roles) ? roles.filter((r): r is string => typeof r === 'string') : [];
+}
+
+/** What the repo declared: tiers lowest first, then roles or duties; an older server sends none. */
+export function declarationOf(config: unknown): Declaration {
+  const c = (config ?? {}) as { tiers?: unknown; duties?: unknown };
+  const duties: Record<string, string | null> = {};
+  if (c.duties && typeof c.duties === 'object' && !Array.isArray(c.duties)) {
+    for (const [name, tier] of Object.entries(c.duties)) duties[name] = typeof tier === 'string' ? tier : null;
+  }
+  const tiers = Array.isArray(c.tiers) ? c.tiers.filter((r): r is string => typeof r === 'string') : [];
+  return { tiers, roles: rolesOf(config), duties };
 }
 
 async function login(conn: Connection): Promise<{ conn: Connection; list: TaskList }> {

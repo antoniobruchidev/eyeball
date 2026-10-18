@@ -1,6 +1,7 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { describeError, appUrlOf, getConfig, isApiError, listTasks, roleOf, rolesOf, type TaskList } from './api';
+import { describeError, appUrlOf, getConfig, isApiError, listTasks, declarationOf, roleOf, type TaskList } from './api';
+import type { Declaration } from './groups';
 import { startPolling } from './polling';
 import { pollFailure } from './serverStatus';
 import { useServers } from './ServersContext';
@@ -15,12 +16,15 @@ interface QueueState {
   /** The owner has not approved this phone yet, or has refused it; null while the server lets it in. */
   access: 'pending' | 'denied' | null;
   role: Role;
-  roles: string[];
+  /** The tiers, roles and duties the repo declared. */
+  declaration: Declaration;
   /** The project's base_url, for opening a task's route. */
   appUrl: string;
   refresh: () => Promise<void>;
   markRejected: () => void;
 }
+
+const NO_DECLARATION: Declaration = { tiers: [], roles: [], duties: {} };
 
 const POLL_MS = 5000;
 
@@ -35,7 +39,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [rejected, setRejected] = useState(false);
   const [access, setAccess] = useState<'pending' | 'denied' | null>(null);
   const [role, setRole] = useState<Role>('owner');
-  const [roles, setRoles] = useState<string[]>([]);
+  const [declaration, setDeclaration] = useState<Declaration>(NO_DECLARATION);
   const [appUrl, setAppUrl] = useState('');
   // Updated during render, so a reply landing after a tab switch already sees the new connection.
   const current = useRef<Connection | null>(conn);
@@ -83,12 +87,12 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   }, [conn, refresh]);
 
   // Once per connection: the token's role does not change while it is held.
-  // The declared app roles are read here too, so a roles edit on the server
+  // The declaration (tiers, roles, duties) is read here too, so an edit to it on the server
   // shows up after reconnecting or restarting the app, which is acceptable
   // for a setting that rarely changes.
   useEffect(() => {
     setRole('owner');
-    setRoles([]);
+    setDeclaration(NO_DECLARATION);
     setAppUrl('');
     // A phone the owner has not let in is told nothing: read again once it is.
     if (!conn || access) return;
@@ -98,7 +102,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         if (live && current.current === conn) {
           identify(conn, c);
           setRole(roleOf(c));
-          setRoles(rolesOf(c));
+          setDeclaration(declarationOf(c));
           setAppUrl(appUrlOf(c));
         }
       })
@@ -112,8 +116,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   }, [conn, report]);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, access, role, roles, appUrl, refresh, markRejected }),
-    [ready, conn, list, error, rejected, access, role, roles, appUrl, refresh, markRejected],
+    () => ({ ready, conn, list, error, rejected, access, role, declaration, appUrl, refresh, markRejected }),
+    [ready, conn, list, error, rejected, access, role, declaration, appUrl, refresh, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;

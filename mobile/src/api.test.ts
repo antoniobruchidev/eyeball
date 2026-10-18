@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -212,6 +212,23 @@ describe('rolesOf', () => {
     expect(rolesOf(null)).toEqual([]);
     expect(rolesOf({ roles: 'admin' })).toEqual([]);
     expect(rolesOf({ roles: ['ok', 3] })).toEqual(['ok']);
+  });
+});
+
+describe('declarationOf', () => {
+  it('reads tiers, roles and duties', () => {
+    expect(declarationOf({ tiers: ['free', 'pro'], roles: ['admin'], duties: { bookings: 'free', coaching: null } })).toEqual({
+      tiers: ['free', 'pro'], roles: ['admin'], duties: { bookings: 'free', coaching: null },
+    });
+  });
+  it('treats missing or malformed fields as an empty declaration', () => {
+    const none = { tiers: [], roles: [], duties: {} };
+    expect(declarationOf({})).toEqual(none);
+    expect(declarationOf(null)).toEqual(none);
+    expect(declarationOf({ tiers: 'free', roles: 3, duties: ['x'] })).toEqual(none);
+    expect(declarationOf({ tiers: ['free', 1], duties: { a: 'free', b: 2 } })).toEqual({
+      tiers: ['free'], roles: [], duties: { a: 'free', b: null },
+    });
   });
 });
 

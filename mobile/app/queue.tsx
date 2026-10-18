@@ -1,10 +1,10 @@
 import { Redirect, router, Stack } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Pressable, RefreshControl, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { CheckPane } from '@/CheckPane';
-import { RolePicker } from '@/RolePicker';
-import { byTier, hasPaid, pickerRoles, resolvePick, resolveTier, visible, type Tier } from '@/roles';
-import { loadPick, loadTier, savePick, saveTier } from '@/rolePick';
+import { RouteChips } from '@/RouteChips';
+import { byRoutes, groupQueue, routeChips } from '@/groups';
+import { loadCollapsed, loadRoutes, saveCollapsed, saveRoutes } from '@/queuePrefs';
 import { isSplit } from '@/layout';
 import { useQueue } from '@/QueueContext';
 import { ServerTabs } from '@/ServerTabs';
@@ -16,7 +16,7 @@ import { useColors } from '@/theme';
 
 export default function QueueScreen() {
   const colors = useColors();
-  const { conn, list, error, rejected, access, role, roles, refresh } = useQueue();
+  const { conn, list, error, rejected, access, role, declaration, refresh } = useQueue();
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
   const { selected: server, waitingDevices, summaries } = useServers();
   const roomUnread = server ? summaries[serverKey(server)]?.room ?? 0 : 0;
@@ -31,34 +31,47 @@ export default function QueueScreen() {
   useEffect(() => {
     if (!split) setSelected(null);
   }, [split]);
-  const [pick, setPick] = useState<string | null>(null);
-  const [tierPick, setTierPick] = useState<Tier | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [routes, setRoutes] = useState<Set<string>>(new Set());
   useEffect(() => {
-    setPick(null);
-    setTierPick(null);
+    setCollapsed(new Set());
+    setRoutes(new Set());
     setSelected(null);
     if (!serverId) return;
     let live = true;
-    loadPick(serverId).then((p) => { if (live) setPick(p); });
-    loadTier(serverId).then((t) => { if (live) setTierPick(t); });
+    loadCollapsed(serverId).then((c) => { if (live) setCollapsed(c); });
+    loadRoutes(serverId).then((r) => { if (live) setRoutes(r); });
     return () => { live = false; };
   }, [serverId]);
   const all = list?.tasks ?? [];
-  const pickerList = pickerRoles(roles, all);
-  const effective = resolvePick(pick, pickerList);
-  const tier = resolveTier(tierPick, all);
-  const inTier = byTier(all, tier);
-  const tasks = visible(inTier, effective);
-  const choose = (next: string | null) => {
-    setPick(next);
+  // A chip whose route has left the queue must not keep hiding everything.
+  const chipKeys = new Set(routeChips(all).map((c) => c.key));
+  const activeRoutes = new Set([...routes].filter((k) => chipKeys.has(k)));
+  const tiers = groupQueue(byRoutes(all, activeRoutes), declaration);
+  // Each who-group is a section; its tier heading rides on the tier's first section.
+  const sections = tiers.flatMap((tier) =>
+    tier.groups.map((group, i) => ({
+      key: group.key,
+      tier: i === 0 ? tier.label : '',
+      label: group.label,
+      pending: group.tasks.filter((t) => t.status === 'pending').length,
+      all: group.tasks,
+      data: group.label && collapsed.has(group.key) ? [] : group.tasks,
+    })),
+  );
+  const tasks = sections.flatMap((s) => s.data);
+  const toggleCollapsed = (key: string) => {
+    const next = new Set(collapsed);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setCollapsed(next);
+    if (serverId) void saveCollapsed(serverId, next);
+  };
+  const chooseRoutes = (next: Set<string>) => {
+    setRoutes(next);
     // Back to "follow the top" of the new list: the open check may be hidden now.
     setSelected(null);
-    if (serverId) void savePick(serverId, next);
-  };
-  const chooseTier = (next: Tier | null) => {
-    setTierPick(next);
-    setSelected(null);
-    if (serverId) void saveTier(serverId, next);
+    if (serverId) void saveRoutes(serverId, next);
   };
   const shown = selected === 'none' ? null : selected ?? tasks[0]?.id ?? null;
 
@@ -107,17 +120,7 @@ export default function QueueScreen() {
       />
   );
 
-  const picker = (
-    <RolePicker
-      roles={pickerList}
-      pick={effective}
-      count={(p) => visible(inTier, p).length}
-      onPick={choose}
-      tier={hasPaid(all)
-        ? { pick: tier, count: (t) => visible(byTier(all, t), effective).length, onPick: chooseTier }
-        : undefined}
-    />
-  );
+  const picker = <RouteChips tasks={all} on={activeRoutes} onChange={chooseRoutes} />;
 
   // Only this tab's token is refused: the other tabs stay reachable above.
   const refused = (
@@ -155,17 +158,38 @@ export default function QueueScreen() {
   ) : null;
 
   const queue = access ? gated : rejected ? refused : (
-      <FlatList
-        data={tasks}
+      <SectionList
+        sections={sections}
         keyExtractor={(t) => String(t.id)}
         refreshControl={<RefreshControl refreshing={pulling} onRefresh={onPull} />}
         ListHeaderComponent={
           <View>
             {deviceBanner}
             {error && <Text style={[styles.banner, { color: colors.error, borderColor: colors.error }]}>{error}</Text>}
-            {list && <Text style={[styles.header, { color: colors.muted }]}>{headerLine({ ...list, tasks })}</Text>}
+            {list && <Text style={[styles.header, { color: colors.muted }]}>{headerLine({ ...list, tasks: sections.flatMap((s) => s.all) })}</Text>}
           </View>
         }
+        renderSectionHeader={({ section }) => (
+          <View>
+            {section.tier ? (
+              <Text style={[styles.tier, { color: colors.text, backgroundColor: colors.card }]}>{section.tier}</Text>
+            ) : null}
+            {section.label ? (
+              <Pressable
+                onPress={() => toggleCollapsed(section.key)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: !collapsed.has(section.key) }}
+                accessibilityLabel={`${section.label}, ${section.pending} pending`}
+                style={[styles.who, { borderColor: colors.border }]}
+              >
+                <Text style={{ color: colors.muted, fontSize: 12 }}>{collapsed.has(section.key) ? '▸' : '▾'}</Text>
+                <Text style={[styles.whoLabel, { color: colors.text }]} numberOfLines={2}>{section.label}</Text>
+                <Text style={{ color: colors.muted, fontSize: 13 }}>{section.pending || section.all.length}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+        stickySectionHeadersEnabled={false}
         ListEmptyComponent={
           list ? (
             <Text style={[styles.empty, { color: colors.muted }]}>{all.length > 0 ? 'Nothing for this filter.' : 'Nothing awaiting review.'}</Text>
@@ -187,15 +211,11 @@ export default function QueueScreen() {
             <Text style={[styles.title, { color: colors.text }]} numberOfLines={2}>
               {item.title}
             </Text>
-            {pickerList.length > 0 && effective === null && item.role ? (
-              <Text style={[styles.roleTag, { color: colors.muted, borderColor: colors.border }]}>{item.role}</Text>
-            ) : null}
-            {pickerList.length > 0 && effective !== null && !item.role ? (
-              <Text style={[styles.roleTag, { color: colors.muted, borderColor: colors.border }]}>any role</Text>
-            ) : null}
-            {item.paid === true ? (
-              <Text style={[styles.roleTag, { color: colors.text, borderColor: colors.muted }]}>paid</Text>
-            ) : null}
+            {item.previews?.length ? (
+              <Text style={[styles.roleTag, { color: colors.muted, borderColor: colors.border }]}>preview</Text>
+            ) : (
+              <Text style={[styles.path, { color: colors.muted }]} numberOfLines={1}>{item.path}</Text>
+            )}
             {item.kind === 'probe' ? (
               <Text style={[styles.roleTag, { color: colors.fail, borderColor: colors.fail }]}>probe</Text>
             ) : null}
@@ -256,5 +276,9 @@ const styles = StyleSheet.create({
   id: { fontSize: 13, fontVariant: ['tabular-nums'], minWidth: 36 },
   title: { flex: 1, fontSize: 16 },
   roleTag: { fontSize: 11, borderWidth: 1, borderRadius: 8, paddingHorizontal: 6, overflow: 'hidden' },
+  tier: { paddingHorizontal: 16, paddingVertical: 6, fontSize: 13, fontWeight: '700', textTransform: 'uppercase' },
+  who: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  whoLabel: { flex: 1, fontSize: 14, fontWeight: '600' },
+  path: { fontSize: 12, maxWidth: 110 },
   priority: { fontSize: 12, fontWeight: '600', textTransform: 'uppercase' },
 });
