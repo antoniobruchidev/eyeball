@@ -181,7 +181,8 @@ def normalize_tiers(value: object) -> list[str]:
 def normalize_duties(value: object, tiers: list[str]) -> dict[str, str | None]:
     """Duty name -> the lowest tier that has it, or None when it has no tier.
 
-    A named tier must be one of `tiers` (exact, after trimming), so a typo
+    With tiers declared every duty must name one; null is for repos without
+    tiers. A named tier must be one of `tiers` (exact, after trimming), so a typo
     cannot silently put a duty out of everyone's reach.
     """
     if not isinstance(value, dict) or not all(isinstance(d, str) for d in value):
@@ -190,6 +191,10 @@ def normalize_duties(value: object, tiers: list[str]) -> dict[str, str | None]:
     duties: dict[str, str | None] = {}
     for name, raw in zip(names, value.values()):
         if raw is None:
+            if tiers:
+                raise ValidationError(
+                    f"name the lowest tier where {name} exists"
+                )
             duties[name] = None
             continue
         tier = raw.strip() if isinstance(raw, str) else None
@@ -242,6 +247,13 @@ def load(eyeball_dir: Path) -> dict:
             path,
         )
         values["duties"] = {}
+    if values["roles"] and values["duties"]:
+        log.warning(
+            "%s declares both \"roles\" and \"duties\" — keeping roles, "
+            "duties are switched off until one is removed",
+            path,
+        )
+        values["duties"] = {}
     return values
 
 
@@ -277,7 +289,7 @@ def save(eyeball_dir: Path, values: dict) -> dict:
             tiers = []
         values = {**values, "duties": normalize_duties(values["duties"], tiers)}
     merged.update(values)
-    if merged["roles"] and merged["duties"]:
+    if ("roles" in values or "duties" in values) and merged["roles"] and merged["duties"]:
         raise ValidationError("declare roles or duties, not both")
     if "base_url" in merged:
         merged["base_url"] = str(merged["base_url"]).rstrip("/")

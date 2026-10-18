@@ -291,3 +291,41 @@ def test_tier_and_duty_names_are_trimmed(tmp_path, key):
     value = [" a ", "b"] if key == "tiers" else {" a ": None, "b": None}
     saved = config.save(tmp_path, {key: value})[key]
     assert list(saved) == ["a", "b"]
+
+
+def test_unrelated_save_succeeds_with_roles_and_duties_on_disk(tmp_path):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"roles": ["admin"], "duties": {"coaching": None}})
+    )
+    config.save(tmp_path, {"buzz": False})
+    stored = json.loads((tmp_path / "config.json").read_text())
+    assert stored["roles"] == ["admin"]
+    assert stored["duties"] == {"coaching": None}
+
+
+def test_load_keeps_roles_and_drops_duties_when_both_are_declared(tmp_path, caplog):
+    import logging
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"roles": ["admin"], "duties": {"coaching": None}})
+    )
+    with caplog.at_level(logging.WARNING, logger="eyeball.config"):
+        loaded = config.load(tmp_path)
+    assert loaded["roles"] == ["admin"]
+    assert loaded["duties"] == {}
+    assert "duties" in caplog.text
+
+
+def test_a_null_duty_tier_is_refused_when_tiers_are_declared(tmp_path, caplog):
+    import logging
+
+    with pytest.raises(ValidationError, match="name the lowest tier where coaching exists"):
+        config.save(tmp_path, {"tiers": ["free", "pro"], "duties": {"coaching": None}})
+    (tmp_path / "config.json").write_text(
+        json.dumps({"tiers": ["free"], "duties": {"coaching": None}})
+    )
+    with caplog.at_level(logging.WARNING, logger="eyeball.config"):
+        loaded = config.load(tmp_path)
+    assert loaded["tiers"] == ["free"]
+    assert loaded["duties"] == {}
+    assert "duties" in caplog.text
