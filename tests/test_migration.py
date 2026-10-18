@@ -84,6 +84,8 @@ def test_migration_preserves_every_existing_row_byte_for_byte(tmp_path):
     assert after.pop("verdict_by") is None
     assert after.pop("role") is None
     assert after.pop("paid") == 0
+    assert after.pop("tier") is None
+    assert after.pop("duties") is None
     assert after.pop("kind") == "check"
     assert after.pop("shared_at") is None
     assert after == original
@@ -218,5 +220,5 @@ def test_v10_database_migrates_to_11_with_the_room(tmp_path):
     conn = store.connect(db)
     tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"room_messages", "room_reads"} <= tables
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
     conn.close()

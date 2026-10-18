@@ -357,7 +357,7 @@ def test_prompt_marks_paid_tasks_and_forbids_purchases(repo):
     s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
     conn = store.connect(config.db_path(repo / ".eyeball"))
     try:
-        a = store.create_task(conn, title="t", path="/p", what_to_check="w", paid=True)
+        a = store.create_task(conn, title="t", path="/p", what_to_check="w", tier="paid")
         b = store.create_task(conn, title="u", path="/q", what_to_check="w")
         prompt = s._build_prompt(conn, [a["id"], b["id"]])
     finally:

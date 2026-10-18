@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 11
+_SCHEMA_VERSION = 12
 
 # Remote devices (v9). secret_hash is sha256 hex of the device secret; the
 # secret itself is never stored. The migration also adds
@@ -295,6 +295,19 @@ def _migrate(conn: sqlite3.Connection) -> None:
             for statement in _ROOM_TABLES.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+        if version < 12:
+            # Tier replaces the paid flag; the paid column stays but is no
+            # longer written. Duties are a JSON array, NULL meaning anyone.
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "tier" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN tier TEXT")
+            if "duties" not in columns:
+                conn.execute("ALTER TABLE tasks ADD COLUMN duties TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_tier ON tasks(tier)")
+            if "paid" in columns:
+                conn.execute(
+                    "UPDATE tasks SET tier = 'paid' WHERE paid = 1 AND tier IS NULL"
+                )
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -305,13 +318,34 @@ def _migrate(conn: sqlite3.Connection) -> None:
 def _row_to_task(row: sqlite3.Row) -> dict:
     task = dict(row)
     task["files"] = json.loads(task["files"] or "[]")
-    task["paid"] = bool(task.get("paid"))
+    task["duties"] = json.loads(task["duties"]) if task.get("duties") else None
+    task["paid"] = task.get("tier") == "paid"
     task["shared"] = task.get("shared_at") is not None
     # A short-lived schema v4 added screener_instructions; the field was
     # retracted, but databases stamped 4 keep the column. Dropped here so
     # both shapes serve identical rows.
     task.pop("screener_instructions", None)
     return task
+
+
+def _clean_tier(tier: object) -> str | None:
+    if tier is None:
+        return None
+    if not isinstance(tier, str):
+        raise ValidationError("tier must be text")
+    return tier.strip() or None
+
+
+def _clean_duties(duties: object) -> str | None:
+    """Sorted, unique JSON array; None (anyone) when empty or absent."""
+    if duties is None:
+        return None
+    if not isinstance(duties, (list, tuple)) or not all(
+        isinstance(d, str) for d in duties
+    ):
+        raise ValidationError("duties must be a list of text")
+    cleaned = sorted({d.strip() for d in duties if d.strip()})
+    return json.dumps(cleaned) if cleaned else None
 
 
 def _require_text(value: object, field: str) -> str:
@@ -370,7 +404,8 @@ def create_task(
     commit_sha: str | None = None,
     html: str | None = None,
     role: str | None = None,
-    paid: bool = False,
+    tier: str | None = None,
+    duties: list[str] | None = None,
     kind: str = CHECK,
 ) -> dict:
     title = _require_text(title, "title")
@@ -380,7 +415,8 @@ def create_task(
         raise ValidationError(f"priority must be one of {PRIORITIES}, got {priority!r}")
     files_json = _validate_files(files)
     role = _clean_role(role)
-    paid = _require_bool(paid, "paid")
+    tier = _clean_tier(tier)
+    duties_json = _clean_duties(duties)
     kind = _require_kind(kind)
     if html is not None:
         _validate_html(html)
@@ -391,12 +427,12 @@ def create_task(
             """
             INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
                                branch, commit_sha, files, created_at, updated_at,
-                               role, paid, kind)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               role, tier, duties, kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title, path, what_to_check, PENDING, feature, priority,
-                branch, commit_sha, files_json, now, now, role, int(paid), kind,
+                branch, commit_sha, files_json, now, now, role, tier, duties_json, kind,
             ),
         )
         task_id = cur.lastrowid
@@ -526,7 +562,7 @@ def list_tasks(
     path_prefix: str | None = None,
     file_prefix: str | None = None,
     role: str | None = None,
-    paid: bool | None = None,
+    tier: str | None = None,
     kind: str | None = None,
     include_probes: bool = True,
     shared_only: bool = False,
@@ -552,9 +588,9 @@ def list_tasks(
     if role is not None:
         where.append("role = ?")
         params.append(role)
-    if paid is not None:
-        where.append("paid = ?")
-        params.append(int(_require_bool(paid, "paid")))
+    if tier is not None:
+        where.append("tier = ?")
+        params.append(tier)
     if kind is not None:
         where.append("kind = ?")
         params.append(_require_kind(kind))
@@ -697,8 +733,8 @@ def set_verdict(
 
 
 _EDITABLE = (
-    "title", "path", "what_to_check", "feature", "priority", "files", "role", "paid",
-    "kind",
+    "title", "path", "what_to_check", "feature", "priority", "files", "role", "tier",
+    "duties", "kind",
 )
 
 
@@ -780,8 +816,10 @@ def update_task(conn: sqlite3.Connection, task_id: int, **fields) -> dict:
             value = _validate_files(value)
         elif key == "role":
             value = _clean_role(value)
-        elif key == "paid":
-            value = int(_require_bool(value, "paid"))
+        elif key == "tier":
+            value = _clean_tier(value)
+        elif key == "duties":
+            value = _clean_duties(value)
         elif key == "kind":
             value = _require_kind(value)
         sets.append(f"{key} = ?")

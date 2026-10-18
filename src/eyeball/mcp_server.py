@@ -94,7 +94,7 @@ def create_eyeball(
             commit_sha=commit_sha,
             html=html,
             role=role,
-            paid=paid,
+            tier="paid" if paid else None,
             kind=kind,
         )
 
@@ -119,16 +119,19 @@ def list_eyeballs(
                 role = name
                 break
     with _open(start) as conn:
-        return store.list_tasks(
+        tasks = store.list_tasks(
             conn,
             status=status,
             feature=feature,
             path_prefix=path_prefix,
             file_prefix=file_prefix,
             role=role,
-            paid=paid,
+            tier="paid" if paid else None,
             kind=kind,
         )
+    if paid is False:
+        tasks = [t for t in tasks if not t["paid"]]
+    return tasks
 
 
 def get_eyeball(start: Path, task_id: int) -> dict:
@@ -149,6 +152,13 @@ def update_eyeball(start: Path, task_id: int, **fields) -> dict:
     if "role" in fields:
         fields["role"] = _declared_role(start, fields["role"])
     with _open(start) as conn:
+        if "paid" in fields:
+            # Alias for tier="paid"; Task 3 replaces this with real tiers.
+            paid = fields.pop("paid")
+            if paid:
+                fields["tier"] = "paid"
+            elif store.get_task(conn, task_id)["tier"] == "paid":
+                fields["tier"] = None
         return store.update_task(conn, task_id, **fields)
 
 

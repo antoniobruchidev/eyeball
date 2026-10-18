@@ -51,26 +51,66 @@ def test_new_task_is_not_paid(conn):
     assert _task(conn)["paid"] is False
 
 
-def test_create_and_update_the_paid_flag(conn):
-    tid = _task(conn, paid=True)["id"]
+def test_create_and_update_the_paid_tier(conn):
+    tid = _task(conn, tier="paid")["id"]
     assert store.get_task(conn, tid)["paid"] is True
-    assert store.update_task(conn, tid, paid=False)["paid"] is False
+    assert store.update_task(conn, tid, tier=None)["paid"] is False
 
 
-@pytest.mark.parametrize("bad", [1, 0, "true", None])
-def test_paid_must_be_a_real_bool(conn, bad):
-    with pytest.raises(ValidationError):
-        _task(conn, paid=bad)
-    tid = _task(conn)["id"]
-    with pytest.raises(ValidationError):
-        store.update_task(conn, tid, paid=bad)
+def test_task_dict_keeps_paid_for_old_clients(conn):
+    assert _task(conn, tier="paid")["paid"] is True
+    assert _task(conn, tier="pro")["paid"] is False
 
 
-def test_list_filters_by_paid(conn):
-    paid = _task(conn, paid=True)["id"]
-    free = _task(conn)["id"]
-    assert [t["id"] for t in store.list_tasks(conn, paid=True)] == [paid]
-    assert [t["id"] for t in store.list_tasks(conn, paid=False)] == [free]
+def test_list_filters_by_tier(conn):
+    paid = _task(conn, tier="paid")["id"]
+    pro = _task(conn, tier="pro")["id"]
+    _task(conn)
+    assert [t["id"] for t in store.list_tasks(conn, tier="paid")] == [paid]
+    assert [t["id"] for t in store.list_tasks(conn, tier="pro")] == [pro]
+
+
+def test_duties_are_stored_sorted_and_unique(conn):
+    task = _task(conn, duties=["coaching", "bookings", "coaching"])
+    assert task["duties"] == ["bookings", "coaching"]
+    assert store.update_task(conn, task["id"], duties=["b", "a"])["duties"] == ["a", "b"]
+
+
+def test_empty_duties_mean_anyone(conn):
+    task = _task(conn, duties=[])
+    assert task["duties"] is None
+    raw = conn.execute("SELECT duties FROM tasks WHERE id = ?", (task["id"],)).fetchone()
+    assert raw["duties"] is None
+    assert _task(conn)["duties"] is None
+
+
+def test_v11_paid_becomes_tier(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    c = store.connect(db)
+    paid = _task(c, tier="paid")["id"]
+    free = _task(c)["id"]
+    store.set_verdict(c, paid, "fail", "broken", actor=store.HUMAN)
+    before = store.get_task(c, paid)
+    c.close()
+    raw = sqlite3.connect(db)
+    raw.execute("UPDATE tasks SET paid = 1, tier = NULL WHERE id = ?", (paid,))
+    raw.execute("DROP INDEX idx_tasks_tier")
+    raw.execute("ALTER TABLE tasks DROP COLUMN tier")
+    raw.execute("ALTER TABLE tasks DROP COLUMN duties")
+    raw.execute("PRAGMA user_version = 11")
+    raw.commit()
+    raw.close()
+    store.init_db(db)
+    c = store.connect(db)
+    try:
+        after = store.get_task(c, paid)
+        assert after["tier"] == "paid" and after["paid"] is True
+        assert store.get_task(c, free)["tier"] is None
+        for key in ("status", "note", "resolved_at"):
+            assert after[key] == before[key]
+    finally:
+        c.close()
 
 
 def _stamp_v5(db_path):
