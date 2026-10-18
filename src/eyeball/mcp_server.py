@@ -63,6 +63,116 @@ def _declared_role(start: Path, role: object) -> str | None:
     )
 
 
+def _declared_tier(start: Path, tier: object) -> str | None:
+    """The declared spelling of `tier`, or None for "every tier"."""
+    if tier is None:
+        return None
+    if not isinstance(tier, str):
+        raise ValidationError("tier must be text")
+    if not tier.strip():
+        return None
+    declared = config.load(config.require_dir(start))["tiers"]
+    if not declared:
+        raise ValidationError(
+            "this project declares no tiers — propose the list to the human "
+            "(lowest first), then call declare_eyeball_dimensions"
+        )
+    wanted = tier.strip().casefold()
+    for name in declared:
+        if name.casefold() == wanted:
+            return name
+    raise ValidationError(
+        f"unknown tier {tier!r} — declared tiers: {', '.join(declared)}"
+    )
+
+
+def _declared_duties(start: Path, duties: object) -> list[str] | None:
+    """The declared spelling of each duty, or None for "anyone"."""
+    if duties is None:
+        return None
+    if not isinstance(duties, (list, tuple)) or not all(
+        isinstance(d, str) for d in duties
+    ):
+        raise ValidationError("duties must be a list of text")
+    wanted = [d for d in duties if d.strip()]
+    if not wanted:
+        return None
+    cfg = config.load(config.require_dir(start))
+    if cfg["roles"]:
+        raise ValidationError(
+            "this project declares roles, so tasks are filed by role — "
+            "duties cannot be used"
+        )
+    declared = list(cfg["duties"])
+    if not declared:
+        raise ValidationError(
+            "this project declares no duties — propose the list to the "
+            "human, then call declare_eyeball_dimensions"
+        )
+    out = []
+    for raw in wanted:
+        for name in declared:
+            if name.casefold() == raw.strip().casefold():
+                out.append(name)
+                break
+        else:
+            raise ValidationError(
+                f"unknown duty {raw!r} — declared duties: {', '.join(declared)}"
+            )
+    return out
+
+
+def _resolve_paid(start: Path, tier: str | None, paid: bool | None) -> str | None:
+    """Fold the `paid` alias into a tier; only for repos without tiers."""
+    if not paid:
+        return tier
+    declared = config.load(config.require_dir(start))["tiers"]
+    if declared:
+        raise ValidationError(
+            f"paid is only for projects without tiers — use tier "
+            f"(declared: {', '.join(declared)})"
+        )
+    if tier is not None:
+        raise ValidationError("pass paid or tier, not both — this project has no tiers")
+    return "paid"
+
+
+def _refuse_role_with_duties(role: object, duties: object) -> None:
+    if isinstance(role, str) and role.strip() and duties:
+        raise ValidationError("file a task under a role or under duties, not both")
+
+
+def _check_shape(
+    start: Path, role: str | None, tier: str | None, duties: list[str] | None
+) -> None:
+    """Refuse a role with duties, or duties that do not exist on the tier."""
+    _refuse_role_with_duties(role, duties)
+    if not duties:
+        return
+    cfg = config.load(config.require_dir(start))
+    tiers = cfg["tiers"]
+    if not tiers:
+        return
+    if tier is None:
+        for duty in duties:
+            if cfg["duties"][duty] != tiers[0]:
+                raise ValidationError(
+                    f"name a tier — {duty} starts at {cfg['duties'][duty]}, "
+                    "so a task without a tier cannot carry it"
+                )
+        return
+    if tier not in tiers:
+        raise ValidationError(
+            f"unknown tier {tier!r} — declared tiers: {', '.join(tiers)}"
+        )
+    for duty in duties:
+        starts = cfg["duties"][duty]
+        if tiers.index(starts) > tiers.index(tier):
+            raise ValidationError(
+                f"{duty} does not exist on {tier}; it starts at {starts}"
+            )
+
+
 def create_eyeball(
     start: Path,
     title: str,
@@ -75,8 +185,15 @@ def create_eyeball(
     role: str | None = None,
     paid: bool = False,
     kind: str = "check",
+    tier: str | None = None,
+    duties: list[str] | None = None,
 ) -> dict:
+    _refuse_role_with_duties(role, duties)
     role = _declared_role(start, role)
+    tier = _declared_tier(start, tier)
+    duties = _declared_duties(start, duties)
+    tier = _resolve_paid(start, tier, paid)
+    _check_shape(start, role, tier, duties)
     branch, commit_sha = gitctx.capture(start)
     if path is None and html is not None:
         # A hosted preview is not reached by a route, so path becomes a label.
@@ -94,7 +211,8 @@ def create_eyeball(
             commit_sha=commit_sha,
             html=html,
             role=role,
-            tier="paid" if paid else None,
+            tier=tier,
+            duties=duties,
             kind=kind,
         )
 
@@ -106,9 +224,15 @@ def list_eyeballs(
     path_prefix: str | None = None,
     file_prefix: str | None = None,
     role: str | None = None,
-    paid: bool | None = None,
+    tier: str | None = None,
     kind: str | None = None,
 ) -> list[dict]:
+    if isinstance(tier, str):
+        tier = tier.strip()
+        for name in config.load(config.require_dir(start))["tiers"]:
+            if name.casefold() == tier.casefold():
+                tier = name
+                break
     if isinstance(role, str):
         role = role.strip()
         wanted = role.casefold()
@@ -126,11 +250,9 @@ def list_eyeballs(
             path_prefix=path_prefix,
             file_prefix=file_prefix,
             role=role,
-            tier="paid" if paid else None,
+            tier=tier,
             kind=kind,
         )
-    if paid is False:
-        tasks = [t for t in tasks if not t["paid"]]
     return tasks
 
 
@@ -149,17 +271,92 @@ def reopen_eyeball(
 
 
 def update_eyeball(start: Path, task_id: int, **fields) -> dict:
+    paid = fields.pop("paid", None)
+    _refuse_role_with_duties(fields.get("role"), fields.get("duties"))
     if "role" in fields:
         fields["role"] = _declared_role(start, fields["role"])
+    if "tier" in fields:
+        fields["tier"] = _declared_tier(start, fields["tier"])
+    if "duties" in fields:
+        fields["duties"] = _declared_duties(start, fields["duties"])
     with _open(start) as conn:
-        if "paid" in fields:
-            # Alias for tier="paid"; Task 3 replaces this with real tiers.
-            paid = fields.pop("paid")
+        current = store.get_task(conn, task_id)
+        if paid is not None:
+            if config.load(config.require_dir(start))["tiers"]:
+                _resolve_paid(start, None, True)  # refuses, naming the tiers
+            if "tier" in fields:
+                raise ValidationError(
+                    "pass paid or tier, not both — this project has no tiers"
+                )
             if paid:
                 fields["tier"] = "paid"
-            elif store.get_task(conn, task_id)["tier"] == "paid":
+            elif current["tier"] == "paid":
                 fields["tier"] = None
+        if {"role", "tier", "duties"} & fields.keys():
+            _check_shape(
+                start,
+                fields["role"] if "role" in fields else current["role"],
+                fields["tier"] if "tier" in fields else current["tier"],
+                fields["duties"] if "duties" in fields else current["duties"],
+            )
         return store.update_task(conn, task_id, **fields)
+
+
+def declare_eyeball_dimensions(
+    start: Path,
+    tiers: list[str],
+    roles: list[str] | None = None,
+    duties: dict[str, str | None] | None = None,
+) -> dict:
+    eyeball_dir = config.require_dir(start)
+    current = config.load(eyeball_dir)
+    new_tiers = config.normalize_tiers(tiers)
+    new_roles = (
+        config.normalize_roles(roles) if roles is not None else current["roles"]
+    )
+    new_duties = (
+        config.normalize_duties(duties, new_tiers)
+        if duties is not None
+        else current["duties"]
+    )
+    values: dict = {"tiers": new_tiers}
+    # Declaring one of roles/duties replaces the other: a switch.
+    if roles is not None:
+        values["roles"] = new_roles
+        if new_roles and duties is None:
+            new_duties = {}
+            values["duties"] = {}
+    if duties is not None:
+        values["duties"] = new_duties
+        if new_duties and roles is None:
+            new_roles = []
+            values["roles"] = []
+    # Duties that survive must still name a declared tier.
+    config.normalize_duties(new_duties, new_tiers)
+
+    with _open(start) as conn:
+        open_tasks = store.list_tasks(conn)  # pending, screened and failed
+    users: dict[tuple[str, str], list[int]] = {}
+    for t in open_tasks:
+        keys = [("tier", t["tier"]), ("role", t["role"])]
+        keys += [("duty", d) for d in t["duties"] or []]
+        for kind, name in keys:
+            if name is not None:
+                users.setdefault((kind, name), []).append(t["id"])
+    kept = {
+        "tier": set(new_tiers),
+        "role": set(new_roles),
+        "duty": set(new_duties),
+    }
+    for (kind, name), ids in users.items():
+        if name not in kept[kind]:
+            refs = ", ".join(f"#{i}" for i in sorted(ids))
+            raise ValidationError(
+                f"{kind} {name!r} is still used by open tasks {refs} — "
+                "archive or edit them first"
+            )
+    saved = config.save(eyeball_dir, values)
+    return {k: saved[k] for k in ("tiers", "roles", "duties")}
 
 
 def archive_eyeball(start: Path, task_id: int, reason: str) -> dict:
@@ -173,6 +370,7 @@ TOOL_IMPLS = {
     "get_eyeball": get_eyeball,
     "reopen_eyeball": reopen_eyeball,
     "update_eyeball": update_eyeball,
+    "declare_eyeball_dimensions": declare_eyeball_dimensions,
     "archive_eyeball": archive_eyeball,
 }
 
@@ -199,6 +397,8 @@ def build_server(start: Path) -> FastMCP:
         role: str | None = None,
         paid: Annotated[bool, Strict()] = False,
         kind: Literal["check", "probe"] = "check",
+        tier: str | None = None,
+        duties: list[str] | None = None,
     ) -> dict:
         """File a visual-verification task for the human to eyeball in a browser.
 
@@ -221,10 +421,14 @@ def build_server(start: Path) -> FastMCP:
               from the project's declared roles. One role per task: when
               behaviour differs by role, file one task per role. Omit it
               when the check is the same for every role.
-        paid: true when the check concerns a feature only a paid tier of
-              the app has, so it must be judged on a paid account. When
-              behaviour differs between free and paid, file one task per
-              tier. Leave false when the check is the same on every tier.
+        tier: one of the project's declared tiers; one task per tier the
+              check applies to; omit only when the check is the same on
+              every tier.
+        duties: the exact duties of the employee the human signs in as;
+              never a role name the workplace invented. Not for projects
+              that declare roles.
+        paid: legacy alias for tier="paid", only for projects that declare
+              no tiers; otherwise use tier.
         kind: "probe" for a task that steps around the UI — e.g. a request
               run from the browser's developer console — to confirm the
               backend refuses what the frontend never shows. A person runs
@@ -233,7 +437,7 @@ def build_server(start: Path) -> FastMCP:
         """
         return create_eyeball(
             start, title, path, what_to_check, feature, priority, files, html,
-            role, paid, kind,
+            role, paid, kind, tier, duties,
         )
 
     @mcp.tool(name="list_eyeballs")
@@ -243,7 +447,7 @@ def build_server(start: Path) -> FastMCP:
         path_prefix: str | None = None,
         file_prefix: str | None = None,
         role: str | None = None,
-        paid: Annotated[bool, Strict()] | None = None,
+        tier: str | None = None,
         kind: Literal["check", "probe"] | None = None,
     ) -> list[dict]:
         """List eyeball tasks. With no arguments: failed first, then pending.
@@ -253,11 +457,11 @@ def build_server(start: Path) -> FastMCP:
 
         role filters to tasks filed for exactly that role (role-less tasks
         are not included).
-        paid filters to paid-tier (true) or other (false) tasks.
+        tier filters to tasks filed for exactly that tier.
         kind filters to "check" or "probe" tasks.
         """
         return list_eyeballs(
-            start, status, feature, path_prefix, file_prefix, role, paid, kind
+            start, status, feature, path_prefix, file_prefix, role, tier, kind
         )
 
     @mcp.tool(name="get_eyeball")
@@ -292,10 +496,19 @@ def build_server(start: Path) -> FastMCP:
         role: str | None = None,
         paid: Annotated[bool, Strict()] | None = None,
         kind: Literal["check", "probe"] | None = None,
+        tier: str | None = None,
+        duties: list[str] | None = None,
     ) -> dict:
         """Edit a task's descriptive fields. Cannot change status or notes.
 
-        role="" clears the role. kind switches a task between check and probe.
+        role="" clears the role; tier="" clears the tier; duties=[] clears
+        the duties. kind switches a task between check and probe.
+        tier: one of the project's declared tiers; one task per tier the
+              check applies to; omit only when the check is the same on
+              every tier.
+        duties: the exact duties of the employee the human signs in as;
+              never a role name the workplace invented.
+        paid: legacy alias for tier="paid", only for projects without tiers.
         """
         fields = {
             k: v
@@ -309,10 +522,31 @@ def build_server(start: Path) -> FastMCP:
                 "role": role,
                 "paid": paid,
                 "kind": kind,
+                "tier": tier,
+                "duties": duties,
             }.items()
             if v is not None
         }
         return update_eyeball(start, task_id, **fields)
+
+    @mcp.tool(name="declare_eyeball_dimensions")
+    def declare_eyeball_dimensions_tool(
+        tiers: list[str],
+        roles: list[str] | None = None,
+        duties: dict[str, str | None] | None = None,
+    ) -> dict:
+        """Declare the project's tiers and who signs in, once the human agrees.
+
+        tiers: the subscription levels, lowest first (empty for none).
+        roles: the app roles to file tasks under. Passing roles replaces
+              the declared duties (and vice versa): a switch, refused while
+              open tasks still use what would go.
+        duties: duty name -> the lowest tier that has it (null only when
+              the project has no tiers).
+        Refused while a pending, screened or failed task uses a tier, role
+        or duty that the new declaration drops; the error names the tasks.
+        """
+        return declare_eyeball_dimensions(start, tiers, roles, duties)
 
     @mcp.tool(name="archive_eyeball")
     def archive_eyeball_tool(task_id: int, reason: str) -> dict:

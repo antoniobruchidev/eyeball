@@ -28,11 +28,12 @@ def tools(project):
     return {name: fn for name, fn in mcp_server.TOOL_IMPLS.items()}, project
 
 
-def test_exposes_exactly_the_six_tools(project):
+def test_exposes_exactly_the_seven_tools(project):
     mcp_server.build_server(project)
     assert set(mcp_server.TOOL_IMPLS) == {
         "create_eyeball", "list_eyeballs", "get_eyeball",
         "reopen_eyeball", "update_eyeball", "archive_eyeball",
+        "declare_eyeball_dimensions",
     }
 
 
@@ -98,7 +99,7 @@ def test_only_store_imports_sqlite3():
     assert offenders == [], f"only store.py may import sqlite3, found: {offenders}"
 
 
-def test_exposed_tool_names_are_exactly_the_six():
+def test_exposed_tool_names_are_exactly_the_seven():
     import asyncio
 
     server = mcp_server.build_server(Path("."))
@@ -106,6 +107,7 @@ def test_exposed_tool_names_are_exactly_the_six():
     assert tool_names == {
         "create_eyeball", "list_eyeballs", "get_eyeball",
         "reopen_eyeball", "update_eyeball", "archive_eyeball",
+        "declare_eyeball_dimensions",
     }
 
 
@@ -209,7 +211,7 @@ def test_paid_flows_through_create_update_and_list(tools):
     paid = impls["create_eyeball"](project, "p", "/x", "look", paid=True)
     free = impls["create_eyeball"](project, "f", "/x", "look")
     assert paid["paid"] is True and free["paid"] is False
-    assert [t["id"] for t in impls["list_eyeballs"](project, paid=True)] == [paid["id"]]
+    assert [t["id"] for t in impls["list_eyeballs"](project, tier="paid")] == [paid["id"]]
     assert impls["update_eyeball"](project, free["id"], paid=True)["paid"] is True
 
 
@@ -219,8 +221,12 @@ def test_role_and_paid_are_parameters_of_the_exposed_tools():
     server = mcp_server.build_server(Path("."))
     tools = {t.name: t for t in asyncio.run(server.list_tools())}
     for name in ("create_eyeball", "update_eyeball", "list_eyeballs"):
-        for param in ("role", "paid"):
+        for param in ("role", "tier"):
             assert param in tools[name].parameters["properties"], (name, param)
+    for name in ("create_eyeball", "update_eyeball"):
+        for param in ("paid", "duties"):
+            assert param in tools[name].parameters["properties"], (name, param)
+    assert "declare_eyeball_dimensions" in tools
 
 
 def test_list_canonicalises_the_role_filter_but_still_lists_undeclared(tools):
@@ -279,3 +285,208 @@ def test_kind_is_strict_through_the_real_mcp_path(project):
     with mcp_server._open(project) as conn:
         tasks = store.list_tasks(conn)
     assert [t["kind"] for t in tasks] == ["probe"]
+
+
+# --- tiers and duties -------------------------------------------------------
+
+TIERS = ["free", "extra", "pro", "max"]
+DUTIES = {"browse": "free", "coaching": "pro", "audit": "max"}
+
+
+def _tiered(project, duties=DUTIES):
+    config.save(project / ".eyeball", {"tiers": TIERS, "duties": duties})
+
+
+def _make(impls, project, **kw):
+    return impls["create_eyeball"](project, "t", "/x", "look", **kw)
+
+
+def test_unknown_tier_is_refused_listing_the_declared_ones(tools):
+    impls, project = tools
+    _tiered(project)
+    with pytest.raises(
+        ValidationError, match="unknown tier 'gold' — declared tiers: free, extra, pro, max"
+    ):
+        _make(impls, project, tier="gold")
+
+
+def test_tier_and_duty_spelling_is_normalised(tools):
+    impls, project = tools
+    _tiered(project)
+    task = _make(impls, project, tier=" PRO ", duties=["COACHING", "Browse"])
+    assert task["tier"] == "pro"
+    assert task["duties"] == ["browse", "coaching"]
+
+
+def test_unknown_duty_is_refused_listing_the_declared_ones(tools):
+    impls, project = tools
+    _tiered(project)
+    with pytest.raises(ValidationError, match="unknown duty 'fly'.*browse, coaching, audit"):
+        _make(impls, project, tier="max", duties=["fly"])
+
+
+def test_a_duty_below_its_tier_is_refused(tools):
+    impls, project = tools
+    _tiered(project)
+    with pytest.raises(
+        ValidationError, match="coaching does not exist on extra; it starts at pro"
+    ):
+        _make(impls, project, tier="extra", duties=["coaching"])
+    assert _make(impls, project, tier="pro", duties=["coaching"])["tier"] == "pro"
+
+
+def test_no_tier_with_a_duty_above_the_lowest_tier_is_refused(tools):
+    impls, project = tools
+    _tiered(project)
+    with pytest.raises(ValidationError, match="name a tier"):
+        _make(impls, project, duties=["coaching"])
+    assert _make(impls, project, duties=["browse"])["tier"] is None
+
+
+def test_update_checks_the_new_tier_against_the_stored_duties(tools):
+    impls, project = tools
+    _tiered(project)
+    tid = _make(impls, project, tier="pro", duties=["coaching"])["id"]
+    with pytest.raises(ValidationError, match="coaching does not exist on extra"):
+        impls["update_eyeball"](project, tid, tier="extra")
+    with pytest.raises(ValidationError, match="name a tier"):
+        impls["update_eyeball"](project, tid, tier="")
+    out = impls["update_eyeball"](project, tid, tier="max", duties=["audit"])
+    assert (out["tier"], out["duties"]) == ("max", ["audit"])
+    assert impls["update_eyeball"](project, tid, duties=[])["duties"] is None
+
+
+def test_role_and_duties_together_are_refused(tools):
+    impls, project = tools
+    _tiered(project)
+    with pytest.raises(ValidationError, match="role.*duties|duties.*role"):
+        _make(impls, project, role="admin", duties=["browse"])
+
+
+def test_duties_in_a_roles_repo_and_roles_in_a_duties_repo_are_refused(tools):
+    impls, project = tools
+    _declare(project, ["admin"])
+    with pytest.raises(ValidationError, match="declares roles"):
+        _make(impls, project, duties=["browse"])
+    config.save(project / ".eyeball", {"roles": [], "duties": {"browse": None}})
+    with pytest.raises(ValidationError, match="declares no roles"):
+        _make(impls, project, role="admin")
+    assert _make(impls, project, duties=["BROWSE"])["duties"] == ["browse"]
+
+
+def test_paid_alias_is_implicit_tier_paid_without_a_declaration(tools):
+    impls, project = tools
+    task = _make(impls, project, paid=True)
+    assert task["tier"] == "paid" and task["paid"] is True
+    assert impls["update_eyeball"](project, task["id"], paid=False)["tier"] is None
+    assert impls["update_eyeball"](project, task["id"], paid=True)["tier"] == "paid"
+
+
+def test_explicit_tier_without_declared_tiers_says_to_declare_first(tools):
+    impls, project = tools
+    with pytest.raises(ValidationError, match="declare_eyeball_dimensions"):
+        _make(impls, project, tier="pro")
+    with pytest.raises(ValidationError, match="no tiers"):
+        _make(impls, project, tier="paid", paid=True)
+
+
+def test_paid_alias_is_refused_when_tiers_are_declared(tools):
+    impls, project = tools
+    _tiered(project)
+    with pytest.raises(ValidationError, match="use tier"):
+        _make(impls, project, paid=True)
+    tid = _make(impls, project)["id"]
+    with pytest.raises(ValidationError, match="use tier"):
+        impls["update_eyeball"](project, tid, paid=True)
+
+
+def test_list_filters_by_tier_using_the_declared_spelling(tools):
+    impls, project = tools
+    _tiered(project)
+    pro = _make(impls, project, tier="pro")["id"]
+    _make(impls, project, tier="max")
+    assert [t["id"] for t in impls["list_eyeballs"](project, tier="PRO")] == [pro]
+
+
+def _declare_dims(project, **kw):
+    return mcp_server.TOOL_IMPLS["declare_eyeball_dimensions"](project, **kw)
+
+
+def test_declare_writes_the_config(tools):
+    _, project = tools
+    out = _declare_dims(project, tiers=TIERS, duties=DUTIES)
+    assert out["tiers"] == TIERS and out["duties"] == DUTIES
+    assert config.load(project / ".eyeball")["tiers"] == TIERS
+
+
+def test_declare_refuses_to_drop_what_open_tasks_use_naming_them(tools):
+    impls, project = tools
+    _tiered(project)
+    pending = _make(impls, project, tier="max", duties=["audit"])["id"]
+    with pytest.raises(ValidationError, match=rf"tier 'max'.*#{pending}"):
+        _declare_dims(project, tiers=["free", "pro"], duties={"browse": "free"})
+    with pytest.raises(ValidationError, match=rf"duty 'audit'.*#{pending}"):
+        _declare_dims(project, tiers=TIERS, duties={"browse": "free", "coaching": "pro"})
+    assert config.load(project / ".eyeball")["tiers"] == TIERS
+
+
+@pytest.mark.parametrize("status", ["screened", "failed"])
+def test_declare_counts_screened_and_failed_as_in_use(tools, status):
+    impls, project = tools
+    _tiered(project)
+    tid = _make(impls, project, tier="max")["id"]
+    with mcp_server._open(project) as conn:
+        conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, tid))
+        conn.commit()
+    with pytest.raises(ValidationError, match=rf"#{tid}"):
+        _declare_dims(project, tiers=["free", "pro"], duties={"browse": "free"})
+
+
+@pytest.mark.parametrize("status", ["passed", "archived"])
+def test_declare_ignores_passed_and_archived_tasks(tools, status):
+    impls, project = tools
+    _tiered(project)
+    tid = _make(impls, project, tier="max", duties=["audit"])["id"]
+    with mcp_server._open(project) as conn:
+        conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, tid))
+        conn.commit()
+    out = _declare_dims(project, tiers=["free", "pro"], duties={"browse": "free"})
+    assert out["tiers"] == ["free", "pro"]
+
+
+def test_declare_refuses_removing_a_role_in_use(tools):
+    impls, project = tools
+    _declare(project, ["admin", "guest"])
+    tid = _make(impls, project, role="guest")["id"]
+    with pytest.raises(ValidationError, match=rf"role 'guest'.*#{tid}"):
+        _declare_dims(project, tiers=[], roles=["admin"])
+    assert _declare_dims(project, tiers=[], roles=["admin", "guest"])["roles"] == [
+        "admin", "guest",
+    ]
+
+
+def test_switching_roles_to_duties_is_refused_while_open_tasks_have_a_role(tools):
+    impls, project = tools
+    _declare(project, ["admin"])
+    tid = _make(impls, project, role="admin")["id"]
+    with pytest.raises(ValidationError, match=rf"role 'admin'.*#{tid}"):
+        _declare_dims(project, tiers=[], duties={"browse": None})
+    impls["archive_eyeball"](project, tid, "gone")
+    out = _declare_dims(project, tiers=[], duties={"browse": None})
+    assert out["roles"] == [] and out["duties"] == {"browse": None}
+
+
+def test_switching_duties_to_roles_is_refused_while_open_tasks_have_duties(tools):
+    impls, project = tools
+    config.save(project / ".eyeball", {"duties": {"browse": None}})
+    tid = _make(impls, project, duties=["browse"])["id"]
+    with pytest.raises(ValidationError, match=rf"duty 'browse'.*#{tid}"):
+        _declare_dims(project, tiers=[], roles=["admin"])
+
+
+def test_declare_validates_through_config(tools):
+    _, project = tools
+    with pytest.raises(ValidationError, match="not a declared tier"):
+        _declare_dims(project, tiers=["free"], duties={"coaching": "pro"})
+    with pytest.raises(ValidationError, match="not both"):
+        _declare_dims(project, tiers=[], roles=["a"], duties={"d": None})
