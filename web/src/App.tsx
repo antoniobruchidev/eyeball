@@ -14,14 +14,11 @@ import { FloatingWindow } from './components/FloatingWindow'
 import { HeaderDocs } from './components/HeaderDocs'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
-import { ShareButton } from './components/ShareButton'
-import { RolePicker } from './components/RolePicker'
 import { BuzzSwitch } from './components/BuzzSwitch'
 import { RolesField } from './components/RolesField'
 import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TerminalPanel } from './components/TerminalPanel'
-import { TierPicker } from './components/TierPicker'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
@@ -30,11 +27,10 @@ import type { Flash, FlashKind } from './lib/flash'
 import { isTypingTarget } from './lib/hotkeys'
 import { dockBadges, frameSrc, hasPreview, latestVersion, nextSelection } from './lib/queue'
 import { displayOrder, nextAfterVerdict } from './lib/pages'
-import {
-  byTier, countsOf, hasPaid, keepOrFirst, loadPick, loadTier, pendingCount, pickerRoles,
-  resolvePick, resolveTier, savePick, saveTier, visible,
-} from './lib/roles'
-import type { Tier } from './lib/roles'
+import { byRoutes } from './lib/groups'
+import type { Declaration } from './lib/groups'
+import { activeRoutes, loadRoutes, saveRoutes } from './lib/queuePrefs'
+import { countsOf, keepOrFirst } from './lib/roles'
 import { useWindowLayout } from './lib/useWindowLayout'
 import {
   PANEL_TITLES, clampRect, contentScale, isLogId, isPanel, logId, logName, zIndexOf,
@@ -45,6 +41,17 @@ import type { NoteIntent } from './lib/workspace'
 import { fromServer } from './lib/services'
 import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
+
+const NO_DECL: Declaration = { tiers: [], roles: [], duties: {} }
+
+/** What the repo declared, from the config; older servers send none of it. */
+function declarationOf(config: Config | null): Declaration {
+  return {
+    tiers: config?.tiers ?? [],
+    roles: config?.roles ?? [],
+    duties: config?.duties ?? {},
+  }
+}
 
 const ALL_ACTIVE = 'pending,failed,passed,screened'
 
@@ -92,13 +99,12 @@ export default function App() {
   const [services, setServices] = useState<Service[]>([])
   const [servicesError, setServicesError] = useState<string | null>(null)
   const [screener, setScreener] = useState<ScreenerInfo | null>(null)
-  // The role the human reviews as. What is stored is the human's choice;
-  // `pick` below is what is in effect, so a choice whose chip has gone
+  // The route chips the human turned on. What is stored is the choice;
+  // `routes` below is what is in effect, so a chip whose route has gone
   // falls back to All without forgetting it.
-  const [rolePick, setRolePick] = useState<string | null>(loadPick)
-  const [tierPick, setTierPick] = useState<Tier | null>(loadTier)
+  const [routePick, setRoutePick] = useState<Set<string>>(loadRoutes)
   // Read by `refresh`, which is created once and must see the current view.
-  const viewRef = useRef<{ pick: string | null; tier: Tier | null }>({ pick: null, tier: null })
+  const viewRef = useRef<{ routes: Set<string>; decl: Declaration }>({ routes: new Set(), decl: NO_DECL })
   const shownRef = useRef<Task[]>([])
 
   const refreshScreener = useCallback(
@@ -142,10 +148,10 @@ export default function App() {
       // the second, silently restoring the bug with every test still green.
       const advance = advancing.current
       advancing.current = false
-      const { pick: p, tier: t } = viewRef.current
-      const view = visible(byTier(body.tasks, t), p)
+      const { routes: r, decl: d } = viewRef.current
+      const view = byRoutes(body.tasks, activeRoutes(body.tasks, r))
       setSelectedId(current => advance
-        ? nextAfterVerdict(view, current)
+        ? nextAfterVerdict(view, current, d)
         : nextSelection(view, current, false))
     } catch (e) {
       // The refresh never reached the updater, so the pending advance would
@@ -175,28 +181,23 @@ export default function App() {
 
   const selected = tasks.find(t => t.id === selectedId) ?? null
 
-  const roleList = pickerRoles(config?.roles ?? [], tasks)
-  const pick = resolvePick(rolePick, roleList)
-  const tier = resolveTier(tierPick, tasks)
-  const inTier = byTier(tasks, tier)
-  const shown = visible(inTier, pick)
-  const shownCounts = pick === null && tier === null ? counts : countsOf(shown, counts)
+  const decl = declarationOf(config)
+  const routes = activeRoutes(tasks, routePick)
+  const shown = byRoutes(tasks, routes)
+  const shownCounts = routes.size === 0 ? counts : countsOf(shown, counts)
   useEffect(() => {
-    viewRef.current = { pick, tier }
+    viewRef.current = { routes: routePick, decl }
     shownRef.current = shown
   })
-  // A pick change can hide the check on screen; move to one the list shows,
+  // A chip change can hide the check on screen; move to one the list shows,
   // so `p` never passes a check the human cannot see in the queue.
+  const routeKey = [...routes].join('\n')
   useEffect(() => {
     setSelectedId(current => keepOrFirst(shownRef.current, current))
-  }, [pick, tier])
-  const choosePick = useCallback((next: string | null) => {
-    setRolePick(next)
-    savePick(next)
-  }, [])
-  const chooseTier = useCallback((next: Tier | null) => {
-    setTierPick(next)
-    saveTier(next)
+  }, [routeKey])
+  const chooseRoutes = useCallback((next: Set<string>) => {
+    setRoutePick(next)
+    saveRoutes(next)
   }, [])
 
   const saveRoles = useCallback(async (roles: string[]): Promise<boolean> => {
@@ -381,7 +382,7 @@ export default function App() {
     function onKey(event: KeyboardEvent) {
       if (isTypingTarget(event.target)) return
 
-      const order = displayOrder(shown)
+      const order = displayOrder(shown, decl)
       const index = selectedId === null ? -1 : order.indexOf(selectedId)
 
       if (event.key === 'j' && index < order.length - 1) {
@@ -414,7 +415,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [tasks, shown, selectedId, selected, selectedVersion, config, handleVerdict, openWindow, selectTask])
+  }, [tasks, shown, decl, selectedId, selected, selectedVersion, config, handleVerdict, openWindow, selectTask])
 
   const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
@@ -473,27 +474,14 @@ export default function App() {
         return (
           <div className="queue-window">
             <QueueRail
-              tasks={shown} counts={shownCounts} selectedId={selectedId}
+              tasks={tasks} selectedId={selectedId}
               onSelect={selectTask} screener={isTester ? null : screener} onScreen={handleScreen}
-              roleTags={roleList.length ? (pick === null ? 'all' : 'one') : undefined}
+              decl={decl} routes={routes} onRoutes={chooseRoutes}
               canShare={configLoaded && !isTester} onShared={refresh}
-              header={
-                <div className="pick-bar">
-                  <RolePicker roles={roleList} pick={pick}
-                    count={p => pendingCount(inTier, p)} onPick={choosePick} />
-                  {configLoaded && !isTester && pick !== null && (
-                    <ShareButton scope={`role ${pick}`} tasks={shown} onDone={refresh} />
-                  )}
-                  {hasPaid(tasks) && (
-                    <TierPicker tier={tier}
-                      count={t => pendingCount(byTier(tasks, t), pick)} onPick={chooseTier} />
-                  )}
-                </div>
-              }
             />
             <CheckPane
               task={selected}
-              showRole={roleList.length > 0}
+              showRole={decl.roles.length > 0}
               empty={pending.length > 0 ? 'Pick a check to verdict it.' : nothingToEyeball}
               src={selected && config
                 ? frameSrc(selected, config, window.location.hostname, selectedVersion, window.location.protocol)

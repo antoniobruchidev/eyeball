@@ -1,61 +1,29 @@
 /**
- * The queue's page grouping. One row per page the human opens, holding
- * every check filed against it. That replaces grouping by feature, which
- * put one condensed task per row, often covering several pages behind a
- * single Open button.
+ * The order j/k walk and where a verdict sends the selection: the queue as
+ * `groupQueue` shows it (tier, then who, then zones).
  */
-import { hasPreview, partition } from './queue'
+import { groupQueue } from './groups'
+import type { Declaration } from './groups'
 import type { Task } from '../types'
 
-export interface PageGroup {
-  key: string
-  /** The path for a page; the task's title for a preview. */
-  label: string
-  preview: boolean
-  tasks: Task[]
-}
-
-/** Previews share a placeholder path but are unrelated documents, so each
- * is its own page. */
-export function pageKey(task: Task): string {
-  return hasPreview(task) ? `preview:${task.id}` : `path:${task.path}`
-}
-
-export function groupByPage(tasks: Task[]): PageGroup[] {
-  const groups = new Map<string, PageGroup>()
-  for (const task of tasks) {
-    const key = pageKey(task)
-    let group = groups.get(key)
-    if (!group) {
-      const preview = hasPreview(task)
-      group = { key, label: preview ? task.title : task.path, preview, tasks: [] }
-      groups.set(key, group)
-    }
-    group.tasks.push(task)
-  }
-  return [...groups.values()]
-}
-
-/** The order j/k walk: zones as the queue shows them, then page by page. */
-export function displayOrder(tasks: Task[]): number[] {
-  const zones = partition(tasks)
-  return [zones.pending, zones.screened, zones.failed, zones.passed]
-    .flatMap(zone => groupByPage(zone).flatMap(group => group.tasks.map(t => t.id)))
+/** The order j/k walk: tier, then who-group, then zones. */
+export function displayOrder(tasks: Task[], decl: Declaration): number[] {
+  return groupQueue(tasks, decl)
+    .flatMap(tier => tier.groups.flatMap(group => group.tasks.map(t => t.id)))
 }
 
 /** Where a verdict or an archive sends the selection. The next pending
- * check on the page just verdicted comes first, so a page is worked through
- * to the end; then the first pending check in display order. Page order
- * alone cannot do this: a page sorts by its first pending task, so passing
- * that task can move the whole page below another one. */
-export function nextAfterVerdict(tasks: Task[], doneId: number | null): number | null {
-  const byId = new Map(tasks.map(t => [t.id, t]))
-  const pending = displayOrder(tasks)
-    .map(id => byId.get(id)!)
-    .filter(t => t.status === 'pending')
-  const done = doneId === null ? undefined : byId.get(doneId)
-  const samePage = done && pending.find(t => pageKey(t) === pageKey(done))
-  return (samePage ?? pending[0])?.id ?? null
+ * check in the who-group just verdicted comes first, so a group is worked
+ * through to the end; then the first pending check in display order. */
+export function nextAfterVerdict(
+  tasks: Task[], doneId: number | null, decl: Declaration,
+): number | null {
+  const groups = groupQueue(tasks, decl).flatMap(tier => tier.groups)
+  const pendingIn = (ts: Task[]) => ts.find(t => t.status === 'pending')
+  const home = doneId === null ? undefined : groups.find(g => g.tasks.some(t => t.id === doneId))
+  const next = (home && pendingIn(home.tasks))
+    ?? groups.map(g => pendingIn(g.tasks)).find(t => t !== undefined)
+  return next?.id ?? null
 }
 
 export interface NoteLabel { label: string; text: string }

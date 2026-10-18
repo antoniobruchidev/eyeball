@@ -90,6 +90,13 @@ describe('groupQueue', () => {
     expect(r[0].groups.map(w => w.label)).toEqual(['Anyone', 'admin', 'staff', 'zed (undeclared)'])
   })
 
+  it('leaves the who-group headerless when no roles or duties are declared', () => {
+    const tiersOnly: Declaration = { tiers: ['free', 'pro'], roles: [], duties: {} }
+    const g = groupQueue([task({ tier: 'free' }), task({ tier: 'pro' })], tiersOnly)
+    expect(g.map(t => t.label)).toEqual(['free', 'pro'])
+    expect(g.map(t => t.groups.map(w => w.label))).toEqual([[''], ['']])
+  })
+
   it('treats paid as a tier when none are declared', () => {
     const g = groupQueue([task({ tier: 'paid' }), task({ tier: 'free' })], none)
     expect(g.map(x => x.label)).toEqual(['free', 'paid'])

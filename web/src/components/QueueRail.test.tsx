@@ -1,10 +1,11 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { fireEvent, render as rtlRender, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
 import { QueueRail } from './QueueRail'
-import type { Counts, ScreenerInfo, Task } from '../types'
-
-const counts: Counts = { pending: 2, passed: 0, failed: 0, archived: 0, screened: 0 }
+import type { Declaration } from '../lib/groups'
+import { loadRoutes, saveRoutes } from '../lib/queuePrefs'
+import type { ScreenerInfo, Task } from '../types'
 
 function task(over: Partial<Task> = {}): Task {
   return {
@@ -26,7 +27,7 @@ const preview = (over: Partial<Task> = {}) => task({
 function render(tasks: Task[]) {
   return renderToStaticMarkup(
     <QueueRail
-      tasks={tasks} counts={counts} selectedId={null} onSelect={() => {}}
+      tasks={tasks} selectedId={null} onSelect={() => {}}
       screener={null} onScreen={() => {}}
     />,
   )
@@ -34,14 +35,13 @@ function render(tasks: Task[]) {
 
 describe('QueueRail', () => {
   it('renders no selection checkboxes without a screener, and does with one', () => {
-    for (const [screener, expected] of [[null, 0], [IDLE, 3]] as const) {
+    for (const [screener, expected] of [[null, 0], [IDLE, 2]] as const) {
       const view = rtlRender(
         <QueueRail
-          tasks={[task()]} counts={counts} selectedId={null} onSelect={() => {}}
+          tasks={[task()]} selectedId={null} onSelect={() => {}}
           screener={screener} onScreen={() => {}}
         />,
       )
-      fireEvent.click(view.container.querySelector('.page-head')!)
       expect(view.container.textContent).toContain('Cart badge')
       expect(view.container.querySelectorAll('input[type="checkbox"]').length).toBe(expected)
       view.unmount()
@@ -75,20 +75,17 @@ function screenerTask(id: number, status = 'pending'): Task {
 }
 
 const IDLE: ScreenerInfo = { available: true, reason: null, batch: null }
-const SCREENER_COUNTS = { pending: 2, passed: 0, failed: 0, archived: 0, screened: 0 }
 
 function renderRail(over: Partial<Parameters<typeof QueueRail>[0]> = {}) {
   const onScreen = vi.fn()
   rtlRender(
     <QueueRail
-      tasks={[screenerTask(1), screenerTask(2)]} counts={SCREENER_COUNTS}
+      tasks={[screenerTask(1), screenerTask(2)]}
       selectedId={null} onSelect={() => {}}
       screener={IDLE} onScreen={onScreen}
       {...over}
     />,
   )
-  fireEvent.click(screen.getByText('/p1'))
-  fireEvent.click(screen.getByText('/p2'))
   return onScreen
 }
 
@@ -100,7 +97,7 @@ describe('screening selection', () => {
     expect(screen.getByText('Eyeball with Claude (1)')).toBeTruthy()
   })
 
-  it('select-all ticks every pending task and dispatches them', () => {
+  it('the select-all ticks every pending task and dispatches them', () => {
     const onScreen = renderRail()
     fireEvent.click(screen.getByLabelText('select all pending tasks'))
     fireEvent.click(screen.getByText('Eyeball with Claude (2)'))
@@ -110,10 +107,9 @@ describe('screening selection', () => {
   it('ticking a checkbox does not select the task row', () => {
     const onSelect = vi.fn()
     rtlRender(
-      <QueueRail tasks={[screenerTask(1)]} counts={SCREENER_COUNTS} selectedId={null}
+      <QueueRail tasks={[screenerTask(1)]} selectedId={null}
         onSelect={onSelect} screener={IDLE} onScreen={() => {}} />,
     )
-    fireEvent.click(screen.getByText('/p1'))
     fireEvent.click(screen.getByLabelText('select task 1'))
     expect(onSelect).not.toHaveBeenCalled()
   })
@@ -148,7 +144,7 @@ describe('screening selection', () => {
   it('titles the last-run line with the per-task token split', () => {
     rtlRender(
       <QueueRail
-        tasks={[screenerTask(1), screenerTask(2)]} counts={SCREENER_COUNTS}
+        tasks={[screenerTask(1), screenerTask(2)]}
         selectedId={null} onSelect={() => {}}
         screener={{
           available: true, reason: null,
@@ -174,7 +170,6 @@ describe('screening selection', () => {
     rtlRender(
       <QueueRail
         tasks={[screenerTask(1), screenerTask(2, 'screened')]}
-        counts={{ ...SCREENER_COUNTS, pending: 1, screened: 1 }}
         selectedId={null} onSelect={() => {}}
         screener={IDLE} onScreen={() => {}}
       />,
@@ -228,181 +223,219 @@ describe('bridge log', () => {
   })
 })
 
-describe('page rows', () => {
-  const page = (id: number, path: string, feature: string | null = null) =>
-    task({ id, title: `check ${id}`, path, feature })
 
-  function renderPages(tasks: Task[], selectedId: number | null = null) {
-    const onSelect = vi.fn()
-    const utils = rtlRender(
-      <QueueRail tasks={tasks} counts={{ ...SCREENER_COUNTS, pending: tasks.length }}
-        selectedId={selectedId} onSelect={onSelect} screener={IDLE} onScreen={() => {}} />,
-    )
-    return { onSelect, ...utils }
-  }
+const SCREEN = { screener: IDLE, onScreen: () => {} }
+const tiered: Declaration = { tiers: ['free', 'pro'], roles: ['admin', 'staff'], duties: {} }
+const gym: Declaration = {
+  tiers: ['free', 'pro'], roles: [], duties: { bookings: 'free', classes: 'free' },
+}
 
-  it('shows one row per page with its count, and expands into its checks', () => {
-    renderPages([page(1, '/cart', 'badge'), page(2, '/cart', 'totals'), page(3, '/checkout')])
-    const cart = screen.getByText('/cart').closest('button')!
-    expect(cart.textContent).toContain('2')
-    expect(screen.queryByText('check 1')).toBeNull()
-    fireEvent.click(cart)
-    expect(screen.getByText('check 1')).toBeTruthy()
-    expect(screen.getByText('check 2')).toBeTruthy()
-    expect(screen.getByText('badge')).toBeTruthy()
-    expect(screen.getByText('totals')).toBeTruthy()
-    expect(screen.queryByText('check 3')).toBeNull()
-  })
+afterEach(() => { cleanup(); localStorage.clear() })
 
-  it("shows each check's id next to its name", () => {
-    renderPages([page(12, '/cart')])
-    fireEvent.click(screen.getByText('/cart'))
-    const row = screen.getByText('check 12').closest('button')!
-    expect(row.querySelector('.task-id')?.textContent).toBe('#12')
-  })
+function Harness(props: { tasks: Task[]; decl?: Declaration; selectedId?: number | null }) {
+  const [routes, setRoutes] = useState(loadRoutes)
+  return (
+    <QueueRail
+      tasks={props.tasks} decl={props.decl} selectedId={props.selectedId ?? null}
+      onSelect={() => {}} screener={null} onScreen={() => {}}
+      routes={routes} onRoutes={next => { setRoutes(next); saveRoutes(next) }}
+    />
+  )
+}
 
-  it('clicking a check selects it', () => {
-    const { onSelect } = renderPages([page(1, '/cart')])
-    fireEvent.click(screen.getByText('/cart'))
-    fireEvent.click(screen.getByText('check 1'))
-    expect(onSelect).toHaveBeenCalledWith(1)
-  })
-
-  it('expands the page of a newly selected check', () => {
-    const tasks = [page(1, '/cart'), page(2, '/checkout')]
-    const { rerender } = renderPages(tasks, 1)
-    expect(screen.getByText('check 1')).toBeTruthy()
-    expect(screen.queryByText('check 2')).toBeNull()
-    rerender(
-      <QueueRail tasks={tasks} counts={{ ...SCREENER_COUNTS, pending: 2 }}
-        selectedId={2} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />,
-    )
-    expect(screen.getByText('check 2')).toBeTruthy()
-  })
-
-  it("lets the selected check's page be collapsed", () => {
-    renderPages([page(1, '/cart')], 1)
-    expect(screen.getByText('check 1')).toBeTruthy()
-    fireEvent.click(screen.getByText('/cart'))
-    expect(screen.queryByText('check 1')).toBeNull()
-  })
-
-  it("a page checkbox ticks every pending check on that page", () => {
-    renderPages([page(1, '/cart'), page(2, '/cart'), page(3, '/checkout')])
-    fireEvent.click(screen.getByLabelText('select page /cart'))
-    expect(screen.getByText('Eyeball with Claude (2)')).toBeTruthy()
-    expect((screen.getByLabelText('select page /cart') as HTMLInputElement).checked).toBe(true)
-    fireEvent.click(screen.getByLabelText('select page /cart'))
-    expect(screen.queryByText(/Eyeball with Claude/)).toBeNull()
-  })
-})
-
-describe('the selected check stays in view', () => {
-  const at = (id: number, path: string, status: Task['status'] = 'pending') =>
-    task({ id, title: `check ${id}`, path, status, note: status === 'failed' ? 'x' : null })
-
-  function rail(tasks: Task[], selectedId: number) {
-    return (
-      <QueueRail tasks={tasks} counts={{ ...SCREENER_COUNTS, pending: 1, failed: 1, passed: 1 }}
-        selectedId={selectedId} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />
-    )
-  }
-
-  it('re-expands a page the human collapsed when j moves to another check on it', () => {
-    const tasks = [at(1, '/cart'), at(2, '/cart')]
-    const { rerender } = rtlRender(rail(tasks, 1))
-    fireEvent.click(screen.getByText('/cart'))
-    expect(screen.queryByText('check 1')).toBeNull()
-    rerender(rail(tasks, 2))
-    expect(screen.getByText('check 2')).toBeTruthy()
-  })
-
-  it('opens a closed zone when the selection lands in it', () => {
-    const tasks = [at(1, '/cart'), at(2, '/broken', 'failed')]
-    const { rerender } = rtlRender(rail(tasks, 1))
-    expect(screen.queryByText('check 2')).toBeNull()
-    rerender(rail(tasks, 2))
-    expect(screen.getByText('check 2')).toBeTruthy()
-  })
-
-  it('clears a Verified filter that would hide the selection', () => {
-    const tasks = [at(1, '/cart'), at(3, '/done', 'passed')]
-    const { rerender } = rtlRender(rail(tasks, 1))
-    fireEvent.click(screen.getByText('Verified'))
-    fireEvent.change(screen.getByLabelText('filter verified tasks'), { target: { value: 'nomatch' } })
-    rerender(rail(tasks, 3))
-    expect(screen.getByText('check 3')).toBeTruthy()
-  })
-})
-
-describe('QueueRail role tags', () => {
-  function tagsFor(roleTags: 'all' | 'one') {
-    const view = rtlRender(
+describe('tier and who headings', () => {
+  it('renders tier headings and who sub-headings from the declaration', () => {
+    rtlRender(
       <QueueRail
-        tasks={[task({ id: 1, role: 'admin' }), task({ id: 2, role: null })]}
-        counts={counts} selectedId={1} onSelect={() => {}}
-        screener={null} onScreen={() => {}} roleTags={roleTags}
+        tasks={[
+          task({ id: 1, title: 'a', tier: 'free', role: 'admin' }),
+          task({ id: 2, title: 'b', tier: 'pro', role: null }),
+          task({ id: 3, title: 'c', tier: null, role: 'zed' }),
+        ]}
+        decl={tiered} selectedId={null} onSelect={() => {}} screener={null} onScreen={() => {}}
       />,
     )
-    const text = view.container.textContent ?? ''
-    view.unmount()
-    return text
-  }
-  it('tags each role row under All', () => {
-    const text = tagsFor('all')
-    expect(text).toContain('admin')
-    expect(text).not.toContain('any role')
+    const heads = [...document.querySelectorAll('.tier-head')].map(h => h.textContent)
+    expect(heads).toEqual(['Any tier', 'free', 'pro'])
+    expect(screen.getByText('admin')).toBeTruthy()
+    expect(screen.getByText('zed (undeclared)')).toBeTruthy()
+    expect(screen.getByText('Anyone')).toBeTruthy()
   })
-  it('tags role-less rows under a single role', () => {
-    expect(tagsFor('one')).toContain('any role')
+
+  it('labels a group by its duties, never a persona', () => {
+    rtlRender(
+      <QueueRail
+        tasks={[
+          task({ id: 1, tier: 'free', duties: ['bookings', 'classes'] }),
+          task({ id: 2, tier: 'free', duties: null }),
+        ]}
+        decl={gym} selectedId={null} onSelect={() => {}} screener={null} onScreen={() => {}}
+      />,
+    )
+    expect(screen.getByText('employee with bookings + classes duties')).toBeTruthy()
+    expect(screen.getByText('Anyone in the workplace')).toBeTruthy()
   })
-  it('tags a paid row whatever the role view', () => {
+
+  it('renders no group heading when nothing is declared', () => {
     const view = rtlRender(
-      <QueueRail tasks={[task({ id: 1, paid: true })]} counts={counts} selectedId={1}
+      <QueueRail tasks={[task({ id: 1 }), task({ id: 2 })]} selectedId={null}
         onSelect={() => {}} screener={null} onScreen={() => {}} />,
     )
-    expect(view.container.querySelector('.role-tag--paid')?.textContent).toBe('paid')
+    expect(view.container.querySelector('.tier-head')).toBeNull()
+    expect(view.container.querySelector('.who-head')).toBeNull()
+    expect(view.container.textContent).toContain('Cart badge')
   })
-  it('renders the header slot first', () => {
+
+  it('shows no redundant Anyone under a tier when no roles or duties are declared', () => {
     const view = rtlRender(
-      <QueueRail tasks={[]} counts={counts} selectedId={null} onSelect={() => {}}
-        screener={null} onScreen={() => {}} header={<div data-testid="picker" />} />,
+      <QueueRail tasks={[task({ id: 1, tier: 'pro' })]}
+        decl={{ tiers: ['free', 'pro'], roles: [], duties: {} }}
+        selectedId={null} onSelect={() => {}} screener={null} onScreen={() => {}} />,
     )
-    expect(view.container.querySelector('nav')!.firstElementChild!.getAttribute('data-testid')).toBe('picker')
+    expect(view.container.querySelector('.tier-head')?.textContent).toBe('pro')
+    expect(view.container.textContent).not.toContain('Anyone')
+    expect(view.container.querySelector('.who-name')).toBeNull()
+  })
+
+  it('collapses a who-group on click and remembers it', () => {
+    const tasks = [task({ id: 1, title: 'one', role: 'admin' }), task({ id: 2, title: 'two', role: 'staff' })]
+    const view = rtlRender(<Harness tasks={tasks} decl={tiered} />)
+    fireEvent.click(screen.getByRole('button', { name: /^admin/ }))
+    expect(screen.queryByText('one')).toBeNull()
+    expect(screen.getByText('two')).toBeTruthy()
+    const saved = JSON.parse(localStorage.getItem('eyeball.collapsed')!)
+    expect(saved).toHaveLength(1)
+    view.unmount()
+    rtlRender(<Harness tasks={tasks} decl={tiered} />)
+    expect(screen.queryByText('one')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^admin/ }))
+    expect(screen.getByText('one')).toBeTruthy()
+  })
+
+  it('opens a collapsed group when the selection lands in it', () => {
+    localStorage.setItem('eyeball.collapsed', JSON.stringify(['who:tier:*|admin']))
+    const tasks = [task({ id: 1, title: 'one', role: 'admin' }), task({ id: 2, title: 'two', role: 'staff' })]
+    const view = rtlRender(<Harness tasks={tasks} decl={tiered} selectedId={2} />)
+    expect(screen.queryByText('one')).toBeNull()
+    view.rerender(<Harness tasks={tasks} decl={tiered} selectedId={1} />)
+    expect(screen.getByText('one')).toBeTruthy()
   })
 })
 
-describe('QueueRail probes', () => {
-  it('tags a probe row and gives it no screener checkbox', () => {
-    const view = rtlRender(
-      <QueueRail tasks={[task({ id: 1, kind: 'probe' }), task({ id: 2 })]} counts={counts}
-        selectedId={1} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />,
-    )
-    expect(view.container.querySelector('.role-tag--probe')?.textContent).toBe('probe')
-    expect(view.container.querySelector('[aria-label="select task 1"]')).toBeNull()
-    expect(view.container.querySelector('[aria-label="select task 2"]')).not.toBeNull()
+describe('route chips', () => {
+  const tasks = [
+    task({ id: 1, title: 'bill', path: '/billing' }),
+    task({ id: 2, title: 'cart', path: '/cart', role: 'staff' }),
+    task({ id: 3, title: 'bill2', path: '/billing', role: 'staff' }),
+  ]
+
+  it('hides checks on other routes in every group, restores, and All clears', () => {
+    rtlRender(<Harness tasks={tasks} decl={tiered} />)
+    const chip = screen.getByRole('button', { name: /^\/billing/ })
+    fireEvent.click(chip)
+    expect(screen.queryByText('cart')).toBeNull()
+    expect(screen.getByText('bill')).toBeTruthy()
+    expect(screen.getByText('bill2')).toBeTruthy()
+    expect(JSON.parse(localStorage.getItem('eyeball.routes')!)).toEqual(['path:/billing'])
+    fireEvent.click(chip)
+    expect(screen.getByText('cart')).toBeTruthy()
+    fireEvent.click(chip)
+    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    expect(screen.getByText('cart')).toBeTruthy()
+    expect(localStorage.getItem('eyeball.routes')).toBeNull()
   })
 
-  it('shows no select-all when only probes are pending', () => {
+  it('has no chip bar with a single route', () => {
+    rtlRender(<Harness tasks={[tasks[0]]} />)
+    expect(screen.queryByRole('button', { name: 'All' })).toBeNull()
+  })
+})
+
+describe('check rows', () => {
+  const rows = (tasks: Task[], selectedId: number | null = null, onSelect = vi.fn()) =>
+    rtlRender(<QueueRail tasks={tasks} selectedId={selectedId} onSelect={onSelect} {...SCREEN} />)
+
+  it("shows each check's path and id, and selects on click", () => {
+    const onSelect = vi.fn()
+    rows([task({ id: 12, title: 'check 12', path: '/cart', feature: 'badge' })], null, onSelect)
+    const row = screen.getByText('check 12').closest('button')!
+    expect(row.querySelector('.task-id')?.textContent).toBe('#12')
+    expect(row.textContent).toContain('/cart')
+    expect(row.textContent).toContain('badge')
+    fireEvent.click(row)
+    expect(onSelect).toHaveBeenCalledWith(12)
+  })
+
+  it("a who-group checkbox ticks that group's pending checks, not probes", () => {
+    rtlRender(
+      <QueueRail
+        tasks={[
+          task({ id: 1, role: 'admin' }), task({ id: 2, role: 'admin', kind: 'probe' }),
+          task({ id: 3, role: 'admin' }), task({ id: 4, role: 'staff' }),
+        ]}
+        decl={tiered} selectedId={null} onSelect={() => {}} {...SCREEN}
+      />,
+    )
+    fireEvent.click(screen.getByLabelText('select all pending in admin'))
+    expect(screen.getByText('Eyeball with Claude (2)')).toBeTruthy()
+    expect((screen.getByLabelText('select task 3') as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByLabelText('select task 4') as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByLabelText('select all pending in admin'))
+    expect(screen.queryByText(/Eyeball with Claude/)).toBeNull()
+  })
+
+  it('shows no group checkbox for a group of only probes', () => {
     const view = rtlRender(
-      <QueueRail tasks={[task({ id: 1, kind: 'probe' })]} counts={counts}
-        selectedId={1} onSelect={() => {}} screener={IDLE} onScreen={() => {}} />,
+      <QueueRail tasks={[task({ id: 1, kind: 'probe' })]} selectedId={1} onSelect={() => {}} {...SCREEN} />,
     )
     expect(view.container.querySelector('[aria-label="select all pending tasks"]')).toBeNull()
   })
 
-  it('renders a Share button per page group for the owner and none otherwise', () => {
-    const tasks = [task(), task({ id: 3, path: '/cart' }), task({ id: 4, path: '/home' })]
+  it('marks a probe and a paid check, and gives a probe no checkbox', () => {
+    const view = rtlRender(
+      <QueueRail tasks={[task({ id: 1, kind: 'probe' }), task({ id: 2, paid: true })]}
+        selectedId={1} onSelect={() => {}} {...SCREEN} />,
+    )
+    expect(view.container.querySelector('.role-tag--probe')?.textContent).toBe('probe')
+    expect(view.container.querySelector('.role-tag--paid')?.textContent).toBe('paid')
+    expect(view.container.querySelector('[aria-label="select task 1"]')).toBeNull()
+    expect(view.container.querySelector('[aria-label="select task 2"]')).not.toBeNull()
+  })
+
+  it('renders a Share button per who-group for the owner and none otherwise', () => {
+    const tasks = [task({ id: 1, role: 'admin' }), task({ id: 2, role: 'staff' }), task({ id: 3, role: 'staff' })]
     const owner = rtlRender(
-      <QueueRail tasks={tasks} counts={counts} selectedId={null} onSelect={() => {}}
+      <QueueRail tasks={tasks} decl={tiered} selectedId={null} onSelect={() => {}}
         screener={null} onScreen={() => {}} canShare onShared={() => {}} />,
     )
-    expect(owner.getAllByRole('button', { name: /^Share page .* with testers$/ })).toHaveLength(2)
+    expect(owner.getAllByRole('button', { name: /^Share .* with testers$/ })).toHaveLength(2)
     owner.unmount()
     const tester = rtlRender(
-      <QueueRail tasks={tasks} counts={counts} selectedId={null} onSelect={() => {}}
+      <QueueRail tasks={tasks} decl={tiered} selectedId={null} onSelect={() => {}}
         screener={null} onScreen={() => {}} />,
     )
     expect(tester.queryAllByRole('button', { name: /with testers$/ })).toHaveLength(0)
+  })
+
+  it('opens a closed zone when the selection lands in it', () => {
+    const at = (id: number, status: Task['status']) =>
+      task({ id, title: `check ${id}`, status, note: status === 'failed' ? 'x' : null })
+    const tasks = [at(1, 'pending'), at(2, 'failed')]
+    const view = rtlRender(<QueueRail tasks={tasks} selectedId={1} onSelect={() => {}} {...SCREEN} />)
+    expect(screen.queryByText('check 2')).toBeNull()
+    view.rerender(<QueueRail tasks={tasks} selectedId={2} onSelect={() => {}} {...SCREEN} />)
+    expect(screen.getByText('check 2')).toBeTruthy()
+  })
+
+  it('searches Verified across groups and clears a filter that would hide the selection', () => {
+    const at = (id: number, status: Task['status'], role: string) =>
+      task({ id, title: `check ${id}`, status, role })
+    const tasks = [at(1, 'pending', 'admin'), at(3, 'passed', 'staff')]
+    const view = rtlRender(<QueueRail tasks={tasks} decl={tiered} selectedId={1} onSelect={() => {}} {...SCREEN} />)
+    fireEvent.click(screen.getByText('Verified'))
+    fireEvent.change(screen.getByLabelText('filter verified tasks'), { target: { value: 'nomatch' } })
+    expect(screen.getByText(/No verified task matches/)).toBeTruthy()
+    view.rerender(<QueueRail tasks={tasks} decl={tiered} selectedId={3} onSelect={() => {}} {...SCREEN} />)
+    expect(screen.getByText('check 3')).toBeTruthy()
   })
 })

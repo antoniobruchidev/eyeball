@@ -50,7 +50,8 @@ function whoOf(task: Task, decl: Declaration): Ranked {
     if (i >= 0) return { rank: 1, order: i, label: task.role, key: task.role }
     return { rank: 2, order: 0, label: task.role + UNDECLARED, key: task.role }
   }
-  const label = dutiesKind ? 'Anyone in the workplace' : 'Anyone'
+  // Nothing to tell "anyone" apart from, so the heading would only repeat itself.
+  const label = dutiesKind ? 'Anyone in the workplace' : rolesKind ? 'Anyone' : ''
   return { rank: 0, order: 0, label, key: '*' }
 }
 

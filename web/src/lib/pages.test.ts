@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { displayOrder, groupByPage, nextAfterVerdict, noteLabel, pageKey } from './pages'
+import { displayOrder, nextAfterVerdict, noteLabel } from './pages'
+import type { Declaration } from './groups'
 import type { Task } from '../types'
 
 const mk = (id: number, over: Partial<Task> = {}): Task => ({
@@ -9,46 +10,25 @@ const mk = (id: number, over: Partial<Task> = {}): Task => ({
   resolved_at: null, previews: [], verdict_preview_id: null, screenings: [], ...over,
 })
 
-const preview = (id: number, over: Partial<Task> = {}) => mk(id, {
-  path: '(hosted preview)',
-  previews: [{ id: id * 10, task_id: id, version: 1, created_at: '' }],
-  ...over,
-})
-
-describe('groupByPage', () => {
-  it('groups by exact path, in first-seen order, keeping task order', () => {
-    const groups = groupByPage([
-      mk(1, { path: '/cart', feature: 'a' }),
-      mk(2, { path: '/checkout' }),
-      mk(3, { path: '/cart', feature: 'b' }),
-      mk(4, { path: '/cart?step=2' }),
-    ])
-    expect(groups.map(g => g.label)).toEqual(['/cart', '/checkout', '/cart?step=2'])
-    expect(groups[0].tasks.map(t => t.id)).toEqual([1, 3])
-    expect(groups.every(g => !g.preview)).toBe(true)
-  })
-
-  it('gives every preview its own group, labelled by title', () => {
-    const groups = groupByPage([
-      preview(1, { title: 'Banner' }),
-      preview(2, { title: 'Footer' }),
-    ])
-    expect(groups.map(g => g.label)).toEqual(['Banner', 'Footer'])
-    expect(groups.map(g => g.preview)).toEqual([true, true])
-    expect(pageKey(groups[0].tasks[0])).not.toBe(pageKey(groups[1].tasks[0]))
-  })
-})
+const none: Declaration = { tiers: [], roles: [], duties: {} }
+const tiered: Declaration = { tiers: ['free', 'pro'], roles: ['admin', 'staff'], duties: {} }
 
 describe('displayOrder', () => {
-  it('walks zones in queue order, page by page', () => {
+  it('walks tier, then who, then zones', () => {
     const order = displayOrder([
-      mk(1, { path: '/a' }),
-      mk(2, { path: '/b', status: 'failed', note: 'x' }),
-      mk(3, { path: '/b' }),
-      mk(4, { path: '/a' }),
-      mk(5, { path: '/c', status: 'screened' }),
-    ])
-    expect(order).toEqual([1, 4, 3, 5, 2])
+      mk(1, { tier: 'pro', role: 'admin' }),
+      mk(2, { tier: 'free', role: 'staff', status: 'failed', note: 'x' }),
+      mk(3, { tier: 'free', role: 'staff' }),
+      mk(4, { tier: 'free', role: 'admin' }),
+      mk(5, { tier: 'free', role: 'staff', status: 'screened' }),
+    ], tiered)
+    expect(order).toEqual([4, 3, 5, 2, 1])
+  })
+
+  it('with nothing declared is one list in zone order', () => {
+    expect(displayOrder([
+      mk(1, { status: 'passed' }), mk(2), mk(3, { status: 'failed', note: 'x' }),
+    ], none)).toEqual([2, 3, 1])
   })
 })
 
@@ -70,24 +50,24 @@ describe('noteLabel', () => {
 })
 
 describe('nextAfterVerdict', () => {
-  // Server order interleaves pages; the human is working through /cart.
+  // Server order interleaves who-groups; the human is working through admin.
   const after = [
-    mk(1, { path: '/cart', status: 'passed' }),
-    mk(2, { path: '/checkout' }),
-    mk(3, { path: '/cart' }),
+    mk(1, { role: 'admin', status: 'passed', path: '/a' }),
+    mk(2, { role: 'staff', path: '/a' }),
+    mk(3, { role: 'admin', path: '/b' }),
   ]
 
-  it('stays on the page that was just verdicted while it has pending checks', () => {
-    expect(nextAfterVerdict(after, 1)).toBe(3)
+  it('stays in the who-group just verdicted, across a page change', () => {
+    expect(nextAfterVerdict(after, 1, tiered)).toBe(3)
   })
 
-  it('moves to the first pending check in display order once the page is done', () => {
-    const done = [...after.slice(0, 2), mk(3, { path: '/cart', status: 'failed', note: 'x' })]
-    expect(nextAfterVerdict(done, 1)).toBe(2)
+  it('moves to the first pending check in display order once the group is done', () => {
+    const done = [...after.slice(0, 2), mk(3, { role: 'admin', status: 'failed', note: 'x', path: '/b' })]
+    expect(nextAfterVerdict(done, 1, tiered)).toBe(2)
   })
 
   it('falls back to display order when nothing was selected', () => {
-    expect(nextAfterVerdict(after, null)).toBe(2)
-    expect(nextAfterVerdict([mk(1, { status: 'passed' })], 1)).toBeNull()
+    expect(nextAfterVerdict(after, null, tiered)).toBe(3)
+    expect(nextAfterVerdict([mk(1, { status: 'passed' })], 1, none)).toBeNull()
   })
 })
