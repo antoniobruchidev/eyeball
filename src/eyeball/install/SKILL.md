@@ -136,47 +136,78 @@ in under thirty seconds, without reading your code.
   **The badge in the header shows 0 without a page reload.**
   ```
 
-### One role per task
+### Describe the repo, then file against it
 
-When the app behaves differently for different roles — a guest, a
-customer, an admin — file **one task per role**, each with `role` set.
-Never write a task that asks the human to switch roles partway through
-("log in as customer, check X, then log in as admin, check Y"): that is
-two tasks. The dashboard has a role picker on top of the queue, so the
-human signs in once and works through every check for that role.
+A check often depends on who is signed in and on what plan the product is
+on. Eyeball does not guess either: the repo describes them once, and every
+task is filed against that description. The dashboard and the app group the
+queue **tier first, then who**, so the human signs in once per group and
+works through its checks.
 
-- `what_to_check` assumes the human is **already signed in** as that role.
-  Do not include the login steps for the role itself.
-- Leave `role` unset only when the check truly does not depend on who is
-  signed in, such as a public page's layout or the 404 page. A role-less
-  task shows under every role.
-- `role` must be one of the project's declared roles (`"roles"` in
-  `.eyeball/config.json`); the tool refuses anything else and lists the
-  valid ones.
-- **The app has roles but none are declared?** Propose the list to the
-  human ("guest, customer, admin?") and add it to `.eyeball/config.json`
-  only after they agree. Until then, file role-less tasks and name the
-  role in `what_to_check`.
+**Look first.** Search the repo for plans or tiers (a pricing page, plan
+constants, feature flags, a billing module) and for how permissions work:
 
-### Paid tiers
+- **fixed roles** (guest, customer, admin) the app checks by name; or
+- **assignable duties**, where a workplace names its own roles and what
+  matters is the set of permissions each carries.
 
-Set `paid=true` on every task whose check concerns a feature only a paid
-tier of the app has. Decide it for every task you file; the default is
-`false`.
+A repo declares roles or duties, never both. For tiers, note which tier is
+the lowest where each duty (or service) exists; higher tiers include it.
 
-- A paid task is judged on a paid account: `what_to_check` assumes the
-  human is already on one. Never ask them to upgrade or pay as a step.
-- When a feature behaves differently on free and paid (a limit, an
-  upsell, a locked button), file one task per tier, just as with roles.
-- Leave `paid` false when the check is the same on every tier.
-- Role and tier combine: "admin on a paid plan" is `role="admin", paid=true`.
+**Propose, then declare.** Show the human what you found ("tiers free,
+extra, pro, max; duties classes from free, coaching from pro?") and write it
+only after they agree, with `declare_eyeball_dimensions(tiers, roles?,
+duties?)`: `tiers` lowest first, `roles` a list of names, or `duties` a map
+from duty name to the lowest tier that has it (`null` only when there are no
+tiers). It refuses to drop a tier, role or duty that open tasks still use,
+and naming roles when duties are declared (or the reverse) is a switch, held
+to the same rule. You can declare again later for a new duty or tier. The
+tools do not let you change eyeball's database; the declaration is all that
+varies per repo.
+
+**File against it.**
+
+- **One task per tier the check applies to.** A feature in three tiers is
+  three tasks, tied by `feature`, each with its own verdict. Leave `tier`
+  unset only when the check is the same on every tier.
+- **One task per who.** With roles, set `role`; with duties, set `duties` to
+  the exact list. Leave both unset when it does not depend on who is signed
+  in (a public page's layout, the 404 page). A duty that starts above the
+  lowest tier needs a `tier` where it exists; the tool refuses the rest and
+  lists what is valid.
+- Never write a task that asks the human to switch role or plan partway
+  through. That is two tasks.
+- `what_to_check` assumes the human is **already signed in** as an employee
+  with exactly the task's duties (or as the task's role), on a workplace of
+  the task's tier. No login, upgrade, payment or setup steps, and **never a
+  persona name** ("the Receptionist", "the class keeper"): the group is
+  labelled by the duties themselves, and an invented name only confuses.
+- **Credentials are the human admin's business.** Accounts and passwords are
+  passed in the room chat. Never put one in a task, and never ask for one
+  in `what_to_check`.
+- `paid=true` still works, but only in a repo with no declared tiers; it
+  means `tier="paid"`. Once tiers are declared, `paid` is refused: use
+  `tier`.
+
+For example, a gym app with tiers free, extra, pro, max, where
+classes exist from free, coaching from pro and analytics at max: "everyone
+may book a class and check members in; only someone with the
+classes duty may edit it after" is two tasks per tier it applies to, one
+with no duties (book a class) and one with `duties=["classes"]`
+(edit it afterwards). A coaching check is filed on `pro` and `max` only.
+
+**Re-file old paid tasks.** Tasks filed before this update may carry the old
+`paid` flag, shown as tier `paid`. When this repo declares tiers of its
+own, find them with `list_eyeballs(tier="paid")` and move each to the right
+tier with `update_eyeball(id, tier=...)`. Status is untouched. Where the
+check applies to several tiers, file the extra tasks.
 
 ### Probe tasks
 
 Some rules live only in the backend: the UI hides the admin link, but the
 admin API must still answer a guest with 403. When you change such a rule,
 or notice one the UI never exercises, file a **probe** — `kind="probe"`,
-one rule per task, with `role` (and `paid`) set to who the probe runs as.
+one rule per task, with `role` or `duties` (and `tier`) set to who the probe runs as.
 
 Write it in the same markdown shape, with the exact request in a code
 block for the human to paste into the developer console:
@@ -381,12 +412,13 @@ thing being checked. A new task loses it.
 
 | Tool | Use |
 |---|---|
-| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, paid?, kind?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, tier?, duties?, kind?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
 | `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
-| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, paid?, kind?)` | No args: failed then pending. role is an exact match; role-less tasks are not included. |
+| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, tier?, kind?)` | No args: failed then pending. role and tier are exact matches; tasks without them are not included. |
 | `get_eyeball(id)` | Read one task in full, including its preview history. |
 | `reopen_eyeball(id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
 | `update_eyeball(id, ...)` | Fix a badly-worded task. Cannot touch status. |
+| `declare_eyeball_dimensions(tiers, roles?, duties?)` | Write the repo's description once the human agrees. Refused while open tasks use a value it removes. |
 | `archive_eyeball(id, reason)` | The feature is gone; the task no longer applies. |
 
 **Tasks: file and move on.** The human clears the queue whenever they like,

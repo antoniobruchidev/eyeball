@@ -72,26 +72,56 @@ To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
 | `eyeball init` | Sets up a repo. Safe to re-run. |
 | `eyeball serve --terminal` | As above, plus a terminal window in the dashboard. Off by default — see [The terminal](#the-terminal). |
 
-## Roles
+## Tiers, roles and duties
 
-If the app looks different per user type, declare the roles in
-`.eyeball/config.json`; the owner can also edit them from the dashboard header:
+Eyeball sits on any repo, so the repo describes how its checks vary. The
+agent proposes, you agree, and it writes the declaration to
+`.eyeball/config.json` with `declare_eyeball_dimensions`. It never touches
+eyeball's database; tasks are stored against the description.
+
+Plain roles, as before:
 
 ```json
 { "roles": ["guest", "customer", "admin"] }
 ```
 
-Agents file one task per role, so you sign in once and work through every
-check for that role. The role picker shows a role's own tasks plus role-less
-ones; All shows everything. A role you remove stays visible as "undeclared"
-on the web dashboard while any non-archived task, verified ones included,
-still carries it; the mobile app lists it only while an open (pending or
-screened) task carries it. The tester token sees the picker but cannot
-change roles. Other open dashboards pick up a roles change after a reload,
-and the mobile app after reconnecting.
+Or, when a workplace names its own roles and only the permissions matter,
+ordered tiers plus duties. A duty maps to the lowest tier where it exists.
+A gym-management app:
 
-Tasks can also be marked paid. Once one exists, an `All · Free · Paid` filter
-appears next to the picker; Free shows the tasks not marked paid.
+```json
+{
+  "tiers": ["free", "extra", "pro", "max"],
+  "duties": {
+    "classes": "free",
+    "bookings": "free",
+    "coaching": "pro",
+    "analytics": "max"
+  }
+}
+```
+
+A repo declares roles or duties, never both. Everyone in a gym may
+book a class and check members in; once it is booked, only
+someone with the classes duty may edit it. The agent files that as one
+task per tier it applies to, with no duties for the first and
+`duties=["classes"]` for the second. A coaching check exists only from `pro`.
+Tasks name duties, never an invented persona.
+
+The queue, on the dashboard and in the mobile app, is grouped by tier and
+then by who, with labels like `Max · employee with bookings + coaching duties`
+and an `Any tier` group for checks that do not depend on the plan. You sign
+in once per group and work through it. Groups with no checks are hidden, and
+a repo that declares nothing shows one flat list. A row of route chips, one
+per page, filters every group at once: several can be on, tapping an active
+chip turns it off, and none on means no filter. Logins for the test
+accounts are passed to you in the room chat, never stored in a task.
+
+Removing a tier, role or duty is refused while open tasks use it; verified
+tasks keep their value under an "(undeclared)" label. Tasks filed with the
+old paid flag appear as tier `paid` until the agent re-files them under your
+own tiers. The tester token sees the queue but cannot change the
+declaration.
 
 ## Hosted previews
 
