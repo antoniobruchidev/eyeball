@@ -366,6 +366,25 @@ def test_prompt_marks_paid_tasks_and_forbids_purchases(repo):
     assert "never buy, upgrade" in prompt.lower()
 
 
+def test_prompt_carries_tier_and_duties(repo):
+    s = screener_mod.Screener(repo / ".eyeball", claude_cmd=STUB)
+    conn = store.connect(config.db_path(repo / ".eyeball"))
+    try:
+        a = store.create_task(conn, title="t", path="/p", what_to_check="w",
+                              tier="pro", duties=["classes", "bookings"])
+        b = store.create_task(conn, title="u", path="/q", what_to_check="w")
+        c = store.create_task(conn, title="v", path="/r", what_to_check="w", role="admin")
+        prompt = s._build_prompt(conn, [a["id"], b["id"], c["id"]])
+    finally:
+        conn.close()
+    assert "\ntier: pro\n" in prompt
+    assert "\nduties: bookings, classes\n" in prompt
+    assert prompt.count("\ntier: ") == 1
+    assert prompt.count("\nduties: ") == 1
+    assert "\nrole: admin\n" in prompt
+    assert "signed in as an employee with exactly these duties, on a workplace of that tier" in prompt
+
+
 def test_start_batch_refuses_a_probe(repo):
     conn = store.connect(config.db_path(repo / ".eyeball"))
     try:

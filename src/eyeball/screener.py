@@ -91,8 +91,11 @@ session the human left signed in. If the page is not showing that role's
 view, report could_not_check and say so. Never sign in, sign out, or
 switch accounts yourself.
 
-A task with a `tier: paid` line needs a paid account of the app. If the
-session is not on one, report could_not_check and say so.
+A task with a `tier:` line needs an account of the app on that tier (for
+example `tier: paid` needs a paid account). A task with a `duties:` line is
+judged signed in as an employee with exactly these duties, on a workplace of that tier.
+If the session is not on that tier or does not have exactly those duties,
+report could_not_check and say so.
 Never buy, upgrade, start a trial, or enter payment details.
 
 Live coding-agent sessions may be running on this machine, and you may
@@ -295,8 +298,10 @@ class Screener:
             )
             if task.get("role"):
                 block += f"role: {task['role']}\n"
-            if task.get("paid"):
-                block += "tier: paid\n"
+            if task.get("tier"):
+                block += f"tier: {task['tier']}\n"
+            if task.get("duties"):
+                block += f"duties: {', '.join(task['duties'])}\n"
             block += f"what_to_check: {task['what_to_check']}\n"
             if previews:
                 block += f"preview_version: {previews[-1]['version']}\n"
