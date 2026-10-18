@@ -155,18 +155,22 @@ def _check_shape(
         return
     if tier is None:
         for duty in duties:
-            if cfg["duties"][duty] != tiers[0]:
+            starts = cfg["duties"].get(duty)
+            # A stored duty that is no longer declared is not judged here.
+            if starts is not None and starts != tiers[0]:
                 raise ValidationError(
-                    f"name a tier — {duty} starts at {cfg['duties'][duty]}, "
+                    f"name a tier — {duty} starts at {starts}, "
                     "so a task without a tier cannot carry it"
                 )
         return
     if tier not in tiers:
-        raise ValidationError(
-            f"unknown tier {tier!r} — declared tiers: {', '.join(tiers)}"
-        )
+        # A stored undeclared tier (e.g. the implicit "paid") is awaiting
+        # re-filing; values being set were already checked as declared.
+        return
     for duty in duties:
-        starts = cfg["duties"][duty]
+        starts = cfg["duties"].get(duty)
+        if starts is None:
+            continue
         if tiers.index(starts) > tiers.index(tier):
             raise ValidationError(
                 f"{duty} does not exist on {tier}; it starts at {starts}"
@@ -336,12 +340,19 @@ def declare_eyeball_dimensions(
 
     with _open(start) as conn:
         open_tasks = store.list_tasks(conn)  # pending, screened and failed
+    # Only values the human previously declared can be dropped from under a
+    # task; the implicit "paid" of a tierless repo was never declared.
+    was = {
+        "tier": set(current["tiers"]),
+        "role": set(current["roles"]),
+        "duty": set(current["duties"]),
+    }
     users: dict[tuple[str, str], list[int]] = {}
     for t in open_tasks:
         keys = [("tier", t["tier"]), ("role", t["role"])]
         keys += [("duty", d) for d in t["duties"] or []]
         for kind, name in keys:
-            if name is not None:
+            if name is not None and name in was[kind]:
                 users.setdefault((kind, name), []).append(t["id"])
     kept = {
         "tier": set(new_tiers),

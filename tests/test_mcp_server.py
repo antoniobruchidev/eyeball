@@ -490,3 +490,32 @@ def test_declare_validates_through_config(tools):
         _declare_dims(project, tiers=["free"], duties={"coaching": "pro"})
     with pytest.raises(ValidationError, match="not both"):
         _declare_dims(project, tiers=[], roles=["a"], duties={"d": None})
+
+
+def test_declaring_tiers_leaves_open_implicit_paid_tasks_alone(tools):
+    impls, project = tools
+    task = _make(impls, project, paid=True)
+    out = _declare_dims(project, tiers=TIERS)
+    assert out["tiers"] == TIERS
+    with mcp_server._open(project) as conn:
+        assert store.get_task(conn, task["id"])["tier"] == "paid"
+
+
+def test_refiling_an_undeclared_paid_task_works(tools):
+    impls, project = tools
+    task = _make(impls, project, paid=True)
+    _declare_dims(project, tiers=TIERS, duties=DUTIES)
+    tid = task["id"]
+    assert impls["update_eyeball"](project, tid, title="new")["tier"] == "paid"
+    assert impls["update_eyeball"](project, tid, duties=["browse"])["tier"] == "paid"
+    out = impls["update_eyeball"](project, tid, tier="pro")
+    assert out["tier"] == "pro"
+
+
+def test_a_stored_removed_duty_does_not_crash_updates(tools):
+    impls, project = tools
+    _tiered(project)
+    tid = _make(impls, project, tier="pro", duties=["coaching"])["id"]
+    config.save(project / ".eyeball", {"duties": {"browse": "free"}})
+    assert impls["update_eyeball"](project, tid, tier="max")["tier"] == "max"
+    assert impls["update_eyeball"](project, tid, tier="")["tier"] is None
