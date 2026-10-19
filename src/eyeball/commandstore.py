@@ -264,7 +264,9 @@ class CommandStore:
             record.update(state=status.get("state", "finished"),
                           exit_code=status.get("exit_code"),
                           duration=status.get("duration"),
-                          not_saved_bytes=max(counts[1], int(status.get("not_saved_bytes") or 0)))
+                          # Bytes the store refused plus bytes the caller
+                          # never handed over (R12): both were not saved.
+                          not_saved_bytes=counts[1] + int(status.get("not_saved_bytes") or 0))
             _write_private(path, json.dumps(record).encode())
             self._touch(conversation_id)
 

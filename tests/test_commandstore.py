@@ -72,6 +72,18 @@ def test_cap_stops_saving_and_counts_the_rest(tmp_path, monkeypatch):
     assert cmd["output"] == "x" * 10
 
 
+def test_finish_adds_the_callers_unsaved_bytes_to_its_own(tmp_path, monkeypatch):
+    # R12: the watcher reports bytes it never read; the store counts the
+    # bytes it refused. Both were not saved, so the record is their sum.
+    monkeypatch.setattr(commandstore, "COMMAND_CAP_BYTES", 10)
+    s, c = make(tmp_path), cid()
+    s.begin(c, "t1", "yes", ["yes"], 1.0)
+    s.append(c, "t1", b"x" * 16)
+    s.finish(c, "t1", {"state": "finished", "exit_code": None, "duration": 1.0,
+                       "not_saved_bytes": 100})
+    assert s.commands(c)[0]["not_saved_bytes"] == 106
+
+
 def test_enforce_evicts_least_recently_active_unkept_first(tmp_path):
     s = make(tmp_path)
     old, kept, mid = cid(), cid(), cid()

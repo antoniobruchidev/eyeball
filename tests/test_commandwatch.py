@@ -219,30 +219,73 @@ def test_outcome_too_late_is_not_matched(env):
         return env.watcher.report_outcome("s1", CONV, "true", "ok", 0)
 
     assert run(go()) is False
-    [record] = env.store.commands(CONV)
-    assert record["state"] == "finished"
+    # The observed block keeps its `finished`; the late report, matching
+    # nothing, is a block of its own (R11).
+    observed, late = env.store.commands(CONV)
+    assert (observed["task_id"], observed["state"]) == ("t1", "finished")
+    assert late["task_id"].startswith("hook-") and late["state"] == "ok"
 
 
-def test_outcome_before_discovery_is_held(env):
+def test_unmatched_outcome_becomes_its_own_block(env):
+    # R11: a command too fast for the poll is only ever seen by the hook,
+    # and Claude has deleted its .output file by then.
     async def go():
         sub = env.watcher.subscribe("s1")
-        assert env.watcher.report_outcome("s1", CONV, "make", "failed", 2) is False
-        env.clock.now += 5
-        start_call(env, 601, "make")
-        await env.watcher.tick()
-        env.proc.remove(601)
-        await env.watcher.tick()
+        matched = env.watcher.report_outcome("s1", CONV, "git status", "failed", 2,
+                                             output="fatal: nope\n")
+        return matched, drain(sub)
+
+    matched, frames = run(go())
+    assert matched is False
+    assert kinds(frames) == ["start", "output", "end"]
+    start = frames[0]["start"]
+    assert start["id"].startswith("hook-") and start["command"] == "git status"
+    assert start["programs"] == ["git"]
+    assert frames[1]["output"] == {"id": start["id"], "text": "fatal: nope\n"}
+    end = last_end(frames)
+    assert end == {"id": start["id"], "state": "failed", "exit_code": 2,
+                   "duration": 0.0, "saved": True}
+    [record] = env.store.commands(CONV)
+    assert record["task_id"] == start["id"] and record["state"] == "failed"
+    assert record["output"] == "fatal: nope\n"
+    snap = env.watcher.snapshot("s1")
+    assert snap["conversation_id"] == CONV and [b["id"] for b in snap["blocks"]] == [start["id"]]
+    # Nothing is left open: the conversation is protected only by its session.
+    assert env.store.clear(set()) == [CONV]
+
+
+def test_unmatched_outcome_without_output_has_no_output_frame(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        env.watcher.report_outcome("s1", CONV, "true", "ok", 0)
+        env.watcher.report_outcome("s1", CONV, "true", "ok", 0)
         return drain(sub)
 
-    end = last_end(run(go()))
-    assert end["state"] == "failed" and end["exit_code"] == 2
+    frames = run(go())
+    assert kinds(frames) == ["start", "end", "start", "end"]
+    ids = [f["start"]["id"] for f in frames if "start" in f]
+    assert len(set(ids)) == 2
 
 
-def test_held_outcome_expires(env):
+def test_unmatched_all_muted_outcome_is_only_counted(env):
+    env.muted.update({"git"})
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        matched = env.watcher.report_outcome("s1", CONV, "git status", "ok", 0, output="clean")
+        return matched, drain(sub)
+
+    matched, frames = run(go())
+    assert matched is False and frames == []
+    assert env.skipped == [["git"]]
+    assert env.store.commands(CONV) == []
+
+
+def test_an_unmatched_outcome_is_not_held_for_a_later_process(env):
     async def go():
         sub = env.watcher.subscribe("s1")
         env.watcher.report_outcome("s1", CONV, "make", "failed", 2)
-        env.clock.now += commandwatch.OUTCOME_WINDOW_SECONDS + 1
+        drain(sub)
         start_call(env, 601, "make")
         await env.watcher.tick()
         env.proc.remove(601)

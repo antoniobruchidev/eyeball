@@ -26,7 +26,8 @@ An ended block therefore waits `OUTCOME_WINDOW_SECONDS` for its outcome
 before the store records it as `finished`; a late outcome sends a second
 `end` frame that corrects the first. A block that never gets one
 (background commands, whose hook fires at launch and is dropped by the
-route) ends `finished`.
+route) ends `finished`. An outcome that matches no observed block is a
+command too fast for the poll, and becomes a complete block of its own.
 
 Live frames never depend on the on-disk log: saving can stop (budget full
 of kept conversations, per-command cap) while streaming carries on.
@@ -39,6 +40,7 @@ import codecs
 import itertools
 import logging
 import os
+import secrets
 import stat
 import time
 from collections.abc import Callable
@@ -85,16 +87,6 @@ class _Child:
     comm: str
     cmdline: list[str]
     fd1: str
-
-
-@dataclass
-class _Outcome:
-    session_id: str
-    conversation_id: str
-    command: str
-    state: str
-    exit_code: int | None
-    at: float
 
 
 @dataclass
@@ -233,7 +225,6 @@ class CommandWatcher:
         self._ended: list[_Block] = []
         # Children that are not (shown) Bash calls, so they are read once.
         self._ignored: set[tuple[int, str]] = set()
-        self._held: list[_Outcome] = []
         self._subscribers: dict[str, set[Subscriber]] = {}
         self._conversation: dict[str, str] = {}
         self._unsupported: set[str] = set()
@@ -332,17 +323,19 @@ class CommandWatcher:
         return sorted([*self._live.values(), *self._ended], key=lambda b: b.seq)
 
     def report_outcome(self, session_id: str, conversation_id: str, command: str,
-                       state: str, exit_code: int | None) -> bool:
+                       state: str, exit_code: int | None, output: str | None = None) -> bool:
         """Attach a hook's outcome to the oldest block it can belong to.
 
         Candidates: same session, conversation and command, no outcome yet,
         still running or ended within the window. Two parallel identical
-        commands therefore take one outcome each, in start order. With no
-        candidate the outcome is held for the window, in case the process
-        has not been seen yet; False means it was not matched now.
+        commands therefore take one outcome each, in start order.
+
+        With no candidate the command was too fast for the poll: its process
+        came and went between two scans and Claude deleted its .output file
+        when it ended, so the hook is the only witness. It becomes a complete
+        block of its own (R11) and False is returned (nothing was matched).
         """
-        now = self._clock()
-        self._expire(now)
+        self._expire(self._clock())
         for b in self._in_memory():
             if (b.session_id == session_id and b.call.conversation_id == conversation_id
                     and b.call.command == command and b.outcome is None):
@@ -352,19 +345,42 @@ class CommandWatcher:
                     self._send(b.session_id, b.end_frame())
                     self._finish(b)
                 return True
-        self._held.append(_Outcome(session_id, conversation_id, command, state, exit_code, now))
+        self._hook_block(session_id, conversation_id, command, state, exit_code, output)
         return False
 
-    def _take_held(self, b: _Block) -> None:
-        for o in self._held:
-            if (o.session_id, o.conversation_id, o.command) == (
-                    b.session_id, b.call.conversation_id, b.call.command):
-                self._held.remove(o)
-                b.outcome = (o.state, o.exit_code)
-                return
+    def _hook_block(self, session_id: str, conversation_id: str, command: str,
+                    state: str, exit_code: int | None, output: str | None) -> None:
+        """A block known only from its outcome: begun, filled and finished at once."""
+        progs = programs(command)
+        if progs and all(p in self._muted() for p in progs):
+            self._note_skipped(progs)
+            return
+        # "hook-" cannot collide with a task id parsed from /proc (those are
+        # alphanumeric), and still fits the store's task-id pattern.
+        block_id = f"hook-{secrets.token_hex(6)}"
+        started_at = time.time()
+        saved = True
+        try:
+            self._store.begin(conversation_id, block_id, command, progs, started_at)
+            if output:
+                saved = self._store.append(conversation_id, block_id,
+                                           output.encode(errors="replace"))
+            self._store.finish(conversation_id, block_id,
+                               {"state": state, "exit_code": exit_code, "duration": 0.0,
+                                "not_saved_bytes": 0})
+        except (OSError, ValueError):
+            logger.warning("could not save command %s", block_id, exc_info=True)
+            saved = False
+        self._conversation[session_id] = conversation_id
+        self._send(session_id, {"start": {"id": block_id, "command": command,
+                                          "programs": list(progs), "started_at": started_at}})
+        if output:
+            self._send(session_id, {"output": {"id": block_id, "text": output}})
+        self._send(session_id, {"end": {"id": block_id, "state": state, "exit_code": exit_code,
+                                        "duration": 0.0, "saved": saved}})
+        self._send_usage()
 
     def _expire(self, now: float) -> None:
-        self._held = [o for o in self._held if now - o.at <= OUTCOME_WINDOW_SECONDS]
         for b in [b for b in self._ended if now - b.ended_at > OUTCOME_WINDOW_SECONDS]:
             self._ended.remove(b)
             self._finish(b)
@@ -399,7 +415,6 @@ class CommandWatcher:
             self.close()
 
     async def tick(self) -> None:
-        # First, so an outcome held too long cannot land on a block found now.
         self._expire(self._clock())
         sessions = {s.pid: s.id for s in self._registry.live_sessions()}
         live_ids = set(sessions.values())
@@ -446,7 +461,6 @@ class CommandWatcher:
         except (OSError, ValueError):
             logger.warning("could not start saving command %s", call.task_id, exc_info=True)
             b.saved = False
-        self._take_held(b)
         self._live[child.key] = b
         self._conversation[child.session_id] = call.conversation_id
         self._send(b.session_id, {"start": {"id": b.id, "command": call.command,
