@@ -8,6 +8,11 @@ lose it. Layout, one directory per Claude conversation:
     <root>/<conversation>/<task>.json   command, programs, outcome
     <root>/<conversation>/<task>.log    raw output bytes
 
+Reading hands back the END of each log (`tail_bytes`) with a count of the
+bytes before it: a 64 MiB log in a snapshot or a History page would stall
+the server serialising it and the browser drawing it. The whole log is one
+command at a time, on demand (`output`).
+
 Only the `.log` bytes count against the budget: the json files are a few
 hundred bytes each, and counting them would make "N bytes of output" lie.
 
@@ -35,8 +40,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import config
-
 COMMAND_CAP_BYTES = 64 * 1024 * 1024
 WARN_FRACTION = 0.75
 # meta.json is rewritten on every append otherwise; a second of staleness in
@@ -48,14 +51,16 @@ _TASK_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def history_root(eyeball_dir: Path, home: Path | None = None) -> Path:
-    """`~/.eyeball/<project>-<sha1(repo root)[:8]>/commands`.
+    """`~/.eyeball/<repo folder>-<sha1(repo root)[:8]>/commands`.
 
-    The hash keeps two repos that share a folder name (or a configured
-    project name) from sharing one history.
+    The repo's folder name, not the configured `project` label: renaming
+    the tab must not orphan the history, and a label is free text (a `/`
+    in it would nest directories). Anything outside [A-Za-z0-9._-] becomes
+    `_`. The hash keeps two repos that share a folder name apart.
     """
     repo_root = Path(eyeball_dir).resolve().parent
     digest = hashlib.sha1(str(repo_root).encode()).hexdigest()[:8]
-    name = config.project_name(eyeball_dir)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", repo_root.name) or "repo"
     return (home or Path.home()) / ".eyeball" / f"{name}-{digest}" / "commands"
 
 
@@ -84,6 +89,23 @@ def _read_json(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _read_tail(path: Path, limit: int | None) -> tuple[bytes, int]:
+    """The last `limit` bytes of a file (all of it for None) and how many
+    came before them. A tail never starts inside a UTF-8 character: the
+    continuation bytes a cut would leave are counted as earlier instead."""
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        start = 0 if limit is None else max(0, size - limit)
+        f.seek(start)
+        data = f.read() if limit is None else f.read(limit)
+    if start:
+        skip = 0
+        while skip < min(3, len(data)) and 0x80 <= data[skip] <= 0xBF:
+            skip += 1
+        data, start = data[skip:], start + skip
+    return data, start
 
 
 class CommandStore:
@@ -253,22 +275,30 @@ class CommandStore:
             self._remove(evictable.pop(0)[1])
         return max(0, self._budget() - self._total())
 
-    def finish(self, conversation_id: str, task_id: str, status: dict) -> None:
+    def not_saved(self, conversation_id: str, task_id: str) -> int:
+        """Bytes refused so far for a command that is not finished yet."""
+        with self._lock:
+            return self._open.get((conversation_id, task_id), [0, 0])[1]
+
+    def finish(self, conversation_id: str, task_id: str, status: dict) -> int:
+        """Record the outcome; returns the command's bytes not saved."""
         self._check(conversation_id, task_id)
         with self._lock:
             counts = self._open.pop((conversation_id, task_id), [0, 0])
+            # Bytes the store refused plus bytes the caller never handed
+            # over (R12): both were not saved.
+            not_saved = counts[1] + int(status.get("not_saved_bytes") or 0)
             path = self._dir(conversation_id) / f"{task_id}.json"
             if not path.exists():
-                return
+                return not_saved
             record = _read_json(path)
             record.update(state=status.get("state", "finished"),
                           exit_code=status.get("exit_code"),
                           duration=status.get("duration"),
-                          # Bytes the store refused plus bytes the caller
-                          # never handed over (R12): both were not saved.
-                          not_saved_bytes=counts[1] + int(status.get("not_saved_bytes") or 0))
+                          not_saved_bytes=not_saved)
             _write_private(path, json.dumps(record).encode())
             self._touch(conversation_id)
+            return not_saved
 
     # -- reading ---------------------------------------------------------
 
@@ -289,28 +319,54 @@ class CommandStore:
                             "bytes": size, "keep": bool(meta.get("keep"))})
             return sorted(out, key=lambda c: c["last_active"], reverse=True)
 
-    def commands(self, conversation_id: str) -> list[dict]:
+    def commands(self, conversation_id: str, tail_bytes: int | None = None) -> list[dict]:
+        """A conversation's records, each with `output` (the last
+        `tail_bytes` of its log; all of it for None) and `earlier_bytes`.
+
+        The records are read under the lock, the logs outside it: a log can
+        be megabytes, and the watcher appends under this lock on the event
+        loop. A log evicted meanwhile reads as empty.
+
+        A record still `running` that this store did not begin is left over
+        from a server that stopped mid-command; it reads `finished`.
+        """
         self._check(conversation_id)
+        d = self._dir(conversation_id)
         with self._lock:
-            d = self._dir(conversation_id)
-            out = []
             try:
                 names = sorted(os.listdir(d))
             except OSError:
                 return []
+            records = []
             for name in names:
                 if not name.endswith(".json") or name == "meta.json":
                     continue
                 record = _read_json(d / name)
                 if not record:
                     continue
-                try:
-                    output = (d / (name[:-5] + ".log")).read_bytes().decode(errors="replace")
-                except OSError:
-                    output = ""
-                record["output"] = output
-                out.append(record)
-            return sorted(out, key=lambda r: r.get("started_at", 0))
+                if (record.get("state") == "running"
+                        and (conversation_id, name[:-5]) not in self._open):
+                    record["state"] = "finished"
+                records.append((name[:-5], record))
+        out = []
+        for stem, record in records:
+            try:
+                data, earlier = _read_tail(d / f"{stem}.log", tail_bytes)
+            except OSError:
+                data, earlier = b"", 0
+            record["output"] = data.decode(errors="replace")
+            record["earlier_bytes"] = earlier
+            out.append(record)
+        return sorted(out, key=lambda r: r.get("started_at", 0))
+
+    def output(self, conversation_id: str, task_id: str) -> bytes:
+        """One command's whole log. FileNotFoundError when there is no such
+        command (or its log is gone)."""
+        self._check(conversation_id, task_id)
+        d = self._dir(conversation_id)
+        if not (d / f"{task_id}.json").is_file():
+            raise FileNotFoundError(task_id)
+        return (d / f"{task_id}.log").read_bytes()
 
     # -- keep, budget ----------------------------------------------------
 
@@ -331,9 +387,14 @@ class CommandStore:
             full = used >= budget
             if running is None:
                 running = self._running()
+            # What Keep holds: when this alone fills the budget, unticking
+            # Keep is the way out; otherwise it is conversations in use.
+            kept = sum(size for cid, size in self._all_sizes().items()
+                       if self._meta(cid).get("keep"))
             return {"bytes": used, "budget": budget,
                     "warn": budget > 0 and used >= budget * WARN_FRACTION,
-                    "saving": not (full and not self._evictable(running))}
+                    "saving": not (full and not self._evictable(running)),
+                    "kept_bytes": kept}
 
     def enforce(self, running: set[str]) -> list[str]:
         """Evict least-recently-active conversations until under budget."""

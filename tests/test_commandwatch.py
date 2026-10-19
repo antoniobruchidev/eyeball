@@ -116,8 +116,13 @@ def drain(sub) -> list[dict]:
 
 
 def kinds(frames):
-    """Frame kinds in order, leaving out the usage updates that follow ends."""
-    return [next(iter(f)) for f in frames if "usage" not in f]
+    """Frame kinds in order, leaving out the usage updates that follow ends
+    and the conversation frame that precedes a session's first block."""
+    return [next(iter(f)) for f in frames if "usage" not in f and "conversation" not in f]
+
+
+def first_start(frames) -> dict:
+    return next(f["start"] for f in frames if "start" in f)
 
 
 def last_end(frames) -> dict:
@@ -139,8 +144,10 @@ def test_a_new_call_streams_then_ends_finished(env):
         return drain(sub)
 
     frames = run(go())
+    assert frames[0] == {"conversation": CONV}
+    frames = frames[1:]
     assert kinds(frames) == ["start", "output", "output", "end"]
-    start = frames[0]["start"]
+    start = first_start(frames)
     assert start["id"] == "t1"
     assert start["command"] == "git log | grep x"
     assert start["programs"] == ["git", "grep"]
@@ -238,14 +245,17 @@ def test_unmatched_outcome_becomes_its_own_block(env):
 
     matched, frames = run(go())
     assert matched is False
+    assert frames[0] == {"conversation": CONV}
+    frames = frames[1:]
     assert kinds(frames) == ["start", "output", "end"]
-    start = frames[0]["start"]
+    start = first_start(frames)
     assert start["id"].startswith("hook-") and start["command"] == "git status"
     assert start["programs"] == ["git"]
     assert frames[1]["output"] == {"id": start["id"], "text": "fatal: nope\n"}
     end = last_end(frames)
+    # The hook does not say how long it took (finding 8): no duration.
     assert end == {"id": start["id"], "state": "failed", "exit_code": 2,
-                   "duration": 0.0, "saved": True}
+                   "duration": None, "saved": True, "not_saved_bytes": 0}
     [record] = env.store.commands(CONV)
     assert record["task_id"] == start["id"] and record["state"] == "failed"
     assert record["output"] == "fatal: nope\n"
@@ -354,7 +364,7 @@ def test_partly_muted_still_shows(env):
         return drain(sub)
 
     frames = run(go())
-    assert frames[0]["start"]["programs"] == ["cd", "npm"]
+    assert first_start(frames)["programs"] == ["cd", "npm"]
     assert env.skipped == []
 
 
@@ -550,6 +560,8 @@ def test_run_ticks_until_cancelled(env, monkeypatch):
         start_call(env, 601, "ls")
         task = asyncio.create_task(env.watcher.run())
         frame = await asyncio.wait_for(sub.queue.get(), 2)
+        assert frame == {"conversation": CONV}
+        frame = await asyncio.wait_for(sub.queue.get(), 2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -609,8 +621,8 @@ def test_a_real_claude_child_is_mirrored(tmp_path):
     finally:
         parent.kill()
         parent.wait()
-    assert frames[0]["start"]["command"] == "echo hi; sleep 1"
-    assert frames[0]["start"]["programs"] == ["echo", "sleep"]
+    assert first_start(frames)["command"] == "echo hi; sleep 1"
+    assert first_start(frames)["programs"] == ["echo", "sleep"]
     text = "".join(f["output"]["text"] for f in frames if "output" in f)
     assert text == "hi\n"
     assert any(f.get("end", {}).get("state") == "finished" for f in frames)
@@ -845,3 +857,245 @@ def test_complete_snapshot_reads_finished_blocks_and_skips_the_rest(env):
     assert snap["blocks"][0]["output"] == "a\n" and snap["blocks"][0]["state"] == "ok"
     assert snap["blocks"][1]["output"] == "zz" and snap["blocks"][1]["state"] == "running"
     assert set(snap) == {"conversation_id", "blocks", "unsupported", "usage"}
+
+
+# -- final review fixes ---------------------------------------------------
+
+CONV2 = "0f6e5a2b-1111-4222-8333-944455556666"
+
+
+def test_a_new_conversation_in_the_session_is_announced(env):
+    # Finding 2: `/clear` (or a new claude) in the same terminal starts a new
+    # conversation; the viewer must drop the old one's blocks.
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "ls")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        first = drain(sub)
+        (env.root / "claude-tmp" / CONV2 / "tasks").mkdir(parents=True)
+        out = env.root / "claude-tmp" / CONV2 / "tasks" / "t2.output"
+        out.write_bytes(b"")
+        env.proc.add(602, "bash", CLAUDE_PID, 602, cmdline=bash_cmdline("pwd"), fd1=str(out))
+        await env.watcher.tick()
+        start_call(env, 603, "echo same", task="t3")  # back in CONV: announced again
+        await env.watcher.tick()
+        return first, drain(sub)
+
+    first, later = run(go())
+    assert first[0] == {"conversation": CONV}
+    assert [f for f in later if "conversation" in f or "start" in f] == [
+        {"conversation": CONV2}, later[1], {"conversation": CONV}, later[3]]
+    assert later[1]["start"]["id"] == "t2" and later[3]["start"]["id"] == "t3"
+    assert len([f for f in first if "conversation" in f]) == 1
+
+
+def test_a_hook_block_in_a_new_conversation_is_announced(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        env.watcher.report_outcome("s1", CONV, "true", "ok", 0)
+        env.watcher.report_outcome("s1", CONV, "true", "ok", 0)
+        env.watcher.report_outcome("s1", CONV2, "true", "ok", 0)
+        return drain(sub)
+
+    frames = [f for f in run(go()) if "conversation" in f]
+    assert frames == [{"conversation": CONV}, {"conversation": CONV2}]
+
+
+def test_a_new_conversation_clears_unsupported(env):
+    weird = ["/bin/bash", "-c", "source /home/u/.claude/shell-snapshots/s.sh && run-it"]
+
+    async def go():
+        env.proc.add(601, "bash", CLAUDE_PID, 601, cmdline=weird,
+                     fd1=str(env.tasks / "t1.output"))
+        await env.watcher.tick()
+        assert env.watcher.live_snapshot("s1")["unsupported"] is True
+        env.watcher.report_outcome("s1", CONV2, "true", "ok", 0)
+        return env.watcher.live_snapshot("s1")
+
+    assert run(go())["unsupported"] is False
+
+
+def test_unsupported_needs_a_tasks_output_target(env):
+    # Finding 12: a snapshot-sourcing shell writing to a pipe is a hook or a
+    # tool, not a Bash call this version cannot read.
+    weird = ["/bin/bash", "-c", "source /home/u/.claude/shell-snapshots/s.sh && run-it"]
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        env.proc.add(601, "bash", CLAUDE_PID, 601, cmdline=weird, fd1="pipe:[99]")
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert run(go()) == []
+    assert env.watcher.live_snapshot("s1")["unsupported"] is False
+
+
+def test_a_deleted_output_file_is_still_a_call(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = env.tasks / "t1.output"
+        env.proc.add(601, "bash", CLAUDE_PID, 601, cmdline=bash_cmdline("ls"),
+                     fd1=str(out) + " (deleted)")
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    assert kinds(frames) == ["start"] and frames[-1]["start"]["id"] == "t1"
+    assert env.watcher.live_snapshot("s1")["unsupported"] is False
+
+
+def test_hook_output_is_used_when_the_block_read_nothing(env):
+    # Finding 9: the .output file was gone before the first open, so the
+    # observed block has no output; the hook's copy is the only one.
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "git status")
+        out.unlink()
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        assert env.watcher.report_outcome("s1", CONV, "git status", "ok", 0,
+                                          output="clean\n") is True
+        return drain(sub)
+
+    frames = run(go())
+    assert kinds(frames) == ["start", "end", "output", "end"]
+    assert frames[[next(iter(f)) for f in frames].index("output")]["output"] == {
+        "id": "t1", "text": "clean\n"}
+    [record] = env.store.commands(CONV)
+    assert record["output"] == "clean\n" and record["state"] == "ok"
+
+
+def test_hook_output_waits_for_a_block_still_running(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "git status")
+        out.unlink()
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "git status", "ok", 0, output="clean\n")
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    assert kinds(frames) == ["start", "output", "end"]
+    assert env.store.commands(CONV)[0]["output"] == "clean\n"
+
+
+def test_hook_output_is_ignored_when_the_block_has_its_own(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "git status")
+        out.write_bytes(b"seen\n")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "git status", "ok", 0, output="clean\n")
+        return drain(sub)
+
+    frames = run(go())
+    assert [f["output"]["text"] for f in frames if "output" in f] == ["seen\n"]
+    assert env.store.commands(CONV)[0]["output"] == "seen\n"
+
+
+def test_hook_blocks_have_no_duration(env):
+    env.watcher.report_outcome("s1", CONV, "true", "ok", 0)
+    [record] = env.store.commands(CONV)
+    assert record["duration"] is None
+
+
+def test_end_frames_and_snapshots_carry_the_unsaved_count(env, monkeypatch):
+    # Finding 7: "not saved" says how much.
+    monkeypatch.setattr(commandwatch, "FINAL_READ_BYTES", 8)
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "yes")
+        await env.watcher.tick()
+        out.write_bytes(b"y" * 20)
+        env.proc.remove(601)
+        await env.watcher.tick()
+        live = env.watcher.live_snapshot("s1")
+        env.watcher.report_outcome("s1", CONV, "yes", "ok", 0)
+        return drain(sub), live
+
+    frames, live = run(go())
+    ends = [f["end"] for f in frames if "end" in f]
+    assert [e["not_saved_bytes"] for e in ends] == [12, 12]
+    assert live["blocks"][0]["not_saved_bytes"] == 12
+    snap = env.watcher.snapshot("s1")
+    assert snap["blocks"][0]["not_saved_bytes"] == 12
+
+
+def test_store_refusals_count_in_the_end_frame(env, monkeypatch):
+    from eyeball import commandstore
+    monkeypatch.setattr(commandstore, "COMMAND_CAP_BYTES", 5)
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "yes")
+        out.write_bytes(b"y" * 9)
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert last_end(run(go()))["not_saved_bytes"] == 4
+
+
+def test_snapshot_tails_long_stored_output(env, monkeypatch):
+    # Finding 1: a snapshot must stay small whatever the logs hold.
+    monkeypatch.setattr(commandwatch, "LIVE_TAIL_CHARS", 4)
+
+    async def go():
+        out = start_call(env, 601, "seq")
+        out.write_bytes(b"0123456789")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "seq", "ok", 0)
+        live_running = None
+        out2 = start_call(env, 602, "yes", task="t2")
+        out2.write_bytes(b"abcdefgh")
+        await env.watcher.tick()
+        live_running = env.watcher.live_snapshot("s1")
+        return live_running
+
+    live = run(go())
+    snap = commandwatch.complete_snapshot(env.store, live)
+    stored, running = snap["blocks"]
+    assert stored["output"] == "6789" and stored["earlier_bytes"] == 6
+    assert running["output"] == "efgh" and running["earlier_bytes"] == 4
+
+
+def test_snapshot_message_is_the_json_text(env):
+    async def go():
+        env.watcher.report_outcome("s1", CONV, "true", "ok", 0, output="hi")
+        return env.watcher.live_snapshot("s1")
+
+    live = run(go())
+    text = commandwatch.snapshot_message(env.store, live, linux=True)
+    body = json.loads(text)["snapshot"]
+    assert body["linux"] is True and body["blocks"][0]["output"] == "hi"
+
+
+class UnbegunStore(CommandStore):
+    def begin(self, *args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+
+def test_a_hook_block_that_could_not_be_begun_counts_all_its_output(tmp_path):
+    store = UnbegunStore(tmp_path / "history", lambda: 1 << 30)
+    watcher = commandwatch.CommandWatcher(
+        FakeRegistry(), store, muted=set, note_skipped=lambda p: None,
+        proc=tmp_path / "proc")
+
+    async def go():
+        sub = watcher.subscribe("s1")
+        watcher.report_outcome("s1", CONV, "make", "failed", 2, output="boom")
+        return drain(sub)
+
+    end = last_end(run(go()))
+    assert end["saved"] is False and end["not_saved_bytes"] == 4

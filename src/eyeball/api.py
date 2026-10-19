@@ -371,6 +371,8 @@ class KeepBody(BaseModel):
 # A Claude conversation id, as commandstore validates it; anything else is
 # a 404 before it nears the filesystem.
 _CONVERSATION_ID = re.compile(r"^[0-9a-f-]{36}$")
+# A command's id, as commandstore validates it (R10, and the hook's `hook-`).
+_TASK_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 MAX_PROGRAM_CHARS = 256
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -2141,13 +2143,12 @@ def create_app(
 
             async def pump_out():
                 # Off the loop: the finished blocks' logs, read from disk by
-                # a thread that is handed plain data, never the watcher.
-                snapshot = await asyncio.to_thread(
-                    commandwatch.complete_snapshot, history, live
+                # a thread that is handed plain data, never the watcher, and
+                # serialised there too (it can be megabytes).
+                text = await asyncio.to_thread(
+                    commandwatch.snapshot_message, history, live, terminal_mod._HAS_PROC
                 )
-                await socket.send_text(json.dumps(
-                    {"snapshot": {**snapshot, "linux": terminal_mod._HAS_PROC}}
-                ))
+                await socket.send_text(text)
                 while True:
                     frame = await sub.queue.get()
                     sub.queue.task_done()
@@ -2196,9 +2197,13 @@ def create_app(
         @app.get("/api/commands/history", dependencies=owner_commands)
         async def command_history():
             history = app.state.command_store
+            # Read here, on the watcher's loop: the thread must not walk
+            # the watcher's dicts while the loop changes them.
+            running = app.state.commands.running_conversations()
 
             def read() -> dict:
-                return {"conversations": history.conversations(), "usage": history.usage()}
+                return {"conversations": history.conversations(),
+                        "usage": history.usage(running=running)}
 
             return await asyncio.to_thread(read)
 
@@ -2208,9 +2213,33 @@ def create_app(
 
             def read() -> list[dict]:
                 _require_conversation(conversation_id)
-                return history.commands(conversation_id)
+                # The end of each log, as the live window shows it; the
+                # whole of one is the route below.
+                return history.commands(conversation_id,
+                                        tail_bytes=commandwatch.LIVE_TAIL_CHARS)
 
             return {"commands": await asyncio.to_thread(read)}
+
+        @app.get("/api/commands/history/{conversation_id}/{task_id}/output",
+                 dependencies=owner_commands)
+        async def command_output(conversation_id: str, task_id: str):
+            """One command's whole log, for "Show full output". The raw
+            bytes as text/plain: the browser decodes them (with replacement,
+            as the store does), and nothing is wrapped in JSON."""
+            history = app.state.command_store
+
+            def read() -> bytes:
+                _require_conversation(conversation_id)
+                if not _TASK_ID.fullmatch(task_id):
+                    raise NotFound(f"no command {task_id!r}")
+                try:
+                    return history.output(conversation_id, task_id)
+                except OSError:
+                    raise NotFound(f"no command {task_id!r}") from None
+
+            data = await asyncio.to_thread(read)
+            return Response(content=data, media_type="text/plain; charset=utf-8",
+                            headers={"x-content-type-options": "nosniff"})
 
         @app.put("/api/commands/history/{conversation_id}/keep", dependencies=owner_commands)
         async def keep_conversation(conversation_id: str, body: KeepBody):

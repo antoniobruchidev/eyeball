@@ -78,6 +78,7 @@ TESTER_REFUSED = {
     ("GET", "/api/commands/history"),
     ("GET", "/api/commands/history/{conversation_id}"),
     ("PUT", "/api/commands/history/{conversation_id}/keep"),
+    ("GET", "/api/commands/history/{conversation_id}/{task_id}/output"),
     ("POST", "/api/commands/clear"),
     ("GET", "/api/commands/muted"),
     ("PUT", "/api/commands/muted/{program:path}"),

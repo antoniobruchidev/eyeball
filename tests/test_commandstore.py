@@ -1,6 +1,10 @@
+import json
 import os
 import stat
+import threading
 import uuid
+
+import pytest
 
 from eyeball import commandstore
 from eyeball.commandstore import CommandStore, history_root
@@ -149,7 +153,8 @@ def test_usage_warns_at_75_percent(tmp_path):
     c = cid()
     s.begin(c, "t", "echo", [], 1.0)
     s.append(c, "t", b"x" * 74)
-    assert s.usage() == {"bytes": 74, "budget": 100, "warn": False, "saving": True}
+    assert s.usage() == {"bytes": 74, "budget": 100, "warn": False, "saving": True,
+                         "kept_bytes": 0}
     s.append(c, "t", b"x")
     assert s.usage()["warn"] is True
 
@@ -276,3 +281,100 @@ def test_usage_can_take_the_running_set_as_data(tmp_path):
     run(s, a, "a", b"x" * 100)
     assert s.usage(running={a})["saving"] is False
     assert s.usage(running=set())["saving"] is True
+
+
+# -- final review fixes ---------------------------------------------------
+
+
+def test_history_root_is_named_after_the_repo_folder_not_the_tab_label(tmp_path):
+    # Finding 11: renaming the tab must not orphan the history, and a `/`
+    # in the label must not nest directories.
+    d = tmp_path / "my app!" / ".eyeball"
+    d.mkdir(parents=True)
+    before = history_root(d, home=tmp_path / "home")
+    (d / "config.json").write_text(json.dumps({"project": "a/../b label"}))
+    assert history_root(d, home=tmp_path / "home") == before
+    assert before.parent.name.startswith("my_app_-")
+    assert before.parent.parent == tmp_path / "home" / ".eyeball"
+
+
+def test_commands_tail_long_output_and_count_the_rest(tmp_path):
+    # Finding 1: a snapshot or History "Open" carries the end of each log.
+    s, c = make(tmp_path, budget=1 << 20), cid()
+    run(s, c, "t", b"a" * 50 + b"b" * 10)
+    [r] = s.commands(c, tail_bytes=10)
+    assert r["output"] == "b" * 10 and r["earlier_bytes"] == 50
+    [r] = s.commands(c)
+    assert r["output"] == "a" * 50 + "b" * 10 and r["earlier_bytes"] == 0
+
+
+def test_a_tail_never_starts_inside_a_character(tmp_path):
+    s, c = make(tmp_path, budget=1 << 20), cid()
+    run(s, c, "t", "xé".encode() + b"yz")  # é is two bytes
+    [r] = s.commands(c, tail_bytes=3)  # would start on é's second byte
+    assert r["output"] == "yz" and r["earlier_bytes"] == 3
+
+
+def test_output_returns_one_whole_log(tmp_path):
+    s, c = make(tmp_path, budget=1 << 20), cid()
+    run(s, c, "t", b"x" * 100)
+    assert s.output(c, "t") == b"x" * 100
+    with pytest.raises(FileNotFoundError):
+        s.output(c, "missing")
+    with pytest.raises(ValueError):
+        s.output(c, "../t")
+
+
+def test_commands_read_logs_without_holding_the_lock(tmp_path, monkeypatch):
+    # Finding 1: a big log read must not stall the watcher's appends.
+    s, c = make(tmp_path, budget=1 << 20), cid()
+    run(s, c, "t", b"x")
+    seen = []
+    real = commandstore._read_tail
+
+    def probe(path, limit):
+        got = []
+
+        def try_lock():
+            got.append(s._lock.acquire(timeout=0))
+            if got[0]:
+                s._lock.release()
+
+        t = threading.Thread(target=try_lock)
+        t.start()
+        t.join()
+        seen.append(got[0])
+        return real(path, limit)
+
+    monkeypatch.setattr(commandstore, "_read_tail", probe)
+    s.commands(c)
+    assert seen == [True]
+
+
+def test_a_running_record_left_by_a_crash_reads_finished(tmp_path):
+    # Finding 10: only this store's own open commands are running.
+    s, c = make(tmp_path), cid()
+    s.begin(c, "t", "sleep 9", ["sleep"], 1.0)
+    assert s.commands(c)[0]["state"] == "running"
+    assert make(tmp_path).commands(c)[0]["state"] == "finished"
+
+
+def test_finish_returns_the_unsaved_total(tmp_path, monkeypatch):
+    monkeypatch.setattr(commandstore, "COMMAND_CAP_BYTES", 10)
+    s, c = make(tmp_path), cid()
+    s.begin(c, "t1", "yes", ["yes"], 1.0)
+    s.append(c, "t1", b"x" * 16)
+    assert s.not_saved(c, "t1") == 6
+    assert s.finish(c, "t1", {"state": "ok", "exit_code": 0, "duration": 1.0,
+                              "not_saved_bytes": 4}) == 10
+    assert s.not_saved(c, "t1") == 0
+
+
+def test_usage_reports_the_bytes_kept_conversations_hold(tmp_path):
+    # Finding 6: "full of kept" is only true when kept bytes fill it.
+    s = make(tmp_path, budget=1000)
+    kept, other = cid(), cid()
+    run(s, kept, "a", b"x" * 300)
+    run(s, other, "a", b"x" * 200)
+    s.set_keep(kept, True)
+    assert s.usage()["kept_bytes"] == 300

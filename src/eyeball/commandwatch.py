@@ -29,6 +29,11 @@ before the store records it as `finished`; a late outcome sends a second
 route) ends `finished`. An outcome that matches no observed block is a
 command too fast for the poll, and becomes a complete block of its own.
 
+A session's conversation changes when Claude starts a new one in the same
+terminal (`/clear`, or quitting and starting again); a `{"conversation": id}`
+frame says so before the new conversation's first block, and the viewer
+starts over from it.
+
 Live frames never depend on the on-disk log: saving can stop (budget full
 of kept conversations, per-command cap) while streaming carries on.
 """
@@ -38,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import itertools
+import json
 import logging
 import os
 import secrets
@@ -48,7 +54,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import terminal
-from .commandparse import BashCall, looks_like_claude_bash, parse_bash_call, programs
+from .commandparse import BashCall, is_unsupported_shape, parse_bash_call, programs
 from .commandstore import CommandStore
 
 logger = logging.getLogger("eyeball")
@@ -106,6 +112,13 @@ class _Block:
     tail: str = ""
     saved: bool = True
     unread: int = 0
+    # Bytes the store raised on, so never saved and not in its own count.
+    lost: int = 0
+    # The tail was cut to LIVE_TAIL_CHARS at least once.
+    cut: bool = False
+    # A matched hook's output, kept until the final read shows whether the
+    # block read anything of its own.
+    hook_output: str | None = None
     outcome: tuple[str, int | None] | None = None
     duration: float | None = None
     ended_at: float | None = None
@@ -114,24 +127,34 @@ class _Block:
     def id(self) -> str:
         return self.call.task_id
 
-    def end_frame(self) -> dict:
+    def end_frame(self, not_saved: int) -> dict:
+        """`not_saved`: the store's refusals so far (`CommandStore.not_saved`);
+        the block adds the bytes it never handed over."""
         state, exit_code = self.outcome or ("finished", None)
         return {"end": {"id": self.id, "state": state, "exit_code": exit_code,
-                        "duration": self.duration, "saved": self.saved}}
+                        "duration": self.duration, "saved": self.saved,
+                        "not_saved_bytes": not_saved + self.unread + self.lost}}
 
     def status(self) -> dict:
         state, exit_code = self.outcome or ("finished", None)
         return {"state": state, "exit_code": exit_code, "duration": self.duration,
-                "not_saved_bytes": self.unread}
+                "not_saved_bytes": self.unread + self.lost}
 
-    def as_dict(self, output: str) -> dict:
+    def earlier_bytes(self) -> int:
+        """About how many bytes came before the tail: exact for valid UTF-8,
+        close otherwise (a replaced byte re-encodes as three)."""
+        return max(0, self.offset - len(self.tail.encode())) if self.cut else 0
+
+    def as_dict(self, not_saved: int) -> dict:
         if self.ended_at is None:
             state, exit_code = "running", None
         else:
             state, exit_code = self.outcome or ("finished", None)
         return {"id": self.id, "command": self.call.command, "programs": list(self.programs),
-                "started_at": self.started_at, "output": output, "state": state,
-                "exit_code": exit_code, "duration": self.duration, "saved": self.saved}
+                "started_at": self.started_at, "output": self.tail,
+                "earlier_bytes": self.earlier_bytes(), "state": state,
+                "exit_code": exit_code, "duration": self.duration, "saved": self.saved,
+                "not_saved_bytes": not_saved + self.unread + self.lost}
 
 
 class Subscriber:
@@ -216,7 +239,9 @@ def complete_snapshot(store: CommandStore, live: dict) -> dict:
     stored = []
     if conversation is not None:
         try:
-            records = store.commands(conversation)
+            # The end of each log only, as for a block still in memory: a
+            # snapshot of a long conversation must not be gigabytes.
+            records = store.commands(conversation, tail_bytes=LIVE_TAIL_CHARS)
         except (OSError, ValueError):
             records = []
         for r in records:
@@ -226,9 +251,11 @@ def complete_snapshot(store: CommandStore, live: dict) -> dict:
             stored.append({
                 "id": r.get("task_id"), "command": r.get("command", ""),
                 "programs": r.get("programs", []), "started_at": started_at,
-                "output": r.get("output", ""), "state": r.get("state", "finished"),
+                "output": r.get("output", ""), "earlier_bytes": r.get("earlier_bytes", 0),
+                "state": r.get("state", "finished"),
                 "exit_code": r.get("exit_code"), "duration": r.get("duration"),
-                "saved": not r.get("not_saved_bytes")})
+                "saved": not r.get("not_saved_bytes"),
+                "not_saved_bytes": r.get("not_saved_bytes") or 0})
     try:
         usage = store.usage(running=set(live["running"]))
     except OSError:
@@ -237,6 +264,12 @@ def complete_snapshot(store: CommandStore, live: dict) -> dict:
             "blocks": sorted(stored, key=lambda b: b["started_at"]) + list(live["blocks"]),
             "unsupported": live["unsupported"],
             "usage": usage}
+
+
+def snapshot_message(store: CommandStore, live: dict, linux: bool) -> str:
+    """The socket's first frame as text. Serialising is part of the work
+    the thread does: a snapshot can still be megabytes."""
+    return json.dumps({"snapshot": {**complete_snapshot(store, live), "linux": linux}})
 
 
 class CommandWatcher:
@@ -342,7 +375,7 @@ class CommandWatcher:
         stored record out.
         """
         conversation = self._conversation.get(session_id)
-        blocks = ([b.as_dict(b.tail) for b in self._in_memory()
+        blocks = ([b.as_dict(self._store_not_saved(b)) for b in self._in_memory()
                    if b.call.conversation_id == conversation]
                   if conversation is not None else [])
         return {"conversation_id": conversation, "blocks": blocks,
@@ -353,6 +386,25 @@ class CommandWatcher:
     def snapshot(self, session_id: str) -> dict:
         """Both halves at once, for a caller with no loop to protect."""
         return complete_snapshot(self._store, self.live_snapshot(session_id))
+
+    def _store_not_saved(self, b: _Block) -> int:
+        try:
+            return self._store.not_saved(b.call.conversation_id, b.id)
+        except (OSError, ValueError):
+            return 0
+
+    def _end_frame(self, b: _Block) -> dict:
+        return b.end_frame(self._store_not_saved(b))
+
+    def _set_conversation(self, session_id: str, conversation_id: str) -> None:
+        """Note the session's conversation; a change is announced, so the
+        viewer drops the old conversation's blocks before the new ones
+        arrive. A new conversation is a fresh look at the shape too."""
+        if self._conversation.get(session_id) == conversation_id:
+            return
+        self._conversation[session_id] = conversation_id
+        self._unsupported.discard(session_id)
+        self._send(session_id, {"conversation": conversation_id})
 
     # -- outcomes --------------------------------------------------------
 
@@ -374,6 +426,10 @@ class CommandWatcher:
         came and went between two scans and Claude deleted its .output file
         when it ended, so the hook is the only witness. It becomes a complete
         block of its own (R11) and False is returned (nothing was matched).
+
+        A matched block that read nothing (its .output file was gone before
+        the first open) takes the hook's output instead; one still running
+        keeps it until its final read says whether it is needed.
         """
         self._expire(self._clock())
         wanted = command.rstrip()
@@ -381,15 +437,22 @@ class CommandWatcher:
             if (b.session_id == session_id and b.call.conversation_id == conversation_id
                     and b.call.command.rstrip() == wanted and b.outcome is None):
                 b.outcome = (state, exit_code)
-                if b.ended_at is not None:
+                if b.ended_at is None:
+                    b.hook_output = output
+                else:
                     self._ended.remove(b)
-                    self._send(b.session_id, b.end_frame())
+                    self._use_hook_output(b, output)
+                    self._send(b.session_id, self._end_frame(b))
                     self._finish(b)
                 return True
         if self._swallow_hidden((session_id, conversation_id, command)):
             return False
         self._hook_block(session_id, conversation_id, command, state, exit_code, output)
         return False
+
+    def _use_hook_output(self, b: _Block, output: str | None) -> None:
+        if output and b.offset == 0:
+            self._feed(b, output.encode(errors="replace"), final=True)
 
     def _swallow_hidden(self, call: tuple[str, str, str]) -> bool:
         """Consume the oldest hidden call this outcome belongs to, if any.
@@ -423,6 +486,8 @@ class CommandWatcher:
         started_at = time.time()
         data = output.encode(errors="replace") if output else b""
         saved = True
+        # Until the store says otherwise, nothing of it is saved.
+        not_saved = len(data)
         try:
             self._store.begin(conversation_id, block_id, command, progs, started_at)
         except (OSError, ValueError):
@@ -440,19 +505,22 @@ class CommandWatcher:
                 saved, unsaved = False, len(data)
             finally:
                 try:
-                    self._store.finish(conversation_id, block_id,
-                                       {"state": state, "exit_code": exit_code,
-                                        "duration": 0.0, "not_saved_bytes": unsaved})
+                    # No duration: the hook does not say how long it ran.
+                    not_saved = self._store.finish(
+                        conversation_id, block_id,
+                        {"state": state, "exit_code": exit_code,
+                         "duration": None, "not_saved_bytes": unsaved})
                 except (OSError, ValueError):
                     logger.warning("could not record the end of command %s", block_id,
                                    exc_info=True)
-        self._conversation[session_id] = conversation_id
+        self._set_conversation(session_id, conversation_id)
         self._send(session_id, {"start": {"id": block_id, "command": command,
                                           "programs": list(progs), "started_at": started_at}})
         if output:
             self._send(session_id, {"output": {"id": block_id, "text": output}})
         self._send(session_id, {"end": {"id": block_id, "state": state, "exit_code": exit_code,
-                                        "duration": 0.0, "saved": saved}})
+                                        "duration": None, "saved": saved,
+                                        "not_saved_bytes": not_saved}})
         self._send_usage()
 
     def _expire(self, now: float) -> None:
@@ -517,7 +585,8 @@ class CommandWatcher:
     def _discover(self, child: _Child) -> None:
         call = parse_bash_call(child.cmdline, child.fd1)
         if call is None:
-            if looks_like_claude_bash(child.cmdline) and child.session_id not in self._unsupported:
+            if (child.session_id not in self._unsupported
+                    and is_unsupported_shape(child.cmdline, child.fd1)):
                 self._unsupported.add(child.session_id)
                 self._send(child.session_id, {"unsupported": True})
             # A child still named `claude` has forked but not exec'd yet;
@@ -544,7 +613,7 @@ class CommandWatcher:
             logger.warning("could not start saving command %s", call.task_id, exc_info=True)
             b.saved = False
         self._live[child.key] = b
-        self._conversation[child.session_id] = call.conversation_id
+        self._set_conversation(child.session_id, call.conversation_id)
         self._send(b.session_id, {"start": {"id": b.id, "command": call.command,
                                             "programs": list(progs),
                                             "started_at": b.started_at}})
@@ -583,13 +652,17 @@ class CommandWatcher:
                 saved = self._store.append(b.call.conversation_id, b.id, data)
             except (OSError, ValueError):
                 saved = False
+                b.lost += len(data)
             if not saved and b.saved:
                 b.saved = False
                 self._send_usage()
             b.offset += len(data)
         text = b.decoder.decode(data, final=final)
         if text:
-            b.tail = (b.tail + text)[-LIVE_TAIL_CHARS:]
+            tail = b.tail + text
+            if len(tail) > LIVE_TAIL_CHARS:
+                tail, b.cut = tail[-LIVE_TAIL_CHARS:], True
+            b.tail = tail
             self._send(b.session_id, {"output": {"id": b.id, "text": text}})
 
     def _end(self, b: _Block) -> None:
@@ -607,10 +680,12 @@ class CommandWatcher:
             b.fd = None
         if b.unread:
             b.saved = False
+        self._use_hook_output(b, b.hook_output)
+        b.hook_output = None
         now = self._clock()
         b.duration = round(now - b.t0, 3)
         b.ended_at = now
-        self._send(b.session_id, b.end_frame())
+        self._send(b.session_id, self._end_frame(b))
         if b.outcome is not None:
             self._finish(b)
         else:

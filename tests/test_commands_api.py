@@ -29,6 +29,7 @@ OWNER_ROUTES = [
     ("GET", "/api/commands/history", None),
     ("GET", f"/api/commands/history/{CONV_A}", None),
     ("PUT", f"/api/commands/history/{CONV_A}/keep", {"keep": True}),
+    ("GET", f"/api/commands/history/{CONV_A}/t1/output", None),
     ("POST", "/api/commands/clear", None),
     ("GET", "/api/commands/muted", None),
     ("PUT", "/api/commands/muted/git", None),
@@ -507,7 +508,8 @@ def test_lowering_the_budget_evicts_now(client, app, eyeball_dir, home):
     assert client.put("/api/config", json={"commands_budget_mb": 64}).status_code == 200
     assert [c["id"] for c in app.state.command_store.conversations()] == [CONV_B]
     usage = client.get("/api/commands/history").json()["usage"]
-    assert usage == {"bytes": 40 * mib, "budget": 64 * mib, "warn": False, "saving": True}
+    assert usage == {"bytes": 40 * mib, "budget": 64 * mib, "warn": False, "saving": True,
+                     "kept_bytes": 0}
 
 
 def test_the_budget_is_read_live(client, app, eyeball_dir):
@@ -664,3 +666,70 @@ def test_a_failed_snapshot_read_closes_the_socket(client, app, monkeypatch, capl
     assert closed.value.code == 1011
     assert "disk on fire" in caplog.text
     assert app.state.commands.unsubscribed == app.state.commands.subscribed
+
+
+# -- final review fixes ---------------------------------------------------
+
+
+def test_history_open_tails_each_log(client, eyeball_dir, home, monkeypatch):
+    # Finding 1: "Open" on a conversation of huge logs stays small.
+    monkeypatch.setattr(commandwatch, "LIVE_TAIL_CHARS", 4)
+    _seed(eyeball_dir, home, CONV_A, output=b"0123456789")
+    [command] = client.get(f"/api/commands/history/{CONV_A}").json()["commands"]
+    assert command["output"] == "6789" and command["earlier_bytes"] == 6
+
+
+def test_one_commands_whole_output_on_demand(client, eyeball_dir, home, monkeypatch):
+    monkeypatch.setattr(commandwatch, "LIVE_TAIL_CHARS", 4)
+    _seed(eyeball_dir, home, CONV_A, output=b"0123456789\xff")
+    r = client.get(f"/api/commands/history/{CONV_A}/t1/output")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    # The bytes as stored: the browser decodes, never the server.
+    assert r.content == b"0123456789\xff"
+
+
+@pytest.mark.parametrize("conversation,task", [
+    (CONV_A, "nope"), (CONV_A, "a.b"), (CONV_A, "..%2Ft1"), (CONV_A, "meta"),
+    (UNKNOWN, "t1"), ("not-a-conversation", "t1"),
+])
+def test_whole_output_for_a_bad_id_is_404(client, eyeball_dir, home, conversation, task):
+    _seed(eyeball_dir, home, CONV_A)
+    assert client.get(f"/api/commands/history/{conversation}/{task}/output").status_code == 404
+
+
+def test_history_reads_the_running_set_on_the_loop(client, app, eyeball_dir, home, monkeypatch):
+    # Finding 5: the thread must not walk the watcher's dicts.
+    _seed(eyeball_dir, home, CONV_A, size=65 * 1024 * 1024)
+    app.state.command_store._sizes = None
+    config.save(eyeball_dir, {"commands_budget_mb": 64})
+    loop_thread, seen = [], []
+    client.portal.call(_async, lambda: loop_thread.append(threading.current_thread()))
+
+    def running():
+        seen.append(threading.current_thread())
+        return {CONV_A}
+
+    monkeypatch.setattr(app.state.commands, "running_conversations", running)
+    usage = client.get("/api/commands/history").json()["usage"]
+    assert seen == loop_thread
+    assert usage["saving"] is False  # the set it was handed protects CONV_A
+
+
+def test_the_snapshot_is_serialised_off_the_loop(watched, client, monkeypatch):
+    # Finding 1: json.dumps of a big snapshot must not run on the loop.
+    watched.start(602, "yes", "t2").write_bytes(b"one\n")
+    watched.tick()
+    loop_thread, seen = [], []
+    real = commandwatch.snapshot_message
+
+    def spy(store_, live, linux):
+        seen.append(threading.current_thread())
+        return real(store_, live, linux)
+
+    client.portal.call(_async, lambda: loop_thread.append(threading.current_thread()))
+    monkeypatch.setattr(commandwatch, "snapshot_message", spy)
+    with client.websocket_connect(f"/api/commands/ws?ticket={watched.ticket}") as ws:
+        snap = json.loads(ws.receive_text())["snapshot"]
+    assert snap["blocks"][0]["output"] == "one\n"
+    assert len(seen) == 1 and seen[0] is not loop_thread[0]
