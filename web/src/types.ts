@@ -306,6 +306,7 @@ export interface Usage {
 
 export interface MutedProgram {
   program: string
-  since: number
+  /** ISO 8601, UTC: the store's `_now()`. */
+  since: string
   skipped: number
 }

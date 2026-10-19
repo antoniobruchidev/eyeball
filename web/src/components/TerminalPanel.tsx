@@ -12,7 +12,12 @@ import type { TerminalSession } from '../types'
 
 const PHONE_WIDTH = 700
 
-export function TerminalPanel({ fontSize, voice = false }: { fontSize: number; voice?: boolean }) {
+export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
+  fontSize: number
+  voice?: boolean
+  /** Told the tab being viewed, so Claude's commands can follow it. */
+  onActiveChange?: (id: string | null) => void
+}) {
   const [sessions, setSessions] = useState<TerminalSession[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -186,6 +191,8 @@ export function TerminalPanel({ fontSize, voice = false }: { fontSize: number; v
   useEffect(() => {
     if (activeId) attach(activeId).catch(() => setError('could not attach'))
   }, [activeId, attach])
+
+  useEffect(() => { onActiveChange?.(activeId) }, [activeId, onActiveChange])
 
   // The window, not the browser, decides the terminal's size now: a
   // ResizeObserver on the host sees both a window resize and a browser

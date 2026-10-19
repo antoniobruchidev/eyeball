@@ -216,11 +216,11 @@ export function statusLabel(b: CommandBlock, now: number): string {
 const MiB = 1024 * 1024
 const GiB = 1024 * MiB
 
-function size(bytes: number): string {
+export function formatSize(bytes: number): string {
   const [n, unit] = bytes >= GiB ? [bytes / GiB, 'GB'] : [bytes / MiB, 'MB']
   return `${Number(n.toFixed(1))} ${unit}`
 }
 
 export function formatUsage(u: Usage): string {
-  return `Command history is using ${size(u.bytes)} of ${size(u.budget)}`
+  return `Command history is using ${formatSize(u.bytes)} of ${formatSize(u.budget)}`
 }

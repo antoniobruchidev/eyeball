@@ -553,3 +553,71 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .room-actions button:last-child { margin-left: auto; }
 .room-counter + button { margin-left: 0; }
 .room-actions .is-recording { color: var(--bad, #c0392b); }
+
+/* Claude's commands: a read-only mirror of the Bash commands Claude runs,
+   per mockup #113. Output is a <pre> of text, never markup. */
+.commands, .hidden-programs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.commands-bar { flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
+/* Same reason as .preview-bar: only the first link absorbs the space. */
+.commands-bar .link-button + .link-button { margin-left: 0; }
+.commands-bar .link-button[aria-pressed="true"] { color: var(--text); }
+.commands-ro { font-size: 11px; color: var(--muted); border: 1px solid var(--line);
+  border-radius: 999px; padding: 0 8px; }
+.commands-scroll { flex: 1; min-height: 0; overflow: auto; position: relative;
+  padding: 8px 10px 40px; }
+.cmd-note { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.cmd-warn { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--accent);
+  border-radius: 5px; color: var(--accent); font-size: 12px; }
+.cmd-block { border: 1px solid var(--line); border-radius: 5px; margin: 0 0 10px;
+  background: #121215; }
+.cmd-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px;
+  border-bottom: 1px solid var(--line); background: var(--bg-rail);
+  border-radius: 5px 5px 0 0; }
+.cmd-line { flex: 1; font: 13px var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.cmd-line::before { content: '$ '; color: var(--accent); }
+.cmd-status { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums;
+  color: var(--muted); }
+.cmd-status--run { color: var(--accent); }
+.cmd-status--ok { color: var(--pass); }
+.cmd-status--fail { color: var(--fail-strong); }
+.cmd-spin { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--accent); margin-right: 6px; animation: cmd-pulse 1s infinite; }
+@keyframes cmd-pulse { 50% { opacity: .25; } }
+.cmd-out { margin: 0; padding: 8px 10px; font: 12px/1.5 var(--mono); color: #c9c9d1;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+.cmd-ticks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 5px 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.cmd-head + .cmd-ticks { border-top: 0; }
+.cmd-ticks label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.cmd-ticks code { font: 12px var(--mono); color: var(--text); }
+.cmd-ticks input { accent-color: var(--accent); margin: 0; }
+.cmd-not-saved { color: var(--accent); font-size: 11px; }
+.cmd-when { margin-left: auto; font-size: 11px; color: #6b6b76; }
+.cmd-jump { position: sticky; bottom: 8px; display: block; margin-left: auto;
+  width: max-content; background: var(--accent); color: var(--bg); border: 0;
+  border-radius: 999px; font: inherit; font-size: 12px; font-weight: 600;
+  padding: 4px 12px; cursor: pointer; box-shadow: 0 4px 12px #0008; }
+.cmd-btn { background: none; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--text); font: inherit; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+.cmd-btn:hover { border-color: var(--accent); }
+.cmd-back { margin: 0 0 8px; }
+.cmd-conv { display: flex; align-items: center; gap: 10px; padding: 7px 0;
+  border-bottom: 1px solid var(--line); font-size: 13px; }
+.cmd-conv label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.cmd-conv input { accent-color: var(--accent); margin: 0; }
+.cmd-conv-meta { flex: 1; color: var(--muted); font-size: 12px; }
+.cmd-history-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+  padding: 10px 0; font-size: 12px; }
+.cmd-budget { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.cmd-budget label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.cmd-budget input { width: 90px; background: var(--bg-rail); border: 1px solid var(--line);
+  border-radius: 4px; color: var(--text); font: inherit; padding: 2px 6px; }
+
+.hidden-programs { padding: 10px 12px; overflow: auto; }
+.hidden-row { display: flex; align-items: center; gap: 10px; padding: 7px 0;
+  border-bottom: 1px solid var(--line); }
+.hidden-row:last-child { border-bottom: 0; }
+.hidden-row code { font: 13px var(--mono); }
+.hidden-meta { flex: 1; font-size: 12px; color: var(--muted); }
+.hidden-programs .window-empty { padding: 4px 0; font-size: 13px; }
