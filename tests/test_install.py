@@ -250,3 +250,15 @@ def test_init_does_not_duplicate_the_notification_hook(tmp_path):
     actions = setup.run_init(tmp_path)
     assert len(_notification_entries(tmp_path)) == 1
     assert any("Notification" in a and "already present" in a for a in actions)
+
+
+def test_init_installs_both_hooks_once(tmp_path):
+    setup.run_init(tmp_path)
+    actions = setup.run_init(tmp_path)
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    for event in ("PostToolUse", "PostToolUseFailure"):
+        assert data["hooks"][event] == [{
+            "matcher": "Bash",
+            "hooks": [{"type": "command", "command": "eyeball command-done", "async": True}],
+        }]
+        assert any(event in a and "already present" in a for a in actions)
