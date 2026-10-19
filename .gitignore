@@ -9,3 +9,4 @@ web/dist/
 # Written by `eyeball init` from src/eyeball/install/SKILL.md — generated,
 # so tracking it would leave a second copy to drift from the source.
 .claude/skills/
+.claude/worktrees/
