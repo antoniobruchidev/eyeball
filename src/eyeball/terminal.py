@@ -965,6 +965,10 @@ class Registry:
     def get(self, session_id: str) -> Session | None:
         return self._sessions.get(session_id)
 
+    def live_sessions(self) -> list[Session]:
+        """Sessions whose child has not exited, for watchers that poll them."""
+        return [s for s in self._sessions.values() if s.exit_status is None]
+
     def list(self) -> list[dict]:
         return [
             {

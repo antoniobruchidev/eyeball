@@ -1,0 +1,572 @@
+"""The commands watcher, against a fake /proc tree and one real process.
+
+The fake tree has only what the watcher reads: `<pid>/stat`, `<pid>/cmdline`
+and a `<pid>/fd/1` symlink. A process "exits" when its directory is removed.
+"""
+
+import asyncio
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from eyeball import commandwatch, terminal
+from eyeball.commandstore import CommandStore
+
+CONV = "d3fd71c6-c4ff-4a3f-a1db-0ceb56ff1a27"
+CLAUDE_PID = 500
+SID = 400
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def bash_cmdline(command: str) -> list[str]:
+    quoted = command.replace("'", "'\"'\"'")
+    script = ("source /home/u/.claude/shell-snapshots/snapshot-bash-1-x.sh 2>/dev/null || true && "
+              f"shopt -u extglob 2>/dev/null || true && eval '{quoted}' "
+              "&& pwd -P >| /tmp/claude-a13a-cwd")
+    return ["/bin/bash", "-c", script]
+
+
+class FakeSession:
+    def __init__(self, session_id: str, pid: int):
+        self.id = session_id
+        self.pid = pid
+
+
+class FakeRegistry:
+    def __init__(self, *sessions):
+        self.sessions = list(sessions)
+
+    def live_sessions(self):
+        return list(self.sessions)
+
+
+class FakeProc:
+    def __init__(self, root: Path):
+        self.root = root
+        root.mkdir(parents=True, exist_ok=True)
+
+    def add(self, pid, comm, ppid, sid, cmdline=None, fd1=None, state="S", start=1):
+        d = self.root / str(pid)
+        (d / "fd").mkdir(parents=True, exist_ok=True)
+        # fields 3..22: state ppid pgrp session ... starttime(22)
+        rest = [state, str(ppid), str(pid), str(sid)] + ["0"] * 15 + [str(start)] + ["0"] * 5
+        (d / "stat").write_text(f"{pid} ({comm}) " + " ".join(rest) + "\n")
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in (cmdline or [comm])) + b"\0")
+        if fd1 is not None:
+            os.symlink(fd1, d / "fd" / "1")
+
+    def remove(self, pid):
+        shutil.rmtree(self.root / str(pid))
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def env(tmp_path):
+    proc = FakeProc(tmp_path / "proc")
+    proc.add(SID, "bash", 1, SID)
+    proc.add(CLAUDE_PID, "claude", SID, SID)
+    tasks = tmp_path / "claude-tmp" / CONV / "tasks"
+    tasks.mkdir(parents=True)
+    store = CommandStore(tmp_path / "history", lambda: 1 << 30)
+    muted: set[str] = set()
+    skipped: list[list[str]] = []
+    clock = Clock()
+    watcher = commandwatch.CommandWatcher(
+        FakeRegistry(FakeSession("s1", SID)), store,
+        muted=lambda: set(muted), note_skipped=skipped.append,
+        proc=proc.root, clock=clock)
+
+    class Env:
+        pass
+
+    e = Env()
+    e.proc, e.tasks, e.store, e.muted, e.skipped = proc, tasks, store, muted, skipped
+    e.clock, e.watcher, e.root = clock, watcher, tmp_path
+    return e
+
+
+def start_call(env, pid, command, task="t1", start=1):
+    out = env.tasks / f"{task}.output"
+    if not out.exists():
+        out.write_bytes(b"")
+    env.proc.add(pid, "bash", CLAUDE_PID, pid, cmdline=bash_cmdline(command), fd1=str(out), start=start)
+    return out
+
+
+def drain(sub) -> list[dict]:
+    frames = []
+    while not sub.queue.empty():
+        frames.append(sub.queue.get_nowait())
+    return frames
+
+
+def kinds(frames):
+    """Frame kinds in order, leaving out the usage updates that follow ends."""
+    return [next(iter(f)) for f in frames if "usage" not in f]
+
+
+def last_end(frames) -> dict:
+    return [f["end"] for f in frames if "end" in f][-1]
+
+
+def test_a_new_call_streams_then_ends_finished(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "git log | grep x")
+        out.write_bytes(b"one\n")
+        await env.watcher.tick()
+        with out.open("ab") as f:
+            f.write(b"two\n")
+        await env.watcher.tick()
+        env.clock.now += 2.5
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    assert kinds(frames) == ["start", "output", "output", "end"]
+    start = frames[0]["start"]
+    assert start["id"] == "t1"
+    assert start["command"] == "git log | grep x"
+    assert start["programs"] == ["git", "grep"]
+    assert isinstance(start["started_at"], float)
+    assert "background" not in start
+    assert frames[1]["output"] == {"id": "t1", "text": "one\n"}
+    assert frames[2]["output"] == {"id": "t1", "text": "two\n"}
+    end = last_end(frames)
+    assert end["id"] == "t1" and end["state"] == "finished" and end["exit_code"] is None
+    assert end["duration"] == pytest.approx(2.5)
+    assert end["saved"] is True
+    [record] = env.store.commands(CONV)
+    assert record["output"] == "one\ntwo\n"
+
+
+def test_unmatched_block_is_finished_in_the_store_after_the_window(env):
+    async def go():
+        start_call(env, 601, "ls")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        assert CONV in env.watcher.running_conversations()
+        env.clock.now += commandwatch.OUTCOME_WINDOW_SECONDS + 1
+        await env.watcher.tick()
+
+    run(go())
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "finished"
+    # Nothing is left open, so the conversation is evictable again.
+    assert env.store.clear(set()) == [CONV]
+
+
+def test_outcome_sets_failed_with_exit_code(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "npm test")
+        await env.watcher.tick()
+        assert env.watcher.report_outcome("s1", CONV, "npm test", "failed", 1) is True
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    end = last_end(frames)
+    assert end["state"] == "failed" and end["exit_code"] == 1
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "failed" and record["exit_code"] == 1
+
+
+def test_outcome_after_the_process_is_gone_corrects_the_end(env):
+    # The hook fires after the shell exits, so a poll often sees the exit first.
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "true")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        assert env.watcher.report_outcome("s1", CONV, "true", "ok", 0) is True
+        return drain(sub)
+
+    frames = run(go())
+    ends = [f["end"] for f in frames if "end" in f]
+    assert [e["state"] for e in ends] == ["finished", "ok"]
+    assert ends[1]["exit_code"] == 0
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "ok" and record["exit_code"] == 0
+
+
+def test_outcome_too_late_is_not_matched(env):
+    async def go():
+        start_call(env, 601, "true")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.clock.now += commandwatch.OUTCOME_WINDOW_SECONDS + 1
+        await env.watcher.tick()
+        return env.watcher.report_outcome("s1", CONV, "true", "ok", 0)
+
+    assert run(go()) is False
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "finished"
+
+
+def test_outcome_before_discovery_is_held(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        assert env.watcher.report_outcome("s1", CONV, "make", "failed", 2) is False
+        env.clock.now += 5
+        start_call(env, 601, "make")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    end = last_end(run(go()))
+    assert end["state"] == "failed" and end["exit_code"] == 2
+
+
+def test_held_outcome_expires(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        env.watcher.report_outcome("s1", CONV, "make", "failed", 2)
+        env.clock.now += commandwatch.OUTCOME_WINDOW_SECONDS + 1
+        start_call(env, 601, "make")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert last_end(run(go()))["state"] == "finished"
+
+
+def test_parallel_identical_commands_take_one_outcome_each(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "npm test", task="t1")
+        await env.watcher.tick()
+        start_call(env, 602, "npm test", task="t2")
+        await env.watcher.tick()
+        assert env.watcher.report_outcome("s1", CONV, "npm test", "failed", 1)
+        assert env.watcher.report_outcome("s1", CONV, "npm test", "ok", 0)
+        # A third report has no block left to land on.
+        assert not env.watcher.report_outcome("s1", CONV, "npm test", "ok", 0)
+        env.proc.remove(601)
+        env.proc.remove(602)
+        await env.watcher.tick()
+        return drain(sub)
+
+    ends = {f["end"]["id"]: f["end"] for f in run(go()) if "end" in f}
+    assert (ends["t1"]["state"], ends["t1"]["exit_code"]) == ("failed", 1)
+    assert (ends["t2"]["state"], ends["t2"]["exit_code"]) == ("ok", 0)
+
+
+def test_outcome_from_another_session_does_not_match(env):
+    async def go():
+        start_call(env, 601, "ls")
+        await env.watcher.tick()
+        return env.watcher.report_outcome("other", CONV, "ls", "ok", 0)
+
+    assert run(go()) is False
+
+
+def test_all_muted_is_never_started_or_stored(env):
+    env.muted.update({"git", "grep"})
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "git log | grep x")
+        out.write_bytes(b"secret\n")
+        await env.watcher.tick()
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert run(go()) == []
+    assert env.skipped == [["git", "grep"]]  # counted once, not once per tick
+    assert not (env.root / "history").exists() or not any((env.root / "history").iterdir())
+
+
+def test_partly_muted_still_shows(env):
+    env.muted.add("cd")
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "cd web && npm test")
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    assert frames[0]["start"]["programs"] == ["cd", "npm"]
+    assert env.skipped == []
+
+
+def test_non_utf8_and_split_multibyte_are_replaced_not_fatal(env):
+    euro = "€".encode()  # three bytes
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "cat blob")
+        out.write_bytes(b"\xff\xfe ok " + euro[:2])
+        await env.watcher.tick()
+        with out.open("ab") as f:
+            f.write(euro[2:] + b" and " + euro[:1])
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    text = "".join(f["output"]["text"] for f in frames if "output" in f)
+    assert text == "�� ok € and �"
+    assert last_end(frames)["state"] == "finished"
+    # The store keeps the raw bytes.
+    log = env.root / "history" / CONV / "t1.log"
+    assert log.read_bytes() == b"\xff\xfe ok " + euro + b" and " + euro[:1]
+
+
+def test_output_file_vanishes_before_final_read(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "ls")
+        out.write_bytes(b"seen\n")
+        await env.watcher.tick()
+        out.unlink()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    assert kinds(frames) == ["start", "output", "end"]
+    assert last_end(frames)["state"] == "finished"
+
+
+def test_output_file_missing_from_the_start(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "ls")
+        out.unlink()
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert kinds(run(go())) == ["start", "end"]
+
+
+def test_output_file_truncated_before_final_read(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "ls")
+        out.write_bytes(b"0123456789")
+        await env.watcher.tick()
+        out.write_bytes(b"")
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    assert kinds(frames) == ["start", "output", "end"]
+
+
+def test_unknown_shape_sends_unsupported_once(env):
+    weird = ["/bin/bash", "-c", "source /home/u/.claude/shell-snapshots/s.sh && run-it-differently"]
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = env.tasks / "t1.output"
+        env.proc.add(601, "bash", CLAUDE_PID, 601, cmdline=weird, fd1=str(out))
+        env.proc.add(602, "bash", CLAUDE_PID, 602, cmdline=weird, fd1=str(out))
+        await env.watcher.tick()
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert run(go()) == [{"unsupported": True}]
+    assert env.watcher.snapshot("s1")["unsupported"] is True
+
+
+def test_unrelated_children_are_ignored(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        env.proc.add(601, "node", CLAUDE_PID, 601, cmdline=["node", "mcp-server.js"], fd1="pipe:[123]")
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert run(go()) == []
+    assert env.watcher.snapshot("s1")["unsupported"] is False
+
+
+def test_slow_subscriber_is_evicted_others_continue(env):
+    async def go():
+        slow = env.watcher.subscribe("s1")
+        fast = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "yes")
+        await env.watcher.tick()
+        got = drain(fast)
+        for i in range(commandwatch.SUBSCRIBER_QUEUE_FRAMES + 5):
+            with out.open("ab") as f:
+                f.write(b"y\n")
+            await env.watcher.tick()
+            got += drain(fast)
+        return slow, fast, got
+
+    slow, fast, got = run(go())
+    assert slow.alive is False
+    items = []
+    while not slow.queue.empty():
+        items.append(slow.queue.get_nowait())
+    assert items[-1] is None
+    assert fast.alive is True
+    assert sum(1 for f in got if "output" in f) == commandwatch.SUBSCRIBER_QUEUE_FRAMES + 5
+
+
+def test_unsubscribe_stops_frames(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        env.watcher.unsubscribe(sub)
+        start_call(env, 601, "ls")
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert run(go()) == []
+
+
+def test_a_claude_outside_registry_sessions_is_ignored(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        env.proc.add(700, "zsh", 1, 700)
+        env.proc.add(701, "claude", 700, 700)
+        out = env.tasks / "t9.output"
+        out.write_bytes(b"x")
+        env.proc.add(702, "bash", 701, 702, cmdline=bash_cmdline("ls"), fd1=str(out))
+        await env.watcher.tick()
+        return drain(sub)
+
+    assert run(go()) == []
+    assert env.store.commands(CONV) == []
+
+
+def test_snapshot_has_stored_and_in_flight_blocks(env):
+    async def go():
+        assert env.watcher.snapshot("s1")["conversation_id"] is None
+        out = start_call(env, 601, "echo a", task="t1")
+        out.write_bytes(b"a\n")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "echo a", "ok", 0)
+        env.clock.now += 1
+        out2 = start_call(env, 602, "sleep 9", task="t2")
+        out2.write_bytes(b"zz")
+        await env.watcher.tick()
+        return env.watcher.snapshot("s1")
+
+    snap = run(go())
+    assert snap["conversation_id"] == CONV
+    assert snap["unsupported"] is False
+    assert set(snap["usage"]) >= {"bytes", "budget", "warn", "saving"}
+    by_id = {b["id"]: b for b in snap["blocks"]}
+    assert [b["id"] for b in snap["blocks"]] == ["t1", "t2"]
+    assert by_id["t1"]["state"] == "ok" and by_id["t1"]["output"] == "a\n"
+    assert by_id["t2"]["state"] == "running" and by_id["t2"]["output"] == "zz"
+    assert by_id["t2"]["command"] == "sleep 9"
+
+
+def test_close_finishes_every_open_block(env):
+    async def go():
+        start_call(env, 601, "sleep 100")
+        await env.watcher.tick()
+        env.watcher.close()
+
+    run(go())
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "finished"
+    # Nothing is left open in the store, so only the session protects it.
+    assert env.store.clear(set()) == [CONV]
+
+
+def test_run_ticks_until_cancelled(env, monkeypatch):
+    monkeypatch.setattr(commandwatch, "POLL_SECONDS", 0.01)
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "ls")
+        task = asyncio.create_task(env.watcher.run())
+        frame = await asyncio.wait_for(sub.queue.get(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return frame
+
+    assert "start" in run(go())
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "finished"
+
+
+def test_usage_frame_after_a_block_ends(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "ls")
+        out.write_bytes(b"abc")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = run(go())
+    usage = [f["usage"] for f in frames if "usage" in f]
+    assert usage and usage[-1]["bytes"] == 3
+
+
+@pytest.mark.skipif(not terminal._HAS_PROC, reason="needs /proc")
+def test_a_real_claude_child_is_mirrored(tmp_path):
+    # R6: /proc/<pid>/comm is the basename of what was exec'd, so a bash
+    # reached through a symlink named `claude` is "claude" to the watcher.
+    claude = tmp_path / "claude"
+    os.symlink("/bin/bash", claude)
+    tasks = tmp_path / CONV / "tasks"
+    tasks.mkdir(parents=True)
+    out = tasks / "t1.output"
+    cwd_file = tmp_path / "cwd"
+    inner = ("source /nonexistent/.claude/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true "
+             f"&& eval 'echo hi; sleep 1' && pwd -P >| {cwd_file}")
+    parent_script = f"bash -c \"{inner}\" > {out}; sleep 1"
+    parent = subprocess.Popen([str(claude), "-c", parent_script], start_new_session=True)
+    store = CommandStore(tmp_path / "history", lambda: 1 << 30)
+    watcher = commandwatch.CommandWatcher(
+        FakeRegistry(FakeSession("s1", parent.pid)), store,
+        muted=set, note_skipped=lambda programs: None)
+
+    async def go():
+        sub = watcher.subscribe("s1")
+        frames: list[dict] = []
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not any("end" in f for f in frames):
+            await watcher.tick()
+            frames += drain(sub)
+            await asyncio.sleep(0.05)
+        return frames
+
+    try:
+        frames = run(go())
+    finally:
+        parent.kill()
+        parent.wait()
+    assert frames[0]["start"]["command"] == "echo hi; sleep 1"
+    assert frames[0]["start"]["programs"] == ["echo", "sleep"]
+    text = "".join(f["output"]["text"] for f in frames if "output" in f)
+    assert text == "hi\n"
+    assert any(f.get("end", {}).get("state") == "finished" for f in frames)

@@ -1,0 +1,536 @@
+"""Watch the Bash commands Claude runs inside eyeball's terminals, read only.
+
+Claude Code runs each Bash tool call as a direct child of the `claude`
+process: `bash -c '<snapshot preamble> && eval <cmd> && pwd -P …'` with
+stdout/stderr redirected to `…/<conversation>/tasks/<task>.output`. That
+child calls setsid, so it is NOT a member of eyeball's PTY session; it is
+found by its ppid, starting from the `claude` pids that ARE members.
+
+Every `POLL_SECONDS` one tick:
+
+1. scans the proc tree once (in a thread: ~8ms with hundreds of processes,
+   see `terminal.session_members`) for `claude` pids in a live terminal
+   session and their not-yet-seen children;
+2. turns each new child into a block (or ignores it: not a Bash call, an
+   unrecognised shape, or every program in it muted);
+3. reads what each block's `.output` file gained since the last tick, and
+   ends the blocks whose process is gone after a final read.
+
+Nothing here writes to, signals or otherwise touches Claude's processes or
+files: the output file is opened O_RDONLY and only read.
+
+Exit status is not visible from /proc (Claude reaps its own children); it
+arrives separately through `report_outcome`, from a report-only hook. The
+hook fires after the shell exits, so a block very often ends here first.
+An ended block therefore waits `OUTCOME_WINDOW_SECONDS` for its outcome
+before the store records it as `finished`; a late outcome sends a second
+`end` frame that corrects the first. A block that never gets one
+(background commands, whose hook fires at launch and is dropped by the
+route) ends `finished`.
+
+Live frames never depend on the on-disk log: saving can stop (budget full
+of kept conversations, per-command cap) while streaming carries on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import itertools
+import logging
+import os
+import stat
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import terminal
+from .commandparse import BashCall, looks_like_claude_bash, parse_bash_call, programs
+from .commandstore import CommandStore
+
+logger = logging.getLogger("eyeball")
+
+POLL_SECONDS = 0.25
+# Per file per tick while the command runs: 256 KiB/s of live output is far
+# more than anyone reads, and it bounds the work a `yes` can cause.
+READ_BYTES = 64 * 1024
+# Once the process is gone the file stops growing, but a fast writer may
+# have left far more than the per-tick reads kept up with. Read this much
+# more and count the rest as not saved, rather than block the loop on it.
+FINAL_READ_BYTES = 4 * 1024 * 1024
+OUTCOME_WINDOW_SECONDS = 30.0
+SUBSCRIBER_QUEUE_FRAMES = terminal.CLIENT_QUEUE_FRAMES
+# What a newly attached viewer gets of a block that is not fully on disk.
+LIVE_TAIL_CHARS = 1024 * 1024
+
+AGENT = "claude"
+
+
+@dataclass(frozen=True)
+class _Proc:
+    comm: str
+    state: str
+    ppid: int
+    sid: int
+    # Field 22 (starttime) tells a reused pid from the process we saw.
+    start: str
+
+
+@dataclass(frozen=True)
+class _Child:
+    session_id: str
+    parent: int
+    key: tuple[int, str]
+    comm: str
+    cmdline: list[str]
+    fd1: str
+
+
+@dataclass
+class _Outcome:
+    session_id: str
+    conversation_id: str
+    command: str
+    state: str
+    exit_code: int | None
+    at: float
+
+
+@dataclass
+class _Block:
+    seq: int
+    session_id: str
+    parent: int
+    key: tuple[int, str]
+    call: BashCall
+    programs: list[str]
+    started_at: float
+    t0: float
+    decoder: codecs.IncrementalDecoder = field(
+        default_factory=lambda: codecs.getincrementaldecoder("utf-8")(errors="replace"))
+    fd: int | None = None
+    offset: int = 0
+    tail: str = ""
+    saved: bool = True
+    unread: int = 0
+    outcome: tuple[str, int | None] | None = None
+    duration: float | None = None
+    ended_at: float | None = None
+
+    @property
+    def id(self) -> str:
+        return self.call.task_id
+
+    def end_frame(self) -> dict:
+        state, exit_code = self.outcome or ("finished", None)
+        return {"end": {"id": self.id, "state": state, "exit_code": exit_code,
+                        "duration": self.duration, "saved": self.saved}}
+
+    def status(self) -> dict:
+        state, exit_code = self.outcome or ("finished", None)
+        return {"state": state, "exit_code": exit_code, "duration": self.duration,
+                "not_saved_bytes": self.unread}
+
+    def as_dict(self, output: str) -> dict:
+        if self.ended_at is None:
+            state, exit_code = "running", None
+        else:
+            state, exit_code = self.outcome or ("finished", None)
+        return {"id": self.id, "command": self.call.command, "programs": list(self.programs),
+                "started_at": self.started_at, "output": output, "state": state,
+                "exit_code": exit_code, "duration": self.duration, "saved": self.saved}
+
+
+class Subscriber:
+    """One viewer's frames for one terminal session.
+
+    `None` on the queue is the eviction sentinel, as on `terminal.Client`:
+    it is what wakes a consumer parked on `queue.get()` after it was
+    dropped for falling behind. On `None`, stop and close.
+    """
+
+    def __init__(self, session_id: str):
+        self.session_id = session_id
+        self.queue: asyncio.Queue[dict | None] = asyncio.Queue(SUBSCRIBER_QUEUE_FRAMES)
+        self.alive = True
+
+
+def _read_stat(path: Path) -> _Proc | None:
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    # comm (field 2) is parenthesised and may contain spaces and ')', so the
+    # positional fields start after the LAST ')' (as `session_members`).
+    head, _, rest = text.rpartition(")")
+    fields = rest.split()
+    if len(fields) < 20:
+        return None
+    try:
+        return _Proc(head.partition("(")[2], fields[0], int(fields[1]), int(fields[3]), fields[19])
+    except ValueError:
+        return None
+
+
+def _scan(proc: Path, sessions: dict[int, str], known: set[tuple[int, str]]
+          ) -> tuple[dict[int, _Proc], list[_Child]]:
+    """Every process, plus the unseen live children of in-session claudes.
+
+    Blocking file reads only; runs in a thread.
+    """
+    procs: dict[int, _Proc] = {}
+    try:
+        entries = os.listdir(proc)
+    except OSError:
+        return procs, []
+    for entry in entries:
+        if entry.isdigit():
+            p = _read_stat(proc / entry / "stat")
+            if p is not None:
+                procs[int(entry)] = p
+    claudes = {pid: sessions[p.sid] for pid, p in procs.items()
+               if p.comm == AGENT and p.state != "Z" and p.sid in sessions}
+    children = []
+    for pid, p in procs.items():
+        if p.ppid not in claudes or p.state == "Z" or (pid, p.start) in known:
+            continue
+        try:
+            raw = (proc / str(pid) / "cmdline").read_bytes()
+            fd1 = os.readlink(proc / str(pid) / "fd" / "1")
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # gone between the listing and the read
+        except OSError:
+            continue  # not ours to read; nothing to show
+        cmdline = [a.decode(errors="replace") for a in raw.split(b"\0")]
+        if cmdline and cmdline[-1] == "":
+            cmdline.pop()
+        children.append(_Child(claudes[p.ppid], p.ppid, (pid, p.start), p.comm, cmdline, fd1))
+    return procs, children
+
+
+class CommandWatcher:
+    def __init__(
+        self,
+        registry: terminal.Registry,
+        store: CommandStore,
+        muted: Callable[[], set[str]],
+        note_skipped: Callable[[list[str]], None],
+        proc: Path = Path("/proc"),
+        clock=time.monotonic,
+    ):
+        self._registry = registry
+        self._store = store
+        self._muted = muted
+        self._note_skipped = note_skipped
+        self._proc = Path(proc)
+        self._clock = clock
+        self._seq = itertools.count()
+        # Blocks whose process is alive, by process identity.
+        self._live: dict[tuple[int, str], _Block] = {}
+        # Ended blocks still waiting (OUTCOME_WINDOW_SECONDS) for an outcome;
+        # the store has not finished them yet.
+        self._ended: list[_Block] = []
+        # Children that are not (shown) Bash calls, so they are read once.
+        self._ignored: set[tuple[int, str]] = set()
+        self._held: list[_Outcome] = []
+        self._subscribers: dict[str, set[Subscriber]] = {}
+        self._conversation: dict[str, str] = {}
+        self._unsupported: set[str] = set()
+        self._last_usage: dict | None = None
+
+    # -- viewers ---------------------------------------------------------
+
+    def subscribe(self, session_id: str) -> Subscriber:
+        sub = Subscriber(session_id)
+        self._subscribers.setdefault(session_id, set()).add(sub)
+        return sub
+
+    def unsubscribe(self, sub: Subscriber) -> None:
+        subs = self._subscribers.get(sub.session_id)
+        if subs is not None:
+            subs.discard(sub)
+            if not subs:
+                del self._subscribers[sub.session_id]
+
+    def _deliver(self, sub: Subscriber, frame: dict) -> None:
+        """Queue one frame, evicting the viewer if it has fallen behind.
+
+        The discipline of `terminal.Session._deliver`: drop one queued frame
+        to make room for the sentinel, and balance its `task_done()`.
+        """
+        try:
+            sub.queue.put_nowait(frame)
+        except asyncio.QueueFull:
+            sub.alive = False
+            self.unsubscribe(sub)
+            try:
+                sub.queue.get_nowait()
+                sub.queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                sub.queue.put_nowait(None)
+            except asyncio.QueueFull:
+                pass
+
+    def _send(self, session_id: str, frame: dict) -> None:
+        for sub in list(self._subscribers.get(session_id, ())):
+            self._deliver(sub, frame)
+
+    def _send_usage(self) -> None:
+        try:
+            usage = self._store.usage()
+        except OSError:
+            return
+        if usage == self._last_usage:
+            return
+        self._last_usage = usage
+        for session_id in list(self._subscribers):
+            self._send(session_id, {"usage": usage})
+
+    def snapshot(self, session_id: str) -> dict:
+        """What a newly attached viewer starts from.
+
+        Finished blocks come from the store; blocks still in memory (running,
+        or ended and waiting for an outcome) carry their live state. Their
+        output is the disk log when every byte was saved, else the
+        in-memory tail, so a block whose saving stopped still shows.
+        """
+        conversation = self._conversation.get(session_id)
+        blocks: dict[str, dict] = {}
+        if conversation is not None:
+            try:
+                records = self._store.commands(conversation)
+            except (OSError, ValueError):
+                records = []
+            for r in records:
+                blocks[r.get("task_id", "")] = {
+                    "id": r.get("task_id"), "command": r.get("command", ""),
+                    "programs": r.get("programs", []), "started_at": r.get("started_at", 0),
+                    "output": r.get("output", ""), "state": r.get("state", "finished"),
+                    "exit_code": r.get("exit_code"), "duration": r.get("duration"),
+                    "saved": not r.get("not_saved_bytes")}
+            for b in self._in_memory():
+                if b.call.conversation_id != conversation:
+                    continue
+                stored = blocks.get(b.id)
+                output = stored["output"] if stored is not None and b.saved else b.tail
+                blocks[b.id] = b.as_dict(output)
+        try:
+            usage = self._store.usage()
+        except OSError:
+            usage = {}
+        return {"conversation_id": conversation,
+                "blocks": sorted(blocks.values(), key=lambda b: b["started_at"] or 0),
+                "unsupported": session_id in self._unsupported,
+                "usage": usage}
+
+    # -- outcomes --------------------------------------------------------
+
+    def _in_memory(self) -> list[_Block]:
+        return sorted([*self._live.values(), *self._ended], key=lambda b: b.seq)
+
+    def report_outcome(self, session_id: str, conversation_id: str, command: str,
+                       state: str, exit_code: int | None) -> bool:
+        """Attach a hook's outcome to the oldest block it can belong to.
+
+        Candidates: same session, conversation and command, no outcome yet,
+        still running or ended within the window. Two parallel identical
+        commands therefore take one outcome each, in start order. With no
+        candidate the outcome is held for the window, in case the process
+        has not been seen yet; False means it was not matched now.
+        """
+        now = self._clock()
+        self._expire(now)
+        for b in self._in_memory():
+            if (b.session_id == session_id and b.call.conversation_id == conversation_id
+                    and b.call.command == command and b.outcome is None):
+                b.outcome = (state, exit_code)
+                if b.ended_at is not None:
+                    self._ended.remove(b)
+                    self._send(b.session_id, b.end_frame())
+                    self._finish(b)
+                return True
+        self._held.append(_Outcome(session_id, conversation_id, command, state, exit_code, now))
+        return False
+
+    def _take_held(self, b: _Block) -> None:
+        for o in self._held:
+            if (o.session_id, o.conversation_id, o.command) == (
+                    b.session_id, b.call.conversation_id, b.call.command):
+                self._held.remove(o)
+                b.outcome = (o.state, o.exit_code)
+                return
+
+    def _expire(self, now: float) -> None:
+        self._held = [o for o in self._held if now - o.at <= OUTCOME_WINDOW_SECONDS]
+        for b in [b for b in self._ended if now - b.ended_at > OUTCOME_WINDOW_SECONDS]:
+            self._ended.remove(b)
+            self._finish(b)
+
+    # -- store -----------------------------------------------------------
+
+    def _finish(self, b: _Block) -> None:
+        try:
+            self._store.finish(b.call.conversation_id, b.id, b.status())
+        except (OSError, ValueError):
+            logger.warning("could not record the end of command %s", b.id, exc_info=True)
+
+    def running_conversations(self) -> set[str]:
+        """Conversations the store must not evict: any with a block in
+        memory, and the one each live terminal session is in."""
+        live = {s.id for s in self._registry.live_sessions()}
+        return ({b.call.conversation_id for b in self._in_memory()}
+                | {c for s, c in self._conversation.items() if s in live})
+
+    # -- the loop --------------------------------------------------------
+
+    async def run(self) -> None:
+        try:
+            while True:
+                try:
+                    await self.tick()
+                except Exception:
+                    # One bad tick must not end the mirroring for good.
+                    logger.exception("commands watcher tick failed")
+                await asyncio.sleep(POLL_SECONDS)
+        finally:
+            self.close()
+
+    async def tick(self) -> None:
+        # First, so an outcome held too long cannot land on a block found now.
+        self._expire(self._clock())
+        sessions = {s.pid: s.id for s in self._registry.live_sessions()}
+        live_ids = set(sessions.values())
+        for s in [s for s in self._conversation if s not in live_ids]:
+            del self._conversation[s]
+        if sessions or self._live:
+            known = set(self._live) | self._ignored
+            procs, children = await asyncio.to_thread(_scan, self._proc, sessions, known)
+            for child in children:
+                self._discover(child)
+            self._ignored = {k for k in self._ignored
+                             if k[0] in procs and procs[k[0]].start == k[1]}
+            for key, b in list(self._live.items()):
+                p = procs.get(key[0])
+                if p is None or p.start != key[1] or p.state == "Z" or p.ppid != b.parent:
+                    self._end(b)
+                else:
+                    self._feed(b, self._read(b, READ_BYTES))
+
+    def _discover(self, child: _Child) -> None:
+        call = parse_bash_call(child.cmdline, child.fd1)
+        if call is None:
+            if looks_like_claude_bash(child.cmdline) and child.session_id not in self._unsupported:
+                self._unsupported.add(child.session_id)
+                self._send(child.session_id, {"unsupported": True})
+            # A child still named `claude` has forked but not exec'd yet;
+            # look again next tick instead of writing it off.
+            if child.comm != AGENT:
+                self._ignored.add(child.key)
+            return
+        progs = programs(call.command)
+        if progs:
+            muted = self._muted()
+            if all(p in muted for p in progs):
+                # Hidden means hidden: not shown, streamed or stored.
+                self._note_skipped(progs)
+                self._ignored.add(child.key)
+                return
+        b = _Block(next(self._seq), child.session_id, child.parent, child.key, call, progs,
+                   started_at=time.time(), t0=self._clock())
+        try:
+            self._store.begin(call.conversation_id, call.task_id, call.command, progs,
+                              b.started_at)
+        except (OSError, ValueError):
+            logger.warning("could not start saving command %s", call.task_id, exc_info=True)
+            b.saved = False
+        self._take_held(b)
+        self._live[child.key] = b
+        self._conversation[child.session_id] = call.conversation_id
+        self._send(b.session_id, {"start": {"id": b.id, "command": call.command,
+                                            "programs": list(progs),
+                                            "started_at": b.started_at}})
+
+    def _read(self, b: _Block, limit: int) -> bytes:
+        if b.fd is None:
+            try:
+                # O_NONBLOCK: should the path ever be a FIFO, a read must
+                # not park the event loop.
+                fd = os.open(b.call.output_path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                return b""  # not created yet, or already cleaned up
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.close(fd)
+                    return b""
+            except OSError:
+                os.close(fd)
+                return b""
+            b.fd = fd
+        chunks, total = [], 0
+        while total < limit:
+            try:
+                chunk = os.read(b.fd, min(READ_BYTES, limit - total))
+            except OSError:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks)
+
+    def _feed(self, b: _Block, data: bytes, final: bool = False) -> None:
+        if data:
+            try:
+                saved = self._store.append(b.call.conversation_id, b.id, data)
+            except (OSError, ValueError):
+                saved = False
+            if not saved and b.saved:
+                b.saved = False
+                self._send_usage()
+            b.offset += len(data)
+        text = b.decoder.decode(data, final=final)
+        if text:
+            b.tail = (b.tail + text)[-LIVE_TAIL_CHARS:]
+            self._send(b.session_id, {"output": {"id": b.id, "text": text}})
+
+    def _end(self, b: _Block) -> None:
+        """The process is gone: final read, `end` frame, and either finish
+        now (outcome in hand) or wait the window for one."""
+        del self._live[b.key]
+        self._feed(b, self._read(b, FINAL_READ_BYTES), final=True)
+        if b.fd is not None:
+            try:
+                # Whatever is left past the final read is counted, not read.
+                b.unread = max(0, os.fstat(b.fd).st_size - b.offset)
+            except OSError:
+                pass
+            os.close(b.fd)
+            b.fd = None
+        if b.unread:
+            b.saved = False
+        now = self._clock()
+        b.duration = round(now - b.t0, 3)
+        b.ended_at = now
+        self._send(b.session_id, b.end_frame())
+        if b.outcome is not None:
+            self._finish(b)
+        else:
+            self._ended.append(b)
+        self._send_usage()
+
+    def close(self) -> None:
+        """Finish every block this watcher began; the store protects a
+        conversation from eviction until its blocks are finished."""
+        for b in list(self._live.values()):
+            if b.fd is not None:
+                os.close(b.fd)
+                b.fd = None
+            b.duration = round(self._clock() - b.t0, 3)
+            self._finish(b)
+        self._live.clear()
+        for b in self._ended:
+            self._finish(b)
+        self._ended.clear()
