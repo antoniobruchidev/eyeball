@@ -323,13 +323,17 @@ class CommandStore:
             meta["keep"] = bool(keep)
             self._write_meta(conversation_id, meta)
 
-    def usage(self) -> dict:
+    def usage(self, running: set[str] | None = None) -> dict:
+        """`running` given means the `running` callback is not called: a
+        caller in a thread passes the set it copied on the loop."""
         with self._lock:
             used, budget = self._total(), self._budget()
             full = used >= budget
+            if running is None:
+                running = self._running()
             return {"bytes": used, "budget": budget,
                     "warn": budget > 0 and used >= budget * WARN_FRACTION,
-                    "saving": not (full and not self._evictable(self._running()))}
+                    "saving": not (full and not self._evictable(running))}
 
     def enforce(self, running: set[str]) -> list[str]:
         """Evict least-recently-active conversations until under budget."""

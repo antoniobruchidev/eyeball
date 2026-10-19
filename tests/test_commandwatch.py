@@ -5,6 +5,7 @@ and a `<pid>/fd/1` symlink. A process "exits" when its directory is removed.
 """
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -798,3 +799,49 @@ def test_leading_whitespace_still_matters(env):
         return env.watcher.report_outcome("s1", CONV, " echo hi", "ok", 0)
 
     assert run(go()) is False
+
+
+def test_live_snapshot_is_plain_data_copied_now(env):
+    # R15: taken on the loop, handed to a thread; it must share nothing with
+    # the watcher's own state.
+    async def go():
+        out = start_call(env, 601, "yes", task="t1")
+        out.write_bytes(b"y\n")
+        await env.watcher.tick()
+        live = env.watcher.live_snapshot("s1")
+        with out.open("ab") as f:
+            f.write(b"later\n")
+        await env.watcher.tick()
+        return live
+
+    live = run(go())
+    json.dumps(live)  # plain data all the way down
+    assert live["conversation_id"] == CONV
+    assert live["running"] == [CONV]
+    [block] = live["blocks"]
+    assert block["id"] == "t1" and block["state"] == "running"
+    # What the block had when copied, not what it has now.
+    assert block["output"] == "y\n"
+
+
+def test_complete_snapshot_reads_finished_blocks_and_skips_the_rest(env):
+    async def go():
+        out = start_call(env, 601, "echo a", task="t1")
+        out.write_bytes(b"a\n")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "echo a", "ok", 0)
+        start_call(env, 602, "sleep 9", task="t2").write_bytes(b"zz")
+        await env.watcher.tick()
+        return env.watcher.live_snapshot("s1")
+
+    live = run(go())
+    # Begun after the copy: its start frame is on the way, so the stored
+    # record must not show it a second time.
+    env.store.begin(CONV, "t3", "late", ["late"], live["cutoff"] + 1)
+    snap = commandwatch.complete_snapshot(env.store, live)
+    assert [b["id"] for b in snap["blocks"]] == ["t1", "t2"]
+    assert snap["blocks"][0]["output"] == "a\n" and snap["blocks"][0]["state"] == "ok"
+    assert snap["blocks"][1]["output"] == "zz" and snap["blocks"][1]["state"] == "running"
+    assert set(snap) == {"conversation_id", "blocks", "unsupported", "usage"}

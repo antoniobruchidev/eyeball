@@ -4,6 +4,7 @@ snapshot-then-frames socket that ignores input and drops a slow viewer."""
 import asyncio
 import json
 import os
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -101,10 +102,10 @@ class FakeWatcher:
     """Just the watcher surface the routes use. `frames` are queued on
     subscribe, so they are waiting the moment the snapshot has gone."""
 
-    def __init__(self, frames=(), snapshot=None):
+    def __init__(self, frames=(), live=None):
         self.frames = list(frames)
-        self.snap = snapshot or {"conversation_id": None, "blocks": [],
-                                 "unsupported": False, "usage": {}}
+        self.live = live or {"conversation_id": None, "blocks": [], "unsupported": False,
+                             "running": [], "cutoff": 0.0}
         self.subscribed: list[commandwatch.Subscriber] = []
         self.unsubscribed: list[commandwatch.Subscriber] = []
         self.outcomes: list[tuple] = []
@@ -121,8 +122,8 @@ class FakeWatcher:
     def unsubscribe(self, sub):
         self.unsubscribed.append(sub)
 
-    def snapshot(self, session_id):
-        return dict(self.snap)
+    def live_snapshot(self, session_id):
+        return dict(self.live)
 
     def report_outcome(self, *args, **kwargs):
         self.outcomes.append((args, kwargs))
@@ -295,17 +296,18 @@ def test_a_malformed_outcome_is_400(client, app, body):
     assert fake.outcomes == []
 
 
-def test_outcome_body_is_capped_at_one_mib(client, app):
+def test_outcome_body_cap_fits_the_hooks_largest_output(client, app):
     app.state.commands = fake = FakeWatcher()
     session_id = client.post("/api/terminal/sessions").json()["id"]
     token = app.state.terminals.get(session_id).reply_token
     url = f"/api/terminal/sessions/{session_id}/commands/outcome"
     headers = {"x-eyeball-reply-token": token}
-    # The hook cuts output to 1 MiB; the JSON around it must still fit... and
-    # an output just under the cap is accepted whole.
-    fits = json.dumps(_outcome(output="x" * (1024 * 1024 - 200)))
-    assert client.post(url, content=fits, headers=headers).status_code == 200
-    too_big = json.dumps(_outcome(output="x" * (1024 * 1024)))
+    # R16: the hook cuts output at 1 MiB; the JSON around it rides on top.
+    full = json.dumps(_outcome(output="x" * (1024 * 1024), command="c" * 4096))
+    assert client.post(url, content=full, headers=headers).status_code == 200
+    assert fake.outcomes[0][0][2] == "c" * 4096
+    assert fake.outcomes[0][1]["output"] == "x" * (1024 * 1024)
+    too_big = json.dumps(_outcome(output="x" * (1024 * 1024 + 64 * 1024)))
     assert client.post(url, content=too_big, headers=headers).status_code == 413
     assert len(fake.outcomes) == 1
 
@@ -318,14 +320,20 @@ def test_socket_sends_snapshot_then_frames(client, app):
               {"output": {"id": "t1", "text": "a\n"}},
               {"end": {"id": "t1", "state": "ok", "exit_code": 0, "duration": 0.1,
                        "saved": True}}]
-    app.state.commands = fake = FakeWatcher(frames, snapshot={
-        "conversation_id": CONV_A, "blocks": [], "unsupported": False, "usage": {"bytes": 3}})
+    live_block = {"id": "t0", "command": "sleep 9", "programs": ["sleep"], "started_at": 0.5,
+                  "output": "z", "state": "running", "exit_code": None, "duration": None,
+                  "saved": True}
+    app.state.commands = fake = FakeWatcher(frames, live={
+        "conversation_id": CONV_A, "blocks": [live_block], "unsupported": False,
+        "running": [CONV_A], "cutoff": 2.0})
     session_id, ticket = _ticket(client)
     with client.websocket_connect(f"/api/commands/ws?ticket={ticket}") as ws:
         first = json.loads(ws.receive_text())
-        assert first == {"snapshot": {"conversation_id": CONV_A, "blocks": [],
-                                      "unsupported": False, "usage": {"bytes": 3},
+        usage = first["snapshot"].pop("usage")
+        assert first == {"snapshot": {"conversation_id": CONV_A, "blocks": [live_block],
+                                      "unsupported": False,
                                       "linux": terminal_mod._HAS_PROC}}
+        assert usage["budget"] == 1024 * 1024 * 1024
         assert [json.loads(ws.receive_text()) for _ in frames] == frames
     assert [s.session_id for s in fake.subscribed] == [session_id]
     assert fake.unsubscribed == fake.subscribed
@@ -543,3 +551,116 @@ def test_the_real_watcher_finishes_blocks_before_the_shells_close(app, monkeypat
     with TestClient(app, base_url=LOOPBACK_URL, headers=DASHBOARD):
         pass
     assert order == ["watcher", "terminals"]
+
+
+# -- R15: the snapshot is copied on the loop, only the disk read is threaded --
+
+
+@pytest.fixture
+def watched(tmp_path, client, app):
+    """The real watcher over a fake /proc, attached to a real session, ticked
+    by hand on the app's own loop (`client.portal`)."""
+    from test_commandwatch import CLAUDE_PID, CONV, SID, FakeProc, FakeRegistry, \
+        FakeSession, start_call
+
+    session_id, ticket = _ticket(client)
+    proc = FakeProc(tmp_path / "proc")
+    proc.add(SID, "bash", 1, SID)
+    proc.add(CLAUDE_PID, "claude", SID, SID)
+    tasks = tmp_path / "claude-tmp" / CONV / "tasks"
+    tasks.mkdir(parents=True)
+    watcher = commandwatch.CommandWatcher(
+        FakeRegistry(FakeSession(session_id, SID)), app.state.command_store,
+        muted=set, note_skipped=lambda _p: None, proc=proc.root)
+    app.state.commands = watcher
+
+    class W:
+        pass
+
+    w = W()
+    w.watcher, w.ticket, w.conv, w.proc, w.tasks = watcher, ticket, CONV, proc, tasks
+    w.session_id = session_id
+    w.start = lambda pid, command, task: start_call(w, pid, command, task=task)
+    w.tick = lambda: client.portal.call(watcher.tick)
+    return w
+
+
+def test_a_chunk_during_the_log_read_appears_exactly_once(watched, client, monkeypatch):
+    # A finished block (read from disk) and a running one (copied on the loop).
+    done = watched.start(601, "echo a", "t1")
+    done.write_bytes(b"a\n")
+    watched.tick()
+    watched.proc.remove(601)
+    watched.tick()
+    # Its outcome finishes it in the store, so the snapshot reads it from disk.
+    assert client.portal.call(_async, watched.watcher.report_outcome, watched.session_id,
+                              watched.conv, "echo a", "ok", 0) is True
+    running = watched.start(602, "yes", "t2")
+    running.write_bytes(b"one\n")
+    watched.tick()
+
+    entered, release = threading.Event(), threading.Event()
+    real = commandwatch.complete_snapshot
+
+    def slow(store_, live):
+        entered.set()
+        assert release.wait(5)
+        return real(store_, live)
+
+    monkeypatch.setattr(commandwatch, "complete_snapshot", slow)
+    with client.websocket_connect(f"/api/commands/ws?ticket={watched.ticket}") as ws:
+        assert entered.wait(5)
+        # While the thread reads: a new chunk, streamed AND appended to the log.
+        with running.open("ab") as f:
+            f.write(b"two\n")
+        watched.tick()
+        assert "two" in watched.watcher._store.commands(watched.conv)[-1]["output"]
+        release.set()
+        snap = json.loads(ws.receive_text())["snapshot"]
+        frame = json.loads(ws.receive_text())
+    by_id = {b["id"]: b for b in snap["blocks"]}
+    assert by_id["t1"]["output"] == "a\n"
+    assert by_id["t2"]["output"] == "one\n"
+    assert frame == {"output": {"id": "t2", "text": "two\n"}}
+
+
+def test_the_thread_gets_plain_data_only(watched, client, monkeypatch):
+    watched.start(602, "yes", "t2").write_bytes(b"one\n")
+    watched.tick()
+    loop_thread = []
+    seen = []
+    real = commandwatch.complete_snapshot
+
+    def spy(store_, live):
+        seen.append((threading.current_thread(), store_, live))
+        return real(store_, live)
+
+    client.portal.call(_async, lambda: loop_thread.append(threading.current_thread()))
+    monkeypatch.setattr(commandwatch, "complete_snapshot", spy)
+    with client.websocket_connect(f"/api/commands/ws?ticket={watched.ticket}") as ws:
+        ws.receive_text()
+    [(thread, store_, live)] = seen
+    assert thread is not loop_thread[0]
+    assert store_ is watched.watcher._store
+    json.dumps(live)  # no watcher objects inside, only plain data
+    assert not any(isinstance(v, commandwatch.CommandWatcher) for v in live.values())
+
+
+async def _async(fn, *args):
+    return fn(*args)
+
+
+def test_a_failed_snapshot_read_closes_the_socket(client, app, monkeypatch, caplog):
+    app.state.commands = FakeWatcher()
+
+    def broken(store_, live):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(commandwatch, "complete_snapshot", broken)
+    _, ticket = _ticket(client)
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(f"/api/commands/ws?ticket={ticket}") as ws:
+            ws.receive_text()
+    assert closed.value.code == 1011
+    assert "disk on fire" in caplog.text
+    assert app.state.commands.unsubscribed == app.state.commands.subscribed

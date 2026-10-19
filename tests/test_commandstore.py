@@ -263,3 +263,16 @@ def test_saving_false_when_full_of_running_only(tmp_path):
     s = make(tmp_path, budget=100, running=lambda: {a})
     run(s, a, "a", b"x" * 100)
     assert s.usage()["saving"] is False
+
+
+def test_usage_can_take_the_running_set_as_data(tmp_path):
+    # R15: the snapshot's disk half runs in a thread and must not call back
+    # into the watcher, so it hands usage() the running set it copied.
+    def no_callback():
+        raise AssertionError("the running callback was called")
+
+    s = make(tmp_path, budget=100, running=no_callback)
+    a = cid()
+    run(s, a, "a", b"x" * 100)
+    assert s.usage(running={a})["saving"] is False
+    assert s.usage(running=set())["saving"] is True

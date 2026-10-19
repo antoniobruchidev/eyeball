@@ -2060,8 +2060,9 @@ def create_app(
             ):
                 raise NotFound(f"no command history for {conversation_id!r}")
 
-        # R11: the hook sends the output too (cut to 1 MiB on its side).
-        MAX_OUTCOME_BYTES = 1024 * 1024
+        # The hook sends the output too, cut to 1 MiB on its side (R11);
+        # the 64 KiB is for the JSON around it (R16).
+        MAX_OUTCOME_BYTES = 1024 * 1024 + 64 * 1024
 
         @app.post("/api/terminal/sessions/{session_id}/commands/outcome")
         async def post_command_outcome(session_id: str, request: Request):
@@ -2129,17 +2130,21 @@ def create_app(
                 await socket.close(code=1008)
                 return
             watcher = app.state.commands
+            history = app.state.command_store
             await socket.accept()
-            # Subscribed before the snapshot is taken, so nothing that
-            # happens while it is read is lost. A frame may then repeat
-            # what the snapshot already shows; the client applies frames
-            # by block id, which a repeat cannot hurt as much as a lost
-            # `end` would (a block shown running forever).
+            # One synchronous step, no await between (R15): the in-memory
+            # state is copied and the viewer subscribed at the same instant,
+            # so every frame queued from here on is new — nothing lost,
+            # nothing shown twice.
+            live = watcher.live_snapshot(session_id)
             sub = watcher.subscribe(session_id)
 
             async def pump_out():
-                # Off the loop: the snapshot reads finished blocks from disk.
-                snapshot = await asyncio.to_thread(watcher.snapshot, session_id)
+                # Off the loop: the finished blocks' logs, read from disk by
+                # a thread that is handed plain data, never the watcher.
+                snapshot = await asyncio.to_thread(
+                    commandwatch.complete_snapshot, history, live
+                )
                 await socket.send_text(json.dumps(
                     {"snapshot": {**snapshot, "linux": terminal_mod._HAS_PROC}}
                 ))
@@ -2160,9 +2165,18 @@ def create_app(
                     if message["type"] == "websocket.disconnect":
                         return
 
-            tasks = [asyncio.create_task(pump_out()), asyncio.create_task(drain_input())]
+            pump = asyncio.create_task(pump_out())
+            tasks = [pump, asyncio.create_task(drain_input())]
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if pump.done() and not pump.cancelled() and pump.exception() is not None:
+                    # The pump failed (say, the snapshot could not be read):
+                    # close rather than leave the viewer on a silent socket.
+                    # 1011 is "server error"; the page may reattach.
+                    try:
+                        await socket.close(code=1011)
+                    except RuntimeError:
+                        pass  # the viewer had already gone
             finally:
                 try:
                     for task in tasks:

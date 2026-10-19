@@ -201,6 +201,44 @@ def _scan(proc: Path, sessions: dict[int, str], known: set[tuple[int, str]]
     return procs, children
 
 
+def complete_snapshot(store: CommandStore, live: dict) -> dict:
+    """What a newly attached viewer starts from: `live` (from
+    `CommandWatcher.live_snapshot`) plus the finished blocks on disk.
+
+    Blocking reads, run in a thread; it is handed only plain data and the
+    store (which has its own lock), never the watcher. Stored blocks come
+    first in start order, then the in-memory ones. A stored record whose
+    block is in `live`, or began after the copy, is left out: the first
+    is already there, the second arrives as frames.
+    """
+    conversation = live["conversation_id"]
+    in_flight = {b["id"] for b in live["blocks"]}
+    stored = []
+    if conversation is not None:
+        try:
+            records = store.commands(conversation)
+        except (OSError, ValueError):
+            records = []
+        for r in records:
+            started_at = r.get("started_at") or 0
+            if r.get("task_id") in in_flight or started_at >= live["cutoff"]:
+                continue
+            stored.append({
+                "id": r.get("task_id"), "command": r.get("command", ""),
+                "programs": r.get("programs", []), "started_at": started_at,
+                "output": r.get("output", ""), "state": r.get("state", "finished"),
+                "exit_code": r.get("exit_code"), "duration": r.get("duration"),
+                "saved": not r.get("not_saved_bytes")})
+    try:
+        usage = store.usage(running=set(live["running"]))
+    except OSError:
+        usage = {}
+    return {"conversation_id": conversation,
+            "blocks": sorted(stored, key=lambda b: b["started_at"]) + list(live["blocks"]),
+            "unsupported": live["unsupported"],
+            "usage": usage}
+
+
 class CommandWatcher:
     def __init__(
         self,
@@ -285,42 +323,36 @@ class CommandWatcher:
         for session_id in list(self._subscribers):
             self._send(session_id, {"usage": usage})
 
-    def snapshot(self, session_id: str) -> dict:
-        """What a newly attached viewer starts from.
+    def live_snapshot(self, session_id: str) -> dict:
+        """This session's in-memory state, copied as plain data (R15).
 
-        Finished blocks come from the store; blocks still in memory (running,
-        or ended and waiting for an outcome) carry their live state. Their
-        output is the disk log when every byte was saved, else the
-        in-memory tail, so a block whose saving stopped still shows.
+        Taken on the event loop in the same synchronous step as `subscribe`,
+        so every frame queued after it is news: nothing is shown twice and
+        nothing is lost. The result shares nothing with the watcher, so a
+        worker thread may hold it while the loop carries on.
+
+        Blocks still in memory (running, or ended and waiting for an
+        outcome) carry their output so far: the in-memory tail, the last
+        `LIVE_TAIL_CHARS` of it. Not the disk log: the log goes on growing
+        while the thread reads it, and every byte that lands there is also
+        a frame on its way.
+
+        `cutoff` is the wall-clock moment of the copy. A block begun after
+        it reaches the viewer as frames, so `complete_snapshot` leaves its
+        stored record out.
         """
         conversation = self._conversation.get(session_id)
-        blocks: dict[str, dict] = {}
-        if conversation is not None:
-            try:
-                records = self._store.commands(conversation)
-            except (OSError, ValueError):
-                records = []
-            for r in records:
-                blocks[r.get("task_id", "")] = {
-                    "id": r.get("task_id"), "command": r.get("command", ""),
-                    "programs": r.get("programs", []), "started_at": r.get("started_at", 0),
-                    "output": r.get("output", ""), "state": r.get("state", "finished"),
-                    "exit_code": r.get("exit_code"), "duration": r.get("duration"),
-                    "saved": not r.get("not_saved_bytes")}
-            for b in self._in_memory():
-                if b.call.conversation_id != conversation:
-                    continue
-                stored = blocks.get(b.id)
-                output = stored["output"] if stored is not None and b.saved else b.tail
-                blocks[b.id] = b.as_dict(output)
-        try:
-            usage = self._store.usage()
-        except OSError:
-            usage = {}
-        return {"conversation_id": conversation,
-                "blocks": sorted(blocks.values(), key=lambda b: b["started_at"] or 0),
+        blocks = ([b.as_dict(b.tail) for b in self._in_memory()
+                   if b.call.conversation_id == conversation]
+                  if conversation is not None else [])
+        return {"conversation_id": conversation, "blocks": blocks,
                 "unsupported": session_id in self._unsupported,
-                "usage": usage}
+                "running": sorted(self.running_conversations()),
+                "cutoff": time.time()}
+
+    def snapshot(self, session_id: str) -> dict:
+        """Both halves at once, for a caller with no loop to protect."""
+        return complete_snapshot(self._store, self.live_snapshot(session_id))
 
     # -- outcomes --------------------------------------------------------
 
