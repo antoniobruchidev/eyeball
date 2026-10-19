@@ -51,6 +51,13 @@ def test_unknown_shape_is_flagged_not_parsed():
     assert parse_bash_call(odd, OUT) is None and looks_like_claude_bash(odd)
 
 
+def test_malformed_first_eval_is_not_retried_from_inside_the_command():
+    # The first eval word lacks the pwd tail; the later `&& eval 'b' && pwd -P`
+    # is user text. Decoding from it would be a guess.
+    script = REAL_PREAMBLE + "eval 'a' junk && eval 'b' && pwd -P >| /tmp/c"
+    assert parse_bash_call(["/bin/bash", "-c", script], OUT) is None
+
+
 def test_plain_bash_is_not_claude_bash():
     assert not looks_like_claude_bash(["/bin/bash", "-c", "echo hi"])
     assert not looks_like_claude_bash(["/bin/bash"])
@@ -67,6 +74,24 @@ def test_plain_bash_is_not_claude_bash():
     ("a || b & c", ["a", "b", "c"]),
     ("x\ny", ["x", "y"]),
     ("git add . && git commit", ["git"]),
+    ("cat <<EOF\nrm -rf x\nEOF", ["cat"]),
+    ("cat <<-EOF\n\trm x\n\tEOF\nls", ["cat", "ls"]),
+    ("cat <<'EOF'\nrm x\nEOF", ["cat"]),
+    ('cat <<"EOF"\nrm x\nEOF', ["cat"]),
+    ("echo hi # a|b", ["echo"]),
+    ("# only a comment\nls", ["ls"]),
+    ("echo a#b", ["echo"]),
+    ("(cd x && ls)", ["cd", "ls"]),
+    ("{ ls; }", ["ls"]),
+    ('"git" st', ["git"]),
+    ("\\ls", ["ls"]),
+    ("ls && \\\nnpm t", ["ls", "npm"]),
+    ("if true; then ls; fi", ["true", "ls"]),
+    ("! grep x f", ["grep"]),
+    ("time make", ["make"]),
+    ("make 2>&1 | tee log", ["make", "tee"]),
+    ("make &> log", ["make"]),
+    ("echo `git rev-parse HEAD`; ls", ["echo", "ls"]),
 ])
 def test_programs(cmd, expected):
     assert programs(cmd) == expected

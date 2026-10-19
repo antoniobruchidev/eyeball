@@ -79,16 +79,63 @@ def parse_bash_call(cmdline: list[str], fd1_target: str) -> BashCall | None:
     if m is None:
         return None
     script = cmdline[2]
+    # Only the FIRST introducer: a later `&& eval '` can sit inside the
+    # user's own command, and decoding from there would be a guess.
     pos = script.find(_EVAL_INTRO)
-    while pos >= 0:
-        command = _quoted_word(script, pos + len(_EVAL_INTRO))
-        if command is not None:
-            return BashCall(command, m["conv"], m["task"], Path(m["base"]))
-        pos = script.find(_EVAL_INTRO, pos + 1)
-    return None
+    if pos < 0:
+        return None
+    command = _quoted_word(script, pos + len(_EVAL_INTRO))
+    if command is None:
+        return None
+    return BashCall(command, m["conv"], m["task"], Path(m["base"]))
 
 
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_KEYWORDS = frozenset(
+    "if then elif else fi while until do done for case esac in ! time".split()
+)
+_HEREDOC_RE = re.compile(r"<<(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|([^\s;|&<>()]+))")
+
+
+def _unquote(word: str) -> str:
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(word):
+        ch = word[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                out.append(ch)
+        elif ch == "\\" and i + 1 < len(word):
+            i += 1
+            out.append(word[i])
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            else:
+                out.append(ch)
+        elif ch in "'\"":
+            quote = ch
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _skip_heredoc_bodies(command: str, i: int, pending: list[tuple[str, bool]]) -> int:
+    """Return the index just past the bodies of the heredocs opened on the
+    line that ended at i - 1. Body text is data, not commands."""
+    for delim, strip_tabs in pending:
+        while i < len(command):
+            nl = command.find("\n", i)
+            line = command[i : nl if nl >= 0 else len(command)]
+            i = nl + 1 if nl >= 0 else len(command)
+            if (line.lstrip("\t") if strip_tabs else line) == delim:
+                break
+    pending.clear()
+    return i
 
 
 def programs(command: str) -> list[str]:
@@ -97,12 +144,15 @@ def programs(command: str) -> list[str]:
     Hand-written because `shlex` does not split on operators. Quotes and
     `$( ... )` / backtick substitutions are skipped as opaque: the
     programs inside a substitution are not what the user is running.
+    Heredoc bodies and `#` comments are text, not commands, and are
+    skipped; shell keywords and grouping punctuation are not programs.
     """
     pieces: list[list[str]] = [[]]
     word: list[str] = []
     quote = ""  # "'" or '"' while inside one
     depth = 0  # nesting of $( ) and backticks
     in_backtick = False
+    pending: list[tuple[str, bool]] = []  # heredocs awaiting their body
 
     def end_word() -> None:
         if word:
@@ -140,10 +190,24 @@ def programs(command: str) -> list[str]:
             word.append(ch)
             i += 1
             continue
+        if ch == "\\" and command.startswith("\\\n", i):
+            i += 2  # line continuation: the two lines are one
+            continue
         if ch == "\\" and i + 1 < n:
             word.append(command[i : i + 2])
             i += 2
             continue
+        if ch == "#" and not word:
+            nl = command.find("\n", i)
+            i = nl if nl >= 0 else n
+            continue
+        if ch == "<" and command.startswith("<<", i) and not command.startswith("<<<", i):
+            hm = _HEREDOC_RE.match(command, i)
+            if hm:
+                delim = next(g for g in hm.groups()[1:] if g is not None)
+                pending.append((delim, hm[1] == "-"))
+                i = hm.end()
+                continue
         if ch in "'\"":
             quote = ch
             word.append(ch)
@@ -157,7 +221,12 @@ def programs(command: str) -> list[str]:
             continue
         elif ch in " \t":
             end_word()
-        elif ch in "\n;|":
+        elif ch == "\n":
+            end_piece()
+            if pending:
+                i = _skip_heredoc_bodies(command, i + 1, pending)
+                continue
+        elif ch in ";|":
             end_piece()
         elif ch == "&":
             # `2>&1` and `&>file` are redirections, not command separators
@@ -172,10 +241,14 @@ def programs(command: str) -> list[str]:
 
     found: list[str] = []
     for piece in pieces:
-        for w in piece:
-            if _ASSIGNMENT_RE.match(w):
+        for raw in piece:
+            if _ASSIGNMENT_RE.match(raw):
                 continue
-            if w not in found:
-                found.append(w)
+            bare = raw.lstrip("({").rstrip(")}")
+            if not bare or bare in _KEYWORDS:
+                continue
+            name = _unquote(bare)
+            if name and name not in found:
+                found.append(name)
             break
     return found
