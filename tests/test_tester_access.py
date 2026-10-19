@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 
 import pytest
 from fastapi.routing import APIRoute, APIWebSocketRoute
@@ -71,10 +72,27 @@ TESTER_REFUSED = {
     ("POST", "/api/terminal/sessions/{session_id}/ticket"),
     ("WS", "/api/terminal/ws"),
     ("DELETE", "/api/room"),
+    # The commands window: owner only, every route and the socket.
+    ("POST", "/api/terminal/sessions/{session_id}/commands/outcome"),
+    ("WS", "/api/commands/ws"),
+    ("GET", "/api/commands/history"),
+    ("GET", "/api/commands/history/{conversation_id}"),
+    ("PUT", "/api/commands/history/{conversation_id}/keep"),
+    ("POST", "/api/commands/clear"),
+    ("GET", "/api/commands/muted"),
+    ("PUT", "/api/commands/muted/{program:path}"),
+    ("DELETE", "/api/commands/muted/{program:path}"),
 }
+SOCKETS = {("WS", "/api/terminal/ws"), ("WS", "/api/commands/ws")}
 SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",
           "key": "K", "session_id": "s", "reply_id": "r_00000000",
-          "item_id": "r_00000000", "device_id": "d", "kind": "tester", "message_id": "1"}
+          "item_id": "r_00000000", "device_id": "d", "kind": "tester", "message_id": "1",
+          "conversation_id": "aaaaaaaa-0000-4000-8000-000000000001", "program": "git"}
+
+
+def _sample(path: str) -> str:
+    """The route path with SAMPLE values, converters (`{x:path}`) and all."""
+    return re.sub(r"\{(\w+)(?::\w+)?\}", lambda m: SAMPLE[m.group(1)], path)
 
 
 @pytest.fixture
@@ -131,10 +149,10 @@ def test_every_route_is_classified(eyeball_dir, stub):
     assert _registered(_app(eyeball_dir, stub)) == TESTER_ALLOWED | TESTER_REFUSED
 
 
-@pytest.mark.parametrize("method,path", sorted(TESTER_REFUSED - {("WS", "/api/terminal/ws")}))
+@pytest.mark.parametrize("method,path", sorted(TESTER_REFUSED - SOCKETS))
 def test_tester_is_refused(eyeball_dir, stub, method, path):
     client = _client(_app(eyeball_dir, stub), "tester-tok")
-    r = client.request(method, path.format(**SAMPLE), json={})
+    r = client.request(method, _sample(path), json={})
     assert r.status_code == 403
     assert r.text == "not available with the tester token"
     assert stub.started == [] and stub.stopped == []
@@ -200,7 +218,7 @@ def test_tester_may_read_logs(eyeball_dir, stub):
     x for x in TESTER_ALLOWED if x[1] != "/api/events"))
 def test_allowed_routes_are_not_refused_to_a_tester(eyeball_dir, stub, method, path):
     client = _client(_app(eyeball_dir, stub), "tester-tok")
-    r = client.request(method, path.format(**SAMPLE), json={})
+    r = client.request(method, _sample(path), json={})
     assert r.status_code != 403 or r.text != "not available with the tester token"
 
 
@@ -331,14 +349,14 @@ def test_the_restricted_roles_are_exactly_tester_and_probe():
     x for x in TESTER_ALLOWED if x[1] != "/api/events"))
 def test_probe_token_reaches_what_the_tester_reaches(eyeball_dir, stub, method, path):
     client = _client(_app(eyeball_dir, stub), "probe-tok")
-    r = client.request(method, path.format(**SAMPLE), json={})
+    r = client.request(method, _sample(path), json={})
     assert r.status_code != 403 or r.text != "not available with the tester token"
 
 
-@pytest.mark.parametrize("method,path", sorted(TESTER_REFUSED - {("WS", "/api/terminal/ws")}))
+@pytest.mark.parametrize("method,path", sorted(TESTER_REFUSED - SOCKETS))
 def test_probe_token_is_refused_where_the_tester_is(eyeball_dir, stub, method, path):
     client = _client(_app(eyeball_dir, stub), "probe-tok")
-    r = client.request(method, path.format(**SAMPLE), json={})
+    r = client.request(method, _sample(path), json={})
     assert r.status_code == 403
     assert r.text == "not available with the tester token"
     assert stub.started == [] and stub.stopped == []

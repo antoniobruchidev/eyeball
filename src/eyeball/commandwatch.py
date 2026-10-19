@@ -333,7 +333,10 @@ class CommandWatcher:
 
         Candidates: same session, conversation and command, no outcome yet,
         still running or ended within the window. Two parallel identical
-        commands therefore take one outcome each, in start order.
+        commands therefore take one outcome each, in start order. Commands
+        compare with trailing whitespace stripped on both sides (R14): the
+        /proc parse keeps a trailing newline verbatim, and nothing promises
+        the hook's copy is not trimmed.
 
         With no candidate the command was too fast for the poll: its process
         came and went between two scans and Claude deleted its .output file
@@ -341,9 +344,10 @@ class CommandWatcher:
         block of its own (R11) and False is returned (nothing was matched).
         """
         self._expire(self._clock())
+        wanted = command.rstrip()
         for b in self._in_memory():
             if (b.session_id == session_id and b.call.conversation_id == conversation_id
-                    and b.call.command == command and b.outcome is None):
+                    and b.call.command.rstrip() == wanted and b.outcome is None):
                 b.outcome = (state, exit_code)
                 if b.ended_at is not None:
                     self._ended.remove(b)
@@ -356,13 +360,20 @@ class CommandWatcher:
         return False
 
     def _swallow_hidden(self, call: tuple[str, str, str]) -> bool:
-        """Consume the oldest hidden call this outcome belongs to, if any."""
+        """Consume the oldest hidden call this outcome belongs to, if any.
+
+        Commands compare stripped of trailing whitespace, as in
+        `report_outcome`."""
+        def same(hidden) -> bool:
+            return (hidden[0], hidden[1], hidden[2].rstrip()) == (call[0], call[1],
+                                                                   call[2].rstrip())
+
         for i, (*hidden, _at) in enumerate(self._hidden_ended):
-            if tuple(hidden) == call:
+            if same(hidden):
                 del self._hidden_ended[i]
                 return True
         for key, hidden in self._hidden_live.items():
-            if hidden == call:
+            if same(hidden):
                 del self._hidden_live[key]
                 return True
         return False

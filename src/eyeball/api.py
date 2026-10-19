@@ -6,6 +6,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import stat
 import struct
@@ -25,10 +26,12 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from starlette.datastructures import MutableHeaders
 
 from . import (
+    commandstore,
+    commandwatch,
     config,
     containerlog,
     devices as devices_mod,
@@ -360,6 +363,18 @@ class ScreenBody(BaseModel):
     task_ids: list[int]
 
 
+class KeepBody(BaseModel):
+    # Strict: "yes" or 1 is a client bug, not a request to keep.
+    keep: StrictBool
+
+
+# A Claude conversation id, as commandstore validates it; anything else is
+# a 404 before it nears the filesystem.
+_CONVERSATION_ID = re.compile(r"^[0-9a-f-]{36}$")
+MAX_PROGRAM_CHARS = 256
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
 class ConfigBody(BaseModel):
     base_url: str | None = None
     port: int | None = None
@@ -616,7 +631,24 @@ def create_app(
         bind = getattr(getattr(built.state, "pusher", None), "bind", None)
         if bind is not None:
             bind(asyncio.get_running_loop())
+        # The commands watcher exists with the terminal; it runs only where
+        # there is a /proc to watch. Read at startup, not import, so a test
+        # can say which machine this is.
+        commands = getattr(built.state, "commands", None)
+        watching = (asyncio.create_task(commands.run())
+                    if commands is not None and terminal_mod._HAS_PROC else None)
         yield
+        if watching is not None:
+            # Before the shells close: the watcher's own shutdown finishes
+            # every block it began, which is what lets the store evict
+            # those conversations again.
+            watching.cancel()
+            try:
+                await watching
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("the commands watcher failed while shutting down")
         registry = getattr(built.state, "terminals", None)
         if registry is not None:
             # Each session leads its own process group, so nothing else
@@ -699,6 +731,9 @@ def create_app(
         else None
     )
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
+    # The commands watcher and its history; set below with the terminal routes.
+    app.state.commands = None
+    app.state.command_store = None
     # Voice types into a terminal session, so it exists only alongside one.
     app.state.transcriber = transcriber if terminal else None
 
@@ -1104,7 +1139,7 @@ def create_app(
         return response
 
     @app.put("/api/config")
-    def put_config(body: ConfigBody):
+    async def put_config(body: ConfigBody):
         """Write the human's preferences to the file.
 
         Ports are dropped while `live_ports` is in effect. GET reports where
@@ -1117,7 +1152,14 @@ def create_app(
         if live_ports is not None:
             values.pop("port", None)
             values.pop("preview_port", None)
-        return config.save(eyeball_dir, values)
+        saved = await asyncio.to_thread(config.save, eyeball_dir, values)
+        history = app.state.command_store
+        if history is not None and "commands_budget_mb" in values:
+            # Lowering the budget cleans up now, not at the next command.
+            # The running set is the watcher's, read here on its loop.
+            running = app.state.commands.running_conversations()
+            await asyncio.to_thread(history.enforce, running)
+        return saved
 
     @app.get("/api/events")
     async def events(request: Request):
@@ -1974,6 +2016,246 @@ def create_app(
                     )
                 session.write(voice_mod.paste_bytes(text))
                 return {"text": text, "injected": True}
+
+        # -- the commands Claude runs in these terminals, read only -----------
+
+        def _muted() -> set[str]:
+            conn = with_conn()
+            try:
+                return store.muted_set(conn)
+            finally:
+                conn.close()
+
+        def _note_skipped(programs: list[str]) -> None:
+            conn = with_conn()
+            try:
+                store.note_skipped(conn, programs)
+            finally:
+                conn.close()
+
+        app.state.command_store = commandstore.CommandStore(
+            commandstore.history_root(eyeball_dir, home),
+            # Read live, so a budget saved in Settings applies at once.
+            lambda: config.load(eyeball_dir)["commands_budget_mb"] * 1024 * 1024,
+            # Through app.state, so whichever watcher is installed answers.
+            running=lambda: app.state.commands.running_conversations(),
+        )
+        app.state.commands = commandwatch.CommandWatcher(
+            terminals, app.state.command_store, muted=_muted, note_skipped=_note_skipped
+        )
+
+        def _may_watch_commands(request: Request) -> None:
+            if not remoteauth.may_watch_commands(remoteauth.role_of(request.scope)):
+                raise PermissionDenied("the commands window is for the owner only")
+
+        # Both, on every route but the hook's: the header stops a drive-by
+        # page, the role stops a tester or probe token that got this far.
+        owner_commands = [Depends(_from_the_dashboard), Depends(_may_watch_commands)]
+
+        def _require_conversation(conversation_id: str) -> None:
+            """404 for an id that is malformed or not on disk: a bad id never
+            reaches the store, and the two look the same from outside."""
+            if not _CONVERSATION_ID.fullmatch(conversation_id) or not any(
+                c["id"] == conversation_id for c in app.state.command_store.conversations()
+            ):
+                raise NotFound(f"no command history for {conversation_id!r}")
+
+        # R11: the hook sends the output too (cut to 1 MiB on its side).
+        MAX_OUTCOME_BYTES = 1024 * 1024
+
+        @app.post("/api/terminal/sessions/{session_id}/commands/outcome")
+        async def post_command_outcome(session_id: str, request: Request):
+            # Called by `eyeball command-done` (the PostToolUse hooks) on
+            # loopback; the same per-session lock as replies.
+            session = terminals.get(session_id)
+            if session is None or session.exit_status is not None:
+                raise NotFound(f"no terminal session {session_id!r}")
+            supplied = request.headers.get("x-eyeball-reply-token", "").encode("latin-1", "replace")
+            if not session.reply_token_matches(supplied):
+                raise PermissionDenied("wrong reply token")
+            declared = request.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_OUTCOME_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "outcome too large"})
+            body = bytearray()
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_OUTCOME_BYTES:
+                    return JSONResponse(status_code=413, content={"detail": "outcome too large"})
+            shape = ('the body is {"conversation_id": "...", "command": "...", '
+                     '"state": "ok"|"failed", "exit_code": int|null, "output": str|null}')
+            try:
+                outcome = json.loads(body)
+                conversation_id = outcome["conversation_id"]
+                command = outcome["command"]
+                state = outcome["state"]
+                exit_code = outcome["exit_code"]
+                output = outcome.get("output")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise ValidationError(shape) from None
+            if (
+                not isinstance(conversation_id, str)
+                or not _CONVERSATION_ID.fullmatch(conversation_id)
+                or not isinstance(command, str)
+                or state not in ("ok", "failed")
+                # bool is an int to Python, never an exit status.
+                or not (exit_code is None or (isinstance(exit_code, int)
+                                              and not isinstance(exit_code, bool)))
+                or not (output is None or isinstance(output, str))
+            ):
+                raise ValidationError(shape)
+            matched = app.state.commands.report_outcome(
+                session_id, conversation_id, command, state, exit_code, output=output
+            )
+            return {"matched": matched}
+
+        @app.websocket("/api/commands/ws")
+        async def commands_socket(socket: WebSocket, ticket: str = ""):
+            """One terminal session's commands, live: a snapshot, then every
+            watcher frame as it happens. Output only; nothing sent here is
+            read for anything.
+
+            The ticket is the one `POST /api/terminal/sessions/{id}/ticket`
+            mints, and like the terminal's it is single use.
+            """
+            # Origin and role BEFORE the ticket is redeemed, as on the
+            # terminal socket: a refusal must not spend a real tab's ticket.
+            if not _origin_ok(socket) or not remoteauth.may_watch_commands(
+                remoteauth.role_of(socket.scope)
+            ):
+                await socket.close(code=1008)
+                return
+            session_id = tickets.redeem(ticket)
+            if session_id is None or terminals.get(session_id) is None:
+                await socket.close(code=1008)
+                return
+            watcher = app.state.commands
+            await socket.accept()
+            # Subscribed before the snapshot is taken, so nothing that
+            # happens while it is read is lost. A frame may then repeat
+            # what the snapshot already shows; the client applies frames
+            # by block id, which a repeat cannot hurt as much as a lost
+            # `end` would (a block shown running forever).
+            sub = watcher.subscribe(session_id)
+
+            async def pump_out():
+                # Off the loop: the snapshot reads finished blocks from disk.
+                snapshot = await asyncio.to_thread(watcher.snapshot, session_id)
+                await socket.send_text(json.dumps(
+                    {"snapshot": {**snapshot, "linux": terminal_mod._HAS_PROC}}
+                ))
+                while True:
+                    frame = await sub.queue.get()
+                    sub.queue.task_done()
+                    if frame is None:
+                        # Evicted for falling behind (see `Subscriber`):
+                        # 1013, as the terminal socket, says "reattach".
+                        await socket.close(code=1013)
+                        return
+                    await socket.send_text(json.dumps(frame))
+
+            async def drain_input():
+                # Read only so a disconnect is noticed; the content is dropped.
+                while True:
+                    message = await socket.receive()
+                    if message["type"] == "websocket.disconnect":
+                        return
+
+            tasks = [asyncio.create_task(pump_out()), asyncio.create_task(drain_input())]
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                try:
+                    for task in tasks:
+                        task.cancel()
+                    for task in tasks:
+                        try:
+                            await task
+                        except (asyncio.CancelledError, WebSocketDisconnect):
+                            pass
+                        except Exception:
+                            logger.exception(
+                                "commands socket for session %s failed", session_id
+                            )
+                finally:
+                    watcher.unsubscribe(sub)
+
+        @app.get("/api/commands/history", dependencies=owner_commands)
+        async def command_history():
+            history = app.state.command_store
+
+            def read() -> dict:
+                return {"conversations": history.conversations(), "usage": history.usage()}
+
+            return await asyncio.to_thread(read)
+
+        @app.get("/api/commands/history/{conversation_id}", dependencies=owner_commands)
+        async def conversation_commands(conversation_id: str):
+            history = app.state.command_store
+
+            def read() -> list[dict]:
+                _require_conversation(conversation_id)
+                return history.commands(conversation_id)
+
+            return {"commands": await asyncio.to_thread(read)}
+
+        @app.put("/api/commands/history/{conversation_id}/keep", dependencies=owner_commands)
+        async def keep_conversation(conversation_id: str, body: KeepBody):
+            history = app.state.command_store
+
+            def write() -> None:
+                _require_conversation(conversation_id)
+                history.set_keep(conversation_id, body.keep)
+
+            await asyncio.to_thread(write)
+            return {"keep": body.keep}
+
+        @app.post("/api/commands/clear", dependencies=owner_commands)
+        async def clear_command_history():
+            # The running set is read here, on the watcher's loop.
+            running = app.state.commands.running_conversations()
+            removed = await asyncio.to_thread(app.state.command_store.clear, running)
+            return {"removed": removed}
+
+        def _program(program: str) -> str:
+            if (
+                not program
+                or len(program) > MAX_PROGRAM_CHARS
+                or program != program.strip()
+                or _CONTROL_CHARS.search(program)
+            ):
+                raise ValidationError(
+                    f"a program name is 1 to {MAX_PROGRAM_CHARS} characters, "
+                    f"with no control characters or surrounding spaces"
+                )
+            return program
+
+        @app.get("/api/commands/muted", dependencies=owner_commands)
+        def list_muted_programs():
+            conn = with_conn()
+            try:
+                return {"muted": store.list_muted(conn)}
+            finally:
+                conn.close()
+
+        # `:path`, because a program can be `./run.sh` or `/usr/bin/git`.
+        @app.put("/api/commands/muted/{program:path}", dependencies=owner_commands)
+        def mute_program(program: str):
+            program = _program(program)
+            conn = with_conn()
+            try:
+                return store.mute_program(conn, program)
+            finally:
+                conn.close()
+
+        @app.delete("/api/commands/muted/{program:path}", dependencies=owner_commands)
+        def unmute_program(program: str):
+            program = _program(program)
+            conn = with_conn()
+            try:
+                store.unmute_program(conn, program)
+            finally:
+                conn.close()
+            return {"ok": True}
 
     # -- the room: one chat between the owner and the allowed devices --------
 

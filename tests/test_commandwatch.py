@@ -750,3 +750,51 @@ def test_output_past_the_final_read_is_counted_not_saved(env, monkeypatch):
     assert last_end(frames)["saved"] is False
     [record] = env.store.commands(CONV)
     assert record["not_saved_bytes"] == 12
+
+
+@pytest.mark.parametrize("observed,reported", [
+    ("echo hi\n", "echo hi"),
+    ("echo hi", "echo hi\n"),
+    ("echo hi  \n\t", "echo hi \n"),
+])
+def test_outcome_matching_ignores_trailing_whitespace(env, observed, reported):
+    # R14: the /proc parse keeps a trailing newline verbatim; the hook's copy
+    # might not, and a near-miss would build a second block for one command.
+    async def go():
+        start_call(env, 601, observed)
+        await env.watcher.tick()
+        matched = env.watcher.report_outcome("s1", CONV, reported, "ok", 0)
+        env.proc.remove(601)
+        await env.watcher.tick()
+        return matched
+
+    assert run(go()) is True
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "ok"
+
+
+def test_a_hidden_outcome_matches_ignoring_trailing_whitespace(env):
+    env.muted.add("git")
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "git status\n")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "git status", "ok", 0, output="clean")
+        return drain(sub)
+
+    assert run(go()) == []
+    assert env.store.commands(CONV) == []
+    # Swallowed by the hidden slot, not counted a second time as a hook block.
+    assert env.skipped == [["git"]]
+
+
+def test_leading_whitespace_still_matters(env):
+    async def go():
+        start_call(env, 601, "echo hi")
+        await env.watcher.tick()
+        return env.watcher.report_outcome("s1", CONV, " echo hi", "ok", 0)
+
+    assert run(go()) is False

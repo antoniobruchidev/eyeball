@@ -232,10 +232,17 @@ def may_hear_replies(role: str) -> bool:
     return role == OWNER
 
 
+def may_watch_commands(role: str) -> bool:
+    """Owner only: the commands Claude runs, and their output, are the
+    owner's machine laid bare (paths, env, whatever a command prints).
+    Every commands route and the commands socket ask this."""
+    return role == OWNER
+
+
 def tester_may(method: str | None, path: str) -> bool:
     """Whether the tester token opens this request. A websocket has no
-    method, so it never matches: the terminal is the one websocket there
-    is, and a tester never gets it."""
+    method, so it never matches: the terminal and commands sockets are
+    owner only, and a tester never gets either."""
     if _CONTROL_CHARS.search(path):
         return False
     if method == "HEAD":
