@@ -12,11 +12,11 @@ from test_cli_reply import _Recorder, server  # noqa: F401  (fixture)
 SESSION = "9ff16ea8-620e-41ef-a827-ab4326ee3d6d"
 
 
-def _success(command="echo hi", stdout="hi", stderr="", **tool_input):
+def _success(command="echo hi", stdout="hi", stderr="", interrupted=False, **tool_input):
     return json.dumps({
         "session_id": SESSION, "hook_event_name": "PostToolUse", "tool_name": "Bash",
         "tool_input": {"command": command, "description": "x", **tool_input},
-        "tool_response": {"stdout": stdout, "stderr": stderr, "interrupted": False},
+        "tool_response": {"stdout": stdout, "stderr": stderr, "interrupted": interrupted},
     })
 
 
@@ -55,6 +55,14 @@ def test_output_is_cut_to_one_mib_on_a_utf8_boundary(server):  # noqa: F811
     cli._send_command_done(_success(stdout="é" * (1024 * 1024)), _env(server))
     output = _body()["output"]
     assert len(output.encode()) == 1024 * 1024  # 2-byte chars: the cut lands on a boundary
+
+
+def test_an_interrupted_call_is_failed_without_a_code(server):  # noqa: F811
+    # Finding 3: PostToolUse fires for a call the user interrupted too; its
+    # output is real but nothing exited 0.
+    cli._send_command_done(_success(stdout="partial", interrupted=True), _env(server))
+    body = _body()
+    assert (body["state"], body["exit_code"], body["output"]) == ("failed", None, "partial")
 
 
 def test_failure_parses_exit_code(server):  # noqa: F811

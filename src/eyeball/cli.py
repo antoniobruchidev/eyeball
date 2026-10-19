@@ -666,7 +666,9 @@ def _command_outcome(payload: dict) -> dict | None:
         response = response if isinstance(response, dict) else {}
         parts = [response.get(k) for k in ("stdout", "stderr")]
         output = "\n".join(p for p in parts if isinstance(p, str) and p)
-        state, exit_code = "ok", 0
+        # An interrupted call also reaches PostToolUse; it did not exit 0,
+        # and no status is known.
+        state, exit_code = ("failed", None) if response.get("interrupted") is True else ("ok", 0)
     # Cut on a UTF-8 boundary: dropping a split trailing character is lossless enough.
     output = output.encode()[:_COMMAND_OUTPUT_LIMIT].decode(errors="ignore")
     return {"conversation_id": session, "command": command, "state": state,
