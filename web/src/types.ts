@@ -267,3 +267,45 @@ export interface RoomPage {
   unread: number
   cleared_through: number
 }
+
+/** One command Claude ran in a terminal session, as the commands window shows it.
+ *
+ * `finished` means the command ended and no outcome has arrived yet; a late
+ * outcome from the hook corrects it to `ok` or `failed`. `saved` is false
+ * when output was dropped from the history (budget full or unreadable). */
+export interface CommandBlock {
+  id: string
+  command: string
+  programs: string[]
+  /** Epoch seconds, as the server's clock reads. */
+  startedAt: number
+  output: string
+  state: 'running' | 'ok' | 'failed' | 'finished'
+  exitCode: number | null
+  /** Seconds; null while running. */
+  duration: number | null
+  saved: boolean
+}
+
+export interface Conversation {
+  id: string
+  startedAt: number
+  lastActive: number
+  commands: number
+  bytes: number
+  keep: boolean
+}
+
+export interface Usage {
+  bytes: number
+  budget: number
+  warn: boolean
+  /** False when the history is full and nothing can be evicted. */
+  saving: boolean
+}
+
+export interface MutedProgram {
+  program: string
+  since: number
+  skipped: number
+}
