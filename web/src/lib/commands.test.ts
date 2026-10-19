@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  applyFrame, emptyFeed, formatUsage, openCommandsSocket, setBudget, statusLabel,
+  LIVE_OUTPUT_CHARS, applyFrame, emptyFeed, formatUsage, openCommandsSocket, setBudget, statusLabel,
   type FeedState,
 } from './commands'
 import type { CommandBlock } from '../types'
@@ -42,6 +42,14 @@ describe('applyFrame', () => {
     const s = feed([block({ id: 'a', output: 'x' }), block({ id: 'b' })])
     const next = applyFrame(s, { output: { id: 'a', text: 'y' } })
     expect(next.blocks.map((b) => b.output)).toEqual(['xy', ''])
+  })
+
+  it('keeps only the last LIVE_OUTPUT_CHARS of a block\'s live output (R17)', () => {
+    expect(LIVE_OUTPUT_CHARS).toBe(1_000_000)
+    const start = feed([block({ output: 'a'.repeat(LIVE_OUTPUT_CHARS - 2) })])
+    const next = applyFrame(start, { output: { id: 'a', text: 'bcde' } })
+    expect(next.blocks[0].output).toHaveLength(LIVE_OUTPUT_CHARS)
+    expect(next.blocks[0].output.endsWith('aabcde')).toBe(true)
   })
 
   it('ignores output and end for unknown ids', () => {

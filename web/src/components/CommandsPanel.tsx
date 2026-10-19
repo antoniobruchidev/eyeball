@@ -2,7 +2,7 @@
  * in the terminal tab being viewed, with their output, plus the History of
  * every stored conversation. Nothing here writes to the terminal; the only
  * things it changes are eyeball's own (mutes, Keep, the budget). */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   applyFrame, clearHistory, conversation, emptyFeed, formatSize, formatUsage, history,
   listMuted, mute, openCommandsSocket, setBudget, setKeep, statusLabel, ticketFor, unmute,
@@ -33,7 +33,26 @@ interface TickProps {
   onTick: (program: string, hide: boolean) => void
 }
 
-function Block({ block, now, muted, onTick }: { block: CommandBlock; now: number } & TickProps) {
+interface BlockProps extends TickProps {
+  block: CommandBlock
+  /** Only a running block is handed the clock (0 otherwise), so the
+   * once-a-second tick re-renders running blocks alone. */
+  now: number
+  /** The feed is at its live end: a running block keeps its own output
+   * scrolled to the newest line too. */
+  follow: boolean
+}
+
+// Memoised: a long session holds many blocks, and every output frame and
+// clock tick re-renders the feed.
+const Block = memo(function Block({ block, now, follow, muted, onTick }: BlockProps) {
+  const text = useMemo(() => block.output.replace(ANSI, ''), [block.output])
+  const outRef = useRef<HTMLPreElement | null>(null)
+  const running = block.state === 'running'
+  useLayoutEffect(() => {
+    const el = outRef.current
+    if (el && running && follow) el.scrollTop = el.scrollHeight
+  }, [text, running, follow])
   const tone = block.state === 'running' ? 'run' : block.state === 'ok' ? 'ok'
     : block.state === 'failed' ? 'fail' : 'done'
   const programs = [...new Set(block.programs)]
@@ -46,7 +65,7 @@ function Block({ block, now, muted, onTick }: { block: CommandBlock; now: number
           {statusLabel(block, now)}
         </span>
       </div>
-      {block.output && <pre className="cmd-out">{block.output.replace(ANSI, '')}</pre>}
+      {text && <pre className="cmd-out" ref={outRef}>{text}</pre>}
       <div className="cmd-ticks">
         {programs.length > 0 && <span>don't show:</span>}
         {programs.map(program => (
@@ -64,7 +83,9 @@ function Block({ block, now, muted, onTick }: { block: CommandBlock; now: number
       </div>
     </div>
   )
-}
+})
+
+const clockFor = (b: CommandBlock, now: number) => (b.state === 'running' ? now : 0)
 
 function UsageBars({ usage }: { usage: Usage | null }) {
   if (!usage) return null
@@ -107,7 +128,9 @@ function History({ now, muted, onTick }: { now: number } & TickProps) {
       <div className="cmd-history">
         <button className="link-button cmd-back" onClick={() => setOpened(null)}>← All conversations</button>
         {opened.blocks.length === 0 && <p className="window-empty">No commands stored.</p>}
-        {opened.blocks.map(b => <Block key={b.id} block={b} now={now} muted={muted} onTick={onTick} />)}
+        {opened.blocks.map(b => (
+          <Block key={b.id} block={b} now={clockFor(b, now)} follow={false} muted={muted} onTick={onTick} />
+        ))}
       </div>
     )
   }
@@ -167,7 +190,9 @@ function History({ now, muted, onTick }: { now: number } & TickProps) {
               onChange={event => setBudgetText(event.target.value)}
             />
           </label>
-          <button type="submit" className="cmd-btn" aria-label="Save budget">Save</button>
+          <button type="submit" className="cmd-btn" aria-label="Save budget" disabled={budget.trim() === ''}>
+            Save
+          </button>
         </form>
       </div>
     </div>
@@ -214,6 +239,7 @@ export function CommandsPanel({ sessionId, onCount, onOpenHidden, mutedTick = 0,
     socketRef.current = null
     setFeed(emptyFeed)
     setLost(null)
+    setError(null)
     setFollowing(true)
     if (!sessionId) return
     // Fetched immediately before opening: a ticket is single use and
@@ -238,7 +264,11 @@ export function CommandsPanel({ sessionId, onCount, onOpenHidden, mutedTick = 0,
         }
       })
       .catch(e => {
-        if (seq === attachSeq.current) setError(errorText(e, 'could not open the commands feed'))
+        if (seq !== attachSeq.current) return
+        setError(errorText(e, 'could not open the commands feed'))
+        // No socket was opened, so nothing will report a close: offer the
+        // same Reattach a dropped socket does.
+        setLost('closed')
       })
     return () => {
       attachSeq.current += 1
@@ -337,7 +367,9 @@ export function CommandsPanel({ sessionId, onCount, onOpenHidden, mutedTick = 0,
           )}
           <UsageBars usage={feed.usage} />
           <div className="cmd-feed">
-            {feed.blocks.map(b => <Block key={b.id} block={b} now={now} muted={muted} onTick={onTick} />)}
+            {feed.blocks.map(b => (
+              <Block key={b.id} block={b} now={clockFor(b, now)} follow={following} muted={muted} onTick={onTick} />
+            ))}
           </div>
           {!following && <button className="cmd-jump" onClick={backToLive}>↓ Back to live</button>}
         </div>

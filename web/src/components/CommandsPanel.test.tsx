@@ -178,6 +178,70 @@ describe('CommandsPanel', () => {
     await waitFor(() => expect(sockets.length).toBe(2))
   })
 
+  it('running_block_output_follows_its_tail_while_the_feed_follows', async () => {
+    const { container } = await mountWith({ blocks: [block({ state: 'running', exit_code: null, duration: null })] })
+    const pre = container.querySelector('pre')!
+    Object.defineProperty(pre, 'scrollHeight', { configurable: true, value: 900 })
+    act(() => { sockets[0].onmessage?.({ data: JSON.stringify({ output: { id: 'b1', text: '\nmore' } }) }) })
+    expect(pre.scrollTop).toBe(900)
+
+    // Scrolled up in the feed: the block's own output stays where it is.
+    const feed = screen.getByLabelText('Command feed')
+    Object.defineProperty(feed, 'scrollHeight', { configurable: true, value: 2000 })
+    Object.defineProperty(feed, 'clientHeight', { configurable: true, value: 300 })
+    feed.scrollTop = 100
+    fireEvent.scroll(feed)
+    pre.scrollTop = 10
+    Object.defineProperty(pre, 'scrollHeight', { configurable: true, value: 1200 })
+    act(() => { sockets[0].onmessage?.({ data: JSON.stringify({ output: { id: 'b1', text: '\nagain' } }) }) })
+    expect(pre.scrollTop).toBe(10)
+  })
+
+  it('running_status_ticks_each_second_and_stops_when_the_block_ends', async () => {
+    // Faked only after mounting: waitFor polls on real timers.
+    await mountWith({})
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    try {
+      vi.setSystemTime(1000 * 1000)
+      act(() => {
+        sockets[0].onmessage?.({ data: JSON.stringify({ start: { id: 'b1', command: 'sleep 3', programs: ['sleep'], started_at: 1000 } }) })
+      })
+      expect(screen.getByText('running 0s')).toBeTruthy()
+      act(() => { vi.advanceTimersByTime(3000) })
+      expect(screen.getByText('running 3s')).toBeTruthy()
+      expect(vi.getTimerCount()).toBe(1)
+      act(() => {
+        sockets[0].onmessage?.({ data: JSON.stringify({ end: { id: 'b1', state: 'ok', exit_code: 0, duration: 3.2 } }) })
+      })
+      expect(screen.getByText('✓ exit 0 · 3.2s')).toBeTruthy()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ticket_failure_offers_reattach', async () => {
+    vi.mocked(commands.ticketFor).mockRejectedValueOnce(new Error('no such session'))
+    render(<CommandsPanel sessionId="s1" onCount={() => {}} onOpenHidden={() => {}} />)
+    expect(await screen.findByText('no such session')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Reattach' }))
+    await waitFor(() => expect(sockets.length).toBe(1))
+    // A fresh attach clears the old error.
+    expect(screen.queryByText('no such session')).toBeNull()
+  })
+
+  it('budget_save_is_disabled_when_empty', async () => {
+    vi.mocked(commands.history).mockResolvedValue({
+      conversations: [], usage: { bytes: 0, budget: 1024 * 1024 * 1024, warn: false, saving: true },
+    })
+    await mountWith({})
+    fireEvent.click(screen.getByRole('button', { name: 'History' }))
+    const input = await screen.findByLabelText('Budget (MB)') as HTMLInputElement
+    await waitFor(() => expect(input.value).toBe('1024'))
+    fireEvent.change(input, { target: { value: '' } })
+    expect((screen.getByRole('button', { name: 'Save budget' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('closes_the_old_socket_when_the_session_changes', async () => {
     const view = await mountWith({ blocks: [block()] })
     view.rerender(<CommandsPanel sessionId="s2" onCount={() => {}} onOpenHidden={() => {}} />)

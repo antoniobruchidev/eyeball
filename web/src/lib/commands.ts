@@ -38,6 +38,11 @@ const isObject = (v: unknown): v is Wire => typeof v === 'object' && v !== null 
 
 const STATES = ['running', 'ok', 'failed', 'finished'] as const
 
+/** A block keeps only this much of its live output, the same tail the
+ * server keeps for a viewer attaching mid-command (R17); the whole log is
+ * on disk and in History once the command ends. Bounds a `yes` in memory. */
+export const LIVE_OUTPUT_CHARS = 1_000_000
+
 function toBlock(raw: unknown): CommandBlock | null {
   if (!isObject(raw) || typeof raw.id !== 'string') return null
   const state = STATES.find((s) => s === raw.state) ?? 'finished'
@@ -91,7 +96,9 @@ export function applyFrame(state: FeedState, frame: unknown): FeedState {
     if (typeof text !== 'string' || !state.blocks.some((b) => b.id === id)) return state
     return {
       ...state,
-      blocks: state.blocks.map((b) => (b.id === id ? { ...b, output: b.output + text } : b)),
+      blocks: state.blocks.map((b) => (b.id === id
+        ? { ...b, output: (b.output + text).slice(-LIVE_OUTPUT_CHARS) }
+        : b)),
     }
   }
 
