@@ -116,7 +116,7 @@ _KEYWORDS = frozenset(
 # A redirection word: optional fd (or `&` for both), the operator, and the
 # target when it is written attached (`>out`, `2>&1`). Heredocs (`<<`) never
 # get here; the scanner consumes them.
-_REDIRECT_RE = re.compile(r"^(?:\d+|&)?(?:<<<|<>|>>|>\||[<>]&?)(?P<target>.*)$", re.S)
+_REDIRECT_RE = re.compile(r"^(?:\d+|&)?(?:<<<|<>|>>|>\||[<>]&?)(?P<target>.*)$", re.DOTALL)
 # Headers whose words are names and lists, not commands: skipped to the end
 # of their piece (the body after `do` is a piece of its own and counts).
 _HEADERS = frozenset(("for", "select"))
