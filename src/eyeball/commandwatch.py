@@ -225,6 +225,11 @@ class CommandWatcher:
         self._ended: list[_Block] = []
         # Children that are not (shown) Bash calls, so they are read once.
         self._ignored: set[tuple[int, str]] = set()
+        # Hidden calls whose outcome is still to come, so the hook's report
+        # is swallowed rather than counted again or built into a block: by
+        # process while it runs, then for the window once it is gone.
+        self._hidden_live: dict[tuple[int, str], tuple[str, str, str]] = {}
+        self._hidden_ended: list[tuple[str, str, str, float]] = []
         self._subscribers: dict[str, set[Subscriber]] = {}
         self._conversation: dict[str, str] = {}
         self._unsupported: set[str] = set()
@@ -345,7 +350,21 @@ class CommandWatcher:
                     self._send(b.session_id, b.end_frame())
                     self._finish(b)
                 return True
+        if self._swallow_hidden((session_id, conversation_id, command)):
+            return False
         self._hook_block(session_id, conversation_id, command, state, exit_code, output)
+        return False
+
+    def _swallow_hidden(self, call: tuple[str, str, str]) -> bool:
+        """Consume the oldest hidden call this outcome belongs to, if any."""
+        for i, (*hidden, _at) in enumerate(self._hidden_ended):
+            if tuple(hidden) == call:
+                del self._hidden_ended[i]
+                return True
+        for key, hidden in self._hidden_live.items():
+            if hidden == call:
+                del self._hidden_live[key]
+                return True
         return False
 
     def _hook_block(self, session_id: str, conversation_id: str, command: str,
@@ -359,18 +378,31 @@ class CommandWatcher:
         # alphanumeric), and still fits the store's task-id pattern.
         block_id = f"hook-{secrets.token_hex(6)}"
         started_at = time.time()
+        data = output.encode(errors="replace") if output else b""
         saved = True
         try:
             self._store.begin(conversation_id, block_id, command, progs, started_at)
-            if output:
-                saved = self._store.append(conversation_id, block_id,
-                                           output.encode(errors="replace"))
-            self._store.finish(conversation_id, block_id,
-                               {"state": state, "exit_code": exit_code, "duration": 0.0,
-                                "not_saved_bytes": 0})
         except (OSError, ValueError):
             logger.warning("could not save command %s", block_id, exc_info=True)
             saved = False
+        else:
+            # Begun means protected from eviction until finished, so the
+            # finish happens whatever the append does.
+            unsaved = 0
+            try:
+                if data:
+                    saved = self._store.append(conversation_id, block_id, data)
+            except (OSError, ValueError):
+                logger.warning("could not save command %s", block_id, exc_info=True)
+                saved, unsaved = False, len(data)
+            finally:
+                try:
+                    self._store.finish(conversation_id, block_id,
+                                       {"state": state, "exit_code": exit_code,
+                                        "duration": 0.0, "not_saved_bytes": unsaved})
+                except (OSError, ValueError):
+                    logger.warning("could not record the end of command %s", block_id,
+                                   exc_info=True)
         self._conversation[session_id] = conversation_id
         self._send(session_id, {"start": {"id": block_id, "command": command,
                                           "programs": list(progs), "started_at": started_at}})
@@ -381,6 +413,8 @@ class CommandWatcher:
         self._send_usage()
 
     def _expire(self, now: float) -> None:
+        self._hidden_ended = [h for h in self._hidden_ended
+                              if now - h[3] <= OUTCOME_WINDOW_SECONDS]
         for b in [b for b in self._ended if now - b.ended_at > OUTCOME_WINDOW_SECONDS]:
             self._ended.remove(b)
             self._finish(b)
@@ -420,13 +454,16 @@ class CommandWatcher:
         live_ids = set(sessions.values())
         for s in [s for s in self._conversation if s not in live_ids]:
             del self._conversation[s]
-        if sessions or self._live:
+        if sessions or self._live or self._hidden_live:
             known = set(self._live) | self._ignored
             procs, children = await asyncio.to_thread(_scan, self._proc, sessions, known)
             for child in children:
                 self._discover(child)
             self._ignored = {k for k in self._ignored
                              if k[0] in procs and procs[k[0]].start == k[1]}
+            now = self._clock()
+            for key in [k for k in self._hidden_live if k not in self._ignored]:
+                self._hidden_ended.append((*self._hidden_live.pop(key), now))
             for key, b in list(self._live.items()):
                 p = procs.get(key[0])
                 if p is None or p.start != key[1] or p.state == "Z" or p.ppid != b.parent:
@@ -452,6 +489,8 @@ class CommandWatcher:
                 # Hidden means hidden: not shown, streamed or stored.
                 self._note_skipped(progs)
                 self._ignored.add(child.key)
+                self._hidden_live[child.key] = (child.session_id, call.conversation_id,
+                                                call.command)
                 return
         b = _Block(next(self._seq), child.session_id, child.parent, child.key, call, progs,
                    started_at=time.time(), t0=self._clock())
@@ -537,7 +576,11 @@ class CommandWatcher:
 
     def close(self) -> None:
         """Finish every block this watcher began; the store protects a
-        conversation from eviction until its blocks are finished."""
+        conversation from eviction until its blocks are finished.
+
+        Output written since the last tick is not read on shutdown: the
+        blocks end with what they had.
+        """
         for b in list(self._live.values()):
             if b.fd is not None:
                 os.close(b.fd)

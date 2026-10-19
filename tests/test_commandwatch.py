@@ -613,3 +613,140 @@ def test_a_real_claude_child_is_mirrored(tmp_path):
     text = "".join(f["output"]["text"] for f in frames if "output" in f)
     assert text == "hi\n"
     assert any(f.get("end", {}).get("state") == "finished" for f in frames)
+
+
+def test_a_hidden_command_is_counted_once_when_its_outcome_arrives(env):
+    env.muted.add("git")
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "git status")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        # Unmuting in between must not make the hook build a block for it.
+        env.muted.clear()
+        matched = env.watcher.report_outcome("s1", CONV, "git status", "ok", 0, output="clean")
+        return matched, drain(sub)
+
+    matched, frames = run(go())
+    assert frames == []
+    assert env.skipped == [["git"]]
+    assert env.store.commands(CONV) == []
+    assert matched is False
+
+
+def test_a_long_hidden_command_still_swallows_its_outcome(env):
+    env.muted.add("sleep")
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "sleep 60")
+        await env.watcher.tick()
+        env.clock.now += 60
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.clock.now += 1
+        env.watcher.report_outcome("s1", CONV, "sleep 60", "ok", 0)
+        return drain(sub)
+
+    assert run(go()) == []
+    assert env.skipped == [["sleep"]]
+
+
+def test_a_hidden_outcome_slot_is_used_once(env):
+    env.muted.add("ls")
+
+    async def go():
+        start_call(env, 601, "ls")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "ls", "ok", 0)
+        # A second, unobserved `ls` is its own hook-only command.
+        env.watcher.report_outcome("s1", CONV, "ls", "ok", 0)
+
+    run(go())
+    assert env.skipped == [["ls"], ["ls"]]
+
+
+class RefusingStore(CommandStore):
+    def append(self, conversation_id, task_id, data):
+        raise OSError(28, "No space left on device")
+
+
+def test_hook_block_is_finished_when_append_raises(tmp_path):
+    store = RefusingStore(tmp_path / "history", lambda: 1 << 30)
+    watcher = commandwatch.CommandWatcher(
+        FakeRegistry(), store, muted=set, note_skipped=lambda p: None,
+        proc=tmp_path / "proc")
+
+    async def go():
+        sub = watcher.subscribe("s1")
+        watcher.report_outcome("s1", CONV, "make", "failed", 2, output="boom")
+        return drain(sub)
+
+    frames = run(go())
+    assert last_end(frames)["saved"] is False
+    [record] = store.commands(CONV)
+    assert record["state"] == "failed" and record["not_saved_bytes"] == 4
+    # Finished, so not protected from eviction.
+    assert store.clear(set()) == [CONV]
+
+
+def test_observed_block_is_finished_when_append_raises(env):
+    env.store.__class__ = RefusingStore
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "ls")
+        out.write_bytes(b"abc")
+        await env.watcher.tick()
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "ls", "ok", 0)
+        return drain(sub)
+
+    frames = run(go())
+    assert [f["output"]["text"] for f in frames if "output" in f] == ["abc"]
+    assert last_end(frames)["saved"] is False
+    [record] = env.store.commands(CONV)
+    assert record["state"] == "ok"
+    assert env.store.clear(set()) == [CONV]
+
+
+def test_a_reused_pid_ends_the_old_block_and_starts_a_new_one(env):
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        start_call(env, 601, "echo one", task="t1", start=1)
+        await env.watcher.tick()
+        env.proc.remove(601)
+        start_call(env, 601, "echo two", task="t2", start=2)
+        await env.watcher.tick()
+        return drain(sub)
+
+    frames = [f for f in run(go()) if "usage" not in f]
+    assert kinds(frames) == ["start", "start", "end"] or kinds(frames) == ["start", "end", "start"]
+    assert [f["start"]["id"] for f in frames if "start" in f] == ["t1", "t2"]
+    assert [f["end"]["id"] for f in frames if "end" in f] == ["t1"]
+
+
+def test_output_past_the_final_read_is_counted_not_saved(env, monkeypatch):
+    monkeypatch.setattr(commandwatch, "FINAL_READ_BYTES", 8)
+
+    async def go():
+        sub = env.watcher.subscribe("s1")
+        out = start_call(env, 601, "yes")
+        await env.watcher.tick()
+        out.write_bytes(b"y" * 20)
+        env.proc.remove(601)
+        await env.watcher.tick()
+        env.watcher.report_outcome("s1", CONV, "yes", "ok", 0)
+        return drain(sub)
+
+    frames = run(go())
+    assert "".join(f["output"]["text"] for f in frames if "output" in f) == "y" * 8
+    assert last_end(frames)["saved"] is False
+    [record] = env.store.commands(CONV)
+    assert record["not_saved_bytes"] == 12
