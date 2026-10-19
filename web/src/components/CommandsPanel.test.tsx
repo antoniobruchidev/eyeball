@@ -10,6 +10,7 @@ vi.mock('../lib/commands', async importOriginal => ({
   openCommandsSocket: vi.fn(),
   history: vi.fn(),
   conversation: vi.fn(),
+  fullOutput: vi.fn(),
   setKeep: vi.fn(),
   clearHistory: vi.fn(),
   listMuted: vi.fn(),
@@ -102,12 +103,12 @@ describe('CommandsPanel', () => {
   it('history_keep_and_clear_confirm', async () => {
     vi.mocked(commands.history).mockResolvedValue({
       conversations: [{ id: 'c1', startedAt: 1000, lastActive: 1100, commands: 3, bytes: 2 * 1024 * 1024, keep: false }],
-      usage: { bytes: 2 * 1024 * 1024, budget: 1024 * 1024 * 1024, warn: false, saving: true },
+      usage: { bytes: 2 * 1024 * 1024, budget: 1024 * 1024 * 1024, warn: false, saving: true, keptBytes: 0 },
     })
     vi.mocked(commands.setKeep).mockResolvedValue({ keep: true })
     vi.mocked(commands.clearHistory).mockResolvedValue({ removed: 1 })
     vi.mocked(commands.conversation).mockResolvedValue([
-      { id: 'old', command: 'ls -la', programs: ['ls'], startedAt: 1000, output: 'x', state: 'ok', exitCode: 0, duration: 0.1, saved: true },
+      { id: 'old', command: 'ls -la', programs: ['ls'], startedAt: 1000, output: 'x', earlierBytes: 0, state: 'ok', exitCode: 0, duration: 0.1, saved: true, notSavedBytes: 0 },
     ])
     await mountWith({})
     fireEvent.click(screen.getByRole('button', { name: 'History' }))
@@ -128,7 +129,7 @@ describe('CommandsPanel', () => {
 
   it('budget_input_saves_config', async () => {
     vi.mocked(commands.history).mockResolvedValue({
-      conversations: [], usage: { bytes: 0, budget: 1024 * 1024 * 1024, warn: false, saving: true },
+      conversations: [], usage: { bytes: 0, budget: 1024 * 1024 * 1024, warn: false, saving: true, keptBytes: 0 },
     })
     await mountWith({})
     fireEvent.click(screen.getByRole('button', { name: 'History' }))
@@ -156,12 +157,58 @@ describe('CommandsPanel', () => {
 
   it('usage_warning_and_saving_stopped', async () => {
     await mountWith({
-      usage: { bytes: 800 * 1024 * 1024, budget: 1024 * 1024 * 1024, warn: true, saving: false },
+      usage: { bytes: 800 * 1024 * 1024, budget: 1024 * 1024 * 1024, warn: true, saving: false,
+        kept_bytes: 1024 * 1024 * 1024 },
       blocks: [block({ saved: false })],
     })
     expect(screen.getByText('Command history is using 800 MB of 1 GB')).toBeTruthy()
     expect(screen.getByText('Command history is full of kept conversations — untick Keep on one to resume saving.')).toBeTruthy()
     expect(screen.getByText('not saved')).toBeTruthy()
+  })
+
+  it('full_budget_of_conversations_in_use_says_so', async () => {
+    await mountWith({
+      usage: { bytes: 1024, budget: 1024, warn: true, saving: false, kept_bytes: 0 },
+      blocks: [block({ saved: false, not_saved_bytes: 2 * 1024 * 1024 })],
+    })
+    expect(screen.getByText('Command history is full — the conversations still in use fill the budget. Raise the budget or wait for them to end.')).toBeTruthy()
+    expect(screen.queryByText(/untick Keep/)).toBeNull()
+    expect(screen.getByText('not saved: 2 MB more')).toBeTruthy()
+  })
+
+  it('a_new_conversation_clears_the_feed', async () => {
+    const { onCount } = await mountWith({ blocks: [block()] })
+    expect(screen.getByText('git status')).toBeTruthy()
+    act(() => {
+      sockets[0].onmessage?.({ data: JSON.stringify({ conversation: 'c2' }) })
+      sockets[0].onmessage?.({ data: JSON.stringify({ start: { id: 'n1', command: 'pwd -P', programs: ['pwd'], started_at: 1 } }) })
+    })
+    expect(screen.queryByText('git status')).toBeNull()
+    expect(screen.getByText('pwd -P')).toBeTruthy()
+    expect(onCount).toHaveBeenLastCalledWith(1)
+  })
+
+  it('a_truncated_block_offers_its_full_output', async () => {
+    vi.mocked(commands.fullOutput).mockResolvedValue('early\nlate')
+    await mountWith({ blocks: [block({ output: 'late', earlier_bytes: 6 })] })
+    expect(screen.getByText('6 earlier bytes in the log')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show full output' }))
+    await waitFor(() => expect(commands.fullOutput).toHaveBeenCalledWith('c1', 'b1'))
+    expect(await screen.findByText(/early/)).toBeTruthy()
+    expect(screen.queryByText('6 earlier bytes in the log')).toBeNull()
+  })
+
+  it('a_running_truncated_block_waits_for_its_end_to_offer_the_log', async () => {
+    await mountWith({ blocks: [block({ state: 'running', output: 'late', earlier_bytes: 6 })] })
+    expect(screen.getByText('6 earlier bytes in the log')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show full output' })).toBeNull()
+  })
+
+  it('a_failed_full_output_fetch_says_why', async () => {
+    vi.mocked(commands.fullOutput).mockRejectedValue(new Error('no command'))
+    await mountWith({ blocks: [block({ output: 'late', earlier_bytes: 6 })] })
+    fireEvent.click(screen.getByRole('button', { name: 'Show full output' }))
+    expect(await screen.findByText('no command')).toBeTruthy()
   })
 
   it('output_is_text_not_html', async () => {
@@ -232,7 +279,7 @@ describe('CommandsPanel', () => {
 
   it('budget_save_is_disabled_when_empty', async () => {
     vi.mocked(commands.history).mockResolvedValue({
-      conversations: [], usage: { bytes: 0, budget: 1024 * 1024 * 1024, warn: false, saving: true },
+      conversations: [], usage: { bytes: 0, budget: 1024 * 1024 * 1024, warn: false, saving: true, keptBytes: 0 },
     })
     await mountWith({})
     fireEvent.click(screen.getByRole('button', { name: 'History' }))

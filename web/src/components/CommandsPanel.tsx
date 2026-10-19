@@ -4,14 +4,12 @@
  * things it changes are eyeball's own (mutes, Keep, the budget). */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  applyFrame, clearHistory, conversation, emptyFeed, formatSize, formatUsage, history,
-  listMuted, mute, openCommandsSocket, setBudget, setKeep, statusLabel, ticketFor, unmute,
+  applyFrame, clearHistory, conversation, earlierLabel, emptyFeed, formatSize, formatUsage,
+  fullBudgetMessage, fullOutput, history, listMuted, mute, notSavedLabel, openCommandsSocket,
+  setBudget, setKeep, statusLabel, ticketFor, unmute,
 } from '../lib/commands'
 import type { FeedState } from '../lib/commands'
 import type { CommandBlock, Conversation, Usage } from '../types'
-
-const FULL_OF_KEPT =
-  'Command history is full of kept conversations — untick Keep on one to resume saving.'
 
 /** Within this many pixels of the bottom counts as "at the live end". */
 const FOLLOW_SLACK = 30
@@ -35,6 +33,8 @@ interface TickProps {
 
 interface BlockProps extends TickProps {
   block: CommandBlock
+  /** Where the block's log is stored, for "Show full output". */
+  conversationId: string | null
   /** Only a running block is handed the clock (0 otherwise), so the
    * once-a-second tick re-renders running blocks alone. */
   now: number
@@ -45,8 +45,12 @@ interface BlockProps extends TickProps {
 
 // Memoised: a long session holds many blocks, and every output frame and
 // clock tick re-renders the feed.
-const Block = memo(function Block({ block, now, follow, muted, onTick }: BlockProps) {
-  const text = useMemo(() => block.output.replace(ANSI, ''), [block.output])
+const Block = memo(function Block({ block, conversationId, now, follow, muted, onTick }: BlockProps) {
+  // The whole log, once asked for; until then the block shows the tail.
+  const [full, setFull] = useState<string | null>(null)
+  const [fullError, setFullError] = useState<string | null>(null)
+  const output = full ?? block.output
+  const text = useMemo(() => output.replace(ANSI, ''), [output])
   const outRef = useRef<HTMLPreElement | null>(null)
   const running = block.state === 'running'
   useLayoutEffect(() => {
@@ -56,6 +60,13 @@ const Block = memo(function Block({ block, now, follow, muted, onTick }: BlockPr
   const tone = block.state === 'running' ? 'run' : block.state === 'ok' ? 'ok'
     : block.state === 'failed' ? 'fail' : 'done'
   const programs = [...new Set(block.programs)]
+  const truncated = full === null && block.earlierBytes > 0
+  const showFull = () => {
+    if (!conversationId) return
+    fullOutput(conversationId, block.id)
+      .then(whole => { setFullError(null); setFull(whole) })
+      .catch(e => setFullError(errorText(e, 'could not load the full output')))
+  }
   return (
     <div className="cmd-block">
       <div className="cmd-head">
@@ -65,6 +76,19 @@ const Block = memo(function Block({ block, now, follow, muted, onTick }: BlockPr
           {statusLabel(block, now)}
         </span>
       </div>
+      {truncated && (
+        <p className="cmd-earlier">
+          {earlierLabel(block.earlierBytes)}
+          {/* While it runs the log is still growing; offered once it ends. */}
+          {!running && conversationId && (
+            <>
+              {' '}
+              <button className="link-button" onClick={showFull}>Show full output</button>
+            </>
+          )}
+        </p>
+      )}
+      {fullError && <p className="terminal-error">{fullError}</p>}
       {text && <pre className="cmd-out" ref={outRef}>{text}</pre>}
       <div className="cmd-ticks">
         {programs.length > 0 && <span>don't show:</span>}
@@ -78,7 +102,7 @@ const Block = memo(function Block({ block, now, follow, muted, onTick }: BlockPr
             <code>{program}</code>
           </label>
         ))}
-        {!block.saved && <span className="cmd-not-saved">not saved</span>}
+        {!block.saved && <span className="cmd-not-saved">{notSavedLabel(block)}</span>}
         <span className="cmd-when">{clock(block.startedAt)}</span>
       </div>
     </div>
@@ -92,7 +116,7 @@ function UsageBars({ usage }: { usage: Usage | null }) {
   return (
     <>
       {usage.warn && <p className="cmd-warn">{formatUsage(usage)}</p>}
-      {!usage.saving && <p className="cmd-warn">{FULL_OF_KEPT}</p>}
+      {!usage.saving && <p className="cmd-warn">{fullBudgetMessage(usage)}</p>}
     </>
   )
 }
@@ -129,7 +153,10 @@ function History({ now, muted, onTick }: { now: number } & TickProps) {
         <button className="link-button cmd-back" onClick={() => setOpened(null)}>← All conversations</button>
         {opened.blocks.length === 0 && <p className="window-empty">No commands stored.</p>}
         {opened.blocks.map(b => (
-          <Block key={b.id} block={b} now={clockFor(b, now)} follow={false} muted={muted} onTick={onTick} />
+          <Block
+            key={b.id} block={b} conversationId={opened.id} now={clockFor(b, now)} follow={false}
+            muted={muted} onTick={onTick}
+          />
         ))}
       </div>
     )
@@ -368,7 +395,10 @@ export function CommandsPanel({ sessionId, onCount, onOpenHidden, mutedTick = 0,
           <UsageBars usage={feed.usage} />
           <div className="cmd-feed">
             {feed.blocks.map(b => (
-              <Block key={b.id} block={b} now={clockFor(b, now)} follow={following} muted={muted} onTick={onTick} />
+              <Block
+                key={b.id} block={b} conversationId={feed.conversationId} now={clockFor(b, now)}
+                follow={following} muted={muted} onTick={onTick}
+              />
             ))}
           </div>
           {!following && <button className="cmd-jump" onClick={backToLive}>↓ Back to live</button>}

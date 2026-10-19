@@ -272,19 +272,24 @@ export interface RoomPage {
  *
  * `finished` means the command ended and no outcome has arrived yet; a late
  * outcome from the hook corrects it to `ok` or `failed`. `saved` is false
- * when output was dropped from the history (budget full or unreadable). */
+ * when output was dropped from the history (budget full or unreadable);
+ * `notSavedBytes` says how much, when known. */
 export interface CommandBlock {
   id: string
   command: string
   programs: string[]
   /** Epoch seconds, as the server's clock reads. */
   startedAt: number
+  /** The end of the output only when `earlierBytes` > 0. */
   output: string
+  /** Bytes of output before `output`: in the log, fetched on demand. */
+  earlierBytes: number
   state: 'running' | 'ok' | 'failed' | 'finished'
   exitCode: number | null
-  /** Seconds; null while running. */
+  /** Seconds; null while running, and for a block known only from the hook. */
   duration: number | null
   saved: boolean
+  notSavedBytes: number
 }
 
 export interface Conversation {
@@ -302,6 +307,8 @@ export interface Usage {
   warn: boolean
   /** False when the history is full and nothing can be evicted. */
   saving: boolean
+  /** Bytes held by conversations marked Keep. */
+  keptBytes: number
 }
 
 export interface MutedProgram {

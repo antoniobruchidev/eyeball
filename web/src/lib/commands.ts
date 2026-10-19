@@ -43,6 +43,10 @@ const STATES = ['running', 'ok', 'failed', 'finished'] as const
  * on disk and in History once the command ends. Bounds a `yes` in memory. */
 export const LIVE_OUTPUT_CHARS = 1_000_000
 
+const count = (v: unknown) => (typeof v === 'number' && v > 0 ? v : 0)
+
+const utf8 = new TextEncoder()
+
 function toBlock(raw: unknown): CommandBlock | null {
   if (!isObject(raw) || typeof raw.id !== 'string') return null
   const state = STATES.find((s) => s === raw.state) ?? 'finished'
@@ -52,10 +56,12 @@ function toBlock(raw: unknown): CommandBlock | null {
     programs: Array.isArray(raw.programs) ? raw.programs.filter((p) => typeof p === 'string') : [],
     startedAt: typeof raw.started_at === 'number' ? raw.started_at : 0,
     output: typeof raw.output === 'string' ? raw.output : '',
+    earlierBytes: count(raw.earlier_bytes),
     state,
     exitCode: typeof raw.exit_code === 'number' ? raw.exit_code : null,
     duration: typeof raw.duration === 'number' ? raw.duration : null,
     saved: raw.saved !== false,
+    notSavedBytes: count(raw.not_saved_bytes),
   }
 }
 
@@ -63,6 +69,7 @@ function toUsage(raw: unknown): Usage | null {
   if (!isObject(raw) || typeof raw.bytes !== 'number' || typeof raw.budget !== 'number') return null
   return {
     bytes: raw.bytes, budget: raw.budget, warn: raw.warn === true, saving: raw.saving !== false,
+    keptBytes: count(raw.kept_bytes),
   }
 }
 
@@ -85,6 +92,13 @@ export function applyFrame(state: FeedState, frame: unknown): FeedState {
     }
   }
 
+  // Claude started a new conversation in this terminal: the old one's
+  // blocks are History now, and the shape gets a fresh look.
+  if (typeof frame.conversation === 'string') {
+    if (frame.conversation === state.conversationId) return state
+    return { ...state, conversationId: frame.conversation, blocks: [], unsupported: false }
+  }
+
   if (isObject(frame.start)) {
     const block = toBlock({ ...frame.start, state: 'running' })
     if (!block || state.blocks.some((b) => b.id === block.id)) return state
@@ -96,9 +110,14 @@ export function applyFrame(state: FeedState, frame: unknown): FeedState {
     if (typeof text !== 'string' || !state.blocks.some((b) => b.id === id)) return state
     return {
       ...state,
-      blocks: state.blocks.map((b) => (b.id === id
-        ? { ...b, output: (b.output + text).slice(-LIVE_OUTPUT_CHARS) }
-        : b)),
+      blocks: state.blocks.map((b) => {
+        if (b.id !== id) return b
+        const whole = b.output + text
+        if (whole.length <= LIVE_OUTPUT_CHARS) return { ...b, output: whole }
+        // Counted in bytes, as the server counts the log's.
+        const dropped = utf8.encode(whole.slice(0, whole.length - LIVE_OUTPUT_CHARS)).length
+        return { ...b, output: whole.slice(-LIVE_OUTPUT_CHARS), earlierBytes: b.earlierBytes + dropped }
+      }),
     }
   }
 
@@ -115,6 +134,7 @@ export function applyFrame(state: FeedState, frame: unknown): FeedState {
         exitCode: typeof e.exit_code === 'number' ? e.exit_code : null,
         duration: typeof e.duration === 'number' ? e.duration : null,
         saved: e.saved !== false,
+        notSavedBytes: count(e.not_saved_bytes),
       } : b)),
     }
   }
@@ -172,6 +192,20 @@ export async function conversation(id: string): Promise<CommandBlock[]> {
     .filter((b): b is CommandBlock => b !== null)
 }
 
+/** One command's whole log, as text (the server sends its bytes; the
+ * browser decodes them). Can be tens of megabytes: only on request. */
+export async function fullOutput(conversationId: string, id: string): Promise<string> {
+  const response = await fetch(
+    `/api/commands/history/${encodeURIComponent(conversationId)}/${encodeURIComponent(id)}/output`,
+    { headers: DASHBOARD_HEADERS },
+  )
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({ detail: response.statusText }))
+    throw new Error(body.detail ?? 'request failed')
+  }
+  return response.text()
+}
+
 export function setKeep(id: string, keep: boolean): Promise<{ keep: boolean }> {
   return json(fetch(`/api/commands/history/${encodeURIComponent(id)}/keep`, {
     method: 'PUT', headers: DASHBOARD_HEADERS, body: JSON.stringify({ keep }),
@@ -220,12 +254,34 @@ export function statusLabel(b: CommandBlock, now: number): string {
   return `finished${took}`
 }
 
-const MiB = 1024 * 1024
+const KiB = 1024
+const MiB = 1024 * KiB
 const GiB = 1024 * MiB
 
 export function formatSize(bytes: number): string {
-  const [n, unit] = bytes >= GiB ? [bytes / GiB, 'GB'] : [bytes / MiB, 'MB']
+  if (bytes < KiB) return `${bytes} bytes`
+  const [n, unit] = bytes >= GiB ? [bytes / GiB, 'GB']
+    : bytes >= MiB ? [bytes / MiB, 'MB'] : [bytes / KiB, 'KB']
   return `${Number(n.toFixed(1))} ${unit}`
+}
+
+export function notSavedLabel(b: CommandBlock): string {
+  return b.notSavedBytes > 0 ? `not saved: ${formatSize(b.notSavedBytes)} more` : 'not saved'
+}
+
+export function earlierLabel(bytes: number): string {
+  return `${bytes.toLocaleString('en-US')} earlier bytes in the log`
+}
+
+export const FULL_OF_KEPT =
+  'Command history is full of kept conversations — untick Keep on one to resume saving.'
+export const FULL_OF_IN_USE =
+  'Command history is full — the conversations still in use fill the budget. Raise the budget or wait for them to end.'
+
+/** Why saving stopped: unticking Keep only helps when kept bytes fill it;
+ * otherwise the conversations still running do. */
+export function fullBudgetMessage(u: Usage): string {
+  return u.keptBytes >= u.budget ? FULL_OF_KEPT : FULL_OF_IN_USE
 }
 
 export function formatUsage(u: Usage): string {

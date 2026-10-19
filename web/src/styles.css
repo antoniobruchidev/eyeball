@@ -593,6 +593,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .cmd-ticks code { font: 12px var(--mono); color: var(--text); }
 .cmd-ticks input { accent-color: var(--accent); margin: 0; }
 .cmd-not-saved { color: var(--accent); font-size: 11px; }
+.cmd-earlier { margin: 0; padding: 5px 10px 0; font-size: 11px; color: var(--muted); }
 .cmd-when { margin-left: auto; font-size: 11px; color: #6b6b76; }
 .cmd-jump { position: sticky; bottom: 8px; display: block; margin-left: auto;
   width: max-content; background: var(--accent); color: var(--bg); border: 0;
