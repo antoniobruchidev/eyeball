@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from eyeball.commandparse import looks_like_claude_bash, parse_bash_call, programs
+from eyeball.commandparse import (
+    is_unsupported_shape,
+    looks_like_claude_bash,
+    parse_bash_call,
+    programs,
+)
 
 REAL = ["/bin/bash", "-c",
     "source /home/u/.claude/shell-snapshots/snapshot-bash-1-x.sh 2>/dev/null || true && "
@@ -92,6 +97,48 @@ def test_plain_bash_is_not_claude_bash():
     ("make 2>&1 | tee log", ["make", "tee"]),
     ("make &> log", ["make"]),
     ("echo `git rev-parse HEAD`; ls", ["echo", "ls"]),
+    # Loop headers name variables and words, not programs; the body counts.
+    ('for f in *.py; do wc -l "$f"; done', ["wc"]),
+    ("for f in a b\ndo\n  wc $f\ndone", ["wc"]),
+    ("select x in a b; do echo $x; done", ["echo"]),
+    ("while read l; do echo $l; done < f", ["read", "echo"]),
+    # Patterns are not programs; a case is skipped whole.
+    ("case $x in a) foo;; b|c) bar;; esac", []),
+    ("case $x in\n  a) foo ;;\nesac\nls", ["ls"]),
+    ("case $x in a) case $y in b) z;; esac;; esac; ls", ["ls"]),
+    # Redirections and their targets are not programs, wherever they sit.
+    ("< in sort", ["sort"]),
+    (">out echo hi", ["echo"]),
+    ("2> err make", ["make"]),
+    ("2>&1 make", ["make"]),
+    (">> log echo x", ["echo"]),
+    ("&> log make", ["make"]),
+    ("<<< x cat", ["cat"]),
+    ("<> f cat", ["cat"]),
+    ("{ ls; } > out", ["ls"]),
 ])
 def test_programs(cmd, expected):
     assert programs(cmd) == expected
+
+
+DELETED_OUT = OUT + " (deleted)"
+
+
+def test_a_deleted_output_file_still_parses():
+    # Claude removes the .output file when the call ends; /proc then shows
+    # the link target with " (deleted)" on the end.
+    call = parse_bash_call(REAL, DELETED_OUT)
+    assert call is not None and call.task_id == "bxqwaypk1"
+    assert call.output_path == Path(OUT)
+
+
+def test_unsupported_needs_both_the_snapshot_shape_and_a_tasks_output():
+    odd = ["/bin/bash", "-c", "source /h/.claude/shell-snapshots/s.sh && run 'x'"]
+    assert is_unsupported_shape(odd, OUT)
+    assert is_unsupported_shape(odd, DELETED_OUT)
+    # Snapshot-shaped but writing elsewhere: a hook or other tool, not a Bash call.
+    assert not is_unsupported_shape(odd, "/dev/pts/9")
+    assert not is_unsupported_shape(odd, "pipe:[1234]")
+    # A parseable call is supported; a plain bash is not Claude's at all.
+    assert not is_unsupported_shape(REAL, OUT)
+    assert not is_unsupported_shape(["/bin/bash", "-c", "echo hi"], OUT)
