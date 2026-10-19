@@ -329,3 +329,20 @@ def test_a_null_duty_tier_is_refused_when_tiers_are_declared(tmp_path, caplog):
     assert loaded["tiers"] == ["free"]
     assert loaded["duties"] == {}
     assert "duties" in caplog.text
+
+
+def test_budget_defaults_to_1024(tmp_path):
+    assert config.load(tmp_path)["commands_budget_mb"] == 1024
+
+
+@pytest.mark.parametrize("bad", [True, "512", 12.5, 63, 1048577, None])
+def test_budget_rejects_bool_and_out_of_range(tmp_path, bad):
+    with pytest.raises(ValidationError, match="commands_budget_mb must be a whole number"):
+        config.save(tmp_path, {"commands_budget_mb": bad})
+
+
+def test_budget_accepts_the_bounds_and_load_ignores_a_bad_hand_edit(tmp_path):
+    assert config.save(tmp_path, {"commands_budget_mb": 64})["commands_budget_mb"] == 64
+    assert config.save(tmp_path, {"commands_budget_mb": 1048576})["commands_budget_mb"] == 1048576
+    (tmp_path / "config.json").write_text(json.dumps({"commands_budget_mb": True}))
+    assert config.load(tmp_path)["commands_budget_mb"] == 1024

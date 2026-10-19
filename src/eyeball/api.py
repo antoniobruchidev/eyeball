@@ -366,6 +366,7 @@ class ConfigBody(BaseModel):
     preview_port: int | None = None
     roles: list[str] | None = None
     buzz: bool | None = None
+    commands_budget_mb: int | None = None
 
 
 # The Source route returns agent-authored bytes from the dashboard's own

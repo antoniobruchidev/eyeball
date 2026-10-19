@@ -222,3 +222,20 @@ def test_v10_database_migrates_to_11_with_the_room(tmp_path):
     assert {"room_messages", "room_reads"} <= tables
     assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION
     conn.close()
+
+
+def test_v12_db_migrates_to_13_with_muted_programs(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    raw = sqlite3.connect(str(db))
+    raw.execute("DROP TABLE muted_programs")
+    raw.execute("PRAGMA user_version = 12")
+    raw.commit()
+    raw.close()
+
+    store.init_db(db)
+    conn = store.connect(db)
+    tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "muted_programs" in tables
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION == 13
+    conn.close()

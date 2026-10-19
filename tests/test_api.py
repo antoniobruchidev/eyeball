@@ -353,3 +353,10 @@ def test_config_reports_server_id_and_project(client, eyeball_dir):
     body = client.get("/api/config").json()
     assert body["server_id"] == config.server_id(eyeball_dir)
     assert body["project"] == eyeball_dir.parent.name
+
+
+def test_put_config_round_trips_budget(client):
+    r = client.put("/api/config", json={"commands_budget_mb": 256})
+    assert r.status_code == 200
+    assert client.get("/api/config").json()["commands_budget_mb"] == 256
+    assert client.put("/api/config", json={"commands_budget_mb": 1}).status_code == 400

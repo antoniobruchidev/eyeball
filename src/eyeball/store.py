@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 12
+_SCHEMA_VERSION = 13
 
 # Remote devices (v9). secret_hash is sha256 hex of the device secret; the
 # secret itself is never stored. The migration also adds
@@ -66,6 +66,17 @@ CREATE TABLE IF NOT EXISTS devices (
   last_ip     TEXT NOT NULL DEFAULT '',
   created_at  TEXT NOT NULL,
   last_seen   TEXT NOT NULL
+)
+"""
+
+# Programs the owner hid from the Commands window (v13). `program` is
+# stored verbatim — it is the string the owner sees and ticked. `skipped`
+# counts commands that were not recorded because of the mute.
+_MUTED_TABLE = """
+CREATE TABLE IF NOT EXISTS muted_programs (
+  program TEXT PRIMARY KEY,
+  since   TEXT NOT NULL,
+  skipped INTEGER NOT NULL DEFAULT 0
 )
 """
 
@@ -308,6 +319,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 conn.execute(
                     "UPDATE tasks SET tier = 'paid' WHERE paid = 1 AND tier IS NULL"
                 )
+        if version < 13:
+            conn.execute(_MUTED_TABLE)
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -1352,3 +1365,45 @@ def remove_push_token(conn: sqlite3.Connection, token: str) -> None:
 def push_tokens(conn: sqlite3.Connection) -> list[str]:
     rows = conn.execute("SELECT token FROM push_tokens ORDER BY created_at, rowid").fetchall()
     return [r["token"] for r in rows]
+
+
+def mute_program(conn: sqlite3.Connection, program: str) -> dict:
+    """Hide a program; muting again keeps the original `since` and count."""
+    with _writing(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO muted_programs (program, since) VALUES (?, ?)",
+            (program, _now()),
+        )
+        row = conn.execute(
+            "SELECT program, since, skipped FROM muted_programs WHERE program = ?",
+            (program,),
+        ).fetchone()
+    return dict(row)
+
+
+def unmute_program(conn: sqlite3.Connection, program: str) -> None:
+    with _writing(conn):
+        conn.execute("DELETE FROM muted_programs WHERE program = ?", (program,))
+
+
+def list_muted(conn: sqlite3.Connection) -> list[dict]:
+    rows = conn.execute(
+        "SELECT program, since, skipped FROM muted_programs ORDER BY program"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def muted_set(conn: sqlite3.Connection) -> set[str]:
+    return {r["program"] for r in conn.execute("SELECT program FROM muted_programs")}
+
+
+def note_skipped(conn: sqlite3.Connection, programs: list[str]) -> None:
+    """Count one skipped command per program; never creates a row, so a
+    program that was unmuted meanwhile is simply not counted."""
+    if not programs:
+        return
+    with _writing(conn):
+        conn.executemany(
+            "UPDATE muted_programs SET skipped = skipped + 1 WHERE program = ?",
+            [(p,) for p in programs],
+        )

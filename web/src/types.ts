@@ -121,6 +121,8 @@ export interface Config {
   duties?: Record<string, string | null>
   /** Phone notifications and the inbox are on (default); absent from older servers. */
   buzz?: boolean
+  /** Disk budget for the Commands window, in MB; absent from older servers. */
+  commands_budget_mb?: number
 }
 
 export interface TerminalSession {
