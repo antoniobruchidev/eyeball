@@ -141,7 +141,7 @@ Linux only (`/proc`). Elsewhere the window says the feature needs Linux.
   docs: only `/branch` and `--fork-session` mint new ones), so a resumed
   conversation shows its earlier commands above the new ones. A fresh
   conversation in the same terminal starts empty.
-- Stored under `~/.eyeball/<project>-<short hash of the repo path>/commands/`
+- Stored under `~/.eyeball/<repo folder name>-<short hash of the repo path>/commands/` (the folder name, not the dashboard label, so renaming the tab never orphans history)
   *(the hash suffix is my call: two checkouts with the same folder name must
   not share a folder)*. Directories 0700, files 0600, created that way, never
   chmodded after.
