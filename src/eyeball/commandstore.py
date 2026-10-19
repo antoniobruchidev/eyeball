@@ -44,7 +44,7 @@ WARN_FRACTION = 0.75
 _TOUCH_INTERVAL = 1.0
 
 _CONVERSATION_RE = re.compile(r"^[0-9a-f-]{36}$")
-_TASK_RE = re.compile(r"^[A-Za-z0-9]+$")
+_TASK_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def history_root(eyeball_dir: Path, home: Path | None = None) -> Path:
@@ -170,7 +170,12 @@ class CommandStore:
         return sum(self._all_sizes().values())
 
     def _evictable(self, running: set[str]) -> list[tuple[float, str]]:
-        """Non-kept, non-running conversations, least recently active first."""
+        """Non-kept, non-running conversations, least recently active first.
+
+        A conversation with a command this store has begun and not finished is
+        protected too, whatever the `running` callback says.
+        """
+        running = running | {cid for cid, _ in self._open}
         out = []
         for cid in self._all_sizes():
             if cid in running:
@@ -185,6 +190,8 @@ class CommandStore:
         shutil.rmtree(self._dir(conversation_id), ignore_errors=True)
         self._all_sizes().pop(conversation_id, None)
         self._touched.pop(conversation_id, None)
+        for key in [k for k in self._open if k[0] == conversation_id]:
+            del self._open[key]
 
     # -- writing ---------------------------------------------------------
 
@@ -212,8 +219,11 @@ class CommandStore:
         with self._lock:
             counts = self._open.setdefault((conversation_id, task_id), [0, 0])
             room = max(0, COMMAND_CAP_BYTES - counts[0])
-            if len(data) > room or self._total() + len(data) > self._budget():
-                room = min(room, self._room_after_eviction(len(data)))
+            wanted = min(len(data), room)
+            # Only evict for bytes the per-command cap would let through, and
+            # never the conversation being written.
+            if wanted and self._total() + wanted > self._budget():
+                room = min(room, self._room_after_eviction(wanted, conversation_id))
             take = min(len(data), room)
             if take:
                 path = self._dir(conversation_id) / f"{task_id}.log"
@@ -233,13 +243,12 @@ class CommandStore:
             if take:
                 self._touch(conversation_id, force=False)
             if self._total() > self._budget():
-                self.enforce(self._running())
+                self.enforce(self._running() | {conversation_id})
             return take == len(data)
 
-    def _room_after_eviction(self, wanted: int) -> int:
+    def _room_after_eviction(self, wanted: int, writing: str) -> int:
         """Bytes that fit once evictable conversations are dropped (oldest first)."""
-        running = self._running()
-        evictable = self._evictable(running)
+        evictable = self._evictable(self._running() | {writing})
         while self._budget() - self._total() < wanted and evictable:
             self._remove(evictable.pop(0)[1])
         return max(0, self._budget() - self._total())
@@ -247,11 +256,11 @@ class CommandStore:
     def finish(self, conversation_id: str, task_id: str, status: dict) -> None:
         self._check(conversation_id, task_id)
         with self._lock:
+            counts = self._open.pop((conversation_id, task_id), [0, 0])
             path = self._dir(conversation_id) / f"{task_id}.json"
             if not path.exists():
                 return
             record = _read_json(path)
-            counts = self._open.pop((conversation_id, task_id), [0, 0])
             record.update(state=status.get("state", "finished"),
                           exit_code=status.get("exit_code"),
                           duration=status.get("duration"),

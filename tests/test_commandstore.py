@@ -184,3 +184,70 @@ def test_bad_ids_are_rejected(tmp_path):
     with pytest.raises(ValueError):
         s.commands("nope")
     assert not (tmp_path / "etc").exists()
+
+
+def test_writing_conversation_survives_a_tight_budget(tmp_path):
+    s = make(tmp_path, budget=100)
+    old, new = cid(), cid()
+    run(s, old, "a", b"x" * 60)
+    s.begin(new, "a", "echo", [], 2.0)
+    for _ in range(3):
+        s.append(new, "a", b"y" * 30)
+    assert [c["id"] for c in s.conversations()] == [new]
+    assert s.commands(new)[0]["output"] == "y" * 90
+
+
+def test_open_command_protects_its_conversation_from_enforce(tmp_path):
+    s = make(tmp_path)
+    a = cid()
+    s.begin(a, "t", "sleep", [], 1.0)
+    s.append(a, "t", b"x" * 50)
+    s.set_budget(10)
+    assert s.enforce(set()) == []
+    assert s.clear(set()) == []
+
+
+def test_cap_limited_append_evicts_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(commandstore, "COMMAND_CAP_BYTES", 10)
+    s = make(tmp_path, budget=30)
+    old, new = cid(), cid()
+    run(s, old, "a", b"x" * 20)
+    s.begin(new, "a", "yes", [], 2.0)
+    assert s.append(new, "a", b"y" * 10) is True
+    assert s.append(new, "a", b"y" * 5) is False
+    assert {c["id"] for c in s.conversations()} == {old, new}
+
+
+def test_task_ids_may_contain_underscore_and_dash(tmp_path):
+    s, a = make(tmp_path), cid()
+    assert run(s, a, "b_1-x", b"x")
+
+
+def test_saving_resumes_after_unkeep_frees_an_evictable(tmp_path):
+    s = make(tmp_path, budget=100)
+    a = cid()
+    run(s, a, "a", b"x" * 100)
+    s.set_keep(a, True)
+    assert s.usage()["saving"] is False
+    s.set_keep(a, False)
+    assert s.usage()["saving"] is True
+    b = cid()
+    s.begin(b, "a", "echo", [], 2.0)
+    assert s.append(b, "a", b"z" * 10) is True
+    assert [c["id"] for c in s.conversations()] == [b]
+
+
+def test_append_honours_the_running_callback(tmp_path):
+    a, b = cid(), cid()
+    s = make(tmp_path, budget=100, running=lambda: {a})
+    run(s, a, "a", b"x" * 100)
+    s.begin(b, "a", "echo", [], 2.0)
+    assert s.append(b, "a", b"y" * 10) is False
+    assert {c["id"] for c in s.conversations()} == {a, b}
+
+
+def test_saving_false_when_full_of_running_only(tmp_path):
+    a = cid()
+    s = make(tmp_path, budget=100, running=lambda: {a})
+    run(s, a, "a", b"x" * 100)
+    assert s.usage()["saving"] is False
