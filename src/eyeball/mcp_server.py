@@ -178,6 +178,18 @@ def _check_shape(
             )
 
 
+def _checkout(start: Path, checkout: object) -> Path | None:
+    """A checkout Claude named: absolute, and one of this repo's worktrees."""
+    if checkout is None:
+        return None
+    if not isinstance(checkout, str) or not Path(checkout.strip()).is_absolute():
+        raise ValidationError("checkout must be an absolute path")
+    try:
+        return files.checkout_for(start, checkout.strip())
+    except NotFound as e:
+        raise ValidationError(str(e)) from e
+
+
 def create_eyeball(
     start: Path,
     title: str,
@@ -192,6 +204,7 @@ def create_eyeball(
     kind: str = "check",
     tier: str | None = None,
     duties: list[str] | None = None,
+    checkout: str | None = None,
 ) -> dict:
     _refuse_role_with_duties(role, duties)
     role = _declared_role(start, role)
@@ -199,7 +212,9 @@ def create_eyeball(
     duties = _declared_duties(start, duties)
     tier = _resolve_paid(start, tier, paid)
     _check_shape(start, role, tier, duties)
-    branch, commit_sha = gitctx.capture(start)
+    # A session in a worktree names it: this process runs in the main checkout.
+    anchor = _checkout(start, checkout) or start
+    branch, commit_sha = gitctx.capture(anchor)
     if path is None and html is not None:
         # A hosted preview is not reached by a route, so path becomes a label.
         path = PREVIEW_PATH_LABEL
@@ -389,8 +404,10 @@ def _has_tracked_under(checkout: Path, rel: str) -> bool:
     return any(t.startswith(prefix) and not files.is_secret(t) for t in files.tracked(checkout))
 
 
-def show_eyeball_file(start: Path, cwd: Path, path: str, reason: str | None = None) -> dict:
-    checkout = files.checkout_containing(start, cwd)
+def show_eyeball_file(
+    start: Path, cwd: Path, path: str, reason: str | None = None, checkout: str | None = None
+) -> dict:
+    checkout = _checkout(start, checkout) or files.checkout_containing(start, cwd)
     rel = path.strip() if isinstance(path, str) else ""
     is_dir = rel.endswith("/")
     rel = rel.rstrip("/")
@@ -468,6 +485,7 @@ def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
         kind: Literal["check", "probe"] = "check",
         tier: str | None = None,
         duties: list[str] | None = None,
+        checkout: str | None = None,
     ) -> dict:
         """File a visual-verification task for the human to eyeball in a browser.
 
@@ -503,10 +521,12 @@ def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
               backend refuses what the frontend never shows. A person runs
               it in a desktop browser; the screener never does. Default
               "check".
+        checkout: when you work in a git worktree, its absolute path (your
+              working directory), so branch and commit come from it.
         """
         return create_eyeball(
             start, title, path, what_to_check, feature, priority, files, html,
-            role, paid, kind, tier, duties,
+            role, paid, kind, tier, duties, checkout,
         )
 
     @mcp.tool(name="list_eyeballs")
@@ -627,8 +647,10 @@ def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
         return archive_eyeball(start, task_id, reason)
 
     @mcp.tool(name="show_eyeball_file")
-    def show_eyeball_file_tool(path: str, reason: str | None = None) -> dict:
-        """Show the owner a file or directory from this repo, read-only, in the eyeball dashboard and phone app. Use it when the owner asks to see a file, especially when they are away from this machine. path: repo-relative, git-tracked. reason: one short line saying why, shown above the file."""
-        return show_eyeball_file(start, cwd, path, reason)
+    def show_eyeball_file_tool(
+        path: str, reason: str | None = None, checkout: str | None = None
+    ) -> dict:
+        """Show the owner a file or directory from this repo, read-only, in the eyeball dashboard and phone app. Use it when the owner asks to see a file, especially when they are away from this machine. path: repo-relative, git-tracked. reason: one short line saying why, shown above the file. checkout: when you work in a git worktree, its absolute path (your working directory); the file is read from there."""
+        return show_eyeball_file(start, cwd, path, reason, checkout)
 
     return mcp

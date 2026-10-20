@@ -1135,9 +1135,9 @@ def create_app(
             conn.close()
 
     @app.get("/api/files/tree", dependencies=[Depends(_from_the_dashboard)])
-    def get_files_tree(request: Request):
+    def get_files_tree(request: Request, checkout: str | None = None):
         _owner_only(request, "files")
-        checkout = files_mod.checkout_for(eyeball_dir.parent, None)
+        checkout = files_mod.checkout_for(eyeball_dir.parent, checkout)
         notes = manifest_mod.summaries(checkout)
         rows = []
         for rel in files_mod.tracked(checkout):
@@ -1155,7 +1155,8 @@ def create_app(
                 "stale": bool(note and note["stale"]),
             })
         branch, commit = files_mod.head(checkout)
-        return {"branch": branch, "commit": commit, "manifest": notes is not None, "files": rows}
+        return {"checkout": str(checkout), "branch": branch, "commit": commit,
+                "manifest": notes is not None, "files": rows}
 
     @app.get("/api/tasks/{task_id}/files", dependencies=[Depends(_from_the_dashboard)])
     def get_task_files(task_id: int, request: Request):

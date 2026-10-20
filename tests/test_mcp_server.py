@@ -604,3 +604,48 @@ def test_session_from_env(filed, monkeypatch):
         assert store.get_inbox_item(conn, out["id"])["session_id"] == "s1"
     finally:
         conn.close()
+
+
+def _side_worktree(filed, run_git, tmp_path):
+    """A worktree outside the repo, on branch `side`, with a file only it tracks."""
+    wt = tmp_path / "side-wt"
+    run_git(filed, "worktree", "add", "-b", "side", str(wt))
+    (wt / "only_here.py").write_text("z = 1\n")
+    run_git(wt, "add", "only_here.py")
+    run_git(wt, "commit", "-m", "side")
+    return wt
+
+
+def test_show_with_checkout_reads_that_worktree(filed, run_git, tmp_path):
+    wt = _side_worktree(filed, run_git, tmp_path)
+    out = mcp_server.show_eyeball_file(filed, filed, "only_here.py", checkout=str(wt))
+    assert out["checkout"] == str(wt.resolve()) and out["is_dir"] is False
+    assert _inbox(filed)[0]["checkout"] == str(wt.resolve())
+
+
+def test_show_refuses_a_checkout_that_is_not_a_worktree(filed, tmp_path):
+    from eyeball.errors import ValidationError
+
+    stray = tmp_path / "stray"
+    stray.mkdir()
+    for bad in (str(stray), "relative/dir"):
+        with pytest.raises(ValidationError):
+            mcp_server.show_eyeball_file(filed, filed, "a.py", checkout=bad)
+    assert _inbox(filed) == []
+
+
+def test_create_with_checkout_anchors_on_that_worktree(filed, run_git, tmp_path):
+    wt = _side_worktree(filed, run_git, tmp_path)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=wt, check=True,
+                          capture_output=True, text=True).stdout.strip()
+    task = mcp_server.create_eyeball(filed, "t", "/p", "w", checkout=str(wt))
+    assert task["branch"] == "side" and task["commit_sha"] == head
+    plain = mcp_server.create_eyeball(filed, "t", "/p", "w")
+    assert plain["branch"] == "main"
+
+
+def test_create_refuses_a_checkout_that_is_not_a_worktree(filed, tmp_path):
+    from eyeball.errors import ValidationError
+
+    with pytest.raises(ValidationError):
+        mcp_server.create_eyeball(filed, "t", "/p", "w", checkout=str(tmp_path))

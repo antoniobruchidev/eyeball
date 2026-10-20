@@ -103,6 +103,31 @@ def test_content_from_worktree(client, git_repo, run_git, tmp_path):
     assert client.get("/api/files/content", params={"path": "only_here.py"}).status_code == 404
 
 
+def test_tree_from_worktree(client, git_repo, run_git, tmp_path):
+    wt = tmp_path / "wt"
+    run_git(git_repo, "worktree", "add", "-b", "side", str(wt))
+    (wt / "only_here.py").write_text("z = 1\n")
+    run_git(wt, "add", "only_here.py")
+    run_git(wt, "commit", "-m", "side")
+    body = client.get("/api/files/tree", params={"checkout": str(wt)}).json()
+    assert body["branch"] == "side"
+    assert body["checkout"] == str(wt.resolve())
+    assert "only_here.py" in {f["path"] for f in body["files"]}
+    main = client.get("/api/files/tree").json()
+    assert "only_here.py" not in {f["path"] for f in main["files"]}
+    r = client.get("/api/files/tree", params={"checkout": "/tmp"})
+    assert r.status_code == 404 and r.json()["detail"] == "that checkout is gone"
+
+
+def test_tree_and_content_name_the_same_main_checkout(client, git_repo, eyeball_dir, run_git):
+    """The tree's checkout is what a task's files report, so one file opens one viewer."""
+    tree = client.get("/api/files/tree").json()
+    tid = _task_in_new_commit(eyeball_dir, git_repo, run_git, ["a.py"])
+    task_files = client.get(f"/api/tasks/{tid}/files").json()
+    content = client.get("/api/files/content", params={"path": "a.py"}).json()
+    assert tree["checkout"] == task_files["checkout"] == content["checkout"]
+
+
 def test_deleted_after_send(client, git_repo, run_git):
     run_git(git_repo, "rm", "a.py")
     run_git(git_repo, "commit", "-m", "rm")

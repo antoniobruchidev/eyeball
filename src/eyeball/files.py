@@ -75,9 +75,18 @@ def checkouts(repo_root: Path) -> list[Path]:
     return [p for p, _ in _worktrees(repo_root)]
 
 
+def _main(repo_root: Path) -> Path:
+    """The main checkout, resolved as the worktree list spells it, so every
+    route names the same checkout the same way."""
+    try:
+        return Path(repo_root).resolve()
+    except (OSError, RuntimeError):
+        return Path(repo_root)
+
+
 def checkout_for(repo_root: Path, wanted: str | None) -> Path:
     if wanted is None:
-        return Path(repo_root)
+        return _main(repo_root)
     try:
         target = Path(wanted).resolve()
     except (OSError, RuntimeError, ValueError):
@@ -93,7 +102,7 @@ def checkout_containing(repo_root: Path, cwd: Path) -> Path:
     for p in checkouts(repo_root):
         if (here == p or p in here.parents) and (best is None or len(p.parts) > len(best.parts)):
             best = p
-    return best if best is not None else Path(repo_root)
+    return best if best is not None else _main(repo_root)
 
 
 def checkout_for_branch(repo_root: Path, branch: str | None) -> Path:
@@ -101,7 +110,7 @@ def checkout_for_branch(repo_root: Path, branch: str | None) -> Path:
         for p, b in _worktrees(repo_root):
             if b == branch:
                 return p
-    return Path(repo_root)
+    return _main(repo_root)
 
 
 def tracked(checkout: Path) -> list[str]:
