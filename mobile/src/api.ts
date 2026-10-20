@@ -444,7 +444,7 @@ export interface Reply {
 export interface InboxItem {
   id: string;
   kind: 'reply' | 'permission' | 'file';
-  session_id: string;
+  session_id: string | null;
   created_at: string;
   first_line: string;
   message: string | null;

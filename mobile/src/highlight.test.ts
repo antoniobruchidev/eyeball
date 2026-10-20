@@ -1,4 +1,4 @@
-import { highlightLines } from './highlight'
+import { HIGHLIGHT_MAX_BYTES, HIGHLIGHT_MAX_LINES, highlightLines, shouldHighlight } from './highlight'
 
 const joined = (line: { text: string }[]) => line.map((t) => t.text).join('')
 
@@ -30,3 +30,13 @@ describe('highlightLines', () => {
     expect(highlightLines('a', 'cobol')).toEqual([[{ text: 'a', cls: null }]])
   })
 })
+
+describe('shouldHighlight', () => {
+  it('highlights ordinary files and skips lockfiles, long files and long texts', () => {
+    expect(shouldHighlight('a\nb', 'python')).toBe(true);
+    expect(shouldHighlight('a', 'lock')).toBe(false);
+    expect(shouldHighlight('x'.repeat(HIGHLIGHT_MAX_BYTES + 1), 'other')).toBe(false);
+    expect(shouldHighlight('x\n'.repeat(HIGHLIGHT_MAX_LINES), 'other')).toBe(false);
+    expect(shouldHighlight('x\n'.repeat(HIGHLIGHT_MAX_LINES - 1), 'other')).toBe(true);
+  });
+});

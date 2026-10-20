@@ -1,4 +1,5 @@
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { ReactElement } from 'react';
+import { FlatList, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { TextStyle } from 'react-native';
 import type { Token } from './highlight';
 import { FILE_COLORS, useColors } from './theme';
@@ -15,25 +16,35 @@ function styleOf(cls: string | null, muted: string): TextStyle | undefined {
   return undefined;
 }
 
-/** Highlighted source with line numbers. Lines do not wrap: the code scrolls sideways, as in an editor. */
-export function CodeView({ lines }: { lines: Token[][] }) {
+/** Highlighted source with line numbers. Lines are virtualized (a file can be a megabyte), and do not
+ * wrap: the list sits in a horizontal scroller, so the code scrolls sideways as in an editor. */
+export function CodeView({ lines, footer }: { lines: Token[][]; footer?: ReactElement | null }) {
   const colors = useColors();
+  const { width } = useWindowDimensions();
   // Wide enough for the largest number, so the code column lines up.
   const gutter = String(lines.length).length;
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator>
-      <View style={styles.code}>
-        {lines.map((tokens, i) => (
-          <View key={i} style={styles.line}>
-            <Text style={[styles.no, { color: colors.muted, width: gutter * 9 + 14 }]}>{i + 1}</Text>
+    <ScrollView horizontal showsHorizontalScrollIndicator style={styles.fill}>
+      <FlatList
+        style={{ minWidth: width }}
+        data={lines}
+        keyExtractor={(_, i) => String(i)}
+        initialNumToRender={40}
+        windowSize={7}
+        maxToRenderPerBatch={40}
+        ListHeaderComponent={<View style={styles.pad} />}
+        ListFooterComponent={footer ?? <View style={styles.pad} />}
+        renderItem={({ item: tokens, index }) => (
+          <View style={styles.line}>
+            <Text style={[styles.no, { color: colors.muted, width: gutter * 9 + 14 }]}>{index + 1}</Text>
             <Text style={[styles.text, { color: colors.text }]} selectable>
               {tokens.length === 0
                 ? ' '
                 : tokens.map((t, j) => <Text key={j} style={styleOf(t.cls, colors.muted)}>{t.text}</Text>)}
             </Text>
           </View>
-        ))}
-      </View>
+        )}
+      />
     </ScrollView>
   );
 }
@@ -41,7 +52,8 @@ export function CodeView({ lines }: { lines: Token[][] }) {
 const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 const styles = StyleSheet.create({
-  code: { paddingVertical: 8 },
+  fill: { flex: 1 },
+  pad: { height: 8 },
   line: { flexDirection: 'row' },
   no: { fontFamily: mono, fontSize: 12, lineHeight: 19, textAlign: 'right', paddingRight: 10 },
   text: { fontFamily: mono, fontSize: 12, lineHeight: 19, paddingRight: 16 },

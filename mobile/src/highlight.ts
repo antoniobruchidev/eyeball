@@ -48,3 +48,17 @@ export function highlightLines(text: string, language: string | null): Token[][]
   }
   return lines
 }
+
+/** Mobile only. Highlighting runs synchronously on the JS thread, so a big file
+ * is shown as plain text instead; so is a lockfile, which nobody reads for its colours. */
+export const HIGHLIGHT_MAX_BYTES = 200_000;
+export const HIGHLIGHT_MAX_LINES = 5000;
+
+export function shouldHighlight(text: string, category: string): boolean {
+  if (category === 'lock' || text.length > HIGHLIGHT_MAX_BYTES) return false;
+  let lines = 1;
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) {
+    if (++lines > HIGHLIGHT_MAX_LINES) return false;
+  }
+  return true;
+}

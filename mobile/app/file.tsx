@@ -1,12 +1,14 @@
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { Link, Stack, useLocalSearchParams } from 'expo-router';
+import { Link, Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useMemo, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { fetchFile, getInboxItem, listInbox, rawFileSource } from '@/api';
+import { setAudioModeAsync } from 'expo-audio';
+import { fetchFile, rawFileSource } from '@/api';
 import { CodeView } from '@/CodeView';
+import { resolveTarget, type Target } from '@/fileTarget';
 import { CATEGORY_LABEL, languageOf } from '@/files';
-import { highlightLines } from '@/highlight';
+import { highlightLines, shouldHighlight } from '@/highlight';
 import { ageOf } from '@/inbox';
 import { Markdown } from '@/Markdown';
 import { serverKey, type Server } from '@/servers';
@@ -20,35 +22,15 @@ function sizeLabel(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** What to open: a file from the inbox (by item, or the newest one Claude sent) or a path in the repo. */
-interface Target { path: string; checkout: string | null; reason: string | null; sentAt: string | null }
-
-async function resolveTarget(
-  conn: Connection,
-  p: { item?: string; latest?: string; path?: string; checkout?: string },
-): Promise<Target> {
-  if (p.item) {
-    const it = await getInboxItem(conn, p.item);
-    if (it.kind !== 'file' || !it.path) throw new Error('that item is not a file');
-    return { path: it.path, checkout: it.checkout, reason: it.reason, sentAt: it.created_at };
-  }
-  if (p.latest) {
-    // Newest first, so the first file is the latest one.
-    const it = (await listInbox(conn)).find((i) => i.kind === 'file' && i.path);
-    if (!it) throw new Error('Claude has not sent a file');
-    return { path: it.path!, checkout: it.checkout, reason: it.reason, sentAt: it.created_at };
-  }
-  if (!p.path) throw new Error('no file given');
-  return { path: p.path, checkout: p.checkout || null, reason: null, sentAt: null };
-}
-
 /** One repo file, read-only. Text only ever reaches the screen as React text
  * nodes (markdown as React elements), so nothing a file contains can run. */
 export default function FileScreen() {
   const colors = useColors();
   const params = useLocalSearchParams<{ server?: string; item?: string; latest?: string; path?: string; checkout?: string }>();
   const { servers, selected } = useServers();
-  const server: Server | null = (params.server ? servers.find((s) => serverKey(s) === params.server) : null) ?? selected;
+  // A named server that is gone is an error, not a reason to read another server's files.
+  const server: Server | null = params.server ? servers.find((s) => serverKey(s) === params.server) ?? null : selected;
+  const router = useRouter();
   const [target, setTarget] = useState<Target | null>(null);
   const [file, setFile] = useState<FileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,31 +46,36 @@ export default function FileScreen() {
     (async () => {
       const t = await resolveTarget(conn, { item, latest, path, checkout });
       if (cancelled) return;
+      if (t.isDir) {
+        // A directory is for the tree to show.
+        router.replace(`/files?server=${encodeURIComponent(serverKey(server!))}&prefix=${encodeURIComponent(t.path)}` as never);
+        return;
+      }
       setTarget(t);
       const f = await fetchFile(conn, t.path, t.checkout ?? undefined);
       if (!cancelled) setFile(f);
     })().catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
     return () => { cancelled = true; };
-  }, [conn, item, latest, path, checkout]);
+  }, [conn, server, router, item, latest, path, checkout]);
 
   const name = target?.path.split('/').pop() ?? path?.split('/').pop() ?? 'File';
   return (
     <>
       <Stack.Screen options={{ title: name }} />
       {!conn ? (
-        <Text style={[styles.note, { color: colors.error }]}>No server connected.</Text>
+        <Text style={[styles.note, { color: colors.error }]}>{params.server ? 'Server not found.' : 'No server connected.'}</Text>
       ) : error ? (
         <Text style={[styles.note, { color: colors.error }]}>{error}</Text>
       ) : !target || !file ? (
         <Text style={[styles.note, { color: colors.muted }]}>Loading…</Text>
       ) : (
-        <FileBody conn={conn} serverId={params.server ?? null} target={target} file={file} />
+        <FileBody conn={conn} serverId={serverKey(server!)} target={target} file={file} />
       )}
     </>
   );
 }
 
-function FileBody({ conn, serverId, target, file }: { conn: Connection; serverId: string | null; target: Target; file: FileContent }) {
+function FileBody({ conn, serverId, target, file }: { conn: Connection; serverId: string; target: Target; file: FileContent }) {
   const colors = useColors();
   const meta = [
     `${file.branch} @ ${file.commit.slice(0, 7)}`,
@@ -96,7 +83,7 @@ function FileBody({ conn, serverId, target, file }: { conn: Connection; serverId
     CATEGORY_LABEL[file.category],
     'read-only',
   ];
-  const tree = `/files?server=${encodeURIComponent(serverId ?? '')}&focus=${encodeURIComponent(target.path)}`;
+  const tree = `/files?server=${encodeURIComponent(serverId)}&focus=${encodeURIComponent(target.path)}`;
   return (
     <View style={styles.fill}>
       {target.reason !== null || target.sentAt ? (
@@ -132,18 +119,7 @@ function Body({ conn, target, file }: { conn: Connection; target: Target; file: 
   switch (file.kind) {
     case 'text': return <TextBody file={file} path={target.path} />;
     case 'image':
-      // Pinch to zoom on iOS; Android shows the image fitted.
-      return (
-        <ScrollView
-          style={styles.fill}
-          maximumZoomScale={4}
-          minimumZoomScale={1}
-          contentContainerStyle={styles.imageBox}
-          centerContent
-        >
-          <Image source={source} resizeMode="contain" style={styles.image} accessibilityLabel={target.path} />
-        </ScrollView>
-      );
+      return <ImageBody source={source} label={target.path} />;
     case 'audio': return <AudioBody source={source} />;
     case 'video': return <VideoBody source={source} />;
     default:
@@ -162,21 +138,45 @@ function TextBody({ file, path }: { file: FileContent; path: string }) {
   const markdown = file.category === 'markdown';
   const lines = useMemo(() => {
     if (markdown) return [];
-    const all = highlightLines(text, languageOf(path));
+    const all = highlightLines(text, shouldHighlight(text, file.category) ? languageOf(path) : null);
     // Text ending in a newline yields one empty line past the last.
     return text.endsWith('\n') ? all.slice(0, -1) : all;
-  }, [text, path, markdown]);
-  return (
-    <ScrollView style={styles.fill}>
-      {markdown ? <View style={styles.doc}><Markdown text={text} document /></View> : <CodeView lines={lines} />}
-      {file.truncated ? (
-        <Text style={[styles.note, { color: colors.muted }]}>File too large: showing the first 1 MB.</Text>
-      ) : null}
-    </ScrollView>
-  );
+  }, [text, path, markdown, file.category]);
+  const note = file.truncated
+    ? <Text style={[styles.note, { color: colors.muted }]}>File too large: showing the first 1 MB.</Text>
+    : null;
+  if (markdown) {
+    return (
+      <ScrollView style={styles.fill}>
+        <View style={styles.doc}><Markdown text={text} document /></View>
+        {note}
+      </ScrollView>
+    );
+  }
+  return <CodeView lines={lines} footer={note} />;
 }
 
 type Source = { uri: string; headers: Record<string, string> };
+
+function ImageBody({ source, label }: { source: Source; label: string }) {
+  // The real shape, once the image says what it is; square until then.
+  const [ratio, setRatio] = useState(1);
+  return (
+    // Pinch to zoom on iOS; Android shows the image fitted.
+    <ScrollView style={styles.fill} maximumZoomScale={4} minimumZoomScale={1} contentContainerStyle={styles.imageBox} centerContent>
+      <Image
+        source={source}
+        resizeMode="contain"
+        style={[styles.image, { aspectRatio: ratio }]}
+        accessibilityLabel={label}
+        onLoad={(e) => {
+          const { width, height } = e.nativeEvent.source;
+          if (width > 0 && height > 0) setRatio(width / height);
+        }}
+      />
+    </ScrollView>
+  );
+}
 
 function AudioBody({ source }: { source: Source }) {
   const colors = useColors();
@@ -187,7 +187,10 @@ function AudioBody({ source }: { source: Source }) {
       <Pressable
         accessibilityRole="button"
         style={[styles.play, { borderColor: colors.border, backgroundColor: colors.card }]}
-        onPress={() => { if (status.playing) player.pause(); else player.play(); }}
+        onPress={() => {
+          if (status.playing) { player.pause(); return; }
+          setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false }).catch(() => {}).then(() => player.play());
+        }}
       >
         <Text style={{ color: colors.text }}>{status.playing ? 'Pause' : 'Play'}</Text>
       </Pressable>
@@ -215,7 +218,7 @@ const styles = StyleSheet.create({
   tree: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 6 },
   doc: { padding: 14 },
   imageBox: { flexGrow: 1, justifyContent: 'center' },
-  image: { width: '100%', aspectRatio: 1 },
+  image: { width: '100%' },
   media: { padding: 20, gap: 12, alignItems: 'flex-start' },
   play: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 20, paddingVertical: 10 },
   video: { width: '100%', aspectRatio: 16 / 9 },
