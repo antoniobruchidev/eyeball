@@ -450,6 +450,10 @@ export default function App() {
   const filesOn = filesAllowed(config)
   // A directory Claude sent narrows the Files window to it.
   const [filesPrefix, setFilesPrefix] = useState<string | undefined>()
+  const filesOpen = windows.layout.open.includes('files')
+  useEffect(() => {
+    if (!filesOpen) setFilesPrefix(undefined)
+  }, [filesOpen])
   sendsRef.current = useFileSends(filesOn, item => {
     if (!item.path) return
     if (item.is_dir) {
@@ -518,6 +522,7 @@ export default function App() {
         return (
           <FilesPanel
             prefix={filesPrefix}
+            onClearPrefix={() => setFilesPrefix(undefined)}
             onOpen={path => openWindow(viewId(null, path))}
           />
         )

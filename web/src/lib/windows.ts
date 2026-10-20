@@ -181,13 +181,20 @@ export function openPanel(l: Layout, id: WindowId, b: Bounds): Layout {
   const rect = clampRect(l.rects[id] ?? defaultRect(id, b, stagger), b)
   let open = l.open.includes(id) ? l.open : [...l.open, id]
   let order = l.order
+  let rects = l.rects
   if (isViewId(id)) {
-    const views = open.filter(isViewId)
+    // The viewer furthest back in the stacking order goes: the one least
+    // recently used, not the one opened first. The new one is never it.
+    const rank = (v: WindowId) => (v === id ? Infinity : order.indexOf(v))
+    const views = open.filter(isViewId).sort((a, b) => rank(a) - rank(b))
     const drop = views.slice(0, Math.max(0, views.length - MAX_VIEWS))
-    open = open.filter(p => !drop.includes(p as ViewId))
-    order = order.filter(p => !drop.includes(p as ViewId))
+    if (drop.length) {
+      open = open.filter(p => !drop.includes(p as ViewId))
+      order = order.filter(p => !drop.includes(p as ViewId))
+      rects = Object.fromEntries(Object.entries(rects).filter(([k]) => !drop.includes(k as ViewId)))
+    }
   }
-  return focusPanel({ ...setRect(l, id, rect), open, order }, id)
+  return focusPanel({ ...setRect({ ...l, rects }, id, rect), open, order }, id)
 }
 
 /** A panel keeps its place in the stacking order while docked; a log or
@@ -195,7 +202,13 @@ export function openPanel(l: Layout, id: WindowId, b: Bounds): Layout {
  * detached. Both keep their rect, to come back where they were. */
 export function closePanel(l: Layout, id: WindowId): Layout {
   const open = l.open.filter(p => p !== id)
-  return isDynamic(id) ? { ...l, open, order: l.order.filter(p => p !== id) } : { ...l, open }
+  if (isViewId(id)) {
+    // A viewer has no place worth coming back to, and the next file is a
+    // different window: its rect would only pile up in storage.
+    const rects = Object.fromEntries(Object.entries(l.rects).filter(([k]) => k !== id))
+    return { ...l, open, order: l.order.filter(p => p !== id), rects }
+  }
+  return isLogId(id) ? { ...l, open, order: l.order.filter(p => p !== id) } : { ...l, open }
 }
 
 /** Relative to the canvas, which isolates its own stacking context — so
@@ -229,7 +242,12 @@ export function readLayout(): Layout {
     const raw = window.localStorage.getItem(KEY)
     if (!raw) return EMPTY_LAYOUT
     const parsed = JSON.parse(raw) as Partial<Record<keyof Layout, unknown>>
-    const open = [...new Set(Array.isArray(parsed.open) ? parsed.open.filter(isWindow) : [])]
+    let open = [...new Set(Array.isArray(parsed.open) ? parsed.open.filter(isWindow) : [])]
+    const views = open.filter(isViewId)
+    if (views.length > MAX_VIEWS) {
+      const drop = views.slice(0, views.length - MAX_VIEWS)
+      open = open.filter(id => !drop.includes(id as ViewId))
+    }
     const stored = Array.isArray(parsed.order)
       ? parsed.order.filter(v => isPanel(v) || (isDynamic(v) && open.includes(v)))
       : []
@@ -242,7 +260,7 @@ export function readLayout(): Layout {
     const current = (parsed as { v?: unknown }).v === LAYOUT_VERSION
     const rawRects = (current ? parsed.rects ?? {} : {}) as Record<string, unknown>
     for (const [id, rect] of Object.entries(rawRects)) {
-      if (isWindow(id) && isRect(rect)) rects[id] = rect
+      if (isWindow(id) && isRect(rect) && (!isViewId(id) || open.includes(id))) rects[id] = rect
     }
     return { open, order, rects }
   } catch {

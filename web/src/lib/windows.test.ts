@@ -242,6 +242,21 @@ describe('file viewer windows', () => {
     expect(l.order).not.toContain(viewId(null, 'f0.py'))
   })
 
+  it('drops the least recently used viewer, with its rect', () => {
+    let l = EMPTY_LAYOUT
+    for (let i = 0; i < MAX_VIEWS; i++) l = openPanel(l, viewId(null, `f${i}.py`), B)
+    l = focusPanel(l, viewId(null, 'f0.py'))
+    l = openPanel(l, viewId(null, 'new.py'), B)
+    expect(l.open).toContain(viewId(null, 'f0.py'))
+    expect(l.open).not.toContain(viewId(null, 'f1.py'))
+    expect(l.rects[viewId(null, 'f1.py')]).toBeUndefined()
+  })
+
+  it('forgets a closed viewer rect', () => {
+    const id = viewId(null, 'a.py')
+    expect(closePanel(openPanel(EMPTY_LAYOUT, id, B), id).rects[id]).toBeUndefined()
+  })
+
   it('survives a stored layout with a malformed view id', () => {
     window.localStorage.setItem('eyeball.layout', JSON.stringify({
       open: ['view:not-json', viewId(null, 'gone.py')], order: [], rects: {},

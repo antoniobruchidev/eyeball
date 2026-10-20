@@ -17,7 +17,8 @@ export type Inline =
   | { t: 'link'; href: string; c: Inline[] }
 
 export type Block =
-  | { t: 'p' | 'h'; c: Inline[] }
+  | { t: 'p'; c: Inline[] }
+  | { t: 'h'; level: number; c: Inline[] }
   | { t: 'ul' | 'ol'; start: number; items: Block[][] }
   | { t: 'quote'; c: Block[] }
   | { t: 'code'; v: string }
@@ -91,18 +92,19 @@ function blocksOf(parser: MarkdownIt, text: string): Block[] {
     const frame = stack[stack.length - 1]
     return 'blocks' in frame ? frame.blocks : root
   }
-  let heading = false
+  let heading = 0
   // Inside a table: the block, the row being filled, and the cell's inline.
   let table: Extract<Block, { t: 'table' }> | null = null
   let row: Inline[][] | null = null
   let inHead = false
   for (const tok of parser.parse(text, {})) {
     switch (tok.type) {
-      case 'heading_open': heading = true; break
+      case 'heading_open': heading = Number(tok.tag.slice(1)) || 1; break
       case 'inline':
         if (row) row.push(inline(tok.children ?? []))
-        else blocks().push({ t: heading ? 'h' : 'p', c: inline(tok.children ?? []) })
-        heading = false
+        else if (heading) blocks().push({ t: 'h', level: heading, c: inline(tok.children ?? []) })
+        else blocks().push({ t: 'p', c: inline(tok.children ?? []) })
+        heading = 0
         break
       case 'table_open':
         table = { t: 'table', head: [], rows: [] }

@@ -15,7 +15,9 @@ beforeEach(() => vi.clearAllMocks())
 
 describe('useFileSends', () => {
   it('treats what is already there as seen and opens only newer files, oldest first', async () => {
-    vi.mocked(api.fetchInbox).mockResolvedValueOnce({ items: [item(5)] })
+    vi.mocked(api.fetchInbox)
+      .mockResolvedValueOnce({ items: [item(5)] })
+      .mockResolvedValueOnce({ items: [item(5)] })
     const onOpen = vi.fn()
     const { result } = renderHook(() => useFileSends(true, onOpen))
     await result.current()
@@ -28,6 +30,19 @@ describe('useFileSends', () => {
     vi.mocked(api.fetchInbox).mockResolvedValueOnce({ items: [item(7), item(6)] })
     await result.current()
     expect(onOpen).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens nothing from the backlog when the first read failed', async () => {
+    vi.mocked(api.fetchInbox)
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValueOnce({ items: [item(1), item(2)] })
+      .mockResolvedValueOnce({ items: [item(1), item(2), item(3)] })
+    const onOpen = vi.fn()
+    const { result } = renderHook(() => useFileSends(true, onOpen))
+    await result.current()
+    expect(onOpen).not.toHaveBeenCalled()
+    await result.current()
+    expect(onOpen.mock.calls.map(c => c[0].id)).toEqual([3])
   })
 
   it('fetches nothing for anyone but the owner', async () => {

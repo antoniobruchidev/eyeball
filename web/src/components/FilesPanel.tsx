@@ -13,11 +13,12 @@ interface Props {
   onOpen: (path: string) => void
   /** Narrows the view to a directory Claude sent. */
   prefix?: string
+  onClearPrefix?: () => void
 }
 
 /** The repo's tracked files as a tree: a colour dot per type, a one-line
  * summary from FILETREE.md, and a mark where the summary may be out of date. */
-export function FilesPanel({ onOpen, prefix }: Props) {
+export function FilesPanel({ onOpen, prefix, onClearPrefix }: Props) {
   const [tree, setTree] = useState<FileTree | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -83,14 +84,19 @@ export function FilesPanel({ onOpen, prefix }: Props) {
         value={query}
         onChange={e => setQuery(e.target.value)}
       />
-      {prefix && <p className="ft-note">Showing {prefix}</p>}
+      {prefix && (
+        <p className="ft-note">
+          Showing {prefix}{' '}
+          <button className="link-button" onClick={onClearPrefix}>Show all</button>
+        </p>
+      )}
       {tree && !tree.manifest && <p className="ft-note">{HINT}</p>}
       {error && <p className="error">{error}</p>}
       {!tree && !error && <p className="ft-note">loading…</p>}
       <ul className="ft-tree">{shown.map(n => row(n, 0))}</ul>
       <div className="ft-legend">
         {LEGEND.map(c => (
-          <span key={c}><FileDot category={c} /> {CATEGORY_LABEL[c]}</span>
+          <span key={c}><FileDot category={c} /> {c === 'image' ? 'Image / audio / video' : CATEGORY_LABEL[c]}</span>
         ))}
         <span><FileDot category="other" test /> Test</span>
       </div>

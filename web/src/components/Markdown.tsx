@@ -7,16 +7,20 @@ import type { Block, Inline } from '../lib/markdown'
  * no HTML string is ever produced. `document` adds tables, for repo files. */
 export function Markdown({ text, className, document }: { text: string; className?: string; document?: boolean }) {
   const blocks = useMemo(() => (document ? parseDocument(text) : parseInstructions(text)), [text, document])
-  return <div className={'md' + (className ? ` ${className}` : '')}>{blocks.map(block)}</div>
+  return <div className={'md' + (className ? ` ${className}` : '')}>{blocks.map((b, i) => block(b, i, document === true))}</div>
 }
 
-function block(b: Block, key: number): ReactNode {
+function block(b: Block, key: number, doc: boolean): ReactNode {
   switch (b.t) {
     case 'p': return <p key={key}>{b.c.map(inline)}</p>
-    case 'h': return <p key={key} className="md-h">{b.c.map(inline)}</p>
-    case 'ul': return <ul key={key}>{b.items.map(item)}</ul>
-    case 'ol': return <ol key={key} start={b.start}>{b.items.map(item)}</ol>
-    case 'quote': return <blockquote key={key}>{b.c.map(block)}</blockquote>
+    case 'h': {
+      if (!doc) return <p key={key} className="md-h">{b.c.map(inline)}</p>
+      const H = (['h1', 'h2', 'h3'] as const)[Math.min(b.level, 3) - 1]
+      return <H key={key} className="md-h">{b.c.map(inline)}</H>
+    }
+    case 'ul': return <ul key={key}>{b.items.map((it, i) => item(it, i, doc))}</ul>
+    case 'ol': return <ol key={key} start={b.start}>{b.items.map((it, i) => item(it, i, doc))}</ol>
+    case 'quote': return <blockquote key={key}>{b.c.map((c, i) => block(c, i, doc))}</blockquote>
     case 'code': return <pre key={key}><code>{b.v}</code></pre>
     case 'hr': return <hr key={key} />
     case 'table':
@@ -33,8 +37,8 @@ function block(b: Block, key: number): ReactNode {
   }
 }
 
-function item(blocks: Block[], key: number): ReactNode {
-  return <li key={key}>{blocks.map(block)}</li>
+function item(blocks: Block[], key: number, doc: boolean): ReactNode {
+  return <li key={key}>{blocks.map((b, i) => block(b, i, doc))}</li>
 }
 
 function inline(n: Inline, key: number): ReactNode {

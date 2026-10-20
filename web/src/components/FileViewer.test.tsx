@@ -34,7 +34,7 @@ describe('FileViewer', () => {
     )
     const { container } = render(<FileViewer path="SPEC.md" checkout={null} />)
     await screen.findByText('read-only')
-    expect(container.querySelector('.md-h')?.textContent).toBe('Title')
+    expect(container.querySelector('h1')?.textContent).toBe('Title')
   })
 
   it('shows html as literal source, never as markup', async () => {

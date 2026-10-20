@@ -41,7 +41,7 @@ export function FileViewer({ path, checkout }: { path: string; checkout: string 
     <div className="fv">
       <div className="fv-head">
         <span className="fv-path">{path}</span>
-        {meta.map(m => <span key={m} className="fv-meta">{m}</span>)}
+        {meta.map((m, i) => <span key={i} className="fv-meta">{m}</span>)}
         <span className="commands-ro">read-only</span>
       </div>
       <div className="fv-body">

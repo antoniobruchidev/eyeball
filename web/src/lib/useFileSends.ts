@@ -10,6 +10,10 @@ import type { InboxItem } from '../types'
  * call on a `sends` event. */
 export function useFileSends(enabled: boolean, onOpen: (item: InboxItem) => void) {
   const seen = useRef(0)
+  // Whether the inbox has been read once. Until it has, the next successful
+  // read only records what is there, so a failed first read cannot make the
+  // whole backlog open.
+  const based = useRef(false)
   const baseline = useRef<Promise<void>>(Promise.resolve())
   const open = useRef(onOpen)
   useEffect(() => { open.current = onOpen })
@@ -17,7 +21,10 @@ export function useFileSends(enabled: boolean, onOpen: (item: InboxItem) => void
   useEffect(() => {
     if (!enabled) return
     baseline.current = fetchInbox().then(
-      ({ items }) => { seen.current = Math.max(seen.current, newestSend(items)) },
+      ({ items }) => {
+        seen.current = Math.max(seen.current, newestSend(items))
+        based.current = true
+      },
       () => {},
     )
   }, [enabled])
@@ -27,7 +34,8 @@ export function useFileSends(enabled: boolean, onOpen: (item: InboxItem) => void
     await baseline.current
     try {
       const { items } = await fetchInbox()
-      const fresh = unseenSends(items, seen.current)
+      const fresh = based.current ? unseenSends(items, seen.current) : []
+      based.current = true
       seen.current = Math.max(seen.current, newestSend(items))
       for (const item of fresh) open.current(item)
     } catch {

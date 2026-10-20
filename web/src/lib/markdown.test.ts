@@ -60,7 +60,7 @@ describe('parseInstructions', () => {
 
   it('turns a heading into a heading block and keeps emphasis', () => {
     expect(parseInstructions('## Steps\n*then* look')).toEqual([
-      { t: 'h', c: [{ t: 'text', v: 'Steps' }] },
+      { t: 'h', level: 2, c: [{ t: 'text', v: 'Steps' }] },
       { t: 'p', c: [{ t: 'em', c: [{ t: 'text', v: 'then' }] }, { t: 'text', v: ' look' }] },
     ])
   })

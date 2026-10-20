@@ -59,6 +59,15 @@ describe('FilesPanel', () => {
     expect(screen.queryByText('voice.py')).toBeNull()
   })
 
+  it('clears a sent-directory filter on request', async () => {
+    vi.mocked(api.fetchFileTree).mockResolvedValue(tree())
+    const onClear = vi.fn()
+    render(<FilesPanel onOpen={() => {}} prefix="web/" onClearPrefix={onClear} />)
+    await screen.findByText('app.ts')
+    fireEvent.click(screen.getByText('Show all'))
+    expect(onClear).toHaveBeenCalled()
+  })
+
   it('shows a failed load', async () => {
     vi.mocked(api.fetchFileTree).mockRejectedValue(new Error('owner only'))
     render(<FilesPanel onOpen={() => {}} />)
