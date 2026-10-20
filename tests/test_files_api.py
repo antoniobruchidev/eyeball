@@ -261,3 +261,15 @@ def test_task_files_unknown_task_and_missing_commit(client, eyeball_dir, git_rep
 @pytest.mark.parametrize("token", ["tester-tok", "probe-tok"])
 def test_task_files_refused_for_tester(eyeball_dir, token):
     assert _dashboard(eyeball_dir, token).get("/api/tasks/1/files").status_code == 403
+
+
+@pytest.mark.parametrize("route", ["/api/files/tree", "/api/files/content?path=a.py",
+                                   "/api/files/raw?path=a.py", "/api/tasks"])
+def test_a_rebound_host_cannot_read_source_or_the_queue(eyeball_dir, route):
+    # DNS rebinding: the attacker's own name resolving to loopback. Loopback
+    # needs no login, so only the Host guard stands here, terminal or not.
+    app = api.create_app(eyeball_dir, host_guard=True)
+    with TestClient(app, base_url="http://localhost:7317", headers=DASHBOARD) as c:
+        assert c.get(route).status_code == 200
+        rebound = {"host": "evil.example:7317", "origin": "http://evil.example:7317"}
+        assert c.get(route, headers=rebound).status_code == 421

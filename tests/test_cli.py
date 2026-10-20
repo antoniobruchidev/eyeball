@@ -1073,14 +1073,15 @@ def test_allowed_host_is_wired_to_create_app(tmp_path, monkeypatch):
     finally:
         blocker.close()
     assert captured_kwargs.get("allowed_hosts") == ["yourbox.tailnet.ts.net"]
+    assert captured_kwargs.get("host_guard") is True
 
 
-def test_allowed_host_without_terminal_warns_rather_than_acting_silently(
+def test_a_wildcard_bind_without_allowed_host_says_names_need_it(
     tmp_path, monkeypatch, capsys
 ):
-    """The flag is inert without --terminal (the allowlist it would feed
-    is only installed then, see api.create_app) — this repo's voice
-    prefers saying so over letting the operator believe it took effect."""
+    """The Host guard is on for every serve, so a MagicDNS or tunnel name
+    is refused until named; serve says so rather than leaving a 421 to
+    explain itself."""
     d = tmp_path / ".eyeball"
     d.mkdir()
     store.init_db(config.db_path(d))
@@ -1092,13 +1093,13 @@ def test_allowed_host_without_terminal_warns_rather_than_acting_silently(
     port = blocker.getsockname()[1]
     try:
         cli.main(_serve_args(
-            "--port", str(port), "--allowed-host", "yourbox.tailnet.ts.net",
+            "--port", str(port), "--host", "0.0.0.0",
         ))
     except SystemExit:
         pass
     finally:
         blocker.close()
-    assert "no effect without --terminal" in capsys.readouterr().out
+    assert "need --allowed-host" in capsys.readouterr().out
 
 
 def test_tester_flag_defaults_off():

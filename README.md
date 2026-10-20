@@ -437,28 +437,29 @@ Four honesty notes, worth reading before you point this at a real network:
   `tailscale funnel` must never be pointed at this port: `serve` keeps
   traffic inside the tailnet, `funnel` puts it on the public internet with
   the token as the only lock left.
-- Also with `--terminal`, eyeball checks the `Host` header and refuses a
-  name it does not serve under. That is the only defence there is against
-  DNS rebinding — a page you visit pointing its own domain at this
-  machine, which the browser then treats as same-origin with eyeball —
-  and against a shell that is remote code execution rather than a nosy
-  read of a task list. The practical consequence: reach a remote
-  `--terminal` dashboard by IP (`http://100.x.y.z:7317`), not by a
-  MagicDNS or other DNS name, unless you say so — loopback names and the
-  host you bound to are the only ones accepted by default, because no
-  allowlist can tell an arbitrary name from an attacker's on its own.
+- Eyeball checks the `Host` header on every `serve`, terminal or not, and
+  refuses a name it does not serve under. That is the only defence there
+  is against DNS rebinding — a page you visit pointing its own domain at
+  this machine, which the browser then treats as same-origin with
+  eyeball. Loopback needs no login, so without the check that page could
+  read and pass your queue, read your tracked source through the Files
+  routes, and with `--terminal` run commands. The practical consequence:
+  reach a remote dashboard by IP (`http://100.x.y.z:7317`), not by a
+  MagicDNS, tunnel or other DNS name, unless you say so — loopback names
+  and the host you bound to are the only ones accepted by default, because
+  no allowlist can tell an arbitrary name from an attacker's on its own.
   `--allowed-host` (repeatable) adds exact names to that list:
 
   ```
-  eyeball serve --terminal --host 0.0.0.0 --allowed-host yourbox.tailnet.ts.net
+  eyeball serve --host 0.0.0.0 --allowed-host yourbox.tailnet.ts.net
   ```
 
   This is no weaker than the IP-only default — rebinding needs a domain
   the attacker controls, and that domain is never the one you typed on
   your own command line. It is exact-name matching only: no wildcards,
   no `*.ts.net`, and an empty or wildcard-looking value refuses to start
-  rather than being admitted as something it isn't. The flag does
-  nothing without `--terminal` — `serve` says so if you pass it anyway.
+  rather than being admitted as something it isn't. A name that is not
+  on the list gets `421 Misdirected Request`.
 
 ### Who's at the door
 

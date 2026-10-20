@@ -186,7 +186,7 @@ def _from_the_dashboard(
     page same-origin with us, and a same-origin request carries any custom
     header it likes with no preflight at all — so this guard is simply
     absent from that attack. `_HostGuardMiddleware` is the defence there,
-    and it is installed only with `--terminal`.
+    and `serve` installs it on every run.
 
     This is not a defence against an agent with a shell — nothing served
     over loopback can be. What stops that is that no MCP tool reaches here
@@ -517,7 +517,7 @@ class _HostGuardMiddleware:
     plus whatever `serve` was bound to, plus any IP literal (see
     `_host_is_allowed`).
 
-    What it costs, plainly: with `--terminal` on a `0.0.0.0` bind, the
+    What it costs, plainly: on a `0.0.0.0` bind, the
     dashboard is reachable at the machine's tailnet *address* but not at a
     MagicDNS *name*, because no allowlist can tell that name from an
     attacker's automatically — `--allowed-host` (see `cmd_serve`) lets the
@@ -526,7 +526,7 @@ class _HostGuardMiddleware:
     and that domain is never the one typed on the command line. The
     README says so in the terminal section.
 
-    Installed only when the terminal is on, and innermost of the
+    Installed on every `serve` (and always with the terminal), innermost of the
     middlewares so its refusals still exit through `_NosniffMiddleware` —
     the same reasoning `RemoteAuthMiddleware` is installed under.
     """
@@ -650,6 +650,7 @@ def create_app(
     terminal: bool = False,
     bind_host: str | None = None,
     allowed_hosts: list[str] | None = None,
+    host_guard: bool = False,
     transcriber=None,
     push_sender=None,
     tls_cert: str | None = None,
@@ -756,14 +757,14 @@ def create_app(
     # What the Host guard accepts, or None when no guard is installed. The
     # phone link offers only names in it, so it never hands out a 421.
     guard_allowed: frozenset[str] | None = None
-    if terminal:
-        # Only with the terminal on, and the reason is the same one that
-        # makes this finding critical rather than theoretical: rebinding
-        # against the review queue is a known, documented exposure, while
-        # rebinding against a shell is remote code execution. Installing
-        # it app-wide unconditionally would also refuse every client that
-        # reaches an eyeball embedded under some other Host — a cost worth
-        # paying for a shell and not for a task list.
+    if host_guard or terminal:
+        # `serve` always asks for it: rebinding against the review queue
+        # reads and passes tasks, against the Files routes it reads the
+        # repo's source, and against a shell it is remote code execution.
+        # The cost is that a DNS name other than loopback's and the bound
+        # host needs `--allowed-host`. Off by default here only so tests
+        # can speak as TestClient's `testserver`; the terminal forces it
+        # on whatever the caller says.
         #
         # Added first, so it ends up innermost and its refusals still exit
         # through _NosniffMiddleware. See RemoteAuthMiddleware below for

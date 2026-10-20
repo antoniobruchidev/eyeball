@@ -45,7 +45,11 @@ then someone else depends on that exact port.
 
 On loopback (the default --host) no login is needed. Any other --host
 turns on a token: serve prints a "remote login" URL, and only requests
-carrying it are let in. Requests from this machine are always the owner."""
+carrying it are let in. Requests from this machine are always the owner.
+
+The dashboard answers only to localhost, the --host name and IP
+addresses (a guard against DNS rebinding). Reaching it by any other name,
+such as a tunnel or MagicDNS name, needs --allowed-host <name>."""
 
 _SERVE_EPILOG = """\
 examples:
@@ -55,6 +59,8 @@ examples:
       reachable over Tailscale/WireGuard; prints the owner login URL
   eyeball serve --host 0.0.0.0 --tester --probe
       also prints tester and probe login URLs to hand out
+  eyeball serve --host 0.0.0.0 --allowed-host box.tailnet.ts.net
+      also reachable by that name (a tunnel or MagicDNS name)
   eyeball serve --host 0.0.0.0 --terminal --allowed-host box.tailnet.ts.net
       adds a shell window; restrict the port with a tailnet ACL
 
@@ -147,7 +153,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="NAME",
         help=(
-            "extra Host name the --terminal guard accepts, alongside "
+            "extra Host name the dashboard accepts, alongside "
             "loopback, the --host bind, and IP literals (repeatable, "
             "no wildcards). The first one also replaces 0.0.0.0 in the "
             "printed URLs"
@@ -925,10 +931,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
         probe_token=probe_token,
         terminal=args.terminal,
         transcriber=transcriber,
-        # What the Host allowlist counts as ours, and only consulted with
-        # --terminal on. See api._HostGuardMiddleware.
+        # What the Host allowlist counts as ours; the guard is on for every
+        # serve. See api._HostGuardMiddleware.
         bind_host=args.host,
         allowed_hosts=allowed_hosts,
+        host_guard=True,
         # The phone link says https whenever serve does, even to a page
         # read over the plain loopback listener.
         tls_cert=tls[0] if tls else None,
@@ -1029,12 +1036,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("warning:             anyone who can open the dashboard can run commands on this machine")
         if not _is_loopback(args.host):
             print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
-    elif allowed_hosts and not tls:
-        # The allowlist it would feed is only ever installed with
-        # --terminal on (see api.create_app) — silently accepting the
-        # flag here would let someone believe it took effect when it did
-        # nothing at all.
-        print("warning:             --allowed-host has no effect without --terminal")
+    if not _is_loopback(args.host) and not allowed_hosts:
+        print("note:                DNS names other than localhost and --host need --allowed-host "
+              "(IP addresses always work)")
     if transcriber is not None:
         print("voice:               on — Whisper loads on the first clip (can take a minute on CPU)")
 
