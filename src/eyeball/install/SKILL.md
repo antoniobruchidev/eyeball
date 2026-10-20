@@ -104,6 +104,9 @@ in under thirty seconds, without reading your code.
   `what_to_check`.
 - `files` lists the repo-relative files the task covers. This is what makes
   the codebase searchable later.
+- **Commit the work before filing its tasks.** The branch and commit captured
+  at filing are how the dashboard shows which files the change touched; filed
+  before the commit, they point at the wrong one.
 - **One page per task.** A change that affects three pages is three tasks,
   even when the claim is the same. The dashboard groups the queue by page,
   so the human works through each page's checks together, with one Open
@@ -418,17 +421,34 @@ After you fix a failure, call `reopen_eyeball(id, reason)` — do not file a
 new task. Reopening keeps the history of what was wrong attached to the
 thing being checked. A new task loses it.
 
+## Showing the owner a file
+
+When the owner asks to see a file or a directory, call
+`show_eyeball_file(path, reason)`. The path is repo-relative. It must be
+git-tracked, so `git add` it first if needed; secret-shaped paths (`.env`,
+keys, `.eyeball/`) are refused with the reason. The phone opens it and an
+open dashboard shows it in a viewer window. At the desk you may also just
+open it yourself.
+
+Never use it instead of answering in chat. If the owner asked a question,
+answer it; send the file as well only when they asked to see it.
+
+When you install eyeball in a repo that has no `FILETREE.md`, offer the
+filetree plugin once, in the words `eyeball init` prints. Do nothing
+without a yes.
+
 ## Tools
 
 | Tool | Use |
 |---|---|
-| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, tier?, duties?, kind?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically. |
+| `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, tier?, duties?, kind?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically — commit first. |
 | `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
 | `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, tier?, kind?)` | No args: failed then pending. role and tier are exact matches; tasks without them are not included. |
 | `get_eyeball(id)` | Read one task in full, including its preview history. |
 | `reopen_eyeball(id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
 | `update_eyeball(id, ...)` | Fix a badly-worded task. Cannot touch status. |
 | `declare_eyeball_dimensions(tiers, roles?, duties?)` | Write the repo's description once the human agrees. Refused while open tasks use a value it removes. |
+| `show_eyeball_file(path, reason?)` | Show the owner a tracked file or directory on their phone and dashboard, when they ask to see it. |
 | `archive_eyeball(id, reason)` | The feature is gone; the task no longer applies. |
 
 **Tasks: file and move on.** The human clears the queue whenever they like,

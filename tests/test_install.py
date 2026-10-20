@@ -262,3 +262,15 @@ def test_init_installs_both_hooks_once(tmp_path):
             "hooks": [{"type": "command", "command": "eyeball command-done", "async": True}],
         }]
         assert any(event in a and "already present" in a for a in actions)
+
+
+def test_filetree_offer_when_missing(tmp_path):
+    offer = setup.filetree_offer(tmp_path)
+    assert offer is not None
+    assert "nekocode/filetree-skill" in offer
+    assert "/filetree:init" in offer
+
+
+def test_no_offer_when_present(tmp_path):
+    (tmp_path / "FILETREE.md").write_text("# tree\n")
+    assert setup.filetree_offer(tmp_path) is None

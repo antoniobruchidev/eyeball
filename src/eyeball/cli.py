@@ -1290,6 +1290,9 @@ def cmd_init(_: argparse.Namespace) -> int:
 
     for action in setup.run_init(Path.cwd()):
         print(f"  {action}")
+    offer = setup.filetree_offer(Path.cwd())
+    if offer:
+        print(f"\n{offer}")
     print("\nNext: run `eyeball serve` and open http://localhost:7317")
     return 0
 

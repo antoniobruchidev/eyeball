@@ -913,6 +913,30 @@ still in use fill it, saving stops until you raise the budget or they end.
 A single command saves at most 64 MiB of output; a command that lost some
 says how much ("not saved: 3 MB more").
 
+## Files
+
+The dashboard has a `Files` window: the repo's tree with a colour dot per
+file type, one-line summaries from `FILETREE.md`, a mark on files whose
+summary is stale, and a filter. Clicking a file opens a read-only viewer
+window: highlighted code, rendered markdown, images, audio and video.
+`.html` and `.svg` files show as source, never run. A check's pane lists its
+declared files plus any the check's commit changed but did not declare.
+
+Claude can send you a file. `show_eyeball_file(path, reason?)` takes a
+repo-relative file or directory that is tracked and not secret-shaped
+(`.env`, keys, `.eyeball/`); anything else is refused with the reason. The
+file waits in the catch-up inbox, the phone buzzes "File from <repo>" (when
+*Buzz my phone* is on) and opens it, and an open dashboard opens a viewer.
+It is read from the sending session's checkout, worktrees included. The
+phone app has a Files screen from the queue header, a file screen, check
+files, and file rows in catch-up.
+
+This is owner only. Tester and probe tokens never see any of it, and no
+longer receive a task's files, commit or branch.
+
+`eyeball init` offers the [filetree plugin](https://github.com/nekocode/filetree-skill)
+when the repo has no `FILETREE.md`; it writes the summaries.
+
 ## The one guarantee
 
 **Nothing an agent is given can mark its own work verified.** There is no

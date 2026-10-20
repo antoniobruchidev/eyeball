@@ -1373,3 +1373,11 @@ def test_serve_on_loopback_has_no_device_gate(tmp_path, monkeypatch):
     assert seen["dashboard"].get("devices") is None
     assert seen["previews"].get("devices") is None
     assert seen["dashboard"].get("keyring") is None
+
+
+def test_init_prints_offer(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["init"]) == 0
+    out = capsys.readouterr().out
+    assert "nekocode/filetree-skill" in out
+    assert out.index("nekocode/filetree-skill") < out.index("Next:")

@@ -234,6 +234,20 @@ def _install_gitignore(root: Path, actions: list[str]) -> None:
     actions.append("gitignored .eyeball/")
 
 
+_FILETREE_OFFER = """\
+Optional: one-line summaries for every file in the Files window.
+The filetree plugin writes FILETREE.md; the bigger the repo, the more it helps.
+  In Claude Code:  /plugin marketplace add nekocode/filetree-skill
+                   /plugin install filetree@filetree
+  Then:            /filetree:init"""
+
+
+def filetree_offer(root: Path) -> str | None:
+    if (Path(root) / "FILETREE.md").exists():
+        return None
+    return _FILETREE_OFFER
+
+
 def run_init(root: Path) -> list[str]:
     root = Path(root)
     actions: list[str] = []
