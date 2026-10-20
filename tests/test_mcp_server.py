@@ -33,7 +33,7 @@ def test_exposes_exactly_the_seven_tools(project):
     assert set(mcp_server.TOOL_IMPLS) == {
         "create_eyeball", "list_eyeballs", "get_eyeball",
         "reopen_eyeball", "update_eyeball", "archive_eyeball",
-        "declare_eyeball_dimensions",
+        "declare_eyeball_dimensions", "show_eyeball_file",
     }
 
 
@@ -107,7 +107,7 @@ def test_exposed_tool_names_are_exactly_the_seven():
     assert tool_names == {
         "create_eyeball", "list_eyeballs", "get_eyeball",
         "reopen_eyeball", "update_eyeball", "archive_eyeball",
-        "declare_eyeball_dimensions",
+        "declare_eyeball_dimensions", "show_eyeball_file",
     }
 
 
@@ -544,3 +544,63 @@ def test_a_stored_removed_duty_does_not_crash_updates(tools):
     config.save(project / ".eyeball", {"duties": {"browse": "free"}})
     assert impls["update_eyeball"](project, tid, tier="max")["tier"] == "max"
     assert impls["update_eyeball"](project, tid, tier="")["tier"] is None
+
+
+@pytest.fixture
+def filed(git_repo):
+    store.init_db(config.db_path(_mk_eyeball(git_repo)))
+    return git_repo
+
+
+def _mk_eyeball(root):
+    d = root / ".eyeball"
+    d.mkdir()
+    return d
+
+
+def _inbox(root):
+    conn = store.connect(config.db_path(root / ".eyeball"))
+    try:
+        return store.list_inbox(conn)
+    finally:
+        conn.close()
+
+
+def test_show_file_writes_inbox_row(filed):
+    out = mcp_server.show_eyeball_file(filed, filed, "a.py", "look")
+    assert out["path"] == "a.py" and out["is_dir"] is False
+    assert out["checkout"] == str(filed.resolve())
+    rows = _inbox(filed)
+    assert [r["kind"] for r in rows] == ["file"]
+    assert rows[0]["id"] == out["id"]
+
+
+def test_show_dir(filed):
+    out = mcp_server.show_eyeball_file(filed, filed, "docs/")
+    assert out["is_dir"] is True and out["path"] == "docs"
+
+
+def test_show_refuses_untracked_and_secret(filed):
+    from eyeball.errors import ValidationError
+
+    for bad in ("untracked.py", "config/.env.local", "", "/etc/passwd", "../x", "nope/"):
+        with pytest.raises(ValidationError):
+            mcp_server.show_eyeball_file(filed, filed, bad)
+    assert _inbox(filed) == []
+
+
+def test_show_from_worktree_uses_worktree(filed, run_git):
+    wt = filed / ".claude" / "worktrees" / "x"
+    run_git(filed, "worktree", "add", "-b", "feat-x", str(wt))
+    out = mcp_server.show_eyeball_file(filed, wt / "docs", "a.py")
+    assert out["checkout"] == str(wt.resolve())
+
+
+def test_session_from_env(filed, monkeypatch):
+    monkeypatch.setenv("EYEBALL_TERMINAL_SESSION", "s1")
+    out = mcp_server.show_eyeball_file(filed, filed, "a.py")
+    conn = store.connect(config.db_path(filed / ".eyeball"))
+    try:
+        assert store.get_inbox_item(conn, out["id"])["session_id"] == "s1"
+    finally:
+        conn.close()

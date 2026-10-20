@@ -819,8 +819,9 @@ def test_cmd_mcp_without_screener_still_uses_the_plain_server(
         def run(self):
             captured["ran"] = True
 
-    def _fake_build_server(start):
+    def _fake_build_server(start, cwd=None):
         captured["start"] = start
+        captured["cwd"] = cwd
         return _FakeServer()
 
     monkeypatch.setattr(mcp_server, "build_server", _fake_build_server)
@@ -829,6 +830,7 @@ def test_cmd_mcp_without_screener_still_uses_the_plain_server(
 
     assert rc == 0
     assert captured["start"] == tmp_path.resolve()
+    assert captured["cwd"] == Path.cwd()
     assert captured["ran"] is True
 
 

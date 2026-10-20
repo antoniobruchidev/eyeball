@@ -11,6 +11,7 @@ rather than accidental.)
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -18,8 +19,8 @@ from typing import Annotated, Literal
 from fastmcp import FastMCP
 from pydantic import Strict
 
-from . import config, gitctx, store
-from .errors import ValidationError
+from . import config, files, gitctx, store
+from .errors import NotFound, PermissionDenied, ValidationError
 
 
 @contextmanager
@@ -383,6 +384,53 @@ def archive_eyeball(start: Path, task_id: int, reason: str) -> dict:
         return store.archive_task(conn, task_id, reason)
 
 
+def _has_tracked_under(checkout: Path, rel: str) -> bool:
+    prefix = rel + "/"
+    return any(t.startswith(prefix) and not files.is_secret(t) for t in files.tracked(checkout))
+
+
+def show_eyeball_file(start: Path, cwd: Path, path: str, reason: str | None = None) -> dict:
+    checkout = files.checkout_containing(start, cwd)
+    rel = path.strip() if isinstance(path, str) else ""
+    is_dir = rel.endswith("/")
+    rel = rel.rstrip("/")
+    try:
+        if not rel or rel.startswith("/") or ".." in rel.split("/"):
+            raise NotFound("not a file git tracks here")
+        if is_dir or not _is_file(checkout, rel):
+            if not _has_tracked_under(checkout, rel):
+                raise NotFound("not a file or directory git tracks here")
+            is_dir = True
+    except (NotFound, PermissionDenied) as e:
+        raise ValidationError(str(e)) from e
+    with _open(start) as conn:
+        item = store.add_file_item(
+            conn,
+            path=rel,
+            checkout=str(checkout),
+            reason=reason,
+            is_dir=is_dir,
+            session_id=os.environ.get("EYEBALL_TERMINAL_SESSION"),
+        )
+    return {
+        "id": item["id"],
+        "path": rel,
+        "checkout": str(checkout),
+        "is_dir": is_dir,
+        "note": "Sent. It opens in any open dashboard, and buzzes the owner's phone when Buzz my phone is on.",
+    }
+
+
+def _is_file(checkout: Path, rel: str) -> bool:
+    """True for a servable tracked file; False when `rel` is not a file at all
+    (it may still be a directory); a secret file raises PermissionDenied."""
+    try:
+        files.resolve(checkout, rel)
+    except NotFound:
+        return False
+    return True
+
+
 TOOL_IMPLS = {
     "create_eyeball": create_eyeball,
     "list_eyeballs": list_eyeballs,
@@ -391,11 +439,13 @@ TOOL_IMPLS = {
     "update_eyeball": update_eyeball,
     "declare_eyeball_dimensions": declare_eyeball_dimensions,
     "archive_eyeball": archive_eyeball,
+    "show_eyeball_file": show_eyeball_file,
 }
 
 
-def build_server(start: Path) -> FastMCP:
+def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
     start = Path(start)
+    cwd = Path(cwd) if cwd is not None else start
     mcp = FastMCP("eyeball")
 
     # Registered functions carry a `_tool` suffix so they don't shadow the
@@ -575,5 +625,10 @@ def build_server(start: Path) -> FastMCP:
     def archive_eyeball_tool(task_id: int, reason: str) -> dict:
         """Permanently retire a task that no longer applies."""
         return archive_eyeball(start, task_id, reason)
+
+    @mcp.tool(name="show_eyeball_file")
+    def show_eyeball_file_tool(path: str, reason: str | None = None) -> dict:
+        """Show the owner a file or directory from this repo, read-only, in the eyeball dashboard and phone app. Use it when the owner asks to see a file, especially when they are away from this machine. path: repo-relative, git-tracked. reason: one short line saying why, shown above the file."""
+        return show_eyeball_file(start, cwd, path, reason)
 
     return mcp

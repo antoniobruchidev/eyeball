@@ -1281,7 +1281,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         return 0
     from . import mcp_server
 
-    mcp_server.build_server(eyeball_dir.parent).run()
+    mcp_server.build_server(eyeball_dir.parent, cwd=Path.cwd()).run()
     return 0
 
 
