@@ -662,12 +662,12 @@ def create_app(
 
     # The newest `file` inbox row this server has seen. The MCP tool writes
     # the row from another process, so the server finds it by polling.
-    sends_seen: dict = {"rowid": None}
+    sends_seen: dict = {"seq": None}
 
     def _latest_send() -> int:
         conn = store.connect(db)
         try:
-            return store.latest_file_rowid(conn)
+            return store.latest_file_seq(conn)
         finally:
             conn.close()
 
@@ -675,17 +675,21 @@ def create_app(
         """One tick: buzz once for each file sent since the last one.
 
         The row is always written; only the buzz follows the Buzz switch.
+        Until a baseline exists (startup could not read one) the first tick
+        only records it.
         """
         conn = store.connect(db)
         try:
-            latest = store.latest_file_rowid(conn)
-            if sends_seen["rowid"] is None:
-                sends_seen["rowid"] = latest
+            if sends_seen["seq"] is None:
+                sends_seen["seq"] = store.latest_file_seq(conn)
                 return
-            fresh = store.file_items_after(conn, sends_seen["rowid"])
+            fresh = store.file_items_after(conn, sends_seen["seq"])
         finally:
             conn.close()
-        sends_seen["rowid"] = max(latest, sends_seen["rowid"])
+        # Only what this tick actually read moves the cursor: a row landing
+        # after the read is the next tick's, and buzzes once.
+        if fresh:
+            sends_seen["seq"] = max(sends_seen["seq"], max(r["seq"] for r in fresh))
         if fresh and config.load(eyeball_dir)["buzz"]:
             for _ in fresh:
                 buzz("file")
@@ -713,7 +717,13 @@ def create_app(
                     if commands is not None and terminal_mod._HAS_PROC else None)
         # Rows already there when the server starts were sent before: they
         # never buzz.
-        sends_seen["rowid"] = await asyncio.to_thread(_latest_send)
+        try:
+            sends_seen["seq"] = await asyncio.to_thread(_latest_send)
+        except Exception:
+            # Serving matters more than one quiet send: the first tick
+            # becomes the baseline instead.
+            logger.exception("could not read the newest send; the watcher will")
+            sends_seen["seq"] = None
         sends_watch = asyncio.create_task(_watch_sends())
         yield
         sends_watch.cancel()
@@ -1390,7 +1400,7 @@ def create_app(
         async def sends_snapshot() -> str:
             conn = with_conn()
             try:
-                return str(store.latest_file_rowid(conn))
+                return str(store.latest_file_seq(conn))
             finally:
                 conn.close()
 

@@ -147,14 +147,33 @@ def test_file_items_trimmed_to_20(conn):
 
 def test_file_items_after(conn):
     _file(conn, 0)
-    rowid = store.latest_file_rowid(conn)
-    assert rowid > 0
+    seq = store.latest_file_seq(conn)
+    assert seq > 0
     a, b = _file(conn, 1), _file(conn, 2)
-    assert [i["id"] for i in store.file_items_after(conn, rowid)] == [a["id"], b["id"]]
+    after = store.file_items_after(conn, seq)
+    assert [i["id"] for i in after] == [a["id"], b["id"]]
+    assert [i["seq"] for i in after] == [seq + 1, seq + 2]
 
 
-def test_latest_file_rowid_is_zero_when_none(conn):
-    assert store.latest_file_rowid(conn) == 0
+def test_latest_file_seq_is_zero_when_none(conn):
+    assert store.latest_file_seq(conn) == 0
+
+
+def test_seq_is_not_reused_after_the_newest_row_goes(conn):
+    _file(conn, 0)
+    newest = _file(conn, 1)
+    seen = store.latest_file_seq(conn)
+    conn.execute("DELETE FROM inbox WHERE id = ?", (newest["id"],))
+    conn.commit()
+    again = _file(conn, 2)
+    assert store.latest_file_seq(conn) > seen
+    assert [i["id"] for i in store.file_items_after(conn, seen)] == [again["id"]]
+
+
+def test_file_first_line_is_the_first_line_of_the_reason(conn):
+    item = _file(conn, reason="## The spec\n\nmore detail")
+    assert item["first_line"] == "The spec"
+    assert store.list_inbox(conn)[0]["first_line"] == "The spec"
 
 
 def test_new_task_is_anchored(conn):

@@ -264,6 +264,61 @@ def test_send_kept_but_silent_when_buzz_off(tmp_path):
     assert any(i["kind"] == "file" for i in items)
 
 
+def test_a_send_after_the_newest_row_went_still_buzzes(eyeball_dir):
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        _send(eyeball_dir)
+        client.app.state.watch_sends_once()
+        conn = store.connect(config.db_path(eyeball_dir))
+        try:
+            conn.execute("DELETE FROM inbox WHERE kind = 'file'")
+            conn.commit()
+        finally:
+            conn.close()
+        _send(eyeball_dir)
+        client.app.state.watch_sends_once()
+    assert pusher.kinds == ["file", "file"]
+
+
+def test_a_row_written_mid_tick_buzzes_once(eyeball_dir, monkeypatch):
+    pusher = RecordingPusher()
+    real = store.file_items_after
+
+    def racing(conn, seq):
+        _send(eyeball_dir)  # lands after the tick began, before it reads the rows
+        return real(conn, seq)
+
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        _send(eyeball_dir)
+        monkeypatch.setattr(store, "file_items_after", racing)
+        client.app.state.watch_sends_once()
+        monkeypatch.setattr(store, "file_items_after", real)
+        client.app.state.watch_sends_once()
+        client.app.state.watch_sends_once()
+    assert pusher.kinds == ["file", "file"]  # once each, not three
+
+
+def test_a_failed_startup_baseline_does_not_stop_serving(eyeball_dir, monkeypatch):
+    pusher = RecordingPusher()
+    real = store.latest_file_seq
+    calls = []
+
+    def flaky(conn):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("db locked")
+        return real(conn)
+
+    monkeypatch.setattr(store, "latest_file_seq", flaky)
+    _send(eyeball_dir)
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        assert client.get("/api/inbox", headers=DASHBOARD).status_code == 200
+        client.app.state.watch_sends_once()  # becomes the baseline: the old row is quiet
+        _send(eyeball_dir)
+        client.app.state.watch_sends_once()
+    assert pusher.kinds == ["file"]
+
+
 def test_existing_rows_do_not_buzz_on_start(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()

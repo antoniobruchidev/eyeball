@@ -50,6 +50,15 @@ def test_fresh_database_is_stamped_at_current_version(db_path):
     conn.close()
 
 
+def test_fresh_inbox_has_an_autoincrement_seq(db_path):
+    store.init_db(db_path)
+    conn = store.connect(db_path)
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'inbox'").fetchone()[0]
+    assert "seq INTEGER PRIMARY KEY AUTOINCREMENT" in " ".join(sql.split())
+    assert "id TEXT UNIQUE NOT NULL" in " ".join(sql.split())
+    conn.close()
+
+
 def test_migration_creates_previews_table_and_column(tmp_path):
     db = tmp_path / "db.sqlite"
     _make_v1_db(db)
@@ -272,6 +281,11 @@ def test_v13_to_v14_keeps_inbox_and_marks_old_tasks_unanchored(tmp_path):
 
     store.init_db(db)
     conn = store.connect(db)
+    columns = {r["name"]: r for r in conn.execute("PRAGMA table_info(inbox)")}
+    assert columns["seq"]["pk"] == 1 and columns["id"]["notnull"] == 1
+    assert [tuple(r) for r in conn.execute("SELECT seq, id FROM inbox ORDER BY seq")] == [
+        (1, "r_1"), (2, "p_1"),
+    ]
     assert {i["id"] for i in store.list_inbox(conn)} == {"r_1", "p_1"}
     assert store.get_inbox_item(conn, "r_1")["markdown"] == "Hi"
     assert store.get_task(conn, 1)["commit_anchored"] is False
@@ -279,5 +293,6 @@ def test_v13_to_v14_keeps_inbox_and_marks_old_tasks_unanchored(tmp_path):
         conn, path="a", checkout="/r", reason=None, is_dir=False, session_id=None
     )
     assert file_item["kind"] == "file"
+    assert store.latest_file_seq(conn) == 3
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
     conn.close()

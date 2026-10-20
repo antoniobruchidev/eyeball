@@ -496,7 +496,7 @@ def test_sends_frame_follows_the_snapshot_and_is_owner_only(db_path):
     async def snapshot():
         conn = store.connect(db_path)
         try:
-            return str(store.latest_file_rowid(conn))
+            return str(store.latest_file_seq(conn))
         finally:
             conn.close()
 

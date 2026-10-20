@@ -146,9 +146,13 @@ CREATE INDEX IF NOT EXISTS idx_screenings_task  ON screenings(task_id);
 CREATE INDEX IF NOT EXISTS idx_screenings_batch ON screenings(batch_id);
 """
 
+# `seq` never repeats (AUTOINCREMENT): the sends watcher and the `sends`
+# stream frame follow it, and a plain rowid comes back after the newest row
+# is deleted, which would hide the next send.
 _INBOX_TABLES = """
 CREATE TABLE IF NOT EXISTS inbox (
-  id           TEXT PRIMARY KEY,
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  id           TEXT UNIQUE NOT NULL,
   kind         TEXT NOT NULL CHECK(kind IN ('reply','permission','file')),
   session_id   TEXT,
   created_at   TEXT NOT NULL,
@@ -327,19 +331,37 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if version < 13:
             conn.execute(_MUTED_TABLE)
         if version < 14:
-            # File sends (v14): inbox gains the 'file' kind and a nullable
-            # session_id, which SQLite cannot alter in place, so the table
-            # is rebuilt. A database from before v8 already got the new
-            # shape from _INBOX_TABLES above and is left alone.
+            # File sends (v14): inbox gains the 'file' kind, a nullable
+            # session_id and a never-reused `seq`, which SQLite cannot alter
+            # in place, so the table is rebuilt. A database from before v8
+            # already got the new shape from _INBOX_TABLES above and is left
+            # alone. The DDL is spelled out so it cannot drift with that one.
             inbox_columns = {r["name"] for r in conn.execute("PRAGMA table_info(inbox)")}
-            if "path" not in inbox_columns:
-                conn.execute(_INBOX_TABLES.split(";")[0].replace(
-                    "CREATE TABLE IF NOT EXISTS inbox (", "CREATE TABLE inbox_new ("))
+            if "seq" not in inbox_columns:
+                conn.execute(
+                    """
+                    CREATE TABLE inbox_new (
+                      seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+                      id           TEXT UNIQUE NOT NULL,
+                      kind         TEXT NOT NULL CHECK(kind IN ('reply','permission','file')),
+                      session_id   TEXT,
+                      created_at   TEXT NOT NULL,
+                      markdown     TEXT,
+                      segments     TEXT,
+                      message      TEXT,
+                      dismissed_at TEXT,
+                      path         TEXT,
+                      checkout     TEXT,
+                      reason       TEXT,
+                      is_dir       INTEGER NOT NULL DEFAULT 0
+                    )
+                    """
+                )
                 conn.execute(
                     "INSERT INTO inbox_new (id, kind, session_id, created_at, markdown,"
                     " segments, message, dismissed_at) "
                     "SELECT id, kind, session_id, created_at, markdown, segments,"
-                    " message, dismissed_at FROM inbox"
+                    " message, dismissed_at FROM inbox ORDER BY rowid"
                 )
                 conn.execute("DROP TABLE inbox")
                 conn.execute("ALTER TABLE inbox_new RENAME TO inbox")
@@ -1344,15 +1366,16 @@ def add_file_item(
     return get_inbox_item(conn, item_id)
 
 
-def latest_file_rowid(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT coalesce(max(rowid), 0) FROM inbox WHERE kind = 'file'").fetchone()[0]
+def latest_file_seq(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT coalesce(max(seq), 0) FROM inbox WHERE kind = 'file'").fetchone()[0]
 
 
-def file_items_after(conn: sqlite3.Connection, rowid: int) -> list[dict]:
+def file_items_after(conn: sqlite3.Connection, seq: int) -> list[dict]:
+    """File rows past `seq`, oldest first, each carrying its own `seq`."""
     rows = conn.execute(
-        "SELECT * FROM inbox WHERE kind = 'file' AND rowid > ? ORDER BY rowid", (rowid,)
+        "SELECT * FROM inbox WHERE kind = 'file' AND seq > ? ORDER BY seq", (seq,)
     ).fetchall()
-    return [_inbox_summary(r) for r in rows]
+    return [{**_inbox_summary(r), "seq": r["seq"]} for r in rows]
 
 
 def _inbox_summary(row: sqlite3.Row) -> dict:
@@ -1362,7 +1385,7 @@ def _inbox_summary(row: sqlite3.Row) -> dict:
         "kind": row["kind"],
         "session_id": row["session_id"],
         "created_at": row["created_at"],
-        "first_line": (row["reason"] or row["path"]) if is_file else first_line(row["markdown"] or ""),
+        "first_line": first_line((row["reason"] or row["path"] or "") if is_file else (row["markdown"] or "")),
         "message": row["message"],
         "path": row["path"],
         "checkout": row["checkout"],
