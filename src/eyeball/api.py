@@ -207,6 +207,7 @@ async def _event_stream(
     screener_snapshot=None,
     devices_snapshot=None,
     room_snapshot=None,
+    sends_snapshot=None,
     should_stop=None,
     include_probes: bool = True,
     shared_only: bool = False,
@@ -247,6 +248,7 @@ async def _event_stream(
     last_screener = None
     last_devices = None
     last_room = None
+    last_sends = None
     keepalive_ticks = 0
     while True:
         if should_stop is not None and should_stop():
@@ -316,6 +318,17 @@ async def _event_stream(
                 last_room = snapshot
                 pushed = True
                 yield f"event: room\ndata: {json.dumps({'token': snapshot})}\n\n"
+
+        if sends_snapshot is not None:
+            try:
+                snapshot = await sends_snapshot()
+            except Exception as exc:
+                # Same contract as the snapshots above.
+                snapshot = f"error:{exc}"
+            if snapshot != last_sends:
+                last_sends = snapshot
+                pushed = True
+                yield f"event: sends\ndata: {json.dumps({'token': snapshot})}\n\n"
 
         if pushed:
             keepalive_ticks = 0
@@ -647,6 +660,44 @@ def create_app(
     db = config.db_path(eyeball_dir)
     doc_home = home
 
+    # The newest `file` inbox row this server has seen. The MCP tool writes
+    # the row from another process, so the server finds it by polling.
+    sends_seen: dict = {"rowid": None}
+
+    def _latest_send() -> int:
+        conn = store.connect(db)
+        try:
+            return store.latest_file_rowid(conn)
+        finally:
+            conn.close()
+
+    def _watch_sends_once() -> None:
+        """One tick: buzz once for each file sent since the last one.
+
+        The row is always written; only the buzz follows the Buzz switch.
+        """
+        conn = store.connect(db)
+        try:
+            latest = store.latest_file_rowid(conn)
+            if sends_seen["rowid"] is None:
+                sends_seen["rowid"] = latest
+                return
+            fresh = store.file_items_after(conn, sends_seen["rowid"])
+        finally:
+            conn.close()
+        sends_seen["rowid"] = max(latest, sends_seen["rowid"])
+        if fresh and config.load(eyeball_dir)["buzz"]:
+            for _ in fresh:
+                buzz("file")
+
+    async def _watch_sends(poll_seconds: float = POLL_SECONDS) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(_watch_sends_once)
+            except Exception:
+                logger.exception("the sends watcher failed; trying again")
+            await asyncio.sleep(poll_seconds)
+
     @asynccontextmanager
     async def lifespan(built: FastAPI):
         # A buzz from a sync route arrives on a worker thread; the pusher
@@ -660,7 +711,16 @@ def create_app(
         commands = getattr(built.state, "commands", None)
         watching = (asyncio.create_task(commands.run())
                     if commands is not None and terminal_mod._HAS_PROC else None)
+        # Rows already there when the server starts were sent before: they
+        # never buzz.
+        sends_seen["rowid"] = await asyncio.to_thread(_latest_send)
+        sends_watch = asyncio.create_task(_watch_sends())
         yield
+        sends_watch.cancel()
+        try:
+            await sends_watch
+        except asyncio.CancelledError:
+            pass
         if watching is not None:
             # Before the shells close: the watcher's own shutdown finishes
             # every block it began, which is what lets the store evict
@@ -764,6 +824,7 @@ def create_app(
     if push_sender is None:
         push_sender = push_mod.Pusher(eyeball_dir)
     app.state.pusher = push_sender
+    app.state.watch_sends_once = _watch_sends_once
 
     def buzz(kind: str) -> None:
         """Best-effort, like the inbox write it follows: never fail the hook."""
@@ -1326,6 +1387,13 @@ def create_app(
             finally:
                 conn.close()
 
+        async def sends_snapshot() -> str:
+            conn = with_conn()
+            try:
+                return str(store.latest_file_rowid(conn))
+            finally:
+                conn.close()
+
         def should_stop() -> bool:
             """Has the server begun shutting down?
 
@@ -1345,6 +1413,7 @@ def create_app(
                 screener_snapshot=screener_snapshot,
                 devices_snapshot=devices_snapshot if owner_stream and devices else None,
                 room_snapshot=room_snapshot,
+                sends_snapshot=sends_snapshot if owner_stream else None,
                 should_stop=should_stop,
                 **visibility(request),
             ),

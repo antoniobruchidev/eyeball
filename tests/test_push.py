@@ -221,3 +221,9 @@ def test_notify_with_no_loop_at_all_still_sends(eyeball_dir):
 
     push.Pusher(eyeball_dir, post=post).notify("reply")
     assert posted.wait(3)
+
+
+def test_push_file_title():
+    [msg] = push.messages([TOKEN_A], "file", "eyeball_tracker", "sid")
+    assert msg["title"] == "File from eyeball_tracker"
+    assert msg["data"] == {"server": "sid", "kind": "file"}

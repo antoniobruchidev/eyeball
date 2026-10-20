@@ -435,6 +435,7 @@ def test_the_live_route_streams_the_real_supervisors_status(tmp_path, monkeypatc
             # the second services frame.
             screener_frame = await _next_frame(frames)
             await _next_frame(frames)  # room: stable too
+            await _next_frame(frames)  # sends: stable too
             stub.state = "up"
             second = await _next_frame(frames)
         finally:
@@ -487,3 +488,48 @@ def test_the_route_hands_the_owner_the_gate_fingerprint(tmp_path, monkeypatch):
 def test_the_route_does_not_hand_a_tester_the_devices_snapshot(tmp_path, monkeypatch):
     seen, _ = _devices_snapshot_passed(tmp_path, monkeypatch, "tester-tok")
     assert seen["devices_snapshot"] is None
+
+
+def test_sends_frame_follows_the_snapshot_and_is_owner_only(db_path):
+    store.init_db(db_path)
+
+    async def snapshot():
+        conn = store.connect(db_path)
+        try:
+            return str(store.latest_file_rowid(conn))
+        finally:
+            conn.close()
+
+    def send():
+        conn = store.connect(db_path)
+        try:
+            store.add_file_item(conn, path="a.txt", checkout="/x", reason=None,
+                                is_dir=False, session_id=None)
+        finally:
+            conn.close()
+
+    async def owner():
+        gen = api._event_stream(db_path, poll_seconds=0.01, sends_snapshot=snapshot)
+        try:
+            await _next_frame(gen)  # tasks
+            first = await _next_frame(gen)
+            send()
+            return first, await _next_frame(gen)
+        finally:
+            await gen.aclose()
+
+    async def tester():
+        gen = api._event_stream(db_path, poll_seconds=0.01)
+        try:
+            await _next_frame(gen)  # tasks
+            send()
+            frames = [await _next_frame(gen) for _ in range(3)]
+            assert all("event: sends" not in f for f in frames)
+        finally:
+            await gen.aclose()
+
+    first, second = asyncio.run(owner())
+    assert first.startswith("event: sends\n")
+    assert second.startswith("event: sends\n")
+    assert json.loads(second.split("data: ", 1)[1])["token"] == "1"
+    asyncio.run(tester())

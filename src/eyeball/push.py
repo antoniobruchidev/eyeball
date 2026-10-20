@@ -28,6 +28,7 @@ _TITLES = {
     "permission": "Permission asked from {project}",
     "device": "Device waiting at {project}",
     "message": "Message from {project}",
+    "file": "File from {project}",
 }
 
 

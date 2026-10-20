@@ -227,3 +227,49 @@ def test_a_malformed_token_is_400(eyeball_dir, bad):
         r = client.request("DELETE", "/api/push/tokens", headers=DASHBOARD, json={"token": bad})
         assert r.status_code == 400
     assert _stored_tokens(eyeball_dir) == []
+
+
+def _send(eyeball_dir):
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        store.add_file_item(conn, path="a.txt", checkout="/x", reason=None,
+                            is_dir=False, session_id=None)
+    finally:
+        conn.close()
+
+
+def test_send_buzzes_when_on(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    store.init_db(config.db_path(eyeball_dir))
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        _send(eyeball_dir)
+        client.app.state.watch_sends_once()
+        client.app.state.watch_sends_once()
+    assert pusher.kinds == ["file"]
+
+
+def test_send_kept_but_silent_when_buzz_off(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    store.init_db(config.db_path(eyeball_dir))
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        config.save(eyeball_dir, {"buzz": False})
+        _send(eyeball_dir)
+        client.app.state.watch_sends_once()
+        assert pusher.kinds == []
+        items = client.get("/api/inbox", headers=DASHBOARD).json()["items"]
+    assert any(i["kind"] == "file" for i in items)
+
+
+def test_existing_rows_do_not_buzz_on_start(tmp_path):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir()
+    store.init_db(config.db_path(eyeball_dir))
+    _send(eyeball_dir)
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        client.app.state.watch_sends_once()
+    assert pusher.kinds == []
