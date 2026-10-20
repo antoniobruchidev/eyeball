@@ -69,3 +69,53 @@ export interface RoomPage {
   unread: number;
   cleared_through: number;
 }
+
+/** The file shapes the server returns; mirrors web/src/types.ts. */
+export type FileCategory =
+  | 'python' | 'ts' | 'js' | 'css' | 'html' | 'markdown' | 'config'
+  | 'image' | 'audio' | 'video' | 'lock' | 'other';
+
+export interface TreeFile {
+  path: string;
+  size: number;
+  category: FileCategory;
+  test: boolean;
+  summary: string | null;
+  stale: boolean;
+}
+
+export interface FileTree {
+  branch: string;
+  commit: string;
+  manifest: boolean;
+  files: TreeFile[];
+}
+
+export interface FileContent {
+  path: string;
+  checkout: string;
+  branch: string;
+  commit: string;
+  category: FileCategory;
+  test: boolean;
+  kind: 'text' | 'image' | 'audio' | 'video' | 'binary';
+  size: number;
+  text: string | null;
+  lines: number | null;
+  truncated: boolean;
+}
+
+export interface TaskFile {
+  path: string;
+  declared: boolean;
+  openable: boolean;
+  reason: string | null;
+  category: FileCategory;
+  test: boolean;
+}
+
+export interface TaskFiles {
+  checkout: string;
+  anchored: boolean;
+  files: TaskFile[];
+}

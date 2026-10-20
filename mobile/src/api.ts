@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import type { Declaration } from './groups';
-import type { Connection, Counts, Role, RoomPage, Task, Verdict } from './types';
+import type { Connection, Counts, FileContent, FileTree, Role, RoomPage, Task, TaskFiles, Verdict } from './types';
 
 export const TIMEOUT_MS = 5000;
 
@@ -443,11 +443,16 @@ export interface Reply {
 /** Something Claude left for the owner: a finished reply, or a permission prompt waiting in a session. */
 export interface InboxItem {
   id: string;
-  kind: 'reply' | 'permission';
+  kind: 'reply' | 'permission' | 'file';
   session_id: string;
   created_at: string;
   first_line: string;
   message: string | null;
+  /** A file Claude sent: its repo path, the checkout it lives in, and why it was sent. */
+  path: string | null;
+  checkout: string | null;
+  reason: string | null;
+  is_dir: boolean;
 }
 
 export interface InboxItemDetail extends InboxItem {
@@ -569,6 +574,33 @@ export async function sendRoomVoice(conn: Connection, clip: Blob, durationMs: nu
 export function roomAudioSource(conn: Connection, id: number): { uri: string; headers: Record<string, string> } {
   return {
     uri: `${baseUrl(conn)}/api/room/messages/${id}/audio`,
+    headers: { cookie: cookieFor(conn), 'x-eyeball-dashboard': '1' },
+  };
+}
+
+/** The git-tracked files of the repo, read-only (owner only). */
+export async function fetchFileTree(conn: Connection): Promise<FileTree> {
+  return parse<FileTree>(await send(conn, '/api/files/tree', { headers: apiHeaders(conn, false) }));
+}
+
+export async function fetchFile(conn: Connection, path: string, checkout?: string): Promise<FileContent> {
+  return parse<FileContent>(await send(conn, fileQuery('/api/files/content', path, checkout), { headers: apiHeaders(conn, false) }));
+}
+
+export async function fetchTaskFiles(conn: Connection, id: number): Promise<TaskFiles> {
+  return parse<TaskFiles>(await send(conn, `/api/tasks/${id}/files`, { headers: apiHeaders(conn, false) }));
+}
+
+function fileQuery(route: string, path: string, checkout?: string): string {
+  let url = `${route}?path=${encodeURIComponent(path)}`;
+  if (checkout) url += `&checkout=${encodeURIComponent(checkout)}`;
+  return url;
+}
+
+/** What an image, audio or video player needs to fetch a file's bytes: the player sends these headers itself, so they are the ones `send` sets by hand. */
+export function rawFileSource(conn: Connection, path: string, checkout?: string): { uri: string; headers: Record<string, string> } {
+  return {
+    uri: `${baseUrl(conn)}${fileQuery('/api/files/raw', path, checkout)}`,
     headers: { cookie: cookieFor(conn), 'x-eyeball-dashboard': '1' },
   };
 }

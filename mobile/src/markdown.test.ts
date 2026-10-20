@@ -1,4 +1,4 @@
-import { parseInstructions } from './markdown'
+import { parseDocument, parseInstructions } from './markdown'
 
 describe('parseInstructions', () => {
   it('turns numbered steps with bold and code into a list', () => {
@@ -59,12 +59,42 @@ describe('parseInstructions', () => {
 
   it('turns a heading into a heading block and keeps emphasis', () => {
     expect(parseInstructions('## Steps\n*then* look')).toEqual([
-      { t: 'h', c: [{ t: 'text', v: 'Steps' }] },
+      { t: 'h', level: 2, c: [{ t: 'text', v: 'Steps' }] },
       { t: 'p', c: [{ t: 'em', c: [{ t: 'text', v: 'then' }] }, { t: 'text', v: ' look' }] },
     ])
   })
 
   it('returns nothing for empty text', () => {
     expect(parseInstructions('')).toEqual([])
+  })
+})
+
+describe('parseDocument', () => {
+  it('parses a GFM table into a header row and body rows', () => {
+    expect(parseDocument('| a | **b** |\n|---|---|\n| 1 | 2 |')).toEqual([
+      {
+        t: 'table',
+        head: [[{ t: 'text', v: 'a' }], [{ t: 'strong', c: [{ t: 'text', v: 'b' }] }]],
+        rows: [[[{ t: 'text', v: '1' }], [{ t: 'text', v: '2' }]]],
+      },
+    ])
+  })
+
+  it('keeps tables inside lists and the blocks around them', () => {
+    const blocks = parseDocument('# Title\n\n- | a |\n  |---|\n  | 1 |\n\ntext')
+    expect(blocks.map((b) => b.t)).toEqual(['h', 'ul', 'p'])
+    const list = blocks[1] as Extract<(typeof blocks)[number], { t: 'ul' | 'ol' }>
+    expect(list.items[0][0].t).toBe('table')
+  })
+
+  it('keeps raw HTML as literal text', () => {
+    expect(parseDocument('<script>x</script>')).toEqual([
+      { t: 'p', c: [{ t: 'text', v: '<script>x</script>' }] },
+    ])
+  })
+
+  it('matches parseInstructions on text without tables', () => {
+    const text = '# H\n\n1. one\n2. `two`\n\n> quote\n\n```\ncode\n```\n\n---'
+    expect(parseDocument(text)).toEqual(parseInstructions(text))
   })
 })

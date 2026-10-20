@@ -17,15 +17,19 @@ export type Inline =
   | { t: 'link'; href: string; c: Inline[] }
 
 export type Block =
-  | { t: 'p' | 'h'; c: Inline[] }
+  | { t: 'p'; c: Inline[] }
+  | { t: 'h'; level: number; c: Inline[] }
   | { t: 'ul' | 'ol'; start: number; items: Block[][] }
   | { t: 'quote'; c: Block[] }
   | { t: 'code'; v: string }
   | { t: 'hr' }
+  | { t: 'table'; head: Inline[][]; rows: Inline[][][] }
 
-// CommonMark has no tables or strikethrough to worry about. Single newlines
+// CommonMark has no strikethrough to worry about. Single newlines
 // stay line breaks, so tasks written before markdown read as they did.
 const md = new MarkdownIt('commonmark', { html: false, linkify: false, breaks: true })
+// Documents (files the owner reads) also get GFM tables.
+const docMd = new MarkdownIt('commonmark', { html: false, linkify: false, breaks: true }).enable('table')
 
 const SAFE_LINK = /^https?:\/\//i
 
@@ -70,6 +74,15 @@ function inline(tokens: Token[]): Inline[] {
 }
 
 export function parseInstructions(text: string): Block[] {
+  return blocksOf(md, text)
+}
+
+/** A repo document: the same blocks as the instructions, plus tables. */
+export function parseDocument(text: string): Block[] {
+  return blocksOf(docMd, text)
+}
+
+function blocksOf(parser: MarkdownIt, text: string): Block[] {
   const root: Block[] = []
   // Where blocks go: the root, a list item, or a quote. A list frame holds
   // the list whose items the next list_item_open appends to.
@@ -79,14 +92,35 @@ export function parseInstructions(text: string): Block[] {
     const frame = stack[stack.length - 1]
     return 'blocks' in frame ? frame.blocks : root
   }
-  let heading = false
-  for (const tok of md.parse(text, {})) {
+  let heading = 0
+  // Inside a table: the block, the row being filled, and the cell's inline.
+  let table: Extract<Block, { t: 'table' }> | null = null
+  let row: Inline[][] | null = null
+  let inHead = false
+  for (const tok of parser.parse(text, {})) {
     switch (tok.type) {
-      case 'heading_open': heading = true; break
+      case 'heading_open': heading = Number(tok.tag.slice(1)) || 1; break
       case 'inline':
-        blocks().push({ t: heading ? 'h' : 'p', c: inline(tok.children ?? []) })
-        heading = false
+        if (row) row.push(inline(tok.children ?? []))
+        else if (heading) blocks().push({ t: 'h', level: heading, c: inline(tok.children ?? []) })
+        else blocks().push({ t: 'p', c: inline(tok.children ?? []) })
+        heading = 0
         break
+      case 'table_open':
+        table = { t: 'table', head: [], rows: [] }
+        blocks().push(table)
+        break
+      case 'thead_open': inHead = true; break
+      case 'thead_close': inHead = false; break
+      case 'tr_open': row = []; break
+      case 'tr_close':
+        if (table && row) {
+          if (inHead) table.head = row
+          else table.rows.push(row)
+        }
+        row = null
+        break
+      case 'table_close': table = null; break
       case 'bullet_list_open':
       case 'ordered_list_open': {
         const list: Extract<Block, { t: 'ul' | 'ol' }> = {

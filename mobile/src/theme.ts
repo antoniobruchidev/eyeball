@@ -28,6 +28,19 @@ const dark: Colors = {
   onAccent: '#ffffff',
 };
 
+/** File-type dot colours, the web --ft-* tokens; the same in both schemes. */
+export const FILE_COLORS = {
+  python: '#6fa8dc',
+  ts: '#4fc1c9',
+  js: '#e3c565',
+  css: '#d987b5',
+  html: '#e08a4f',
+  markdown: '#9cc58a',
+  config: '#b48ead',
+  media: '#e06c9f',
+  other: '#6b6b76',
+} as const;
+
 export function useColors(): Colors {
   return useColorScheme() === 'dark' ? dark : light;
 }

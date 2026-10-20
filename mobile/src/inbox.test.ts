@@ -18,6 +18,7 @@ const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const server = (id: string): Server => ({ id, project: id, conn: { ...conn, host: id } });
 const item = (id: string, kind: 'reply' | 'permission', created_at: string): InboxItem => ({
   id, kind, session_id: 's1', created_at, first_line: id, message: kind === 'permission' ? 'allow?' : null,
+  path: null, checkout: null, reason: null, is_dir: false,
 });
 
 describe('groupInbox', () => {

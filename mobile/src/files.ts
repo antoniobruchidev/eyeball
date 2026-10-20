@@ -1,0 +1,95 @@
+/** Mirrors web/src/lib/files.ts — keep the two in step. */
+import type { FileCategory, TreeFile } from './types'
+
+export const CATEGORY_LABEL: Record<FileCategory, string> = {
+  python: 'Python',
+  ts: 'TypeScript',
+  js: 'JavaScript',
+  css: 'CSS',
+  html: 'HTML',
+  markdown: 'Markdown',
+  config: 'Config',
+  image: 'Image',
+  audio: 'Audio',
+  video: 'Video',
+  lock: 'Lockfile',
+  other: 'Other',
+}
+
+export type TreeNode =
+  | { name: string; path: string; dir: true; children: TreeNode[] }
+  | { name: string; path: string; dir: false; file: TreeFile }
+
+/** Directories first, then files, each alphabetical. */
+function order(a: TreeNode, b: TreeNode): number {
+  if (a.dir !== b.dir) return a.dir ? -1 : 1
+  return a.name.localeCompare(b.name)
+}
+
+export function buildTree(files: TreeFile[]): TreeNode[] {
+  const root: TreeNode[] = []
+  for (const file of files) {
+    const parts = file.path.split('/')
+    let level = root
+    parts.forEach((name, i) => {
+      const path = parts.slice(0, i + 1).join('/')
+      if (i === parts.length - 1) {
+        level.push({ name, path, dir: false, file })
+        return
+      }
+      let dir = level.find((n) => n.dir && n.name === name)
+      if (!dir) {
+        dir = { name, path, dir: true, children: [] }
+        level.push(dir)
+      }
+      if (dir.dir) level = dir.children
+    })
+  }
+  const sort = (nodes: TreeNode[]) => {
+    nodes.sort(order)
+    for (const n of nodes) if (n.dir) sort(n.children)
+  }
+  sort(root)
+  return root
+}
+
+/** Keeps the files whose name or summary contains every word of the query
+ * (case-insensitive), with the directories above them. */
+export function filterTree(nodes: TreeNode[], query: string): TreeNode[] {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) return nodes
+  const keep = (list: TreeNode[]): TreeNode[] => {
+    const out: TreeNode[] = []
+    for (const n of list) {
+      if (n.dir) {
+        const children = keep(n.children)
+        if (children.length) out.push({ ...n, children })
+      } else {
+        const hay = `${n.name} ${n.file.summary ?? ''}`.toLowerCase()
+        if (terms.every((t) => hay.includes(t))) out.push(n)
+      }
+    }
+    return out
+  }
+  return keep(nodes)
+}
+
+const LANGUAGES: Record<string, string> = {
+  py: 'python',
+  ts: 'typescript', tsx: 'typescript',
+  js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  css: 'css',
+  html: 'xml', htm: 'xml', xml: 'xml', svg: 'xml',
+  json: 'json',
+  yaml: 'yaml', yml: 'yaml',
+  toml: 'ini', ini: 'ini', cfg: 'ini',
+  sh: 'bash', bash: 'bash',
+}
+
+/** The highlighter language for a file path, or null for plain text. */
+export function languageOf(path: string): string | null {
+  const name = path.split('/').pop() ?? ''
+  const dot = name.lastIndexOf('.')
+  if (dot < 0) return null
+  return LANGUAGES[name.slice(dot + 1).toLowerCase()] ?? null
+}
