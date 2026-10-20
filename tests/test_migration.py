@@ -88,6 +88,7 @@ def test_migration_preserves_every_existing_row_byte_for_byte(tmp_path):
     assert after.pop("duties") is None
     assert after.pop("kind") == "check"
     assert after.pop("shared_at") is None
+    assert after.pop("commit_anchored") == 0
     assert after == original
 
 
@@ -237,5 +238,46 @@ def test_v12_db_migrates_to_13_with_muted_programs(tmp_path):
     conn = store.connect(db)
     tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "muted_programs" in tables
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION == 13
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == store._SCHEMA_VERSION == 14
+    conn.close()
+
+
+def test_v13_to_v14_keeps_inbox_and_marks_old_tasks_unanchored(tmp_path):
+    db = tmp_path / "db.sqlite"
+    store.init_db(db)
+    raw = sqlite3.connect(str(db))
+    raw.execute("DROP TABLE inbox")
+    raw.execute(
+        "CREATE TABLE inbox (id TEXT PRIMARY KEY,"
+        " kind TEXT NOT NULL CHECK(kind IN ('reply','permission')),"
+        " session_id TEXT NOT NULL, created_at TEXT NOT NULL, markdown TEXT,"
+        " segments TEXT, message TEXT, dismissed_at TEXT)"
+    )
+    raw.execute(
+        "INSERT INTO inbox (id, kind, session_id, created_at, markdown, segments)"
+        " VALUES ('r_1', 'reply', 's1', '2026-10-01T00:00:00+00:00', 'Hi', '[]')"
+    )
+    raw.execute(
+        "INSERT INTO inbox (id, kind, session_id, created_at, message)"
+        " VALUES ('p_1', 'permission', 's1', '2026-10-01T00:00:01+00:00', 'Allow?')"
+    )
+    raw.execute("ALTER TABLE tasks DROP COLUMN commit_anchored")
+    raw.execute(
+        "INSERT INTO tasks (title, path, what_to_check, status, created_at, updated_at)"
+        " VALUES ('old', '/p', 'w', 'pending', 'x', 'x')"
+    )
+    raw.execute("PRAGMA user_version = 13")
+    raw.commit()
+    raw.close()
+
+    store.init_db(db)
+    conn = store.connect(db)
+    assert {i["id"] for i in store.list_inbox(conn)} == {"r_1", "p_1"}
+    assert store.get_inbox_item(conn, "r_1")["markdown"] == "Hi"
+    assert store.get_task(conn, 1)["commit_anchored"] is False
+    file_item = store.add_file_item(
+        conn, path="a", checkout="/r", reason=None, is_dir=False, session_id=None
+    )
+    assert file_item["kind"] == "file"
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
     conn.close()

@@ -10,6 +10,7 @@ def test_init_db_creates_tasks_table(db_path):
         "feature", "priority", "branch", "commit_sha", "files",
         "created_at", "updated_at", "resolved_at", "verdict_preview_id",
         "verdict_by", "role", "paid", "kind", "shared_at", "tier", "duties",
+        "commit_anchored",
     }
     c.close()
 

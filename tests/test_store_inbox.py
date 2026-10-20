@@ -69,7 +69,10 @@ def test_list_inbox_rows_carry_first_line(conn):
     rows = {i["kind"]: i for i in store.list_inbox(conn)}
     assert rows["reply"]["first_line"] == "Done" and rows["reply"]["message"] is None
     assert rows["permission"]["message"] == "Allow?"
-    assert set(rows["reply"]) == {"id", "kind", "session_id", "created_at", "first_line", "message"}
+    assert set(rows["reply"]) == {
+        "id", "kind", "session_id", "created_at", "first_line", "message",
+        "path", "checkout", "reason", "is_dir",
+    }
 
 
 def _age_dismissal(conn, item_id, days):
@@ -98,3 +101,62 @@ def test_an_insert_deletes_rows_dismissed_over_a_week_ago(conn, add):
     add(conn)
     ids = _ids_in_table(conn)
     assert "r_00000001" not in ids and "r_00000002" in ids
+
+
+def _file(conn, n=0, **kw):
+    args = dict(path=f"docs/x{n}.md", checkout="/r", reason="the spec", is_dir=False, session_id=None)
+    args.update(kw)
+    return store.add_file_item(conn, **args)
+
+
+def test_add_file_item_roundtrip(conn):
+    item = store.add_file_item(
+        conn, path="docs/x.md", checkout="/r", reason="the spec", is_dir=False, session_id=None
+    )
+    assert item["id"].startswith("f_")
+    assert item["kind"] == "file"
+    assert item["first_line"] == "the spec"
+    assert item["session_id"] is None
+    assert (item["path"], item["checkout"], item["reason"], item["is_dir"]) == (
+        "docs/x.md", "/r", "the spec", False,
+    )
+    assert [i["id"] for i in store.list_inbox(conn)] == [item["id"]]
+
+
+def test_file_item_without_reason_falls_back_to_path(conn):
+    item = _file(conn, reason=None, is_dir=True)
+    assert item["first_line"] == "docs/x0.md"
+    assert item["is_dir"] is True
+
+
+def test_other_kinds_have_no_file_fields(conn):
+    _reply(conn, 1)
+    item = store.list_inbox(conn)[0]
+    assert item["path"] is None and item["checkout"] is None
+    assert item["reason"] is None and item["is_dir"] is False
+
+
+def test_file_items_trimmed_to_20(conn):
+    _reply(conn, 1)
+    for n in range(25):
+        _file(conn, n)
+    items = store.list_inbox(conn)
+    assert len([i for i in items if i["kind"] == "file"]) == 20
+    assert len([i for i in items if i["kind"] == "reply"]) == 1
+
+
+def test_file_items_after(conn):
+    _file(conn, 0)
+    rowid = store.latest_file_rowid(conn)
+    assert rowid > 0
+    a, b = _file(conn, 1), _file(conn, 2)
+    assert [i["id"] for i in store.file_items_after(conn, rowid)] == [a["id"], b["id"]]
+
+
+def test_latest_file_rowid_is_zero_when_none(conn):
+    assert store.latest_file_rowid(conn) == 0
+
+
+def test_new_task_is_anchored(conn):
+    t = store.create_task(conn, title="t", path="/p", what_to_check="w")
+    assert t["commit_anchored"] is True

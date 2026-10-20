@@ -48,7 +48,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_feature ON tasks(feature);
 """
 
-_SCHEMA_VERSION = 13
+_SCHEMA_VERSION = 14
 
 # Remote devices (v9). secret_hash is sha256 hex of the device secret; the
 # secret itself is never stored. The migration also adds
@@ -149,13 +149,17 @@ CREATE INDEX IF NOT EXISTS idx_screenings_batch ON screenings(batch_id);
 _INBOX_TABLES = """
 CREATE TABLE IF NOT EXISTS inbox (
   id           TEXT PRIMARY KEY,
-  kind         TEXT NOT NULL CHECK(kind IN ('reply','permission')),
-  session_id   TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK(kind IN ('reply','permission','file')),
+  session_id   TEXT,
   created_at   TEXT NOT NULL,
   markdown     TEXT,
   segments     TEXT,
   message      TEXT,
-  dismissed_at TEXT
+  dismissed_at TEXT,
+  path         TEXT,
+  checkout     TEXT,
+  reason       TEXT,
+  is_dir       INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS push_tokens (
   token      TEXT PRIMARY KEY,
@@ -164,6 +168,7 @@ CREATE TABLE IF NOT EXISTS push_tokens (
 """
 
 INBOX_REPLIES_KEPT = 20
+INBOX_FILES_KEPT = 20
 
 
 def _now() -> str:
@@ -321,6 +326,30 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 )
         if version < 13:
             conn.execute(_MUTED_TABLE)
+        if version < 14:
+            # File sends (v14): inbox gains the 'file' kind and a nullable
+            # session_id, which SQLite cannot alter in place, so the table
+            # is rebuilt. A database from before v8 already got the new
+            # shape from _INBOX_TABLES above and is left alone.
+            inbox_columns = {r["name"] for r in conn.execute("PRAGMA table_info(inbox)")}
+            if "path" not in inbox_columns:
+                conn.execute(_INBOX_TABLES.split(";")[0].replace(
+                    "CREATE TABLE IF NOT EXISTS inbox (", "CREATE TABLE inbox_new ("))
+                conn.execute(
+                    "INSERT INTO inbox_new (id, kind, session_id, created_at, markdown,"
+                    " segments, message, dismissed_at) "
+                    "SELECT id, kind, session_id, created_at, markdown, segments,"
+                    " message, dismissed_at FROM inbox"
+                )
+                conn.execute("DROP TABLE inbox")
+                conn.execute("ALTER TABLE inbox_new RENAME TO inbox")
+            # Tasks filed before this change did not record whether their
+            # commit was anchored, so they stay 0.
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+            if "commit_anchored" not in columns:
+                conn.execute(
+                    "ALTER TABLE tasks ADD COLUMN commit_anchored INTEGER NOT NULL DEFAULT 0"
+                )
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
     except BaseException:
         conn.rollback()
@@ -334,6 +363,7 @@ def _row_to_task(row: sqlite3.Row) -> dict:
     task["duties"] = json.loads(task["duties"]) if task.get("duties") else None
     task["paid"] = task.get("tier") == "paid"
     task["shared"] = task.get("shared_at") is not None
+    task["commit_anchored"] = bool(task.get("commit_anchored"))
     # A short-lived schema v4 added screener_instructions; the field was
     # retracted, but databases stamped 4 keep the column. Dropped here so
     # both shapes serve identical rows.
@@ -440,8 +470,8 @@ def create_task(
             """
             INSERT INTO tasks (title, path, what_to_check, status, feature, priority,
                                branch, commit_sha, files, created_at, updated_at,
-                               role, tier, duties, kind)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               role, tier, duties, kind, commit_anchored)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
             """,
             (
                 title, path, what_to_check, PENDING, feature, priority,
@@ -1288,14 +1318,56 @@ def add_permission_item(conn: sqlite3.Connection, session_id: str, message: str)
     return get_inbox_item(conn, item_id)
 
 
+def add_file_item(
+    conn: sqlite3.Connection,
+    *,
+    path: str,
+    checkout: str,
+    reason: str | None,
+    is_dir: bool,
+    session_id: str | None,
+) -> dict:
+    item_id = f"f_{secrets.token_hex(4)}"
+    with _writing(conn):
+        _forget_old_dismissals(conn)
+        conn.execute(
+            "INSERT INTO inbox (id, kind, session_id, created_at, path, checkout, reason, is_dir) "
+            "VALUES (?, 'file', ?, ?, ?, ?, ?, ?)",
+            (item_id, session_id, _now(), path, checkout, reason, int(is_dir)),
+        )
+        conn.execute(
+            "DELETE FROM inbox WHERE kind = 'file' AND dismissed_at IS NULL AND id NOT IN ("
+            "SELECT id FROM inbox WHERE kind = 'file' AND dismissed_at IS NULL "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+            (INBOX_FILES_KEPT,),
+        )
+    return get_inbox_item(conn, item_id)
+
+
+def latest_file_rowid(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT coalesce(max(rowid), 0) FROM inbox WHERE kind = 'file'").fetchone()[0]
+
+
+def file_items_after(conn: sqlite3.Connection, rowid: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM inbox WHERE kind = 'file' AND rowid > ? ORDER BY rowid", (rowid,)
+    ).fetchall()
+    return [_inbox_summary(r) for r in rows]
+
+
 def _inbox_summary(row: sqlite3.Row) -> dict:
+    is_file = row["kind"] == "file"
     return {
         "id": row["id"],
         "kind": row["kind"],
         "session_id": row["session_id"],
         "created_at": row["created_at"],
-        "first_line": first_line(row["markdown"] or ""),
+        "first_line": (row["reason"] or row["path"]) if is_file else first_line(row["markdown"] or ""),
         "message": row["message"],
+        "path": row["path"],
+        "checkout": row["checkout"],
+        "reason": row["reason"],
+        "is_dir": bool(row["is_dir"]),
     }
 
 
