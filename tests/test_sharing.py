@@ -270,3 +270,33 @@ def test_events_route_passes_shared_only_by_role(eyeball_dir, monkeypatch):
         seen.clear()
         _client(app, token).get("/api/events")
         assert seen["shared_only"] is expected, token
+
+
+_SOURCE_KEYS = {"files", "commit_sha", "branch", "commit_anchored"}
+
+
+def test_tester_task_has_no_files_or_commit(eyeball_dir, conn, ids):
+    tid = store.create_task(conn, title="f", path="/f", what_to_check="w", html=HTML,
+                            files=["a.py"], branch="main", commit_sha="a" * 40)["id"]
+    store.set_shared(conn, [tid], True)
+    for token in ("tester-tok", "probe-tok"):
+        c = _dashboard(eyeball_dir, token)
+        task = next(t for t in c.get("/api/tasks").json()["tasks"] if t["id"] == tid)
+        assert not _SOURCE_KEYS & task.keys()
+    owner = _dashboard(eyeball_dir, "owner-tok")
+    task = next(t for t in owner.get("/api/tasks").json()["tasks"] if t["id"] == tid)
+    assert task["files"] == ["a.py"] and task["commit_sha"] == "a" * 40
+    assert task["branch"] == "main"
+    for token in ("tester-tok", "probe-tok"):
+        c = _dashboard(eyeball_dir, token)
+        verdict = c.post(f"/api/tasks/{tid}/verdict", json={"verdict": "pass"}).json()
+        assert not _SOURCE_KEYS & verdict.keys()
+
+
+@pytest.mark.parametrize("token", ["tester-tok", "probe-tok"])
+def test_tester_file_prefix_refused(eyeball_dir, ids, token):
+    r = _dashboard(eyeball_dir, token).get("/api/tasks", params={"file_prefix": "src"})
+    assert r.status_code == 403
+    assert r.json()["detail"] == "filtering by file is for the owner only"
+    owner = _dashboard(eyeball_dir, "owner-tok")
+    assert owner.get("/api/tasks", params={"file_prefix": "src"}).status_code == 200

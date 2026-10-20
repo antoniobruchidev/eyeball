@@ -31,11 +31,11 @@ export function TaskPane({ src, task }: Props) {
       </a>
       <code className="task-url">{src}</code>
 
-      {task.files.length > 0 && (
+      {(task.files ?? []).length > 0 && (
         <div className="task-meta">
           <p className="task-meta-label">files</p>
           <ul>
-            {task.files.map(file => (
+            {(task.files ?? []).map(file => (
               <li key={file}><code>{file}</code></li>
             ))}
           </ul>

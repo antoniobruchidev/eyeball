@@ -160,3 +160,74 @@ def test_raw_html_is_inert(client, git_repo, run_git):
     assert r.headers["content-type"].startswith("text/plain")
     assert r.headers["content-security-policy"] == "sandbox"
     assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def _task_in_new_commit(eyeball_dir, git_repo, run_git, files):
+    (git_repo / "b.py").write_text("b = 1\n")
+    (git_repo / "a.py").write_text("print(3)\n")
+    run_git(git_repo, "add", "-A")
+    run_git(git_repo, "commit", "-m", "work")
+    branch = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=git_repo,
+                            check=True, capture_output=True, text=True).stdout.strip()
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        return store.create_task(conn, title="t", path="/t", what_to_check="w", files=files,
+                                 branch=branch, commit_sha=_head(git_repo))["id"]
+    finally:
+        conn.close()
+
+
+def _sql(eyeball_dir, sql, *args):
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        conn.execute(sql, args)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_task_files_declared_and_undeclared(client, eyeball_dir, git_repo, run_git):
+    tid = _task_in_new_commit(eyeball_dir, git_repo, run_git, ["a.py", "gone.py"])
+    body = client.get(f"/api/tasks/{tid}/files").json()
+    assert body["anchored"] is True
+    assert body["checkout"] == str(git_repo)
+    rows = {r["path"]: r for r in body["files"]}
+    assert [r["path"] for r in body["files"]][:2] == ["a.py", "gone.py"]
+    assert rows["a.py"]["declared"] and rows["a.py"]["openable"] and rows["a.py"]["reason"] is None
+    assert rows["a.py"]["test"] is False
+    assert rows["gone.py"]["declared"] and not rows["gone.py"]["openable"]
+    assert rows["gone.py"]["reason"] == "not a file git tracks here"
+    assert rows["b.py"]["declared"] is False and rows["b.py"]["openable"] is True
+
+
+def test_undeclared_files_never_list_a_secret(client, eyeball_dir, git_repo, run_git):
+    (git_repo / "prod.env").write_text("K=1\n")
+    (git_repo / "keys" / "id_rsa").write_text("k\n")
+    (git_repo / "pem").mkdir()
+    (git_repo / "pem" / "server.pem").write_text("k\n")
+    run_git(git_repo, "add", "-f", "-A")
+    tid = _task_in_new_commit(eyeball_dir, git_repo, run_git, ["a.py"])
+    paths = [r["path"] for r in client.get(f"/api/tasks/{tid}/files").json()["files"]]
+    assert "b.py" in paths
+    assert not any("id_rsa" in p or p.endswith(".pem") for p in paths)
+
+
+def test_unanchored_task_lists_only_declared(client, eyeball_dir, git_repo, run_git):
+    tid = _task_in_new_commit(eyeball_dir, git_repo, run_git, ["a.py"])
+    _sql(eyeball_dir, "UPDATE tasks SET commit_anchored = 0 WHERE id = ?", tid)
+    body = client.get(f"/api/tasks/{tid}/files").json()
+    assert body["anchored"] is False
+    assert [r["path"] for r in body["files"]] == ["a.py"]
+
+
+def test_task_files_unknown_task_and_missing_commit(client, eyeball_dir, git_repo, run_git):
+    assert client.get("/api/tasks/999/files").status_code == 404
+    tid = _task_in_new_commit(eyeball_dir, git_repo, run_git, ["a.py"])
+    _sql(eyeball_dir, "UPDATE tasks SET commit_sha = ? WHERE id = ?", "0" * 40, tid)
+    body = client.get(f"/api/tasks/{tid}/files").json()
+    assert [r["path"] for r in body["files"]] == ["a.py"]
+
+
+@pytest.mark.parametrize("token", ["tester-tok", "probe-tok"])
+def test_task_files_refused_for_tester(eyeball_dir, token):
+    assert _dashboard(eyeball_dir, token).get("/api/tasks/1/files").status_code == 403

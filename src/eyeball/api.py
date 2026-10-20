@@ -606,6 +606,25 @@ def _tester_screener_batch(batch: dict | None, hidden=()) -> dict | None:
     }
 
 
+def _task_file_row(rel: str, declared: bool, openable: bool, reason: str | None) -> dict:
+    return {"path": rel, "declared": declared, "openable": openable, "reason": reason,
+            "category": files_mod.category(rel), "test": files_mod.is_test(rel)}
+
+
+def _commit_paths(checkout: Path, sha: str | None) -> list[str]:
+    """Paths the task's commit touched; empty when the commit is gone."""
+    if not sha or not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha):
+        return []
+    if files_mod._git(checkout, "cat-file", "-e", f"{sha}^{{commit}}") is None:
+        return []
+    out = files_mod._git(
+        checkout, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", sha
+    )
+    if out is None:
+        return []
+    return [p.decode("utf-8", "replace") for p in out.split(b"\0") if p]
+
+
 def create_app(
     eyeball_dir: Path,
     supervisor=None,
@@ -773,6 +792,14 @@ def create_app(
     def with_conn():
         return store.connect(db)
 
+    def _for_viewer(task: dict, request: Request) -> dict:
+        """Source code, file names and commits are for the owner and the
+        owner's devices: a restricted role gets the task without them."""
+        if not is_restricted(request):
+            return task
+        return {k: v for k, v in task.items()
+                if k not in ("files", "commit_sha", "branch", "commit_anchored")}
+
     def restricted_batch(request: Request, batch: dict | None) -> dict | None:
         """The reduced batch view, minus tasks the caller may not know exist."""
         if batch is None:
@@ -818,6 +845,8 @@ def create_app(
         *,
         request: Request,
     ):
+        if file_prefix and is_restricted(request):
+            raise PermissionDenied("filtering by file is for the owner only")
         seen = visibility(request)
         conn = with_conn()
         try:
@@ -838,7 +867,8 @@ def create_app(
             )
             for task in tasks:
                 task["screenings"] = grouped_screenings.get(task["id"], [])
-            return {"tasks": tasks, "counts": store.counts(conn, **seen)}
+            return {"tasks": [_for_viewer(t, request) for t in tasks],
+                    "counts": store.counts(conn, **seen)}
         finally:
             conn.close()
 
@@ -851,14 +881,14 @@ def create_app(
             # The dashboard and the mobile app are the human-facing surfaces;
             # which human is the token's role.
             store.require_visible(conn, task_id, **visibility(request))
-            return store.set_verdict(
+            return _for_viewer(store.set_verdict(
                 conn,
                 task_id,
                 body.verdict,
                 body.note,
                 actor=_VERDICT_ACTORS.get(remoteauth.role_of(request.scope), store.HUMAN),
                 preview_version=body.preview_version,
-            )
+            ), request)
         finally:
             conn.close()
 
@@ -1055,6 +1085,38 @@ def create_app(
             })
         branch, commit = files_mod.head(checkout)
         return {"branch": branch, "commit": commit, "manifest": notes is not None, "files": rows}
+
+    @app.get("/api/tasks/{task_id}/files", dependencies=[Depends(_from_the_dashboard)])
+    def get_task_files(task_id: int, request: Request):
+        _owner_only(request, "files")
+        conn = with_conn()
+        try:
+            task = store.get_task(conn, task_id)
+        finally:
+            conn.close()
+        checkout = files_mod.checkout_for_branch(eyeball_dir.parent, task["branch"])
+        declared = list(task["files"])
+        rows = []
+        for rel in declared:
+            try:
+                files_mod.resolve(checkout, rel)
+                openable, reason = True, None
+            except (NotFound, PermissionDenied) as exc:
+                openable, reason = False, str(exc)
+            rows.append(_task_file_row(rel, True, openable, reason))
+        anchored = bool(task["commit_anchored"])
+        if anchored:
+            for rel in _commit_paths(checkout, task["commit_sha"]):
+                # A secret's name is never listed, declared or not.
+                if rel in declared or files_mod.is_secret(rel):
+                    continue
+                try:
+                    files_mod.resolve(checkout, rel)
+                    openable, reason = True, None
+                except (NotFound, PermissionDenied) as exc:
+                    openable, reason = False, str(exc)
+                rows.append(_task_file_row(rel, False, openable, reason))
+        return {"checkout": str(checkout), "anchored": anchored, "files": rows}
 
     @app.get("/api/files/content", dependencies=[Depends(_from_the_dashboard)])
     def get_file_content(request: Request, path: str, checkout: str | None = None):

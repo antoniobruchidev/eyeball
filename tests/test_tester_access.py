@@ -49,6 +49,7 @@ TESTER_REFUSED = {
     ("GET", "/api/files/tree"),
     ("GET", "/api/files/content"),
     ("GET", "/api/files/raw"),
+    ("GET", "/api/tasks/{task_id}/files"),
     ("GET", "/api/devices"),
     ("POST", "/api/devices/{device_id}/allow"),
     ("POST", "/api/devices/{device_id}/deny"),
