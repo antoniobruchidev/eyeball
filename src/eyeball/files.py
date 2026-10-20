@@ -91,7 +91,9 @@ def checkout_for(repo_root: Path, wanted: str | None) -> Path:
         target = Path(wanted).resolve()
     except (OSError, RuntimeError, ValueError):
         raise NotFound("that checkout is gone") from None
-    if target not in checkouts(repo_root):
+    # The default checkout comes back from the tree route, and may be a
+    # subdirectory of the git toplevel when eyeball was installed there.
+    if target != _main(repo_root) and target not in checkouts(repo_root):
         raise NotFound("that checkout is gone")
     return target
 

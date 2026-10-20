@@ -108,6 +108,13 @@ def test_read_png_is_image_without_text(git_repo):
     assert r["text"] is None
 
 
+def test_default_checkout_round_trips_when_installed_below_toplevel(git_repo):
+    sub = git_repo / "app"
+    sub.mkdir()
+    main = files.checkout_for(sub, None)
+    assert files.checkout_for(sub, str(main)) == main
+
+
 def test_checkouts_and_worktree(git_repo, run_git, tmp_path):
     wt = tmp_path / "wt"
     run_git(git_repo, "worktree", "add", str(wt), "-b", "feat")
