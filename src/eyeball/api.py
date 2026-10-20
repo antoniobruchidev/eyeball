@@ -1064,7 +1064,10 @@ def create_app(
         branch, commit = files_mod.head(root)
         return {**info, "checkout": str(root), "branch": branch, "commit": commit}
 
-    @app.get("/api/files/raw", dependencies=[Depends(_from_the_dashboard)])
+    # No _from_the_dashboard: <img>/<audio>/<video> cannot send the header (same
+    # as the room audio route). The owner-role check below still applies, and a
+    # cross-origin page cannot read the response (no CORS).
+    @app.get("/api/files/raw")
     def get_file_raw(request: Request, path: str, checkout: str | None = None):
         _owner_only(request, "files")
         root = files_mod.checkout_for(eyeball_dir.parent, checkout)
@@ -1072,7 +1075,7 @@ def create_app(
         # FileResponse answers Range requests (206); nosniff is stamped app-wide.
         return FileResponse(
             target, media_type=files_mod.media_type(path),
-            headers={"cache-control": "no-store"},
+            headers={"cache-control": "no-store", "content-security-policy": "sandbox"},
         )
 
     @app.get("/api/inbox/{item_id}", dependencies=[Depends(_from_the_dashboard)])

@@ -130,3 +130,33 @@ def test_tester_and_probe_refused(eyeball_dir, token):
     c = _dashboard(eyeball_dir, token)
     for url in ("/api/files/tree", "/api/files/content?path=a.py", "/api/files/raw?path=a.py"):
         assert c.get(url).status_code == 403
+
+
+def _bare(eyeball_dir, token):
+    """A client without the dashboard header, as an <img> tag would be."""
+    c = TestClient(api.create_app(eyeball_dir, **TOKENS), base_url="http://localhost",
+                   follow_redirects=False)
+    c.cookies.set(remoteauth.COOKIE, token)
+    return c
+
+
+def test_raw_needs_no_dashboard_header_for_the_owner(eyeball_dir):
+    r = _bare(eyeball_dir, "owner-tok").get("/api/files/raw", params={"path": "pic.png"})
+    assert r.status_code == 200
+    assert r.content == b"\x89PNG\r\n\x1a\n\x00\x00"
+
+
+@pytest.mark.parametrize("token", ["tester-tok", "probe-tok"])
+def test_raw_still_refuses_restricted_roles_without_header(eyeball_dir, token):
+    assert _bare(eyeball_dir, token).get("/api/files/raw", params={"path": "a.py"}).status_code == 403
+
+
+def test_raw_html_is_inert(client, git_repo, run_git):
+    (git_repo / "p.html").write_text("<script>alert(1)</script>")
+    run_git(git_repo, "add", "p.html")
+    run_git(git_repo, "commit", "-m", "html")
+    r = client.get("/api/files/raw", params={"path": "p.html"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    assert r.headers["content-security-policy"] == "sandbox"
+    assert r.headers["x-content-type-options"] == "nosniff"
