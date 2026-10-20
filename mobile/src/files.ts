@@ -115,3 +115,26 @@ export function ancestorsOf(path: string): string[] {
 export function canSeeFiles(role: Role): boolean {
   return role === 'owner'
 }
+
+/** "branch @ abc1234" for a viewer's header. A detached HEAD has no branch;
+ * without a commit there is nothing after the branch. */
+export function headLabel(branch: string | null, commit: string | null): string {
+  const at = commit ? ` @ ${commit.slice(0, 7)}` : '';
+  return `${branch ?? 'detached'}${at}`;
+}
+
+/** The tree screen for a server, narrowed to `prefix`, opened down to `focus`, listing `checkout` (the main checkout when absent). */
+export function filesRoute(serverId: string, opts: { prefix?: string; focus?: string; checkout?: string | null } = {}): string {
+  let url = `/files?server=${encodeURIComponent(serverId)}`;
+  if (opts.prefix) url += `&prefix=${encodeURIComponent(opts.prefix)}`;
+  if (opts.focus) url += `&focus=${encodeURIComponent(opts.focus)}`;
+  if (opts.checkout) url += `&checkout=${encodeURIComponent(opts.checkout)}`;
+  return url;
+}
+
+/** One file's screen, read from `checkout` (the main checkout when absent). */
+export function fileRoute(serverId: string, path: string, checkout?: string | null): string {
+  let url = `/file?server=${encodeURIComponent(serverId)}&path=${encodeURIComponent(path)}`;
+  if (checkout) url += `&checkout=${encodeURIComponent(checkout)}`;
+  return url;
+}

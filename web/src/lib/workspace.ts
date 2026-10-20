@@ -32,14 +32,18 @@ export function filesAllowed(config: { role?: string } | null): boolean {
   return config?.role === 'owner'
 }
 
-/** Inbox ids of file sends not seen yet, oldest first. */
-export function unseenSends(items: InboxItem[], seen: number): InboxItem[] {
-  return items.filter(i => i.kind === 'file' && i.id > seen).sort((a, b) => a.id - b.id)
+/** File sends whose id is not in `seen`, oldest first. Ids are random text,
+ * so order comes from `created_at` (UTC ISO strings compare as times). */
+export function unseenSends(items: InboxItem[], seen: ReadonlySet<string>): InboxItem[] {
+  return items
+    .filter(i => i.kind === 'file' && !seen.has(i.id))
+    .sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0))
 }
 
-/** The newest file send's id, or 0: what was already there on load. */
-export function newestSend(items: InboxItem[]): number {
-  return items.reduce((m, i) => (i.kind === 'file' ? Math.max(m, i.id) : m), 0)
+/** The ids of the file sends in an inbox read: what has been seen. The
+ * inbox keeps at most 20 of them, so this stays small. */
+export function sendIds(items: InboxItem[]): Set<string> {
+  return new Set(items.filter(i => i.kind === 'file').map(i => i.id))
 }
 
 /** Something the human asked the note to do while the Verdict window may

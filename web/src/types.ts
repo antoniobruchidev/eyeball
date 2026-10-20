@@ -332,8 +332,11 @@ export interface TreeFile {
 }
 
 export interface FileTree {
-  branch: string
-  commit: string
+  /** The checkout listed, absolute: what a file opened from the tree is read from. */
+  checkout: string
+  /** Null on a detached HEAD. */
+  branch: string | null
+  commit: string | null
   manifest: boolean
   files: TreeFile[]
 }
@@ -341,8 +344,9 @@ export interface FileTree {
 export interface FileContent {
   path: string
   checkout: string
-  branch: string
-  commit: string
+  /** Null on a detached HEAD, or (commit) outside a repo. */
+  branch: string | null
+  commit: string | null
   category: FileCategory
   test: boolean
   kind: 'text' | 'image' | 'audio' | 'video' | 'binary'
@@ -369,7 +373,8 @@ export interface TaskFiles {
 
 /** One entry of the owner's inbox: something Claude sent that waits to be seen. */
 export interface InboxItem {
-  id: number
+  /** `r_…`, `p_…` or `f_…`: text, never ordered. */
+  id: string
   kind: 'reply' | 'permission' | 'file'
   session_id: string | null
   created_at: string

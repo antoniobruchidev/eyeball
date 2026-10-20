@@ -3,7 +3,7 @@ import { Stack, useRouter } from 'expo-router';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
-import { Dimensions } from 'react-native';
+import { AppState, Dimensions } from 'react-native';
 import { isPhone } from '@/layout';
 import { claimTap, opensOnArrival, quietForeground, routeForNotification } from '@/push';
 import { QueueProvider } from '@/QueueContext';
@@ -27,6 +27,8 @@ function NotificationTaps() {
     };
     // A sent file opens by itself when it arrives with the app in front; it was not shown as a banner.
     const arrived = (n: Notifications.Notification) => {
+      // Only in front: a notification received in the background is the tap's to open.
+      if (AppState.currentState !== 'active') return;
       const route = opensOnArrival(n.request.content.data, serversRef.current);
       if (route) router.push(route as never);
     };

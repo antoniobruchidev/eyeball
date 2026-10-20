@@ -92,3 +92,10 @@ export function languageOf(path: string): string | null {
   if (dot < 0) return null
   return LANGUAGES[name.slice(dot + 1).toLowerCase()] ?? null
 }
+
+/** "branch @ abc1234" for a viewer's header. A detached HEAD has no branch;
+ * without a commit there is nothing after the branch. */
+export function headLabel(branch: string | null, commit: string | null): string {
+  const at = commit ? ` @ ${commit.slice(0, 7)}` : ''
+  return `${branch ?? 'detached'}${at}`
+}

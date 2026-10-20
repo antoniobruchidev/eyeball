@@ -7,7 +7,7 @@ import { setAudioModeAsync } from 'expo-audio';
 import { fetchFile, rawFileSource } from '@/api';
 import { CodeView } from '@/CodeView';
 import { resolveTarget, type Target } from '@/fileTarget';
-import { CATEGORY_LABEL, languageOf } from '@/files';
+import { CATEGORY_LABEL, filesRoute, headLabel, languageOf } from '@/files';
 import { highlightLines, shouldHighlight } from '@/highlight';
 import { ageOf } from '@/inbox';
 import { Markdown } from '@/Markdown';
@@ -48,7 +48,7 @@ export default function FileScreen() {
       if (cancelled) return;
       if (t.isDir) {
         // A directory is for the tree to show.
-        router.replace(`/files?server=${encodeURIComponent(serverKey(server!))}&prefix=${encodeURIComponent(t.path)}` as never);
+        router.replace(filesRoute(serverKey(server!), { prefix: t.path, checkout: t.checkout }) as never);
         return;
       }
       setTarget(t);
@@ -78,12 +78,12 @@ export default function FileScreen() {
 function FileBody({ conn, serverId, target, file }: { conn: Connection; serverId: string; target: Target; file: FileContent }) {
   const colors = useColors();
   const meta = [
-    `${file.branch} @ ${file.commit.slice(0, 7)}`,
+    headLabel(file.branch, file.commit),
     file.lines !== null ? `${file.lines} lines · ${sizeLabel(file.size)}` : sizeLabel(file.size),
     CATEGORY_LABEL[file.category],
     'read-only',
   ];
-  const tree = `/files?server=${encodeURIComponent(serverId)}&focus=${encodeURIComponent(target.path)}`;
+  const tree = filesRoute(serverId, { focus: target.path, checkout: target.checkout });
   return (
     <View style={styles.fill}>
       {target.reason !== null || target.sentAt ? (

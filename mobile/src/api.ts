@@ -578,9 +578,10 @@ export function roomAudioSource(conn: Connection, id: number): { uri: string; he
   };
 }
 
-/** The git-tracked files of the repo, read-only (owner only). */
-export async function fetchFileTree(conn: Connection): Promise<FileTree> {
-  return parse<FileTree>(await send(conn, '/api/files/tree', { headers: apiHeaders(conn, false) }));
+/** The git-tracked files of the repo, read-only (owner only): of the main checkout, or of `checkout` (one of its worktrees). */
+export async function fetchFileTree(conn: Connection, checkout?: string): Promise<FileTree> {
+  const route = checkout ? `/api/files/tree?checkout=${encodeURIComponent(checkout)}` : '/api/files/tree';
+  return parse<FileTree>(await send(conn, route, { headers: apiHeaders(conn, false) }));
 }
 
 export async function fetchFile(conn: Connection, path: string, checkout?: string): Promise<FileContent> {

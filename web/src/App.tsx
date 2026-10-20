@@ -449,15 +449,22 @@ export default function App() {
   const commandsOn = commandsAllowed(config)
   const filesOn = filesAllowed(config)
   // A directory Claude sent narrows the Files window to it.
+  // ...and to the checkout it was sent from, cleared together with it.
   const [filesPrefix, setFilesPrefix] = useState<string | undefined>()
+  const [filesCheckout, setFilesCheckout] = useState<string | undefined>()
+  const clearFilesPrefix = useCallback(() => {
+    setFilesPrefix(undefined)
+    setFilesCheckout(undefined)
+  }, [])
   const filesOpen = windows.layout.open.includes('files')
   useEffect(() => {
-    if (!filesOpen) setFilesPrefix(undefined)
-  }, [filesOpen])
+    if (!filesOpen) clearFilesPrefix()
+  }, [filesOpen, clearFilesPrefix])
   sendsRef.current = useFileSends(filesOn, item => {
     if (!item.path) return
     if (item.is_dir) {
       setFilesPrefix(item.path)
+      setFilesCheckout(item.checkout ?? undefined)
       openWindow('files')
     } else {
       openWindow(viewId(item.checkout, item.path))
@@ -522,8 +529,9 @@ export default function App() {
         return (
           <FilesPanel
             prefix={filesPrefix}
-            onClearPrefix={() => setFilesPrefix(undefined)}
-            onOpen={path => openWindow(viewId(null, path))}
+            checkout={filesCheckout}
+            onClearPrefix={clearFilesPrefix}
+            onOpen={(path, checkout) => openWindow(viewId(checkout, path))}
           />
         )
       case 'queue':

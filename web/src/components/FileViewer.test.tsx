@@ -28,6 +28,16 @@ describe('FileViewer', () => {
     expect(api.fetchFile).toHaveBeenCalledWith('a.py', '/wt')
   })
 
+  it('says detached for a detached HEAD and leaves out a missing commit', async () => {
+    vi.mocked(api.fetchFile).mockResolvedValue(file({ branch: null }))
+    render(<FileViewer path="a.py" checkout="/wt" />)
+    expect(await screen.findByText('detached @ abc1234')).toBeTruthy()
+    cleanup()
+    vi.mocked(api.fetchFile).mockResolvedValue(file({ branch: null, commit: null }))
+    render(<FileViewer path="a.py" checkout="/wt" />)
+    expect(await screen.findByText('detached')).toBeTruthy()
+  })
+
   it('renders markdown as a document with a heading', async () => {
     vi.mocked(api.fetchFile).mockResolvedValue(
       file({ path: 'SPEC.md', category: 'markdown', text: '# Title\n\nbody\n' }),

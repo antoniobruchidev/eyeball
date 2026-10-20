@@ -85,8 +85,11 @@ export interface TreeFile {
 }
 
 export interface FileTree {
-  branch: string;
-  commit: string;
+  /** The checkout listed, absolute: a file opened from the tree is read from it. */
+  checkout: string;
+  /** Null on a detached HEAD. */
+  branch: string | null;
+  commit: string | null;
   manifest: boolean;
   files: TreeFile[];
 }
@@ -94,8 +97,9 @@ export interface FileTree {
 export interface FileContent {
   path: string;
   checkout: string;
-  branch: string;
-  commit: string;
+  /** Null on a detached HEAD, or (commit) outside a repo. */
+  branch: string | null;
+  commit: string | null;
   category: FileCategory;
   test: boolean;
   kind: 'text' | 'image' | 'audio' | 'video' | 'binary';

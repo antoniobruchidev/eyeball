@@ -10,15 +10,18 @@ const HINT = 'Add one-line summaries for every file: install the filetree plugin
 const LEGEND: FileCategory[] = ['python', 'ts', 'js', 'css', 'html', 'markdown', 'config', 'image', 'other']
 
 interface Props {
-  onOpen: (path: string) => void
+  /** `checkout` is the one the tree listed, so the file opens from there. */
+  onOpen: (path: string, checkout: string | null) => void
   /** Narrows the view to a directory Claude sent. */
   prefix?: string
+  /** The worktree that directory was sent from; the main checkout when absent. */
+  checkout?: string
   onClearPrefix?: () => void
 }
 
 /** The repo's tracked files as a tree: a colour dot per type, a one-line
  * summary from FILETREE.md, and a mark where the summary may be out of date. */
-export function FilesPanel({ onOpen, prefix, onClearPrefix }: Props) {
+export function FilesPanel({ onOpen, prefix, checkout, onClearPrefix }: Props) {
   const [tree, setTree] = useState<FileTree | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -26,12 +29,14 @@ export function FilesPanel({ onOpen, prefix, onClearPrefix }: Props) {
 
   useEffect(() => {
     let cancelled = false
-    fetchFileTree().then(
+    setTree(null)
+    setError(null)
+    fetchFileTree(checkout).then(
       t => { if (!cancelled) setTree(t) },
       e => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)) },
     )
     return () => { cancelled = true }
-  }, [])
+  }, [checkout])
 
   const nodes = useMemo(() => {
     if (!tree) return []
@@ -64,7 +69,7 @@ export function FilesPanel({ onOpen, prefix, onClearPrefix }: Props) {
     const f = n.file
     return (
       <li key={n.path}>
-        <button className="ft-row" style={pad} onClick={() => onOpen(n.path)} title={n.path}>
+        <button className="ft-row" style={pad} onClick={() => onOpen(n.path, tree?.checkout ?? checkout ?? null)} title={n.path}>
           <FileDot category={f.category} test={f.test} />
           <span className="ft-name">{n.name}</span>
           {f.summary && <span className="ft-summary">{f.summary}</span>}

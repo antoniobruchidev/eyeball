@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../lib/api'
 import type { FileTree } from '../types'
 import { FilesPanel } from './FilesPanel'
+import { viewId } from '../lib/windows'
 
 vi.mock('../lib/api', () => ({ fetchFileTree: vi.fn() }))
 
 const tree = (over: Partial<FileTree> = {}): FileTree => ({
-  branch: 'main', commit: 'abc1234def', manifest: true,
+  checkout: '/abs/main', branch: 'main', commit: 'abc1234def', manifest: true,
   files: [
     { path: 'src/eyeball/voice.py', size: 10, category: 'python', test: false, summary: 'Speech to text', stale: false },
     { path: 'src/eyeball/api.py', size: 10, category: 'python', test: false, summary: 'HTTP routes', stale: true },
@@ -25,7 +26,26 @@ describe('FilesPanel', () => {
     render(<FilesPanel onOpen={onOpen} />)
     expect(await screen.findByText('Speech to text')).toBeTruthy()
     fireEvent.click(screen.getByText('voice.py'))
-    expect(onOpen).toHaveBeenCalledWith('src/eyeball/voice.py')
+    expect(onOpen).toHaveBeenCalledWith('src/eyeball/voice.py', '/abs/main')
+  })
+
+  it('opens a main-checkout file as the same window a check or a send opens', async () => {
+    vi.mocked(api.fetchFileTree).mockResolvedValue(tree())
+    const onOpen = vi.fn()
+    render(<FilesPanel onOpen={onOpen} />)
+    fireEvent.click(await screen.findByText('voice.py'))
+    const [path, checkout] = onOpen.mock.calls[0] as [string, string | null]
+    // A check's files and a send name the main checkout by its absolute path too.
+    expect(viewId(checkout, path)).toBe(viewId('/abs/main', 'src/eyeball/voice.py'))
+  })
+
+  it('lists and opens from the checkout a directory was sent from', async () => {
+    vi.mocked(api.fetchFileTree).mockResolvedValue(tree({ checkout: '/abs/wt' }))
+    const onOpen = vi.fn()
+    render(<FilesPanel onOpen={onOpen} prefix="web/" checkout="/abs/wt" />)
+    fireEvent.click(await screen.findByText('app.ts'))
+    expect(api.fetchFileTree).toHaveBeenCalledWith('/abs/wt')
+    expect(onOpen).toHaveBeenCalledWith('web/app.ts', '/abs/wt')
   })
 
   it('marks only a stale summary', async () => {

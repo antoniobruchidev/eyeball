@@ -2,7 +2,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { fetchFileTree } from '@/api';
-import { ancestorsOf, buildTree, canSeeFiles, CATEGORY_LABEL, filterTree, type TreeNode } from '@/files';
+import { ancestorsOf, buildTree, canSeeFiles, CATEGORY_LABEL, fileRoute, filterTree, type TreeNode } from '@/files';
 import { FileDot } from '@/FileDot';
 import { serverKey, type Server } from '@/servers';
 import { useServers } from '@/ServersContext';
@@ -16,11 +16,12 @@ type Row = { node: TreeNode; depth: number };
 
 /** The repo's tracked files as a tree: a colour dot per type, a one-line
  * summary from FILETREE.md, and a mark where the summary may be out of date.
- * `prefix` narrows it to a directory Claude sent; `focus` opens down to one file. */
+ * `prefix` narrows it to a directory Claude sent; `focus` opens down to one file;
+ * `checkout` lists that worktree instead of the main checkout. */
 export default function FilesScreen() {
   const colors = useColors();
   const router = useRouter();
-  const params = useLocalSearchParams<{ server?: string; prefix?: string; focus?: string }>();
+  const params = useLocalSearchParams<{ server?: string; prefix?: string; focus?: string; checkout?: string }>();
   const { servers, selected, roles } = useServers();
   const server: Server | null = params.server ? servers.find((s) => serverKey(s) === params.server) ?? null : selected;
   const serverId = server ? serverKey(server) : '';
@@ -31,18 +32,22 @@ export default function FilesScreen() {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [prefix, setPrefix] = useState(params.prefix ?? '');
+  // The worktree a directory was sent from; "Show all" goes back to the main checkout with the prefix.
+  const [checkout, setCheckout] = useState(params.checkout ?? '');
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const focus = params.focus ?? '';
 
   useEffect(() => {
     if (!server || !allowed) return;
     let cancelled = false;
-    fetchFileTree(server.conn).then(
+    setTree(null);
+    setError(null);
+    fetchFileTree(server.conn, checkout || undefined).then(
       (t) => { if (!cancelled) setTree(t); },
       (e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); },
     );
     return () => { cancelled = true; };
-  }, [server, allowed]);
+  }, [server, allowed, checkout]);
 
   // For a focused file, every directory but its ancestors starts closed.
   useEffect(() => {
@@ -97,7 +102,7 @@ export default function FilesScreen() {
       {prefix !== '' && (
         <Text style={[styles.meta, { color: colors.muted }]}>
           Showing {prefix}{' '}
-          <Text onPress={() => setPrefix('')} accessibilityRole="button" style={{ color: colors.text, textDecorationLine: 'underline' }}>Show all</Text>
+          <Text onPress={() => { setPrefix(''); setCheckout(''); }} accessibilityRole="button" style={{ color: colors.text, textDecorationLine: 'underline' }}>Show all</Text>
         </Text>
       )}
       {tree && !tree.manifest && <Text style={[styles.meta, { color: colors.muted }]}>{HINT}</Text>}
@@ -144,7 +149,7 @@ export default function FilesScreen() {
           const f = node.file;
           return (
             <Pressable
-              onPress={() => router.push(`/file?server=${encodeURIComponent(serverId)}&path=${encodeURIComponent(node.path)}` as never)}
+              onPress={() => router.push(fileRoute(serverId, node.path, tree?.checkout ?? (checkout || null)) as never)}
               accessibilityRole="button"
               style={[styles.row, pad, node.path === focus && { backgroundColor: colors.card }]}
             >

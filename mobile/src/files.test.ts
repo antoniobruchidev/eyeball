@@ -1,4 +1,4 @@
-import { ancestorsOf, buildTree, canSeeFiles, dotKey, filterTree, languageOf } from './files'
+import { ancestorsOf, buildTree, canSeeFiles, dotKey, fileRoute, filesRoute, filterTree, headLabel, languageOf } from './files'
 import type { TreeNode } from './files'
 import type { TreeFile } from './types'
 
@@ -70,5 +70,23 @@ describe('canSeeFiles', () => {
     expect(canSeeFiles('owner')).toBe(true);
     expect(canSeeFiles('tester')).toBe(false);
     expect(canSeeFiles('probe')).toBe(false);
+  });
+});
+
+describe('headLabel', () => {
+  it('names the branch and short commit, and survives a detached HEAD', () => {
+    expect(headLabel('main', 'abc1234def')).toBe('main @ abc1234');
+    expect(headLabel(null, 'abc1234def')).toBe('detached @ abc1234');
+    expect(headLabel(null, null)).toBe('detached');
+  });
+});
+
+describe('filesRoute and fileRoute', () => {
+  it('carries the checkout a directory or file was sent from', () => {
+    expect(filesRoute('s1', { prefix: 'src', checkout: '/r/.claude/worktrees/x' }))
+      .toBe('/files?server=s1&prefix=src&checkout=%2Fr%2F.claude%2Fworktrees%2Fx');
+    expect(filesRoute('s1', { focus: 'a.py', checkout: null })).toBe('/files?server=s1&focus=a.py');
+    expect(fileRoute('s1', 'web/a b.ts', '/wt')).toBe('/file?server=s1&path=web%2Fa%20b.ts&checkout=%2Fwt');
+    expect(fileRoute('s1', 'a.py')).toBe('/file?server=s1&path=a.py');
   });
 });

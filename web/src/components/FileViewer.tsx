@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { fetchFile, rawFileUrl } from '../lib/api'
-import { CATEGORY_LABEL, languageOf } from '../lib/files'
+import { CATEGORY_LABEL, headLabel, languageOf } from '../lib/files'
 import { highlightLines } from '../lib/highlight'
 import type { FileContent } from '../types'
 import { Markdown } from './Markdown'
@@ -33,7 +33,7 @@ export function FileViewer({ path, checkout }: { path: string; checkout: string 
 
   const raw = rawFileUrl(path, checkout ?? undefined)
   const meta = [
-    `${file.branch} @ ${file.commit.slice(0, 7)}`,
+    headLabel(file.branch, file.commit),
     file.lines !== null ? `${file.lines} lines · ${sizeLabel(file.size)}` : sizeLabel(file.size),
     CATEGORY_LABEL[file.category],
   ]

@@ -260,9 +260,11 @@ export function subscribe(handlers: {
   return () => source.close()
 }
 
-/** The git-tracked files of the repo, read-only (owner only). */
-export function fetchFileTree() {
-  return json<FileTree>(fetch('/api/files/tree', { headers: DASHBOARD_HEADERS }))
+/** The git-tracked files of the repo, read-only (owner only): of the main
+ * checkout, or of `checkout` (one of the repo's worktrees). */
+export function fetchFileTree(checkout?: string) {
+  const url = checkout ? `/api/files/tree?checkout=${encodeURIComponent(checkout)}` : '/api/files/tree'
+  return json<FileTree>(fetch(url, { headers: DASHBOARD_HEADERS }))
 }
 
 export function fetchFile(path: string, checkout?: string) {
