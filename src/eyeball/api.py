@@ -37,6 +37,8 @@ from . import (
     devices as devices_mod,
     docsources,
     envfile,
+    files as files_mod,
+    manifest as manifest_mod,
     push as push_mod,
     remoteauth,
     room as room_mod,
@@ -1030,6 +1032,48 @@ def create_app(
             return {"items": store.list_inbox(conn)}
         finally:
             conn.close()
+
+    @app.get("/api/files/tree", dependencies=[Depends(_from_the_dashboard)])
+    def get_files_tree(request: Request):
+        _owner_only(request, "files")
+        checkout = files_mod.checkout_for(eyeball_dir.parent, None)
+        notes = manifest_mod.summaries(checkout)
+        rows = []
+        for rel in files_mod.tracked(checkout):
+            if files_mod.is_secret(rel):
+                continue
+            try:
+                size = (checkout / rel).lstat().st_size
+            except OSError:
+                continue  # tracked but gone from the working tree
+            note = (notes or {}).get(rel)
+            rows.append({
+                "path": rel, "size": size, "category": files_mod.category(rel),
+                "test": files_mod.is_test(rel),
+                "summary": note["summary"] if note else None,
+                "stale": bool(note and note["stale"]),
+            })
+        branch, commit = files_mod.head(checkout)
+        return {"branch": branch, "commit": commit, "manifest": notes is not None, "files": rows}
+
+    @app.get("/api/files/content", dependencies=[Depends(_from_the_dashboard)])
+    def get_file_content(request: Request, path: str, checkout: str | None = None):
+        _owner_only(request, "files")
+        root = files_mod.checkout_for(eyeball_dir.parent, checkout)
+        info = files_mod.read(root, path)
+        branch, commit = files_mod.head(root)
+        return {**info, "checkout": str(root), "branch": branch, "commit": commit}
+
+    @app.get("/api/files/raw", dependencies=[Depends(_from_the_dashboard)])
+    def get_file_raw(request: Request, path: str, checkout: str | None = None):
+        _owner_only(request, "files")
+        root = files_mod.checkout_for(eyeball_dir.parent, checkout)
+        target = files_mod.resolve(root, path)
+        # FileResponse answers Range requests (206); nosniff is stamped app-wide.
+        return FileResponse(
+            target, media_type=files_mod.media_type(path),
+            headers={"cache-control": "no-store"},
+        )
 
     @app.get("/api/inbox/{item_id}", dependencies=[Depends(_from_the_dashboard)])
     def get_inbox_item(item_id: str, request: Request):
