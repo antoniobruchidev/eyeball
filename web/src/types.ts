@@ -317,3 +317,66 @@ export interface MutedProgram {
   since: string
   skipped: number
 }
+
+export type FileCategory =
+  | 'python' | 'ts' | 'js' | 'css' | 'html' | 'markdown' | 'config'
+  | 'image' | 'audio' | 'video' | 'lock' | 'other'
+
+export interface TreeFile {
+  path: string
+  size: number
+  category: FileCategory
+  test: boolean
+  summary: string | null
+  stale: boolean
+}
+
+export interface FileTree {
+  branch: string
+  commit: string
+  manifest: boolean
+  files: TreeFile[]
+}
+
+export interface FileContent {
+  path: string
+  checkout: string
+  branch: string
+  commit: string
+  category: FileCategory
+  test: boolean
+  kind: 'text' | 'image' | 'audio' | 'video' | 'binary'
+  size: number
+  text: string | null
+  lines: number | null
+  truncated: boolean
+}
+
+export interface TaskFile {
+  path: string
+  declared: boolean
+  openable: boolean
+  reason: string | null
+  category: FileCategory
+  test: boolean
+}
+
+export interface TaskFiles {
+  checkout: string
+  anchored: boolean
+  files: TaskFile[]
+}
+
+/** One entry of the owner's inbox: something Claude sent that waits to be seen. */
+export interface InboxItem {
+  id: number
+  kind: 'reply' | 'permission' | 'file'
+  session_id: string | null
+  created_at: string
+  first_line: string
+  message: string | null
+  path: string | null
+  checkout: string | null
+  reason: string | null
+  is_dir: boolean
+}

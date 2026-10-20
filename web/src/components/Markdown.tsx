@@ -1,12 +1,12 @@
 import { useMemo } from 'react'
 import type { ReactNode } from 'react'
-import { parseInstructions } from '../lib/markdown'
+import { parseDocument, parseInstructions } from '../lib/markdown'
 import type { Block, Inline } from '../lib/markdown'
 
 /** Agent-written markdown as React elements. See lib/markdown.ts for why
- * no HTML string is ever produced. */
-export function Markdown({ text, className }: { text: string; className?: string }) {
-  const blocks = useMemo(() => parseInstructions(text), [text])
+ * no HTML string is ever produced. `document` adds tables, for repo files. */
+export function Markdown({ text, className, document }: { text: string; className?: string; document?: boolean }) {
+  const blocks = useMemo(() => (document ? parseDocument(text) : parseInstructions(text)), [text, document])
   return <div className={'md' + (className ? ` ${className}` : '')}>{blocks.map(block)}</div>
 }
 
@@ -19,6 +19,17 @@ function block(b: Block, key: number): ReactNode {
     case 'quote': return <blockquote key={key}>{b.c.map(block)}</blockquote>
     case 'code': return <pre key={key}><code>{b.v}</code></pre>
     case 'hr': return <hr key={key} />
+    case 'table':
+      return (
+        <table key={key}>
+          <thead><tr>{b.head.map((cell, i) => <th key={i}>{cell.map(inline)}</th>)}</tr></thead>
+          <tbody>
+            {b.rows.map((row, r) => (
+              <tr key={r}>{row.map((cell, i) => <td key={i}>{cell.map(inline)}</td>)}</tr>
+            ))}
+          </tbody>
+        </table>
+      )
   }
 }
 

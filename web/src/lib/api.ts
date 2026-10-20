@@ -1,5 +1,5 @@
 import type { ServerService } from './services'
-import type { DeviceList, RoomPage, TokenKind, Config, Counts, DocGroup, EnvFile, ScreenerBatch, ScreenerInfo, Service, Task } from '../types'
+import type { DeviceList, RoomPage, TokenKind, Config, Counts, DocGroup, EnvFile, FileContent, FileTree, InboxItem, ScreenerBatch, ScreenerInfo, Service, Task, TaskFiles } from '../types'
 
 /** Marks a request as coming from the dashboard itself.
  *
@@ -239,7 +239,7 @@ export function deleteEnvKey({ name, revision, key }: {
 
 /** Subscribe to server-pushed change notifications. Returns an unsubscribe fn.
  *
- * Three event names on one stream: `tasks` when the queue moves, `services`
+ * Event names on one stream (`sends` when Claude sends the owner a file): `tasks` when the queue moves, `services`
  * when a service's status does, `screener` when a screening batch updates.
  * One EventSource, because the server pushes all off the same tick. */
 export function subscribe(handlers: {
@@ -248,6 +248,7 @@ export function subscribe(handlers: {
   screener?: () => void
   devices?: () => void
   room?: () => void
+  sends?: () => void
 }): () => void {
   const source = new EventSource('/api/events')
   if (handlers.tasks) source.addEventListener('tasks', handlers.tasks)
@@ -255,7 +256,39 @@ export function subscribe(handlers: {
   if (handlers.screener) source.addEventListener('screener', handlers.screener)
   if (handlers.devices) source.addEventListener('devices', handlers.devices)
   if (handlers.room) source.addEventListener('room', handlers.room)
+  if (handlers.sends) source.addEventListener('sends', handlers.sends)
   return () => source.close()
+}
+
+/** The git-tracked files of the repo, read-only (owner only). */
+export function fetchFileTree() {
+  return json<FileTree>(fetch('/api/files/tree', { headers: DASHBOARD_HEADERS }))
+}
+
+export function fetchFile(path: string, checkout?: string) {
+  return json<FileContent>(
+    fetch(fileQuery('/api/files/content', path, checkout), { headers: DASHBOARD_HEADERS }),
+  )
+}
+
+/** Where a media element can load the file's bytes: that route does not need
+ * the dashboard header, which an <img> or <audio> could not send. */
+export function rawFileUrl(path: string, checkout?: string): string {
+  return fileQuery('/api/files/raw', path, checkout)
+}
+
+function fileQuery(route: string, path: string, checkout?: string): string {
+  let url = `${route}?path=${encodeURIComponent(path)}`
+  if (checkout) url += `&checkout=${encodeURIComponent(checkout)}`
+  return url
+}
+
+export function fetchTaskFiles(id: number) {
+  return json<TaskFiles>(fetch(`/api/tasks/${id}/files`, { headers: DASHBOARD_HEADERS }))
+}
+
+export function fetchInbox() {
+  return json<{ items: InboxItem[] }>(fetch('/api/inbox', { headers: DASHBOARD_HEADERS }))
 }
 
 /** What the Connect phone dialog needs; 409 when the server is not reachable. */

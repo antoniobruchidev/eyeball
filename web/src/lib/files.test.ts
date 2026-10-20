@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest'
+import { buildTree, filterTree, languageOf } from './files'
+import type { TreeNode } from './files'
+import type { TreeFile } from '../types'
+
+const file = (path: string, summary: string | null = null): TreeFile => ({
+  path, size: 1, category: 'other', test: false, summary, stale: false,
+})
+
+describe('buildTree', () => {
+  it('nests a path under its directories and lists directories before files', () => {
+    const tree = buildTree([file('web/src/a.ts'), file('README.md'), file('web/b.ts'), file('Makefile')])
+    expect(tree.map((n) => n.name)).toEqual(['web', 'Makefile', 'README.md'])
+    const web = tree[0] as Extract<TreeNode, { dir: true }>
+    expect(web.children.map((n) => n.name)).toEqual(['src', 'b.ts'])
+    const src = web.children[0] as Extract<TreeNode, { dir: true }>
+    expect(src.path).toBe('web/src')
+    expect(src.children.map((n) => n.path)).toEqual(['web/src/a.ts'])
+  })
+})
+
+describe('filterTree', () => {
+  const tree = buildTree([
+    file('src/eyeball/voice.py', 'Voice input through Whisper'),
+    file('src/eyeball/store.py', 'The database'),
+    file('docs/notes.md'),
+  ])
+
+  it('matches every term against name or summary and keeps only the ancestors', () => {
+    const out = filterTree(tree, 'whisper voice')
+    expect(out).toHaveLength(1)
+    const src = out[0] as Extract<TreeNode, { dir: true }>
+    expect(src.path).toBe('src')
+    const eyeball = src.children[0] as Extract<TreeNode, { dir: true }>
+    expect(eyeball.children.map((n) => n.path)).toEqual(['src/eyeball/voice.py'])
+  })
+
+  it('returns nothing when one term misses, and everything for a blank query', () => {
+    expect(filterTree(tree, 'whisper store')).toEqual([])
+    expect(filterTree(tree, '  ')).toBe(tree)
+  })
+})
+
+describe('languageOf', () => {
+  it('maps extensions to highlighter languages', () => {
+    expect(languageOf('a.tsx')).toBe('typescript')
+    expect(languageOf('a.md')).toBeNull()
+    expect(languageOf('a.svg')).toBe('xml')
+    expect(languageOf('dir.d/Makefile')).toBeNull()
+  })
+})

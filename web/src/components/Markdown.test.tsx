@@ -18,6 +18,14 @@ describe('Markdown', () => {
     expect(a.getAttribute('rel')).toBe('noopener noreferrer')
   })
 
+  it('renders a table as a plain HTML table when asked for a document', () => {
+    const text = '| a | b |\n|---|---|\n| 1 | <i>2</i> |'
+    const { container } = render(<Markdown text={text} document />)
+    expect(Array.from(container.querySelectorAll('th')).map((c) => c.textContent)).toEqual(['a', 'b'])
+    expect(Array.from(container.querySelectorAll('tbody td')).map((c) => c.textContent)).toEqual(['1', '<i>2</i>'])
+    expect(container.querySelector('i')).toBeNull()
+  })
+
   it('puts no element from the text into the page', () => {
     const { container } = render(
       <Markdown text={'<img src=x onerror="window.pwned=1"> ![a](https://x/y.png) [b](javascript:void(0))'} />,
