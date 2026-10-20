@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from eyeball import store
@@ -14,3 +16,47 @@ def conn(db_path):
     c = store.connect(db_path)
     yield c
     c.close()
+
+
+def _run_git(cwd, *args):
+    subprocess.run(
+        ["git", "-c", "user.email=t@example.com", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=cwd, check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def run_git():
+    """Run git with a local identity and no signing, so it works on any machine."""
+    return _run_git
+
+
+@pytest.fixture
+def git_repo(tmp_path):
+    """A committed git repo (tmp_path/repo, branch main) with a spread of file shapes."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    _run_git(root, "init", "-b", "main")
+    contents = {
+        "a.py": b"print(1)\nprint(2)\n",
+        "web/App.tsx": b"export {}\n",
+        "docs/x.md": b"# x\n",
+        "odd name 'q'.py": b"x = 1\n",
+        "-dash.py": b"x = 2\n",
+        "ünï.md": b"# u\n",
+        "config/.env.local": b"SECRET=1\n",
+        "keys/id_ed25519": b"key\n",
+        "big.log": b"a" * 3_000_000,
+        "nul.py": b"x\x00y",
+        "pic.png": b"\x89PNG\r\n\x1a\n\x00\x00",
+    }
+    for rel, data in contents.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    (root / "link_out").symlink_to("/etc/hosts")
+    _run_git(root, "add", "-A")
+    _run_git(root, "commit", "-m", "init")
+    (root / "untracked.py").write_text("y = 1\n")
+    return root
