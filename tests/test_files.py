@@ -128,3 +128,47 @@ def test_head(git_repo):
 def test_no_git_degrades(tmp_path):
     assert files.checkouts(tmp_path) == [tmp_path]
     assert files.tracked(tmp_path) == []
+
+
+def _commit_all(repo, run_git):
+    run_git(repo, "add", "-A", "-f")
+    run_git(repo, "commit", "-m", "more")
+
+
+@pytest.mark.parametrize("target", [".env", ".eyeball/x"])
+def test_resolve_refuses_symlink_to_secret(git_repo, run_git, target):
+    (git_repo / ".eyeball").mkdir()
+    (git_repo / ".eyeball" / "x").write_text("tok")
+    (git_repo / ".env").write_text("S=1")
+    (git_repo / "notes.txt").symlink_to(target)
+    _commit_all(git_repo, run_git)
+    with pytest.raises(PermissionDenied):
+        files.resolve(git_repo, "notes.txt")
+
+
+def test_resolve_refuses_dir_swapped_for_symlink(git_repo, run_git):
+    (git_repo / "sub").mkdir()
+    (git_repo / "sub" / "x").write_text("a")
+    (git_repo / ".eyeball").mkdir()
+    (git_repo / ".eyeball" / "x").write_text("tok")
+    run_git(git_repo, "add", "sub")
+    run_git(git_repo, "commit", "-m", "sub")
+    (git_repo / "sub" / "x").unlink()
+    (git_repo / "sub").rmdir()
+    (git_repo / "sub").symlink_to(".eyeball")
+    with pytest.raises(PermissionDenied):
+        files.resolve(git_repo, "sub/x")
+
+
+@pytest.mark.parametrize("rel,expected", [
+    ("p.html", "text/plain; charset=utf-8"),
+    ("i.svg", "text/plain; charset=utf-8"),
+    ("a.xml", "text/plain; charset=utf-8"),
+    ("a.ts", "text/plain; charset=utf-8"),
+    ("a.png", "image/png"),
+    ("a.mp3", "audio/mpeg"),
+    ("a.mp4", "video/mp4"),
+    ("blob.bin", "application/octet-stream"),
+])
+def test_media_type_is_fixed(rel, expected):
+    assert files.media_type(rel) == expected

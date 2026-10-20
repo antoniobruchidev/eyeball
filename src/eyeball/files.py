@@ -6,7 +6,6 @@ secret-shaped files and `.eyeball/` never, and nothing that escapes the checkout
 
 from __future__ import annotations
 
-import mimetypes
 import subprocess
 from pathlib import Path
 
@@ -144,9 +143,24 @@ def is_test(rel: str) -> bool:
     )
 
 
+_MEDIA = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg",
+    ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+}
+_TEXT_EXT = {".svg", ".xml", ".xhtml", ".txt", ".log", ".csv"}
+_TEXT_CATEGORIES = {"python", "ts", "js", "css", "html", "markdown", "config", "lock"}
+
+
 def media_type(rel: str) -> str:
-    guessed, _ = mimetypes.guess_type(rel)
-    return guessed or "application/octet-stream"
+    """Fixed, host-independent types; anything that could run in a browser is plain text."""
+    ext = Path(rel).suffix.lower()
+    if ext in _MEDIA:
+        return _MEDIA[ext]
+    if ext in _TEXT_EXT or category(rel) in _TEXT_CATEGORIES:
+        return "text/plain; charset=utf-8"
+    return "application/octet-stream"
 
 
 def resolve(checkout: Path, rel: str) -> Path:
@@ -160,6 +174,9 @@ def resolve(checkout: Path, rel: str) -> Path:
     target = (root / rel).resolve()
     if root not in target.parents or not target.is_file():
         raise NotFound("not a file git tracks here")
+    # A tracked symlink (or a swapped directory) must not reach a secret or .eyeball/.
+    if is_secret(target.relative_to(root).as_posix()):
+        raise PermissionDenied("that file is not served")
     return target
 
 
