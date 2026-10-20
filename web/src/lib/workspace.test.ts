@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { applyNoteIntent, commandsAllowed, visiblePanels } from './workspace'
+import { applyNoteIntent, commandsAllowed, filesAllowed, visiblePanels } from './workspace'
 
 describe('visiblePanels', () => {
   it('hides an open preview while the task has none, and keeps it open', () => {
@@ -44,5 +44,21 @@ describe('applyNoteIntent', () => {
     const target = { focus: vi.fn(), adopt: vi.fn() }
     applyNoteIntent({ kind: 'adopt', text: 'badge overlaps' }, target)
     expect(target.adopt).toHaveBeenCalledWith('badge overlaps')
+  })
+})
+
+describe('Files', () => {
+  it('is the owner\'s alone', () => {
+    expect(filesAllowed({ role: 'owner' })).toBe(true)
+    expect(filesAllowed({ role: 'tester' })).toBe(false)
+    expect(filesAllowed({ role: 'probe' })).toBe(false)
+    expect(filesAllowed({})).toBe(false)
+    expect(filesAllowed(null)).toBe(false)
+  })
+
+  it('renders the files window only when allowed', () => {
+    expect(visiblePanels(['files', 'queue'], { hasPreview: false, terminal: true })).toEqual(['queue'])
+    expect(visiblePanels(['files', 'queue'], { hasPreview: false, terminal: true, files: true }))
+      .toEqual(['files', 'queue'])
   })
 })

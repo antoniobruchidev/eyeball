@@ -6,23 +6,45 @@
  */
 
 export type PanelId =
-  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'commands' | 'hidden'
+  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'commands' | 'hidden' | 'files'
 
 export const PANELS: PanelId[] = [
-  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'commands', 'hidden',
+  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'commands', 'hidden', 'files',
 ]
 
 /** A service's log, detached from the Services panel into its own window.
  * One per service, keyed by name; collapsing it puts the log back. */
 export type LogId = `log:${string}`
-export type WindowId = PanelId | LogId
+export type WindowId = PanelId | LogId | ViewId
+
+/** A repo file open read-only, one window per (checkout, path). The target
+ * is JSON after the prefix so a path with any character round-trips. */
+export type ViewId = `view:${string}`
+export const viewId = (checkout: string | null, path: string): ViewId =>
+  `view:${JSON.stringify([checkout, path])}`
+export function viewTarget(id: ViewId): { checkout: string | null; path: string } {
+  const [checkout, path] = JSON.parse(id.slice(5)) as [string | null, string]
+  return { checkout, path }
+}
+export const isViewId = (v: unknown): v is ViewId => {
+  if (typeof v !== 'string' || !v.startsWith('view:')) return false
+  try {
+    const t: unknown = JSON.parse(v.slice(5))
+    return Array.isArray(t) && t.length === 2 && typeof t[1] === 'string' &&
+      (t[0] === null || typeof t[0] === 'string')
+  } catch {
+    return false
+  }
+}
+/** Windows that exist only while open: they leave `order` when closed. */
+const isDynamic = (v: unknown): v is LogId | ViewId => isLogId(v) || isViewId(v)
 
 export const logId = (service: string): LogId => `log:${service}`
 export const isPanel = (v: unknown): v is PanelId => PANELS.includes(v as PanelId)
 export const isLogId = (v: unknown): v is LogId =>
   typeof v === 'string' && v.startsWith('log:') && v.length > 4
 export const logName = (id: LogId) => id.slice(4)
-const isWindow = (v: unknown): v is WindowId => isPanel(v) || isLogId(v)
+const isWindow = (v: unknown): v is WindowId => isPanel(v) || isDynamic(v)
 
 export const PANEL_TITLES: Record<PanelId, string> = {
   queue: 'Queue',
@@ -33,6 +55,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   room: 'Room',
   commands: "Claude's commands",
   hidden: 'Hidden programs',
+  files: 'Files',
 }
 
 /** The size at which a panel's content renders at scale 1. Fixed numbers
@@ -48,11 +71,16 @@ export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
   room: { w: 520, h: 600 },
   commands: { w: 640, h: 520 },
   hidden: { w: 380, h: 280 },
+  files: { w: 430, h: 600 },
 }
 
 export const LOG_SIZE = { w: 640, h: 360 }
+export const VIEW_SIZE = { w: 640, h: 520 }
+/** Open file viewers at once; opening another closes the oldest. */
+export const MAX_VIEWS = 6
 
 export function baseSize(id: WindowId): { w: number; h: number } {
+  if (isViewId(id)) return VIEW_SIZE
   return isLogId(id) ? LOG_SIZE : BASE_SIZE[id]
 }
 
@@ -86,7 +114,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), h
 export function defaultRect(id: WindowId, b: Bounds, stagger = 0): Rect {
   const { w, h } = baseSize(id)
   const at = (x: number, y: number): Rect => ({ x, y, w, h })
-  if (isLogId(id)) return at(b.w - w - 16 - stagger * 28, 16 + stagger * 28)
+  if (isDynamic(id)) return at(b.w - w - 16 - stagger * 28, 16 + stagger * 28)
   switch (id) {
     case 'queue': return at(16, 16)
     case 'preview': {
@@ -106,6 +134,7 @@ export function defaultRect(id: WindowId, b: Bounds, stagger = 0): Rect {
       return { x, y: Math.max(16, b.h - h - 16), w: Math.max(MIN_W, Math.min(w, b.w - x - 16)), h }
     }
     case 'hidden': return at(b.w - w - 16, b.h - h - 16)
+    case 'files': return at(16, 16)
   }
 }
 
@@ -148,18 +177,25 @@ export function setRect(l: Layout, id: WindowId, r: Rect): Layout {
 }
 
 export function openPanel(l: Layout, id: WindowId, b: Bounds): Layout {
-  const stagger = l.open.filter(isLogId).length
+  const stagger = l.open.filter(isDynamic).length
   const rect = clampRect(l.rects[id] ?? defaultRect(id, b, stagger), b)
-  const open = l.open.includes(id) ? l.open : [...l.open, id]
-  return focusPanel({ ...setRect(l, id, rect), open }, id)
+  let open = l.open.includes(id) ? l.open : [...l.open, id]
+  let order = l.order
+  if (isViewId(id)) {
+    const views = open.filter(isViewId)
+    const drop = views.slice(0, Math.max(0, views.length - MAX_VIEWS))
+    open = open.filter(p => !drop.includes(p as ViewId))
+    order = order.filter(p => !drop.includes(p as ViewId))
+  }
+  return focusPanel({ ...setRect(l, id, rect), open, order }, id)
 }
 
-/** A panel keeps its place in the stacking order while docked; a log
- * window leaves it, so the order does not grow with every service ever
+/** A panel keeps its place in the stacking order while docked; a log or
+ * file window leaves it, so the order does not grow with every service ever
  * detached. Both keep their rect, to come back where they were. */
 export function closePanel(l: Layout, id: WindowId): Layout {
   const open = l.open.filter(p => p !== id)
-  return isLogId(id) ? { ...l, open, order: l.order.filter(p => p !== id) } : { ...l, open }
+  return isDynamic(id) ? { ...l, open, order: l.order.filter(p => p !== id) } : { ...l, open }
 }
 
 /** Relative to the canvas, which isolates its own stacking context — so
@@ -195,12 +231,12 @@ export function readLayout(): Layout {
     const parsed = JSON.parse(raw) as Partial<Record<keyof Layout, unknown>>
     const open = [...new Set(Array.isArray(parsed.open) ? parsed.open.filter(isWindow) : [])]
     const stored = Array.isArray(parsed.order)
-      ? parsed.order.filter(v => isPanel(v) || (isLogId(v) && open.includes(v)))
+      ? parsed.order.filter(v => isPanel(v) || (isDynamic(v) && open.includes(v)))
       : []
     const order: WindowId[] = [
       ...new Set(stored),
       ...PANELS.filter(p => !stored.includes(p)),
-      ...open.filter(id => isLogId(id) && !stored.includes(id)),
+      ...open.filter(id => isDynamic(id) && !stored.includes(id)),
     ]
     const rects: Layout['rects'] = {}
     const current = (parsed as { v?: unknown }).v === LAYOUT_VERSION

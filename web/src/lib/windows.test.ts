@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   BASE_SIZE, EMPTY_LAYOUT, LOG_SIZE, MIN_H, MIN_W, PANELS, TITLE_H, GRAB,
   clampRect, closePanel, contentScale, defaultRect, dragRect,
-  focusPanel, logId, openPanel, readLayout, setRect, writeLayout, zIndexOf,
+  focusPanel, logId, openPanel, viewId, viewTarget, isViewId, MAX_VIEWS, readLayout, setRect, writeLayout, zIndexOf,
 } from './windows'
 
 const B = { w: 1600, h: 900 }
@@ -195,7 +195,7 @@ describe('persistence', () => {
     expect(l.open).toEqual(['queue'])
     expect(l.rects).toEqual({})
     expect(PANELS).toEqual([
-      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'commands', 'hidden',
+      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'commands', 'hidden', 'files',
     ])
   })
 
@@ -218,5 +218,34 @@ describe('persistence', () => {
   it('survives unparseable storage', () => {
     window.localStorage.setItem('eyeball.layout', '{not json')
     expect(readLayout()).toEqual(EMPTY_LAYOUT)
+  })
+})
+
+describe('file viewer windows', () => {
+  it('round-trips a checkout and a path with awkward characters', () => {
+    expect(viewTarget(viewId('/wt', 'a b.py'))).toEqual({ checkout: '/wt', path: 'a b.py' })
+    expect(viewTarget(viewId(null, 'x"y:z'))).toEqual({ checkout: null, path: 'x"y:z' })
+  })
+
+  it('leaves the stacking order when closed, like a log', () => {
+    const id = viewId(null, 'a.py')
+    const open = openPanel(EMPTY_LAYOUT, id, B)
+    expect(open.order).toContain(id)
+    expect(closePanel(open, id).order).not.toContain(id)
+  })
+
+  it('closes the oldest viewer past the cap', () => {
+    let l = EMPTY_LAYOUT
+    for (let i = 0; i <= MAX_VIEWS; i++) l = openPanel(l, viewId(null, `f${i}.py`), B)
+    expect(l.open.filter(isViewId)).toHaveLength(MAX_VIEWS)
+    expect(l.open).not.toContain(viewId(null, 'f0.py'))
+    expect(l.order).not.toContain(viewId(null, 'f0.py'))
+  })
+
+  it('survives a stored layout with a malformed view id', () => {
+    window.localStorage.setItem('eyeball.layout', JSON.stringify({
+      open: ['view:not-json', viewId(null, 'gone.py')], order: [], rects: {},
+    }))
+    expect(readLayout().open).toEqual([viewId(null, 'gone.py')])
   })
 })

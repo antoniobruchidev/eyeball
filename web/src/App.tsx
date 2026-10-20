@@ -8,6 +8,8 @@ import { DevicesPanel } from './components/DevicesPanel'
 import { RoomPanel } from './components/RoomPanel'
 import { CheckPane } from './components/CheckPane'
 import { CommandsPanel } from './components/CommandsPanel'
+import { FilesPanel } from './components/FilesPanel'
+import { FileViewer } from './components/FileViewer'
 import { Dock } from './components/Dock'
 import type { DockItem } from './components/Dock'
 import { FlashToast } from './components/FlashToast'
@@ -35,11 +37,13 @@ import type { Declaration } from './lib/groups'
 import { activeRoutes, loadRoutes, saveRoutes } from './lib/queuePrefs'
 import { countsOf, keepOrFirst } from './lib/roles'
 import { useWindowLayout } from './lib/useWindowLayout'
+import { useFileSends } from './lib/useFileSends'
 import {
-  PANEL_TITLES, clampRect, contentScale, isLogId, isPanel, logId, logName, zIndexOf,
+  PANEL_TITLES, clampRect, contentScale, isLogId, isPanel, isViewId, logId, logName, viewId, viewTarget,
+  zIndexOf,
 } from './lib/windows'
 import type { PanelId, Rect, WindowId } from './lib/windows'
-import { applyNoteIntent, commandsAllowed, visiblePanels } from './lib/workspace'
+import { applyNoteIntent, commandsAllowed, filesAllowed, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
 import { fromServer } from './lib/services'
 import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task } from './types'
@@ -91,6 +95,7 @@ export default function App() {
   const [deviceList, setDeviceList] = useState<DeviceList | null>(null)
   const seenReturns = useRef<DeviceReturn[] | null>(null)
   const refreshDevicesRef = useRef<() => void>(() => {})
+  const sendsRef = useRef<() => void>(() => {})
   // The Room window refetches when `roomTick` moves; the dock badge is `roomUnread`.
   const [roomTick, setRoomTick] = useState(0)
   const [roomUnread, setRoomUnread] = useState(0)
@@ -179,6 +184,7 @@ export default function App() {
       screener: () => { refresh(); refreshScreener() },
       devices: () => refreshDevicesRef.current(),
       room: () => { setRoomTick(t => t + 1); refreshUnreadRef.current() },
+      sends: () => sendsRef.current(),
     })
   }, [refresh, refreshServices, refreshScreener, adoptServerConfig])
 
@@ -441,6 +447,18 @@ export default function App() {
   }, [configLoaded, isTester, refreshDevices])
   const devicesOn = !isTester && deviceList !== null
   const commandsOn = commandsAllowed(config)
+  const filesOn = filesAllowed(config)
+  // A directory Claude sent narrows the Files window to it.
+  const [filesPrefix, setFilesPrefix] = useState<string | undefined>()
+  sendsRef.current = useFileSends(filesOn, item => {
+    if (!item.path) return
+    if (item.is_dir) {
+      setFilesPrefix(item.path)
+      openWindow('files')
+    } else {
+      openWindow(viewId(item.checkout, item.path))
+    }
+  })
   // The terminal tab being viewed, lifted so Claude's commands follows it.
   const [terminalSession, setTerminalSession] = useState<string | null>(null)
   const [commandsShown, setCommandsShown] = useState(0)
@@ -456,7 +474,7 @@ export default function App() {
     return () => { cancelled = true }
   }, [commandsOn, mutedTick])
   const ctx = {
-    hasPreview: selectedHasPreview, terminal: terminalOn, devices: devicesOn, commands: commandsOn,
+    hasPreview: selectedHasPreview, terminal: terminalOn, devices: devicesOn, commands: commandsOn, files: filesOn,
   }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
@@ -465,6 +483,7 @@ export default function App() {
   // renamed or removed stays in the saved layout but draws nothing.
   const detached = windows.layout.open.filter(isLogId).map(logName)
   const logWindows = detached.filter(name => services.some(s => s.name === name))
+  const viewWindows = filesOn ? windows.layout.open.filter(isViewId) : []
 
   const dockItems: DockItem[] = [
     { id: 'queue' as const, badge: badges.queue },
@@ -479,6 +498,7 @@ export default function App() {
       { id: 'hidden' as const, title: 'Hidden', badge: hiddenCount },
     ] : []),
     ...(devicesOn ? [{ id: 'devices' as const, badge: waiting(deviceList.devices).length }] : []),
+    ...(filesOn ? [{ id: 'files' as const }] : []),
     // Owner and testers alike; the badge is a count, never a preview of text.
     ...(configLoaded ? [{ id: 'room' as const, badge: roomUnread }] : []),
   ].map(item => ({ title: PANEL_TITLES[item.id], ...item }))
@@ -494,6 +514,13 @@ export default function App() {
 
   function panelContent(id: PanelId, scale: number) {
     switch (id) {
+      case 'files':
+        return (
+          <FilesPanel
+            prefix={filesPrefix}
+            onOpen={path => openWindow(viewId(null, path))}
+          />
+        )
       case 'queue':
         return (
           <div className="queue-window">
@@ -644,7 +671,7 @@ export default function App() {
       )}
 
       <div className="canvas" ref={canvasRef}>
-        {shownPanels.length === 0 && logWindows.length === 0 && (
+        {shownPanels.length === 0 && logWindows.length === 0 && viewWindows.length === 0 && (
           <p className="canvas-hint">Nothing open — pick a panel from the dock below.</p>
         )}
         {rendered.map(id => {
@@ -662,6 +689,15 @@ export default function App() {
           return floating(id, stored, {
             title: name, zoomed: true, closeLabel: 'Back into Services',
             content: () => <ServiceLogWindow name={name} />,
+          })
+        })}
+        {viewWindows.map(id => {
+          const stored = windows.layout.rects[id]
+          if (!stored) return null
+          const { checkout, path } = viewTarget(id)
+          return floating(id, stored, {
+            title: path.split('/').pop() ?? path, zoomed: true,
+            content: () => <FileViewer path={path} checkout={checkout} />,
           })
         })}
       </div>
