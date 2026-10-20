@@ -548,6 +548,8 @@ export default function App() {
               verdictRef={verdictPanelRef}
               canArchive={!isTester}
               canShare={configLoaded && !isTester} onShared={refresh}
+              canSeeFiles={filesOn}
+              onOpenFile={(path, checkout) => openWindow(viewId(checkout, path))}
             />
           </div>
         )

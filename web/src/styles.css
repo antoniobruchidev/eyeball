@@ -671,3 +671,16 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .md table { border-collapse: collapse; margin: 0 0 .7em; font-size: .92em; }
 .md th, .md td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
 .md th { background: var(--bg-rail); }
+
+.task-files ul { list-style: none; margin: 0; padding: 0; }
+.tf-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  background: none; border: none; color: var(--text); padding: 3px 4px; font: inherit;
+  border-radius: 3px; cursor: pointer; }
+button.tf-row:hover { background: var(--bg-rail); }
+.tf-row--off { color: var(--muted); opacity: 0.6; cursor: default; }
+.tf-path { font-family: var(--mono); font-size: 12px; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.tf-chip { flex: none; font-size: 10px; color: var(--muted); border: 1px dashed var(--muted);
+  border-radius: 999px; padding: 0 6px; }
+.tf-reason { font-size: 11px; color: var(--muted); }
+.tf-note { color: var(--muted); font-size: 12px; margin: 0; }

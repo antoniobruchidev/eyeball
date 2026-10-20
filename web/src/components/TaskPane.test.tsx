@@ -33,14 +33,11 @@ describe('TaskPane', () => {
     expect(markup).toContain('rel="noreferrer"')
   })
 
-  it('lists the files the agent named, so you know what changed', () => {
+  it('copes with a restricted task that has no branch, commit or files', () => {
     const markup = renderToStaticMarkup(
-      <TaskPane
-        src="http://localhost:3000/cart"
-        task={task({ files: ['src/Cart.tsx'] })}
-      />,
+      <TaskPane src="http://localhost:3000/cart"
+        task={task({ branch: undefined, commit_sha: undefined, files: undefined } as unknown as Partial<Task>)} />,
     )
-
-    expect(markup).toContain('src/Cart.tsx')
+    expect(markup).not.toContain('filed on')
   })
 })

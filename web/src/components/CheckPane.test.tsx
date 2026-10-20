@@ -1,12 +1,14 @@
 import { createRef } from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import * as api from '../lib/api'
 import { CheckPane } from './CheckPane'
 import type { VerdictPanelHandle } from './VerdictPanel'
 import type { Task } from '../types'
 
 vi.mock('../lib/api', () => ({
   fetchScreeningShot: vi.fn(() => new Promise<string>(() => {})),
+  fetchTaskFiles: vi.fn(() => new Promise(() => {})),
 }))
 
 const mk = (over: Partial<Task> = {}): Task => ({
@@ -22,10 +24,11 @@ const screening = {
   preview_version: null, url: null, commit_sha: null, created_at: '',
 }
 
-function renderPane(task: Task | null, empty = 'Pick a check to verdict it.') {
+function renderPane(task: Task | null, empty = 'Pick a check to verdict it.', canSeeFiles = false) {
   render(
     <CheckPane task={task} empty={empty} src="http://localhost:3000/cart"
       onVerdict={async () => {}} onArchive={async () => {}}
+      canSeeFiles={canSeeFiles} onOpenFile={() => {}}
       noteRef={createRef<HTMLTextAreaElement>()} verdictRef={createRef<VerdictPanelHandle>()} />,
   )
 }
@@ -60,5 +63,13 @@ describe('CheckPane', () => {
     }))
     expect(screen.queryByText(/Open /)).toBeNull()
     expect(screen.getByText('Pass')).toBeTruthy()
+  })
+
+  it('fetches the files behind a check only when the viewer may see them', () => {
+    renderPane(mk())
+    expect(api.fetchTaskFiles).not.toHaveBeenCalled()
+    cleanup()
+    renderPane(mk(), undefined, true)
+    expect(api.fetchTaskFiles).toHaveBeenCalledWith(1)
   })
 })
