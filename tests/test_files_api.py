@@ -120,6 +120,10 @@ def test_raw_png_range(client):
     assert r.headers["x-content-type-options"] == "nosniff"
 
 
+def test_raw_text_carries_nosniff(client):
+    assert client.get("/api/files/raw", params={"path": "a.py"}).headers["x-content-type-options"] == "nosniff"
+
+
 def test_raw_refusals(client):
     assert client.get("/api/files/raw", params={"path": "config/.env.local"}).status_code == 403
     assert client.get("/api/files/raw", params={"path": "untracked.py"}).status_code == 404
@@ -210,6 +214,7 @@ def test_undeclared_files_never_list_a_secret(client, eyeball_dir, git_repo, run
     paths = [r["path"] for r in client.get(f"/api/tasks/{tid}/files").json()["files"]]
     assert "b.py" in paths
     assert not any("id_rsa" in p or p.endswith(".pem") for p in paths)
+    assert "prod.env" not in paths
 
 
 def test_unanchored_task_lists_only_declared(client, eyeball_dir, git_repo, run_git):

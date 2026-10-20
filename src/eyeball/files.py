@@ -15,7 +15,7 @@ from eyeball.errors import NotFound, PermissionDenied
 TEXT_LIMIT = 1_000_000
 _SNIFF = 8192
 
-_SECRET_EXT = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+_SECRET_EXT = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".env"}
 _SECRET_NAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".npmrc", ".pypirc", ".netrc"}
 # `.env.<x>` is a secret unless the last extension marks documentation or a template.
 _ENV_SAFE_EXT = {".md", ".example", ".sample", ".template", ".dist"}
@@ -112,8 +112,9 @@ def tracked(checkout: Path) -> list[str]:
 
 
 def is_secret(rel: str) -> bool:
-    parts = rel.split("/")
-    if ".eyeball" in parts:
+    # Lowercased: on a case-insensitive filesystem `X.PEM` and `.ENV` are the same secrets.
+    parts = rel.lower().split("/")
+    if ".eyeball" in parts or ".git" in parts:
         return True
     name = parts[-1]
     if name in _SECRET_NAMES or name == ".env" or Path(name).suffix in _SECRET_EXT:
@@ -174,9 +175,13 @@ def resolve(checkout: Path, rel: str) -> Path:
     target = (root / rel).resolve()
     if root not in target.parents or not target.is_file():
         raise NotFound("not a file git tracks here")
-    # A tracked symlink (or a swapped directory) must not reach a secret or .eyeball/.
-    if is_secret(target.relative_to(root).as_posix()):
+    # A tracked symlink (or a swapped directory) must land on a file that is itself
+    # served: tracked and not a secret (so never the repo's own config or .eyeball/).
+    real = target.relative_to(root).as_posix()
+    if is_secret(real):
         raise PermissionDenied("that file is not served")
+    if real != rel and real not in tracked(checkout):
+        raise NotFound("not a file git tracks here")
     return target
 
 

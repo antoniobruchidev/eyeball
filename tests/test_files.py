@@ -30,7 +30,8 @@ def test_resolve_refuses_secrets(git_repo, rel):
 
 
 @pytest.mark.parametrize("rel", [
-    ".env", "a/.env.production", "x.pem", "x.key", "x.p12", "x.pfx", "x.jks",
+    ".env", "a/.env.production", "x.pem", "X.PEM", ".ENV", "prod.env", "a/Prod.ENV",
+    ".ENV.LOCAL", "ID_RSA", "x.key", "x.p12", "x.pfx", "x.jks",
     "x.keystore", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
     ".eyeball/config.json", ".npmrc", ".pypirc", ".netrc",
 ])
@@ -38,7 +39,10 @@ def test_is_secret_true(rel):
     assert files.is_secret(rel)
 
 
-@pytest.mark.parametrize("rel", ["env.py", "docs/.env.md", "keyboard.ts", ".env.example"])
+@pytest.mark.parametrize("rel", [
+    "env.py", "docs/.env.md", "keyboard.ts", ".env.example", ".env.sample", ".env.template",
+    ".env.dist", ".ENV.EXAMPLE", "envelope.ts",
+])
 def test_is_secret_false(rel):
     assert not files.is_secret(rel)
 
@@ -144,6 +148,28 @@ def test_resolve_refuses_symlink_to_secret(git_repo, run_git, target):
     _commit_all(git_repo, run_git)
     with pytest.raises(PermissionDenied):
         files.resolve(git_repo, "notes.txt")
+
+
+def test_resolve_refuses_symlink_to_git_config(git_repo, run_git):
+    (git_repo / "notes.txt").symlink_to(".git/config")
+    _commit_all(git_repo, run_git)
+    with pytest.raises((NotFound, PermissionDenied)):
+        files.resolve(git_repo, "notes.txt")
+
+
+def test_resolve_refuses_symlink_to_untracked(git_repo, run_git):
+    (git_repo / "notes.txt").symlink_to("untracked.py")
+    run_git(git_repo, "add", "notes.txt")
+    run_git(git_repo, "commit", "-m", "link")
+    with pytest.raises((NotFound, PermissionDenied)):
+        files.resolve(git_repo, "notes.txt")
+
+
+def test_resolve_serves_symlink_to_tracked_file(git_repo, run_git):
+    (git_repo / "notes.txt").symlink_to("a.py")
+    run_git(git_repo, "add", "notes.txt")
+    run_git(git_repo, "commit", "-m", "link")
+    assert files.resolve(git_repo, "notes.txt") == (git_repo / "a.py").resolve()
 
 
 def test_resolve_refuses_dir_swapped_for_symlink(git_repo, run_git):
