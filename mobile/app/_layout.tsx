@@ -5,7 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef } from 'react';
 import { Dimensions } from 'react-native';
 import { isPhone } from '@/layout';
-import { claimTap, quietForeground, routeForNotification } from '@/push';
+import { claimTap, opensOnArrival, quietForeground, routeForNotification } from '@/push';
 import { QueueProvider } from '@/QueueContext';
 import { ServersProvider, useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
@@ -25,8 +25,14 @@ function NotificationTaps() {
       const route = routeForNotification(response.notification.request.content.data, serversRef.current);
       if (route) router.push(route);
     };
+    // A sent file opens by itself when it arrives with the app in front; it was not shown as a banner.
+    const arrived = (n: Notifications.Notification) => {
+      const route = opensOnArrival(n.request.content.data, serversRef.current);
+      if (route) router.push(route as never);
+    };
     const sub = Notifications.addNotificationResponseReceivedListener(open);
-    return () => sub.remove();
+    const sub2 = Notifications.addNotificationReceivedListener(arrived);
+    return () => { sub.remove(); sub2.remove(); };
   }, [ready, router]);
 
   return null;
@@ -61,6 +67,7 @@ export default function RootLayout() {
           <Stack.Screen name="room" options={{ title: 'Room' }} />
           <Stack.Screen name="inbox" options={{ title: 'Catch up' }} />
           <Stack.Screen name="file" options={{ title: 'File' }} />
+          <Stack.Screen name="files" options={{ title: 'Files' }} />
         </Stack>
       </QueueProvider>
     </ServersProvider>

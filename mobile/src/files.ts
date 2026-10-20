@@ -1,5 +1,6 @@
 /** Mirrors web/src/lib/files.ts — keep the two in step. */
-import type { FileCategory, TreeFile } from './types'
+import type { FileCategory, Role, TreeFile } from './types'
+import type { FILE_COLORS } from './theme'
 
 export const CATEGORY_LABEL: Record<FileCategory, string> = {
   python: 'Python',
@@ -92,4 +93,25 @@ export function languageOf(path: string): string | null {
   const dot = name.lastIndexOf('.')
   if (dot < 0) return null
   return LANGUAGES[name.slice(dot + 1).toLowerCase()] ?? null
+}
+
+/** The file-type colour that marks each category (the web FileDot's TOKEN map). */
+const DOT: Record<FileCategory, keyof typeof FILE_COLORS> = {
+  python: 'python', ts: 'ts', js: 'js', css: 'css', html: 'html', markdown: 'markdown',
+  config: 'config', image: 'media', audio: 'media', video: 'media', lock: 'other', other: 'other',
+}
+
+export function dotKey(category: FileCategory): keyof typeof FILE_COLORS {
+  return DOT[category]
+}
+
+/** The directories above a path, outermost first. */
+export function ancestorsOf(path: string): string[] {
+  const parts = path.split('/')
+  return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'))
+}
+
+/** The tree and a check's files are the owner's: the server refuses the other roles, so the app does not ask. */
+export function canSeeFiles(role: Role): boolean {
+  return role === 'owner'
 }

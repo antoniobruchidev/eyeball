@@ -15,6 +15,8 @@ import { Markdown } from './Markdown';
 import { describeError, isApiError, setVerdict } from '@/api';
 import { useQueue } from '@/QueueContext';
 import { openLink } from '@/openLink';
+import { useCanSeeFiles } from './useCanSeeFiles';
+import { TaskFiles } from './TaskFiles';
 import { findTask, notePayload, verdictButtons } from '@/review';
 import { useColors } from '@/theme';
 import type { Verdict } from '@/types';
@@ -30,6 +32,7 @@ interface Props {
 export function CheckPane({ id, onDone, leaveLabel }: Props) {
   const colors = useColors();
   const { conn, list, appUrl, refresh, markRejected } = useQueue();
+  const filesOk = useCanSeeFiles();
   const task = list ? findTask(list, id) : undefined;
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -107,6 +110,8 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
           <Text style={[styles.meta, { color: colors.fail }]}>Probe — run it on a computer, then record the verdict here.</Text>
         )}
         <Markdown text={task.what_to_check} />
+        {/* The route is the owner's: no other role asks for it, or sees a trace of it. */}
+        {conn && filesOk && <TaskFiles conn={conn} taskId={task.id} />}
         <TextInput
           style={[styles.note, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]}
           value={note}

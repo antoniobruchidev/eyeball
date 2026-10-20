@@ -50,6 +50,9 @@ describe('shouldRegister', () => {
 });
 
 describe('routeForNotification', () => {
+  it('opens a sent file on its newest', () => {
+    expect(freshPush().routeForNotification({ server: ID_A, kind: 'file' }, servers)).toBe(`/file?server=${ID_A}&latest=1`);
+  });
   const { routeForNotification } = freshPush();
   it('opens the catch-up screen on the server that buzzed', () => {
     expect(routeForNotification({ server: ID_A, kind: 'reply' }, servers)).toBe(`/inbox?server=${ID_A}`);
@@ -166,6 +169,9 @@ describe('startRoute', () => {
     expect(startRoute({ server: ID_A, kind: 'reply' }, servers)).toBe(`/inbox?server=${ID_A}`);
     expect(startRoute({ server: 'ffffffffffffffff' }, servers)).toBe('/inbox');
   });
+  it('opens a sent file on its newest', () => {
+    expect(startRoute({ server: ID_A, kind: 'file' }, servers)).toBe(`/file?server=${ID_A}&latest=1`);
+  });
   it('falls back to the queue for a tap that is not a buzz', () => {
     expect(startRoute({ foo: 1 }, servers)).toBe('/queue');
     expect(startRoute(null, servers)).toBe('/queue');
@@ -193,5 +199,17 @@ describe('getPushToken retries', () => {
     expect(await getPushToken()).toBeNull();
     expect(await getPushToken()).toBe('ExponentPushToken[abc]');
     expect(N.getExpoPushTokenAsync).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('opensOnArrival', () => {
+  const { opensOnArrival } = freshPush();
+  it('opens a sent file for a known server', () => {
+    expect(opensOnArrival({ server: ID_A, kind: 'file' }, servers)).toBe(`/file?server=${ID_A}&latest=1`);
+  });
+  it('leaves every other kind and unknown servers alone', () => {
+    expect(opensOnArrival({ server: ID_A, kind: 'reply' }, servers)).toBeNull();
+    expect(opensOnArrival({ server: 'ffffffffffffffff', kind: 'file' }, servers)).toBeNull();
+    expect(opensOnArrival(null, servers)).toBeNull();
   });
 });

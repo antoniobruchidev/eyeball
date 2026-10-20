@@ -2,7 +2,7 @@ import * as Speech from 'expo-speech';
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { InboxItem, Reply } from './api';
-import { ageOf, groupInbox, unreachableNames } from './inbox';
+import { ageOf, groupInbox, itemRoute, kindLabel, unreachableNames } from './inbox';
 import { setRecording } from './micState';
 import type { Server } from './servers';
 import { useReplyPlayer } from './useReplyPlayer';
@@ -19,6 +19,37 @@ const server = (id: string): Server => ({ id, project: id, conn: { ...conn, host
 const item = (id: string, kind: 'reply' | 'permission', created_at: string): InboxItem => ({
   id, kind, session_id: 's1', created_at, first_line: id, message: kind === 'permission' ? 'allow?' : null,
   path: null, checkout: null, reason: null, is_dir: false,
+});
+
+const fileItem = (id: string, created_at: string, over: Partial<InboxItem> = {}): InboxItem => ({
+  ...item(id, 'reply', created_at), kind: 'file', session_id: null, path: 'a/b.py', checkout: '/r', reason: 'look', is_dir: false, ...over,
+});
+
+describe('file rows', () => {
+  it('sort among replies by time, after permission prompts', () => {
+    const [group] = groupInbox([{
+      server: server('a'),
+      items: [
+        item('r-old', 'reply', '2026-10-16T09:00:00+00:00'),
+        fileItem('f', '2026-10-16T10:00:00+00:00'),
+        item('p', 'permission', '2026-10-16T08:00:00+00:00'),
+        item('r-new', 'reply', '2026-10-16T11:00:00+00:00'),
+      ],
+    }]);
+    expect(group.items.map((i) => i.id)).toEqual(['p', 'r-new', 'f', 'r-old']);
+  });
+
+  it('open the file, or the tree for a directory; replies and prompts open nothing', () => {
+    expect(itemRoute('k', fileItem('f1', '2026-10-16T10:00:00+00:00'))).toBe('/file?server=k&item=f1');
+    expect(itemRoute('k', fileItem('f2', '2026-10-16T10:00:00+00:00', { path: 'src/x', is_dir: true }))).toBe('/files?server=k&prefix=src%2Fx');
+    expect(itemRoute('k', item('r', 'reply', '2026-10-16T10:00:00+00:00'))).toBeNull();
+  });
+
+  it('are labelled file', () => {
+    expect(kindLabel(fileItem('f', '2026-10-16T10:00:00+00:00'))).toBe('file');
+    expect(kindLabel(item('r', 'reply', '2026-10-16T10:00:00+00:00'))).toBe('reply');
+    expect(kindLabel(item('p', 'permission', '2026-10-16T10:00:00+00:00'))).toBe('needs permission');
+  });
 });
 
 describe('groupInbox', () => {

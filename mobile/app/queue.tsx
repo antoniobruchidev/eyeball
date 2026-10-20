@@ -13,6 +13,7 @@ import { serverKey } from '@/servers';
 import { headerLine, nextAfter } from '@/review';
 import { waitingLine } from '@/devices';
 import { useColors } from '@/theme';
+import { useCanSeeFiles } from '@/useCanSeeFiles';
 
 export default function QueueScreen() {
   const colors = useColors();
@@ -22,6 +23,7 @@ export default function QueueScreen() {
   const roomUnread = server ? summaries[serverKey(server)]?.room ?? 0 : 0;
   const serverId = server?.id ?? null;
   const [pulling, setPulling] = useState(false);
+  const filesOk = useCanSeeFiles();
   const { width } = useWindowDimensions();
   const split = isSplit(width);
   // null: follow the top of the queue. 'none': caught up — kept until the
@@ -90,6 +92,16 @@ export default function QueueScreen() {
             <View style={styles.headerRight}>
               {role !== 'owner' && (
                 <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>{role}</Text>
+              )}
+              {filesOk && !access && !rejected && (
+                <Pressable
+                  onPress={() => router.push({ pathname: '/files', params: serverId ? { server: serverId } : {} })}
+                  accessibilityRole="button"
+                  accessibilityLabel="Files"
+                  hitSlop={12}
+                >
+                  <Text style={{ color: colors.text, fontSize: 15 }}>Files</Text>
+                </Pressable>
               )}
               {!access && !rejected && (
                 <Pressable

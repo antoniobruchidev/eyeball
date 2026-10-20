@@ -17,8 +17,18 @@ export function routeForNotification(data: unknown, servers: Server[]): string |
   const kind = (data as { kind?: unknown }).kind;
   // A device knocking, or a room message: both belong to one server, so an unknown server falls back to the catch-up list.
   if (known && kind === 'device') return `/devices?server=${encodeURIComponent(server)}`;
+  if (known && kind === 'file') return fileRoute(server);
   if (known && kind === 'message') return `/room?server=${encodeURIComponent(server)}`;
   return known ? `/inbox?server=${encodeURIComponent(server)}` : '/inbox';
+}
+
+const fileRoute = (server: string) => `/file?server=${encodeURIComponent(server)}&latest=1`;
+
+/** Where a buzz opens by itself, as it arrives with the app open: a sent file, for a known server, and nothing else. */
+export function opensOnArrival(data: unknown, servers: Server[]): string | null {
+  const server = (data as { server?: unknown } | null | undefined)?.server;
+  if (typeof server !== 'string' || !servers.some((s) => s.id === server)) return null;
+  return (data as { kind?: unknown }).kind === 'file' ? fileRoute(server) : null;
 }
 
 /** A buzz arriving while the app is open shows nothing: the app is already on screen. */

@@ -1,5 +1,5 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
@@ -7,7 +7,7 @@ import {
   type AgentSession, type InboxItem, type Reply,
 } from '@/api';
 import { ClaudeVoiceCard } from '@/ClaudeVoiceCard';
-import { ageOf, groupInbox, unreachableNames } from '@/inbox';
+import { ageOf, groupInbox, itemRoute, kindLabel, unreachableNames } from '@/inbox';
 import { staysAwake } from '@/keepAwake';
 import { isRecording } from '@/micState';
 import { startPolling } from '@/polling';
@@ -27,6 +27,7 @@ const POLL_MS = 5000;
  * with Claude running: record a message, listen back, then send or discard it. */
 export default function InboxScreen() {
   const colors = useColors();
+  const router = useRouter();
   const { server: focus } = useLocalSearchParams<{ server?: string }>();
   const { servers, roles, summaries } = useServers();
   const owners = useMemo(() => servers.filter((s) => s.id !== null && roles[s.id] === 'owner'), [servers, roles]);
@@ -181,18 +182,19 @@ export default function InboxScreen() {
             <Text style={[styles.heading, { color: colors.text }]}>{server.project ?? server.conn.host}</Text>
             {items.map((item) => {
               const permission = item.kind === 'permission';
+              const route = itemRoute(serverKey(server), item);
               const playing = state.reply?.id === item.id;
               return (
                 <View key={item.id} style={[styles.item, { borderColor: playing ? colors.text : colors.border, backgroundColor: colors.card }]}>
                   <Pressable
                     style={styles.itemBody}
-                    onPress={() => { if (!permission) play(server, item); }}
+                    onPress={() => { if (route) router.push(route as never); else if (!permission) play(server, item); }}
                     disabled={permission}
                     accessibilityRole={permission ? 'text' : 'button'}
-                    accessibilityHint={permission ? undefined : 'Reads the reply aloud'}
+                    accessibilityHint={permission ? undefined : route ? 'Opens the file' : 'Reads the reply aloud'}
                   >
                     <Text style={[styles.meta, { color: permission ? colors.fail : colors.muted }]}>
-                      {permission ? 'needs permission' : 'reply'} · {ageOf(item.created_at, now)}
+                      {kindLabel(item)} · {ageOf(item.created_at, now)}
                     </Text>
                     <Text style={{ color: colors.text, fontSize: 15 }} numberOfLines={2}>
                       {(permission ? item.message : item.first_line) || item.first_line || '(empty)'}

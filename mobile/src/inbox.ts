@@ -50,3 +50,17 @@ export function unreachableNames(
   if (statuses.some((st) => st === undefined || st === 'ok')) return null;
   return watched.map((s) => s.project ?? s.conn.host);
 }
+
+/** What a catch-up row is called. */
+export function kindLabel(item: InboxItem): string {
+  return item.kind === 'permission' ? 'needs permission' : item.kind === 'file' ? 'file' : 'reply';
+}
+
+/** Where tapping a file row goes: the file, or the tree under a directory. Replies play and prompts do nothing, so they have no route. */
+export function itemRoute(serverId: string, item: InboxItem): string | null {
+  if (item.kind !== 'file') return null;
+  const s = encodeURIComponent(serverId);
+  return item.is_dir && item.path
+    ? `/files?server=${s}&prefix=${encodeURIComponent(item.path)}`
+    : `/file?server=${s}&item=${encodeURIComponent(item.id)}`;
+}

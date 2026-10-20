@@ -1,4 +1,4 @@
-import { buildTree, filterTree, languageOf } from './files'
+import { ancestorsOf, buildTree, canSeeFiles, dotKey, filterTree, languageOf } from './files'
 import type { TreeNode } from './files'
 import type { TreeFile } from './types'
 
@@ -48,3 +48,27 @@ describe('languageOf', () => {
     expect(languageOf('dir.d/Makefile')).toBeNull()
   })
 })
+
+describe('dotKey', () => {
+  it('shares one hue across media and across lockfiles and the rest', () => {
+    expect(dotKey('image')).toBe('media');
+    expect(dotKey('video')).toBe('media');
+    expect(dotKey('lock')).toBe('other');
+    expect(dotKey('python')).toBe('python');
+  });
+});
+
+describe('ancestorsOf', () => {
+  it('lists every directory above a path', () => {
+    expect(ancestorsOf('a/b/c.py')).toEqual(['a', 'a/b']);
+    expect(ancestorsOf('c.py')).toEqual([]);
+  });
+});
+
+describe('canSeeFiles', () => {
+  it('is for the owner only', () => {
+    expect(canSeeFiles('owner')).toBe(true);
+    expect(canSeeFiles('tester')).toBe(false);
+    expect(canSeeFiles('probe')).toBe(false);
+  });
+});
