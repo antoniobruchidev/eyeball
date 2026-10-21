@@ -56,7 +56,8 @@ eyeball serve                           # dashboard on http://localhost:7317
 `eyeball mcp`, and adds a SessionStart hook that tells every new agent
 session what is outstanding, a Stop hook (`eyeball reply`) and a Notification
 hook (`eyeball notify`, matcher `permission_prompt`) that feed the phone app
-(see Phone buzzes). It merges into existing config files, and
+(see Phone buzzes), plus an `eyeball handoffs` hook that carries the results
+of [interactive commands](#interactive-commands) back to Claude. It merges into existing config files, and
 skips — loudly — any it cannot parse. Safe to re-run.
 
 To upgrade after pulling: rebuild the dashboard and `uv tool install . --force`.
@@ -785,9 +786,12 @@ this does not cover, and they are worth knowing:
   patterns, a daemon that daemonises properly) is no longer part of it,
   and eyeball does not chase it.
 
-At most four sessions exist at once. A fifth open attempt is refused,
-409, with the message the terminal window shows verbatim: "4 terminal sessions are
-already open. Close one before starting another." The × on a session's tab
+At most ten sessions exist at once. An eleventh open attempt is refused,
+409, with the message the terminal window shows verbatim: "10 terminal sessions are
+already open. Close one before starting another." (Handed-over command tabs,
+described under [Interactive commands](#interactive-commands), count toward
+the ten, but a finished one is dropped to make room before anything is
+refused.) The × on a session's tab
 is how you make room — it closes that session outright, no confirmation,
 the same SIGHUP-then-SIGKILL as `eyeball serve` stopping, just aimed at one
 session instead of all of them.
@@ -813,6 +817,51 @@ machine — and, on a non-loopback bind, a second line that this includes
 every device that can reach the host, pointing at tailnet ACLs as the
 restriction. If you start `--terminal` and do not see those lines, look
 again; they are expected, not an error.
+
+### Interactive commands
+
+Some commands cannot run inside Claude's own shell: `sudo`, a password
+prompt, `ssh` asking for a passphrase, a login that opens a browser. With
+the terminal on, Claude can hand such a command to you instead of printing
+it for you to copy. It calls the `open_interactive_command` tool with the
+command, a one-line reason and its working directory, and carries on with
+whatever else it can do.
+
+A new tab opens in the Terminal window (and the window opens if it was
+closed) showing the command and the reason. **Nothing runs until you press
+Enter**; the prompt reads `Enter to run, Ctrl-C to cancel`. The command then
+runs on this machine, as you, in a shell of its own, so it cannot change
+Claude's environment, and it runs in the directory Claude asked for when that
+is the repo root or a worktree of the same repository (any other directory
+is refused). You type your password or answer the prompt in the tab like in
+any other.
+
+When the command ends the tab stays open, read-only, with a marker saying how
+it ended: its exit status, `cancelled` if you pressed Ctrl-C at the Enter
+prompt, or `closed` if you closed the tab before the command finished. The
+three are kept apart so Claude never mistakes a cancel for a failure. Eyeball
+keeps the exit status and the last lines of visible output (ANSI stripped)
+in memory only, so a restart of `eyeball serve` forgets them, and Claude can
+read them later with `get_interactive_command`.
+
+How the result gets back to Claude depends on what it is doing:
+
+- **Busy**: the `eyeball handoffs` hook, installed by `eyeball init`, hands
+  the result to Claude at its next step, labelled as program output. Repos set
+  up before this feature need `eyeball init` run again.
+- **Idle**: eyeball wakes Claude with a short message pasted into its
+  terminal tab, the same way voice input does. The message never contains
+  the command's output; Claude reads that with `get_interactive_command`. The
+  wake-up waits while you have typed into Claude's tab in the last 30 seconds
+  and while a permission prompt is open there, then tries again. It works only
+  where `claude` itself runs in the requesting tab.
+
+This needs `eyeball serve --terminal` (without it the tool says so) and
+Claude running inside a tab of the dashboard's terminal; Claude started
+anywhere else is told to print the command for you instead. Handed-over
+tabs count toward the ten-session cap. When all ten exist and some are
+finished read-only command tabs, the oldest finished one is dropped to
+make room; only when every tab is live is a new one refused.
 
 ### Voice input
 
