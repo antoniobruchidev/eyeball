@@ -826,6 +826,70 @@ def test_an_exited_session_has_no_agent(tmp_path):
     run(go())
 
 
+async def _foreground_after(session, until, timeout: float = 5.0):
+    """Poll `foreground_agent` until `until(agent)` holds; return the agent."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        agent = terminal.foreground_agent(session)
+        if until(agent) or loop.time() > deadline:
+            return agent
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.skipif(not terminal._HAS_PROC, reason="needs /proc")
+def test_claude_in_the_foreground_is_the_foreground_agent(tmp_path):
+    async def go():
+        claude = _named_shell(tmp_path, "claude")
+        registry = _registry(tmp_path, argv=[claude, "-c", "sleep 30; echo done"])
+        try:
+            session = registry.create()
+            assert await _foreground_after(session, lambda a: a == "claude") == "claude"
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+@pytest.mark.skipif(not terminal._HAS_PROC, reason="needs /proc")
+def test_a_backgrounded_claude_is_not_the_foreground_agent(tmp_path):
+    async def go():
+        claude = _named_shell(tmp_path, "claude")
+        # Job control on, as in the owner's interactive shell: the
+        # backgrounded job gets its own process group and the shell hands
+        # the terminal to the foreground `sleep` instead. A paste now would
+        # reach that, not Claude.
+        script = f"set -m; {claude} -c 'sleep 30; echo done' & sleep 30"
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", script])
+        try:
+            session = registry.create()
+            assert await _agent_after(registry, session, lambda a: a == "claude") == "claude"
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5
+            while "sleep" not in {terminal.process_name(p) for p in terminal.session_members(session.pid)}:
+                assert loop.time() < deadline, "sleep never started"
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)
+            assert terminal.foreground_agent(session) is None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_exited_session_has_no_foreground_agent(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "exit 0"])
+        try:
+            session = registry.create()
+            await asyncio.wait_for(session.exited.wait(), 5)
+            assert terminal.foreground_agent(session) is None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
 def test_process_name_of_a_missing_pid_is_none():
     assert terminal.process_name(2**22 + 12345) is None
 

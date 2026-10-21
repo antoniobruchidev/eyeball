@@ -200,6 +200,34 @@ def session_agent(session: "Session") -> str | None:
     return None
 
 
+def foreground_agent(session: "Session") -> str | None:
+    """The known agent in this session's FOREGROUND process group, or None.
+
+    `session_agent` answers "is Claude somewhere in this tab"; this answers
+    "would Claude read what is typed into it now". They differ after a
+    Ctrl-Z or a `claude &`: Claude is still a member, but the shell holds
+    the terminal. The foreground group is the pty's own answer
+    (`tcgetpgrp` on the master), so nothing is guessed from process
+    trees. Any OSError reads as None: unknown is not Claude.
+    """
+    if session.exit_status is not None or session.master_fd < 0:
+        return None
+    try:
+        foreground = os.tcgetpgrp(session.master_fd)
+    except OSError:
+        return None
+    for pid in session_members(session.pid):
+        try:
+            if os.getpgid(pid) != foreground:
+                continue
+        except OSError:
+            continue
+        name = process_name(pid)
+        if name in KNOWN_AGENTS:
+            return name
+    return None
+
+
 def _signal_session(sid: int, sig: int) -> None:
     """Signal the process GROUP led by `sid` — not the whole session.
 

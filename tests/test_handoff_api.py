@@ -147,7 +147,7 @@ def wakeups_after(client, requester, monkeypatch, notice_headers):
     written = []
     monkeypatch.setattr(handoffs.registry.get(session_id), "write", written.append)
     # The requester here is a plain shell; the wake-up only types into Claude.
-    monkeypatch.setattr("eyeball.terminal.session_agent", lambda _s: "claude")
+    monkeypatch.setattr("eyeball.terminal.foreground_agent", lambda _s: "claude")
     made = open_handoff(client, requester).json()
     client.delete(f"/api/terminal/sessions/{made['session_id']}")
     deadline = time.monotonic() + 10

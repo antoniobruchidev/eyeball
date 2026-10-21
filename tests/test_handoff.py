@@ -55,7 +55,7 @@ class FakeRegistry:
 def claude_inside(monkeypatch):
     """Every fake requester tab is running Claude unless a test says not."""
     agent = ["claude"]
-    monkeypatch.setattr(terminal, "session_agent", lambda session: agent[0])
+    monkeypatch.setattr(terminal, "foreground_agent", lambda session: agent[0])
     return agent
 
 
@@ -351,7 +351,8 @@ def test_wake_text_has_no_output(tmp_path):
         text = handoff.wake_text([h])
         assert "SECRET-OUTPUT" not in text
         assert "\n" not in text
-        assert f"`eas login` exit 0 ({h.id})" in text
+        assert f'"eas login" exit 0 ({h.id})' in text
+        assert "`" not in text
         assert "get_interactive_command" in text
 
     run(go())
@@ -362,11 +363,13 @@ def test_wake_text_tames_the_command(tmp_path):
         hs, registry, _, _ = setup(tmp_path)
         h = await finished(hs, registry, tmp_path)
         # `open` refuses an ESC now; the wake line tames one regardless.
-        h.command = "echo `a`\nb\x1b[201~" + "y" * 100
+        h.command = 'echo `a` "$HOME"\nb\x1b[201~' + "y" * 100
         text = handoff.wake_text([h])
-        shown = text.split("`")[1]
+        shown = text.split('"')[1]
         assert "\n" not in text and "\x1b" not in text
-        assert shown.startswith("echo a b") and shown.endswith("…")
+        # Nothing a shell would expand, should the paste ever reach one.
+        assert "`" not in text and "$" not in text and text.count('"') == 2
+        assert shown.startswith("echo a HOME b") and shown.endswith("…")
         assert len(shown) == 80
 
     run(go())
@@ -425,7 +428,7 @@ def test_one_wake_for_two_results(tmp_path):
         assert len(requester.writes) == 1
         text = requester.writes[0].decode()
         assert first.id in text and second.id in text
-        assert "`gh auth login` exit 1" in text
+        assert '"gh auth login" exit 1' in text
         assert first.delivered and second.delivered
 
     run(go())
@@ -485,6 +488,21 @@ def test_shell_without_claude_is_never_woken(tmp_path, claude_inside):
         claude_inside[0] = "claude"
         hs.tick()
         assert len(requester.writes) == 1 and h.delivered
+
+    run(go())
+
+
+def test_claude_suspended_behind_its_shell_is_not_woken(tmp_path, monkeypatch, claude_inside):
+    async def go():
+        hs, registry, requester, _ = setup(tmp_path)
+        hs.event("req", "Stop")
+        h = await finished(hs, registry, tmp_path)
+        # Ctrl-Z after the Stop: Claude is still in the session, but the
+        # shell holds the terminal and would read the paste.
+        monkeypatch.setattr(terminal, "session_agent", lambda session: "claude")
+        claude_inside[0] = None
+        hs.tick()
+        assert requester.writes == [] and not h.delivered
 
     run(go())
 

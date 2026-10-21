@@ -49,6 +49,8 @@ _ESCAPES = re.compile(
 )
 # Left after the escapes: bells, backspaces, a stray ESC, C1 controls.
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Dropped from a command shown in a wake-up line (see `_shown`).
+_SHELL_ACTIVE = re.compile(r'["`$]')
 
 
 def _disguising(ch: str) -> bool:
@@ -150,9 +152,10 @@ def _shown(command: str, limit: int = 80) -> str:
     """A command as it may appear inside one line of a pasted message:
     no line breaks or control bytes (an ESC[201~ would end the bracketed
     paste early and type the rest as keys; `voice.paste_bytes` does not
-    strip it), and no backticks to break the
-    quoting around it."""
-    flat = " ".join(_CONTROLS.sub(" ", command.replace("`", "")).split())
+    strip it), no double quote to break the quoting around it, and no
+    backtick or `$`, so nothing in the line is shell-active should it
+    ever be read by a shell."""
+    flat = " ".join(_CONTROLS.sub(" ", _SHELL_ACTIVE.sub("", command)).split())
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
@@ -168,7 +171,7 @@ def wake_text(handoffs: list[Handoff]) -> str:
     """The one line pasted into an idle requester's prompt. It names what
     finished and where to read it, and nothing a third-party program
     printed: a pasted message reaches Claude with the owner's authority."""
-    done = ", ".join(f"`{_shown(h.command)}` {_outcome(h)} ({h.id})" for h in handoffs)
+    done = ", ".join(f'"{_shown(h.command)}" {_outcome(h)} ({h.id})' for h in handoffs)
     return (
         f"[eyeball] Handed-over commands finished: {done}. "
         "Read each with get_interactive_command."
@@ -377,9 +380,10 @@ class Handoffs:
         if session is None or session.exit_status is not None:
             return
         # The tab runs the owner's shell with Claude inside it. If Claude
-        # has quit since its last Stop, the shell is what would read the
-        # paste, and the backticks in it are command substitution there.
-        if terminal.session_agent(session) != "claude":
+        # has quit since its last Stop, or was suspended or backgrounded,
+        # the shell is what would read the paste and run it as a command.
+        # Only Claude holding the terminal may receive it.
+        if terminal.foreground_agent(session) != "claude":
             return
         last = session.last_input_at
         if last is not None and now - last < WAKE_QUIET_SECONDS:
