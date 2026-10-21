@@ -130,6 +130,19 @@ describe('TerminalPanel handoff tabs', () => {
     expect(xterm.written.filter(w => w.includes('[finished')).length).toBe(1)
   })
 
+  it('the key bar sends nothing on a finished tab', async () => {
+    vi.stubGlobal('innerWidth', 500)
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([finishedRow('h6'), row({ id: 's7' })])
+    render(<TerminalPanel fontSize={14} refreshTick={0} />)
+    fireEvent.click((await screen.findByText('failed')).closest('button')!)
+    await waitFor(() => expect(sockets.length).toBe(2))
+    fireEvent.click(screen.getByText('^C'))
+    fireEvent.click(screen.getByText('esc'))
+    expect(sockets[1].send).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+  })
+
   it('a waiting handoff tab takes input as usual', async () => {
     vi.mocked(terminalLib.listSessions).mockResolvedValue([handoffRow('h4')])
     render(<TerminalPanel fontSize={14} refreshTick={0} />)

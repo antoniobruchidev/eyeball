@@ -21,8 +21,7 @@ import { RolesField } from './components/RolesField'
 import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TerminalPanel } from './components/TerminalPanel'
-import { listSessions } from './lib/terminal'
-import { newHandoffTabs } from './lib/terminalTabs'
+import { useHandoffWatch } from './lib/useHandoffWatch'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
 import { isEdited } from './lib/config'
@@ -45,7 +44,7 @@ import type { PanelId, Rect, WindowId } from './lib/windows'
 import { applyNoteIntent, filesAllowed, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
 import { fromServer } from './lib/services'
-import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task, TerminalSession } from './types'
+import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
 
 const NO_DECL: Declaration = { tiers: [], roles: [], duties: {} }
@@ -95,12 +94,7 @@ export default function App() {
   const seenReturns = useRef<DeviceReturn[] | null>(null)
   const refreshDevicesRef = useRef<() => void>(() => {})
   const sendsRef = useRef<() => void>(() => {})
-  // The Terminal window re-reads its tab list when `terminalTick` moves.
-  const [terminalTick, setTerminalTick] = useState(0)
   const terminalsRef = useRef<() => void>(() => {})
-  // The listing as of the last `terminals` event; null until the first read,
-  // so tabs that already existed never count as new.
-  const terminalSeenRef = useRef<TerminalSession[] | null>(null)
   // The Room window refetches when `roomTick` moves; the dock badge is `roomUnread`.
   const [roomTick, setRoomTick] = useState(0)
   const [roomUnread, setRoomUnread] = useState(0)
@@ -435,21 +429,9 @@ export default function App() {
   const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
-  // A handoff tab Claude opened must be seen without anyone going looking:
-  // the app diffs the listing itself (the panel may be closed, hence not
-  // mounted) and opens the Terminal window, then tells the panel to refresh.
-  terminalsRef.current = () => {
-    setTerminalTick(t => t + 1)
-    listSessions().then(list => {
-      const before = terminalSeenRef.current
-      terminalSeenRef.current = list
-      if (before && newHandoffTabs(before, list).length > 0) openWindow('terminal')
-    }).catch(() => {})
-  }
-  useEffect(() => {
-    if (!terminalOn) return
-    listSessions().then(list => { terminalSeenRef.current ??= list }).catch(() => {})
-  }, [terminalOn])
+  // A handoff tab Claude opened must be seen without anyone going looking.
+  const { tick: terminalTick, onEvent: onTerminalsEvent } = useHandoffWatch(terminalOn, () => openWindow('terminal'))
+  terminalsRef.current = onTerminalsEvent
   const [phone, setPhone] = useState<{ link: PhoneLinkInfo | null; error: string | null } | null>(null)
   const openPhone = () => {
     setPhone({ link: null, error: null })

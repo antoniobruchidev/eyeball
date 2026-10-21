@@ -317,6 +317,10 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
         {visibleTabs(sessions).map(session => (
           <button
             key={session.id}
+            ref={el => {
+              // An auto-focused handoff tab may sit beyond the strip's edge.
+              if (session.id === activeId) el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+            }}
             className={session.id === activeId ? 'terminal-tab is-active' : 'terminal-tab'}
             onClick={() => setActiveId(session.id)}
           >
