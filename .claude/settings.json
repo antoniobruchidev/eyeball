@@ -20,6 +20,15 @@
             "async": true
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "eyeball handoffs",
+            "async": true
+          }
+        ]
       }
     ],
     "Notification": [
@@ -30,6 +39,39 @@
             "type": "command",
             "command": "eyeball notify",
             "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "eyeball handoffs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "eyeball handoffs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "eyeball handoffs",
+            "timeout": 5
           }
         ]
       }

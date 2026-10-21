@@ -243,6 +243,19 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=_RAW,
     )
     sub.add_parser(
+        "handoffs",
+        help="deliver finished handed-off command results to Claude (run by Claude Code hooks)",
+        description=(
+            "Reads a Claude Code hook's JSON on stdin (UserPromptSubmit, "
+            "PostToolUse, PostToolUseFailure or Stop), tells the eyeball "
+            "terminal session it ran in whether Claude is busy or idle, and "
+            "for the busy events prints any finished interactive-command "
+            "results as additionalContext. Does nothing outside an eyeball "
+            "terminal. Always exits 0."
+        ),
+        formatter_class=_RAW,
+    )
+    sub.add_parser(
         "command-done",
         help="does nothing (old PostToolUse hooks still call it)",
         description=(
@@ -652,6 +665,57 @@ def cmd_notify(_: argparse.Namespace) -> int:
     delivered is simply not shown."""
     try:
         _send_notice(sys.stdin.read(), os.environ)
+    except Exception:
+        pass
+    return 0
+
+
+# Events that mean Claude is working and can take context; Stop only reports idle.
+_HANDOFF_BUSY_EVENTS = frozenset({"UserPromptSubmit", "PostToolUse", "PostToolUseFailure"})
+
+
+def _handoff_hook(stdin_text: str, env) -> str | None:
+    """Tell the server which hook event fired (busy or idle) and return the
+    hook output line carrying any finished handoff results, or None."""
+    url = env.get("EYEBALL_REPLY_URL")
+    token = env.get("EYEBALL_REPLY_TOKEN")
+    if not (env.get("EYEBALL_TERMINAL_SESSION") and url and token):
+        return None  # Claude is not running inside an eyeball terminal
+    try:
+        payload = json.loads(stdin_text)
+    except ValueError:
+        return None
+    event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+    if not isinstance(event, str) or not url.endswith("/replies"):
+        return None
+    request = urllib.request.Request(
+        url[: -len("/replies")] + "/handoffs/events",
+        data=json.dumps({"event": event}).encode(),
+        method="POST",
+        headers={"content-type": "application/json", "x-eyeball-reply-token": token},
+    )
+    try:
+        # 3 s, not 5: this runs synchronously before every tool call.
+        with _REPLY_OPENER.open(request, timeout=3) as response:
+            body = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
+    context = body.get("context") if isinstance(body, dict) else None
+    if event not in _HANDOFF_BUSY_EVENTS or not isinstance(context, str) or not context:
+        return None
+    return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}})
+
+
+def cmd_handoffs(_: argparse.Namespace) -> int:
+    """Run by the UserPromptSubmit, PostToolUse, PostToolUseFailure and Stop
+    hooks. Never fails: a hook that errors would only print a notice into the
+    transcript, and a result that is not delivered now stays on the server for
+    the next busy event."""
+    try:
+        out = _handoff_hook(sys.stdin.read(), os.environ)
+        if out:
+            print(out)
     except Exception:
         pass
     return 0
@@ -1296,6 +1360,7 @@ def main(argv: list[str] | None = None) -> int:
         "digest": cmd_digest,
         "reply": cmd_reply,
         "notify": cmd_notify,
+        "handoffs": cmd_handoffs,
         "command-done": cmd_command_done,
         "handoff-run": cmd_handoff_run,
         "init": cmd_init,

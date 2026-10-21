@@ -9,6 +9,10 @@ HOOK_COMMAND = "eyeball digest"
 HOOK_TIMEOUT = 5
 REPLY_HOOK_COMMAND = "eyeball reply"
 NOTIFY_HOOK_COMMAND = "eyeball notify"
+HANDOFF_HOOK_COMMAND = "eyeball handoffs"
+# Busy events run it synchronously so a finished result lands in Claude's context
+# before its next step; Stop only reports idle, so it is async.
+HANDOFF_BUSY_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
 
 
 class Unreadable(Exception):
@@ -230,6 +234,25 @@ def filetree_offer(root: Path) -> str | None:
     return _FILETREE_OFFER
 
 
+def _install_handoff_hooks(root: Path, actions: list[str]) -> None:
+    for event in (*HANDOFF_BUSY_EVENTS, "Stop"):
+        hook: dict = {"type": "command", "command": HANDOFF_HOOK_COMMAND}
+        if event == "Stop":
+            hook["async"] = True  # Claude never waits; `eyeball handoffs` always exits 0
+        else:
+            hook["timeout"] = HOOK_TIMEOUT
+        _install_hook_entry(
+            root,
+            actions,
+            event,
+            HANDOFF_HOOK_COMMAND,
+            hook,
+            f"{event} handoffs hook (finished interactive commands reach Claude)",
+            "the handoffs hook is NOT installed, so finished interactive "
+            "commands will not be delivered to Claude as context.",
+        )
+
+
 def run_init(root: Path) -> list[str]:
     root = Path(root)
     actions: list[str] = []
@@ -239,5 +262,6 @@ def run_init(root: Path) -> list[str]:
     _install_hook(root, actions)
     _install_reply_hook(root, actions)
     _install_notify_hook(root, actions)
+    _install_handoff_hooks(root, actions)
     _install_gitignore(root, actions)
     return actions

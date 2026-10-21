@@ -278,8 +278,10 @@ def test_init_leaves_an_existing_command_done_entry_alone(tmp_path):
         json.dumps({"hooks": {"PostToolUse": [entry], "PostToolUseFailure": [entry]}}))
     setup.run_init(tmp_path)
     data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
-    assert data["hooks"]["PostToolUse"] == [entry]
-    assert data["hooks"]["PostToolUseFailure"] == [entry]
+    # the handoffs hook is added beside it, the old entry is untouched
+    assert data["hooks"]["PostToolUse"][0] == entry
+    assert data["hooks"]["PostToolUseFailure"][0] == entry
+    assert len(data["hooks"]["PostToolUse"]) == 2
 
 
 def test_filetree_offer_when_missing(tmp_path):
@@ -292,3 +294,32 @@ def test_filetree_offer_when_missing(tmp_path):
 def test_no_offer_when_present(tmp_path):
     (tmp_path / "FILETREE.md").write_text("# tree\n")
     assert setup.filetree_offer(tmp_path) is None
+
+
+_HANDOFF_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop")
+
+
+def _handoff_entries(tmp_path):
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    return {
+        event: [h for e in data["hooks"].get(event, []) for h in e["hooks"] if h["command"] == "eyeball handoffs"]
+        for event in _HANDOFF_EVENTS
+    }
+
+
+def test_init_installs_the_handoffs_hook_on_four_events(tmp_path):
+    setup.run_init(tmp_path)
+    found = _handoff_entries(tmp_path)
+    sync = {"type": "command", "command": "eyeball handoffs", "timeout": 5}
+    assert found["UserPromptSubmit"] == found["PostToolUse"] == found["PostToolUseFailure"] == [sync]
+    assert found["Stop"] == [{"type": "command", "command": "eyeball handoffs", "async": True}]
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    assert all("matcher" not in e for ev in _HANDOFF_EVENTS[:3] for e in data["hooks"][ev])
+    # the reply hook stays beside it on Stop
+    assert "eyeball reply" in [h["command"] for h in _stop_hooks(tmp_path)]
+
+
+def test_init_handoffs_hook_is_idempotent(tmp_path):
+    setup.run_init(tmp_path)
+    setup.run_init(tmp_path)
+    assert all(len(v) == 1 for v in _handoff_entries(tmp_path).values())
