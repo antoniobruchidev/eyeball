@@ -53,6 +53,7 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
   // Discards a listing that was overtaken by a later one.
   const listSeq = useRef(0)
   const handledTick = useRef(refreshTick)
+  const activeTabRef = useRef<HTMLButtonElement | null>(null)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -242,7 +243,11 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
         sessionsRef.current = existing
         setSessions(existing)
         const live = existing.filter(s => !s.exited)
-        const target = live.length > 0 ? live[live.length - 1] : await openSession()
+        // A handoff still waiting for its Enter is why the window may have
+        // just opened: it comes first, whatever shell was made after it.
+        const waiting = live.filter(s => s.handoff?.state === 'waiting')
+        const pick = waiting.length > 0 ? waiting[waiting.length - 1] : live[live.length - 1]
+        const target = pick ?? await openSession()
         if (cancelled) return
         if (live.length === 0) {
           sessionsRef.current = [...sessionsRef.current, target]
@@ -262,6 +267,12 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
     handledTick.current = refreshTick
     refresh(true).catch(() => {})
   }, [refreshTick, refresh])
+
+  // An auto-focused handoff tab may sit beyond the strip's edge. Only when
+  // the active tab changes, so a user scrolling the strip is left alone.
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [activeId])
 
   useEffect(() => {
     activeIdRef.current = activeId
@@ -317,10 +328,7 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
         {visibleTabs(sessions).map(session => (
           <button
             key={session.id}
-            ref={el => {
-              // An auto-focused handoff tab may sit beyond the strip's edge.
-              if (session.id === activeId) el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-            }}
+            ref={el => { if (session.id === activeId) activeTabRef.current = el }}
             className={session.id === activeId ? 'terminal-tab is-active' : 'terminal-tab'}
             onClick={() => setActiveId(session.id)}
           >

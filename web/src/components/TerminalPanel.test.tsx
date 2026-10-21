@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TerminalPanel } from './TerminalPanel'
 import * as terminalLib from '../lib/terminal'
 import type { TerminalSession } from '../types'
@@ -95,6 +95,20 @@ beforeEach(() => {
 })
 
 describe('TerminalPanel handoff tabs', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+  })
+
+  it('on mount prefers a waiting handoff tab over a later plain shell', async () => {
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([
+      handoffRow('h01', { exited: false }), row({ id: 's99' }),
+    ])
+    render(<TerminalPanel fontSize={14} refreshTick={0} />)
+    const tab = await screen.findByText('eas login')
+    await waitFor(() => expect(tab.closest('button')?.className).toContain('is-active'))
+  })
+
   it('opens and focuses a handoff tab that appears', async () => {
     const list = vi.mocked(terminalLib.listSessions)
     list.mockResolvedValue([row({ id: 's1' })])
@@ -139,8 +153,6 @@ describe('TerminalPanel handoff tabs', () => {
     fireEvent.click(screen.getByText('^C'))
     fireEvent.click(screen.getByText('esc'))
     expect(sockets[1].send).not.toHaveBeenCalled()
-    vi.unstubAllGlobals()
-    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
   })
 
   it('a waiting handoff tab takes input as usual', async () => {
