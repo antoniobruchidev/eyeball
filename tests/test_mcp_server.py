@@ -34,6 +34,7 @@ def test_exposes_exactly_the_seven_tools(project):
         "create_eyeball", "list_eyeballs", "get_eyeball",
         "reopen_eyeball", "update_eyeball", "archive_eyeball",
         "declare_eyeball_dimensions", "show_eyeball_file",
+        "open_interactive_command", "get_interactive_command",
     }
 
 
@@ -108,6 +109,7 @@ def test_exposed_tool_names_are_exactly_the_seven():
         "create_eyeball", "list_eyeballs", "get_eyeball",
         "reopen_eyeball", "update_eyeball", "archive_eyeball",
         "declare_eyeball_dimensions", "show_eyeball_file",
+        "open_interactive_command", "get_interactive_command",
     }
 
 
@@ -649,3 +651,112 @@ def test_create_refuses_a_checkout_that_is_not_a_worktree(filed, tmp_path):
 
     with pytest.raises(ValidationError):
         mcp_server.create_eyeball(filed, "t", "/p", "w", checkout=str(tmp_path))
+
+
+# --- interactive command handoffs ---------------------------------------
+
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from eyeball.errors import EyeballError
+
+
+@pytest.fixture
+def fake_eyeball(monkeypatch):
+    seen = []
+    reply = {"status": 201, "body": {"id": "h1", "session_id": "s2"}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def _go(self):
+            n = int(self.headers.get("content-length") or 0)
+            seen.append((self.command, self.path, self.headers.get("x-eyeball-reply-token"),
+                         json.loads(self.rfile.read(n)) if n else None))
+            raw = json.dumps(reply["body"]).encode()
+            self.send_response(reply["status"])
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_POST = do_GET = _go
+
+        def log_message(self, *a):
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    monkeypatch.setenv("EYEBALL_TERMINAL_SESSION", "s1")
+    monkeypatch.setenv("EYEBALL_REPLY_TOKEN", "tok")
+    monkeypatch.setenv(
+        "EYEBALL_REPLY_URL", f"http://127.0.0.1:{httpd.server_port}/api/terminal/sessions/s1/replies"
+    )
+    yield seen, reply
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _hcall(project, name, **args):
+    server = mcp_server.build_server(project)
+    return asyncio.run(server.call_tool(name, args))
+
+
+def _hdata(result):
+    return result.structured_content
+
+
+def test_handoff_refuses_outside_a_terminal_tab(project, monkeypatch):
+    for v in ("EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL"):
+        monkeypatch.delenv(v, raising=False)
+    with pytest.raises(Exception, match="Claude is not running inside an eyeball terminal tab, "
+                       "so eyeball cannot hand this over. Print the command for the owner instead."):
+        _hcall(project, "open_interactive_command", command="gh auth login")
+
+
+def test_open_posts_command_reason_absolute_cwd_and_token(project, fake_eyeball):
+    seen, _ = fake_eyeball
+    out = _hdata(_hcall(project, "open_interactive_command",
+                      command="gh auth login", reason="log in", cwd="sub"))
+    assert out["id"] == "h1" and out["session_id"] == "s2"
+    assert out["message"].startswith("Opened in the dashboard terminal.")
+    method, path, token, body = seen[0]
+    assert (method, path, token) == ("POST", "/api/terminal/sessions/s1/handoffs", "tok")
+    assert body == {"command": "gh auth login", "reason": "log in",
+                    "cwd": str((project / "sub").resolve())}
+
+
+def test_open_defaults_cwd_to_the_server_cwd(project, fake_eyeball):
+    seen, _ = fake_eyeball
+    _hcall(project, "open_interactive_command", command="x")
+    assert seen[0][3]["cwd"] == str(project.resolve()) and seen[0][3]["reason"] is None
+
+
+def test_open_relays_the_servers_detail(project, fake_eyeball):
+    _, reply = fake_eyeball
+    reply.update(status=409, body={"detail": "too many terminals"})
+    with pytest.raises(Exception, match="too many terminals"):
+        _hcall(project, "open_interactive_command", command="x")
+
+
+def test_missing_routes_say_serve_has_no_terminal(project, fake_eyeball):
+    _, reply = fake_eyeball
+    reply.update(status=404, body={"detail": "Not Found"})
+    with pytest.raises(Exception, match="not running with --terminal"):
+        _hcall(project, "get_interactive_command", handoff_id="h1")
+
+
+def test_get_returns_the_handoff(project, fake_eyeball):
+    seen, reply = fake_eyeball
+    reply.update(status=200, body={"id": "h1", "outcome": "exit", "exit_status": 0})
+    out = _hdata(_hcall(project, "get_interactive_command", handoff_id="h1"))
+    assert out["outcome"] == "exit"
+    assert seen[0][:3] == ("GET", "/api/terminal/sessions/s1/handoffs/h1", "tok")
+
+
+def test_unreachable_server_is_a_clear_refusal(project, monkeypatch):
+    monkeypatch.setenv("EYEBALL_TERMINAL_SESSION", "s1")
+    monkeypatch.setenv("EYEBALL_REPLY_TOKEN", "tok")
+    monkeypatch.setenv("EYEBALL_REPLY_URL", "http://127.0.0.1:9/api/terminal/sessions/s1/replies")
+    with pytest.raises(Exception, match="eyeball serve is not reachable"):
+        _hcall(project, "open_interactive_command", command="x")

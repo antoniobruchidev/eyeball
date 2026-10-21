@@ -11,7 +11,11 @@ rather than accidental.)
 
 from __future__ import annotations
 
+import json
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -448,6 +452,84 @@ def _is_file(checkout: Path, rel: str) -> bool:
     return True
 
 
+_NOT_IN_TERMINAL = (
+    "Claude is not running inside an eyeball terminal tab, so eyeball cannot "
+    "hand this over. Print the command for the owner instead."
+)
+_UNREACHABLE = "eyeball serve is not reachable; print the command for the owner instead."
+_NO_TERMINAL = (
+    "eyeball serve is not running with --terminal, or this terminal tab has closed. "
+    "Print the command for the owner instead."
+)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a 3xx becomes an HTTPError; the token never leaves the reply URL
+
+
+# Loopback only: never route through an environment proxy, never follow a
+# redirect. Local copy of cli.py's opener: cli imports this module.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _handoff_call(method: str, suffix: str, body: dict | None = None) -> dict:
+    """Call the requester's handoff routes with its reply token. Env is read
+    at call time: the MCP server is a child of the Claude that runs in the tab."""
+    session = os.environ.get("EYEBALL_TERMINAL_SESSION")
+    token = os.environ.get("EYEBALL_REPLY_TOKEN")
+    url = os.environ.get("EYEBALL_REPLY_URL")
+    if not (session and token and url):
+        raise ValidationError(_NOT_IN_TERMINAL)
+    base = url.removesuffix("/replies")
+    headers = {"x-eyeball-reply-token": token}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["content-type"] = "application/json"
+    request = urllib.request.Request(base + suffix, data=data, headers=headers, method=method)
+    try:
+        with _OPENER.open(request, timeout=5) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read()).get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        finally:
+            exc.close()
+        if exc.code == 404 and detail in (None, "Not Found"):
+            detail = _NO_TERMINAL  # the routes only exist under serve --terminal
+        raise ValidationError(
+            detail if isinstance(detail, str) else f"eyeball refused the request ({exc.code})"
+        ) from None
+    except (urllib.error.URLError, OSError):
+        raise ValidationError(_UNREACHABLE) from None
+
+
+def open_interactive_command(
+    default_cwd: Path, command: str, reason: str | None = None, cwd: str | None = None
+) -> dict:
+    # A relative cwd is read against the MCP server's own directory; the
+    # server always gets an absolute, resolved path.
+    resolved = (Path(default_cwd) / cwd).resolve() if cwd else Path(default_cwd).resolve()
+    made = _handoff_call(
+        "POST", "/handoffs", {"command": command, "reason": reason, "cwd": str(resolved)}
+    )
+    return {
+        "id": made["id"],
+        "session_id": made["session_id"],
+        "message": (
+            "Opened in the dashboard terminal. The owner presses Enter to run it; "
+            "the result arrives by itself, or read it with get_interactive_command."
+        ),
+    }
+
+
+def get_interactive_command(handoff_id: str) -> dict:
+    return _handoff_call("GET", f"/handoffs/{urllib.parse.quote(str(handoff_id), safe='')}")
+
+
 TOOL_IMPLS = {
     "create_eyeball": create_eyeball,
     "list_eyeballs": list_eyeballs,
@@ -457,12 +539,15 @@ TOOL_IMPLS = {
     "declare_eyeball_dimensions": declare_eyeball_dimensions,
     "archive_eyeball": archive_eyeball,
     "show_eyeball_file": show_eyeball_file,
+    "open_interactive_command": open_interactive_command,
+    "get_interactive_command": get_interactive_command,
 }
 
 
 def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
     start = Path(start)
     cwd = Path(cwd) if cwd is not None else start
+    cwd_default = cwd
     mcp = FastMCP("eyeball")
 
     # Registered functions carry a `_tool` suffix so they don't shadow the
@@ -652,5 +737,17 @@ def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
     ) -> dict:
         """Show the owner a file or directory from this repo, read-only, in the eyeball dashboard and phone app. Use it when the owner asks to see a file, especially when they are away from this machine. path: repo-relative, git-tracked. reason: one short line saying why, shown above the file. checkout: when you work in a git worktree, its absolute path (your working directory); the file is read from there."""
         return show_eyeball_file(start, cwd, path, reason, checkout)
+
+    @mcp.tool(name="open_interactive_command")
+    def open_interactive_command_tool(
+        command: str, reason: str | None = None, cwd: str | None = None
+    ) -> dict:
+        """Hand an interactive command to the owner, who runs it in a new eyeball dashboard terminal tab. Use it for commands that need a human at the keyboard: logins, `git rebase -i`, interactive wizards. Do not use it for commands you can run yourself. Nothing runs until the owner presses Enter in the new tab. The result (exit status and output tail) arrives by itself; you can also read it with get_interactive_command. command: the exact shell command. reason: one short line saying why, shown to the owner. cwd: directory to run in (default: your working directory; relative paths resolve against it). Works only when you run inside an eyeball terminal tab."""
+        return open_interactive_command(cwd_default, command, reason, cwd)
+
+    @mcp.tool(name="get_interactive_command")
+    def get_interactive_command_tool(handoff_id: str) -> dict:
+        """Read the state and result of a command handed over with open_interactive_command: outcome (exit with status, cancelled, or closed), exit_status and the output tail once finished. Normally the result reaches you by itself; call this only to check or re-read it."""
+        return get_interactive_command(handoff_id)
 
     return mcp
