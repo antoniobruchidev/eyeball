@@ -123,12 +123,31 @@ export interface Config {
   buzz?: boolean
 }
 
+/** A command Claude handed the owner to run in a tab of their own. */
+export interface TerminalHandoff {
+  id: string
+  command: string
+  reason: string
+  state: 'waiting' | 'running' | 'finished'
+  /** `exit` carries a status; `cancelled` is Ctrl-C at the Enter prompt;
+   * `closed` is the tab closed before the command ended. */
+  outcome: 'exit' | 'cancelled' | 'closed' | null
+  exit_status: number | null
+}
+
 export interface TerminalSession {
   id: string
   created_at: string
   exited: boolean
   exit_status: number | null
   clients: number
+  agent?: string | null
+  label?: string | null
+  /** Stays listed (read-only) after its child ends, until the owner closes
+   * it or a newer tab needs the slot. */
+  kept?: boolean
+  /** Null for a plain tab. */
+  handoff?: TerminalHandoff | null
 }
 
 export type ServiceState = 'down' | 'starting' | 'up' | 'exited'

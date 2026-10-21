@@ -580,3 +580,30 @@ def test_owner_input_stamps_last_input_at(client):
         socket.send_bytes(b"echo stamped\n")
         _read_until(socket, b"stamped")
     assert session.last_input_at is not None
+
+
+def test_attaching_to_an_exited_kept_session_replays_then_sends_the_exit_frame(client):
+    # A finished handoff tab stays listed; opening it must still show its
+    # scrollback and then say it ended, so the dashboard can mark it done.
+    async def run_to_the_end():
+        session = client.app.state.terminals.create(
+            argv=["/bin/sh", "-c", "echo kept-output; exit 3"], keep=True
+        )
+        async with asyncio.timeout(10):
+            await session.exited.wait()
+        return session
+
+    session = client.portal.call(run_to_the_end)
+    assert session.exit_status == 3
+    ticket = _ticket(client, session.id)
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        seen = b""
+        exit_frame = None
+        while exit_frame is None:
+            message = socket.receive()
+            if message.get("bytes"):
+                seen += message["bytes"]
+            elif message.get("text"):
+                exit_frame = json.loads(message["text"])
+        assert b"kept-output" in seen
+        assert exit_frame == {"exit": {"status": 3}}

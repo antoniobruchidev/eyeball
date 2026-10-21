@@ -8,13 +8,18 @@ import {
 } from '../lib/terminal'
 import { TERMINAL_CLASS } from '../lib/hotkeys'
 import { VoiceButton } from './VoiceButton'
+import { finishedMarker, newHandoffTabs, tabBadge, tabLabel, visibleTabs } from '../lib/terminalTabs'
 import type { TerminalSession } from '../types'
 
 const PHONE_WIDTH = 700
 
-export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
+export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveChange }: {
   fontSize: number
   voice?: boolean
+  /** Bumped by the app whenever the server says a tab or a handoff changed;
+   * each bump re-reads the listing. Additive to the refreshes the panel
+   * does on mount and after its own open/close. */
+  refreshTick: number
   /** Told the tab being viewed. */
   onActiveChange?: (id: string | null) => void
 }) {
@@ -36,6 +41,18 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
   // cap of 4 sessions per repo, so two accidental creates burns half of
   // it. Cleared in a finally so a failed create does not leave it stuck.
   const [creating, setCreating] = useState(false)
+  // Mirrors of state that async continuations (socket handlers, xterm's
+  // keystroke callback, a listing that resolves late) must read as it is
+  // NOW rather than as it was when they were created.
+  const sessionsRef = useRef<TerminalSession[]>([])
+  const activeIdRef = useRef<string | null>(null)
+  // Set by the exit frame of the current attach; reset at the start of the
+  // next one. Together with the listing's own `exited` it is what keeps a
+  // finished tab read-only.
+  const exitFrameRef = useRef(false)
+  // Discards a listing that was overtaken by a later one.
+  const listSeq = useRef(0)
+  const handledTick = useRef(refreshTick)
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -53,6 +70,36 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
   // the case the counter does not cover.
   const attachSeq = useRef(0)
 
+  // The one place a fresh listing is adopted. A tab missing from it (evicted
+  // for a newer one, closed elsewhere) leaves the bar, and if it was the
+  // active one the view moves to the last visible tab or to none. A tab that
+  // is still listed stays active even when it is no longer drawn (a plain
+  // shell that just exited keeps its last words on screen). New handoff tabs
+  // take focus: the owner is being asked for something.
+  const adopt = useCallback((fresh: TerminalSession[], focusNew = false) => {
+    const fresher = newHandoffTabs(sessionsRef.current, fresh)
+    sessionsRef.current = fresh
+    setSessions(fresh)
+    setActiveId(current => {
+      if (focusNew && fresher.length > 0) return fresher[fresher.length - 1].id
+      if (current && fresh.some(s => s.id === current)) return current
+      const visible = visibleTabs(fresh)
+      return visible.length > 0 ? visible[visible.length - 1].id : null
+    })
+  }, [])
+
+  const refresh = useCallback(async (focusNew = false) => {
+    listSeq.current += 1
+    const seq = listSeq.current
+    const fresh = await listSessions()
+    if (seq !== listSeq.current) return
+    adopt(fresh, focusNew)
+  }, [adopt])
+
+  const isFinished = () =>
+    exitFrameRef.current
+    || sessionsRef.current.find(s => s.id === activeIdRef.current)?.exited === true
+
   const attach = useCallback(async (id: string) => {
     attachSeq.current += 1
     const seq = attachSeq.current
@@ -63,6 +110,7 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
     if (!term) return
     term.reset()
     setEvicted(false)
+    exitFrameRef.current = false
     // Local to this attach, not a ref: every call opens a fresh socket
     // with its own handlers, and closing over a fresh flag means an old
     // attach's late events can never mark a new attach's session exited.
@@ -97,13 +145,24 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
       if (frame.kind === 'bytes') term.write(new Uint8Array(frame.data))
       else if (frame.kind === 'exit') {
         exited = true
-        term.write(`\r\n[session exited with status ${frame.status ?? '?'}]\r\n`)
+        exitFrameRef.current = true
         // Guarded like every other async continuation here: this can
         // resolve after unmount or after a newer attach() has superseded
         // it, and a stale session list must not overwrite a fresher one.
+        // The final line waits for the listing: a handoff's outcome
+        // (finished, cancelled, closed) is only known there. Printed from
+        // this one frame, so once per attach however often the tab is shown.
+        const status = frame.status
         listSessions()
-          .then(list => { if (seq === attachSeq.current) setSessions(list) })
-          .catch(() => {})
+          .then(list => {
+            if (seq !== attachSeq.current) return
+            const mine = list.find(s => s.id === id)
+            term.write(`\r\n${mine?.handoff ? finishedMarker(mine) : `[session exited with status ${status ?? '?'}]`}\r\n`)
+            adopt(list)
+          })
+          .catch(() => {
+            if (seq === attachSeq.current) term.write(`\r\n[session exited with status ${status ?? '?'}]\r\n`)
+          })
       }
     }
     socket.onerror = () => {
@@ -129,7 +188,7 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
         term.write('\r\n[disconnected]\r\n')
       }
     }
-  }, [])
+  }, [adopt])
 
   // One terminal instance for the panel, reused across sessions: xterm
   // owns a canvas and a hidden textarea, and rebuilding it per tab would
@@ -146,7 +205,12 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
     term.loadAddon(fit)
     term.open(hostRef.current)
     fit.fit()
-    term.onData(data => sendIfOpen(socketRef.current, new TextEncoder().encode(data)))
+    // A finished tab is a record, not a shell: typing into it would reach
+    // nothing, and must not be buffered or sent on a socket still closing.
+    term.onData(data => {
+      if (isFinished()) return
+      sendIfOpen(socketRef.current, new TextEncoder().encode(data))
+    })
     termRef.current = term
     fitRef.current = fit
     return () => {
@@ -175,11 +239,15 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
     listSessions()
       .then(async existing => {
         if (cancelled) return
+        sessionsRef.current = existing
         setSessions(existing)
         const live = existing.filter(s => !s.exited)
         const target = live.length > 0 ? live[live.length - 1] : await openSession()
         if (cancelled) return
-        if (live.length === 0) setSessions(current => [...current, target])
+        if (live.length === 0) {
+          sessionsRef.current = [...sessionsRef.current, target]
+          setSessions(sessionsRef.current)
+        }
         setActiveId(target.id)
       })
       .catch(e => {
@@ -188,7 +256,15 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
     return () => { cancelled = true }
   }, [])
 
+  // The app saw the server's set of tabs or a handoff change.
   useEffect(() => {
+    if (handledTick.current === refreshTick) return
+    handledTick.current = refreshTick
+    refresh(true).catch(() => {})
+  }, [refreshTick, refresh])
+
+  useEffect(() => {
+    activeIdRef.current = activeId
     if (activeId) attach(activeId).catch(() => setError('could not attach'))
   }, [activeId, attach])
 
@@ -225,18 +301,29 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
     }
   }, [fontSize])
 
-  const send = (data: string) => sendIfOpen(socketRef.current, new TextEncoder().encode(data))
+  // The key bar and the voice button are hotkeys too: none of them may type
+  // into a finished tab.
+  const send = (data: string) => {
+    if (isFinished()) return
+    sendIfOpen(socketRef.current, new TextEncoder().encode(data))
+  }
+  const active = sessions.find(s => s.id === activeId)
+  const activeFinished = active?.exited === true
 
   return (
     <section className={TERMINAL_CLASS}>
       <div className="terminal-bar">
-        {sessions.filter(s => !s.exited).map(session => (
+      <div className="terminal-tabs">
+        {visibleTabs(sessions).map(session => (
           <button
             key={session.id}
             className={session.id === activeId ? 'terminal-tab is-active' : 'terminal-tab'}
             onClick={() => setActiveId(session.id)}
           >
-            {session.id.slice(0, 6)}
+            <span className="terminal-tab-label">{tabLabel(session)}</span>
+            {tabBadge(session) && (
+              <span className={`terminal-tab-badge is-${tabBadge(session)}`}>{tabBadge(session)}</span>
+            )}
             <span
               className="terminal-tab-close"
               onClick={async event => {
@@ -250,21 +337,7 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
                 try {
                   await closeSession(session.id)
                   setError(null)
-                  const fresh = await listSessions()
-                  setSessions(fresh)
-                  // The functional form, not a check against the
-                  // `activeId` this handler closed over: that value is
-                  // from click time, and closeSession/listSessions is a
-                  // round trip long enough for the human to have already
-                  // switched to a different tab. Deciding against activeId
-                  // as it is NOW — at resume time — is what stops this
-                  // from overwriting a tab they deliberately picked in
-                  // between.
-                  setActiveId(current => {
-                    if (current !== session.id) return current
-                    const live = fresh.filter(s => !s.exited)
-                    return live.length > 0 ? live[live.length - 1].id : null
-                  })
+                  await refresh()
                 } catch (e) {
                   setError(e instanceof Error ? e.message : 'could not close that session')
                 }
@@ -272,6 +345,7 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
             >×</span>
           </button>
         ))}
+      </div>
         <button
           className="terminal-tab"
           disabled={creating}
@@ -283,7 +357,7 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
               // set once and never cleared, so a refusal stayed on screen
               // over a panel that had since recovered.
               setError(null)
-              setSessions(await listSessions())
+              await refresh()
               setActiveId(created.id)
             } catch (e) {
               // The 4-session cap is a 409 with a message written to be
@@ -297,7 +371,7 @@ export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
             }
           }}
         >+</button>
-        {voice && <VoiceButton sessionId={activeId} />}
+        {voice && !activeFinished && <VoiceButton sessionId={activeId} />}
       </div>
       {error && <p className="terminal-error">{error}</p>}
       {evicted && (
