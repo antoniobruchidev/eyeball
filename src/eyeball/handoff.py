@@ -15,6 +15,7 @@ import logging
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +49,33 @@ _ESCAPES = re.compile(
 )
 # Left after the escapes: bells, backspaces, a stray ESC, C1 controls.
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _disguising(ch: str) -> bool:
+    """A character that can change what the owner reads without being read
+    itself: a C0 control, DEL or a C1 control (ESC alone can erase and
+    redraw the line above the Enter prompt), or a Unicode format character
+    (a bidi override shows the text reversed; a zero-width one hides)."""
+    code = ord(ch)
+    return code < 0x20 or 0x7F <= code <= 0x9F or unicodedata.category(ch) == "Cf"
+
+
+def visible(text: str, keep: str = "\n\t") -> str:
+    """`text` with every disguising character spelled out, so a terminal
+    shows it instead of obeying it. Characters in `keep` pass through."""
+    out = []
+    for ch in text:
+        if ch in keep or not _disguising(ch):
+            out.append(ch)
+        elif ch == "\x1b":
+            out.append("\\e")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ord(ch) <= 0x9F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(f"\\u{{{ord(ch):04X}}}")
+    return "".join(out)
 
 
 def handoff_run_argv() -> list[str]:
@@ -197,13 +225,23 @@ class Handoffs:
             raise ValidationError("command must not be empty")
         if len(command) > MAX_COMMAND_CHARS:
             raise ValidationError(f"command is longer than {MAX_COMMAND_CHARS} characters")
-        if "\0" in command:
-            raise ValidationError("command must not contain a NUL byte")
+        # The owner approves what the tab shows, so the command may hold
+        # nothing that shows other than it is: line breaks and tabs only.
+        if any(ch not in "\n\t" and _disguising(ch) for ch in command):
+            raise ValidationError(
+                "command must not contain control characters (such as escape "
+                "sequences or carriage returns) or invisible formatting "
+                "characters (such as bidi overrides or zero-width spaces)"
+            )
         if reason is not None:
             if len(reason) > MAX_REASON_CHARS:
                 raise ValidationError(f"reason is longer than {MAX_REASON_CHARS} characters")
-            if "\0" in reason or "\n" in reason or "\r" in reason:
-                raise ValidationError("reason must be a single line")
+            if any(_disguising(ch) for ch in reason):
+                raise ValidationError(
+                    "reason must be a single line of printable text, with no "
+                    "line breaks, tabs, control characters or invisible "
+                    "formatting characters"
+                )
         where = Path(cwd)
         if not where.is_absolute():
             raise ValidationError("cwd must be an absolute path")

@@ -114,6 +114,19 @@ def test_reason_is_shown(tmp_path, cleanup):
     assert b"Why: needs your password" in out
 
 
+def test_controls_that_slipped_past_validation_are_shown_not_obeyed(tmp_path, cleanup):
+    # The wrapper can be started by other means than `Handoffs.open`, so
+    # it never trusts that the command was validated.
+    proc, master = start(
+        tmp_path, "echo pwned \x1b[2K\rgit status", reason="up \x1b[1A\x1b[2Kgone",
+    )
+    cleanup.append((proc, master))
+    out = read_until(master, b"Enter to run, Ctrl-C to cancel")
+    assert b"\x1b" not in out
+    assert b"echo pwned \\e[2K\\rgit status" in out
+    assert b"Why: up \\e[1A\\e[2Kgone" in out
+
+
 def test_a_missing_command_is_refused_without_a_marker(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("EYEBALL_")}
     env["EYEBALL_HANDOFF_MARK"] = str(tmp_path / "mark")

@@ -137,6 +137,60 @@ def test_open_rejects_bad_input(tmp_path):
     run(go())
 
 
+@pytest.mark.parametrize("command", [
+    "echo pwned \x1b[2K\rgit status",  # ESC: redraws the line the owner reads
+    "echo a\rb",  # CR: returns to the start of the line
+    "echo a\x08b",  # backspace
+    "echo a\x7fb",  # DEL
+    "echo a\x9bb",  # C1 CSI, an ESC [ on some terminals
+    "echo a\u202eb",  # bidi override: shows the text reversed
+    "echo a\u200bb",  # zero-width space
+])
+def test_open_rejects_commands_that_could_disguise_themselves(tmp_path, command):
+    async def go():
+        hs, registry, _, _ = setup(tmp_path)
+        with pytest.raises(ValidationError, match="command"):
+            hs.open("req", command, None, str(tmp_path))
+        assert registry.created == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("reason", [
+    "erase \x1b[1A\x1b[2K",
+    "tab\there",
+    "cr\rhere",
+    "del\x7fhere",
+    "c1\x85here",
+    "bidi\u202ehere",
+    "zero\ufeffwidth",
+])
+def test_open_rejects_a_reason_that_is_not_printable_text(tmp_path, reason):
+    async def go():
+        hs, registry, _, _ = setup(tmp_path)
+        with pytest.raises(ValidationError, match="reason"):
+            hs.open("req", "eas login", reason, str(tmp_path))
+        assert registry.created == []
+
+    run(go())
+
+
+def test_open_keeps_newlines_and_tabs_in_a_command(tmp_path):
+    async def go():
+        hs, _, _, _ = setup(tmp_path)
+        command = "for x in a b; do\n\techo $x\ndone"
+        h = hs.open("req", command, "needs a tty — café", str(tmp_path))
+        assert h.command == command
+
+    run(go())
+
+
+def test_visible_names_every_control_it_finds():
+    shown = handoff.visible("a\x1b[2K\rb\x07\x7f\x9b\u202e\u200bc\n\td")
+    assert shown == "a\\e[2K\\rb\\x07\\x7f\\x9b\\u{202E}\\u{200B}c\n\td"
+    assert handoff.visible("x\ny\tz", keep="") == "x\\x0ay\\x09z"
+
+
 def test_open_starts_a_kept_wrapper_session(tmp_path):
     async def go():
         hs, registry, _, _ = setup(tmp_path)
@@ -306,7 +360,9 @@ def test_wake_text_has_no_output(tmp_path):
 def test_wake_text_tames_the_command(tmp_path):
     async def go():
         hs, registry, _, _ = setup(tmp_path)
-        h = await finished(hs, registry, tmp_path, command="echo `a`\nb\x1b[201~" + "y" * 100)
+        h = await finished(hs, registry, tmp_path)
+        # `open` refuses an ESC now; the wake line tames one regardless.
+        h.command = "echo `a`\nb\x1b[201~" + "y" * 100
         text = handoff.wake_text([h])
         shown = text.split("`")[1]
         assert "\n" not in text and "\x1b" not in text

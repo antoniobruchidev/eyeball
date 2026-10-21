@@ -1313,9 +1313,14 @@ def cmd_handoff_run(_: argparse.Namespace) -> int:
         return 2
     reason = os.environ.get("EYEBALL_HANDOFF_REASON", "")
     mark = os.environ.get("EYEBALL_HANDOFF_MARK", "")
-    print(command)
+    from . import handoff
+
+    # Shown, never obeyed: `Handoffs.open` refuses these characters, but
+    # this wrapper can be started by other means, and an escape sequence
+    # here could redraw the screen so the owner approves something else.
+    print(handoff.visible(command))
     if reason:
-        print(f"Why: {reason}")
+        print(f"Why: {handoff.visible(reason, keep='')}")
     try:
         input("Enter to run, Ctrl-C to cancel")
     except (KeyboardInterrupt, EOFError):
