@@ -124,7 +124,7 @@ def test_ticket_for_an_unknown_session_is_404(client):
 
 
 def test_the_cap_is_a_409(client):
-    for _ in range(4):
+    for _ in range(10):
         assert client.post("/api/terminal/sessions").status_code == 201
     assert client.post("/api/terminal/sessions").status_code == 409
 
@@ -569,3 +569,14 @@ def test_an_interactive_socket_gets_no_size_frame(client):
                 if seen.count(b"plain") >= 2:
                     break
         assert seen_text == []
+
+
+def test_owner_input_stamps_last_input_at(client):
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    session = client.app.state.terminals.get(session_id)
+    assert session.last_input_at is None
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+        socket.send_bytes(b"echo stamped\n")
+        _read_until(socket, b"stamped")
+    assert session.last_input_at is not None

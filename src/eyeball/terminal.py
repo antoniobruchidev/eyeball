@@ -65,7 +65,9 @@ CLIENT_QUEUE_FRAMES = 256
 # screen plus some history; the audit log on disk is the complete record.
 BUFFER_BYTES = 256 * 1024
 
-MAX_SESSIONS = 4
+# Live sessions and kept finished ones share this budget; see
+# `Registry.create` for who gets evicted when the last slot goes.
+MAX_SESSIONS = 10
 # The phone app replays recent replies; older ones fall away.
 REPLY_KEEP = 20
 
@@ -266,6 +268,8 @@ class Session:
         clock=time.monotonic,
         size: tuple[int, int] = (80, 24),
         reply_token: str | None = None,
+        keep: bool = False,
+        label: str | None = None,
     ):
         self.id = session_id
         self.proc = proc
@@ -276,6 +280,18 @@ class Session:
         self.size = size
         self.last_output_at = clock()
         self.exited_at: float | None = None
+        # A kept session stays listed after its child exits, so the owner
+        # can read how it ended; `reap` leaves it alone and only a newer
+        # session's eviction (or closing it) removes it.
+        self.keep = keep
+        self.label = label
+        # True when `Registry.kill` closed this session, so a waiter on
+        # `exited` can tell "the owner closed the tab" from a natural exit.
+        self.killed = False
+        # When the owner last typed into this session (monotonic, from the
+        # injected clock); None until they do. Voice input and anything
+        # else that writes does not count, only `note_owner_input`.
+        self.last_input_at: float | None = None
         self._clients: set[Client] = set()
         # The task that waits for a natural exit (spawned by
         # `_on_readable` on EOF). `close()` must settle this itself
@@ -303,6 +319,9 @@ class Session:
         self.replies: deque[dict] = deque(maxlen=REPLY_KEEP)
         loop = asyncio.get_running_loop()
         loop.add_reader(master_fd, self._on_readable)
+
+    def note_owner_input(self) -> None:
+        self.last_input_at = self._clock()
 
     @property
     def pid(self) -> int:
@@ -801,6 +820,8 @@ def start_session(
     env: dict | None = None,
     clock=time.monotonic,
     reply_token: str | None = None,
+    keep: bool = False,
+    label: str | None = None,
 ) -> Session:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # 0600 from the first byte, same discipline as
@@ -872,7 +893,7 @@ def start_session(
     return Session(
         session_id, proc, master, log_fd=log_fd, clock=clock,
         size=(max(cols, 2), max(rows, 2)),
-        reply_token=reply_token,
+        reply_token=reply_token, keep=keep, label=label,
     )
 
 
@@ -900,7 +921,7 @@ def child_env() -> dict:
 
 
 class TooManySessions(Conflict):
-    """Raised by `Registry.create` when `MAX_SESSIONS` are already live."""
+    """Raised by `Registry.create` when `MAX_SESSIONS` sessions are all live."""
 
 
 class Registry:
@@ -932,16 +953,42 @@ class Registry:
         self._clock = clock
         self._sessions: dict[str, Session] = {}
 
-    def create(self, cols: int = 80, rows: int = 24) -> Session:
-        live = [s for s in self._sessions.values() if s.exit_status is None]
-        if len(live) >= MAX_SESSIONS:
-            raise TooManySessions(
-                f"{MAX_SESSIONS} terminal sessions are already open. "
-                "Close one before starting another."
-            )
+    def create(
+        self,
+        cols: int = 80,
+        rows: int = 24,
+        *,
+        argv: list[str] | None = None,
+        cwd: Path | None = None,
+        env_extra: dict[str, str] | None = None,
+        keep: bool = False,
+        label: str | None = None,
+    ) -> Session:
+        # A session holds a slot while its child runs, and a kept one holds
+        # it after too. A plain exited session only lingers for the drawer's
+        # sake, so it never blocks a new one.
+        counted = [
+            s for s in self._sessions.values() if s.exit_status is None or s.keep
+        ]
+        if len(counted) >= MAX_SESSIONS:
+            # Make room by dropping the kept finished session that ended
+            # longest ago; its child is already gone, so this is only
+            # bookkeeping. Nothing finished to drop means all slots are live.
+            finished = [s for s in counted if s.exit_status is not None]
+            if not finished:
+                raise TooManySessions(
+                    f"{MAX_SESSIONS} terminal sessions are already open. "
+                    "Close one before starting another."
+                )
+            oldest = min(finished, key=lambda s: s.exited_at or 0.0)
+            self._sessions.pop(oldest.id, None)
         session_id = uuid.uuid4().hex[:12]
         reply_token = secrets.token_urlsafe(32)
         env = child_env()
+        # Applied before the reply variables below, so a caller can never
+        # override a session's own credentials.
+        if env_extra:
+            env.update(env_extra)
         # What the Claude Code Stop hook (`eyeball reply`) needs to post this
         # session's finished replies back; hooks inherit Claude's environment.
         env["EYEBALL_TERMINAL_SESSION"] = session_id
@@ -950,14 +997,16 @@ class Registry:
             env["EYEBALL_REPLY_URL"] = f"{self.reply_base_url}/api/terminal/sessions/{session_id}/replies"
         session = start_session(
             session_id,
-            self.argv,
-            cwd=self.repo_root,
+            argv or self.argv,
+            cwd=cwd or self.repo_root,
             log_path=self.eyeball_dir / LOGS_DIRNAME / f"terminal-{session_id}.log",
             cols=cols,
             rows=rows,
             env=env,
             clock=self._clock,
             reply_token=reply_token,
+            keep=keep,
+            label=label,
         )
         self._sessions[session_id] = session
         return session
@@ -978,6 +1027,8 @@ class Registry:
                 "exit_status": s.exit_status,
                 "clients": s.client_count,
                 "agent": session_agent(s),
+                "label": s.label,
+                "kept": s.keep,
             }
             for s in self._sessions.values()
         ]
@@ -985,6 +1036,7 @@ class Registry:
     async def kill(self, session_id: str) -> None:
         session = self._sessions.pop(session_id, None)
         if session is not None:
+            session.killed = True
             await session.close()
 
     async def close_all(self) -> None:
@@ -1053,7 +1105,7 @@ class Registry:
                 # `exit_status`, with no await between them, so this is
                 # never actually None for a session that reaches here.
                 # Checked anyway, belt-and-braces, rather than assumed.
-                if session.exited_at is not None and (
+                if not session.keep and session.exited_at is not None and (
                     now - session.exited_at > EXITED_GRACE_SECONDS
                 ):
                     self._sessions.pop(session_id, None)

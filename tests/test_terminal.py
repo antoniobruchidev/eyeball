@@ -281,7 +281,7 @@ def test_create_lists_and_kills(tmp_path):
     run(go())
 
 
-def test_session_cap_refuses_the_fifth(tmp_path):
+def test_session_cap_refuses_one_past_the_limit(tmp_path):
     async def go():
         registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
         try:
@@ -1123,5 +1123,179 @@ def test_a_real_resize_during_the_nudge_lands_at_once(tmp_path):
                 session.detach(desk)
         finally:
             await session.close()
+
+    run(go())
+
+
+def _clocked_registry(tmp_path, argv, now):
+    eyeball_dir = tmp_path / ".eyeball"
+    eyeball_dir.mkdir(exist_ok=True)
+    return terminal.Registry(eyeball_dir, argv=argv, clock=lambda: now[0])
+
+
+async def _kept_exited(registry, now):
+    """A kept session that has finished, with a distinct `exited_at`."""
+    session = registry.create(argv=["/bin/sh", "-c", "exit 0"], keep=True)
+    await asyncio.wait_for(session.exited.wait(), 5)
+    now[0] += 1
+    return session
+
+
+def test_cap_counts_kept_finished_sessions(tmp_path):
+    async def go():
+        now = [1000.0]
+        registry = _clocked_registry(tmp_path, ["/bin/sh", "-c", "sleep 30"], now)
+        try:
+            for _ in range(terminal.MAX_SESSIONS - 1):
+                registry.create()
+            kept = await _kept_exited(registry, now)
+            fresh = registry.create()
+            ids = [row["id"] for row in registry.list()]
+            assert kept.id not in ids
+            assert fresh.id in ids
+            assert len(ids) == terminal.MAX_SESSIONS
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_cap_evicts_the_oldest_finished_kept_session(tmp_path):
+    async def go():
+        now = [1000.0]
+        registry = _clocked_registry(tmp_path, ["/bin/sh", "-c", "sleep 30"], now)
+        try:
+            for _ in range(terminal.MAX_SESSIONS - 2):
+                registry.create()
+            first = await _kept_exited(registry, now)
+            second = await _kept_exited(registry, now)
+            assert first.exited_at < second.exited_at
+            registry.create()
+            ids = [row["id"] for row in registry.list()]
+            assert first.id not in ids
+            assert second.id in ids
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_cap_refuses_when_all_ten_are_live(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            for _ in range(10):
+                registry.create()
+            with pytest.raises(terminal.TooManySessions) as raised:
+                registry.create()
+            assert str(raised.value).startswith("10 terminal sessions are already open.")
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_plain_exited_sessions_still_do_not_count(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            for _ in range(terminal.MAX_SESSIONS - 1):
+                registry.create()
+            quick = registry.create(argv=["/bin/sh", "-c", "exit 0"])
+            await asyncio.wait_for(quick.exited.wait(), 5)
+            registry.create()
+            # Nothing kept was evicted, because nothing kept was there; the
+            # plain exited one is still listed for the drawer.
+            assert quick.id in [row["id"] for row in registry.list()]
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_reap_keeps_kept_sessions_past_the_grace(tmp_path):
+    async def go():
+        now = [1000.0]
+        registry = _clocked_registry(tmp_path, ["/bin/sh", "-c", "sleep 30"], now)
+        try:
+            kept = await _kept_exited(registry, now)
+            plain = registry.create(argv=["/bin/sh", "-c", "exit 0"])
+            await asyncio.wait_for(plain.exited.wait(), 5)
+            now[0] += terminal.EXITED_GRACE_SECONDS + 1
+            await registry.reap()
+            ids = [row["id"] for row in registry.list()]
+            assert kept.id in ids
+            assert plain.id not in ids
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_create_honours_argv_cwd_env_and_label(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            workdir = tmp_path / "work"
+            workdir.mkdir()
+            session = registry.create(
+                argv=["/bin/sh", "-c", "pwd; echo $X; sleep 5"],
+                cwd=workdir,
+                env_extra={"X": "marker-y"},
+                label="my command",
+            )
+            seen = await read_until(session, b"marker-y")
+            assert str(workdir).encode() in seen
+            row = registry.list()[0]
+            assert row["label"] == "my command"
+            assert row["kept"] is False
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_env_extra_cannot_override_the_reply_variables(tmp_path):
+    async def go():
+        registry = _registry(tmp_path)
+        try:
+            session = registry.create(
+                argv=["/bin/sh", "-c", "echo T=$EYEBALL_REPLY_TOKEN; sleep 5"],
+                env_extra={"EYEBALL_REPLY_TOKEN": "forged"},
+            )
+            seen = await read_until(session, b"T=")
+            assert b"forged" not in seen
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_kill_marks_killed(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
+        try:
+            session = registry.create()
+            assert session.killed is False
+            await registry.kill(session.id)
+            assert session.killed is True
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_note_owner_input_uses_the_injected_clock(tmp_path):
+    async def go():
+        now = [1000.0]
+        registry = _clocked_registry(tmp_path, ["/bin/sh", "-c", "sleep 30"], now)
+        try:
+            session = registry.create()
+            assert session.last_input_at is None
+            now[0] = 1234.5
+            session.note_owner_input()
+            assert session.last_input_at == 1234.5
+        finally:
+            await registry.close_all()
 
     run(go())

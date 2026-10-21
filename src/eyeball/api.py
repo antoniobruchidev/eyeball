@@ -1940,6 +1940,7 @@ def create_app(
                             break
                         continue
                     if message.get("bytes"):
+                        session.note_owner_input()
                         session.write(message["bytes"])
                     elif message.get("text"):
                         # Each text frame is parsed in its own guard: one
