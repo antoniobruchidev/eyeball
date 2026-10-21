@@ -730,6 +730,14 @@ def create_app(
         sends_watch = asyncio.create_task(_watch_sends())
         handoffs = getattr(built.state, "handoffs", None)
         handoffs_run = asyncio.create_task(handoffs.run()) if handoffs is not None else None
+        if handoffs_run is not None:
+            # Shutdown awaits it too, but a loop that died an hour ago should
+            # say so then, not at Ctrl+C.
+            handoffs_run.add_done_callback(
+                lambda t: t.cancelled()
+                or t.exception() is None
+                or logger.error("the handoff wake-up loop failed", exc_info=t.exception())
+            )
         yield
         sends_watch.cancel()
         try:
@@ -827,7 +835,7 @@ def create_app(
     )
     # Handoffs open terminal tabs, so they exist only alongside the registry.
     app.state.handoffs = (
-        handoff_mod.Handoffs(app.state.terminals, eyeball_dir, clock=app.state.terminals._clock)
+        handoff_mod.Handoffs(app.state.terminals, eyeball_dir, clock=app.state.terminals.clock)
         if terminal
         else None
     )
@@ -2145,6 +2153,8 @@ def create_app(
             _, body = await _from_the_requester(session_id, request, MAX_NOTICE_BYTES, "notice")
             # The owner is now being asked something in that tab, whether or
             # not the buzz is on: no wake-up may be typed over the prompt.
+            # Before the body is validated on purpose: a malformed notice
+            # still means a prompt may be on screen, and holding is the safe side.
             handoffs.permission_prompt(session_id)
             try:
                 message = json.loads(body)["message"]

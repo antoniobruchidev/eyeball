@@ -139,20 +139,36 @@ def test_events_route_returns_context_once(client, requester):
     assert client.post(url, json={"event": 3}, headers=headers).status_code == 422
 
 
-def test_notice_opens_the_permission_hold(client, requester):
+def wakeups_after(client, requester, monkeypatch, notice_headers):
+    """Finish a handoff, let the requester go idle (a prompt opened after the
+    Stop, as a real one would), tick, and return what was pasted."""
     session_id, headers = requester
-    client.post(f"/api/terminal/sessions/{session_id}/notices", json={"message": "m"}, headers=headers)
-    assert client.app.state.handoffs._requesters[session_id].permission_open is True
+    handoffs = client.app.state.handoffs
+    written = []
+    monkeypatch.setattr(handoffs.registry.get(session_id), "write", written.append)
+    # The requester here is a plain shell; the wake-up only types into Claude.
+    monkeypatch.setattr("eyeball.terminal.session_agent", lambda _s: "claude")
+    made = open_handoff(client, requester).json()
+    client.delete(f"/api/terminal/sessions/{made['session_id']}")
+    deadline = time.monotonic() + 10
+    while handoffs.for_session(made["session_id"]).outcome is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    client.post(f"/api/terminal/sessions/{session_id}/handoffs/events", json={"event": "Stop"}, headers=headers)
+    client.post(f"/api/terminal/sessions/{session_id}/notices", json={"message": "m"}, headers=notice_headers)
+    handoffs.tick()
+    return written
 
 
-def test_notice_still_needs_the_token(client, requester):
-    session_id, _ = requester
-    r = client.post(f"/api/terminal/sessions/{session_id}/notices", json={"message": "m"})
-    assert r.status_code == 403
-    assert session_id not in client.app.state.handoffs._requesters
+def test_notice_opens_the_permission_hold(client, requester, monkeypatch):
+    assert wakeups_after(client, requester, monkeypatch, requester[1]) == []
 
 
-def test_events_stream_announces_terminals(client, eyeball_dir):
+def test_a_notice_without_the_token_holds_nothing(client, requester, monkeypatch):
+    # Also the control: with no hold, the same setup does paste.
+    assert len(wakeups_after(client, requester, monkeypatch, {})) == 1
+
+
+def test_events_stream_announces_terminals(client, requester, eyeball_dir):
     state = client.app.state
 
     async def snapshot():
@@ -160,18 +176,60 @@ def test_events_stream_announces_terminals(client, eyeball_dir):
 
     async def run():
         gen = api._event_stream(
-            config.db_path(eyeball_dir), poll_seconds=0.01,
-            terminals_snapshot=snapshot,
+            config.db_path(eyeball_dir), poll_seconds=0.01, terminals_snapshot=snapshot,
         )
         try:
             frame = ""
             while not frame.startswith("event: terminals"):
                 frame = await asyncio.wait_for(gen.__anext__(), 1.0)
-            return frame
+            first = frame
+            # The first frame is the connect-time baseline; only a change
+            # after it proves the stream follows the registry.
+            open_handoff(client, requester)
+            frame = ""
+            while not frame.startswith("event: terminals"):
+                frame = await asyncio.wait_for(gen.__anext__(), 1.0)
+            return first, frame
         finally:
             await gen.aclose()
 
-    assert asyncio.run(run()).startswith("event: terminals\n")
+    first, second = asyncio.run(run())
+    assert json.loads(first.split("data: ", 1)[1])["token"] != json.loads(second.split("data: ", 1)[1])["token"]
+
+
+def _route_frames(client, role=None):
+    """The frames the real /api/events route sends in its first tick, as
+    the given role (None: the owner)."""
+    from eyeball import remoteauth
+    from starlette.requests import Request
+
+    route = next(r for r in client.app.routes if getattr(r, "path", None) == "/api/events")
+    scope = {"type": "http", "headers": []}
+    if role is not None:
+        scope[remoteauth.ROLE_KEY] = role
+
+    async def run():
+        response = await route.endpoint(Request(scope))
+        gen = response.body_iterator
+        frames = []
+        try:
+            while True:
+                frames.append(await asyncio.wait_for(gen.__anext__(), 0.5))
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            await gen.aclose()
+        return frames
+
+    return asyncio.run(run())
+
+
+def test_the_route_sends_terminals_to_the_owner_only(client, requester):
+    from eyeball import remoteauth
+
+    open_handoff(client, requester)
+    assert any(f.startswith("event: terminals") for f in _route_frames(client))
+    assert not any("event: terminals" in f for f in _route_frames(client, remoteauth.TESTER))
 
 
 def test_the_terminals_fingerprint_moves_with_a_handoff(client, requester):

@@ -953,6 +953,12 @@ class Registry:
         self._clock = clock
         self._sessions: dict[str, Session] = {}
 
+    @property
+    def clock(self):
+        """The clock the sessions run on, for things that compare against
+        their timestamps."""
+        return self._clock
+
     def create(
         self,
         cols: int = 80,
