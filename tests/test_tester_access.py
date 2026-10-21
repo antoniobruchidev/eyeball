@@ -63,6 +63,9 @@ TESTER_REFUSED = {
     ("POST", "/api/terminal/sessions/{session_id}/voice"),
     ("POST", "/api/terminal/sessions/{session_id}/replies"),
     ("POST", "/api/terminal/sessions/{session_id}/notices"),
+    ("POST", "/api/terminal/sessions/{requester}/handoffs"),
+    ("POST", "/api/terminal/sessions/{requester}/handoffs/events"),
+    ("GET", "/api/terminal/sessions/{requester}/handoffs/{handoff_id}"),
     ("GET", "/api/terminal/sessions/{session_id}/replies/{reply_id}"),
     ("POST", "/api/services/{name}/start"),
     ("POST", "/api/services/{name}/stop"),
@@ -81,7 +84,8 @@ SOCKETS = {("WS", "/api/terminal/ws")}
 SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",
           "key": "K", "session_id": "s", "reply_id": "r_00000000",
           "item_id": "r_00000000", "device_id": "d", "kind": "tester", "message_id": "1",
-          "conversation_id": "aaaaaaaa-0000-4000-8000-000000000001", "program": "git"}
+          "conversation_id": "aaaaaaaa-0000-4000-8000-000000000001", "program": "git",
+          "requester": "s", "handoff_id": "h_00000000"}
 
 
 def _sample(path: str) -> str:

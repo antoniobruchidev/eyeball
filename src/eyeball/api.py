@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder as jsonable
 from fastapi.responses import (
     FileResponse,
@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from starlette.datastructures import MutableHeaders
 
 from . import (
+    handoff as handoff_mod,
     config,
     containerlog,
     devices as devices_mod,
@@ -206,6 +207,7 @@ async def _event_stream(
     devices_snapshot=None,
     room_snapshot=None,
     sends_snapshot=None,
+    terminals_snapshot=None,
     should_stop=None,
     include_probes: bool = True,
     shared_only: bool = False,
@@ -247,6 +249,7 @@ async def _event_stream(
     last_devices = None
     last_room = None
     last_sends = None
+    last_terminals = None
     keepalive_ticks = 0
     while True:
         if should_stop is not None and should_stop():
@@ -328,6 +331,17 @@ async def _event_stream(
                 pushed = True
                 yield f"event: sends\ndata: {json.dumps({'token': snapshot})}\n\n"
 
+        if terminals_snapshot is not None:
+            try:
+                snapshot = await terminals_snapshot()
+            except Exception as exc:
+                # Same contract as the snapshots above.
+                snapshot = f"error:{exc}"
+            if snapshot != last_terminals:
+                last_terminals = snapshot
+                pushed = True
+                yield f"event: terminals\ndata: {json.dumps({'token': snapshot})}\n\n"
+
         if pushed:
             keepalive_ticks = 0
         else:
@@ -336,6 +350,17 @@ async def _event_stream(
                 keepalive_ticks = 0
                 yield ": keepalive\n\n"
         await asyncio.sleep(poll_seconds)
+
+
+def terminals_fingerprint(registry, handoffs) -> str:
+    """What moves the dashboard's tab strip: a tab appearing or going, a
+    child exiting, a handoff tab turning from waiting to running to
+    finished. Carries no text, like the other fingerprints."""
+    rows = []
+    for row in registry.list():
+        h = handoffs.for_session(row["id"]) if handoffs is not None else None
+        rows.append((row["id"], row["exited"], h.state() if h is not None else None))
+    return json.dumps(rows)
 
 
 class VerdictBody(BaseModel):
@@ -703,12 +728,22 @@ def create_app(
             logger.exception("could not read the newest send; the watcher will")
             sends_seen["seq"] = None
         sends_watch = asyncio.create_task(_watch_sends())
+        handoffs = getattr(built.state, "handoffs", None)
+        handoffs_run = asyncio.create_task(handoffs.run()) if handoffs is not None else None
         yield
         sends_watch.cancel()
         try:
             await sends_watch
         except asyncio.CancelledError:
             pass
+        if handoffs_run is not None:
+            handoffs_run.cancel()
+            try:
+                await handoffs_run
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("the handoff wake-up loop failed")
         registry = getattr(built.state, "terminals", None)
         if registry is not None:
             # Each session leads its own process group, so nothing else
@@ -787,6 +822,12 @@ def create_app(
             # Loopback http is served in TLS mode too.
             reply_base_url=f"http://127.0.0.1:{live_ports[0]}" if live_ports else None,
         )
+        if terminal
+        else None
+    )
+    # Handoffs open terminal tabs, so they exist only alongside the registry.
+    app.state.handoffs = (
+        handoff_mod.Handoffs(app.state.terminals, eyeball_dir, clock=app.state.terminals._clock)
         if terminal
         else None
     )
@@ -1363,6 +1404,9 @@ def create_app(
             finally:
                 conn.close()
 
+        async def terminals_snapshot() -> str:
+            return terminals_fingerprint(app.state.terminals, app.state.handoffs)
+
         def should_stop() -> bool:
             """Has the server begun shutting down?
 
@@ -1383,6 +1427,9 @@ def create_app(
                 devices_snapshot=devices_snapshot if owner_stream and devices else None,
                 room_snapshot=room_snapshot,
                 sends_snapshot=sends_snapshot if owner_stream else None,
+                terminals_snapshot=(
+                    terminals_snapshot if owner_stream and app.state.terminals is not None else None
+                ),
                 should_stop=should_stop,
                 **visibility(request),
             ),
@@ -1715,6 +1762,17 @@ def create_app(
     if terminal:
         terminals = app.state.terminals
         tickets = app.state.tickets
+        handoffs = app.state.handoffs
+
+        def _handoff_row(h) -> dict | None:
+            """What the tab strip needs of a handoff session, and no more:
+            the requester, cwd and output tail stay on the token routes."""
+            if h is None:
+                return None
+            return {
+                "id": h.id, "command": h.command, "reason": h.reason,
+                "state": h.state(), "outcome": h.outcome, "exit_status": h.exit_status,
+            }
 
         def _require_session(session_id: str) -> terminal_mod.Session:
             session = terminals.get(session_id)
@@ -1736,6 +1794,8 @@ def create_app(
                 "exited": False,
                 "exit_status": None,
                 "clients": 0,
+                "label": session.label,
+                "kept": session.keep,
             }
 
         @app.get(
@@ -1744,7 +1804,12 @@ def create_app(
         )
         async def list_sessions():
             await terminals.reap()
-            return {"sessions": terminals.list()}
+            return {
+                "sessions": [
+                    {**row, "handoff": _handoff_row(handoffs.for_session(row["id"]))}
+                    for row in terminals.list()
+                ]
+            }
 
         @app.delete(
             "/api/terminal/sessions/{session_id}",
@@ -2007,13 +2072,20 @@ def create_app(
                 finally:
                     session.detach(client)
 
-        MAX_REPLY_BYTES = 256 * 1024
+        class _BodyTooLarge(Exception):
+            def __init__(self, noun: str):
+                self.noun = noun
 
-        @app.post("/api/terminal/sessions/{session_id}/replies")
-        async def post_reply(session_id: str, request: Request):
-            # Called by the Stop hook on loopback, so no dashboard header and
-            # no cookie: the per-session token is the lock. It is what keeps
-            # other local programs from making the owner's phone speak.
+        @app.exception_handler(_BodyTooLarge)
+        async def _too_large(_: Request, exc: _BodyTooLarge):
+            return JSONResponse(status_code=413, content={"detail": f"{exc.noun} too large"})
+
+        async def _from_the_requester(
+            session_id: str, request: Request, limit: int, noun: str
+        ) -> tuple[terminal_mod.Session, bytes]:
+            """The loopback hook routes' lock and body: the live session the
+            path names, proven by its reply token (no dashboard header and
+            no cookie), and the request body read under a size cap."""
             session = terminals.get(session_id)
             if session is None or session.exit_status is not None:
                 raise NotFound(f"no terminal session {session_id!r}")
@@ -2021,13 +2093,23 @@ def create_app(
             if not session.reply_token_matches(supplied):
                 raise PermissionDenied("wrong reply token")
             declared = request.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > MAX_REPLY_BYTES:
-                return JSONResponse(status_code=413, content={"detail": "reply too large"})
+            if declared.isdigit() and int(declared) > limit:
+                raise _BodyTooLarge(noun)
             body = bytearray()
             async for chunk in request.stream():
                 body += chunk
-                if len(body) > MAX_REPLY_BYTES:
-                    return JSONResponse(status_code=413, content={"detail": "reply too large"})
+                if len(body) > limit:
+                    raise _BodyTooLarge(noun)
+            return session, bytes(body)
+
+        MAX_REPLY_BYTES = 256 * 1024
+
+        @app.post("/api/terminal/sessions/{session_id}/replies")
+        async def post_reply(session_id: str, request: Request):
+            # Called by the Stop hook on loopback, so no dashboard header and
+            # no cookie: the per-session token is the lock. It is what keeps
+            # other local programs from making the owner's phone speak.
+            session, body = await _from_the_requester(session_id, request, MAX_REPLY_BYTES, "reply")
             try:
                 text = json.loads(body)["text"]
             except (ValueError, KeyError, TypeError):
@@ -2060,20 +2142,10 @@ def create_app(
         @app.post("/api/terminal/sessions/{session_id}/notices")
         async def post_notice(session_id: str, request: Request):
             # Called by the Notification hook on loopback; same lock as replies.
-            session = terminals.get(session_id)
-            if session is None or session.exit_status is not None:
-                raise NotFound(f"no terminal session {session_id!r}")
-            supplied = request.headers.get("x-eyeball-reply-token", "").encode("latin-1", "replace")
-            if not session.reply_token_matches(supplied):
-                raise PermissionDenied("wrong reply token")
-            declared = request.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > MAX_NOTICE_BYTES:
-                return JSONResponse(status_code=413, content={"detail": "notice too large"})
-            body = bytearray()
-            async for chunk in request.stream():
-                body += chunk
-                if len(body) > MAX_NOTICE_BYTES:
-                    return JSONResponse(status_code=413, content={"detail": "notice too large"})
+            _, body = await _from_the_requester(session_id, request, MAX_NOTICE_BYTES, "notice")
+            # The owner is now being asked something in that tab, whether or
+            # not the buzz is on: no wake-up may be typed over the prompt.
+            handoffs.permission_prompt(session_id)
             try:
                 message = json.loads(body)["message"]
             except (ValueError, KeyError, TypeError):
@@ -2095,6 +2167,51 @@ def create_app(
                 else:
                     buzz("permission")
             return {"id": item_id}
+
+        MAX_HANDOFF_BYTES = 16 * 1024
+
+        def _handoff_body(raw: bytes) -> dict:
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                raise HTTPException(status_code=422, detail="the body is a JSON object")
+            return body
+
+        @app.post("/api/terminal/sessions/{requester}/handoffs", status_code=201)
+        async def open_handoff(requester: str, request: Request):
+            _, raw = await _from_the_requester(requester, request, MAX_HANDOFF_BYTES, "request")
+            body = _handoff_body(raw)
+            command, reason, cwd = body.get("command"), body.get("reason"), body.get("cwd")
+            if not (isinstance(command, str) and isinstance(cwd, str)
+                    and (reason is None or isinstance(reason, str))):
+                raise HTTPException(
+                    status_code=422,
+                    detail='the body is {"command": str, "reason": str|null, "cwd": str}',
+                )
+            await terminals.reap()
+            try:
+                h = handoffs.open(requester, command, reason, cwd)
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
+            return {"id": h.id, "session_id": h.session_id}
+
+        @app.post("/api/terminal/sessions/{requester}/handoffs/events")
+        async def post_handoff_event(requester: str, request: Request):
+            _, raw = await _from_the_requester(requester, request, MAX_HANDOFF_BYTES, "event")
+            name = _handoff_body(raw).get("event")
+            if not isinstance(name, str):
+                raise HTTPException(status_code=422, detail='the body is {"event": str}')
+            return {"context": handoffs.event(requester, name)}
+
+        @app.get("/api/terminal/sessions/{requester}/handoffs/{handoff_id}")
+        async def get_handoff(requester: str, handoff_id: str, request: Request):
+            await _from_the_requester(requester, request, 0, "request")
+            h = handoffs.get(requester, handoff_id)
+            if h is None:
+                raise NotFound(f"no handoff {handoff_id!r}")
+            return h.public()
 
         @app.get(
             "/api/terminal/sessions/{session_id}/replies/{reply_id}",

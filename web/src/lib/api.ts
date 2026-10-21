@@ -239,7 +239,7 @@ export function deleteEnvKey({ name, revision, key }: {
 
 /** Subscribe to server-pushed change notifications. Returns an unsubscribe fn.
  *
- * Event names on one stream (`sends` when Claude sends the owner a file): `tasks` when the queue moves, `services`
+ * Event names on one stream (`sends` when Claude sends the owner a file, `terminals` when a terminal tab or a handoff changes state): `tasks` when the queue moves, `services`
  * when a service's status does, `screener` when a screening batch updates.
  * One EventSource, because the server pushes all off the same tick. */
 export function subscribe(handlers: {
@@ -249,6 +249,7 @@ export function subscribe(handlers: {
   devices?: () => void
   room?: () => void
   sends?: () => void
+  terminals?: () => void
 }): () => void {
   const source = new EventSource('/api/events')
   if (handlers.tasks) source.addEventListener('tasks', handlers.tasks)
@@ -257,6 +258,7 @@ export function subscribe(handlers: {
   if (handlers.devices) source.addEventListener('devices', handlers.devices)
   if (handlers.room) source.addEventListener('room', handlers.room)
   if (handlers.sends) source.addEventListener('sends', handlers.sends)
+  if (handlers.terminals) source.addEventListener('terminals', handlers.terminals)
   return () => source.close()
 }
 
