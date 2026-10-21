@@ -71,6 +71,13 @@ Run the MCP server on stdin/stdout. You do not normally start this by
 hand: `eyeball init` registers it in .mcp.json, and Claude Code launches
 it so agents can file, list, reopen and archive checks."""
 
+_HANDOFF_RUN_DESCRIPTION = """\
+Internal. Started in a dashboard terminal tab for a command Claude handed
+over: shows the command, waits for Enter, then replaces itself with it."""
+
+# Commands left out of the help overview (see _build_parser).
+_INTERNAL_COMMANDS = frozenset({"handoff-run"})
+
 _DIGEST_DESCRIPTION = """\
 Print the failed checks, then the pending ones, for this repository.
 Prints nothing outside an eyeball repository, and always exits 0, so a
@@ -244,6 +251,13 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=_RAW,
     )
+    # Internal: the terminal tab runs this, nobody types it. having no help= keeps it
+    # out of the command list, and the reference below skips it by name.
+    sub.add_parser(
+        "handoff-run",
+        description=_HANDOFF_RUN_DESCRIPTION,
+        formatter_class=_RAW,
+    )
     sub.add_parser(
         "init",
         help="set up eyeball in this repository (run once, in the repo root)",
@@ -256,6 +270,7 @@ def _build_parser() -> argparse.ArgumentParser:
     reference = [
         _command_reference(name, command, summaries[name])
         for name, command in sub.choices.items()
+        if name not in _INTERNAL_COMMANDS
     ]
     parser.epilog = "\n\n".join(["all commands and options:", *reference, _TOP_EPILOG])
     return parser
@@ -1222,6 +1237,40 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_handoff_run(_: argparse.Namespace) -> int:
+    """The owner's gate between a handed-over command and running it.
+
+    Nothing runs until Enter. The marker file is how the serve side tells
+    "ran" from "cancelled" when the tab's session ends, and the command is
+    exec'd rather than spawned so the session's exit status is its own."""
+    command = os.environ.get("EYEBALL_HANDOFF_COMMAND", "")
+    if not command:
+        print("handoff-run: EYEBALL_HANDOFF_COMMAND is not set", file=sys.stderr)
+        return 2
+    reason = os.environ.get("EYEBALL_HANDOFF_REASON", "")
+    mark = os.environ.get("EYEBALL_HANDOFF_MARK", "")
+    print(command)
+    if reason:
+        print(f"Why: {reason}")
+    try:
+        input("Enter to run, Ctrl-C to cancel")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return 130
+    if mark:
+        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600))
+    # The command must not see how it was launched.
+    for name in (
+        "EYEBALL_HANDOFF_COMMAND", "EYEBALL_HANDOFF_REASON", "EYEBALL_HANDOFF_MARK",
+    ):
+        os.environ.pop(name, None)
+    from . import terminal
+
+    shell = terminal.default_argv()[0]
+    sys.stdout.flush()
+    os.execv(shell, [shell, "-c", command])
+
+
 def cmd_init(_: argparse.Namespace) -> int:
     from .install import setup
 
@@ -1248,6 +1297,7 @@ def main(argv: list[str] | None = None) -> int:
         "reply": cmd_reply,
         "notify": cmd_notify,
         "command-done": cmd_command_done,
+        "handoff-run": cmd_handoff_run,
         "init": cmd_init,
     }
     handler = handlers.get(args.command)
