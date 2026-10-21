@@ -4,7 +4,6 @@ import argparse
 import ipaddress
 import json
 import os
-import re
 import socket
 import sys
 import urllib.error
@@ -238,13 +237,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser(
         "command-done",
-        help="report a finished Bash call to eyeball (run by the Claude Code PostToolUse hooks)",
+        help="does nothing (old PostToolUse hooks still call it)",
         description=(
-            "Reads a Claude Code PostToolUse or PostToolUseFailure hook's JSON "
-            "on stdin and posts the Bash call's outcome to the eyeball "
-            "terminal session it ran in, so the commands companion learns how "
-            "it ended. Does nothing outside an eyeball terminal. Prints "
-            "nothing and always exits 0."
+            "Retired. An earlier eyeball installed PostToolUse hooks that run "
+            "this; it now reads stdin, prints nothing and exits 0."
         ),
         formatter_class=_RAW,
     )
@@ -646,76 +642,13 @@ def cmd_notify(_: argparse.Namespace) -> int:
     return 0
 
 
-_COMMAND_OUTPUT_LIMIT = 1024 * 1024  # the server endpoint accepts at most this much
-
-
-def _command_outcome(payload: dict) -> dict | None:
-    """The outcome fields for a finished foreground Bash call, else None."""
-    tool_input = payload.get("tool_input")
-    if payload.get("tool_name") != "Bash" or not isinstance(tool_input, dict):
-        return None
-    command = tool_input.get("command")
-    session = payload.get("session_id")
-    if not isinstance(command, str) or not isinstance(session, str):
-        return None
-    if tool_input.get("run_in_background"):
-        return None  # it has not finished; this hook fires when it is launched
-    if payload.get("hook_event_name") == "PostToolUseFailure":
-        error = payload.get("error")
-        error = error if isinstance(error, str) else ""
-        found = re.search(r"[Ee]xit code (\d+)", error)
-        # The error text opens with "Exit code N"; the output is what follows.
-        output = re.sub(r"\A[Ee]xit code \d+\n?", "", error)
-        state, exit_code = "failed", int(found.group(1)) if found else None
-    else:
-        response = payload.get("tool_response")
-        response = response if isinstance(response, dict) else {}
-        parts = [response.get(k) for k in ("stdout", "stderr")]
-        output = "\n".join(p for p in parts if isinstance(p, str) and p)
-        # An interrupted call also reaches PostToolUse; it did not exit 0,
-        # and no status is known.
-        state, exit_code = ("failed", None) if response.get("interrupted") is True else ("ok", 0)
-    # Cut on a UTF-8 boundary: dropping a split trailing character is lossless enough.
-    output = output.encode()[:_COMMAND_OUTPUT_LIMIT].decode(errors="ignore")
-    return {"conversation_id": session, "command": command, "state": state,
-            "exit_code": exit_code, "output": output or None}
-
-
-def _send_command_done(stdin_text: str, env) -> None:
-    """Post a finished Bash call's outcome to its eyeball session; quiet when
-    there is nothing to do."""
-    url = env.get("EYEBALL_REPLY_URL")
-    token = env.get("EYEBALL_REPLY_TOKEN")
-    if not (env.get("EYEBALL_TERMINAL_SESSION") and url and token):
-        return  # Claude is not running inside an eyeball terminal
-    try:
-        payload = json.loads(stdin_text)
-    except ValueError:
-        return
-    body = _command_outcome(payload) if isinstance(payload, dict) else None
-    if body is None or not url.endswith("/replies"):
-        return
-    request = urllib.request.Request(
-        url[: -len("/replies")] + "/commands/outcome",
-        data=json.dumps(body).encode(),
-        method="POST",
-        headers={"content-type": "application/json", "x-eyeball-reply-token": token},
-    )
-    try:
-        with _REPLY_OPENER.open(request, timeout=5) as response:
-            response.read()
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        raise
-
-
 def cmd_command_done(_: argparse.Namespace) -> int:
-    """Run by the PostToolUse hooks. Never fails and never prints: a
-    PostToolUse hook's output can be fed back to Claude, and the hook
-    returns no decision. An outcome that cannot be delivered is simply
-    not reported."""
+    """Kept only so settings.json files that `eyeball init` wrote for the old
+    commands companion keep working: their PostToolUse hooks still run this.
+    It reads stdin, does nothing with it, prints nothing and exits 0, which
+    a hook that returns no decision must."""
     try:
-        _send_command_done(sys.stdin.read(), os.environ)
+        sys.stdin.read()
     except Exception:
         pass
     return 0

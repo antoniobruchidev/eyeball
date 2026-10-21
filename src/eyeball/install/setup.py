@@ -9,7 +9,6 @@ HOOK_COMMAND = "eyeball digest"
 HOOK_TIMEOUT = 5
 REPLY_HOOK_COMMAND = "eyeball reply"
 NOTIFY_HOOK_COMMAND = "eyeball notify"
-COMMAND_HOOK_COMMAND = "eyeball command-done"
 
 
 class Unreadable(Exception):
@@ -207,23 +206,6 @@ def _install_notify_hook(root: Path, actions: list[str]) -> None:
     )
 
 
-def _install_command_hooks(root: Path, actions: list[str]) -> None:
-    for event in ("PostToolUse", "PostToolUseFailure"):
-        _install_hook_entry(
-            root,
-            actions,
-            event,
-            COMMAND_HOOK_COMMAND,
-            # async: Claude never waits for it; `eyeball command-done` always
-            # exits 0, prints nothing and returns no decision.
-            {"type": "command", "command": COMMAND_HOOK_COMMAND, "async": True},
-            f"{event} hook (the commands companion learns how Bash calls ended)",
-            f"the {event} hook is NOT installed, so the commands companion "
-            "will not learn how Claude's Bash calls ended.",
-            matcher="Bash",
-        )
-
-
 def _install_gitignore(root: Path, actions: list[str]) -> None:
     path = root / ".gitignore"
     existing = path.read_text() if path.exists() else ""
@@ -257,6 +239,5 @@ def run_init(root: Path) -> list[str]:
     _install_hook(root, actions)
     _install_reply_hook(root, actions)
     _install_notify_hook(root, actions)
-    _install_command_hooks(root, actions)
     _install_gitignore(root, actions)
     return actions

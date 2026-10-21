@@ -76,19 +76,8 @@ TESTER_REFUSED = {
     ("POST", "/api/terminal/sessions/{session_id}/ticket"),
     ("WS", "/api/terminal/ws"),
     ("DELETE", "/api/room"),
-    # The commands window: owner only, every route and the socket.
-    ("POST", "/api/terminal/sessions/{session_id}/commands/outcome"),
-    ("WS", "/api/commands/ws"),
-    ("GET", "/api/commands/history"),
-    ("GET", "/api/commands/history/{conversation_id}"),
-    ("PUT", "/api/commands/history/{conversation_id}/keep"),
-    ("GET", "/api/commands/history/{conversation_id}/{task_id}/output"),
-    ("POST", "/api/commands/clear"),
-    ("GET", "/api/commands/muted"),
-    ("PUT", "/api/commands/muted/{program:path}"),
-    ("DELETE", "/api/commands/muted/{program:path}"),
 }
-SOCKETS = {("WS", "/api/terminal/ws"), ("WS", "/api/commands/ws")}
+SOCKETS = {("WS", "/api/terminal/ws")}
 SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",
           "key": "K", "session_id": "s", "reply_id": "r_00000000",
           "item_id": "r_00000000", "device_id": "d", "kind": "tester", "message_id": "1",

@@ -6,10 +6,10 @@
  */
 
 export type PanelId =
-  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'commands' | 'hidden' | 'files'
+  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'files'
 
 export const PANELS: PanelId[] = [
-  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'commands', 'hidden', 'files',
+  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files',
 ]
 
 /** A service's log, detached from the Services panel into its own window.
@@ -53,8 +53,6 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   terminal: 'Terminal',
   devices: 'Devices',
   room: 'Room',
-  commands: "Claude's commands",
-  hidden: 'Hidden programs',
   files: 'Files',
 }
 
@@ -69,8 +67,6 @@ export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
   terminal: { w: 900, h: 320 },
   devices: { w: 760, h: 420 },
   room: { w: 520, h: 600 },
-  commands: { w: 640, h: 520 },
-  hidden: { w: 380, h: 280 },
   files: { w: 430, h: 600 },
 }
 
@@ -127,13 +123,6 @@ export function defaultRect(id: WindowId, b: Bounds, stagger = 0): Rect {
     case 'terminal': return at(16, b.h - h - 16)
     case 'devices': return at(16, 16)
     case 'room': return at(b.w - w - 16, 16)
-    case 'commands': {
-      // Beside the terminal, bottom-aligned with it and narrowed to what is
-      // left of the canvas, so the command and Claude's screen read together.
-      const x = 16 + BASE_SIZE.terminal.w + 16
-      return { x, y: Math.max(16, b.h - h - 16), w: Math.max(MIN_W, Math.min(w, b.w - x - 16)), h }
-    }
-    case 'hidden': return at(b.w - w - 16, b.h - h - 16)
     case 'files': return at(16, 16)
   }
 }

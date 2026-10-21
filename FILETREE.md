@@ -171,9 +171,6 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints, remote access checks and static assets. <!--hash:2cbdda3e-->
 - `browserwin.py` — Launches and owns the dedicated Chromium window whose lifetime follows the eyeball server, exposing a loopback debugging port. <!--hash:8d483d13-->
 - `cli.py` — The eyeball command-line interface: argument parsing and subcommands such as init, serve and task management. <!--hash:04efb2ab-->
-- `commandparse.py` — Strict parser that recognises Claude's Bash tool calls from /proc process data and extracts the command and output file. <!--hash:7dec6cea-->
-- `commandstore.py` — On-disk history of Claude's Bash commands and their output, kept under a per-repo byte budget with eviction. <!--hash:3f730b1f-->
-- `commandwatch.py` — Polls the process tree every tick to mirror Claude's Bash commands and their live output into eyeball, read only. <!--hash:7bb4d7db-->
 - `config.py` — Loads and saves the repo's .eyeball/config.json with defaults, and validates and writes the editable settings safely. <!--hash:9e6c5b99-->
 - `containerlog.py` — Reads the recent log lines of a Docker container eyeball did not start, using the docker logs command with a timeout. <!--hash:699be949-->
 - `devices.py` — Decides access for remote devices: pending, allowed or denied states from per-device secrets and one-time pairing codes. <!--hash:656c7cdb-->
@@ -218,15 +215,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_api_services.py` — Tests the services API routes against a stub supervisor that records start and stop requests without spawning processes. <!--hash:f0e64f69-->
 - `test_browserwin.py` — Tests the browser window launcher: recording its CDP endpoint and waiting for browser exit, using fake processes. <!--hash:a874a1eb-->
 - `test_cli.py` — Tests the eyeball serve CLI: TLS file resolution from flags and config, and signal-driven shutdown of a real window-less serve process. <!--hash:223fb608-->
-- `test_cli_command_done.py` — Tests the Claude Code PostToolUse hook that posts Bash command outcomes, output and exit status to the eyeball terminal. <!--hash:d512dc98-->
+- `test_cli_command_done.py` — Tests that the retired `eyeball command-done` hook command is a silent no-op that exits 0 and sends nothing. <!--hash:d512dc98-->
 - `test_cli_notify.py` — Tests the notify hook that forwards Claude permission prompts to the eyeball notices endpoint and stays silent outside eyeball terminals. <!--hash:4a903233-->
 - `test_cli_reply.py` — Tests the reply hook that posts Claude's final message to the eyeball terminal, and provides the shared fake HTTP server fixture. <!--hash:6c934938-->
 - `test_cli_tls.py` — Tests TLS certificate and key resolution for eyeball serve, from command flags, the config file and home-path expansion. <!--hash:a312a629-->
-- `test_commandparse.py` — Tests parsing of Claude Code Bash tool invocations into command text, conversation id and task id, including preamble shapes. <!--hash:e60f45b0-->
-- `test_commands_api.py` — Tests the commands API routes and live output socket: owner-only access, reply-token-locked hook route, and snapshot-then-frames streaming. <!--hash:60127886-->
-- `test_commands_muted.py` — Tests the muted-programs store: idempotent muting, unmuting, and per-program skipped counts. <!--hash:5bda447f-->
-- `test_commandstore.py` — Tests the on-disk command history store: private file permissions, per-repo history naming, and output budget handling. <!--hash:54f99519-->
-- `test_commandwatch.py` — Tests the command watcher that detects Claude Bash processes through a fake /proc tree and one real process. <!--hash:8e48f509-->
 - `test_config.py` — Tests the eyeball config loader and saver: defaults, corrupt-file recovery, and rejection of unknown keys and invalid ports. <!--hash:c433b8d4-->
 - `test_containerlog.py` — Tests the docker logs wrapper: command argv, line clamping, byte decoding, timeouts and error message formatting. <!--hash:3596ad65-->
 - `test_device_gate_http.py` — Tests the device gate over HTTP and websockets: pending secrets, approval flow, and cutting open streams when a device is revoked. <!--hash:d59a3799-->
@@ -312,8 +304,6 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `BuzzSwitch.tsx` — Owner-only header checkbox that turns phone notifications off while at the desk, showing the server-saved value. <!--hash:ab2b6333-->
 - `CheckPane.test.tsx` — Tests the Queue window check pane: pick prompt, verdict and Open link, screening report ordering, and preview handling. <!--hash:ce0efd8e-->
 - `CheckPane.tsx` — Right-hand column of the Queue window showing one check with its screening report, page frame and verdict panel. <!--hash:6c02b88d-->
-- `CommandsPanel.test.tsx` — Tests the Claude commands mirror: block rendering, program muting, history, budget, truncated output, and socket reattach. <!--hash:1490a7d3-->
-- `CommandsPanel.tsx` — Read-only live feed of Claude's terminal Bash commands and their output, with command history, muting and budget controls. <!--hash:b139a336-->
 - `ConnectPhone.test.tsx` — Tests the Connect phone dialog: host prefill, QR regeneration when the host changes, and error display instead of a QR. <!--hash:fe64d752-->
 - `ConnectPhone.tsx` — Dialog showing a QR code and connection details so a phone can join the dashboard; the host field can be edited. <!--hash:912f2769-->
 - `DevicePrompts.test.tsx` — Tests the waiting-device prompts: wording, allowing under an edited name, denying, and rendering nothing when none wait. <!--hash:b6558e11-->
@@ -330,8 +320,6 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `FloatingWindow.tsx` — Draggable and resizable window frame with title bar, collapse button and edge handles, used for each dashboard panel. <!--hash:788bd018-->
 - `HeaderDocs.test.tsx` — Tests the header docs buttons: which docs appear, scope naming across repos, the sandboxed viewer, and focus restore on close. <!--hash:9690b019-->
 - `HeaderDocs.tsx` — Header buttons opening the agent's CLAUDE.md contract and memory index; individual memory files are deliberately left out. <!--hash:3d5c5380-->
-- `HiddenProgramsPanel.test.tsx` — Tests the hidden-programs panel, checking that Show again unmutes a program and refreshes the hidden count. <!--hash:77f2a5a0-->
-- `HiddenProgramsPanel.tsx` — Panel listing programs hidden from Claude's commands, with skipped counts and a Show again action. <!--hash:8f6c80fd-->
 - `Markdown.test.tsx` — Tests agent markdown rendering: lists, bold, code, safe external links, and that raw HTML never reaches the page. <!--hash:a9fe9eb5-->
 - `Markdown.tsx` — Renders agent-written markdown as React elements instead of HTML strings, so embedded markup stays inert. <!--hash:553a2f51-->
 - `PreviewPane.tsx` — Frames a hosted preview document in a script-only sandboxed iframe, reading its source through a dashboard-origin route. <!--hash:5c3c6d71-->
@@ -352,7 +340,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TaskPane.test.tsx` — Tests the dev-server task pane: no iframe, a real new-tab link to the page under review, and the files the agent named. <!--hash:597b3a56-->
 - `TaskPane.tsx` — Dev-server task pane with an Open link to the page under review plus commit and file details, framing nothing. <!--hash:5030f6b9-->
 - `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:84a631cc-->
-- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, a phone key bar and voice input, reporting the active tab to Claude's commands. <!--hash:9e7b4240-->
+- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, a phone key bar and voice input. <!--hash:9e7b4240-->
 - `VerdictPanel.test.tsx` — Tests the verdict panel: pass and fail note labels, verdict callbacks, and the handle that focuses the note box. <!--hash:6362091c-->
 - `VerdictPanel.tsx` — Verdict pane for a check: pass or fail with a note, archive with a reason, and an imperative handle for adopting screener text. <!--hash:9aa00ec8-->
 - `VoiceButton.test.tsx` — Tests the voice button: disabled on insecure pages, record-and-send flow, and the confirmation text shown afterwards. <!--hash:1e4a10f2-->
@@ -362,8 +350,6 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `api.test.ts` — Tests the dashboard API client: verdict and screening requests, the dashboard header, and error message shapes. <!--hash:ddad4c94-->
 - `api.ts` — Dashboard HTTP client; wraps server calls, marks requests with the dashboard header, and normalises error messages. <!--hash:c23f4290-->
-- `commands.test.ts` — Tests the commands window reducer and helpers: snapshot mapping, live output trimming, and status and size labels. <!--hash:4a751f21-->
-- `commands.ts` — Client for the read-only commands window: live frame reducer, history and mute fetches, and display strings. <!--hash:1d334b1e-->
 - `config.test.ts` — Tests the base-URL edit check that stops blur and focus refreshes from overwriting newer values. <!--hash:fa507144-->
 - `config.ts` — Decides whether a config field was actually typed into, so blur events write only real edits. <!--hash:03d1ba00-->
 - `devices.test.ts` — Tests device helpers: pending-device filter, new-return detection, and relative time labels. <!--hash:6eebb167-->
@@ -408,4 +394,4 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `windows.test.ts` — Tests window geometry clamping: minimum size, canvas bounds, reachable title bars and off-screen slivers. <!--hash:a506235b-->
 - `windows.ts` — The dashboard window layout as pure data: open panels, positions, sizes, stacking, clamping and storage. <!--hash:ec3a3f8b-->
 - `workspace.test.ts` — Vitest tests for workspace helpers: panel visibility, Claude commands gating by role, and note-intent dispatch. <!--hash:3c5c249f-->
-- `workspace.ts` — Pure helpers deciding which dashboard panels render, who may see Claude's commands, and how note intents apply. <!--hash:92dab41e-->
+- `workspace.ts` — Pure helpers deciding which dashboard panels render, and how note intents apply. <!--hash:92dab41e-->

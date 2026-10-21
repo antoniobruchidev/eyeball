@@ -7,7 +7,6 @@ import { DevicePrompts } from './components/DevicePrompts'
 import { DevicesPanel } from './components/DevicesPanel'
 import { RoomPanel } from './components/RoomPanel'
 import { CheckPane } from './components/CheckPane'
-import { CommandsPanel } from './components/CommandsPanel'
 import { FilesPanel } from './components/FilesPanel'
 import { FileViewer } from './components/FileViewer'
 import { Dock } from './components/Dock'
@@ -15,7 +14,6 @@ import type { DockItem } from './components/Dock'
 import { FlashToast } from './components/FlashToast'
 import { FloatingWindow } from './components/FloatingWindow'
 import { HeaderDocs } from './components/HeaderDocs'
-import { HiddenProgramsPanel } from './components/HiddenProgramsPanel'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { BuzzSwitch } from './components/BuzzSwitch'
@@ -25,7 +23,6 @@ import { ServicesStrip } from './components/ServicesStrip'
 import { TerminalPanel } from './components/TerminalPanel'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
-import { listMuted } from './lib/commands'
 import { isEdited } from './lib/config'
 import { newReturns, waiting } from './lib/devices'
 import type { Flash, FlashKind } from './lib/flash'
@@ -43,7 +40,7 @@ import {
   zIndexOf,
 } from './lib/windows'
 import type { PanelId, Rect, WindowId } from './lib/windows'
-import { applyNoteIntent, commandsAllowed, filesAllowed, visiblePanels } from './lib/workspace'
+import { applyNoteIntent, filesAllowed, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
 import { fromServer } from './lib/services'
 import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task } from './types'
@@ -446,7 +443,6 @@ export default function App() {
     if (configLoaded && !isTester) refreshDevices()
   }, [configLoaded, isTester, refreshDevices])
   const devicesOn = !isTester && deviceList !== null
-  const commandsOn = commandsAllowed(config)
   const filesOn = filesAllowed(config)
   // A directory Claude sent narrows the Files window to it.
   // ...and to the checkout it was sent from, cleared together with it.
@@ -470,22 +466,8 @@ export default function App() {
       openWindow(viewId(item.checkout, item.path))
     }
   })
-  // The terminal tab being viewed, lifted so Claude's commands follows it.
-  const [terminalSession, setTerminalSession] = useState<string | null>(null)
-  const [commandsShown, setCommandsShown] = useState(0)
-  const [hiddenCount, setHiddenCount] = useState(0)
-  // Moved whenever a program is hidden or shown again, from either window,
-  // so the other window and the Hidden badge re-read the list.
-  const [mutedTick, setMutedTick] = useState(0)
-  const mutedChanged = useCallback(() => setMutedTick(t => t + 1), [])
-  useEffect(() => {
-    if (!commandsOn) return
-    let cancelled = false
-    listMuted().then(list => { if (!cancelled) setHiddenCount(list.length) }, () => {})
-    return () => { cancelled = true }
-  }, [commandsOn, mutedTick])
   const ctx = {
-    hasPreview: selectedHasPreview, terminal: terminalOn, devices: devicesOn, commands: commandsOn, files: filesOn,
+    hasPreview: selectedHasPreview, terminal: terminalOn, devices: devicesOn, files: filesOn,
   }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
@@ -504,10 +486,6 @@ export default function App() {
     },
     { id: 'services' as const },
     ...(terminalOn ? [{ id: 'terminal' as const }] : []),
-    ...(commandsOn ? [
-      { id: 'commands' as const, title: 'Commands', badge: commandsShown },
-      { id: 'hidden' as const, title: 'Hidden', badge: hiddenCount },
-    ] : []),
     ...(devicesOn ? [{ id: 'devices' as const, badge: waiting(deviceList.devices).length }] : []),
     ...(filesOn ? [{ id: 'files' as const }] : []),
     // Owner and testers alike; the badge is a count, never a preview of text.
@@ -595,22 +573,6 @@ export default function App() {
         return (
           <TerminalPanel
             fontSize={Math.round(13 * scale)} voice={config?.voice === true}
-            onActiveChange={setTerminalSession}
-          />
-        )
-      case 'commands':
-        return (
-          <CommandsPanel
-            sessionId={terminalSession} onCount={setCommandsShown}
-            onOpenHidden={() => openWindow('hidden')}
-            mutedTick={mutedTick} onMutedChange={mutedChanged}
-          />
-        )
-      case 'hidden':
-        return (
-          <HiddenProgramsPanel
-            onCount={setHiddenCount} active={windows.layout.open.includes('hidden')}
-            tick={mutedTick} onChanged={mutedChanged}
           />
         )
     }

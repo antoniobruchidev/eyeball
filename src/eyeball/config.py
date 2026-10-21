@@ -19,8 +19,6 @@ DEFAULTS = {
     "tiers": [],
     "duties": {},
     "buzz": True,
-    # Disk the Commands window may use for kept command output, per repo.
-    "commands_budget_mb": 1024,
 }
 
 # Settings `eyeball serve` reads at startup and the dashboard never writes:
@@ -208,18 +206,6 @@ def normalize_duties(value: object, tiers: list[str]) -> dict[str, str | None]:
     return duties
 
 
-BUDGET_MB_RANGE = (64, 1048576)
-
-
-def _valid_budget(value) -> bool:
-    # bool is an int subclass; `true` must not pass for 1.
-    return (
-        isinstance(value, int)
-        and not isinstance(value, bool)
-        and BUDGET_MB_RANGE[0] <= value <= BUDGET_MB_RANGE[1]
-    )
-
-
 def load(eyeball_dir: Path) -> dict:
     values = dict(DEFAULTS)
     path = _config_path(eyeball_dir)
@@ -232,8 +218,6 @@ def load(eyeball_dir: Path) -> dict:
             values.update({k: v for k, v in stored.items() if k in DEFAULTS})
     if not isinstance(values["buzz"], bool):
         values["buzz"] = DEFAULTS["buzz"]
-    if not _valid_budget(values["commands_budget_mb"]):
-        values["commands_budget_mb"] = DEFAULTS["commands_budget_mb"]
     try:
         values["roles"] = normalize_roles(values["roles"])
     except ValidationError:
@@ -286,10 +270,6 @@ def save(eyeball_dir: Path, values: dict) -> dict:
         raise ValidationError("base_url must be non-empty")
     if "buzz" in values and not isinstance(values["buzz"], bool):
         raise ValidationError("buzz must be true or false")
-    if "commands_budget_mb" in values and not _valid_budget(values["commands_budget_mb"]):
-        raise ValidationError(
-            "commands_budget_mb must be a whole number of MB between 64 and 1048576"
-        )
     if "roles" in values:
         values = {**values, "roles": normalize_roles(values["roles"])}
 

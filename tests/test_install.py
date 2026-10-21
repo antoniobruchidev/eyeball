@@ -252,16 +252,34 @@ def test_init_does_not_duplicate_the_notification_hook(tmp_path):
     assert any("Notification" in a and "already present" in a for a in actions)
 
 
-def test_init_installs_both_hooks_once(tmp_path):
-    setup.run_init(tmp_path)
-    actions = setup.run_init(tmp_path)
+def _command_done_entries(tmp_path):
     data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
-    for event in ("PostToolUse", "PostToolUseFailure"):
-        assert data["hooks"][event] == [{
-            "matcher": "Bash",
-            "hooks": [{"type": "command", "command": "eyeball command-done", "async": True}],
-        }]
-        assert any(event in a and "already present" in a for a in actions)
+    return [
+        (event, h)
+        for event, entries in data.get("hooks", {}).items()
+        for e in entries
+        for h in e.get("hooks", [])
+        if "eyeball command-done" in h.get("command", "")
+    ]
+
+
+def test_init_no_longer_registers_command_done(tmp_path):
+    setup.run_init(tmp_path)
+    assert _command_done_entries(tmp_path) == []
+
+
+def test_init_leaves_an_existing_command_done_entry_alone(tmp_path):
+    # Merge, never delete: a repo initialised by an older eyeball keeps its
+    # entry (the command is a silent no-op now) and init does not touch it.
+    entry = {"matcher": "Bash",
+             "hooks": [{"type": "command", "command": "eyeball command-done", "async": True}]}
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"PostToolUse": [entry], "PostToolUseFailure": [entry]}}))
+    setup.run_init(tmp_path)
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text())
+    assert data["hooks"]["PostToolUse"] == [entry]
+    assert data["hooks"]["PostToolUseFailure"] == [entry]
 
 
 def test_filetree_offer_when_missing(tmp_path):

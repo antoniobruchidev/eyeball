@@ -15,7 +15,7 @@ const PHONE_WIDTH = 700
 export function TerminalPanel({ fontSize, voice = false, onActiveChange }: {
   fontSize: number
   voice?: boolean
-  /** Told the tab being viewed, so Claude's commands can follow it. */
+  /** Told the tab being viewed. */
   onActiveChange?: (id: string | null) => void
 }) {
   const [sessions, setSessions] = useState<TerminalSession[]>([])

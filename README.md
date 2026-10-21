@@ -868,52 +868,6 @@ single transcription is given 60 seconds. Audio is written to
 `.eyeball/voice/` (mode 0600) only for the length of the request and is
 deleted afterwards, success or failure; nothing is kept.
 
-## Claude's commands
-
-With `eyeball serve --terminal`, a Claude's commands window shows the Bash
-commands Claude runs in the terminal tab you are viewing, with their output
-as it streams and the status when they end. A History view lists past
-commands. The window is read-only (the only things it changes are eyeball's
-own: hidden programs, Keep and the budget) and owner only: tester and probe
-tokens get no Commands chip and the routes refuse them.
-
-It works only when Claude runs inside an eyeball terminal, and only on
-Linux; elsewhere the window says so. Live output does not rely on hooks:
-the window watches Claude Code's own internals, the Bash child's command
-line and the `.output` file it writes. If a Claude Code version changes
-those, the window says "Can't mirror commands from this Claude Code
-version." instead of guessing. The PostToolUse and PostToolUseFailure hooks
-(`eyeball command-done`) that `eyeball init` installs are the source of each
-command's exit status (an interrupted command shows as failed, with no exit
-code), and they fill in commands too fast to be seen running; run `eyeball
-init` again in a repo set up before this feature. The hooks only report:
-they print nothing and make no permission decisions. When Claude starts a
-new conversation in the same terminal, the window starts over with it; the
-old one is in History.
-
-Hidden programs: tick a program in the window to stop showing it, for
-example `git`. Later commands are not shown, streamed or stored. A combined
-command hides only when every program in it is hidden, so `git status` goes
-but `git log | grep fix` stays while `grep` is not hidden. *Hidden
-programs…* lists them with how many commands each kept off screen, and
-*Show again* brings one back.
-
-History is kept per Claude conversation, and resuming a conversation
-continues it. It lives under `~/.eyeball/<repo folder>-<hash>/commands/`,
-outside the repo (the folder name, not the tab's label, so renaming the tab
-keeps the history). The window and History show the last 1 MB or so of a
-command's output with a count of the bytes before it; *Show full output*
-loads the rest. The per-repo budget is 1024 MB by default (`commands_budget_mb` in
-`.eyeball/config.json`, 64 to 1048576, changeable in the window). At 75% the
-window shows a warning bar. When the budget is full, the least recently
-active conversations are deleted first. *Keep* protects a conversation from
-that, and *Clear history* removes everything except kept and running
-conversations. If the budget is full of kept conversations, saving stops
-(live output still streams) until you untick one; if the conversations
-still in use fill it, saving stops until you raise the budget or they end.
-A single command saves at most 64 MiB of output; a command that lost some
-says how much ("not saved: 3 MB more").
-
 ## Files
 
 The dashboard has a `Files` window: the repo's tree with a colour dot per

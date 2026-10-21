@@ -77,18 +77,6 @@ describe('open / close / focus', () => {
     expect(preview.x + preview.w).toBeLessThanOrEqual(B.w)
   })
 
-  it("opens Claude's commands to the right of the terminal, Hidden programs bottom-right", () => {
-    const terminal = defaultRect('terminal', B)
-    const commands = defaultRect('commands', B)
-    expect(commands.x).toBeGreaterThanOrEqual(terminal.x + terminal.w)
-    expect(commands.x + commands.w).toBeLessThanOrEqual(B.w)
-    expect(commands.y + commands.h).toBe(terminal.y + terminal.h)
-    const hidden = defaultRect('hidden', B)
-    expect(hidden.x + hidden.w).toBe(B.w - 16)
-    expect(hidden.y + hidden.h).toBe(B.h - 16)
-    expect(hidden.w).toBeLessThan(commands.w)
-  })
-
   it('reopens where it was closed', () => {
     const moved = setRect(openPanel(EMPTY_LAYOUT, 'queue', B), 'queue', { x: 500, y: 200, w: 300, h: 400 })
     const back = openPanel(closePanel(moved, 'queue'), 'queue', B)
@@ -195,8 +183,22 @@ describe('persistence', () => {
     expect(l.open).toEqual(['queue'])
     expect(l.rects).toEqual({})
     expect(PANELS).toEqual([
-      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'commands', 'hidden', 'files',
+      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files',
     ])
+  })
+
+  it("drops the removed Claude's commands and Hidden programs windows from a saved layout", () => {
+    window.localStorage.setItem('eyeball.layout', JSON.stringify({
+      open: ['commands', 'queue', 'hidden', 'files'],
+      order: ['hidden', 'queue', 'commands'],
+      rects: { commands: { x: 0, y: 0, w: 640, h: 520 }, queue: { x: 16, y: 16, w: 840, h: 600 } },
+      v: 2,
+    }))
+    const l = readLayout()
+    expect(l.open).toEqual(['queue', 'files'])
+    expect(l.order).not.toContain('commands')
+    expect(l.order).not.toContain('hidden')
+    expect(Object.keys(l.rects)).not.toContain('commands')
   })
 
   it('sizes the Queue for its list and its pane', () => {
