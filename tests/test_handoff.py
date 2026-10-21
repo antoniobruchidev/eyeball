@@ -51,6 +51,14 @@ class FakeRegistry:
         return self.sessions.get(session_id)
 
 
+@pytest.fixture(autouse=True)
+def claude_inside(monkeypatch):
+    """Every fake requester tab is running Claude unless a test says not."""
+    agent = ["claude"]
+    monkeypatch.setattr(terminal, "session_agent", lambda session: agent[0])
+    return agent
+
+
 def setup(tmp_path, now=None):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir(exist_ok=True)
@@ -405,6 +413,62 @@ def test_exited_requester_is_never_woken(tmp_path):
         requester.exit_status = 0
         hs.tick()
         assert requester.writes == [] and not h.delivered
+
+    run(go())
+
+
+def test_shell_without_claude_is_never_woken(tmp_path, claude_inside):
+    async def go():
+        hs, registry, requester, _ = setup(tmp_path)
+        hs.event("req", "Stop")
+        h = await finished(hs, registry, tmp_path)
+        # Claude quit after its Stop; the owner's shell is what is left.
+        claude_inside[0] = None
+        hs.tick()
+        assert requester.writes == [] and not h.delivered
+        claude_inside[0] = "claude"
+        hs.tick()
+        assert len(requester.writes) == 1 and h.delivered
+
+    run(go())
+
+
+def test_one_failing_wake_does_not_hold_back_the_others(tmp_path, caplog):
+    async def go():
+        hs, registry, broken, _ = setup(tmp_path)
+        other = FakeSession("req2")
+        registry.sessions["req2"] = other
+
+        def boom(data):
+            raise OSError("pty went away")
+
+        broken.write = boom
+        hs.event("req", "Stop")
+        hs.event("req2", "Stop")
+        first = await finished(hs, registry, tmp_path, requester="req")
+        second = await finished(hs, registry, tmp_path, requester="req2")
+        hs.tick()
+        assert not first.delivered
+        assert other.writes == [voice.paste_bytes(handoff.wake_text([second]))]
+        assert second.delivered
+
+    run(go())
+    assert "pty went away" in caplog.text
+
+
+def test_a_stale_marker_does_not_read_as_started(tmp_path, monkeypatch):
+    async def go():
+        hs, registry, _, _ = setup(tmp_path)
+        stale = tmp_path / ".eyeball" / "handoffs"
+        stale.mkdir(parents=True)
+        (stale / "h_0badcafe.started").touch()
+        monkeypatch.setattr(handoff, "token_hex", lambda n: "0badcafe")
+        h = hs.open("req", "eas login", None, str(tmp_path))
+        assert h.id == "h_0badcafe"
+        assert h.state() == "waiting"
+        registry.get(h.session_id).finish(130)
+        await settle(h)
+        assert h.outcome == "cancelled"
 
     run(go())
 

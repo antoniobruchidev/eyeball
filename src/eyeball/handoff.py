@@ -120,8 +120,9 @@ class Handoff:
 
 def _shown(command: str, limit: int = 80) -> str:
     """A command as it may appear inside one line of a pasted message:
-    no line breaks or control bytes (an ESC could end the bracketed paste
-    early and type the rest as keys), and no backticks to break the
+    no line breaks or control bytes (an ESC[201~ would end the bracketed
+    paste early and type the rest as keys; `voice.paste_bytes` does not
+    strip it), and no backticks to break the
     quoting around it."""
     flat = " ".join(_CONTROLS.sub(" ", command.replace("`", "")).split())
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
@@ -232,6 +233,9 @@ class Handoffs:
             handoff_id = "h_" + token_hex(4)
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         marker = self.dir / f"{handoff_id}.started"
+        # A stale marker from a serve that crashed would make a reused id
+        # read as "running", and its outcome as "exit", before Enter.
+        marker.unlink(missing_ok=True)
         session = self.registry.create(
             argv=handoff_run_argv(),
             cwd=where,
@@ -319,21 +323,33 @@ class Handoffs:
         """Wake each idle requester that has results waiting, with one paste."""
         now = self._clock()
         for requester, pending in self._pending().items():
-            state = self._requesters.get(requester)
-            if state is None or not state.idle or state.permission_open:
-                continue
-            session = self.registry.get(requester)
-            # Gone or exited: nobody to tell. The results stay visible in
-            # their finished tabs, which is all the spec promises then.
-            if session is None or session.exit_status is not None:
-                continue
-            last = session.last_input_at
-            if last is not None and now - last < WAKE_QUIET_SECONDS:
-                continue
-            session.write(voice.paste_bytes(wake_text(pending)))
-            # The paste's own UserPromptSubmit marks the requester busy.
-            for h in pending:
-                h.delivered = True
+            # One requester's failure must not hold back everyone else's.
+            try:
+                self._wake(requester, pending, now)
+            except Exception:
+                log.exception("handoff wake-up for session %s failed", requester)
+
+    def _wake(self, requester: str, pending: list[Handoff], now: float) -> None:
+        state = self._requesters.get(requester)
+        if state is None or not state.idle or state.permission_open:
+            return
+        session = self.registry.get(requester)
+        # Gone or exited: nobody to tell. The results stay visible in
+        # their finished tabs, which is all the spec promises then.
+        if session is None or session.exit_status is not None:
+            return
+        # The tab runs the owner's shell with Claude inside it. If Claude
+        # has quit since its last Stop, the shell is what would read the
+        # paste, and the backticks in it are command substitution there.
+        if terminal.session_agent(session) != "claude":
+            return
+        last = session.last_input_at
+        if last is not None and now - last < WAKE_QUIET_SECONDS:
+            return
+        session.write(voice.paste_bytes(wake_text(pending)))
+        # The paste's own UserPromptSubmit marks the requester busy.
+        for h in pending:
+            h.delivered = True
 
     async def run(self) -> None:
         while True:
