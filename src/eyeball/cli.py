@@ -1301,6 +1301,18 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _discard_typeahead() -> None:
+    """Throw away input typed but not yet read, when stdin is a terminal."""
+    import termios
+
+    try:
+        fd = sys.stdin.fileno()
+        if os.isatty(fd):
+            termios.tcflush(fd, termios.TCIFLUSH)
+    except (OSError, ValueError, termios.error):
+        pass
+
+
 def cmd_handoff_run(_: argparse.Namespace) -> int:
     """The owner's gate between a handed-over command and running it.
 
@@ -1321,11 +1333,21 @@ def cmd_handoff_run(_: argparse.Namespace) -> int:
     print(handoff.visible(command))
     if reason:
         print(f"Why: {handoff.visible(reason, keep='')}")
-    try:
-        input("Enter to run, Ctrl-C to cancel")
-    except (KeyboardInterrupt, EOFError):
-        print("\nCancelled.")
-        return 130
+    while True:
+        # The panel focuses a new handoff tab by itself, so keystrokes the
+        # owner meant for another tab (or a voice paste, which ends in
+        # Enter) may already be waiting. Drop them before every prompt, and
+        # take only an empty line as the go-ahead.
+        sys.stdout.flush()
+        _discard_typeahead()
+        try:
+            line = input("Enter to run, Ctrl-C to cancel")
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.")
+            return 130
+        if line == "":
+            break
+        print("Press Enter on its own to run, or Ctrl-C to cancel.")
     if mark:
         os.close(os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600))
     # The command must not see how it was launched.

@@ -127,6 +127,37 @@ def test_controls_that_slipped_past_validation_are_shown_not_obeyed(tmp_path, cl
     assert b"Why: up \\e[1A\\e[2Kgone" in out
 
 
+def test_only_a_bare_enter_runs(tmp_path, cleanup):
+    # Keystrokes meant for another tab, or a voice paste ending in Enter,
+    # can land on the prompt; only an empty line is the owner's go-ahead.
+    proc, master = start(tmp_path, f"touch {tmp_path}/ran")
+    cleanup.append((proc, master))
+    read_until(master, b"Enter to run, Ctrl-C to cancel")
+    os.write(master, b"abc\r")
+    # The refusal, then the prompt again.
+    read_until(master, b"Press Enter on its own to run, or Ctrl-C to cancel.\r\nEnter to run")
+    time.sleep(0.3)
+    assert not (tmp_path / "mark").exists()
+    assert not (tmp_path / "ran").exists()
+    os.write(master, b"\r")
+    assert proc.wait(timeout=10) == 0
+    assert (tmp_path / "mark").exists() and (tmp_path / "ran").exists()
+
+
+def test_input_typed_before_the_prompt_is_discarded(tmp_path, cleanup):
+    proc, master = start(tmp_path, f"touch {tmp_path}/ran")
+    cleanup.append((proc, master))
+    # Before the wrapper has even printed the command.
+    os.write(master, b"\r")
+    read_until(master, b"Enter to run, Ctrl-C to cancel")
+    time.sleep(0.3)
+    assert proc.poll() is None
+    assert not (tmp_path / "mark").exists()
+    os.write(master, b"\r")
+    assert proc.wait(timeout=10) == 0
+    assert (tmp_path / "ran").exists()
+
+
 def test_a_missing_command_is_refused_without_a_marker(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("EYEBALL_")}
     env["EYEBALL_HANDOFF_MARK"] = str(tmp_path / "mark")
