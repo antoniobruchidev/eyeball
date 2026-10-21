@@ -653,6 +653,9 @@ def test_an_idle_detached_session_is_reaped(tmp_path):
             await registry.reap()
             assert registry.list() == []
             assert session.exit_status is not None
+            # Closed by eyeball, not exited by itself: a reaped handoff
+            # reads "closed".
+            assert session.killed
         finally:
             await registry.close_all()
 

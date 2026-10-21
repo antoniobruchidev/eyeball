@@ -127,7 +127,7 @@ export interface Config {
 export interface TerminalHandoff {
   id: string
   command: string
-  reason: string
+  reason: string | null
   state: 'waiting' | 'running' | 'finished'
   /** `exit` carries a status; `cancelled` is Ctrl-C at the Enter prompt;
    * `closed` is the tab closed before the command ended. */

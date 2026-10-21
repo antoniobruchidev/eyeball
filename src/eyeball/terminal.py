@@ -1148,6 +1148,9 @@ class Registry:
                 if self._sessions.pop(session_id, None) is None:
                     # Another concurrent reap() already claimed it.
                     continue
+                # Ended by eyeball, as `kill` does: a reaped handoff tab
+                # reads "closed", not as the command's own exit.
+                session.killed = True
                 try:
                     await session.close()
                 except Exception:

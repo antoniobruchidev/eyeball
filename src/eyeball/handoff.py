@@ -389,7 +389,9 @@ class Handoffs:
         if last is not None and now - last < WAKE_QUIET_SECONDS:
             return
         session.write(voice.paste_bytes(wake_text(pending)))
-        # The paste's own UserPromptSubmit marks the requester busy.
+        # Busy from here: the paste's own UserPromptSubmit says so too, but
+        # not before the next tick could paste a second message on top.
+        state.idle = False
         for h in pending:
             h.delivered = True
 

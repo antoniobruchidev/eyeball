@@ -829,12 +829,17 @@ whatever else it can do.
 
 A new tab opens in the Terminal window (and the window opens if it was
 closed) showing the command and the reason. **Nothing runs until you press
-Enter**; the prompt reads `Enter to run, Ctrl-C to cancel`. The command then
-runs on this machine, as you, in a shell of its own, so it cannot change
-Claude's environment, and it runs in the directory Claude asked for when that
-is the repo root or a worktree of the same repository (any other directory
-is refused). You type your password or answer the prompt in the tab like in
-any other.
+Enter**; the prompt reads `Enter to run, Ctrl-C to cancel`. Only Enter on
+its own counts: anything typed before the prompt appeared is discarded, and
+a line with other text on it is refused with a reminder, so keystrokes meant
+for another tab or a voice message cannot start it. A command or reason
+containing control characters (escape sequences, carriage returns) or
+invisible formatting characters is refused, so what the tab shows is what
+runs. The command then runs on this machine, as you, in a shell of its own,
+so it cannot change Claude's environment, and it runs in the directory Claude
+asked for when that is inside the repo or one of its worktrees
+(subdirectories included; any other directory is refused). You type your
+password or answer the prompt in the tab like in any other.
 
 When the command ends the tab stays open, read-only, with a marker saying how
 it ended: its exit status, `cancelled` if you pressed Ctrl-C at the Enter
@@ -854,7 +859,11 @@ How the result gets back to Claude depends on what it is doing:
   the command's output; Claude reads that with `get_interactive_command`. The
   wake-up waits while you have typed into Claude's tab in the last 30 seconds
   and while a permission prompt is open there, then tries again. It works only
-  where `claude` itself runs in the requesting tab.
+  while `claude` itself holds the requesting tab: not after it quit, and not
+  while it is suspended with Ctrl-Z or running in the background.
+- **Interrupted**: if you stop Claude with Esc, its turn ends without the
+  event that marks it idle, so no wake-up comes; the result reaches Claude as
+  context at its next step instead.
 
 This needs `eyeball serve --terminal` (without it the tool says so) and
 Claude running inside a tab of the dashboard's terminal; Claude started
@@ -862,6 +871,10 @@ anywhere else is told to print the command for you instead. Handed-over
 tabs count toward the ten-session cap. When all ten exist and some are
 finished read-only command tabs, the oldest finished one is dropped to
 make room; only when every tab is live is a new one refused.
+
+This replaces the old commands companion. Its history under
+`~/.eyeball/<repo>-<digest>/commands/` is no longer read or written, and you
+can delete that directory by hand.
 
 ### Voice input
 

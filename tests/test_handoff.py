@@ -434,6 +434,25 @@ def test_one_wake_for_two_results(tmp_path):
     run(go())
 
 
+def test_a_second_result_waits_for_the_next_stop(tmp_path):
+    async def go():
+        hs, registry, requester, _ = setup(tmp_path)
+        hs.event("req", "Stop")
+        first = await finished(hs, registry, tmp_path, command="eas login")
+        hs.tick()
+        # The paste's own UserPromptSubmit has not arrived yet; another
+        # paste now would land on top of the first one.
+        second = await finished(hs, registry, tmp_path, command="gh auth login")
+        hs.tick()
+        assert len(requester.writes) == 1 and first.delivered
+        assert not second.delivered
+        # It goes out with the turn the first paste started instead.
+        assert second.id in hs.event("req", "UserPromptSubmit")
+        assert second.delivered and len(requester.writes) == 1
+
+    run(go())
+
+
 def test_unfinished_handoffs_are_not_announced(tmp_path):
     async def go():
         hs, registry, requester, _ = setup(tmp_path)
