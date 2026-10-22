@@ -9,9 +9,11 @@ API, so nothing an agent wrote ever passes through Expo or the lock screen.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import logging
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -22,6 +24,14 @@ logger = logging.getLogger("eyeball")
 EXPO_URL = "https://exp.host/--/api/v2/push/send"
 _CHUNK = 100  # Expo's per-request message limit
 _TIMEOUT_SECONDS = 10
+# Expo unreachable, slow or hanging up: routine on a laptop, so one warning
+# line. Anything else is a bug in eyeball and keeps its traceback.
+_NETWORK_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+)
 
 _TITLES = {
     "reply": "Reply from {project}",
@@ -126,12 +136,16 @@ class Pusher:
     def _send_logged(self, kind: str) -> None:
         try:
             self._send(kind)
+        except _NETWORK_ERRORS as exc:
+            logger.warning("could not send a %s push: %s", kind, _reason(exc))
         except Exception:
             logger.exception("could not send a %s push", kind)
 
     async def _send_in_background(self, kind: str) -> None:
         try:
             await asyncio.to_thread(self._send, kind)
+        except _NETWORK_ERRORS as exc:
+            logger.warning("could not send a %s push: %s", kind, _reason(exc))
         except Exception:
             logger.exception("could not send a %s push", kind)
 
@@ -151,3 +165,10 @@ class Pusher:
                 store.remove_push_token(conn, token)
         finally:
             conn.close()
+
+
+def _reason(exc: BaseException) -> str:
+    # URLError wraps the socket error; its own str adds "<urlopen error ...>".
+    if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
+        return str(exc.reason)
+    return str(exc) or type(exc).__name__

@@ -1,7 +1,10 @@
 import asyncio
+import http.client
 import logging
+import socket
 import threading
 import time
+import urllib.error
 
 import pytest
 
@@ -141,16 +144,53 @@ def test_notify_without_tokens_sends_nothing(eyeball_dir):
     _run(push.Pusher(eyeball_dir, post=post), "reply")
 
 
-def test_a_failing_send_is_logged_and_swallowed(eyeball_dir, caplog):
+@pytest.mark.parametrize("error", [
+    urllib.error.URLError(socket.gaierror(-3, "Temporary failure in name resolution")),
+    TimeoutError("timed out"),
+    ConnectionResetError("reset by peer"),
+    http.client.RemoteDisconnected("closed"),
+])
+def test_a_network_failure_is_one_warning_line_and_swallowed(eyeball_dir, caplog, error):
     _register(eyeball_dir, TOKEN_A)
 
     def post(url, payload):
-        raise OSError("network down")
+        raise error
 
-    with caplog.at_level(logging.ERROR, logger="eyeball"):
+    with caplog.at_level(logging.WARNING, logger="eyeball"):
         _run(push.Pusher(eyeball_dir, post=post), "reply")
-    assert "network down" in caplog.text
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert record.getMessage().startswith("could not send a reply push: ")
     assert _tokens(eyeball_dir) == [TOKEN_A]
+
+
+def test_a_bug_in_the_send_still_logs_its_traceback(eyeball_dir, caplog):
+    _register(eyeball_dir, TOKEN_A)
+
+    def post(url, payload):
+        raise ValueError("bad payload")
+
+    with caplog.at_level(logging.WARNING, logger="eyeball"):
+        _run(push.Pusher(eyeball_dir, post=post), "reply")
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+    assert "bad payload" in caplog.text
+    assert _tokens(eyeball_dir) == [TOKEN_A]
+
+
+def test_a_network_failure_off_the_loop_is_one_warning_line(eyeball_dir, caplog):
+    _register(eyeball_dir, TOKEN_A)
+
+    def post(url, payload):
+        raise urllib.error.URLError("no route")
+
+    with caplog.at_level(logging.WARNING, logger="eyeball"):
+        push.Pusher(eyeball_dir, post=post)._send_logged("reply")
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
 
 
 def test_notify_returns_before_a_slow_send_finishes(eyeball_dir):
