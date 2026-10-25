@@ -40,10 +40,10 @@ def _register(eyeball_dir, *tokens):
 
 
 def test_a_permission_message_carries_a_title_and_no_body():
-    [msg] = push.messages(["ExponentPushToken[a]"], "permission", "backend", "s1")
+    [msg] = push.messages(["ExponentPushToken[a]"], "permission", "demo", "s1")
     assert msg == {
         "to": "ExponentPushToken[a]",
-        "title": "Permission asked from backend",
+        "title": "Permission asked from demo",
         "data": {"server": "s1", "kind": "permission"},
         "sound": "default",
     }
@@ -51,21 +51,21 @@ def test_a_permission_message_carries_a_title_and_no_body():
 
 
 def test_a_reply_message_says_reply_from_the_project():
-    [msg] = push.messages([TOKEN_A], "reply", "backend", "s1")
-    assert msg["title"] == "Reply from backend"
+    [msg] = push.messages([TOKEN_A], "reply", "demo", "s1")
+    assert msg["title"] == "Reply from demo"
     assert msg["data"] == {"server": "s1", "kind": "reply"}
 
 
 def test_a_device_message_names_the_project():
-    [msg] = push.messages([TOKEN_A], "device", "backend", "s1")
-    assert msg["title"] == "Device waiting at backend"
+    [msg] = push.messages([TOKEN_A], "device", "demo", "s1")
+    assert msg["title"] == "Device waiting at demo"
     assert msg["data"] == {"server": "s1", "kind": "device"}
     assert "body" not in msg
 
 
 def test_a_message_message_names_the_project():
-    [msg] = push.messages([TOKEN_A], "message", "backend", "s1")
-    assert msg["title"] == "Message from backend"
+    [msg] = push.messages([TOKEN_A], "message", "demo", "s1")
+    assert msg["title"] == "Message from demo"
     assert msg["data"] == {"server": "s1", "kind": "message"}
     assert "body" not in msg
 

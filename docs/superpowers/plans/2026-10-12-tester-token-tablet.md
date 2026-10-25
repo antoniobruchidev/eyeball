@@ -1986,6 +1986,6 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 Use the `create_eyeball` MCP tool, one check per line below. `feature: "tester-token-tablet"`, priority normal.
 1. "Tester sees no host controls": serve with `--host 0.0.0.0 --terminal --tester`, open the tester login link in a private window on another device, and confirm there is no terminal in the dock, no Start/Stop, no Edit .env, no Archive and no screener button. Then pass a task and confirm it shows "Verdict by a tester" on the owner's dashboard.
-2. "backend's log in the panel": add `"container": "myapp-backend-1"` to backend's service and confirm the log pane shows uvicorn lines.
+2. "The backend's log in the panel": add `"container": "myapp-backend-1"` to the backend service and confirm the log pane shows uvicorn lines.
 3. "Tablet split view": on an iPad or Android tablet build, confirm the queue is on the left and the check on the right, that a verdict moves to the next check, that "All caught up." appears after the last one, and that rotation keeps working.
 4. "Phone unchanged": on a phone, confirm the app is still portrait-locked and the queue → check → back flow is as before.

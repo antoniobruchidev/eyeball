@@ -110,13 +110,13 @@ What the tester *can* do: look at tasks and previews, read service logs, and giv
 
 ### Finding (spike, 2026-10-12)
 
-- `backend` runs as the Docker Compose container `myapp-backend-1`, as root, with the `json-file` log driver and no TTY.
+- A project's API runs as a Docker Compose container with the `json-file` log driver and no TTY.
 - The owner's user is in the `docker` group, so `docker logs` reads it without sudo.
 - Reading the output of a process left in a plain terminal is **not** feasible:
   - with `ptrace_scope=1`, a process cannot be traced by one that didn't start it;
   - reading the pty slave takes the user's input instead of the program's output.
 - So container logs are the supported path, and plain-terminal processes are out of scope.
-- Side observation: eyeball's health probe shows up in backend's log as `HEAD / 404`. The probe treats any HTTP answer as "up", so this is cosmetic.
+- Side observation: eyeball's health probe shows up in the API container's log as `HEAD / 404`. The probe treats any HTTP answer as "up", so this is cosmetic.
 
 ### Design
 
@@ -132,7 +132,7 @@ What the tester *can* do: look at tasks and previews, read service logs, and giv
 - **Failure handling.** If the docker binary is missing, the container is not found or the command times out, the route returns 200 with a single line explaining which of these happened. The log pane shows it as text; nothing in the panel breaks.
 - **Unchanged.** `container` only affects logs. Start/stop and status behave exactly as before. A container service eyeball did not start shows as `up` with `ours: false`, and in the owner view its stop button stays disabled when there are no stop steps.
 - **Code location.** The logic lives in a new module, `containerlog.py`, with `tail(container, lines, run=subprocess.run)`. The `/logs` route dispatches to it when `service.container` is set and to `supervisor.tail` otherwise, so the supervisor and its test stub stay unchanged.
-- **Documentation.** The README services section documents the field, with backend as the example.
+- **Documentation.** The README services section documents the field, with a Docker Compose API service as the example.
 
 ## 3. Tablet layout for eyeball mobile
 
@@ -173,7 +173,7 @@ Split view on wide screens. Phones keep the current stack unchanged.
 - **Mobile (jest):** `isSplit`, `nextAfter` edge cases, `getConfig` parsing (including a missing `role`).
 - **Manual, as eyeball checks:**
   - a tester on the web dashboard sees no terminal or controls;
-  - backend's log appears in the services panel;
+  - a container's log appears in the services panel;
   - the iPad or Android tablet split view works, including rotation.
 
 ## Out of scope

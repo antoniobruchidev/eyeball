@@ -284,7 +284,7 @@ def test_tester_cannot_read_the_phone_link(eyeball_dir):
   `push_sender=None` builds a real `Pusher`; tests pass a fake recording `notify` calls.
 
 - [ ] **Step 1: Write failing tests**
-  - `messages(["ExponentPushToken[a]"], "permission", "backend", "s1")` has title `Permission asked from backend`, no `body` key, data `{"server": "s1", "kind": "permission"}`.
+  - `messages(["ExponentPushToken[a]"], "permission", "demo", "s1")` has title `Permission asked from demo`, no `body` key, data `{"server": "s1", "kind": "permission"}`.
   - `send` with a fake `post` returning one `DeviceNotRegistered` ticket returns that token.
   - `post_reply` with a `push_sender` whose `notify` sleeps 2 s or raises still returns 200 in under 1 s (Review Focus 3); with buzz off, `notify` is not called.
   - inbox routes: list/get/dismiss round-trip; tester cookie → 403 on each; bad push token → 400; registering twice stores one row.
