@@ -1,7 +1,7 @@
 # Port discovery: stopping a service eyeball did not start
 
 Date: 2026-08-18
-Status: approved design, ready for an implementation plan
+Status: never built. Largely superseded by declared stop steps (2026-08-18 service command sequences).
 
 ## Problem
 

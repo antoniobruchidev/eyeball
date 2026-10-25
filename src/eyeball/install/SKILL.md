@@ -163,7 +163,7 @@ the lowest where each duty (or service) exists; higher tiers include it.
 
 **Propose, then declare.** Show the human what you found ("tiers free,
 extra, pro, max; duties classes from free, coaching from pro?") and write it
-only after they agree, with `declare_eyeball_dimensions(tiers, roles?,
+only after they agree, with `declare_eyeball_dimensions(tiers?, roles?,
 duties?)`: `tiers` lowest first, `roles` a list of names, or `duties` a map
 from duty name to the lowest tier that has it (`null` only when there are no
 tiers). Each dimension you pass replaces the whole list or map, and one you
@@ -447,13 +447,13 @@ without a yes.
 |---|---|
 | `create_eyeball(title, what_to_check, path=…, feature?, priority?, files?, role?, tier?, duties?, kind?, checkout?)` | **File a task** — after a change, by default, no permission needed. Branch and commit are captured automatically — commit first. |
 | `create_eyeball(title, what_to_check, html=…, …)` | **Publish a preview** — before a change, only when asked or after offering. Same tool, and `path` is not required when `html` is given. |
-| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, tier?, kind?)` | No args: failed then pending. role and tier are exact matches; tasks without them are not included. |
-| `get_eyeball(id)` | Read one task in full, including its preview history. |
-| `reopen_eyeball(id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
-| `update_eyeball(id, ...)` | Fix a badly-worded task. Cannot touch status. |
-| `declare_eyeball_dimensions(tiers, roles?, duties?)` | Write the repo's description once the human agrees. Refused while open tasks use a value it removes. |
+| `list_eyeballs(status?, feature?, path_prefix?, file_prefix?, role?, tier?, kind?)` | No args: failed, then pending, then screened. role and tier are exact matches; tasks without them are not included. |
+| `get_eyeball(task_id)` | Read one task in full, including its preview history. |
+| `reopen_eyeball(task_id, reason, html?)` | After fixing a failure, or after changing previously-passed code. Pass `html` to publish the corrected document as a new preview version. |
+| `update_eyeball(task_id, ...)` | Fix a badly-worded task. Cannot touch status. |
+| `declare_eyeball_dimensions(tiers?, roles?, duties?)` | Write the repo's description once the human agrees. Refused while open tasks use a value it removes. |
 | `show_eyeball_file(path, reason?, checkout?)` | Show the owner a tracked file or directory on their phone and dashboard, when they ask to see it. |
-| `archive_eyeball(id, reason)` | The feature is gone; the task no longer applies. |
+| `archive_eyeball(task_id, reason)` | The feature is gone; the task no longer applies. |
 
 **Tasks: file and move on.** The human clears the queue whenever they like,
 with no AI session running, so do not wait on a verdict — file the task,

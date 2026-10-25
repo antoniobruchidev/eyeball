@@ -1,7 +1,7 @@
 # The screener↔agent bridge
 
 Date: 2026-08-20
-Status: approved design, ready for an implementation plan
+Status: implemented.
 
 ## Problem
 

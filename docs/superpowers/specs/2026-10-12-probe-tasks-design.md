@@ -1,7 +1,11 @@
 # Probe tasks and the probe token — design
 
 Date: 2026-10-12
-Status: implemented (feat/probe-tasks)
+Status: implemented and merged; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The probe token sees only shared tasks (2026-10-17 devices, sharing, room).
+> - The role picker and tier filter are gone (2026-10-18 repo-shaped queue).
 
 ## Intent
 

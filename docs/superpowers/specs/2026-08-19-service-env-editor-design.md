@@ -1,7 +1,7 @@
 # Editing a service's .env from the dashboard
 
 Date: 2026-08-19
-Status: approved design, ready for an implementation plan
+Status: implemented.
 
 ## Problem
 

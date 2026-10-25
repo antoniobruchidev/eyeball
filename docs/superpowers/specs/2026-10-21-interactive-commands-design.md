@@ -1,6 +1,6 @@
 # Interactive commands handed to the owner — design
 
-Date: 2026-10-21. Status: awaiting owner approval.
+Date: 2026-10-21. Status: implemented.
 
 ## Intent
 

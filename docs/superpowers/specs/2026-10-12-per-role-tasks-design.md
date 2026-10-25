@@ -1,7 +1,13 @@
 # Per-role eyeball tasks — design
 
 Date: 2026-10-12
-Status: implemented (feat/per-role-tasks)
+Status: implemented and merged; largely replaced, see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - Roles and paid gave way to tiers plus roles or duties; the role picker, the Free/Paid filter and their localStorage keys are gone (2026-10-18 repo-shaped queue). `paid` is now stored as `tier`.
+> - Agents declare roles with the `declare_eyeball_dimensions` MCP tool.
+> - The refusal now reads "this project declares no roles — propose the list to the human, then add "roles" to .eyeball/config.json".
+> - Mobile preferences are keyed by `server_id` (2026-10-16 multi-server inbox).
 
 ## Intent
 

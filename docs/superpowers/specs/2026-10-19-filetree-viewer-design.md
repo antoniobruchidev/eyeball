@@ -1,6 +1,6 @@
 # Files: a read-only tree, a viewer, and files Claude sends you
 
-Date: 2026-10-19. Status: design, awaiting approval.
+Date: 2026-10-19. Status: implemented.
 Mockups: eyeball #123 (desktop), #124 (phone).
 
 ## Why

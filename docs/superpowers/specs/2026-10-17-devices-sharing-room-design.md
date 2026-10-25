@@ -1,6 +1,11 @@
 # Who's at the door, what testers see, and a room to talk in
 
-Date: 2026-10-17. Status: design, awaiting approval. Builder-checked.
+Date: 2026-10-17. Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The app is 0.4.0.
+> - Share buttons sit on tier/who groups and on single tasks; page groups are gone (2026-10-18 repo-shaped queue).
+> - Room voice notes are capped at 4 MiB.
 
 ## Why
 

@@ -1,7 +1,12 @@
 # Services panel: remove the dev-server iframe, run the app instead
 
 Date: 2026-08-18
-Status: approved design, ready for an implementation plan
+Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - `start` and `stop` are lists of steps, and stop steps run (2026-08-18 service command sequences). Start and stop return 202.
+> - The `instructions` field, the instructions half and the `Copy stop command` toggle are gone.
+> - The strip's own collapse toggle is gone; services live in a floating window (2026-10-01 floating windows).
 
 ## Problem
 

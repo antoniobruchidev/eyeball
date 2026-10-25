@@ -216,7 +216,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser(
         "digest",
-        help="print the failed and pending checks (for a session-start hook)",
+        help="print the failed, pending and screened checks (for a session-start hook)",
         description=_DIGEST_DESCRIPTION,
         formatter_class=_RAW,
     )

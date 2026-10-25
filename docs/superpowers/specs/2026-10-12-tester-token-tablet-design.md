@@ -1,7 +1,11 @@
 # Tester token, container logs, tablet layout — design
 
 Date: 2026-10-12
-Status: draft, awaiting review
+Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - Testers see only shared tasks, without `files` or `commit_sha` (2026-10-17 devices, sharing, room; 2026-10-19 filetree viewer).
+> - The tester allowlist also has the room routes (2026-10-17 devices, sharing, room).
 
 Three changes that ship together:
 

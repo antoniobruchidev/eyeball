@@ -1,8 +1,12 @@
 # Spoken replies in the mobile app — design
 
 Date: 2026-10-14
-Status: implemented
+Status: implemented, then reworked when the app's Terminal screen was removed on 2026-10-17; see below.
 Builds on: `2026-10-14-app-terminal-voice-design.md` (the app's Terminal screen, passive viewers, owner-only voice)
+
+> **Since then** (checked against the code on 2026-10-25):
+> - There is no Terminal screen, speaker toggle, "reply ready" chip or reply sheet. Replies play when tapped in Catch up.
+> - Replies are also kept in a sqlite inbox, not only in memory (2026-10-16 multi-server inbox).
 
 ## Intent
 

@@ -38,8 +38,9 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
   const [evicted, setEvicted] = useState(false)
   // Guards the + button against a double tap opening two real shells
   // before the first openSession() round-trip returns — there is a hard
-  // cap of 4 sessions per repo, so two accidental creates burns half of
-  // it. Cleared in a finally so a failed create does not leave it stuck.
+  // cap of 10 sessions per repo (MAX_SESSIONS), so accidental creates
+  // waste slots. Cleared in a finally so a failed create does not leave
+  // it stuck.
   const [creating, setCreating] = useState(false)
   // Mirrors of state that async continuations (socket handlers, xterm's
   // keystroke callback, a listing that resolves late) must read as it is
@@ -372,8 +373,8 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
               await refresh()
               setActiveId(created.id)
             } catch (e) {
-              // The 4-session cap is a 409 with a message written to be
-              // read ("4 terminal sessions are already open. Close one
+              // The 10-session cap is a 409 with a message written to be
+              // read ("10 terminal sessions are already open. Close one
               // before starting another."). With no catch it reached
               // nobody: the try/finally only cleared `creating`, so the
               // + button simply did nothing.

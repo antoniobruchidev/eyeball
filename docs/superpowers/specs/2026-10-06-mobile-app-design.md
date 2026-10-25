@@ -1,7 +1,14 @@
 # Mobile app: review the queue from a phone on the LAN
 
 Date: 2026-10-06
-Status: approved design, ready for an implementation plan
+Status: shipped (app 0.4.0); see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - `supportsTablet` is `true` (2026-10-12 tester token, tablet).
+> - iOS uses `NSAllowsArbitraryLoads`, because iOS refused plain http to the Tailscale address.
+> - Connections are kept in SecureStore under `eyeball.connections`; AsyncStorage is not used.
+> - The check text renders markdown, on the app and the dashboard.
+> - More routes: inbox, devices, room, files and file (later specs).
 
 ## Problem
 

@@ -9,7 +9,7 @@ MAX_LINES = 10
 
 
 def render(conn: Connection) -> str:
-    tasks = store.list_tasks(conn)  # failed first, then pending
+    tasks = store.list_tasks(conn)  # failed, then pending, then screened
     if not tasks:
         return ""
 

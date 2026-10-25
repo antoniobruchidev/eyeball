@@ -1,6 +1,9 @@
 # Several repos in the app, and a buzz when Claude answers
 
-Date: 2026-10-16. Status: design, awaiting approval. Builder-checked.
+Date: 2026-10-16. Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The app's Terminal screen was removed on 2026-10-17, so it no longer opens from a chip or a permission item; permission rows in Catch up are not tappable.
 
 ## Why
 

@@ -1,8 +1,12 @@
 # Hosted Previews — Design
 
 **Date:** 2026-08-14
-**Status:** Approved for planning
+**Status:** Implemented; see below.
 **Builds on:** [2026-08-13 Eyeball Tracker design](2026-08-13-eyeball-tracker-design.md)
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The preview server also serves `GET /doc/{doc_id}` (2026-08-20 docs strip).
+> - `frame-ancestors` also allows the request's own hostname, over http and https (https from 2026-10-14 voice input).
 
 ## Problem
 

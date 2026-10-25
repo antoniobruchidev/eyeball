@@ -3,6 +3,10 @@
 Decided with the user on 2026-10-01. The goal is to replace the fixed grid
 dashboard with a ComfyUI-style workspace.
 
+> **Since then** (checked against the code on 2026-10-25):
+> - The Verdict and Screening windows were folded into the Queue window (2026-10-01 queue by page).
+> - Devices, Room and Files windows were added (2026-10-17 devices, sharing, room; 2026-10-19 filetree viewer).
+
 ## Layout
 
 - **Fixed:** the header (title, base URL, docs chips, error, flash). Nothing

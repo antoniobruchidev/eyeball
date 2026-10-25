@@ -1,6 +1,9 @@
 # Claude's commands — a read-only companion for the terminal
 
-Date: 2026-10-19 · Status: design, awaiting approval · Mockup: eyeball #113
+Date: 2026-10-19 · Status: built, then removed; replaced by interactive commands (2026-10-21) · Mockup: eyeball #113
+
+> **Since then** (checked against the code on 2026-10-25):
+> - None of this exists any more. `eyeball command-done` survives only as a retired no-op.
 
 ## Why
 

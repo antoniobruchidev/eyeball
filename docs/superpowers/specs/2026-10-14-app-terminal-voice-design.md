@@ -1,8 +1,12 @@
 # Terminal view and voice in the mobile app — design
 
 Date: 2026-10-14
-Status: implemented
+Status: implemented, then the app's Terminal screen was removed on 2026-10-17; see below.
 Builds on: `2026-10-14-voice-input-design.md` (the voice endpoint, the transcriber, owner-only access)
+
+> **Since then** (checked against the code on 2026-10-25):
+> - There is no Terminal screen or Terminal button in the app. Voice to Claude is recorded, reviewed and sent from a card in Catch up.
+> - The server side (known agents, passive viewers) is unchanged.
 
 ## Intent
 

@@ -1,7 +1,12 @@
 # Letting Claude eyeball the queue: the screener
 
 Date: 2026-08-20
-Status: approved design, ready for an implementation plan
+Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - `--blocked-origins` is no longer passed, and the owned window is a normal tabbed window, not `--app` mode: the screener works on the human's screen. Verdicts are protected in the store instead, which refuses a verdict on a task while it is being screened.
+> - The report server also has an `ensure_service` tool.
+> - Screening shows in the Queue window (2026-10-01 floating windows, queue by page).
 
 ## Problem
 

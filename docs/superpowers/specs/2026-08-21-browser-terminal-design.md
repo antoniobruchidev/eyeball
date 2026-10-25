@@ -1,6 +1,13 @@
 # Browser terminal — design
 
-Status: approved, not yet implemented.
+Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The cap is 10 sessions, not 4, and finished kept sessions are evicted to make room (2026-10-21 interactive commands).
+> - Sessions can run other commands in other directories: handed-over commands (2026-10-21 interactive commands).
+> - After replay the pty is shrunk by one row and restored 0.25 s later, because a bare `SIGWINCH` does not repaint Claude.
+> - There are more routes: replies, notices, handoffs and voice (2026-10-14 spoken replies, voice input; 2026-10-21 interactive commands).
+> - The drawer is now `TerminalPanel.tsx` in a floating window; the height grip and peek are gone (2026-10-01 floating windows).
 
 ## What this is
 
@@ -51,9 +58,9 @@ has nothing to do with remote access.
 **Sessions die with `serve`.** Hosting sessions in `tmux` would have
 bought survival across restarts and `tmux attach` from a real terminal,
 at the cost of a system dependency and of inheriting tmux's scrollback
-and resize semantics instead of defining them. Rejected: eyeball already
-kills the services it supervises when it stops, and the terminal
-behaving the same way is the less surprising rule.
+and resize semantics instead of defining them. Rejected: a terminal that dies
+with eyeball is the less surprising rule. (Services are different:
+`serve` leaves the services it supervises running when it stops.)
 
 **`--terminal` is a CLI flag, never a `config.json` key.** Config is
 readable and writable over HTTP; a config key would mean the shell

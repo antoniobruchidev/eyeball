@@ -1,7 +1,11 @@
 # Service command sequences: ordered steps, and services eyeball does not own
 
 Date: 2026-08-18
-Status: approved design, ready for an implementation plan
+Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The `instructions` field is no longer read, and service tabs show only the log: the instructions half and its copy buttons are gone.
+> - With no stop steps there is no copy-stop button; the row says to stop it where it was started.
 
 ## Problem
 
@@ -219,7 +223,7 @@ eyeball is doing*. Keeping them separate avoids a fifth state for
 2. a start sequence is in flight → `starting`
 3. `failure.phase == "start"` → `exited`, code from the failing step
 4. eyeball owns a live pid → `starting` if `url` is declared, else `up`
-5. a record or an exit code exists → `exited`
+5. a nonzero exit code → `exited`; a record or exit code 0 → `starting`
 6. otherwise → `down`
 
 Rule 2 is load-bearing. During setup steps eyeball owns nothing and nothing

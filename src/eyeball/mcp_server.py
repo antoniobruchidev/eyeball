@@ -624,7 +624,7 @@ def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
         tier: str | None = None,
         kind: Literal["check", "probe"] | None = None,
     ) -> list[dict]:
-        """List eyeball tasks. With no arguments: failed first, then pending.
+        """List eyeball tasks. With no arguments: failed, then pending, then screened.
 
         Use file_prefix before modifying a UI area to see what is already
         verified and what is still outstanding there.

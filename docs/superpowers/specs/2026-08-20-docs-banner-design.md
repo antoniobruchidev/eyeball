@@ -1,7 +1,10 @@
 # The docs strip: CLAUDE.md and memories on the dashboard
 
 Date: 2026-08-20
-Status: approved design, ready for an implementation plan
+Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The docs strip is a set of chips in the header (2026-10-01 floating windows).
 
 ## Problem
 

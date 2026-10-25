@@ -3,6 +3,10 @@
 Decided with the user on 2026-10-01. It builds on the floating-windows
 dashboard (`2026-10-01-floating-windows-design.md`).
 
+> **Since then** (checked against the code on 2026-10-25):
+> - Page rows and their checkboxes gave way to tier/who groups and route chips (2026-10-18 repo-shaped queue).
+> - The dock also has Devices, Room and Files (later specs).
+
 ## Why
 
 The queue groups tasks by feature, and the Verdict window shows one task at

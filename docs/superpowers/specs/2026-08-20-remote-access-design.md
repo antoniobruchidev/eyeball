@@ -1,7 +1,11 @@
 # Remote access: token auth for non-loopback binds
 
 Date: 2026-08-20
-Status: approved design, ready for an implementation plan
+Status: implemented; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - Tokens can be rotated with `POST /api/tokens/{kind}/rotate`, and new devices wait for approval behind an expiring device cookie (2026-10-17 devices, sharing, room).
+> - TLS is supported with `--tls-cert`/`--tls-key` (2026-10-14 voice input).
 
 ## Problem
 

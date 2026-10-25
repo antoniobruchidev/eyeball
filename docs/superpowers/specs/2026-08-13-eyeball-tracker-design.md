@@ -1,7 +1,18 @@
 # Eyeball Tracker — Design
 
 **Date:** 2026-08-13
-**Status:** Approved for planning
+**Status:** Implemented. Much has changed since; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - Not localhost-only any more: `--host` with a token login, tester and probe tokens, and TLS (2026-08-20 remote access, 2026-10-12 tester token and probe tasks, 2026-10-14 voice input).
+> - Statuses gained `screened` (2026-08-20 screener). With no filter the list is failed, then pending, then screened.
+> - `set_verdict` accepts `human`, `tester` and `probe` actors (2026-10-12 tester token, probe tasks).
+> - MCP tools take `task_id`, not `id`.
+> - The CLI also has `notify`, `reply`, `handoffs` and `handoff-run` (2026-10-14 spoken replies, 2026-10-16 multi-server inbox, 2026-10-21 interactive commands).
+> - `init` gitignores the whole `.eyeball/` directory, not just the DB.
+> - The split view with the app iframed is gone: the dashboard is floating windows (2026-08-18 services panel, 2026-10-01 floating windows).
+> - The queue is grouped by tier and who, with route chips, not by `feature` (2026-10-01 queue by page, 2026-10-18 repo-shaped queue).
+> - A busy port no longer fails `serve`: it moves to a spare pair (57317/57318, stepping by 10), except with `--port`/`--preview-port`, `--tester`, `--probe` or TLS.
 
 ## Problem
 

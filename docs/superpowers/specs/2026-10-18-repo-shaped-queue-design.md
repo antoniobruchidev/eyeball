@@ -1,6 +1,9 @@
 # Repo-shaped queue: tiers, who, and route chips
 
-Status: ready for owner review, 2026-10-18.
+Status: implemented, 2026-10-18; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The agent writes the description with the `declare_eyeball_dimensions` MCP tool.
 
 ## Intent
 

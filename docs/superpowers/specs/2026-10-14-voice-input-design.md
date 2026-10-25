@@ -1,7 +1,13 @@
 # Voice input for the terminal — design
 
 Date: 2026-10-14
-Status: implemented (feat/voice-input)
+Status: implemented and merged; see below.
+
+> **Since then** (checked against the code on 2026-10-25):
+> - The Expo app records voice for Claude, now from a card in Catch up (2026-10-14 app terminal voice, then the Terminal screen's removal on 2026-10-17).
+> - Testers may POST verdicts and room messages (2026-10-17 devices, sharing, room).
+> - The recorder lives in `web/src/components/VoiceButton.tsx` and `web/src/lib/voice.ts`; there is no `useVoiceRecorder` hook.
+> - Voice config also has `expect_language` and `fallback_language`.
 
 ## Intent
 
