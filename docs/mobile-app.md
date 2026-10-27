@@ -1,0 +1,134 @@
+# Mobile app
+
+`mobile/` is a small Expo app for clearing the queue from a phone. It lists
+the checks awaiting review (pending and screened), opens one to read what to
+check, and passes or fails it with a note. A fail needs a note, the same
+rule as on the dashboard. Back to the [README](../README.md).
+
+For voice messages to Claude, spoken replies and push notifications, see
+[Phone and Claude](phone-and-claude.md).
+
+## Contents
+
+- [Connecting](#connecting)
+  - [Serve on a reachable address](#serve-on-a-reachable-address)
+  - [Scan the QR code](#scan-the-qr-code)
+  - [Enter it by hand](#enter-it-by-hand)
+  - [Addresses and encryption](#addresses-and-encryption)
+  - [https servers](#https-servers)
+- [Using the app](#using-the-app)
+  - [Repo tabs](#repo-tabs)
+  - [Tablets](#tablets)
+  - [The tester token](#the-tester-token)
+- [Building and updating](#building-and-updating)
+  - [Over-the-air updates](#over-the-air-updates)
+  - [New builds](#new-builds)
+  - [Development](#development)
+
+## Connecting
+
+### Serve on a reachable address
+
+Start `serve` on a non-loopback host, which turns on the token (see
+[Remote access](remote-access.md)):
+
+```bash
+eyeball serve --host 0.0.0.0
+```
+
+### Scan the QR code
+
+The dashboard's **Connect phone** button shows a QR code. Open it with the
+phone camera, and the app asks you to confirm before adding the server. The
+phone is [approved automatically](remote-access.md#who-never-needs-approval).
+The button needs a non-loopback `--host`; otherwise it says so.
+
+### Enter it by hand
+
+In the app, tap `+` and enter the dev box's address, the port (7317 unless
+`serve` [moved to another one](serving.md#when-a-port-is-busy)), and the
+token from `.eyeball/remote_token`.
+
+### Addresses and encryption
+
+By default the app talks plain HTTP, so the token crosses the network
+unencrypted. Use it on a network you trust, or over Tailscale, which
+encrypts it.
+
+Any address works on iOS: an IP, a `.local` name, or a tailnet name such as
+`yourbox.tailnet.ts.net`. Builds before 2026-10-13 accepted only an IP or a
+`.local` name on the LAN.
+
+### https servers
+
+For a server in [TLS mode](tls.md), type `https://<name>` in Host, for
+example `https://yourbox.tailnet.ts.net`. With no scheme, the app tries
+https first.
+
+The app needs its update before TLS is switched on: a build without it
+can't connect to an https server. After switching TLS on, re-enter the host
+as `https://<name>`, because a saved connection keeps dialing http.
+
+## Using the app
+
+### Repo tabs
+
+The app keeps one tab per repo. Each tab has a badge with the number of
+checks awaiting review and is polled in the background while the app is
+open, so a tab you aren't looking at still updates. A tab whose server is
+stopped shows offline, and one whose token was rejected says so.
+Long-press a tab to remove it.
+
+The queue is grouped the same way as on the dashboard; see
+[The grouped queue](tiers-roles-duties.md#the-grouped-queue). The
+[Files](files.md#on-the-phone) screen opens from the queue header.
+
+### Tablets
+
+On a tablet (window 768pt or wider), the queue and the check sit side by
+side, and giving a verdict moves on to the next check. Phones stay in
+portrait.
+
+Tablet support needs a new EAS build (`supportsTablet`,
+`expo-screen-orientation`). An over-the-air update can't deliver it.
+
+### The tester token
+
+The [tester token](sharing.md#the-tester-token) works in the app too, with
+a *tester* pill in the header.
+
+## Building and updating
+
+### Over-the-air updates
+
+JavaScript-only changes ship over the air. From `mobile/`:
+
+```bash
+eas update --channel preview
+```
+
+That needs a build that includes `expo-updates`. Builds made before it need
+one more `eas build` first.
+
+### New builds
+
+Native changes need a new build. Builds go through EAS with internal
+distribution: an ad-hoc build for registered iPhones and an APK for
+Android.
+
+```bash
+npx eas-cli@latest build --profile preview
+```
+
+Features that need a native build: tablet support, spoken replies
+(`expo-speech`, `expo-clipboard`) and push notifications
+(`expo-notifications`). See [Phone and Claude](phone-and-claude.md).
+
+### Development
+
+Inside `mobile/`:
+
+```bash
+npm test
+npm run typecheck
+```

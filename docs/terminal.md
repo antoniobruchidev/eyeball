@@ -1,0 +1,144 @@
+# The terminal
+
+`eyeball serve --terminal` puts a shell in a Terminal window, opened from
+the dock at the bottom of the dashboard. It is off by default and owner
+only. Back to the [README](../README.md).
+
+## Contents
+
+- [Using it](#using-it)
+  - [Where it opens](#where-it-opens)
+  - [Window size and text size](#window-size-and-text-size)
+- [Sessions](#sessions)
+  - [Sessions outlive the browser tab](#sessions-outlive-the-browser-tab)
+  - [Several viewers at once](#several-viewers-at-once)
+  - [Slow viewers are dropped](#slow-viewers-are-dropped)
+  - [The ten-session limit](#the-ten-session-limit)
+- [When sessions end](#when-sessions-end)
+  - [Idle and exited sessions](#idle-and-exited-sessions)
+  - [When serve stops](#when-serve-stops)
+  - [What is not cleaned up](#what-is-not-cleaned-up)
+- [Logs and safety](#logs-and-safety)
+  - [Session logs](#session-logs)
+  - [Why it is a flag](#why-it-is-a-flag)
+  - [The startup warning](#the-startup-warning)
+
+## Using it
+
+### Where it opens
+
+The shell opens in the project root: the directory holding `.eyeball/`,
+`.claude/` and your git checkout, which is where `claude` expects to run.
+It is a real PTY, so Claude's TUI, Ctrl-C and job control all work.
+
+Two features build on it: [interactive commands](interactive-commands.md)
+that Claude hands to you, and [voice input](voice-input.md).
+
+### Window size and text size
+
+Making the window bigger also makes the text bigger, and the session is
+told its new size. Collapsing the window to the dock disconnects this
+viewer only. Sessions keep running and reattach when you open it again.
+
+## Sessions
+
+### Sessions outlive the browser tab
+
+Start Claude on your laptop, close the lid, open the dashboard on your
+phone, and you are back in the same session with its scrollback. The
+running process never knew you left.
+
+### Several viewers at once
+
+Attached viewers are mirrored, not isolated: everyone attached sees the
+same output and can type. The PTY takes the smallest attached viewer's
+size, so a laptop and a phone attached together reflow to the phone's size
+instead of wrapping unreadably. This works the same for any number of
+viewers.
+
+A resize message outside sane bounds is clamped, not rejected, so a stray
+value from the browser can't crash the PTY. One that isn't a number at all
+is dropped, because one viewer's size is every viewer's size.
+
+### Slow viewers are dropped
+
+A viewer that stops reading its output (a background tab on a slow
+connection, say) is dropped so it can't stall the PTY for everyone else.
+Its socket is closed with code 1013, the session keeps running, and the
+terminal window shows a **Reattach** button. The window tells this apart
+from the session ending and never shows a dropped viewer as a dead shell.
+
+### The ten-session limit
+
+At most ten sessions exist at once. An eleventh is refused with 409 and the
+message the window shows word for word: "10 terminal sessions are already
+open. Close one before starting another."
+
+Handed-over [command tabs](interactive-commands.md#tabs-and-the-session-limit)
+count toward the ten, but a finished one is dropped to make room before
+anything is refused.
+
+The × on a session's tab closes that session immediately, with no
+confirmation. It sends the same SIGHUP-then-SIGKILL as `serve` stopping,
+aimed at one session.
+
+## When sessions end
+
+### Idle and exited sessions
+
+- A session with nothing attached and no output for eight hours is closed.
+- A session whose shell has exited stays listed for a minute so you can see
+  how it ended.
+
+Neither is a timer. Both are checked the next time the dashboard asks for
+the session list, so a session nobody's dashboard queries again stays
+alive, idle, until `eyeball serve` exits.
+
+### When serve stops
+
+Sessions don't outlive `eyeball serve`. Stopping it sends SIGHUP to every
+session (what a closing terminal sends, and what an interactive shell knows
+how to handle), then SIGKILLs whatever is left five seconds later. All
+sessions close at once, so four stubborn shells cost one five-second wait,
+not twenty seconds.
+
+This covers the whole terminal session, not just the shell. `sleep 60 &`
+and anything else you put in the background goes with it, because a shell
+puts each background job in its own process group.
+
+### What is not cleaned up
+
+- A SIGKILLed `eyeball serve` runs no cleanup and leaves everything
+  running, sessions and background jobs alike.
+- On a system with no `/proc`, such as macOS, the session's processes can't
+  be listed, so the shell dies and its background jobs don't.
+- A process that deliberately left the session (`setsid`, `nohup`
+  patterns, a daemon that daemonizes properly) is no longer part of it, and
+  eyeball doesn't chase it.
+
+## Logs and safety
+
+### Session logs
+
+Each session writes `.eyeball/logs/terminal-<id>.log`, mode 0600, capped at
+16 MB with a marker line when a session's output reaches the cap. It
+records output, not keystrokes: output is the record of what happened, and
+logging keystrokes would capture what you type at prompts that don't echo.
+**The log does contain any secret that was ever displayed on screen.**
+
+### Why it is a flag
+
+The terminal is a flag and not a `config.json` key on purpose. Config is
+writable over HTTP, so a key would let a request switch on the ability to
+spawn shells. Only whoever starts `serve` decides. See
+[Why some settings are flags only](serving.md#why-some-settings-are-flags-only).
+
+### The startup warning
+
+With `--terminal` on, `serve` prints a warning next to the dashboard URLs:
+anyone who can open the dashboard can run commands on this machine. On a
+non-loopback bind, a second line says this includes every device that can
+reach the host, and points at tailnet ACLs as the restriction (see
+[With the terminal on](remote-access.md#with-the-terminal-on)). If you
+start `--terminal` and don't see those lines, look again: they are
+expected, not an error.
