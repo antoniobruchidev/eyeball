@@ -953,6 +953,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         tls_cert=tls[0] if tls else None,
         keyring=keyring,
         devices=devices,
+        autostart=True,
     )
     preview_asgi = preview_app.create_preview_app(
         eyeball_dir,

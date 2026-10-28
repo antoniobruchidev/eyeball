@@ -9,6 +9,7 @@ file. Back to the [README](../README.md).
 - [Declaring services](#declaring-services)
   - [services.json](#servicesjson)
   - [Docker containers](#docker-containers)
+  - [Starting with serve](#starting-with-serve)
 - [The services strip](#the-services-strip)
   - [Buttons and status](#buttons-and-status)
   - [Logs](#logs)
@@ -65,6 +66,27 @@ exact container name from `docker ps`:
 ```
 
 The user running eyeball needs access to Docker (the `docker` group).
+
+### Starting with serve
+
+`"autostart": true` starts the service when `eyeball serve` starts, the same
+as clicking Start. It is meant for what nothing else brings back after a
+reboot, such as a dev server; a container with a restart policy doesn't
+need it. It defaults to `false`.
+
+A service that is already up is left alone: one eyeball still holds from a
+previous run, or one whose probe (`health_beat`, else `url`) answers. A
+service with neither a held process nor anything to probe is started.
+`serve` prints `autostart: starting <names>` for what it started.
+
+```json
+{"name": "backend", "autostart": true,
+ "start": [{"cmd": "daphne -p 8082 app.asgi:application"}],
+ "url": "http://localhost:8082"}
+```
+
+To run `serve` itself at boot, see
+[Running at startup](serving.md#running-at-startup).
 
 ## The services strip
 

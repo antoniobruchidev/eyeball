@@ -17,6 +17,9 @@ current directory: the dashboard and the preview host. Back to the
   - [Local flags](#local-flags)
   - [Remote flags](#remote-flags)
   - [Why some settings are flags only](#why-some-settings-are-flags-only)
+- [Running at startup](#running-at-startup)
+  - [A systemd user unit](#a-systemd-user-unit)
+  - [Managing the units](#managing-the-units)
 
 ## Ports
 
@@ -97,3 +100,64 @@ and not a config key: only whoever starts `serve` decides.
 The `voice`, `tls_cert` and `tls_key` keys can live in the config file, but
 they are server-only. A settings save from the dashboard neither returns
 nor erases them, and no HTTP request can change them.
+
+## Running at startup
+
+### A systemd user unit
+
+On Linux, one template unit can run a dashboard per repo at boot, without
+anyone logging in. Save it as `~/.config/systemd/user/eyeball@.service`,
+with `%i` standing for a repo directory under `~/code`:
+
+```ini
+[Unit]
+Description=Eyeball dashboard for ~/code/%i
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h/code/%i
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=SHELL=/bin/bash PYTHONUNBUFFERED=1
+Environment=EYEBALL_EXTRA=
+EnvironmentFile=-%h/.config/eyeball/%i.env
+# TLS mode needs the tailnet address, and tailscaled may still be starting
+ExecStartPre=/bin/sh -c 'for i in $(seq 90); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1'
+ExecStart=%h/.local/bin/eyeball serve --no-window --host 0.0.0.0 \
+  --terminal --voice --allowed-host <machine>.<tailnet>.ts.net \
+  --tls-cert <path>.crt --tls-key <path>.key $EYEBALL_EXTRA
+# services eyeball started are detached and outlive a restart of serve
+KillMode=process
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+```
+
+- `--no-window`: there is no display at boot.
+- `PATH` must reach `eyeball` and whatever the terminal and services run
+  (node, docker, `claude`). The terminal's shell still loads your own
+  shell startup files.
+- `PYTHONUNBUFFERED=1` puts the printed login URLs in the journal.
+- Per-repo flags such as `--tester --probe` go in
+  `~/.config/eyeball/<repo>.env` as `EYEBALL_EXTRA=...`.
+- Each repo needs its own port pair (see
+  [The dashboard and preview ports](#the-dashboard-and-preview-ports)).
+  With TLS on, a busy port fails the unit instead of moving.
+- Services marked [`autostart`](services.md#starting-with-serve) start
+  with it.
+
+### Managing the units
+
+```bash
+loginctl enable-linger "$USER"                 # start user units at boot
+systemctl --user daemon-reload
+systemctl --user enable --now eyeball@my-app   # one per repo
+systemctl --user restart eyeball@my-app
+journalctl --user -u eyeball@my-app | grep login
+```
+
+Don't also start `eyeball serve` by hand in a repo that has a unit: the
+two fight over the port. Restart the unit after renewing a TLS certificate
+or upgrading eyeball.

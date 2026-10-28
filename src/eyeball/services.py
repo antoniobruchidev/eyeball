@@ -77,6 +77,9 @@ class Service:
     # A Docker container whose `docker logs` is this service's log, for a
     # service eyeball does not start itself. Affects logs only.
     container: str = ""
+    # Start this service when `eyeball serve` starts, unless it is already
+    # up. For what a container's own restart policy does not bring back.
+    autostart: bool = False
 
     @property
     def probe_url(self) -> str:
@@ -252,6 +255,13 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
             )
         values["container"] = container
 
+    autostart = entry.get("autostart", False)
+    if not isinstance(autostart, bool):
+        raise Invalid(
+            f'.eyeball/{FILENAME}: "autostart" of service "{name}" must be true '
+            f"or false; got {json.dumps(autostart)}"
+        )
+
     if not (Path(root) / values["cwd"]).resolve().is_dir():
         raise Invalid(
             f'.eyeball/{FILENAME}: service "{name}" has cwd "{values["cwd"]}", '
@@ -261,7 +271,7 @@ def _one(entry: object, index: int, root: Path, seen: set[str]) -> Service:
     start = _sequence(entry.get("start"), name, "start", root, values["cwd"], required=True)
     stop = _sequence(entry.get("stop"), name, "stop", root, values["cwd"], required=False)
 
-    service = Service(name=name, start=start, stop=stop, **values)
+    service = Service(name=name, start=start, stop=stop, autostart=autostart, **values)
     # Only a *declared* env_file is checked here, at load time — an agent
     # that asserts something wrong in services.json should fail loudly,
     # naming the file it wrote. The undeclared `<cwd>/.env` default is

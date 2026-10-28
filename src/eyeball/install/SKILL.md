@@ -325,7 +325,9 @@ directory. Write `.eyeball/services.json`:
 `cwd` is the directory the steps run in, `url` is the page the human
 opens, `health_beat` is what the status probe hits, and `env_file` is the file the dashboard's Edit .env button reads and
 writes — leave it out and that is `<cwd>/.env`, which is usually what you
-want.
+want. `autostart` (`true`/`false`, default `false`) starts the service when
+`eyeball serve` starts, unless it is already up; set it only when the human
+asks, and never for a container whose restart policy already brings it back.
 
 Set `health_beat` for every service whose project has a health endpoint —
 look for one (`/health`, `/healthz`, `/api/health`, a framework's built-in

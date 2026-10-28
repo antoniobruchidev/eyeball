@@ -355,3 +355,22 @@ def test_logs_of_a_container_service_come_from_docker(eyeball_dir, stub, monkeyp
     assert r.text == "from docker\n"
     assert calls == [("myapp-backend-1", 30)]
     assert stub.tail_lines is None
+
+
+def test_serve_starts_autostart_services_when_it_starts(eyeball_dir, stub):
+    (eyeball_dir / "services.json").write_text(json.dumps({"services": [
+        {"name": "backend", "start": [{"cmd": "daphne"}], "autostart": True},
+        {"name": "frontend", "start": [{"cmd": "npm run dev"}]},
+    ]}))
+    with TestClient(api.create_app(eyeball_dir, supervisor=stub, autostart=True)):
+        pass
+    assert [s.name for s in stub.started] == ["backend"]
+
+
+def test_apps_built_without_autostart_start_nothing(eyeball_dir, stub):
+    (eyeball_dir / "services.json").write_text(json.dumps({"services": [
+        {"name": "backend", "start": [{"cmd": "daphne"}], "autostart": True},
+    ]}))
+    with TestClient(api.create_app(eyeball_dir, supervisor=stub)):
+        pass
+    assert stub.started == []

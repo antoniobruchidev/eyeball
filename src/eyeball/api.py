@@ -664,6 +664,7 @@ def create_app(
     tls_cert: str | None = None,
     keyring: remoteauth.Keyring | None = None,
     devices=None,
+    autostart: bool = False,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -711,6 +712,21 @@ def create_app(
                 logger.exception("the sends watcher failed; trying again")
             await asyncio.sleep(poll_seconds)
 
+    async def _autostart() -> None:
+        # A broken services.json is already reported in the strip; serving
+        # matters more than starting anything.
+        try:
+            declared = services_mod.load(eyeball_dir)
+            started = await supervisor_mod.autostart(supervisor, declared)
+        except services_mod.Invalid as exc:
+            print(f"autostart:           skipped — {exc}", flush=True)
+            return
+        except Exception:
+            logger.exception("autostart failed")
+            return
+        if started:
+            print(f"autostart:           starting {', '.join(started)}", flush=True)
+
     @asynccontextmanager
     async def lifespan(built: FastAPI):
         # A buzz from a sync route arrives on a worker thread; the pusher
@@ -738,7 +754,10 @@ def create_app(
                 or t.exception() is None
                 or logger.error("the handoff wake-up loop failed", exc_info=t.exception())
             )
+        autostarting = asyncio.create_task(_autostart()) if autostart else None
         yield
+        if autostarting is not None and not autostarting.done():
+            autostarting.cancel()
         sends_watch.cancel()
         try:
             await sends_watch

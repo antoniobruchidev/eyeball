@@ -626,3 +626,20 @@ def test_bad_container_is_refused(eyeball_dir, bad):
     write(eyeball_dir, {"services": [{"name": "j", "start": [{"cmd": "true"}], "container": bad}]})
     with pytest.raises(services.Invalid):
         services.load(eyeball_dir)
+
+
+def test_autostart_is_read(eyeball_dir):
+    write(eyeball_dir, {"services": [{"name": "api", "start": [{"cmd": "true"}], "autostart": True}]})
+    assert services.load(eyeball_dir)[0].autostart is True
+
+
+def test_autostart_defaults_off(eyeball_dir):
+    write(eyeball_dir, {"services": [{"name": "web", "start": [{"cmd": "true"}]}]})
+    assert services.load(eyeball_dir)[0].autostart is False
+
+
+@pytest.mark.parametrize("bad", ["true", 1, 0, None, []])
+def test_a_non_boolean_autostart_is_refused(eyeball_dir, bad):
+    write(eyeball_dir, {"services": [{"name": "api", "start": [{"cmd": "true"}], "autostart": bad}]})
+    with pytest.raises(services.Invalid, match="autostart"):
+        services.load(eyeball_dir)

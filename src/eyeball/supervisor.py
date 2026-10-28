@@ -262,6 +262,27 @@ def _signature_via_ps(pid: int) -> str | None:
 _left_running: set[subprocess.Popen] = set()
 
 
+async def autostart(supervisor, declared: list[Service], probe=probe) -> list[str]:
+    """Start every service marked `autostart`, unless it is already up.
+
+    Run once when `serve` starts. Up means eyeball holds it (re-adopted
+    from a past run) or its probe answers (started by hand, or a
+    container's restart policy brought it back): starting it again would
+    run the whole sequence only to fail on a busy port at the last step.
+    A service with nothing to probe is started unless eyeball holds it.
+    Returns the names it started.
+    """
+    started = []
+    for service in declared:
+        if not service.autostart or supervisor.owned(service.name) is not None:
+            continue
+        if service.probe_url and await probe(service.probe_url):
+            continue
+        supervisor.start_in_background(service)
+        started.append(service.name)
+    return started
+
+
 class Supervisor:
     """Every process eyeball started, and nothing else.
 
