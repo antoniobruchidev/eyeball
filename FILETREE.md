@@ -27,8 +27,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `remote-access.md` — Guide to remote access: binding beyond loopback, the login token that non-loopback binds require, and the supported tunnel setup. <!--hash:865ca697-->
 - `screener.md` — Guide to the screener, a Claude session that pre-checks selected tasks by opening their URLs and reporting results, including batch order and statuses. <!--hash:74f798b1-->
 - `security.md` — Security model guide: what enforces that agents cannot mark their own work verified, and the limits the project does not claim. <!--hash:a1b896b5-->
-- `services.md` — Guide to declaring the repo's services in services.json, including Docker containers, and starting or stopping them from the dashboard services strip. <!--hash:1e24dbc4-->
-- `serving.md` — Guide to eyeball serve, which runs the dashboard and preview servers, covering their ports, busy-port handling, and the owned browser window. <!--hash:233c55cf-->
+- `services.md` — Guide to declaring the repo's services in services.json, including Docker containers, and starting or stopping them from the dashboard services strip. <!--hash:9fa54d67-->
+- `serving.md` — Guide to eyeball serve: ports, busy-port handling, the owned browser window, every flag, and running it at boot as a systemd user unit. <!--hash:8f9fccfb-->
 - `sharing.md` — Guide to sharing with testers via restricted tester and probe tokens, what each can do and read, and how to turn them on. <!--hash:5e875351-->
 - `terminal.md` — Guide to the optional owner-only dashboard terminal enabled by eyeball serve with the terminal flag, covering window placement, sizing, and sessions. <!--hash:20bab5f0-->
 - `tiers-roles-duties.md` — Guide to how a repo declares check variations by role or by plan tier and duty, and how tasks are filed against those dimensions. <!--hash:35e90dd7-->
@@ -205,9 +205,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the eyeball Python package. <!--hash:e69de29b-->
 - `__main__.py` — Module entry point so that running the eyeball package as a module starts the command-line interface. <!--hash:eb53e2f3-->
-- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints, handoff routes and wake-up loop, remote access checks and static assets. <!--hash:41738a65-->
+- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints, handoff routes and wake-up loop, remote access checks and static assets. <!--hash:a154ddd9-->
 - `browserwin.py` — Launches and owns the dedicated Chromium window whose lifetime follows the eyeball server, exposing a loopback debugging port. <!--hash:8d483d13-->
-- `cli.py` — The eyeball command-line interface: argument parsing and subcommands such as init, serve, task management, the handoffs hook and handoff-run. <!--hash:bae4c143-->
+- `cli.py` — The eyeball command-line interface: argument parsing and subcommands such as init, serve, task management, the handoffs hook and handoff-run. <!--hash:99ce79b8-->
 - `config.py` — Loads and saves the repo's .eyeball/config.json with defaults, and validates and writes the editable settings safely. <!--hash:e291fda4-->
 - `containerlog.py` — Reads the recent log lines of a Docker container eyeball did not start, using the docker logs command with a timeout. <!--hash:699be949-->
 - `devices.py` — Decides access for remote devices: pending, allowed or denied states from per-device secrets and one-time pairing codes. <!--hash:656c7cdb-->
@@ -230,16 +230,16 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `screener.py` — Runs one screener batch as a confined headless claude session with a browser, and settles interrupted batches. <!--hash:f2e12be1-->
 - `screener_mcp.py` — Batch-scoped MCP report tool the screener uses to record screened results, never able to pass a task. <!--hash:f18bff71-->
 - `sequence.py` — Runs a service's ordered start and stop command steps with per-step timeouts and process cleanup. <!--hash:c93e5b46-->
-- `services.py` — Loads and validates the agent-declared services.json: service names, commands, ports, containers and step sequences. <!--hash:9d2f09e2-->
+- `services.py` — Loads and validates the agent-declared services.json: service names, commands, ports, containers and step sequences. <!--hash:9d2f5d25-->
 - `store.py` — SQLite store and migrations for eyeball tasks, verdicts, screenings and statuses; the only module touching sqlite3. <!--hash:474ed763-->
-- `supervisor.py` — Starts, stops, probes and logs declared services, tracking owned processes in a state file across restarts. <!--hash:79a37b6d-->
+- `supervisor.py` — Starts, stops, probes and logs declared services, tracks owned processes across restarts, and autostarts flagged services when serve starts. <!--hash:bc69ed68-->
 - `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction. <!--hash:e266da21-->
 - `voice.py` — Manages the Whisper worker process for voice input: lazy start, one clip at a time, restart on crash or timeout. <!--hash:454afdd6-->
 - `voice_worker.py` — Standalone Whisper transcription worker speaking a JSON-lines protocol, run under the owner's GPU Python environment. <!--hash:abe52a4c-->
 
 ## src/eyeball/install/
 
-- `SKILL.md` — The eyeball agent skill installed into repos: when and how agents file browser checks for a human and read verdicts back. <!--hash:70797a39-->
+- `SKILL.md` — The eyeball agent skill installed into repos: when and how agents file browser checks for a human and read verdicts back. <!--hash:a4e9ab0a-->
 - `__init__.py` — Empty package marker for the install subpackage. <!--hash:e69de29b-->
 - `setup.py` — Installs eyeball into a repo: merges Claude Code hooks including the handoffs hook, MCP config and the skill into settings without clobbering existing entries. <!--hash:a6a1ceff-->
 
@@ -252,7 +252,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_api_env.py` — Tests the env file API: listing, duplicate-key handling, single-line writes and creating the file on first write. <!--hash:d7fc7749-->
 - `test_api_phone_link.py` — Tests the owner-only phone-link API route: loopback refusal, host ordering, loopback host exclusion, and tester denial. <!--hash:22700e19-->
 - `test_api_screener.py` — Tests the screener API routes against a fake screener, covering batch start and related task screening endpoints. <!--hash:cb6b2779-->
-- `test_api_services.py` — Tests the services API routes against a stub supervisor that records start and stop requests without spawning processes. <!--hash:b2a77e63-->
+- `test_api_services.py` — Tests the services API routes against a stub supervisor that records start and stop requests without spawning processes. <!--hash:91302ebb-->
+- `test_autostart.py` — Tests that autostart starts only flagged services and skips ones eyeball holds or whose probe already answers. <!--hash:55aba0de-->
 - `test_browserwin.py` — Tests the browser window launcher: recording its CDP endpoint and waiting for browser exit, using fake processes. <!--hash:a874a1eb-->
 - `test_cli.py` — Tests the eyeball serve CLI: TLS file resolution from flags and config, and signal-driven shutdown of a real window-less serve process. <!--hash:dad2a25e-->
 - `test_cli_command_done.py` — Tests that the retired `eyeball command-done` hook command is a silent no-op that exits 0 and sends nothing. <!--hash:33dec2ec-->
@@ -298,7 +299,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_screener.py` — Tests the screener runner: task batches, async execution, subprocess handling and resource cleanup. <!--hash:ca241366-->
 - `test_screener_mcp.py` — Tests the screener MCP tools: reporting results records and applies them, and the verdict path is never exposed. <!--hash:7ceb2feb-->
 - `test_sequence.py` — Tests sequential command execution: step exit status reporting, logging, tail output and process liveness checks. <!--hash:4c15594d-->
-- `test_services_config.py` — Tests parsing and validation of the services config file: defaults, health beats and absent-file handling. <!--hash:df4855f6-->
+- `test_services_config.py` — Tests parsing and validation of the services config file: defaults, health beats and absent-file handling. <!--hash:8601337f-->
 - `test_sharing.py` — Tests sharing rules for checks and probes: shared items are visible to viewers, unshared items are hidden. <!--hash:4066d16a-->
 - `test_store_concurrency.py` — Tests that concurrent writers on one SQLite file keep read-modify-write updates atomic. <!--hash:9e6ec6ab-->
 - `test_store_create.py` — Tests task creation in the store: new tasks start pending and all optional fields persist. <!--hash:f3016d4f-->
