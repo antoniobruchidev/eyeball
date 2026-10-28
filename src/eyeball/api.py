@@ -1349,7 +1349,7 @@ def create_app(
             # login cookie).
             response.headers.append(
                 "set-cookie",
-                f"{remoteauth.COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/",
+                f"{keyring.cookie}={token}; HttpOnly; SameSite=Lax; Path=/",
             )
         return response
 

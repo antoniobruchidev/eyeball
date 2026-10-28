@@ -57,7 +57,7 @@ def _allowed_secret(client, gate, token=OWNER_TOK):
     return secret
 
 
-def test_first_request_waits_and_gets_secret(app, gate):
+def test_first_request_waits_and_gets_secret(app, gate, eyeball_dir):
     with _client(app) as client:
         r = client.get("/api/tasks", headers=_cookies())
     assert r.status_code == 403
@@ -66,7 +66,7 @@ def test_first_request_waits_and_gets_secret(app, gate):
     secret = r.headers["x-eyeball-device"]
     assert secret
     cookie = r.headers["set-cookie"]
-    assert cookie.startswith(f"eyeball_device={secret};")
+    assert cookie.startswith(f"eyeball_device_{config.server_id(eyeball_dir)}={secret};")
     assert "HttpOnly" in cookie and "SameSite=Lax" in cookie
     assert "Path=/" in cookie and "Max-Age=31536000" in cookie
     assert "Secure" not in cookie

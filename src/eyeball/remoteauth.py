@@ -28,6 +28,8 @@ import secrets
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from . import config
+
 COOKIE = "eyeball_remote"
 LOGIN_PATH = "/login"
 MAX_LOGIN_BODY = 4096
@@ -90,12 +92,11 @@ def load_or_create_token(eyeball_dir: Path, filename: str = "remote_token") -> s
     return token
 
 
-_COOKIE_NAME_BYTES = COOKIE.encode()
-_DEVICE_COOKIE_BYTES = DEVICE_COOKIE.encode()
+def _cookie_value(scope, *names: str) -> bytes:
+    """The raw bytes of the first of `names` the request carries, never decoded.
 
-
-def _cookie_value(scope, cookie: bytes = _COOKIE_NAME_BYTES) -> bytes:
-    """The raw cookie bytes, never decoded.
+    Names are tried in order, so a server's own cookie wins over a bare one
+    another server on the same host left in the jar.
 
     Cookie values are compared byte-for-byte against the token, so this
     stays in bytes end-to-end — no `latin-1`/`utf-8` decode of the value
@@ -103,12 +104,15 @@ def _cookie_value(scope, cookie: bytes = _COOKIE_NAME_BYTES) -> bytes:
     into a `compare_digest` TypeError (500) instead of an ordinary
     refusal.
     """
+    found: dict[bytes, bytes] = {}
     for name, value in scope.get("headers") or []:
         if name == b"cookie":
             for part in value.split(b";"):
                 key, _, val = part.strip().partition(b"=")
-                if key == cookie:
-                    return val
+                found.setdefault(key, val)
+    for name in names:
+        if name.encode() in found:
+            return found[name.encode()]
     return b""
 
 
@@ -125,14 +129,14 @@ async def _respond(send, status, headers, body=b""):
     await send({"type": "http.response.body", "body": body})
 
 
-def _set_cookie_headers(token: str) -> list:
-    cookie = (f"{COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/"
+def _set_cookie_headers(name: str, token: str) -> list:
+    cookie = (f"{name}={token}; HttpOnly; SameSite=Lax; Path=/"
               .encode("latin-1"))
     return [(b"location", b"/"), (b"set-cookie", cookie)]
 
 
-def _device_cookie_headers(secret: str, secure: bool) -> list:
-    cookie = (f"{DEVICE_COOKIE}={secret}; HttpOnly; SameSite=Lax; Path=/;"
+def _device_cookie_headers(name: str, secret: str, secure: bool) -> list:
+    cookie = (f"{name}={secret}; HttpOnly; SameSite=Lax; Path=/;"
               f" Max-Age={DEVICE_MAX_AGE}")
     if secure:
         cookie += "; Secure"
@@ -275,6 +279,14 @@ class Keyring:
                 "the probe token must be non-empty and differ from the owner and tester tokens"
             )
         self.eyeball_dir = Path(eyeball_dir) if eyeball_dir is not None else None
+        # Browsers scope cookies by host, not port, so every dashboard on one
+        # host name shares a jar: with one name for all of them, logging in
+        # or pairing on one overwrote the cookie of the one before. The bare
+        # names stay readable (see `_cookie_value`) for the phone app, which
+        # writes its cookie header by hand and keeps one per server anyway.
+        suffix = f"_{config.server_id(self.eyeball_dir)}" if self.eyeball_dir else ""
+        self.cookie = COOKIE + suffix
+        self.device_cookie = DEVICE_COOKIE + suffix
         self._tokens: dict[str, str | None] = {OWNER: owner, TESTER: tester, PROBE: probe}
         # Every comparison against supplied credentials (cookie, login
         # query, login form) happens in bytes, never str —
@@ -366,12 +378,13 @@ class RemoteAuthMiddleware:
         if scope["type"] == "http" and scope.get("path") == LOGIN_PATH:
             await self._login(scope, receive, send)
             return
-        role = self._role_for(_cookie_value(scope))
+        role = self._role_for(_cookie_value(scope, self.keyring.cookie, COOKIE))
         device_headers: list = []
         if role is not None and self.devices is not None:
             decision = self._check_device(scope, role)
             if decision.new_secret is not None:
                 device_headers = _device_cookie_headers(
+                    self.keyring.device_cookie,
                     decision.new_secret, scope.get("scheme") in ("https", "wss")
                 )
             if decision.state != _ALLOWED:
@@ -417,7 +430,7 @@ class RemoteAuthMiddleware:
         # the same trade the rest of the request path already makes.
         return self.devices.check(
             role,
-            _cookie_value(scope, _DEVICE_COOKIE_BYTES),
+            _cookie_value(scope, self.keyring.device_cookie, DEVICE_COOKIE),
             _header(scope, b"user-agent").decode("latin-1"),
             client[0] if client else "",
             pair=_header(scope, PAIR_HEADER),
@@ -565,7 +578,7 @@ class RemoteAuthMiddleware:
             supplied = (form.get(b"token") or [b""])[0]
         role = self._role_for(supplied)
         if role is not None:
-            await _respond(send, 303, _set_cookie_headers(self.keyring.token(role)))
+            await _respond(send, 303, _set_cookie_headers(self.keyring.cookie, self.keyring.token(role)))
         else:
             await _respond(send, 403,
                            [(b"content-type", b"text/plain; charset=utf-8")],

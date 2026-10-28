@@ -113,7 +113,7 @@ def test_rotate_gives_a_working_token_and_cuts_the_old_one(app, gate):
         assert [d for d in gate.list() if d["kind"] == "tester" and d["state"] == "allowed"] == []
 
 
-def test_rotating_the_owner_token_keeps_the_caller_and_forgets_the_rest(app, gate):
+def test_rotating_the_owner_token_keeps_the_caller_and_forgets_the_rest(app, gate, eyeball_dir):
     with _client(app) as c:
         owner, own_id = _admit(c, gate, OWNER_TOK)
         other, other_id = _admit(c, gate, OWNER_TOK)
@@ -125,7 +125,8 @@ def test_rotating_the_owner_token_keeps_the_caller_and_forgets_the_rest(app, gat
         new = r.json()["token"]
         assert new != OWNER_TOK
         cookie = r.headers["set-cookie"]
-        assert cookie == f"eyeball_remote={new}; HttpOnly; SameSite=Lax; Path=/"
+        sid = config.server_id(eyeball_dir)
+        assert cookie == f"eyeball_remote_{sid}={new}; HttpOnly; SameSite=Lax; Path=/"
         # the caller's device is still allowed and the new cookie works
         device = owner["cookie"].split("eyeball_device=")[1]
         assert c.get("/api/tasks", headers=_cookies(new, device)).status_code == 200

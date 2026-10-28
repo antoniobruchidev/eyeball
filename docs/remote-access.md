@@ -88,6 +88,12 @@ Opening the login URL, or pasting the token into the form at `/login`, sets
 one cookie that covers both the dashboard and the preview port. Cookies
 aren't port-scoped, and the two ports already share a browser tab.
 
+Each server names its cookies after its own server id
+(`eyeball_remote_<id>`, and `eyeball_device_<id>` for the
+[device approval](#approving-devices)). Several dashboards on one host
+name share the browser's cookies, so with shared names, logging in or
+pairing on one would sign you out of the others.
+
 A request with neither the cookie nor a `token=` is sent to `/login` on GET
 and refused on anything else. Loopback clients skip all of this.
 
