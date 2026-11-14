@@ -138,6 +138,7 @@ describe('VoiceButton', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
     expect(await screen.findByLabelText('terminal password')).toBeTruthy()
     expect(screen.getByRole('status').textContent).toContain('Locked')
+    expect(lockLib.hasToken()).toBe(false)
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'tk', expires_in: 600 }), { status: 200 }))
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ text: 'run the tests', injected: true }), { status: 200 }))
     fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })

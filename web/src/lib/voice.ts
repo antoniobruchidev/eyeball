@@ -1,4 +1,4 @@
-import { isLockedResponse, LockedError, unlockHeaders } from './terminalLock'
+import { isLockedResponse, lock, LockedError, unlockHeaders } from './terminalLock'
 
 /** Talking to Claude instead of typing on a phone: the clip goes to the
  * server, which transcribes it with Whisper on the machine and pastes the
@@ -32,7 +32,7 @@ export async function sendVoice(sessionId: string, clip: Blob): Promise<VoiceRes
   })
   const body = await response.json().catch(() => ({ detail: response.statusText }))
   if (!response.ok) {
-    if (isLockedResponse(body)) throw new LockedError(body.detail)
+    if (isLockedResponse(body)) { lock(); throw new LockedError(body.detail) }
     throw new VoiceError(body.detail ?? 'voice input failed', typeof body.text === 'string' ? body.text : null)
   }
   return body as VoiceResult

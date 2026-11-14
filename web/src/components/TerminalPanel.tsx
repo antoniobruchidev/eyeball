@@ -232,7 +232,7 @@ export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', 
     // A finished tab is a record, not a shell: typing into it would reach
     // nothing, and must not be buffered or sent on a socket still closing.
     term.onData(data => {
-      if (isFinished()) return
+      if (isFinished() || !unlockedRef.current) return
       sendIfOpen(socketRef.current, new TextEncoder().encode(data))
     })
     termRef.current = term
@@ -311,6 +311,16 @@ export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', 
 
   useEffect(() => { onActiveChange?.(activeId) }, [activeId, onActiveChange])
 
+  // A local lock (hidden page, a locked refusal) must stop the terminal at
+  // once, not wait for the server's 4002: close the socket and bump the
+  // sequence so its onclose is treated as stale.
+  useEffect(() => {
+    if (unlocked) return
+    attachSeq.current += 1
+    socketRef.current?.close()
+    socketRef.current = null
+  }, [unlocked])
+
   // The window, not the browser, decides the terminal's size now: a
   // ResizeObserver on the host sees both a window resize and a browser
   // resize. The font change from scaling the window lands in the same fit,
@@ -345,7 +355,7 @@ export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', 
   // The key bar and the voice button are hotkeys too: none of them may type
   // into a finished tab.
   const send = (data: string) => {
-    if (isFinished()) return
+    if (isFinished() || !unlockedRef.current) return
     sendIfOpen(socketRef.current, new TextEncoder().encode(data))
   }
   const active = sessions.find(s => s.id === activeId)
@@ -387,7 +397,10 @@ export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', 
                   setError(null)
                   await refresh()
                 } catch (e) {
-                  setError(e instanceof Error ? e.message : 'could not close that session')
+                  // A locked refusal already dropped the token: the prompt is the answer.
+                  if (!(gated && e instanceof LockedError)) {
+                    setError(e instanceof Error ? e.message : 'could not close that session')
+                  }
                 }
               }}
             >×</span>
@@ -413,7 +426,9 @@ export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', 
               // before starting another."). With no catch it reached
               // nobody: the try/finally only cleared `creating`, so the
               // + button simply did nothing.
-              setError(e instanceof Error ? e.message : 'could not open a terminal')
+              if (!(gated && e instanceof LockedError)) {
+                setError(e instanceof Error ? e.message : 'could not open a terminal')
+              }
             } finally {
               setCreating(false)
             }

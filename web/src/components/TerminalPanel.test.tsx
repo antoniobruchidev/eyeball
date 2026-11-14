@@ -241,4 +241,36 @@ describe('TerminalPanel lock', () => {
     await waitFor(() => expect(terminalLib.openSocket).toHaveBeenCalled())
     expect(screen.queryByLabelText('terminal password')).toBeNull()
   })
+
+  it('a local lock closes the socket and stops typing reaching it', async () => {
+    await unlockWith()
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
+    const close = vi.fn()
+    const send = vi.fn()
+    vi.mocked(terminalLib.openSocket).mockImplementation(
+      () => ({ close, send, readyState: 1 }) as unknown as WebSocket)
+    vi.mocked(terminalLib.openSocket).mockClear()
+    render(<TerminalPanel fontSize={14} terminalLock="required" refreshTick={0} />)
+    await waitFor(() => expect(terminalLib.openSocket).toHaveBeenCalled())
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
+    act(() => lockLib.lock())
+    expect(await screen.findByLabelText('terminal password')).toBeTruthy()
+    expect(close).toHaveBeenCalled()
+    send.mockClear()
+    act(() => xterm.onData?.('ls'))
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('a locked refusal on + drops the token and shows the prompt, not raw text', async () => {
+    await unlockWith()
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
+    render(<TerminalPanel fontSize={14} terminalLock="required" refreshTick={0} />)
+    await screen.findByText('s1')
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(
+      JSON.stringify({ detail: 'the terminal is locked', locked: true }), { status: 403 })))
+    fireEvent.click(screen.getByText('+'))
+    await waitFor(() => expect(lockLib.hasToken()).toBe(false))
+    expect(await screen.findByLabelText('terminal password')).toBeTruthy()
+    expect(screen.queryByText('the terminal is locked')).toBeNull()
+  })
 })

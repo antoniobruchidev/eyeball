@@ -1,5 +1,5 @@
 import type { TerminalSession } from '../types'
-import { isLockedResponse, LockedError, unlockHeaders } from './terminalLock'
+import { isLockedResponse, lock, LockedError, unlockHeaders } from './terminalLock'
 
 const DASHBOARD_HEADERS = {
   'content-type': 'application/json',
@@ -10,7 +10,8 @@ async function json<T>(responsePromise: Promise<Response>): Promise<T> {
   const response = await responsePromise
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }))
-    if (isLockedResponse(body)) throw new LockedError(body.detail)
+    // The server says this client is locked: whatever token we hold is dead.
+    if (isLockedResponse(body)) { lock(); throw new LockedError(body.detail) }
     throw new Error(body.detail ?? 'request failed')
   }
   return response.json() as Promise<T>
