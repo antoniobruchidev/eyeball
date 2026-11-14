@@ -7,13 +7,24 @@ server. Nothing over HTTP sets, changes, clears or reads it.
 from __future__ import annotations
 
 import hashlib
+import fcntl
 import hmac
+import json
+import logging
 import os
 import secrets
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 MIN_LENGTH = 8
+
+PER_DEVICE_LIMIT = 5
+GLOBAL_LIMIT = 20
+GLOBAL_WINDOW_SECONDS = 3600
+
+log = logging.getLogger("eyeball")
 
 _SCRYPT_N = 2**15
 _SCRYPT_R = 8
@@ -62,7 +73,7 @@ class PasswordFile:
         salt = secrets.token_bytes(_SALT_BYTES)
         digest = _scrypt(password, salt, _SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
         line = f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt.hex()}${digest.hex()}\n"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}.tmp")
         fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
         try:
@@ -93,3 +104,130 @@ class PasswordFile:
         except (ValueError, OverflowError):
             return False
         return hmac.compare_digest(actual, expected)
+
+
+class _Corrupt(Exception):
+    """The ledger file exists but does not hold a valid ledger."""
+
+
+class FailureLedger:
+    """Wrong-password bookkeeping shared by every repo server on the host.
+
+    JSON `{"failures": [epoch, ...], "counts": {key: int}}`. Every operation
+    holds an exclusive flock on a sibling `.lock` file. A file that does not
+    parse fails closed (everything blocked, nothing overwritten).
+    """
+
+    def __init__(self, path: Path, clock: Callable[[], float] = time.time):
+        self.path = Path(path)
+        self._clock = clock
+        self._lock_path = self.path.with_name(self.path.name + ".lock")
+        self._logged_corrupt = False
+
+    @contextmanager
+    def _locked(self, create: bool) -> Iterator[bool]:
+        """Yield True when the lock is held; False if there is no directory yet."""
+        if create:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        elif not self.path.parent.exists():
+            yield False
+            return
+        fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield True
+        finally:
+            os.close(fd)  # closing releases the flock
+
+    def _load(self) -> dict:
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {"failures": [], "counts": {}}
+        try:
+            data = json.loads(raw)
+            failures = data["failures"]
+            counts = data["counts"]
+            if not (
+                isinstance(failures, list)
+                and all(isinstance(t, (int, float)) for t in failures)
+                and isinstance(counts, dict)
+                and all(isinstance(c, int) for c in counts.values())
+            ):
+                raise ValueError("wrong shape")
+        except (ValueError, KeyError, TypeError) as exc:
+            if not self._logged_corrupt:
+                self._logged_corrupt = True
+                log.error(
+                    "terminal failure ledger %s is unreadable (%s); "
+                    "refusing all remote terminal unlocks until it is removed",
+                    self.path,
+                    exc,
+                )
+            raise _Corrupt from exc
+        return {"failures": failures, "counts": counts}
+
+    def _save(self, data: dict) -> None:
+        cutoff = self._clock() - GLOBAL_WINDOW_SECONDS
+        data["failures"] = [t for t in data["failures"] if t > cutoff]
+        tmp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, self.path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def _read(self) -> dict | None:
+        """Current state, or None when the file is corrupt."""
+        with self._locked(create=False) as held:
+            if not held:
+                return {"failures": [], "counts": {}}
+            try:
+                return self._load()
+            except _Corrupt:
+                return None
+
+    def _mutate(self, fn: Callable[[dict], None]) -> dict | None:
+        """Apply `fn` under the lock and save; None (nothing written) if corrupt."""
+        with self._locked(create=True):
+            try:
+                data = self._load()
+            except _Corrupt:
+                return None
+            fn(data)
+            self._save(data)
+            return data
+
+    def record_failure(self, key: str) -> int:
+        def apply(data: dict) -> None:
+            data["failures"].append(self._clock())
+            data["counts"][key] = data["counts"].get(key, 0) + 1
+
+        data = self._mutate(apply)
+        return PER_DEVICE_LIMIT if data is None else data["counts"][key]
+
+    def record_success(self, key: str) -> None:
+        self.clear(key)
+
+    def clear(self, key: str) -> None:
+        self._mutate(lambda data: data["counts"].pop(key, None))
+
+    def is_locked_out(self, key: str) -> bool:
+        data = self._read()
+        return data is None or data["counts"].get(key, 0) >= PER_DEVICE_LIMIT
+
+    def remaining(self, key: str) -> int:
+        data = self._read()
+        if data is None:
+            return 0
+        return max(0, PER_DEVICE_LIMIT - data["counts"].get(key, 0))
+
+    def globally_blocked(self) -> bool:
+        data = self._read()
+        if data is None:
+            return True
+        cutoff = self._clock() - GLOBAL_WINDOW_SECONDS
+        return sum(1 for t in data["failures"] if t > cutoff) > GLOBAL_LIMIT
