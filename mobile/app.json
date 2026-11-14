@@ -4,7 +4,7 @@
     "slug": "eyeball",
     "owner": "antoniobruchidevs-team",
     "scheme": "eyeball",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
