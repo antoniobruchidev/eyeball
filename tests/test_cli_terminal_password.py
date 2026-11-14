@@ -65,5 +65,8 @@ def test_serve_warning_says_whether_password_is_set(tmp_path, monkeypatch, capsy
     out = capsys.readouterr().out
     if is_set:
         assert "terminal password:   set" in out
+        assert "anyone who can open the dashboard and knows the terminal password can run commands" in out
+        assert "anyone who can open the dashboard can run" not in out
     else:
+        assert "anyone who can open the dashboard can run commands on this machine" in out
         assert "terminal password:   not set — remote devices cannot use the terminal" in out

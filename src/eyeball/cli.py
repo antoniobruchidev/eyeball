@@ -1063,12 +1063,19 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print(f"note:                https on {tls_address}, plain http on 127.0.0.1 only — "
               "nothing listens on other addresses")
     if args.terminal:
-        print("warning:             anyone who can open the dashboard can run commands on this machine")
+        password_set = False
         if not _is_loopback(args.host):
-            print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
             from . import termlock
 
-            if termlock.PasswordFile(termlock.config_dir() / "terminal_password").is_set():
+            password_set = termlock.PasswordFile(termlock.config_dir() / "terminal_password").is_set()
+        if password_set:
+            print("warning:             anyone who can open the dashboard and knows the terminal "
+                  "password can run commands on this machine")
+        else:
+            print("warning:             anyone who can open the dashboard can run commands on this machine")
+        if not _is_loopback(args.host):
+            print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
+            if password_set:
                 print("terminal password:   set")
             else:
                 print("terminal password:   not set — remote devices cannot use the terminal")
