@@ -26,7 +26,7 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.datastructures import MutableHeaders
 
 from . import (
@@ -53,6 +53,7 @@ from .errors import (
     Conflict,
     NotFound,
     PermissionDenied,
+    TerminalLocked,
     TransitionError,
     ValidationError,
 )
@@ -63,11 +64,38 @@ POLL_SECONDS = 2.0
 
 DASHBOARD_HEADER = "X-Eyeball-Dashboard"
 
+# The terminal lock (see termlock.py). A remote client sends its unlock
+# token in this header on every gated route.
+UNLOCK_HEADER = "X-Eyeball-Terminal-Unlock"
+# An open terminal socket whose unlock ended (idle, locked, revoked) closes
+# with this, so the window shows "Locked" rather than "ended" or "Reattach".
+TERMINAL_LOCKED_CODE = 4002
+UNLOCK_SWEEP_SECONDS = 30.0
+_TERMINAL_LOCKED_BODIES = {
+    "locked": (403, {"detail": "the terminal is locked", "locked": True}),
+    "no_password": (403, {
+        "detail": "Set a terminal password on the host with "
+        "`eyeball terminal-password` to use the terminal remotely.",
+        "no_password": True,
+    }),
+    # 423, and never 401: the phone app reads 401 as "token rejected".
+    "locked_out": (423, {
+        "detail": "this device is locked out of the terminal; clear it from "
+        "another unlocked device or on the host",
+        "locked_out": True,
+    }),
+}
+
 # The revision of a file that is not there yet. A real hash can never equal
 # it, which is what makes creation safe: two tabs that both opened an empty
 # modal both hold this, so the second to save finds a hash where it expected
 # the sentinel and is refused.
 ENV_ABSENT = "absent"
+
+
+class UnlockBody(BaseModel):
+    # Bounded so a huge body cannot buy a long scrypt run.
+    password: str = Field(max_length=1024)
 
 
 class EnvWriteBody(BaseModel):
@@ -198,6 +226,43 @@ def _from_the_dashboard(
             f"{DASHBOARD_HEADER} header. If you are an agent, stop — "
             f"recording a verdict is the human's act, not yours."
         )
+
+
+def _unlock_key(lock: termlock.TerminalLock, scope) -> str:
+    """The ledger and unlock-book key of the device a request came from."""
+    device = remoteauth.device_of(scope)
+    return lock.key(device["id"] if device is not None else "_remote")
+
+
+def _unlock_required(
+    request: Request,
+    x_eyeball_terminal_unlock: str | None = Header(default=None),
+) -> str | None:
+    """Refuse a remote caller without a current terminal unlock.
+
+    Returns the unlock token the caller proved (None when no lock applies:
+    loopback, or an app without the terminal). Sync on purpose: it reads
+    the password file, so it runs on the threadpool.
+    """
+    lock = request.app.state.terminal_lock
+    if lock is None or not remoteauth.is_remote(request.scope):
+        return None
+    if not lock.password.is_set():
+        raise TerminalLocked("no_password")
+    if not lock.book.valid(x_eyeball_terminal_unlock, _unlock_key(lock, request.scope)):
+        raise TerminalLocked("locked")
+    return x_eyeball_terminal_unlock
+
+
+async def _sweep_unlocks(lock: termlock.TerminalLock) -> None:
+    """End idle and stale unlocks, so their sockets close on time even
+    when nobody presents the token again."""
+    while True:
+        await asyncio.sleep(UNLOCK_SWEEP_SECONDS)
+        try:
+            lock.book.sweep()
+        except Exception:
+            logger.exception("the terminal unlock sweep failed; trying again")
 
 
 async def _event_stream(
@@ -757,9 +822,19 @@ def create_app(
                 or logger.error("the handoff wake-up loop failed", exc_info=t.exception())
             )
         autostarting = asyncio.create_task(_autostart()) if autostart else None
+        unlock_lock = getattr(built.state, "terminal_lock", None)
+        unlock_sweep = (
+            asyncio.create_task(_sweep_unlocks(unlock_lock)) if unlock_lock is not None else None
+        )
         yield
         if autostarting is not None and not autostarting.done():
             autostarting.cancel()
+        if unlock_sweep is not None:
+            unlock_sweep.cancel()
+            try:
+                await unlock_sweep
+            except asyncio.CancelledError:
+                pass
         sends_watch.cancel()
         try:
             await sends_watch
@@ -941,6 +1016,11 @@ def create_app(
     async def _denied(_: Request, exc: PermissionDenied):
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
+    @app.exception_handler(TerminalLocked)
+    async def _terminal_locked(_: Request, exc: TerminalLocked):
+        status, body = _TERMINAL_LOCKED_BODIES[exc.reason]
+        return JSONResponse(status_code=status, content=body)
+
     @app.exception_handler(Conflict)
     async def _conflict(_: Request, exc: Conflict):
         detail = exc.args[0] if exc.args else str(exc)
@@ -1082,6 +1162,14 @@ def create_app(
         # Response-only, like `role`: identity and label for the phone.
         values["server_id"] = config.server_id(eyeball_dir)
         values["project"] = config.project_name(eyeball_dir)
+        # Response-only: whether this caller must unlock the terminal first.
+        lock = app.state.terminal_lock
+        if lock is None or not remoteauth.is_remote(request.scope) or is_restricted(request):
+            values["terminal_lock"] = "none"
+        elif not lock.password.is_set():
+            values["terminal_lock"] = "no_password"
+        else:
+            values["terminal_lock"] = "required"
         if is_restricted(request):
             # The middleware already refuses every terminal route to a
             # tester; this keeps the dashboard from offering one.
@@ -1797,6 +1885,64 @@ def create_app(
         terminals = app.state.terminals
         tickets = app.state.tickets
         handoffs = app.state.handoffs
+        lock = app.state.terminal_lock
+        # One unlock attempt at a time in this server: the lockout and the
+        # hourly limit are checked before the password and recorded after,
+        # so parallel guesses must not all pass the check first.
+        unlock_attempts = threading.Lock()
+
+        @app.post("/api/terminal/unlock", dependencies=[Depends(_from_the_dashboard)])
+        def unlock_terminal(body: UnlockBody, request: Request):
+            # Loopback is never locked: a no-op success, so clients need no
+            # special case. Sync: scrypt must not run on the event loop.
+            if not remoteauth.is_remote(request.scope):
+                return {"token": None, "expires_in": None}
+            if remoteauth.role_of(request.scope) != remoteauth.OWNER:
+                raise PermissionDenied("the terminal is for the owner only")
+            if not lock.password.is_set():
+                raise TerminalLocked("no_password")
+            key = _unlock_key(lock, request.scope)
+            with unlock_attempts:
+                if lock.ledger.is_locked_out(key):
+                    raise TerminalLocked("locked_out")
+                if lock.ledger.globally_blocked():
+                    return JSONResponse(
+                        status_code=429,
+                        content={"detail": "too many wrong passwords; try again later"},
+                    )
+                if lock.password.verify(body.password):
+                    lock.ledger.record_success(key)
+                    return {"token": lock.book.issue(key), "expires_in": termlock.IDLE_SECONDS}
+                count = lock.ledger.record_failure(key)
+            device = remoteauth.device_of(request.scope)
+            name = device["name"] if device is not None else "a remote client"
+            logger.warning(
+                "wrong terminal password from %s (%s): %d of %d",
+                name, key, count, termlock.PER_DEVICE_LIMIT,
+            )
+            if count >= termlock.PER_DEVICE_LIMIT:
+                lock.book.revoke_device(key)
+                logger.warning("%s (%s) is now locked out of the terminal", name, key)
+                if config.load(eyeball_dir)["buzz"]:
+                    buzz("lockout")
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "wrong password",
+                    "remaining": max(0, termlock.PER_DEVICE_LIMIT - count),
+                },
+            )
+
+        @app.post(
+            "/api/terminal/lock",
+            status_code=204,
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        def lock_terminal(x_eyeball_terminal_unlock: str | None = Header(default=None)):
+            # Never gated: locking must always work. Revokes only the token sent.
+            if x_eyeball_terminal_unlock:
+                lock.book.revoke(x_eyeball_terminal_unlock)
+            return Response(status_code=204)
 
         def _handoff_row(h) -> dict | None:
             """What the tab strip needs of a handoff session, and no more:
@@ -1817,7 +1963,7 @@ def create_app(
         @app.post(
             "/api/terminal/sessions",
             status_code=201,
-            dependencies=[Depends(_from_the_dashboard)],
+            dependencies=[Depends(_from_the_dashboard), Depends(_unlock_required)],
         )
         async def open_session():
             await terminals.reap()
@@ -1847,7 +1993,7 @@ def create_app(
 
         @app.delete(
             "/api/terminal/sessions/{session_id}",
-            dependencies=[Depends(_from_the_dashboard)],
+            dependencies=[Depends(_from_the_dashboard), Depends(_unlock_required)],
         )
         async def close_session(session_id: str):
             _require_session(session_id)
@@ -1858,12 +2004,14 @@ def create_app(
             "/api/terminal/sessions/{session_id}/ticket",
             dependencies=[Depends(_from_the_dashboard)],
         )
-        async def issue_ticket(session_id: str):
+        async def issue_ticket(session_id: str, unlock: str | None = Depends(_unlock_required)):
             _require_session(session_id)
-            return {
-                "ticket": tickets.issue(session_id),
-                "expires_in": tickets.ttl,
-            }
+            # The ticket carries the unlock it was issued under, so the
+            # socket it opens closes when that unlock ends.
+            ticket = tickets.issue(session_id, holder=unlock)
+            if unlock is not None:
+                lock.book.touch(unlock)
+            return {"ticket": ticket, "expires_in": tickets.ttl}
 
         def _origin_ok(socket: WebSocket) -> bool:
             """Refuse a handshake whose Origin is not our own host.
@@ -1914,8 +2062,18 @@ def create_app(
                 # it failed — bad Origin and bad ticket look identical.
                 await socket.close(code=1008)
                 return
-            session_id = tickets.redeem(ticket)
-            if session_id is None:
+            redeemed = tickets.redeem_full(ticket)
+            if redeemed is None:
+                await socket.close(code=1008)
+                return
+            session_id, holder = redeemed
+            # A remote socket needs a ticket issued under an unlock that is
+            # still live for this same device; a loopback ticket (no
+            # holder) never opens a remote socket.
+            if remoteauth.is_remote(socket.scope) and (
+                holder is None
+                or not lock.book.valid(holder, _unlock_key(lock, socket.scope))
+            ):
                 await socket.close(code=1008)
                 return
             session = terminals.get(session_id)
@@ -2026,6 +2184,42 @@ def create_app(
 
             outbound = asyncio.create_task(pump_out())
             watcher = asyncio.create_task(wait_for_exit())
+
+            # The unlock this socket was ticketed under ending (idle,
+            # locked, revoked, password changed) closes it with
+            # TERMINAL_LOCKED_CODE. The book may fire the closer from a
+            # worker thread (a sync route revoking a device), so it only
+            # hops onto this loop; the close itself honours
+            # `socket_closed` like the two closers above.
+            loop = asyncio.get_running_loop()
+            handler_live = True
+            locking: list[asyncio.Task] = []
+
+            async def close_locked():
+                nonlocal socket_closed
+                if socket_closed:
+                    return
+                socket_closed = True
+                outbound.cancel()
+                watcher.cancel()
+                try:
+                    await socket.close(code=TERMINAL_LOCKED_CODE)
+                except Exception:
+                    pass  # the client is already gone; nothing to tell it
+
+            def close_locked_soon():
+                if handler_live and not locking:
+                    locking.append(asyncio.ensure_future(close_locked()))
+
+            def unlock_ended():
+                try:
+                    loop.call_soon_threadsafe(close_locked_soon)
+                except RuntimeError:
+                    pass  # the loop is closed, and this socket with it
+
+            unwatch = (
+                lock.book.watch(holder, unlock_ended) if holder is not None else (lambda: None)
+            )
             try:
                 while True:
                     message = await socket.receive()
@@ -2038,6 +2232,8 @@ def create_app(
                         if watcher.done():
                             break
                         continue
+                    if holder is not None and (message.get("bytes") or message.get("text")):
+                        lock.book.touch(holder)  # input is terminal activity
                     if message.get("bytes"):
                         session.note_owner_input()
                         session.write(message["bytes"])
@@ -2080,6 +2276,8 @@ def create_app(
                 # session, and `apply_client_size` went on clamping the pty
                 # to a departed viewer's size.
                 try:
+                    handler_live = False
+                    unwatch()
                     outbound.cancel()
                     watcher.cancel()
                     # Settle both before touching the registry, the same
@@ -2090,7 +2288,7 @@ def create_app(
                     # client that vanished mid-shutdown), and leaving that
                     # unretrieved gets logged as an error at GC time
                     # instead of handled here.
-                    for task in (outbound, watcher):
+                    for task in (outbound, watcher, *locking):
                         try:
                             await task
                         except (asyncio.CancelledError, WebSocketDisconnect):
@@ -2273,7 +2471,11 @@ def create_app(
                 "/api/terminal/sessions/{session_id}/voice",
                 dependencies=[Depends(_from_the_dashboard)],
             )
-            async def voice_input(session_id: str, request: Request):
+            async def voice_input(
+                session_id: str,
+                request: Request,
+                unlock: str | None = Depends(_unlock_required),
+            ):
                 # The middleware already refuses /api/* to the tester and
                 # probe tokens. This is the second, independent lock: voice
                 # types into a shell, so "owner only" must not rest on one
@@ -2298,6 +2500,8 @@ def create_app(
                         return too_large
                 if not audio:
                     raise ValidationError("the recording is empty")
+                if unlock is not None:
+                    lock.book.touch(unlock)  # an accepted clip is activity
                 try:
                     text = await transcriber_.transcribe(bytes(audio))
                 except voice_mod.TranscriptionError as exc:
@@ -2317,6 +2521,12 @@ def create_app(
                             "text": text,
                         },
                     )
+                # Transcribing took seconds: an unlock that ended meanwhile
+                # (locked on background, revoked) must not still type.
+                if unlock is not None and not lock.book.valid(
+                    unlock, _unlock_key(lock, request.scope)
+                ):
+                    raise TerminalLocked("locked")
                 session.write(voice_mod.paste_bytes(text))
                 return {"text": text, "injected": True}
 

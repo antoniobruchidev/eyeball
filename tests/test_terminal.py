@@ -578,6 +578,15 @@ def test_ticket_redeems_once_and_only_once():
     assert book.redeem(ticket) is None
 
 
+def test_ticket_carries_its_holder():
+    book = terminal.TicketBook()
+    held = book.issue("session-a", holder="unlock-1")
+    loose = book.issue("session-a")
+    assert book.redeem_full(held) == ("session-a", "unlock-1")
+    assert book.redeem_full(held) is None
+    assert book.redeem_full(loose) == ("session-a", None)
+
+
 def test_ticket_expires():
     now = [1000.0]
     book = terminal.TicketBook(ttl=10.0, clock=lambda: now[0])

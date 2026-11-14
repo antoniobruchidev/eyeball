@@ -725,3 +725,12 @@ def test_only_the_owner_may_use_voice_today(role, allowed):
 ])
 def test_only_the_owner_may_hear_replies(role, allowed):
     assert remoteauth.may_hear_replies(role) is allowed
+
+
+def test_is_remote_means_let_in_from_off_the_machine():
+    role = remoteauth.ROLE_KEY
+    assert not remoteauth.is_remote({"client": ("10.0.0.2", 1)})  # no layer installed
+    assert remoteauth.is_remote({role: remoteauth.OWNER, "client": ("10.0.0.2", 1)})
+    # the layer stamps loopback clients as the owner too; they stay loopback
+    assert not remoteauth.is_remote({role: remoteauth.OWNER, "client": ("127.0.0.1", 1)})
+    assert not remoteauth.is_remote({role: remoteauth.OWNER, "client": ("::1", 1)})

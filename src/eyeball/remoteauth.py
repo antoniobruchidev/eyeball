@@ -169,6 +169,22 @@ def device_of(scope) -> dict | None:
     return scope.get(DEVICE_KEY)
 
 
+def _is_loopback_client(scope) -> bool:
+    client = scope.get("client")
+    return bool(client) and client[0] in ("127.0.0.1", "::1")
+
+
+def is_remote(scope) -> bool:
+    """True for a request this layer let in from off the machine.
+
+    Absent `ROLE_KEY` means no layer is installed (a loopback bind). The
+    layer also stamps loopback clients as the owner, so the role alone does
+    not say "remote": the client address, checked exactly as the layer
+    checks it, does.
+    """
+    return ROLE_KEY in scope and not _is_loopback_client(scope)
+
+
 def role_of(scope) -> str:
     """Who this request is. Absent means no lock is installed (a loopback
     bind) or the client is loopback — both of which are the owner."""
@@ -360,8 +376,7 @@ class RemoteAuthMiddleware:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        client = scope.get("client")
-        if client and client[0] in ("127.0.0.1", "::1"):
+        if _is_loopback_client(scope):
             scope[ROLE_KEY] = OWNER
             await self.app(scope, receive, send)
             return

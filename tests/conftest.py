@@ -66,3 +66,28 @@ def git_repo(tmp_path):
     _run_git(root, "commit", "-m", "init")
     (root / "untracked.py").write_text("y = 1\n")
     return root
+
+
+def _remote_cookies(token, device=None):
+    from eyeball import remoteauth
+
+    parts = [f"{remoteauth.COOKIE}={token}"]
+    if device:
+        parts.append(f"{remoteauth.DEVICE_COOKIE}={device}")
+    return {"cookie": "; ".join(parts)}
+
+
+def _admit(client, gate, token):
+    """Knock, then let the newest device in; returns its cookie headers and id."""
+    r = client.get("/api/tasks", headers=_remote_cookies(token))
+    secret = r.headers["x-eyeball-device"]
+    device = gate.list()[0]
+    gate.allow(device["id"], "Admitted")
+    return _remote_cookies(token, secret), device["id"]
+
+
+@pytest.fixture
+def admit():
+    """`admit(client, gate, token)`: a remote device let in through the
+    device gate, as `(cookie headers, device id)`."""
+    return _admit

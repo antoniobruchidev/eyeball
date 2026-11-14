@@ -1191,14 +1191,16 @@ class TicketBook:
     def __init__(self, ttl: float = TICKET_TTL_SECONDS, clock=time.monotonic):
         self.ttl = ttl
         self._clock = clock
-        self._issued: list[tuple[str, str, float]] = []
+        # (ticket, session id, expiry, holder): the holder is the terminal
+        # unlock token a remote ticket was issued under, None on loopback.
+        self._issued: list[tuple[str, str, float, str | None]] = []
 
     def _sweep(self) -> None:
         """Remove expired tickets. Called by both issue and redeem."""
         now = self._clock()
         self._issued = [row for row in self._issued if row[2] > now]
 
-    def issue(self, session_id: str) -> str:
+    def issue(self, session_id: str, holder: str | None = None) -> str:
         self._sweep()
         # The per-session bound stops one session's ticket churn from
         # invalidating another session's valid tickets: a flood can only ever
@@ -1226,17 +1228,22 @@ class TicketBook:
         if len(self._issued) >= MAX_OUTSTANDING_TICKETS:
             raise Conflict("Too many terminal tickets are outstanding.")
         ticket = secrets.token_urlsafe(32)
-        self._issued.append((ticket, session_id, self._clock() + self.ttl))
+        self._issued.append((ticket, session_id, self._clock() + self.ttl, holder))
         return ticket
 
-    def redeem(self, ticket: str) -> str | None:
+    def redeem_full(self, ticket: str) -> tuple[str, str | None] | None:
+        """Spend a ticket: `(session id, holder)`, or None if it is not live."""
         self._sweep()
         if not ticket:
             return None
-        for index, (candidate, session_id, _) in enumerate(self._issued):
+        for index, (candidate, session_id, _, holder) in enumerate(self._issued):
             # compare_digest over a dict lookup: the count is tiny and a
             # remote client controls this string.
             if secrets.compare_digest(candidate, ticket):
                 del self._issued[index]
-                return session_id
+                return session_id, holder
         return None
+
+    def redeem(self, ticket: str) -> str | None:
+        redeemed = self.redeem_full(ticket)
+        return None if redeemed is None else redeemed[0]

@@ -39,6 +39,7 @@ _TITLES = {
     "device": "Device waiting at {project}",
     "message": "Message from {project}",
     "file": "File from {project}",
+    "lockout": "Device locked out at {project}",
 }
 
 

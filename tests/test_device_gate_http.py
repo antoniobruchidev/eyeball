@@ -246,6 +246,12 @@ def test_forget_closes_websocket(eyeball_dir, gate):
     with TestClient(built, base_url="http://127.0.0.1:7317", headers=DASHBOARD) as client:
         secret = _allowed_secret(client, gate)
         headers = _cookies(device=secret)
+        # A remote device needs a terminal unlock before it can attach.
+        built.state.terminal_lock.password.set("correct horse")
+        token = client.post(
+            "/api/terminal/unlock", json={"password": "correct horse"}, headers=headers
+        ).json()["token"]
+        headers = {**headers, api.UNLOCK_HEADER: token}
         session_id = client.post("/api/terminal/sessions", headers=headers).json()["id"]
         ticket = client.post(
             f"/api/terminal/sessions/{session_id}/ticket", headers=headers

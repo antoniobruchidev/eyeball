@@ -1,0 +1,434 @@
+"""The remote terminal lock: unlock routes and the gate on terminal routes."""
+
+import logging
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from eyeball import api, config, remoteauth, store, termlock
+from eyeball.devices import DeviceGate
+from voice_fakes import FakeTranscriber
+
+DASHBOARD = {api.DASHBOARD_HEADER: "1"}
+OWNER_TOK = "owner-tok"
+TESTER_TOK = "tester-tok"
+PASSWORD = "correct horse"
+HOST = "localhost:7317"
+NO_PASSWORD = (
+    "Set a terminal password on the host with `eyeball terminal-password` "
+    "to use the terminal remotely."
+)
+LOCKED = {"detail": "the terminal is locked", "locked": True}
+LOCKED_OUT = {
+    "detail": "this device is locked out of the terminal; clear it from another "
+    "unlocked device or on the host",
+    "locked_out": True,
+}
+
+
+class FakePusher:
+    def __init__(self):
+        self.kinds = []
+
+    def notify(self, kind):
+        self.kinds.append(kind)
+
+
+@pytest.fixture
+def eyeball_dir(tmp_path):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    return d
+
+
+@pytest.fixture
+def gate(eyeball_dir):
+    return DeviceGate(config.db_path(eyeball_dir))
+
+
+@pytest.fixture
+def lock(tmp_path):
+    built = termlock.TerminalLock(tmp_path / "cfg", "srv")
+    built.password.set(PASSWORD)
+    return built
+
+
+@pytest.fixture
+def pusher():
+    return FakePusher()
+
+
+@pytest.fixture
+def transcriber():
+    return FakeTranscriber(text="run the tests")
+
+
+def _build(eyeball_dir, lock, transcriber=None, pusher=None, **kw):
+    app = api.create_app(
+        eyeball_dir, terminal=True, terminal_lock=lock,
+        transcriber=transcriber or FakeTranscriber(),
+        push_sender=pusher or FakePusher(), **kw,
+    )
+    app.state.terminals.argv = ["/bin/sh"]
+    return app
+
+
+@pytest.fixture
+def app(eyeball_dir, gate, lock, transcriber, pusher):
+    return _build(
+        eyeball_dir, lock, transcriber, pusher,
+        remote_token=OWNER_TOK, tester_token=TESTER_TOK, devices=gate,
+    )
+
+
+def _with_host(client):
+    """TestClient sends `Host: testserver` on websocket handshakes; the
+    terminal's Host guard refuses it. Send the host a browser would."""
+    original = client.websocket_connect
+
+    def connect(url, *args, **kwargs):
+        headers = {"host": HOST, **(kwargs.pop("headers", None) or {})}
+        return original(url, *args, headers=headers, **kwargs)
+
+    client.websocket_connect = connect
+    return client
+
+
+@pytest.fixture
+def client(app):
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD,
+                    follow_redirects=False) as started:
+        yield _with_host(started)
+
+
+def _unlock(client, device, password=PASSWORD):
+    return client.post("/api/terminal/unlock", json={"password": password}, headers=device)
+
+
+def _unlocked(client, device) -> dict:
+    """The device's headers plus a fresh unlock token."""
+    r = _unlock(client, device)
+    assert r.status_code == 200, r.text
+    return {**device, api.UNLOCK_HEADER: r.json()["token"]}
+
+
+def _new_session(client, headers) -> str:
+    r = client.post("/api/terminal/sessions", headers=headers)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _read_until(socket, needle: bytes, tries: int = 200) -> bytes:
+    seen = bytearray()
+    for _ in range(tries):
+        message = socket.receive()
+        if message.get("bytes"):
+            seen += message["bytes"]
+            if needle in seen:
+                return bytes(seen)
+    raise AssertionError(f"never saw {needle!r}; saw {bytes(seen)!r}")
+
+
+def _close_code(socket, tries: int = 200) -> int:
+    for _ in range(tries):
+        message = socket.receive()
+        if message["type"] == "websocket.close":
+            return message["code"]
+    raise AssertionError("the socket never closed")
+
+
+# -- loopback -----------------------------------------------------------------
+
+
+def test_loopback_needs_no_unlock(eyeball_dir, lock):
+    app = _build(eyeball_dir, lock)
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD) as c:
+        _with_host(c)
+        assert _unlock(c, {}).json() == {"token": None, "expires_in": None}
+        session_id = _new_session(c, {})
+        ticket = c.post(f"/api/terminal/sessions/{session_id}/ticket").json()["ticket"]
+        with c.websocket_connect(f"/api/terminal/ws?ticket={ticket}") as socket:
+            socket.send_bytes(b"echo loop-ok\n")
+            _read_until(socket, b"loop-ok")
+        assert c.delete(f"/api/terminal/sessions/{session_id}").status_code == 200
+        assert c.get("/api/config").json()["terminal_lock"] == "none"
+
+
+def test_a_loopback_client_of_a_remote_server_needs_no_unlock(app, lock):
+    """The auth layer marks loopback clients as the owner too; they are
+    still loopback, and the lock never applies to them."""
+    lock.password.clear()  # not even "no password" applies
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD,
+                    client=("127.0.0.1", 1)) as c:
+        session_id = _new_session(c, {})
+        assert c.post(f"/api/terminal/sessions/{session_id}/ticket").status_code == 200
+        assert c.get("/api/config").json()["terminal_lock"] == "none"
+        assert _unlock(c, {}).json() == {"token": None, "expires_in": None}
+
+
+# -- the gate -----------------------------------------------------------------
+
+
+def test_remote_ticket_without_unlock_is_locked(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    session_id = _new_session(client, _unlocked(client, owner))
+    r = client.post(f"/api/terminal/sessions/{session_id}/ticket", headers=owner)
+    assert r.status_code == 403 and r.json() == LOCKED
+    r = client.post(f"/api/terminal/sessions/{session_id}/ticket",
+                    headers={**owner, api.UNLOCK_HEADER: "made-up"})
+    assert r.status_code == 403 and r.json() == LOCKED
+
+
+def test_unlock_then_ticket_and_attach_work(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    r = _unlock(client, owner)
+    assert r.status_code == 200
+    body = r.json()
+    assert isinstance(body["token"], str) and body["token"]
+    assert body["expires_in"] == 600
+    headers = {**owner, api.UNLOCK_HEADER: body["token"]}
+    session_id = _new_session(client, headers)
+
+    touched = []
+    real_touch = lock.book.touch
+    lock.book.touch = lambda token: (touched.append(token), real_touch(token))
+    r = client.post(f"/api/terminal/sessions/{session_id}/ticket", headers=headers)
+    assert r.status_code == 200
+    assert touched == [body["token"]]  # a ticket is activity
+    ticket = r.json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner) as socket:
+        socket.send_bytes(b"echo remote-ok\n")
+        _read_until(socket, b"remote-ok")
+    assert len(touched) >= 2 and set(touched) == {body["token"]}  # so is input
+
+
+def test_a_ticket_dies_with_its_unlock(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket",
+                         headers=headers).json()["ticket"]
+    lock.book.revoke(headers[api.UNLOCK_HEADER])
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner):
+            pass
+
+
+def test_a_loopback_ticket_does_not_open_a_remote_socket(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    session_id = _new_session(client, _unlocked(client, owner))
+    ticket = client.app.state.tickets.issue(session_id)  # no holder: loopback's
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner):
+            pass
+
+
+def test_voice_requires_unlock(client, gate, lock, transcriber, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    written = []
+    client.app.state.terminals.get(session_id).write = written.append
+    url = f"/api/terminal/sessions/{session_id}/voice"
+
+    r = client.post(url, content=b"audio", headers=owner)
+    assert r.status_code == 403 and r.json() == LOCKED
+    assert written == [] and transcriber.clips == []
+
+    touched = []
+    real_touch = lock.book.touch
+    lock.book.touch = lambda token: (touched.append(token), real_touch(token))
+    r = client.post(url, content=b"audio", headers=headers)
+    assert r.status_code == 200 and r.json()["injected"] is True
+    assert written == [b"\x1b[200~run the tests\x1b[201~\r"]
+    assert touched == [headers[api.UNLOCK_HEADER]]
+
+
+def test_voice_revoked_while_transcribing_writes_nothing(
+    client, gate, lock, transcriber, admit
+):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    written = []
+    client.app.state.terminals.get(session_id).write = written.append
+
+    async def lock_it():
+        lock.book.revoke(headers[api.UNLOCK_HEADER])
+
+    transcriber.during = lock_it
+    r = client.post(f"/api/terminal/sessions/{session_id}/voice", content=b"a", headers=headers)
+    assert r.status_code == 403 and r.json() == LOCKED
+    assert written == []
+
+
+def test_create_and_close_session_require_unlock(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    r = client.post("/api/terminal/sessions", headers=owner)
+    assert r.status_code == 403 and r.json() == LOCKED
+    assert client.app.state.terminals.list() == []
+
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    r = client.delete(f"/api/terminal/sessions/{session_id}", headers=owner)
+    assert r.status_code == 403 and r.json() == LOCKED
+    assert client.app.state.terminals.get(session_id) is not None
+    assert client.delete(f"/api/terminal/sessions/{session_id}",
+                         headers=headers).status_code == 200
+
+
+def test_list_sessions_and_replies_stay_open(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    session_id = _new_session(client, _unlocked(client, owner))
+    reply = client.app.state.terminals.get(session_id).add_reply("done")
+    r = client.get("/api/terminal/sessions", headers=owner)
+    assert r.status_code == 200 and [s["id"] for s in r.json()["sessions"]] == [session_id]
+    r = client.get(f"/api/terminal/sessions/{session_id}/replies/{reply['id']}", headers=owner)
+    assert r.status_code == 200 and r.json()["id"] == reply["id"]
+
+
+# -- unlocking ----------------------------------------------------------------
+
+
+def test_wrong_password_counts_down_then_423(client, gate, lock, pusher, admit, caplog):
+    owner, device_id = admit(client, gate, OWNER_TOK)
+    earlier = _unlocked(client, owner)
+    session_id = _new_session(client, earlier)
+    caplog.set_level(logging.WARNING, logger="eyeball")
+    for remaining in (4, 3, 2, 1, 0):
+        r = _unlock(client, owner, "wrong password!")
+        assert r.status_code == 403  # never 401: the app reads that as a bad token
+        assert r.json() == {"detail": "wrong password", "remaining": remaining}
+    assert "Admitted" in caplog.text
+    r = _unlock(client, owner)
+    assert r.status_code == 423 and r.json() == LOCKED_OUT
+    assert lock.ledger.is_locked_out(lock.key(device_id))
+    assert pusher.kinds.count("lockout") == 1  # ("device" is the admit knocking)
+    # the lockout revoked the token the device already held
+    r = client.post(f"/api/terminal/sessions/{session_id}/ticket", headers=earlier)
+    assert r.status_code == 403 and r.json() == LOCKED
+
+
+def test_a_lockout_does_not_buzz_with_buzz_off(client, gate, pusher, admit, eyeball_dir):
+    config.save(eyeball_dir, {"buzz": False})
+    owner, _ = admit(client, gate, OWNER_TOK)
+    for _ in range(termlock.PER_DEVICE_LIMIT):
+        _unlock(client, owner, "wrong password!")
+    assert "lockout" not in pusher.kinds
+
+
+def test_a_right_password_resets_the_count(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    for _ in range(3):
+        _unlock(client, owner, "wrong password!")
+    assert _unlock(client, owner).status_code == 200
+    assert _unlock(client, owner, "wrong password!").json()["remaining"] == 4
+
+
+def test_global_block_429_even_with_correct_password(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    for i in range(termlock.GLOBAL_LIMIT + 1):
+        lock.ledger.record_failure(f"elsewhere:{i}")
+    r = _unlock(client, owner)
+    assert r.status_code == 429
+    assert r.json() == {"detail": "too many wrong passwords; try again later"}
+
+
+def test_no_password_message_is_exact(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    lock.password.clear()
+    expected = {"detail": NO_PASSWORD, "no_password": True}
+    r = _unlock(client, owner)
+    assert r.status_code == 403 and r.json() == expected
+    r = client.post("/api/terminal/sessions", headers=headers)
+    assert r.status_code == 403 and r.json() == expected
+
+
+def test_lock_revokes_only_that_token(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    first = _unlocked(client, owner)
+    second = _unlocked(client, owner)
+    session_id = _new_session(client, first)
+    r = client.post("/api/terminal/lock", headers=first)
+    assert r.status_code == 204
+    ticket = f"/api/terminal/sessions/{session_id}/ticket"
+    assert client.post(ticket, headers=first).json() == LOCKED
+    assert client.post(ticket, headers=second).status_code == 200
+    assert client.post("/api/terminal/lock", headers=owner).status_code == 204
+
+
+def test_token_from_device_a_rejected_for_device_b(client, gate, admit):
+    a, _ = admit(client, gate, OWNER_TOK)
+    b, _ = admit(client, gate, OWNER_TOK)
+    a_unlocked = _unlocked(client, a)
+    r = client.post("/api/terminal/sessions",
+                    headers={**b, api.UNLOCK_HEADER: a_unlocked[api.UNLOCK_HEADER]})
+    assert r.status_code == 403 and r.json() == LOCKED
+
+
+def test_revoke_closes_open_socket(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket",
+                         headers=headers).json()["ticket"]
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner) as socket:
+        socket.send_bytes(b"echo before-lock\n")
+        _read_until(socket, b"before-lock")
+        lock.book.revoke(headers[api.UNLOCK_HEADER])  # from this, a foreign thread
+        assert _close_code(socket) == api.TERMINAL_LOCKED_CODE == 4002
+    session = client.app.state.terminals.get(session_id)
+    assert session is not None and session.exit_status is None  # the shell lives on
+
+
+def test_config_reports_terminal_lock(client, gate, lock, admit, eyeball_dir):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    assert client.get("/api/config", headers=owner).json()["terminal_lock"] == "required"
+    lock.password.clear()
+    assert client.get("/api/config", headers=owner).json()["terminal_lock"] == "no_password"
+    with TestClient(api.create_app(eyeball_dir, remote_token=OWNER_TOK)) as plain:
+        plain.cookies.set(remoteauth.COOKIE, OWNER_TOK)
+        assert plain.get("/api/config").json()["terminal_lock"] == "none"
+
+
+def test_tester_still_refused_entirely(eyeball_dir, lock):
+    app = _build(eyeball_dir, lock, remote_token=OWNER_TOK, tester_token=TESTER_TOK)
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD) as c:
+        c.cookies.set(remoteauth.COOKIE, TESTER_TOK)
+        for path in ("/api/terminal/unlock", "/api/terminal/lock"):
+            r = c.post(path, json={"password": PASSWORD})
+            assert r.status_code == 403
+            assert r.text == remoteauth.TESTER_REFUSAL.decode()
+        assert c.get("/api/config").json()["terminal_lock"] == "none"
+
+
+def test_unlock_needs_the_dashboard_header(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    client.headers.pop(api.DASHBOARD_HEADER)
+    assert _unlock(client, owner).status_code == 403
+    assert client.post("/api/terminal/lock", headers=owner).status_code == 403
+
+
+# -- the sweep ----------------------------------------------------------------
+
+
+def test_the_sweep_survives_a_failure(eyeball_dir, lock, monkeypatch, caplog):
+    monkeypatch.setattr(api, "UNLOCK_SWEEP_SECONDS", 0.01)
+    calls = []
+
+    def sweep():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+
+    lock.book.sweep = sweep
+    with TestClient(_build(eyeball_dir, lock)):
+        deadline = time.monotonic() + 5
+        while len(calls) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert len(calls) >= 3
+    assert "boom" in caplog.text

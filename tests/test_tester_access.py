@@ -77,6 +77,8 @@ TESTER_REFUSED = {
     ("GET", "/api/terminal/sessions"),
     ("DELETE", "/api/terminal/sessions/{session_id}"),
     ("POST", "/api/terminal/sessions/{session_id}/ticket"),
+    ("POST", "/api/terminal/unlock"),
+    ("POST", "/api/terminal/lock"),
     ("WS", "/api/terminal/ws"),
     ("DELETE", "/api/room"),
 }
