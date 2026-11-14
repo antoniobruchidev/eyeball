@@ -2626,6 +2626,8 @@ def create_app(
             # suspended, or another program in front) that runs the sentence
             # as a command, so only Claude in the foreground may receive it.
             not_claude = "Claude is not the program in front in that terminal; nothing was sent"
+            # Both refusals carry reason "not_foreground" so a client can tell
+            # them from the other 409s (session ended) without matching copy.
 
             def _claude_in_front(session) -> bool:
                 return terminal_mod.foreground_agent(session) == "claude"
@@ -2650,7 +2652,10 @@ def create_app(
                         raise NotFound(f"no terminal session {session_id!r}")
                     raise Conflict("that terminal session has ended")
                 if not _claude_in_front(terminals.get(session_id)):
-                    raise Conflict(not_claude)
+                    return JSONResponse(
+                        status_code=409,
+                        content={"detail": not_claude, "reason": "not_foreground"},
+                    )
                 too_large = JSONResponse(
                     status_code=413,
                     content={"detail": "that recording is over 10 MB; keep clips under about 5 minutes"},
@@ -2697,7 +2702,11 @@ def create_app(
                 if not _claude_in_front(session):
                     return JSONResponse(
                         status_code=409,
-                        content={"detail": not_claude, "text": text},
+                        content={
+                            "detail": not_claude,
+                            "reason": "not_foreground",
+                            "text": text,
+                        },
                     )
                 session.write(voice_mod.paste_bytes(text))
                 return {"text": text, "injected": True}

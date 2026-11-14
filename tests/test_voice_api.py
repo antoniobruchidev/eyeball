@@ -212,7 +212,7 @@ def test_voice_refused_when_claude_not_in_front(eyeball_dir, monkeypatch):
         session_id, written = _open_session(client)
         r = _voice(client, session_id)
     assert r.status_code == 409
-    assert r.json()["detail"] == REFUSAL
+    assert r.json() == {"detail": REFUSAL, "reason": "not_foreground"}
     assert fake.clips == []  # refused before any transcription
     assert written == []
 
@@ -231,6 +231,10 @@ def test_voice_refuses_when_claude_leaves_foreground_during_transcription(
         session_id, written = _open_session(client)
         r = _voice(client, session_id)
     assert r.status_code == 409
-    assert r.json() == {"detail": REFUSAL, "text": "run the tests"}
+    assert r.json() == {
+        "detail": REFUSAL,
+        "reason": "not_foreground",
+        "text": "run the tests",
+    }
     assert fake.clips == [b"audio"]
     assert written == []

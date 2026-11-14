@@ -102,8 +102,11 @@ a session, carries two fields about what is in front:
 [Voice input](voice-input.md) uses the first. It is refused with 409
 ("Claude is not the program in front in that terminal; nothing was sent")
 unless Claude is the foreground program. The check runs before the clip is
-read and again after transcription. In the second case the 409 also
-carries the transcript as `text`, so nothing the person said is lost.
+read and again after transcription. Both refusals carry
+`"reason": "not_foreground"`, so a client can tell them from the other 409s
+(a session that ended) without matching the message. In the second case the
+409 also carries the transcript as `text`, so nothing the person said is
+lost.
 
 ## When sessions end
 
