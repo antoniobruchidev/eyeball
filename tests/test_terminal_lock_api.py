@@ -385,6 +385,36 @@ def test_revoke_closes_open_socket(client, gate, lock, admit):
     assert session is not None and session.exit_status is None  # the shell lives on
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.mark.parametrize("how", ["idle", "password_changed"])
+def test_a_dead_unlock_cannot_type_before_the_sweep(client, gate, lock, admit, how):
+    clock = FakeClock()
+    lock.book = termlock.UnlockBook(lock.password, clock=clock)
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    ticket = client.post(f"/api/terminal/sessions/{session_id}/ticket",
+                         headers=headers).json()["ticket"]
+    session = client.app.state.terminals.get(session_id)
+    with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner) as socket:
+        written = []
+        session.write = written.append
+        if how == "idle":
+            clock.now += termlock.IDLE_SECONDS + 1
+        else:
+            lock.password.set("another password")  # as from another process
+        socket.send_bytes(b"echo too-late\n")
+        assert _close_code(socket) == api.TERMINAL_LOCKED_CODE
+    assert written == []
+
+
 def test_config_reports_terminal_lock(client, gate, lock, admit, eyeball_dir):
     owner, _ = admit(client, gate, OWNER_TOK)
     assert client.get("/api/config", headers=owner).json()["terminal_lock"] == "required"

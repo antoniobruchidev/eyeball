@@ -2232,8 +2232,21 @@ def create_app(
                         if watcher.done():
                             break
                         continue
+                    if socket_closed or locking:
+                        # Closing, for whatever reason: nothing more is typed.
+                        if watcher.done():
+                            break
+                        continue
                     if holder is not None and (message.get("bytes") or message.get("text")):
-                        lock.book.touch(holder)  # input is terminal activity
+                        # Input is terminal activity, and only a live unlock
+                        # may type: checked before every write, because an
+                        # idle-expired or stale token is otherwise only
+                        # dropped at the next sweep. The device binding was
+                        # checked at attach.
+                        if not lock.book.touch(holder):
+                            lock.book.revoke(holder)  # fires the closers, ours too
+                            close_locked_soon()  # in case it had already gone
+                            continue
                     if message.get("bytes"):
                         session.note_owner_input()
                         session.write(message["bytes"])

@@ -311,15 +311,22 @@ class UnlockBook:
         self._fire(closers)
         return ok
 
-    def touch(self, token: str) -> None:
+    def touch(self, token: str) -> bool:
+        """Mark activity; True when the token is live (and now refreshed).
+
+        Not bound to a device: callers that need that use `valid`.
+        """
+        stamp = self._password.stamp()
         with self._lock:
             entry = self._tokens.get(token)
             if entry is None:
-                return
+                return False
             now = self._clock()
             # An idle-expired or stale token stays dead; only `valid`/`sweep` drop it.
-            if self._is_live(entry, self._password.stamp(), now):
-                entry.last = now
+            if not self._is_live(entry, stamp, now):
+                return False
+            entry.last = now
+            return True
 
     def revoke(self, token: str) -> None:
         closers: list[Callable[[], None]] = []
