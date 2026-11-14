@@ -11,6 +11,8 @@ import re
 
 from markdown_it import MarkdownIt
 
+from eyeball import speechlang
+
 # Raw HTML stays literal text (see mdrender.py for why it is turned off
 # explicitly rather than trusted to a preset); tables are a GFM extension.
 _MD = MarkdownIt("commonmark", {"html": False}).enable("table")
@@ -146,4 +148,4 @@ def segments(markdown: str) -> list[dict]:
             flush()
         i += 1
     flush()
-    return out
+    return speechlang.tag(out)

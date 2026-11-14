@@ -32,7 +32,7 @@ def test_a_table_without_leading_pipes_is_still_a_table():
 
 def test_inline_code_is_read_with_separators_as_spaces():
     assert replies.segments("Call `load_server` and `run-all` now.") == [
-        {"kind": "speak", "text": "Call load server and run all now."}
+        {"kind": "speak", "text": "Call load server and run all now.", "language": "en"}
     ]
 
 
@@ -44,7 +44,7 @@ def test_a_path_is_read_as_its_file_name():
 
 def test_links_keep_their_text_and_formatting_is_dropped():
     assert replies.segments("See **the [docs](https://x.y/z)** _now_.") == [
-        {"kind": "speak", "text": "See the docs now."}
+        {"kind": "speak", "text": "See the docs now.", "language": "en"}
     ]
 
 
@@ -87,7 +87,7 @@ def test_html_tags_are_dropped_and_comparisons_kept():
 
 def test_known_html_tags_with_attributes_are_dropped():
     md = 'Hello <b>world</b> and <span class="x">this</span>.<br/>'
-    assert replies.segments(md) == [{"kind": "speak", "text": "Hello world and this."}]
+    assert replies.segments(md) == [{"kind": "speak", "text": "Hello world and this.", "language": "en"}]
 
 
 @pytest.mark.parametrize("md", [
@@ -135,7 +135,9 @@ def test_one_enormous_sentence_hard_splits_at_a_space():
     ("See https://x.y/z/index.html for it.", "See https://x.y/z/index.html for it."),
 ])
 def test_absolute_and_home_paths_are_read_as_their_file_name(text, spoken):
-    assert replies.segments(text) == [{"kind": "speak", "text": spoken}]
+    got = replies.segments(text)
+    assert [{k: v for k, v in s.items() if k != "language"} for s in got] == [
+        {"kind": "speak", "text": spoken}]
 
 
 def test_a_pathological_path_run_segments_quickly():
@@ -151,3 +153,10 @@ def test_odd_line_separators_do_not_shift_table_lines(sep):
     segs = replies.segments(md)
     table = [s for s in segs if s["kind"] == "table"][0]
     assert table["text"] == "| a | b |\n|---|---|\n| 1 | 2 |"
+
+
+def test_segments_tag_speak_language():
+    md = "Ho aggiornato il file e adesso i test passano tutti.\n\n```python\nx = 1\n```"
+    segs = replies.segments(md)
+    assert segs[0]["language"] == "it"
+    assert segs[1]["lang"] == "python" and "language" not in segs[1]
