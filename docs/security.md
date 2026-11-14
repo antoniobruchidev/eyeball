@@ -12,6 +12,9 @@ claim. Back to the [README](../README.md).
 - [What it does not claim](#what-it-does-not-claim)
   - [An agent with a shell](#an-agent-with-a-shell)
   - [Starting a service is your click](#starting-a-service-is-your-click)
+- [The terminal lock](#the-terminal-lock)
+  - [What it protects against](#what-it-protects-against)
+  - [What it does not](#what-it-does-not)
 - [The screener](#the-screener)
   - [The screener tops out at screened](#the-screener-tops-out-at-screened)
   - [Its browser can reach the dashboard](#its-browser-can-reach-the-dashboard)
@@ -56,6 +59,25 @@ you trust an agent-touched file that executes), but the click is yours. So
 the panel shows the exact command next to the button instead of hiding it
 behind a label. Read it before you press it, the way you would read a PR
 that touches CI.
+
+## The terminal lock
+
+### What it protects against
+
+The [terminal lock](terminal.md#the-remote-lock) is a second password for
+remote devices. It protects against a lost or stolen approved device, and
+against a stolen login cookie or token. Either one alone no longer gets a
+shell.
+
+### What it does not
+
+- It does not stop a local agent with a shell. That case is above, and
+  nothing here changes it.
+- It does not cover loopback. A tunnel or reverse proxy that connects from
+  localhost makes every visitor loopback, so it bypasses both the token and
+  the terminal lock. Use a tunnel that connects from its own address.
+- It does not lock the rest of the remote dashboard, such as Start or
+  Files.
 
 ## The screener
 

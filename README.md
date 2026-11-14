@@ -141,6 +141,7 @@ You don't run these yourself. Your agent or its hooks call them.
 | `eyeball reply` | The Stop hook, for [spoken replies](docs/phone-and-claude.md#spoken-replies) |
 | `eyeball notify` | The Notification hook, for [permission buzzes](docs/phone-and-claude.md#phone-buzzes) |
 | `eyeball handoffs` | The hook that delivers [interactive command](docs/interactive-commands.md) results |
+| `eyeball terminal-password` | Sets or clears the [terminal password](docs/terminal.md#the-remote-lock) remote devices need |
 | `eyeball command-done` | Old PostToolUse hooks. It does nothing. |
 
 ### Common serve invocations
@@ -189,7 +190,8 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 
 ### The terminal
 
-- [The terminal](docs/terminal.md): a real shell in the dashboard
+- [The terminal](docs/terminal.md): a real shell in the dashboard, locked
+  behind a separate password on remote devices
 - [Interactive commands](docs/interactive-commands.md): commands Claude
   hands to you to run
 - [Voice input](docs/voice-input.md): talk to Claude through the terminal

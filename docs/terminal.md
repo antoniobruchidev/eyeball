@@ -18,6 +18,11 @@ only. Back to the [README](../README.md).
   - [Idle and exited sessions](#idle-and-exited-sessions)
   - [When serve stops](#when-serve-stops)
   - [What is not cleaned up](#what-is-not-cleaned-up)
+- [The remote lock](#the-remote-lock)
+  - [Setting the password](#setting-the-password)
+  - [What is gated](#what-is-gated)
+  - [How long an unlock lasts](#how-long-an-unlock-lasts)
+  - [Wrong passwords](#wrong-passwords)
 - [Logs and safety](#logs-and-safety)
   - [Session logs](#session-logs)
   - [Why it is a flag](#why-it-is-a-flag)
@@ -115,6 +120,74 @@ puts each background job in its own process group.
 - A process that deliberately left the session (`setsid`, `nohup`
   patterns, a daemon that daemonizes properly) is no longer part of it, and
   eyeball doesn't chase it.
+
+## The remote lock
+
+A device that reaches the dashboard over the network starts with the
+terminal locked. It opens only after the terminal password, a second
+secret on top of the login token and the Allow. Requests from this machine
+never ask. The phone side is in [Mobile app](mobile-app.md#unlocking-the-terminal).
+The threat model is in [Security](security.md#the-terminal-lock).
+
+### Setting the password
+
+```bash
+eyeball terminal-password          # asks twice, input hidden
+eyeball terminal-password --clear  # removes it
+```
+
+- It is set from the command line only. No dashboard route can set,
+  change, clear or read it.
+- There is one password per user, shared by every repo's server. The hash
+  (scrypt, never the password) is in `terminal_password` in
+  `$XDG_CONFIG_HOME/eyeball`, which is `~/.config/eyeball` by default,
+  mode 0600.
+- It must be at least 8 characters.
+- A change or a clear takes effect without a restart and ends every unlock.
+- With no password set, remote devices are refused the terminal. They are
+  not let in.
+- `serve` prints a startup line saying whether a password is set.
+
+### What is gated
+
+For a remote device, these need an unlock:
+
+- creating a session, closing one, and attaching to one
+- [voice input](voice-input.md)
+- Connect phone, Allow on a pending device, and Rotate
+
+The last three are gated only on servers started with `--terminal`, since
+they would otherwise let a locked-out device pair a new device and get more
+tries.
+
+These are not gated: the session list, spoken replies, Forget and Deny.
+Forget and Deny only remove access.
+
+### How long an unlock lasts
+
+An unlock ends after:
+
+- 10 minutes without terminal activity
+- a page reload, or the page hidden for 30 seconds, in the browser
+- the app going to the background, on the phone
+- Forget or Rotate of that device
+- a password change or clear
+- a `serve` restart
+
+A session whose unlock ends keeps running. Its window shows Locked and the
+unlock prompt, not "session ended".
+
+### Wrong passwords
+
+- 5 wrong passwords lock a device out. The lockout is cleared from this
+  machine, or from another device that is unlocked. A device cannot clear
+  its own.
+- More than 20 wrong passwords in an hour, across the whole host, refuse
+  every remote unlock for the rest of that hour.
+- The counters survive restarts and are shared by every repo's server on
+  the host.
+- If the counter file is corrupt, every remote unlock is refused until you
+  delete it.
 
 ## Logs and safety
 

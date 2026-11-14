@@ -26,6 +26,7 @@ than the machine it runs on. Back to the [README](../README.md).
   - [Plain HTTP](#plain-http)
   - [The guard header](#the-guard-header)
   - [With the terminal on](#with-the-terminal-on)
+  - [The terminal password](#the-terminal-password)
 
 ## Binding
 
@@ -155,7 +156,9 @@ must also be approved. The first time a device shows a good token, it waits
 on a "Waiting for the owner" page, and the Devices panel on the dashboard
 lists it as pending (with a push to your phone if
 [Buzz](phone-and-claude.md#turning-buzzes-off) is on). Name it and choose
-**Allow**, or **Deny** to keep it out.
+**Allow**, or **Deny** to keep it out. On a server started with
+`--terminal`, Allow from a remote device needs the
+[terminal unlock](terminal.md#what-is-gated). Deny does not.
 
 A device that returns after ten minutes of silence is mentioned in the
 panel.
@@ -163,7 +166,7 @@ panel.
 ### Forget and rotate
 
 - **Forget** removes a device and cuts any stream it has open. It must be
-  approved again to return.
+  approved again to return. It also ends that device's terminal unlock.
 - **Rotate** makes a new token of one kind (owner, tester or probe), shows
   it once, and forgets that kind's other devices. Everyone else on the old
   token is signed out. The device you rotated from stays signed in.
@@ -210,3 +213,11 @@ not just a review queue. Two things follow:
 - Never point `tailscale funnel` at this port. `tailscale serve` keeps
   traffic inside the tailnet; `funnel` puts it on the public internet with
   the token as the only lock left.
+
+### The terminal password
+
+With `--terminal` on, a remote device also needs the
+[terminal password](terminal.md#the-remote-lock) before it can use the
+shell, voice, Connect phone, Allow or Rotate. Without one set, those are
+refused to every remote device. Set it with `eyeball terminal-password`.
+Loopback is never asked.

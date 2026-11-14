@@ -20,6 +20,7 @@ For voice messages to Claude, spoken replies and push notifications, see
   - [Repo tabs](#repo-tabs)
   - [Tablets](#tablets)
   - [The tester token](#the-tester-token)
+- [Unlocking the terminal](#unlocking-the-terminal)
 - [Building and updating](#building-and-updating)
   - [Over-the-air updates](#over-the-air-updates)
   - [New builds](#new-builds)
@@ -97,6 +98,25 @@ Tablet support needs a new EAS build (`supportsTablet`,
 The [tester token](sharing.md#the-tester-token) works in the app too, with
 a *tester* pill in the header.
 
+## Unlocking the terminal
+
+Voice messages go into a terminal session, so on a server with a
+[terminal password](terminal.md#setting-the-password) the app asks for it
+before it records. The app has no terminal view of its own.
+
+- The phone asks for a fingerprint, face or the phone's passcode first.
+  The password field works only after that succeeds.
+- A phone with no screen lock cannot unlock. The app asks you to set one.
+- **Remember on this phone** keeps the password in the phone's secure
+  store, readable only after a biometric check. Unticking it deletes it.
+  If the host's password has changed, the app drops the saved one and
+  shows the field.
+- One unlock covers every server on the same host.
+- The app locks when it goes to the background.
+
+This needs a new EAS build, because it adds a native module
+(`expo-local-authentication`). An over-the-air update can't deliver it.
+
 ## Building and updating
 
 ### Over-the-air updates
@@ -121,8 +141,9 @@ npx eas-cli@latest build --profile preview
 ```
 
 Features that need a native build: tablet support, spoken replies
-(`expo-speech`, `expo-clipboard`) and push notifications
-(`expo-notifications`). See [Phone and Claude](phone-and-claude.md).
+(`expo-speech`, `expo-clipboard`), push notifications
+(`expo-notifications`) and the terminal unlock
+(`expo-local-authentication`). See [Phone and Claude](phone-and-claude.md).
 
 ### Development
 
