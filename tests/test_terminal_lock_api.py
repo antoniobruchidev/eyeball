@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from eyeball import api, config, remoteauth, store, termlock
+from eyeball import terminal as terminal_mod
 from eyeball.devices import DeviceGate
 from voice_fakes import FakeTranscriber
 
@@ -226,7 +227,8 @@ def test_a_loopback_ticket_does_not_open_a_remote_socket(client, gate, admit):
             pass
 
 
-def test_voice_requires_unlock(client, gate, lock, transcriber, admit):
+def test_voice_requires_unlock(client, gate, lock, transcriber, admit, monkeypatch):
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: "claude")
     owner, _ = admit(client, gate, OWNER_TOK)
     headers = _unlocked(client, owner)
     session_id = _new_session(client, headers)
@@ -248,8 +250,9 @@ def test_voice_requires_unlock(client, gate, lock, transcriber, admit):
 
 
 def test_voice_revoked_while_transcribing_writes_nothing(
-    client, gate, lock, transcriber, admit
+    client, gate, lock, transcriber, admit, monkeypatch
 ):
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: "claude")
     owner, _ = admit(client, gate, OWNER_TOK)
     headers = _unlocked(client, owner)
     session_id = _new_session(client, headers)

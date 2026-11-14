@@ -607,3 +607,12 @@ def test_attaching_to_an_exited_kept_session_replays_then_sends_the_exit_frame(c
                 exit_frame = json.loads(message["text"])
         assert b"kept-output" in seen
         assert exit_frame == {"exit": {"status": 3}}
+
+
+def test_list_reports_foreground_and_prompt(client):
+    opened = client.post("/api/terminal/sessions").json()
+    assert opened["foreground_agent"] is None
+    assert isinstance(opened["at_prompt"], bool)
+    row = client.get("/api/terminal/sessions").json()["sessions"][0]
+    assert row["foreground_agent"] is None  # the fixture runs /bin/sh
+    assert isinstance(row["at_prompt"], bool)

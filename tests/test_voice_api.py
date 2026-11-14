@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from eyeball import api, config, remoteauth, store, voice
+from eyeball import terminal as terminal_mod
 from voice_fakes import FakeTranscriber
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
@@ -14,6 +15,16 @@ def eyeball_dir(tmp_path):
     d.mkdir()
     store.init_db(config.db_path(d))
     return d
+
+
+REFUSAL = "Claude is not the program in front in that terminal; nothing was sent"
+
+
+@pytest.fixture(autouse=True)
+def claude_in_front(monkeypatch):
+    # The fixture shells are /bin/sh; voice only reaches Claude in front,
+    # so the happy paths pretend it is. Refusal tests override this.
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: "claude")
 
 
 def _app(eyeball_dir, transcriber, terminal=True, **tokens):
@@ -192,3 +203,34 @@ def test_config_and_endpoint_agree_with_may_use_voice(eyeball_dir, monkeypatch):
         session_id, _ = _open_session(client)
         assert _voice(client, session_id).status_code == 403
     assert fake.clips == []
+
+
+def test_voice_refused_when_claude_not_in_front(eyeball_dir, monkeypatch):
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: None)
+    fake = FakeTranscriber(text="rm -rf build")
+    with TestClient(_app(eyeball_dir, fake), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        r = _voice(client, session_id)
+    assert r.status_code == 409
+    assert r.json()["detail"] == REFUSAL
+    assert fake.clips == []  # refused before any transcription
+    assert written == []
+
+
+def test_voice_refuses_when_claude_leaves_foreground_during_transcription(
+    eyeball_dir, monkeypatch
+):
+    front = ["claude"]
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: front[0])
+
+    async def suspend_claude():
+        front[0] = None  # e.g. Ctrl-Z while Whisper runs: the shell is back in front
+
+    fake = FakeTranscriber(text="run the tests", during=suspend_claude)
+    with TestClient(_app(eyeball_dir, fake), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        r = _voice(client, session_id)
+    assert r.status_code == 409
+    assert r.json() == {"detail": REFUSAL, "text": "run the tests"}
+    assert fake.clips == [b"audio"]
+    assert written == []

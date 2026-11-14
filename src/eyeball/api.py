@@ -2059,6 +2059,8 @@ def create_app(
                 "exited": False,
                 "exit_status": None,
                 "clients": 0,
+                "foreground_agent": terminal_mod.foreground_agent(session),
+                "at_prompt": terminal_mod.at_prompt(session),
                 "label": session.label,
                 "kept": session.keep,
             }
@@ -2565,6 +2567,14 @@ def create_app(
             def _gone(session) -> bool:
                 return session is None or session.exit_status is not None or session.master_fd < 0
 
+            # Voice pastes the words and presses Enter. Into a shell (Claude
+            # suspended, or another program in front) that runs the sentence
+            # as a command, so only Claude in the foreground may receive it.
+            not_claude = "Claude is not the program in front in that terminal; nothing was sent"
+
+            def _claude_in_front(session) -> bool:
+                return terminal_mod.foreground_agent(session) == "claude"
+
             @app.post(
                 "/api/terminal/sessions/{session_id}/voice",
                 dependencies=[Depends(_from_the_dashboard)],
@@ -2584,6 +2594,8 @@ def create_app(
                     if terminals.get(session_id) is None:
                         raise NotFound(f"no terminal session {session_id!r}")
                     raise Conflict("that terminal session has ended")
+                if not _claude_in_front(terminals.get(session_id)):
+                    raise Conflict(not_claude)
                 too_large = JSONResponse(
                     status_code=413,
                     content={"detail": "that recording is over 10 MB; keep clips under about 5 minutes"},
@@ -2625,6 +2637,13 @@ def create_app(
                     unlock, _unlock_key(lock, request.scope)
                 ):
                     raise TerminalLocked("locked")
+                # Claude may have been suspended, or have exited to the
+                # shell, while Whisper ran.
+                if not _claude_in_front(session):
+                    return JSONResponse(
+                        status_code=409,
+                        content={"detail": not_claude, "text": text},
+                    )
                 session.write(voice_mod.paste_bytes(text))
                 return {"text": text, "injected": True}
 

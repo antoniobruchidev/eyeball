@@ -228,6 +228,24 @@ def foreground_agent(session: "Session") -> str | None:
     return None
 
 
+def at_prompt(session: "Session") -> bool:
+    """Is this a shell tab with the shell itself holding the terminal?
+
+    True only for a session started as the user's shell (`is_shell`; a
+    handoff command tab never is), still live, whose pty foreground
+    process group is the shell's own (the shell is the session leader, so
+    its group id is its pid). A running command, a suspended job brought
+    back, or Claude in front all hand the terminal to another group. Any
+    OSError reads as False: unknown is not a prompt.
+    """
+    if not session.is_shell or session.exit_status is not None or session.master_fd < 0:
+        return False
+    try:
+        return os.tcgetpgrp(session.master_fd) == session.pid
+    except OSError:
+        return False
+
+
 def _signal_session(sid: int, sig: int) -> None:
     """Signal the process GROUP led by `sid` — not the whole session.
 
@@ -313,6 +331,9 @@ class Session:
         # session's eviction (or closing it) removes it.
         self.keep = keep
         self.label = label
+        # True when this session runs the user's shell rather than a
+        # handed-off command; `Registry.create` sets it. See `at_prompt`.
+        self.is_shell = False
         # True when `Registry.kill` closed this session, so a waiter on
         # `exited` can tell "the owner closed the tab" from a natural exit.
         self.killed = False
@@ -1042,6 +1063,7 @@ class Registry:
             keep=keep,
             label=label,
         )
+        session.is_shell = argv is None
         self._sessions[session_id] = session
         return session
 
@@ -1061,6 +1083,8 @@ class Registry:
                 "exit_status": s.exit_status,
                 "clients": s.client_count,
                 "agent": session_agent(s),
+                "foreground_agent": foreground_agent(s),
+                "at_prompt": at_prompt(s),
                 "label": s.label,
                 "kept": s.keep,
             }

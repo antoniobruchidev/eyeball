@@ -1375,3 +1375,70 @@ def test_note_owner_input_uses_the_injected_clock(tmp_path):
             await registry.close_all()
 
     run(go())
+
+
+async def _at_prompt_after(session, until, timeout: float = 2.0):
+    """Poll `at_prompt` until `until(value)` holds or time runs out."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        value = terminal.at_prompt(session)
+        if until(value) or loop.time() > deadline:
+            return value
+        await asyncio.sleep(0.05)
+
+
+def test_fresh_shell_is_at_prompt(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh"])
+        try:
+            session = registry.create()
+            assert session.is_shell is True
+            assert await _at_prompt_after(session, lambda v: v) is True
+            assert registry.list()[0]["at_prompt"] is True
+            assert registry.list()[0]["foreground_agent"] is None
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_running_command_is_not_at_prompt(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh"])
+        try:
+            session = registry.create()
+            assert await _at_prompt_after(session, lambda v: v) is True
+            session.write(b"sleep 5\n")
+            assert await _at_prompt_after(session, lambda v: not v) is False
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_handoff_style_session_is_never_at_prompt(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh"])
+        try:
+            session = registry.create(argv=["sleep", "5"])
+            assert session.is_shell is False
+            await asyncio.sleep(0.2)
+            assert terminal.at_prompt(session) is False
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
+def test_an_exited_shell_is_not_at_prompt(tmp_path):
+    async def go():
+        registry = _registry(tmp_path, argv=["/bin/sh", "-c", "exit 0"])
+        try:
+            session = registry.create()
+            await asyncio.wait_for(session.exited.wait(), 5)
+            assert terminal.at_prompt(session) is False
+        finally:
+            await registry.close_all()
+
+    run(go())
