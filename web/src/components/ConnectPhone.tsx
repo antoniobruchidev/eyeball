@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import qrcode from 'qrcode-generator'
-import { phoneLinkUrl } from '../lib/phoneLink'
+import { pairAllUrl, phoneLinkUrl, type PairAllInfo } from '../lib/phoneLink'
 
 export interface PhoneLinkInfo {
   hosts: string[]
@@ -15,6 +15,8 @@ interface Props {
   error: string | null
   /** The unlock prompt (or lockout message) when the server gated the link. */
   prompt?: ReactNode
+  /** Every repo on this host; absent when the server refused (remote viewer). */
+  all?: PairAllInfo | null
   onClose: () => void
 }
 
@@ -26,10 +28,11 @@ function qrSvg(text: string): string {
 }
 
 /** Presentational: the header button fetches the link and owns it. */
-export function ConnectPhone({ link, error, prompt, onClose }: Props) {
+export function ConnectPhone({ link, error, prompt, all, onClose }: Props) {
   // The default is derived, not initial state: the dialog mounts before the
   // link arrives, and an edit must win over it once it has.
   const [edited, setEdited] = useState<string | null>(null)
+  const [allOn, setAllOn] = useState(false)
   const host = edited ?? link?.hosts[0] ?? ''
 
   return (
@@ -58,7 +61,7 @@ export function ConnectPhone({ link, error, prompt, onClose }: Props) {
               className="phone-qr"
               aria-label="QR code"
               dangerouslySetInnerHTML={{
-                __html: qrSvg(phoneLinkUrl({ ...link, host })),
+                __html: qrSvg(all && allOn ? pairAllUrl(host, all.servers) : phoneLinkUrl({ ...link, host })),
               }}
             />
             <label className="phone-field">
@@ -73,6 +76,17 @@ export function ConnectPhone({ link, error, prompt, onClose }: Props) {
                 {link.hosts.map(h => <option key={h} value={h}>{h}</option>)}
               </datalist>
             </label>
+            {all && (
+              <label className="phone-field">
+                <input type="checkbox" checked={allOn} onChange={event => setAllOn(event.target.checked)} />
+                {' '}All repos on this host
+              </label>
+            )}
+            {all && allOn && all.skipped.length > 0 && (
+              <ul className="modal-note" aria-label="Skipped repos">
+                {all.skipped.map(s => <li key={s.repo}>{s.repo}: {s.reason}</li>)}
+              </ul>
+            )}
             <dl className="phone-details">
               <dt>Port</dt><dd><code>{link.port}</code></dd>
               <dt>Token</dt><dd><code>{link.token}</code></dd>

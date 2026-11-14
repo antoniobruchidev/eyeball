@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { cleanup, fireEvent, render as rtl, screen } from '@testing-library/react'
 import qrcode from 'qrcode-generator'
 import { afterEach } from 'vitest'
-import { phoneLinkUrl } from '../lib/phoneLink'
+import { pairAllUrl, phoneLinkUrl, type PairAllInfo } from '../lib/phoneLink'
 import { describe, expect, it } from 'vitest'
 import { ConnectPhone } from './ConnectPhone'
 
@@ -58,5 +58,50 @@ describe('ConnectPhone', () => {
     const html = render({ link: null, prompt: <p>unlock please</p> })
     expect(html).toContain('unlock please')
     expect(html).not.toContain('Loading')
+  })
+
+  describe('all repos on this host', () => {
+    const all: PairAllInfo = {
+      host: '192.168.1.5',
+      servers: [
+        { repo: 'a', port: 8001, secure: false, token: 't1', pair: 'p1' },
+        { repo: 'b', port: 8002, secure: true, token: 't2', pair: 'p2' },
+      ],
+      skipped: [{ repo: 'c', port: 8003, reason: 'not reachable' }],
+    }
+    const qrFor = (text: string) => {
+      const qr = qrcode(0, 'M')
+      qr.addData(text)
+      qr.make()
+      const holder = document.createElement('div')
+      holder.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+      return pathOf(holder.querySelector('svg'))
+    }
+
+    it('hides the pair-all option when the route is refused', () => {
+      rtl(<ConnectPhone link={link} all={null} error={null} onClose={noop} />)
+      expect(screen.queryByRole('checkbox')).toBeNull()
+    })
+
+    it('pair-all QR encodes every server and lists skipped ones', () => {
+      rtl(<ConnectPhone link={link} all={all} error={null} onClose={noop} />)
+      expect(screen.queryByText(/not reachable/)).toBeNull()
+      fireEvent.click(screen.getByLabelText(/All repos on this host/))
+      expect(screen.getByText(/c: not reachable/)).toBeTruthy()
+      const url = pairAllUrl('192.168.1.5', all.servers)
+      expect(qrOf(screen.getByLabelText('QR code'))).toBe(qrFor(url))
+      const b64 = new URL(url.replace('eyeball://', 'http://')).searchParams.get('all')!
+      expect(b64).not.toMatch(/[+/=]/)
+      const json = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64.length % 4)) % 4))
+      expect(JSON.parse(json)).toEqual(all.servers)
+      expect(json).toBe(JSON.stringify(all.servers))
+    })
+
+    it('editing the host applies to the pair-all link', () => {
+      rtl(<ConnectPhone link={link} all={all} error={null} onClose={noop} />)
+      fireEvent.click(screen.getByLabelText(/All repos on this host/))
+      fireEvent.change(screen.getByLabelText('Host'), { target: { value: '10.0.0.2' } })
+      expect(qrOf(screen.getByLabelText('QR code'))).toBe(qrFor(pairAllUrl('10.0.0.2', all.servers)))
+    })
   })
 })

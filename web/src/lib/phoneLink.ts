@@ -16,3 +16,22 @@ export function phoneLinkUrl(l: PhoneLink): string {
     (l.pair ? `&pair=${encodeURIComponent(l.pair)}` : '')
   )
 }
+
+export interface PairAllInfo {
+  host: string | null
+  servers: { repo: string; port: number; secure: boolean; token: string; pair: string }[]
+  skipped: { repo: string; port: number; reason: string }[]
+}
+
+/** The pair-all deep link: same bytes as the server's `pairall.link` (base64url,
+ *  no padding, of compact JSON with keys in repo, port, secure, token, pair order). */
+export function pairAllUrl(host: string, servers: PairAllInfo['servers']): string {
+  const compact = JSON.stringify(
+    servers.map(s => ({ repo: s.repo, port: s.port, secure: s.secure, token: s.token, pair: s.pair })),
+  )
+  const bytes = new TextEncoder().encode(compact)
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  const all = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return `eyeball://connect?host=${encodeURIComponent(host)}&all=${all}`
+}

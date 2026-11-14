@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { BaseUrlField } from './components/BaseUrlField'
 import { ConnectPhone } from './components/ConnectPhone'
 import type { PhoneLinkInfo } from './components/ConnectPhone'
+import type { PairAllInfo } from './lib/phoneLink'
 import { DevicePrompts } from './components/DevicePrompts'
 import { DevicesPanel } from './components/DevicesPanel'
 import { RoomPanel } from './components/RoomPanel'
@@ -436,13 +437,16 @@ export default function App() {
   // A handoff tab Claude opened must be seen without anyone going looking.
   const { tick: terminalTick, onEvent: onTerminalsEvent } = useHandoffWatch(terminalOn, () => openWindow('terminal'))
   terminalsRef.current = onTerminalsEvent
-  const [phone, setPhone] = useState<{ link: PhoneLinkInfo | null; error: string | null } | null>(null)
+  const [phone, setPhone] = useState<{ link: PhoneLinkInfo | null; error: string | null; all?: PairAllInfo | null } | null>(null)
   const { run: runPhone, prompt: phonePrompt, reset: resetPhone } = useGatedAction(refreshDevices)
   const openPhone = () => {
     setPhone({ link: null, error: null })
     runPhone(
       () => api.phoneLink(),
-      link => setPhone({ link, error: null }),
+      link => {
+        setPhone({ link, error: null })
+        api.getPhoneLinkAll().then(all => setPhone(p => (p && p.link === link ? { ...p, all } : p)))
+      },
       (e: unknown) => setPhone({ link: null, error: e instanceof Error ? e.message : String(e) }),
     )
   }
@@ -651,7 +655,7 @@ export default function App() {
           />
         )}
         {phone && (
-          <ConnectPhone link={phone.link} error={phone.error} prompt={phonePrompt} onClose={() => { resetPhone(); setPhone(null) }} />
+          <ConnectPhone link={phone.link} error={phone.error} prompt={phonePrompt} all={phone.all} onClose={() => { resetPhone(); setPhone(null) }} />
         )}
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}

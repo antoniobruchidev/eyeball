@@ -1,3 +1,4 @@
+import type { PairAllInfo } from './phoneLink'
 import { isLockedResponse, lock, LockedError, unlockHeaders, UnlockError } from './terminalLock'
 import type { ServerService } from './services'
 import type { DeviceList, RoomPage, TokenKind, Config, Counts, DocGroup, EnvFile, FileContent, FileTree, InboxItem, ScreenerBatch, ScreenerInfo, Service, Task, TaskFiles } from '../types'
@@ -316,6 +317,19 @@ export function phoneLink() {
   return gatedJson<{ hosts: string[]; port: number; secure: boolean; token: string; pair?: string }>(
     fetch('/api/phone-link', { headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() } }),
   )
+}
+
+/** Every repo's pairing on this host; null when the server refuses (a remote
+ * viewer gets 403) or cannot answer, so the dialog just hides the option. */
+export async function getPhoneLinkAll(host?: string): Promise<PairAllInfo | null> {
+  try {
+    const query = host ? `?host=${encodeURIComponent(host)}` : ''
+    const response = await fetch(`/api/phone-link/all${query}`, { headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() } })
+    if (!response.ok) return null
+    return (await response.json()) as PairAllInfo
+  } catch {
+    return null
+  }
 }
 
 /** The owner's device list. A 404 means a loopback-only server with no
