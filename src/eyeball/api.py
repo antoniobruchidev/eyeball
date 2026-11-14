@@ -1477,7 +1477,9 @@ def create_app(
         if lock is None:
             raise NotFound("no terminal lock")
         if remoteauth.is_remote(request.scope):
-            _unlock_required(request, x_eyeball_terminal_unlock)
+            # Like the other device actions: a locked-out caller is refused
+            # whatever token it holds, before the unlock check.
+            _device_action_unlock_required(request, x_eyeball_terminal_unlock)
             caller = remoteauth.device_of(request.scope)
             if caller is None or caller["id"] == device_id:
                 raise PermissionDenied("a device cannot clear its own lockout")

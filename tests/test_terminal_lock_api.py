@@ -545,8 +545,21 @@ def test_locked_out_device_cannot_clear_itself(client, gate, lock, admit):
     token = lock.book.issue(lock.key(device_id))
     for headers in (owner, {**owner, api.UNLOCK_HEADER: token}):
         r = client.post(f"/api/devices/{device_id}/clear-lockout", headers=headers)
-        assert r.status_code == 403
+        assert r.status_code == 423 and r.json() == LOCKED_OUT
     assert lock.ledger.is_locked_out(lock.key(device_id))
+
+
+def test_locked_out_caller_cannot_clear_another_devices_lockout(client, gate, lock, admit):
+    a, a_id = admit(client, gate, OWNER_TOK)
+    b, b_id = admit(client, gate, OWNER_TOK)
+    b_unlocked = _unlocked(client, b)
+    _lock_out(client, a)
+    _lock_out(client, b)
+    token = lock.book.issue(lock.key(b_id))
+    for headers in (b_unlocked, {**b, api.UNLOCK_HEADER: token}):
+        r = client.post(f"/api/devices/{a_id}/clear-lockout", headers=headers)
+        assert r.status_code == 423 and r.json() == LOCKED_OUT
+    assert lock.ledger.is_locked_out(lock.key(a_id))
 
 
 def test_other_unlocked_device_clears_lockout(client, gate, lock, admit):
