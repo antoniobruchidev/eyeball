@@ -487,7 +487,7 @@ def test_the_os_error_from_an_unreadable_file_keeps_its_cause(client, env_path):
             and "GET" in getattr(route, "methods", ())
         )
         with pytest.raises(api.ValidationError) as exc_info:
-            endpoint(name="web")
+            endpoint(request=None, name="web", unlock=None)
         assert isinstance(exc_info.value.__cause__, OSError)
     finally:
         env_path.chmod(0o600)

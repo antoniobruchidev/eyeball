@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { isUsableKey, masked, stillCurrent, withAddedRow, type NewRow, type RowRef } from '../lib/env'
 import type { EnvEntry, EnvFile } from '../types'
 
@@ -9,6 +9,9 @@ interface Props {
   onSave: (key: string, value: string) => void
   onDelete: (key: string) => void
   onClose: () => void
+  /** The terminal-unlock prompt while the lock refuses a read or a write;
+   * the strip owns the gate, the modal only shows it. */
+  prompt?: ReactNode
 }
 
 const RESTART_NOTE =
@@ -33,7 +36,7 @@ type PendingSave =
  * would show a spinner and nothing else to `renderToStaticMarkup`, and
  * there is no DOM environment here to drive it further.
  */
-export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props) {
+export function EnvModal({ file, error, busy, onSave, onDelete, onClose, prompt = null }: Props) {
   // Rows are identified by line, not key: two entries can legitimately share
   // a key (the server keeps the last one live and marks the rest
   // `editable: false`), and `line` is the one thing that stays unique per
@@ -152,7 +155,10 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
   // file is indistinguishable from an existing, empty one: same blank path,
   // same empty add-row, same '+' button, offering to "create" a file that
   // may already hold real values.
-  const loading = file === null && !error
+  const loading = file === null && !error && !prompt
+  // Refused before the file was read: there is nothing to list yet, only
+  // the password prompt.
+  const awaitingUnlock = file === null && !error && !!prompt
 
   // A file with nothing in it still offers one row to type into, so an
   // empty modal is usable rather than a dead end. Once anything has been
@@ -183,14 +189,15 @@ export function EnvModal({ file, error, busy, onSave, onDelete, onClose }: Props
       >
         <div className="modal-head">
           <h2 className="modal-title">Environment</h2>
-          {!loading && <code className="modal-path">{file?.path ?? ''}</code>}
+          {!loading && !awaitingUnlock && <code className="modal-path">{file?.path ?? ''}</code>}
           <button className="link-button" onClick={onClose}>Close</button>
         </div>
 
         {error && <p className="modal-error">{error}</p>}
+        {prompt}
         <p className="modal-note">{RESTART_NOTE}</p>
 
-        {loading ? (
+        {awaitingUnlock ? null : loading ? (
           <p className="modal-loading">Loading…</p>
         ) : (
           <>

@@ -56,14 +56,14 @@ describe('startScreenings', () => {
 })
 
 describe('error responses', () => {
+  // Real `Response`s: the env routes go through `gatedJson`, which clones
+  // the response to look for a terminal-lock refusal first.
   // Every other route in this client sends `detail` as a plain string —
   // that behaviour must not change.
   it('uses a string detail as the error message', async () => {
-    vi.stubGlobal('fetch', () => Promise.resolve({
-      ok: false,
-      statusText: 'Bad Request',
-      json: () => Promise.resolve({ detail: 'no such service' }),
-    } as Response))
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify({ detail: 'no such service' }), {
+      status: 400, statusText: 'Bad Request',
+    })))
 
     await expect(fetchEnv('web')).rejects.toThrow('no such service')
   })
@@ -73,17 +73,15 @@ describe('error responses', () => {
   // the human the literal text "[object Object]" at the one moment the
   // message mattered most: their open modal, changed underneath them.
   it('uses detail.message when detail is an object', async () => {
-    vi.stubGlobal('fetch', () => Promise.resolve({
-      ok: false,
-      statusText: 'Conflict',
-      json: () => Promise.resolve({
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify({
         detail: {
           message: '.env changed since you opened it',
           entries: [],
           revision: 'abc123',
         },
-      }),
-    } as Response))
+      }), {
+      status: 409, statusText: 'Conflict',
+    })))
 
     await expect(fetchEnv('web')).rejects.toThrow('.env changed since you opened it')
   })
@@ -93,13 +91,11 @@ describe('error responses', () => {
   // `undefined`, and the `?? 'request failed'` fallback must catch that,
   // not surface "undefined" as the error text.
   it('falls back to a generic message when an object detail has no message key', async () => {
-    vi.stubGlobal('fetch', () => Promise.resolve({
-      ok: false,
-      statusText: 'Conflict',
-      json: () => Promise.resolve({
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify({
         detail: { entries: [], revision: 'abc123' },
-      }),
-    } as Response))
+      }), {
+      status: 409, statusText: 'Conflict',
+    })))
 
     await expect(fetchEnv('web')).rejects.toThrow('request failed')
   })

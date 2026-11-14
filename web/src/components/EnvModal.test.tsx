@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { EnvModal } from './EnvModal'
+import { UnlockPrompt } from './UnlockPrompt'
 import type { EnvFile } from '../types'
 
 const noop = () => {}
@@ -142,5 +143,11 @@ describe('EnvModal', () => {
     // controls, so the two rows are not sharing one row's rendering.
     expect(markup.split('env-locked').length - 1).toBe(1)
     expect(markup).toContain('>Edit<')
+  })
+
+  it('opening env when locked shows the unlock prompt instead of loading', () => {
+    const html = render(null, { prompt: <UnlockPrompt onUnlocked={noop} /> })
+    expect(html).toContain('terminal password')
+    expect(html).not.toContain('Loading')
   })
 })

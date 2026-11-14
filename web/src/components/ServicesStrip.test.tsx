@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ServicesStrip } from './ServicesStrip'
 import { HAND_OFF_NOTE } from '../lib/services'
@@ -244,5 +244,65 @@ describe('ServicesStrip env modal', () => {
     expect(html).not.toContain('started by')
     expect(html).not.toContain('>pid<')
     expect(html).toContain('service-log')
+  })
+})
+
+describe('ServicesStrip behind the terminal lock', () => {
+  const LOCKED_BODY = { detail: 'the terminal is locked', locked: true }
+  const reply = (status: number, body: unknown) =>
+    Promise.resolve(new Response(JSON.stringify(body), { status }))
+
+  /** A fake server: `/start` and `/env` refuse until the password is typed. */
+  function lockedServer() {
+    let unlocked = false
+    const calls: string[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      calls.push(`${init?.method ?? 'GET'} ${url}`)
+      if (url === '/api/terminal/unlock') { unlocked = true; return reply(200, { token: 'tok', expires_in: 60 }) }
+      if (url === '/api/terminal/lock') return Promise.resolve(new Response(null, { status: 204 }))
+      if (url.endsWith('/logs?lines=200')) return Promise.resolve(new Response('log'))
+      const holds = unlocked && headers['x-eyeball-terminal-unlock'] === 'tok'
+      if (url.endsWith('/start')) return holds ? reply(202, service()) : reply(403, LOCKED_BODY)
+      if (url.endsWith('/env')) {
+        return holds
+          ? reply(200, { path: '/repo/.env', exists: true, revision: 'r', entries: [] })
+          : reply(403, LOCKED_BODY)
+      }
+      return reply(404, { detail: 'not here' })
+    })
+    return { calls, fetchMock }
+  }
+
+  it('Start shows the unlock prompt when locked and retries after unlocking', async () => {
+    const { calls } = lockedServer()
+    const onChanged = vi.fn()
+    render(<ServicesStrip services={[service()]} error={null} onChanged={onChanged} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+    fireEvent.change(await screen.findByLabelText('terminal password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+    expect(calls.filter(c => c === 'POST /api/services/web/start')).toHaveLength(2)
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start' })).not.toHaveProperty('disabled', true)
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('opening env when locked shows the unlock prompt in the modal, then the file', async () => {
+    lockedServer()
+    render(<ServicesStrip services={[service()]} error={null} onChanged={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /Edit \.env/ }))
+    const dialog = await screen.findByRole('dialog')
+    const input = await screen.findByLabelText('terminal password')
+    expect(dialog.contains(input)).toBe(true)
+    expect(dialog.textContent).not.toContain('Loading')
+    fireEvent.change(input, { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(dialog.textContent).toContain('/repo/.env'))
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    cleanup()
+    vi.restoreAllMocks()
   })
 })

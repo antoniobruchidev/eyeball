@@ -171,21 +171,26 @@ export function fetchServices() {
  *
  * No body, deliberately: the server takes the command from
  * `.eyeball/services.json`, and a request that could carry one would make
- * the dashboard a remote shell. */
+ * the dashboard a remote shell.
+ *
+ * Start, stop and the env routes are gated like the device actions: a
+ * remote device needs the terminal unlock (a locked 403 throws
+ * `LockedError`, a 423 `UnlockError('locked_out')`). The list and the
+ * logs stay open. */
 export function startService(name: string) {
-  return json<Service>(
+  return gatedJson<Service>(
     fetch(`/api/services/${encodeURIComponent(name)}/start`, {
       method: 'POST',
-      headers: DASHBOARD_HEADERS,
+      headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
     }),
   )
 }
 
 export function stopService(name: string) {
-  return json<Service>(
+  return gatedJson<Service>(
     fetch(`/api/services/${encodeURIComponent(name)}/stop`, {
       method: 'POST',
-      headers: DASHBOARD_HEADERS,
+      headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
     }),
   )
 }
@@ -201,9 +206,9 @@ export function fetchServiceLogs(name: string, lines = 200) {
 }
 
 export function fetchEnv(name: string) {
-  return json<EnvFile>(
+  return gatedJson<EnvFile>(
     fetch(`/api/services/${encodeURIComponent(name)}/env`, {
-      headers: DASHBOARD_HEADERS,
+      headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
     }),
   )
 }
@@ -231,10 +236,10 @@ export function saveEnvValue({ name, revision, key, value }: {
   key: string
   value: string
 }) {
-  return json<EnvFile>(
+  return gatedJson<EnvFile>(
     fetch(`/api/services/${encodeURIComponent(name)}/env`, {
       method: 'PUT',
-      headers: DASHBOARD_HEADERS,
+      headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
       body: JSON.stringify({ revision, key, value }),
     }),
   )
@@ -246,10 +251,10 @@ export function deleteEnvKey({ name, revision, key }: {
   key: string
 }) {
   const query = `?revision=${encodeURIComponent(revision)}`
-  return json<EnvFile>(
+  return gatedJson<EnvFile>(
     fetch(
       `/api/services/${encodeURIComponent(name)}/env/${encodeURIComponent(key)}${query}`,
-      { method: 'DELETE', headers: DASHBOARD_HEADERS },
+      { method: 'DELETE', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() } },
     ),
   )
 }

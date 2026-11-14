@@ -256,18 +256,42 @@ def _unlock_required(
     return x_eyeball_terminal_unlock
 
 
-def _device_action_unlock_required(request: Request, unlock: str | None) -> None:
+def _device_action_unlock_required(request: Request, unlock: str | None) -> str | None:
     """Refuse a remote caller a device-creating action (Connect phone,
     Allow, Rotate) without a current unlock, or from a locked-out device
     whatever token it holds: pairing a fresh device would otherwise buy a
     locked-out one five more guesses. No-op without the terminal.
+
+    Returns the unlock token the caller proved, None when no lock applies.
     """
     lock = request.app.state.terminal_lock
     if lock is None or not remoteauth.is_remote(request.scope):
-        return
+        return None
     if lock.ledger.is_locked_out(_unlock_key(lock, request.scope)):
         raise TerminalLocked("locked_out")
-    _unlock_required(request, unlock)
+    return _unlock_required(request, unlock)
+
+
+def _services_unlock_required(
+    request: Request,
+    x_eyeball_terminal_unlock: str | None = Header(default=None),
+) -> str | None:
+    """The gate on services start/stop and the env file, as a dependency.
+
+    A lost phone holding only the owner token must not run a service's
+    commands or read its env (often secrets) without the terminal
+    password, so these follow the device actions' rule exactly: remote
+    callers need a current unlock and a locked-out device is refused
+    whatever it holds. Loopback, and a serve without the terminal, are
+    untouched. Returns the proven token for `_touch_unlock`.
+    """
+    return _device_action_unlock_required(request, x_eyeball_terminal_unlock)
+
+
+def _touch_unlock(request: Request, unlock: str | None) -> None:
+    """Count an accepted gated call as activity on its unlock."""
+    if unlock is not None:
+        request.app.state.terminal_lock.book.touch(unlock)
 
 
 async def _sweep_unlocks(lock: termlock.TerminalLock) -> None:
@@ -1685,7 +1709,11 @@ def create_app(
     @app.post(
         "/api/services/{name}/start", dependencies=[Depends(_from_the_dashboard)]
     )
-    async def start_service(name: str):
+    async def start_service(
+        request: Request,
+        name: str,
+        unlock: str | None = Depends(_services_unlock_required),
+    ):
         """Launch a service's start sequence and return at once.
 
         202, not 200: a sequence may bring a database up and run migrations
@@ -1699,6 +1727,7 @@ def create_app(
         """
         service = _require_service(name)
         supervisor.start_in_background(service)
+        _touch_unlock(request, unlock)
         return JSONResponse(
             status_code=202, content=(await supervisor.status([service]))[0]
         )
@@ -1706,7 +1735,11 @@ def create_app(
     @app.post(
         "/api/services/{name}/stop", dependencies=[Depends(_from_the_dashboard)]
     )
-    async def stop_service(name: str):
+    async def stop_service(
+        request: Request,
+        name: str,
+        unlock: str | None = Depends(_services_unlock_required),
+    ):
         """Stop a service: run its declared stop steps, then escalate.
 
         The ownership check is no longer the whole rule. A container-backed
@@ -1746,6 +1779,7 @@ def create_app(
                 f"where you started it."
             )
         supervisor.stop_in_background(name, service)
+        _touch_unlock(request, unlock)
         return JSONResponse(
             status_code=202, content=(await supervisor.status([service]))[0]
         )
@@ -1817,14 +1851,20 @@ def create_app(
     @app.get(
         "/api/services/{name}/env", dependencies=[Depends(_from_the_dashboard)]
     )
-    def read_env(name: str):
+    def read_env(
+        request: Request,
+        name: str,
+        unlock: str | None = Depends(_services_unlock_required),
+    ):
         """The service's env file, listed.
 
         Behind the dashboard header like every mutating route, even though
         it only reads: this is the one response that carries secrets, and the
         header is what makes a cross-origin page unable to read it.
         """
-        return _read_env(_env_file(name))[1]
+        body = _read_env(_env_file(name))[1]
+        _touch_unlock(request, unlock)
+        return body
 
     def _guard(path: Path, revision: str) -> str:
         """The file's current text, or 409 if it moved since the caller looked."""
@@ -1854,7 +1894,12 @@ def create_app(
     @app.put(
         "/api/services/{name}/env", dependencies=[Depends(_from_the_dashboard)]
     )
-    def write_env(name: str, body: EnvWriteBody):
+    def write_env(
+        request: Request,
+        name: str,
+        body: EnvWriteBody,
+        unlock: str | None = Depends(_services_unlock_required),
+    ):
         """Set one key.
 
         This route takes a body where `start` and `stop` refuse one, and the
@@ -1873,12 +1918,20 @@ def create_app(
             except ValueError as exc:
                 raise ValidationError(str(exc)) from exc
 
-        return _guarded_write(path, body.revision, mutate)
+        written = _guarded_write(path, body.revision, mutate)
+        _touch_unlock(request, unlock)
+        return written
 
     @app.delete(
         "/api/services/{name}/env/{key}", dependencies=[Depends(_from_the_dashboard)]
     )
-    def delete_env(name: str, key: str, revision: str):
+    def delete_env(
+        request: Request,
+        name: str,
+        key: str,
+        revision: str,
+        unlock: str | None = Depends(_services_unlock_required),
+    ):
         """Remove one key. The path still comes from disk, not from the caller."""
         path = _env_file(name)
 
@@ -1890,7 +1943,9 @@ def create_app(
             except ValueError as exc:
                 raise ValidationError(str(exc)) from exc
 
-        return _guarded_write(path, revision, mutate)
+        written = _guarded_write(path, revision, mutate)
+        _touch_unlock(request, unlock)
+        return written
 
     @app.get("/api/screener")
     def screener_info(request: Request):

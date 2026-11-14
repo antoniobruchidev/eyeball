@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import * as api from '../lib/api'
 import { EnvModal } from './EnvModal'
+import { useGatedAction } from './useGatedAction'
 import {
   failureLabel, HAND_OFF_NOTE, progressLabel, statusLabel, toggleAction,
   toggleLabel,
@@ -60,54 +61,72 @@ export function ServicesStrip({
   // would match on name and let the stale answer through.
   const envEpochRef = useRef(0)
 
+  // Start, stop and the env file are gated behind the terminal lock on a
+  // remote device: a refusal shows the password prompt and retries once.
+  // One gate for the toggle (its prompt sits in the strip's head) and one
+  // for the env modal (its prompt sits inside the modal).
+  const toggleGate = useGatedAction()
+  const envGate = useGatedAction()
+
   function closeEnv() {
     envEpochRef.current += 1
+    envGate.reset()
     setEnvFor(null)
     setEnvFile(null)
     setEnvError(null)
     setEnvBusy(false)
   }
 
-  async function openEnv(name: string) {
+  function openEnv(name: string) {
     const epoch = (envEpochRef.current += 1)
+    envGate.reset()
     setEnvFor(name)
     setEnvFile(null)
     setEnvError(null)
     setEnvBusy(false)
-    try {
-      const file = await api.fetchEnv(name)
-      if (envEpochRef.current !== epoch) return // the modal moved on
-      setEnvFile(file)
-    } catch (e) {
-      if (envEpochRef.current !== epoch) return
-      setEnvError(e instanceof Error ? e.message : 'could not read the env file')
-    }
+    envGate.run(
+      () => api.fetchEnv(name),
+      file => {
+        if (envEpochRef.current !== epoch) return // the modal moved on
+        setEnvFile(file)
+      },
+      e => {
+        if (envEpochRef.current !== epoch) return
+        setEnvError(e instanceof Error ? e.message : 'could not read the env file')
+      },
+    )
   }
 
-  async function writeEnv(name: string, action: () => Promise<EnvFile>) {
+  function writeEnv(name: string, action: () => Promise<EnvFile>) {
     const epoch = envEpochRef.current
     setEnvBusy(true)
     setEnvError(null)
-    try {
+    // A write the lock refused stays busy while the password prompt is up:
+    // it is still waiting to land, and the modal only drops a typed draft
+    // on a busy -> idle transition with no error, which would read as a
+    // save that never happened. Closing the modal resets busy.
+    envGate.run(
       // Every write answers with the fresh file, so the revision advances
       // and a modal left open keeps working without a reload.
-      const file = await action()
-      if (envEpochRef.current !== epoch) return
-      setEnvFile(file)
-    } catch (e) {
-      if (envEpochRef.current !== epoch) return
-      setEnvError(e instanceof Error ? e.message : 'could not write the env file')
-      // Re-read so a refused write shows what is actually on disk now.
-      try {
-        const file = await api.fetchEnv(name)
-        if (envEpochRef.current === epoch) setEnvFile(file)
-      } catch { /* keep the error */ }
-    } finally {
-      // Guarded too: a write for the modal the human just closed must not
-      // clear the busy flag on the one they opened next. Closing and
-      // opening both reset it, so nothing is left stuck.
-      if (envEpochRef.current === epoch) setEnvBusy(false)
-    }
+      action,
+      file => {
+        // Guarded: a write for the modal the human just closed must not
+        // touch the one they opened next. Closing and opening both reset
+        // busy, so nothing is left stuck.
+        if (envEpochRef.current !== epoch) return
+        setEnvFile(file)
+        setEnvBusy(false)
+      },
+      e => {
+        if (envEpochRef.current !== epoch) return
+        setEnvError(e instanceof Error ? e.message : 'could not write the env file')
+        // Re-read so a refused write shows what is actually on disk now.
+        api.fetchEnv(name)
+          .then(file => { if (envEpochRef.current === epoch) setEnvFile(file) })
+          .catch(() => { /* keep the error */ })
+          .finally(() => { if (envEpochRef.current === epoch) setEnvBusy(false) })
+      },
+    )
   }
 
   const active =
@@ -118,7 +137,7 @@ export function ServicesStrip({
   const noLog = active !== null && active.has_logs === false
   const logs = useServiceLog(active && !activeDetached && !noLog ? active.name : null)
 
-  async function toggle(service: Service) {
+  function toggle(service: Service) {
     setSelected(service.name)
     setFailure(null)
     const action = toggleAction(service)
@@ -135,22 +154,28 @@ export function ServicesStrip({
     // independently controllable, and only start/stop are mutations worth
     // gating; copy is never in flight so it has nothing to guard against.
     if (busy === service.name) return
-    setBusy(service.name)
-    try {
-      if (action === 'start') await api.startService(service.name)
-      else await api.stopService(service.name)
-      onChanged()
-    } catch (e) {
-      setFailure(e instanceof Error ? e.message : 'could not change the service')
-    } finally {
-      setBusy(null)
-    }
+    const name = service.name
+    toggleGate.run(
+      // Busy only while a request is in flight, so the button is usable
+      // again while the password prompt waits; the retry sets it again.
+      async () => {
+        setBusy(name)
+        try {
+          return action === 'start' ? await api.startService(name) : await api.stopService(name)
+        } finally {
+          setBusy(null)
+        }
+      },
+      () => onChanged(),
+      e => setFailure(e instanceof Error ? e.message : 'could not change the service'),
+    )
   }
 
   return (
     <section className="services">
       <div className="services-head">
         {failure && <span className="error">{failure}</span>}
+        {toggleGate.prompt}
       </div>
 
       {error && <p className="services-broken">{error}</p>}
@@ -318,6 +343,7 @@ export function ServicesStrip({
           file={envFile}
           error={envError}
           busy={envBusy}
+          prompt={envGate.prompt}
           onSave={(key, value) => writeEnv(envFor,
             () => api.saveEnvValue({
               name: envFor, revision: envFile?.revision ?? api.ENV_ABSENT, key, value,
