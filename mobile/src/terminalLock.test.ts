@@ -59,6 +59,48 @@ describe('TerminalLockState', () => {
     expect(state.isPrompting()).toBe(false);
   });
 
+  it('a background during a pending unlockServer leaves nothing unlocked and locks the late token', async () => {
+    let issue!: (t: string) => void;
+    const { deps, state } = make({ unlockServer: jest.fn(() => new Promise<string>((r) => { issue = r; })) });
+    const pending = state.unlockHost(a1.host, [a1], 'pw', true);
+    await new Promise((r) => setImmediate(r));
+    state.onAppState('background');
+    issue('late');
+    const result = await pending;
+    expect(result.kind).toBe('error');
+    expect(state.tokenFor(a1)).toBeUndefined();
+    expect(deps.lockServer).toHaveBeenCalledWith(a1, 'late');
+    expect(deps.secure.set).not.toHaveBeenCalled();
+    await expect(state.unlockHost(a1.host, [a1], null, false)).resolves.toEqual({ kind: 'need_password' });
+  });
+
+  it('ignores background while a SecureStore read prompts', async () => {
+    let release!: (v: string | null) => void;
+    const { deps, state } = make();
+    (deps.secure.get as jest.Mock).mockImplementation(() => new Promise((r) => { release = r; }));
+    const pending = state.unlockHost(a1.host, [a1], null, false);
+    await new Promise((r) => setImmediate(r));
+    state.onAppState('background');
+    release('saved');
+    await expect(pending).resolves.toEqual({ kind: 'ok' });
+    expect(state.tokenFor(a1)).toBe('tok-7317');
+  });
+
+  it('overlapping prompts keep the guard until the last one ends', async () => {
+    const finish: Array<(ok: boolean) => void> = [];
+    const { deps, state } = make();
+    (deps.authenticate as jest.Mock).mockImplementation(() => new Promise<boolean>((r) => { finish.push(r); }));
+    const p1 = state.unlockHost(a1.host, [a1], 'pw', false);
+    const p2 = state.unlockHost(b.host, [b], 'pw', false);
+    await new Promise((r) => setImmediate(r));
+    finish[0](true);
+    await p1;
+    expect(state.isPrompting()).toBe(true);
+    finish[1](true);
+    await p2;
+    expect(state.isPrompting()).toBe(false);
+  });
+
   it('ignores inactive', async () => {
     const { deps, state } = make();
     await state.unlockHost(a1.host, [a1], 'pw', false);
