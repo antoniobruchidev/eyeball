@@ -40,6 +40,8 @@ export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', 
   unlockedRef.current = unlocked
   // The first listing/open ran; later unlocks reattach instead.
   const bootedRef = useRef(false)
+  // A voice clip refused as locked waits inside VoiceButton, which then owns the prompt.
+  const [voiceWaiting, setVoiceWaiting] = useState(false)
   const [sessions, setSessions] = useState<TerminalSession[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -434,13 +436,15 @@ export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', 
             }
           }}
         >+</button>
-        {voice && unlocked && !activeFinished && <VoiceButton sessionId={activeId} />}
+        {voice && !activeFinished && (
+          <VoiceButton sessionId={activeId} locked={!unlocked} onLockedClip={setVoiceWaiting} onUnlocked={afterUnlock} />
+        )}
       </div>
       {error && <p className="terminal-error">{error}</p>}
       {!unlocked && (
         <div className="terminal-locked">
           <p>Locked{terminalLock === 'required' ? ' — type the terminal password to continue.' : ''}</p>
-          <UnlockPrompt onUnlocked={afterUnlock} noPassword={terminalLock === 'no_password'} />
+          {!voiceWaiting && <UnlockPrompt onUnlocked={afterUnlock} noPassword={terminalLock === 'no_password'} />}
         </div>
       )}
       {evicted && (

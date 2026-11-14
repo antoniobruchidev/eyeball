@@ -16,7 +16,16 @@ type Phase =
 /** Tap to record, tap again to send. The server transcribes the clip and
  * types it into the session that was active when recording STARTED, so
  * switching tabs while talking cannot redirect the words. */
-export function VoiceButton({ sessionId }: { sessionId: string | null }) {
+export function VoiceButton({ sessionId, locked = false, onLockedClip, onUnlocked }: {
+  sessionId: string | null
+  /** The panel is locked: the button hides unless it holds a clip or a recording. */
+  locked?: boolean
+  /** Told when a clip is waiting on an unlock, so the panel keeps this
+   * mounted (a locked refusal drops the token) and leaves the prompt to it. */
+  onLockedClip?: (waiting: boolean) => void
+  /** After the prompt here unlocked the terminal. */
+  onUnlocked?: () => void
+}) {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [now, setNow] = useState(() => Date.now())
   const recorder = useRef<MediaRecorder | null>(null)
@@ -115,6 +124,14 @@ export function VoiceButton({ sessionId }: { sessionId: string | null }) {
     return () => clearTimeout(timer)
   }, [phase])
 
+  const waiting = phase.kind === 'locked'
+  const reportRef = useRef(onLockedClip)
+  reportRef.current = onLockedClip
+  useEffect(() => {
+    reportRef.current?.(waiting)
+  }, [waiting])
+  useEffect(() => () => reportRef.current?.(false), [])
+
   useEffect(() => {
     unmounted.current = false
     return () => {
@@ -128,6 +145,7 @@ export function VoiceButton({ sessionId }: { sessionId: string | null }) {
     return <button className="terminal-tab terminal-mic" disabled title={blocker} aria-label="voice unavailable">🎤</button>
   }
   const recording = phase.kind === 'recording'
+  if (locked && (phase.kind === 'idle' || phase.kind === 'done' || phase.kind === 'error')) return null
   return (
     <>
       <button
@@ -144,6 +162,7 @@ export function VoiceButton({ sessionId }: { sessionId: string | null }) {
           <UnlockPrompt onUnlocked={() => {
             const { clip, target } = phase
             setPhase({ kind: 'sending' })
+            onUnlocked?.()
             void send(clip, target)
           }} />
         </span>
