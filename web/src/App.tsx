@@ -437,7 +437,7 @@ export default function App() {
   const { tick: terminalTick, onEvent: onTerminalsEvent } = useHandoffWatch(terminalOn, () => openWindow('terminal'))
   terminalsRef.current = onTerminalsEvent
   const [phone, setPhone] = useState<{ link: PhoneLinkInfo | null; error: string | null } | null>(null)
-  const { run: runPhone, prompt: phonePrompt } = useGatedAction(refreshDevices)
+  const { run: runPhone, prompt: phonePrompt, reset: resetPhone } = useGatedAction(refreshDevices)
   const openPhone = () => {
     setPhone({ link: null, error: null })
     runPhone(
@@ -651,7 +651,7 @@ export default function App() {
           />
         )}
         {phone && (
-          <ConnectPhone link={phone.link} error={phone.error} prompt={phonePrompt} onClose={() => setPhone(null)} />
+          <ConnectPhone link={phone.link} error={phone.error} prompt={phonePrompt} onClose={() => { resetPhone(); setPhone(null) }} />
         )}
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}

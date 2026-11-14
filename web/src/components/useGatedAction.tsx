@@ -39,10 +39,12 @@ export function useGatedAction(onAttempt?: () => void) {
     )
   }, [onAttempt])
 
+  const reset = useCallback(() => { setGate(null); setRetry(null) }, [])
+
   let prompt: ReactNode = null
   if (gate === 'locked' && retry) prompt = <UnlockPrompt onUnlocked={retry} onFailed={onAttempt} />
   if (gate === 'locked_out') {
     prompt = <p className="terminal-error" role="alert">{errorCopy(new UnlockError('locked_out', ''))}</p>
   }
-  return { run, prompt }
+  return { run, prompt, reset, gated: gate !== null }
 }

@@ -18,7 +18,7 @@ function Prompt({ device, now, onAnswered }: { device: Device; now?: number; onA
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const { run, prompt } = useGatedAction(onAnswered)
+  const { run, prompt, reset, gated } = useGatedAction(onAnswered)
 
   function answer(call: () => Promise<unknown>) {
     setBusy(true)
@@ -42,12 +42,15 @@ function Prompt({ device, now, onAnswered }: { device: Device; now?: number; onA
           value={name}
           onChange={event => setName(event.target.value)}
         />
-        <button type="button" disabled={busy || !name.trim()}
+        <button type="button" disabled={(busy && !gated) || !name.trim()}
           onClick={() => answer(() => api.allowDevice(device.id, name.trim()))}>Allow</button>
-        <button type="button" disabled={busy}
+        <button type="button" disabled={busy && !gated}
           onClick={() => answer(() => api.denyDevice(device.id))}>Deny</button>
       </div>
       {prompt}
+      {gated && (
+        <button type="button" onClick={() => { reset(); setBusy(false) }}>Cancel</button>
+      )}
       {error && <p className="modal-error">{error}</p>}
     </div>
   )
