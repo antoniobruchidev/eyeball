@@ -46,6 +46,7 @@ TESTER_REFUSED = {
     ("POST", "/api/tasks/share"),
     ("PUT", "/api/config"),
     ("GET", "/api/phone-link"),
+    ("GET", "/api/phone-link/all"),
     ("GET", "/api/files/tree"),
     ("GET", "/api/files/content"),
     ("GET", "/api/files/raw"),

@@ -37,7 +37,9 @@ from . import (
     docsources,
     envfile,
     files as files_mod,
+    hostservers,
     manifest as manifest_mod,
+    pairall,
     push as push_mod,
     remoteauth,
     room as room_mod,
@@ -1196,6 +1198,21 @@ def create_app(
             values["terminal"] = False
             values["voice"] = False
         return values
+
+    @app.get("/api/phone-link/all", dependencies=[Depends(_from_the_dashboard)])
+    def get_phone_link_all(request: Request, host: str | None = None):
+        """One link pairing every eyeball server on this host.
+
+        Host only: the answer carries every sibling's owner token, so no
+        remote caller gets it, owner or not. Sync, so the loopback fetches
+        to the siblings run in the threadpool.
+        """
+        if remoteauth.is_remote(request.scope):
+            raise PermissionDenied("pair-all is only available on this machine")
+        result = pairall.collect(hostservers.live(), pairall.loopback_fetch, host or None)
+        if result["host"] is not None:
+            result["link"] = pairall.link(result)
+        return result
 
     @app.get("/api/phone-link")
     def get_phone_link(

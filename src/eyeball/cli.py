@@ -294,6 +294,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "--clear", action="store_true",
         help="remove the password; remote devices can no longer use the terminal",
     )
+    pairall = sub.add_parser(
+        "pair-all",
+        help="print one link that pairs every eyeball server on this machine",
+        description=(
+            "Asks every eyeball server running on this machine for its phone "
+            "link and prints one eyeball:// link that adds them all to the "
+            "phone in one go. Servers that listen on this machine only, or "
+            "that have device approval off, are listed as skipped. Run it on "
+            "the machine itself; the link carries every server's owner token. "
+            "The desktop dashboard shows the same link as a QR code."
+        ),
+        formatter_class=_RAW,
+    )
+    pairall.add_argument(
+        "--host", metavar="NAME",
+        help="the name the phone uses to reach this machine (default: the "
+        "first name every server offers)",
+    )
     # The top-level help lists every command's options too, built from the
     # subparsers themselves so the overview can never drift from them.
     summaries = {a.dest: a.help for a in sub._choices_actions}
@@ -1427,6 +1445,28 @@ def cmd_terminal_password(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pair_all(args: argparse.Namespace) -> int:
+    from . import hostservers, pairall
+
+    result = pairall.collect(hostservers.live(), pairall.loopback_fetch, args.host)
+    for server in result["servers"]:
+        print(f"{server['repo']}  :{server['port']}")
+    for skip in result["skipped"]:
+        print(f"{skip['repo']}  :{skip['port']}  skipped — {skip['reason']}")
+    if not result["servers"]:
+        print("error: no eyeball server on this machine can be paired", file=sys.stderr)
+        return 1
+    if result["host"] is None:
+        print(
+            "error: the servers share no host name the phone could use; "
+            "pass one with --host NAME",
+            file=sys.stderr,
+        )
+        return 1
+    print(pairall.link(result))
+    return 0
+
+
 def cmd_init(_: argparse.Namespace) -> int:
     from .install import setup
 
@@ -1457,6 +1497,7 @@ def main(argv: list[str] | None = None) -> int:
         "handoff-run": cmd_handoff_run,
         "init": cmd_init,
         "terminal-password": cmd_terminal_password,
+        "pair-all": cmd_pair_all,
     }
     handler = handlers.get(args.command)
     if handler is None:

@@ -160,3 +160,64 @@ def test_phone_link_has_no_pair_code_without_a_gate(eyeball_dir):
     app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
     with TestClient(app, base_url=LOOPBACK_URL) as c:
         assert "pair" not in c.get("/api/phone-link", headers=OWNER).json()
+
+
+def test_pair_all_refused_to_remote_owner(eyeball_dir, monkeypatch):
+    from eyeball import hostservers
+
+    monkeypatch.setattr(hostservers, "live", lambda: [])
+    app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
+    with TestClient(app, base_url="https://192.168.1.5:7400") as c:
+        r = c.get("/api/phone-link/all", headers=OWNER)
+    assert r.status_code == 403
+    assert r.json()["detail"] == "pair-all is only available on this machine"
+
+
+def test_pair_all_requires_the_dashboard_header(eyeball_dir, monkeypatch):
+    from eyeball import hostservers
+
+    monkeypatch.setattr(hostservers, "live", lambda: [])
+    with TestClient(api.create_app(eyeball_dir), base_url=LOOPBACK_URL) as c:
+        assert c.get("/api/phone-link/all").status_code == 403
+
+
+def test_pair_all_on_loopback_uses_registry(eyeball_dir, monkeypatch):
+    from eyeball import hostservers, pairall
+
+    monkeypatch.setattr(
+        hostservers, "live",
+        lambda: [hostservers.Entry("alpha", 7400, 1), hostservers.Entry("beta", 7402, 2)],
+    )
+    replies = {
+        7400: (200, {"hosts": ["devbox.ts.net"], "port": 7400, "secure": True,
+                     "token": "TA", "pair": "PA"}),
+        7402: (409, {"detail": "loopback"}),
+    }
+    monkeypatch.setattr(pairall, "loopback_fetch", lambda port: replies[port])
+    with TestClient(api.create_app(eyeball_dir), base_url=LOOPBACK_URL) as c:
+        r = c.get("/api/phone-link/all", headers=DASHBOARD)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["host"] == "devbox.ts.net"
+    assert [s["repo"] for s in body["servers"]] == ["alpha"]
+    assert body["skipped"] == [
+        {"repo": "beta", "port": 7402, "reason": "listens on this machine only"}
+    ]
+    assert body["link"].startswith("eyeball://connect?host=devbox.ts.net&all=")
+
+
+def test_pair_all_without_common_host_has_no_link(eyeball_dir, monkeypatch):
+    from eyeball import hostservers, pairall
+
+    monkeypatch.setattr(hostservers, "live", lambda: [hostservers.Entry("a", 7400, 1)])
+    monkeypatch.setattr(
+        pairall, "loopback_fetch",
+        lambda port: (200, {"hosts": [], "port": 7400, "secure": False,
+                            "token": "T", "pair": "P"}),
+    )
+    with TestClient(api.create_app(eyeball_dir), base_url=LOOPBACK_URL) as c:
+        body = c.get("/api/phone-link/all?host=", headers=DASHBOARD).json()
+    assert body["host"] is None and "link" not in body
+    with TestClient(api.create_app(eyeball_dir), base_url=LOOPBACK_URL) as c:
+        body = c.get("/api/phone-link/all?host=box.lan", headers=DASHBOARD).json()
+    assert body["host"] == "box.lan" and "link" in body

@@ -1382,3 +1382,64 @@ def test_init_prints_offer(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "nekocode/filetree-skill" in out
     assert out.index("nekocode/filetree-skill") < out.index("Next:")
+
+
+def _fake_pairall(monkeypatch, result):
+    from eyeball import hostservers, pairall
+
+    entries = [hostservers.Entry("alpha", 7400, 1)]
+    monkeypatch.setattr(hostservers, "live", lambda: entries)
+    calls = {}
+
+    def collect(got, fetch, host=None):
+        calls["entries"], calls["fetch"], calls["host"] = got, fetch, host
+        return result
+
+    monkeypatch.setattr(pairall, "collect", collect)
+    return calls
+
+
+def test_pair_all_prints_link_and_skips(monkeypatch, capsys):
+    from eyeball import pairall
+
+    result = {
+        "host": "devbox.ts.net",
+        "servers": [{"repo": "alpha", "port": 7400, "secure": True, "token": "T", "pair": "P"}],
+        "skipped": [{"repo": "beta", "port": 7402, "reason": "device approval is off"}],
+    }
+    calls = _fake_pairall(monkeypatch, result)
+    assert cli.main(["pair-all", "--host", "devbox.ts.net"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "alpha  :7400"
+    assert out[1] == "beta  :7402  skipped — device approval is off"
+    assert out[-1] == pairall.link(result)
+    assert calls["host"] == "devbox.ts.net" and calls["fetch"] is pairall.loopback_fetch
+
+
+def test_pair_all_without_common_host_exits_1(monkeypatch, capsys):
+    _fake_pairall(monkeypatch, {
+        "host": None,
+        "servers": [{"repo": "alpha", "port": 7400, "secure": True, "token": "T", "pair": "P"}],
+        "skipped": [],
+    })
+    assert cli.main(["pair-all"]) == 1
+    captured = capsys.readouterr()
+    assert "--host" in captured.err
+    assert "eyeball://" not in captured.out
+
+
+def test_pair_all_with_nothing_included_exits_1(monkeypatch, capsys):
+    _fake_pairall(monkeypatch, {
+        "host": None,
+        "servers": [],
+        "skipped": [{"repo": "alpha", "port": 7400, "reason": "not answering"}],
+    })
+    assert cli.main(["pair-all"]) == 1
+    captured = capsys.readouterr()
+    assert "alpha  :7400  skipped — not answering" in captured.out
+    assert "eyeball://" not in captured.out
+
+
+def test_pair_all_is_in_the_overview(capsys):
+    cli.main(["--help"])
+    assert "pair-all" in capsys.readouterr().out
