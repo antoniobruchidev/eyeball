@@ -140,6 +140,11 @@ export class TerminalLockState {
     if (held.length) this.changed();
   }
 
+  /** The server ended this token (idle, restart, revoke): drop it so the UI asks again. */
+  forget(conn: Connection): void {
+    if (this.tokens.delete(connKey(conn))) this.changed();
+  }
+
   async forgetRemembered(host: string): Promise<void> {
     this.typed.delete(host);
     await this.deps.secure.del(rememberKey(host)).catch(() => {});

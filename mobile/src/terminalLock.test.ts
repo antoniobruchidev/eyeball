@@ -43,6 +43,19 @@ describe('TerminalLockState', () => {
     await expect(state.unlockHost(a1.host, [a1], null, false)).resolves.toEqual({ kind: 'need_password' });
   });
 
+  it('forget drops one conn token and tells subscribers', async () => {
+    const { state } = make();
+    await state.unlockHost(a1.host, [a1, a2], 'pw', false);
+    const seen = jest.fn();
+    state.subscribe(seen);
+    state.forget(a1);
+    expect(state.tokenFor(a1)).toBeUndefined();
+    expect(state.tokenFor(a2)).toBe('tok-7318');
+    expect(seen).toHaveBeenCalledTimes(1);
+    state.forget(a1);
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores background while prompting', async () => {
     let finish!: (ok: boolean) => void;
     const { state, deps } = make();

@@ -3,7 +3,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
-  dismissInboxItem, getConfig, getInboxItem, listInbox, listTerminalSessions, sendVoiceClip, terminalFlagsOf,
+  dismissInboxItem, getConfig, getInboxItem, isApiError, listInbox, listTerminalSessions, sendVoiceClip, terminalFlagsOf,
   type AgentSession, type InboxItem, type Reply,
 } from '@/api';
 import { ClaudeVoiceCard } from '@/ClaudeVoiceCard';
@@ -75,7 +75,13 @@ export default function InboxScreen() {
   const voice = useVoiceMessage(useCallback(async (target: VoiceTarget, clip: Blob) => {
     const server = ownersRef.current.find((s) => serverKey(s) === target.server);
     if (!server) throw new Error('that repo is no longer connected');
-    return sendVoiceClip(server.conn, target.session, clip, lockRef.current.state.tokenFor(server.conn));
+    try {
+      return await sendVoiceClip(server.conn, target.session, clip, lockRef.current.state.tokenFor(server.conn));
+    } catch (e) {
+      // The server ended the token: forget it so the card asks for an unlock again.
+      if (isApiError(e, 'locked')) lockRef.current.state.forget(server.conn);
+      throw e;
+    }
   }, []), useCallback((target: VoiceTarget) => {
     // The take stays in review; once unlocked it is sent again, once.
     const server = ownersRef.current.find((s) => serverKey(s) === target.server);

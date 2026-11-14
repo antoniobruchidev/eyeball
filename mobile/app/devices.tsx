@@ -67,7 +67,10 @@ export default function DevicesScreen() {
     try {
       return await call(lock.state.tokenFor(conn));
     } catch (e) {
-      if (!isApiError(e, 'locked') || !(await ask(conn.host))) throw e;
+      if (!isApiError(e, 'locked')) throw e;
+      // The server ended the token, so the phone must not keep it, even if the owner cancels the sheet.
+      lock.state.forget(conn);
+      if (!(await ask(conn.host))) throw e;
       return call(lock.state.tokenFor(conn));
     }
   };
