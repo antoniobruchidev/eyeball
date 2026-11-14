@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, digest as digest_mod, store
+from . import config, digest as digest_mod, hostservers, store
 from .errors import ValidationError
 
 
@@ -1230,6 +1230,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     previous_handlers = {
         sig: signal.signal(sig, _absorb_signal) for sig in handled_signals
     }
+    # The ports are final here; sibling servers on this host find us by this.
+    hostservers.register(eyeball_dir.parent.name, port)
     try:
         try:
             asyncio.run(run_all())
@@ -1264,6 +1266,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             )
             return 1
     finally:
+        hostservers.unregister(port)
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
         # The backstop for every path that never reaches the ASGI
