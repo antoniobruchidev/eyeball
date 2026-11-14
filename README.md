@@ -127,6 +127,7 @@ uv tool install . --force
 |---|---|
 | `eyeball init` | Sets up the repo in the current directory. Safe to re-run. |
 | `eyeball serve` | Starts the dashboard and the preview server, and opens the [owned browser window](docs/serving.md#the-owned-browser-window). See [Serving the dashboard](docs/serving.md). |
+| `eyeball pair-all [--host NAME]` | Prints one link that pairs the phone app with every eyeball server on this host. See [Remote access](docs/remote-access.md#pairing-every-repo-on-this-host). |
 | `eyeball digest` | Prints the failed, pending and screened checks. Always exits 0. |
 | `eyeball <command> --help` | Shows a command's full description and examples. |
 
@@ -191,16 +192,18 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 ### The terminal
 
 - [The terminal](docs/terminal.md): a real shell in the dashboard, locked
-  behind a separate password on remote devices
+  behind a separate password on remote devices (which also guards services)
 - [Interactive commands](docs/interactive-commands.md): commands Claude
   hands to you to run
-- [Voice input](docs/voice-input.md): talk to Claude through the terminal
+- [Voice input](docs/voice-input.md): talk to Claude through the terminal,
+  only while Claude is the program in front
 
 ### The phone app
 
-- [Mobile app](docs/mobile-app.md): connecting, tabs, tablets and builds
+- [Mobile app](docs/mobile-app.md): connecting (one code can pair every
+  repo on the host), tabs, tablets and builds
 - [Phone and Claude](docs/phone-and-claude.md): voice messages, spoken
-  replies and push notifications
+  replies (read in each sentence's language) and push notifications
 
 ### Reference
 

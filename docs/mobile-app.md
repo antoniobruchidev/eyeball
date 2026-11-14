@@ -13,6 +13,7 @@ For voice messages to Claude, spoken replies and push notifications, see
 - [Connecting](#connecting)
   - [Serve on a reachable address](#serve-on-a-reachable-address)
   - [Scan the QR code](#scan-the-qr-code)
+  - [One code for every repo on the host](#one-code-for-every-repo-on-the-host)
   - [Enter it by hand](#enter-it-by-hand)
   - [Addresses and encryption](#addresses-and-encryption)
   - [https servers](#https-servers)
@@ -43,6 +44,24 @@ The dashboard's **Connect phone** button shows a QR code. Open it with the
 phone camera, and the app asks you to confirm before adding the server. The
 phone is [approved automatically](remote-access.md#who-never-needs-approval).
 The button needs a non-loopback `--host`; otherwise it says so.
+
+### One code for every repo on the host
+
+On the dev box, tick **All repos on this host** in Connect phone, or run
+`eyeball pair-all`, to add every running server in one scan. The link looks
+like this:
+
+```
+eyeball://connect?host=<host>&all=<base64url JSON>
+```
+
+The JSON is a list of `{repo, port, secure, token, pair}`, one per repo, for
+example `repo_a` on 7317 and `repo_b` on 7318. The app asks once, then adds
+a tab for each. Each `pair` code is one-time and lasts ten minutes.
+Repos that can't be paired (listening on this machine only, device
+approval off, not answering) are listed as skipped instead. See
+[Remote access](remote-access.md#pairing-every-repo-on-this-host) for the
+catch with tunnels.
 
 ### Enter it by hand
 

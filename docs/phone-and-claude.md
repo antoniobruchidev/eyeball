@@ -75,6 +75,13 @@ and `expo-clipboard`; an over-the-air update can't deliver them.
 Finished replies appear in [Catch up](#the-catch-up-screen). Tap one to
 hear it. On iPhone, replies play even in silent mode.
 
+Each spoken piece carries a `language` (English, Italian, Spanish, French,
+German or Portuguese; `en`, `it`, `es`, `fr`, `de`, `pt`), so a reply that
+switches language is read in the right voice. It is found on the server,
+offline, one sentence at a time, by counting common words. A short or
+unclear sentence takes the language of the rest of the reply. Code segments
+keep `lang`, which is the code's language, not the spoken one.
+
 Code blocks and tables aren't read out. The voice says "See code block N"
 (or "See table N") and stops, and **Continue** resumes. **Copy** copies the
 block, **Replay** restarts the reply, **Skip** moves past the part being

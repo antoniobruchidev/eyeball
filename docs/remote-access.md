@@ -21,6 +21,7 @@ than the machine it runs on. Back to the [README](../README.md).
   - [A new device](#a-new-device)
   - [Forget and rotate](#forget-and-rotate)
   - [Who never needs approval](#who-never-needs-approval)
+- [Pairing every repo on this host](#pairing-every-repo-on-this-host)
 - [Before you expose it](#before-you-expose-it)
   - [The token file](#the-token-file)
   - [Plain HTTP](#plain-http)
@@ -181,6 +182,41 @@ panel.
   Use a tunnel that connects from its own address (Tailscale, WireGuard),
   not a reverse proxy on this host, or every visitor becomes the owner.
 
+## Pairing every repo on this host
+
+Each repo runs its own server on its own port, so each would need its own
+QR code. On this machine, one link can pair them all:
+
+```bash
+eyeball pair-all                  # every eyeball server running on this host
+eyeball pair-all --host my-box    # name the host the phone should dial
+```
+
+It prints the repos it included, the ones it skipped and why, and the
+link. There is no terminal QR; the dashboard's **Connect phone** shows one
+when you tick **All repos on this host**. That box appears only on this
+machine, and it lists skipped repos too. When too many repos would
+overflow a QR, it says "Too many repos for one code" and you use the CLI
+link instead.
+
+Each `serve` writes `{repo, port, pid}` to
+`~/.config/eyeball/servers/<port>.json` (`$XDG_CONFIG_HOME` is honoured) and
+removes it on exit. A file whose process is gone is ignored. That is how
+the command finds the others.
+
+A repo is skipped, with a reason, when it:
+
+- listens on this machine only
+- has device approval off
+- is not answering
+
+Pair codes are one-time and last ten minutes, as for a single repo.
+
+The route behind this is refused to any remote caller. A tunnel that
+forwards to `127.0.0.1` counts as this machine, so anyone coming through
+one can produce this link, and it carries every repo's owner token. See
+[Security](security.md#pair-all-repos-is-a-loopback-action).
+
 ## Before you expose it
 
 ### The token file
@@ -218,6 +254,8 @@ not just a review queue. Two things follow:
 
 With `--terminal` on, a remote device also needs the
 [terminal password](terminal.md#the-remote-lock) before it can use the
-shell, voice, Connect phone, Allow or Rotate. Without one set, those are
+shell, voice, Connect phone, Allow or Rotate, and before it can start or
+stop a [service](services.md) or read or change its env file. Without one
+set, those are
 refused to every remote device. Set it with `eyeball terminal-password`.
 Loopback is never asked.

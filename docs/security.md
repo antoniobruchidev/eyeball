@@ -15,6 +15,8 @@ claim. Back to the [README](../README.md).
 - [The terminal lock](#the-terminal-lock)
   - [What it protects against](#what-it-protects-against)
   - [What it does not](#what-it-does-not)
+  - [Pair all repos is a loopback action](#pair-all-repos-is-a-loopback-action)
+  - [Voice goes only to Claude](#voice-goes-only-to-claude)
 - [The screener](#the-screener)
   - [The screener tops out at screened](#the-screener-tops-out-at-screened)
   - [Its browser can reach the dashboard](#its-browser-can-reach-the-dashboard)
@@ -60,6 +62,11 @@ the panel shows the exact command next to the button instead of hiding it
 behind a label. Read it before you press it, the way you would read a PR
 that touches CI.
 
+From a remote device on a server started with `--terminal`, Start, Stop and
+the env file (reading, writing and deleting a key) also need the
+[terminal unlock](terminal.md#what-is-gated). The env file can hold secrets,
+so reading it is gated too. The service list and logs stay open.
+
 ## The terminal lock
 
 ### What it protects against
@@ -76,9 +83,31 @@ the terminal.
 - It does not cover loopback. A tunnel or reverse proxy that connects from
   localhost makes every visitor loopback, so it bypasses both the token and
   the terminal lock. Use a tunnel that connects from its own address.
-- It does not lock the rest of the remote dashboard, such as Start or
-  Files. Editing a service's env and pressing Start, for example, is not
-  behind the terminal lock.
+- It does not lock the rest of the remote dashboard, such as Files.
+  Services are locked only on a server started with `--terminal`.
+
+### Pair all repos is a loopback action
+
+[`eyeball pair-all`](remote-access.md#pairing-every-repo-on-this-host) and
+the "All repos on this host" box in Connect phone produce one link that
+carries every repo's owner token and a fresh pair code for each. The route
+behind it refuses every remote caller, so a paired phone can't mint
+another.
+
+The same limit applies as above: a tunnel that forwards to `127.0.0.1`
+counts as this machine. Anyone coming through such a tunnel can produce a
+pair-all link, and with it every repo's owner token. That is the same
+trust model as before (a loopback caller already has each repo's token
+file), but pair-all makes it one request instead of many. Use a tunnel that
+connects from its own address, as above.
+
+### Voice goes only to Claude
+
+[Voice input](voice-input.md) types into a terminal session, so it is
+refused unless Claude is the program in front in that session. A suspended
+Claude, a shell prompt or a handoff command tab would otherwise receive
+the words as shell input. The check runs before the clip is read and again
+after it is transcribed, since the foreground can change in between.
 
 ## The screener
 

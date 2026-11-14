@@ -14,6 +14,7 @@ only. Back to the [README](../README.md).
   - [Several viewers at once](#several-viewers-at-once)
   - [Slow viewers are dropped](#slow-viewers-are-dropped)
   - [The ten-session limit](#the-ten-session-limit)
+  - [What the session list says](#what-the-session-list-says)
 - [When sessions end](#when-sessions-end)
   - [Idle and exited sessions](#idle-and-exited-sessions)
   - [When serve stops](#when-serve-stops)
@@ -87,6 +88,23 @@ The × on a session's tab closes that session immediately, with no
 confirmation. It sends the same SIGHUP-then-SIGKILL as `serve` stopping,
 aimed at one session.
 
+### What the session list says
+
+Each row from `GET /api/terminal/sessions`, and the response that creates
+a session, carries two fields about what is in front:
+
+- `foreground_agent`: the agent that is the foreground program in that
+  terminal, or null when it is something else (a shell prompt, a
+  suspended Claude, an editor).
+- `at_prompt`: true only for a plain shell session sitting at its prompt. A
+  [handoff](interactive-commands.md) command tab is never at a prompt.
+
+[Voice input](voice-input.md) uses the first. It is refused with 409
+("Claude is not the program in front in that terminal; nothing was sent")
+unless Claude is the foreground program. The check runs before the clip is
+read and again after transcription. In the second case the 409 also
+carries the transcript as `text`, so nothing the person said is lost.
+
 ## When sessions end
 
 ### Idle and exited sessions
@@ -155,13 +173,16 @@ For a remote device, these need an unlock:
 - creating a session, closing one, and attaching to one
 - [voice input](voice-input.md)
 - Connect phone, Allow on a pending device, and Rotate
+- [Services](services.md): Start, Stop, and reading, writing or deleting a
+  key in the env file
 
-The last three are gated only on servers started with `--terminal`, since
-they would otherwise let a locked-out device pair a new device and get more
-tries.
+The last four are gated only on servers started with `--terminal`, since
+the first three would otherwise let a locked-out device pair a new device
+and get more tries. Without `--terminal` nothing changes for services. A
+locked device gets 403, and a locked-out one 423.
 
-These are not gated: the session list, spoken replies, Forget and Deny.
-Forget and Deny only remove access.
+These are not gated: the session list, the service list and logs, spoken
+replies, Forget and Deny. Forget and Deny only remove access.
 
 ### How long an unlock lasts
 

@@ -99,6 +99,11 @@ that, a clip takes a few seconds on CPU.
 
 Voice is owner only. Tester and probe tokens can't use it.
 
+It goes only to a session where Claude is the program in front. If Claude
+is suspended or the terminal sits at a shell prompt, the request is
+refused with 409 and nothing is typed. See
+[the session list](terminal.md#what-the-session-list-says).
+
 ### Sizes and timeouts
 
 - A clip is capped at 10 MB.
