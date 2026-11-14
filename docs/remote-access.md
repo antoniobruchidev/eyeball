@@ -256,6 +256,6 @@ With `--terminal` on, a remote device also needs the
 [terminal password](terminal.md#the-remote-lock) before it can use the
 shell, voice, Connect phone, Allow or Rotate, and before it can start or
 stop a [service](services.md) or read or change its env file. Without one
-set, those are
-refused to every remote device. Set it with `eyeball terminal-password`.
+set, those are refused to every remote device. Set it with
+`eyeball terminal-password`.
 Loopback is never asked.

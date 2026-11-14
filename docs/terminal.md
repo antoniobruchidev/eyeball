@@ -179,9 +179,10 @@ For a remote device, these need an unlock:
 - [Services](services.md): Start, Stop, and reading, writing or deleting a
   key in the env file
 
-The last four are gated only on servers started with `--terminal`, since
-the first three would otherwise let a locked-out device pair a new device
-and get more tries. Without `--terminal` nothing changes for services. A
+Connect phone, Allow, Rotate and the service actions are gated only on
+servers started with `--terminal`; the first three would otherwise let a
+locked-out device pair a new device for more tries. Without `--terminal`
+nothing changes for services. A
 locked device gets 403, and a locked-out one 423.
 
 These are not gated: the session list, the service list and logs, spoken
