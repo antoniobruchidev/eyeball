@@ -41,7 +41,7 @@ describe('rotate', () => {
     const list: Server[] = [{ id: 'a', project: 'p', conn }];
     let saved: Server[] | null = null;
     await rotate(conn, 'owner', (token) => { saved = saveToken(list, conn, token); });
-    expect(api.rotateToken).toHaveBeenCalledWith(conn, 'owner');
+    expect(api.rotateToken).toHaveBeenCalledWith(conn, 'owner', undefined);
     expect(saved![0].conn).toEqual({ ...conn, token: 'fresh' });
     expect(saved![0].conn.device).toBe('secret');
   });

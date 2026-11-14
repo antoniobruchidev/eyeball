@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AgentSession } from './api';
 import { tabLabel } from './terminalSessions';
 import { useColors } from './theme';
+import { voiceCardLabel } from './unlockText';
 import type { useVoiceMessage } from './useVoiceMessage';
 import { canRecord, type VoiceState } from './voiceState';
 
@@ -15,7 +16,7 @@ function clock(ms: number): string {
 }
 
 /** One repo's running Claude sessions, with the button that records a message for the chosen one. */
-export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession, voice }: {
+export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession, voice, locked, onUnlock }: {
   serverKey: string;
   title: string;
   sessions: AgentSession[];
@@ -23,6 +24,9 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
   session: string;
   onSession: (id: string) => void;
   voice: Voice;
+  /** The terminal is locked on this server: the record button asks for an unlock first. */
+  locked: boolean;
+  onUnlock: () => void;
 }) {
   const colors = useColors();
   const { state } = voice;
@@ -33,6 +37,7 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
 
   const onRecordPress = () => {
     if (recording) voice.stop();
+    else if (free && locked) onUnlock();
     else if (free) voice.record({ server: serverKey, session });
   };
 
@@ -95,7 +100,7 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
               : here.kind === 'asking' ? 'Starting the microphone…'
               : here.kind === 'stopping' ? 'Stopping…'
               : here.kind === 'done' || here.kind === 'error' ? here.message
-              : 'Tap to record a message'}
+              : voiceCardLabel(locked)}
           </Text>
         </View>
       )}

@@ -36,7 +36,8 @@ export async function rotate(
   conn: Connection,
   kind: TokenKind,
   saveToken: (token: string) => void | Promise<void>,
+  unlock?: string,
 ): Promise<void> {
-  const rotated = await rotateToken(conn, kind);
+  const rotated = await rotateToken(conn, kind, unlock);
   if (kind === 'owner') await saveToken(rotated.token);
 }

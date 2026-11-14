@@ -1,0 +1,98 @@
+import { ReactElement, useCallback, useRef, useState } from 'react';
+import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useServers } from './ServersContext';
+import { useTerminalLock } from './TerminalLockContext';
+import { useColors } from './theme';
+import { unlockErrorText } from './unlockText';
+
+/** A sheet that unlocks the terminal for one host: fingerprint first, then (only after it succeeds) the password.
+ * A remembered password skips the field: the fingerprint alone unlocks. */
+export function UnlockSheet({ host, onDone }: { host: string; onDone: (unlocked: boolean) => void }) {
+  const colors = useColors();
+  const { servers } = useServers();
+  const { unlockHost } = useTerminalLock();
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [password, setPassword] = useState('');
+  const [remember, setRemember] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const attempt = async (typed: string | null) => {
+    setBusy(true);
+    setError(null);
+    const conns = servers.map((s) => s.conn).filter((c) => c.host === host);
+    const result = await unlockHost(host, conns, typed, remember).catch(
+      (e): { kind: 'error'; message: string } => ({ kind: 'error', message: e instanceof Error ? e.message : 'could not unlock' }),
+    );
+    setBusy(false);
+    if (result.kind === 'ok') { onDone(true); return; }
+    // The fingerprint passed when the server was asked for a password, so the field may open.
+    if (result.kind === 'need_password' || result.kind === 'wrong') setPasswordOpen(true);
+    if (result.kind === 'wrong') setPassword('');
+    setError(unlockErrorText(result));
+  };
+
+  const typedReady = passwordOpen && password.length > 0;
+  return (
+    <Modal transparent animationType="slide" onRequestClose={() => onDone(false)}>
+      <Pressable style={styles.scrim} onPress={() => onDone(false)} accessibilityLabel="Close" />
+      <View style={[styles.sheet, { backgroundColor: colors.page, borderColor: colors.border }]}>
+        <Text style={[styles.title, { color: colors.text }]}>Unlock the terminal</Text>
+        <Text style={{ color: colors.muted }}>{host}</Text>
+        <Pressable onPress={() => void attempt(null)} disabled={busy} accessibilityRole="button"
+          style={[styles.button, { backgroundColor: colors.pass }, busy && { opacity: 0.5 }]}>
+          <Text style={{ color: colors.onAccent, fontWeight: '600' }}>Unlock with fingerprint</Text>
+        </Pressable>
+        <TextInput
+          value={password}
+          onChangeText={setPassword}
+          editable={passwordOpen && !busy}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder="Terminal password"
+          placeholderTextColor={colors.disabled}
+          accessibilityLabel="Terminal password"
+          style={[styles.input, { color: colors.text, borderColor: colors.border }, !passwordOpen && { opacity: 0.4 }]}
+        />
+        <Pressable onPress={() => setRemember((r) => !r)} disabled={!passwordOpen} accessibilityRole="checkbox"
+          accessibilityState={{ checked: remember, disabled: !passwordOpen }}
+          style={[styles.remember, !passwordOpen && { opacity: 0.4 }]}>
+          <Text style={{ color: colors.text }}>{remember ? '☑' : '☐'} Remember on this phone</Text>
+        </Pressable>
+        {error && <Text accessibilityLiveRegion="polite" style={{ color: colors.error }}>{error}</Text>}
+        <Pressable onPress={() => void attempt(password)} disabled={!typedReady || busy} accessibilityRole="button"
+          style={[styles.button, { backgroundColor: colors.pass }, (!typedReady || busy) && { opacity: 0.5 }]}>
+          <Text style={{ color: colors.onAccent, fontWeight: '600' }}>{busy ? 'Unlocking…' : 'Unlock'}</Text>
+        </Pressable>
+      </View>
+    </Modal>
+  );
+}
+
+/** `ask(host)` shows the sheet and settles true once that host is unlocked, false if it was closed. Render `sheet`. */
+export function useUnlockPrompt(): { ask: (host: string) => Promise<boolean>; sheet: ReactElement | null } {
+  const [host, setHost] = useState<string | null>(null);
+  const pending = useRef<((unlocked: boolean) => void) | null>(null);
+  const ask = useCallback((h: string) => new Promise<boolean>((resolve) => {
+    pending.current?.(false);
+    pending.current = resolve;
+    setHost(h);
+  }), []);
+  const done = useCallback((unlocked: boolean) => {
+    pending.current?.(unlocked);
+    pending.current = null;
+    setHost(null);
+  }, []);
+  // Keyed so every opening starts with a fresh fingerprint-first sheet.
+  return { ask, sheet: host === null ? null : <UnlockSheet key={host} host={host} onDone={done} /> };
+}
+
+const styles = StyleSheet.create({
+  scrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
+  sheet: { padding: 20, gap: 12, borderTopWidth: 1, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
+  title: { fontSize: 18, fontWeight: '600' },
+  button: { minHeight: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  input: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 10, fontSize: 16 },
+  remember: { minHeight: 36, justifyContent: 'center' },
+});

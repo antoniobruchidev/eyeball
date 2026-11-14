@@ -1,10 +1,13 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { allowDevice, denyDevice, describeError, forgetDevice, listDevices, type Device, type DeviceList, type TokenKind } from '@/api';
+import { allowDevice, denyDevice, describeError, forgetDevice, isApiError, listDevices, type Device, type DeviceList, type TokenKind } from '@/api';
 import { relativeTime, rotate, rotateConfirm, waitingCount } from '@/devices';
 import { startPolling } from '@/polling';
+import type { Connection } from '@/types';
 import { useServers } from '@/ServersContext';
+import { useTerminalLock } from '@/TerminalLockContext';
+import { useUnlockPrompt } from '@/UnlockSheet';
 import { useColors } from '@/theme';
 
 const KINDS: TokenKind[] = ['owner', 'tester', 'probe'];
@@ -24,6 +27,8 @@ export default function DevicesScreen() {
   const [error, setError] = useState<string | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const lock = useTerminalLock();
+  const { ask, sheet } = useUnlockPrompt();
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
 
@@ -56,6 +61,17 @@ export default function DevicesScreen() {
     }
   };
 
+  /** Runs a gated call with this server's unlock token. A locked refusal opens the sheet and retries once;
+   * a refused unlock (locked out, no password, cancelled) shows its text in the sheet and does not retry. */
+  const gated = async <T,>(conn: Connection, call: (unlock?: string) => Promise<T>): Promise<T> => {
+    try {
+      return await call(lock.state.tokenFor(conn));
+    } catch (e) {
+      if (!isApiError(e, 'locked') || !(await ask(conn.host))) throw e;
+      return call(lock.state.tokenFor(conn));
+    }
+  };
+
   const askRotate = (kind: TokenKind) => {
     const s = serverRef.current;
     if (!s) return;
@@ -64,7 +80,7 @@ export default function DevicesScreen() {
       {
         text: 'Rotate',
         style: 'destructive',
-        onPress: () => void act(() => rotate(s.conn, kind, (token) => updateToken(s.conn, token))),
+        onPress: () => void act(() => gated(s.conn, (unlock) => rotate(s.conn, kind, (token) => updateToken(s.conn, token), unlock))),
       },
     ]);
   };
@@ -102,7 +118,7 @@ export default function DevicesScreen() {
           style={[styles.input, { color: colors.text, borderColor: colors.border }]}
         />
         <View style={styles.row}>
-          {button('Allow', () => void act(() => allowDevice(server!.conn, d.id, name.trim())), colors.pass, busy || !name.trim())}
+          {button('Allow', () => void act(() => gated(server!.conn, (unlock) => allowDevice(server!.conn, d.id, name.trim(), unlock))), colors.pass, busy || !name.trim())}
           {button('Deny', () => void act(() => denyDevice(server!.conn, d.id)), colors.fail, busy)}
         </View>
       </View>
@@ -110,6 +126,7 @@ export default function DevicesScreen() {
   };
 
   return (
+    <>
     <ScrollView contentContainerStyle={styles.body}>
       {error && <Text style={[styles.error, { color: colors.error, borderColor: colors.error }]}>{error}</Text>}
       {pending.map(prompt)}
@@ -134,6 +151,8 @@ export default function DevicesScreen() {
         ))}
       </View>
     </ScrollView>
+    {sheet}
+    </>
   );
 }
 

@@ -16,6 +16,8 @@ import { serverKey, type Server } from '@/servers';
 import { useServers } from '@/ServersContext';
 import { agentSessions } from '@/terminalSessions';
 import { useColors } from '@/theme';
+import { useTerminalLock } from '@/TerminalLockContext';
+import { useUnlockPrompt } from '@/UnlockSheet';
 import { useReplyPlayer } from '@/useReplyPlayer';
 import { useVoiceMessage } from '@/useVoiceMessage';
 import type { VoiceTarget } from '@/voiceState';
@@ -64,11 +66,23 @@ export default function InboxScreen() {
     setClaude(Object.fromEntries(answers.filter((a) => a !== null && a[1].length > 0) as [string, AgentSession[]][]));
   }, []);
 
+  const lock = useTerminalLock();
+  const lockRef = useRef(lock);
+  lockRef.current = lock;
+  const unlockPrompt = useUnlockPrompt();
+  const { ask } = unlockPrompt;
+  const voiceRef = useRef<ReturnType<typeof useVoiceMessage> | null>(null);
   const voice = useVoiceMessage(useCallback(async (target: VoiceTarget, clip: Blob) => {
     const server = ownersRef.current.find((s) => serverKey(s) === target.server);
     if (!server) throw new Error('that repo is no longer connected');
-    return sendVoiceClip(server.conn, target.session, clip);
-  }, []));
+    return sendVoiceClip(server.conn, target.session, clip, lockRef.current.state.tokenFor(server.conn));
+  }, []), useCallback((target: VoiceTarget) => {
+    // The take stays in review; once unlocked it is sent again, once.
+    const server = ownersRef.current.find((s) => serverKey(s) === target.server);
+    if (!server) return;
+    void ask(server.conn.host).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
+  }, [ask]));
+  voiceRef.current = voice;
 
   const load = useCallback(async () => {
     const started = dismissals.current;
@@ -171,7 +185,7 @@ export default function InboxScreen() {
               <ClaudeVoiceCard key={`claude-${s.id}`} serverKey={serverKey(s)}
                 title={`Claude · ${s.project ?? s.conn.host}`} sessions={sessions}
                 session={session ?? ''} onSession={(id) => setPicked((prev) => ({ ...prev, [s.id!]: id }))}
-                voice={voice} />
+                voice={voice} locked={lock.needsUnlock(s.conn)} onUnlock={() => void ask(s.conn.host)} />
             );
           })}
         {groups.length === 0 && (
@@ -226,6 +240,7 @@ export default function InboxScreen() {
           )}
         </View>
       )}
+      {unlockPrompt.sheet}
     </View>
   );
 }

@@ -3,7 +3,7 @@ import {
 } from 'expo-audio';
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { AppState } from 'react-native';
-import { VoiceUploadError } from './api';
+import { isApiError, VoiceUploadError } from './api';
 import { setRecording } from './micState';
 import { startRecording } from './startRecording';
 import { initialVoice, voiceReducer, type VoiceTarget } from './voiceState';
@@ -16,7 +16,11 @@ const leaveRecordingMode = () => { setAudioModeAsync({ allowsRecording: false, p
 
 /** Record a message for a Claude session, listen back, then Send or Discard it. Nothing is uploaded
  * before Send; backgrounding the app while recording, or leaving the screen, throws the take away. */
-export function useVoiceMessage(send: (target: VoiceTarget, clip: Blob) => Promise<{ text: string; injected: boolean }>) {
+export function useVoiceMessage(
+  send: (target: VoiceTarget, clip: Blob) => Promise<{ text: string; injected: boolean }>,
+  /** The terminal is locked: the take is kept for review; unlock, then call `send` again. */
+  onLocked?: (target: VoiceTarget) => void,
+) {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const player = useAudioPlayer(null);
   const playerStatus = useAudioPlayerStatus(player);
@@ -25,6 +29,8 @@ export function useVoiceMessage(send: (target: VoiceTarget, clip: Blob) => Promi
   const generation = useRef(0);
   const sendRef = useRef(send);
   sendRef.current = send;
+  const lockedRef = useRef(onLocked);
+  lockedRef.current = onLocked;
 
   // Only pause what is playing: on iOS a pause deactivates the shared audio session
   // ~100ms later, which silently cuts off a recording that has just started.
@@ -72,11 +78,14 @@ export function useVoiceMessage(send: (target: VoiceTarget, clip: Blob) => Promi
         const clip = await (await fetch(take.uri)).blob();
         const result = await sendRef.current(target, clip);
         dispatch({ type: 'sent', text: result.text, injected: result.injected });
-      })().catch((e) => dispatch({
-        type: 'failed',
-        message: e instanceof Error ? e.message : 'could not send the voice message',
-        transcript: e instanceof VoiceUploadError ? e.transcript : null,
-      }));
+      })().catch((e) => {
+        dispatch({
+          type: 'failed',
+          message: e instanceof Error ? e.message : 'could not send the voice message',
+          transcript: e instanceof VoiceUploadError ? e.transcript : null,
+        });
+        if (isApiError(e, 'locked')) lockedRef.current?.(target);
+      });
     }
     if (state.kind === 'idle' && was === 'review') stopPlayback();
     if (state.kind === 'idle' && was === 'recording') {
