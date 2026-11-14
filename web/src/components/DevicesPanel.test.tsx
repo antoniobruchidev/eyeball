@@ -3,8 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../lib/api'
 import { DevicesPanel } from './DevicesPanel'
 import type { Device, DeviceList } from '../types'
+import * as lockLib from '../lib/terminalLock'
 
 vi.mock('../lib/api')
+vi.mock('../lib/terminalLock', async importOriginal => ({
+  ...(await importOriginal<typeof import('../lib/terminalLock')>()),
+  unlock: vi.fn(),
+}))
 afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 const phone: Device = {
@@ -77,5 +82,69 @@ describe('DevicesPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Rotate tester token' }))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(api.rotateToken).not.toHaveBeenCalled()
+  })
+
+  it('a locked refusal on Rotate asks for the password, then retries once', async () => {
+    vi.mocked(api.rotateToken)
+      .mockRejectedValueOnce(new lockLib.LockedError())
+      .mockResolvedValueOnce({ kind: 'tester', token: 'new-tok' })
+    vi.mocked(lockLib.unlock).mockResolvedValue()
+    const { container } = mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate tester token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate' }))
+    fireEvent.change(await screen.findByLabelText('terminal password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(container.textContent).toContain('new-tok'))
+    expect(lockLib.unlock).toHaveBeenCalledWith('pw')
+    expect(api.rotateToken).toHaveBeenCalledTimes(2)
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+  })
+
+  it('a lockout on Rotate shows the locked-out message, not a password prompt', async () => {
+    vi.mocked(api.rotateToken).mockRejectedValue(new lockLib.UnlockError('locked_out', 'locked out'))
+    const onChanged = vi.fn()
+    mount(() => {}, onChanged)
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate tester token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('locked out of the terminal')
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('refetches the list after a wrong password', async () => {
+    vi.mocked(api.rotateToken).mockRejectedValue(new lockLib.LockedError())
+    vi.mocked(lockLib.unlock).mockRejectedValue(new lockLib.UnlockError('wrong', 'no', 2))
+    const onChanged = vi.fn()
+    mount(() => {}, onChanged)
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate tester token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate' }))
+    onChanged.mockClear()
+    fireEvent.change(await screen.findByLabelText('terminal password'), { target: { value: 'bad' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  it('shows Locked out and Clear lockout only on a locked-out row', async () => {
+    vi.mocked(api.clearLockout).mockResolvedValue()
+    const onChanged = vi.fn()
+    const other: Device = { ...phone, id: 'd2', name: 'Tablet' }
+    const out: Device = { ...phone, locked_out: true }
+    render(<DevicesPanel list={{ ...list, devices: [out, other] }} now={now}
+      onChanged={onChanged} onConnectPhone={() => {}} />)
+    expect(screen.getByText('Pixel 9').closest('tr')!.textContent).toContain('Locked out')
+    expect(screen.getByText('Tablet').closest('tr')!.textContent).not.toContain('Locked out')
+    expect(screen.getAllByRole('button', { name: 'Clear lockout' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Clear lockout' }))
+    await waitFor(() => expect(api.clearLockout).toHaveBeenCalledWith('d1'))
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  it('an unlocked or loopback rotate shows no prompt', async () => {
+    vi.mocked(api.rotateToken).mockResolvedValue({ kind: 'tester', token: 't' })
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate tester token' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate' }))
+    await screen.findByText('Done')
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
   })
 })

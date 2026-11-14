@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import qrcode from 'qrcode-generator'
 import { phoneLinkUrl } from '../lib/phoneLink'
 
@@ -13,6 +13,8 @@ export interface PhoneLinkInfo {
 interface Props {
   link: PhoneLinkInfo | null
   error: string | null
+  /** The unlock prompt (or lockout message) when the server gated the link. */
+  prompt?: ReactNode
   onClose: () => void
 }
 
@@ -24,7 +26,7 @@ function qrSvg(text: string): string {
 }
 
 /** Presentational: the header button fetches the link and owns it. */
-export function ConnectPhone({ link, error, onClose }: Props) {
+export function ConnectPhone({ link, error, prompt, onClose }: Props) {
   // The default is derived, not initial state: the dialog mounts before the
   // link arrives, and an edit must win over it once it has.
   const [edited, setEdited] = useState<string | null>(null)
@@ -45,7 +47,8 @@ export function ConnectPhone({ link, error, onClose }: Props) {
           <button type="button" onClick={onClose}>Close</button>
         </div>
         {error && <p className="modal-error">{error}</p>}
-        {!error && !link && <p className="modal-note">Loading…</p>}
+        {prompt}
+        {!error && !link && !prompt && <p className="modal-note">Loading…</p>}
         {link && (
           <>
             <p className="modal-note">

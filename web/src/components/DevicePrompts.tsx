@@ -2,6 +2,7 @@ import { useState } from 'react'
 import * as api from '../lib/api'
 import { relativeTime } from '../lib/devices'
 import type { Device } from '../types'
+import { useGatedAction } from './useGatedAction'
 
 interface Props {
   /** Only the pending ones; see `waiting`. */
@@ -17,11 +18,16 @@ function Prompt({ device, now, onAnswered }: { device: Device; now?: number; onA
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  function answer(call: Promise<unknown>) {
+  const { run, prompt } = useGatedAction(onAnswered)
+
+  function answer(call: () => Promise<unknown>) {
     setBusy(true)
     setError(null)
-    call.then(onAnswered, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setBusy(false))
+    run(
+      call,
+      () => { setBusy(false); onAnswered() },
+      (e: unknown) => { setBusy(false); setError(e instanceof Error ? e.message : String(e)) },
+    )
   }
 
   return (
@@ -37,10 +43,11 @@ function Prompt({ device, now, onAnswered }: { device: Device; now?: number; onA
           onChange={event => setName(event.target.value)}
         />
         <button type="button" disabled={busy || !name.trim()}
-          onClick={() => answer(api.allowDevice(device.id, name.trim()))}>Allow</button>
+          onClick={() => answer(() => api.allowDevice(device.id, name.trim()))}>Allow</button>
         <button type="button" disabled={busy}
-          onClick={() => answer(api.denyDevice(device.id))}>Deny</button>
+          onClick={() => answer(() => api.denyDevice(device.id))}>Deny</button>
       </div>
+      {prompt}
       {error && <p className="modal-error">{error}</p>}
     </div>
   )

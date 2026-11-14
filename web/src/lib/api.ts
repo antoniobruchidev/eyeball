@@ -1,3 +1,4 @@
+import { isLockedResponse, lock, LockedError, unlockHeaders, UnlockError } from './terminalLock'
 import type { ServerService } from './services'
 import type { DeviceList, RoomPage, TokenKind, Config, Counts, DocGroup, EnvFile, FileContent, FileTree, InboxItem, ScreenerBatch, ScreenerInfo, Service, Task, TaskFiles } from '../types'
 
@@ -25,6 +26,21 @@ async function json<T>(responsePromise: Promise<Response>): Promise<T> {
     throw new Error(message ?? 'request failed')
   }
   return response.json() as Promise<T>
+}
+
+/** `json` for the routes a terminal lock gates on a remote device: a locked
+ * 403 drops the stale token and throws `LockedError` (type the password,
+ * retry); a 423 throws `UnlockError('locked_out')` (a password cannot help). */
+async function gatedJson<T>(responsePromise: Promise<Response>): Promise<T> {
+  const response = await responsePromise
+  if (!response.ok) {
+    const body = await response.clone().json().catch(() => ({} as Record<string, unknown>))
+    if (isLockedResponse(body)) { lock(); throw new LockedError(typeof body.detail === 'string' ? body.detail : undefined) }
+    if (response.status === 423 || body.locked_out === true) {
+      throw new UnlockError('locked_out', typeof body.detail === 'string' ? body.detail : 'locked out')
+    }
+  }
+  return json<T>(Promise.resolve(response))
 }
 
 export function fetchTasks(status?: string) {
@@ -297,8 +313,8 @@ export function fetchInbox() {
 
 /** What the Connect phone dialog needs; 409 when the server is not reachable. */
 export function phoneLink() {
-  return json<{ hosts: string[]; port: number; secure: boolean; token: string; pair?: string }>(
-    fetch('/api/phone-link', { headers: DASHBOARD_HEADERS }),
+  return gatedJson<{ hosts: string[]; port: number; secure: boolean; token: string; pair?: string }>(
+    fetch('/api/phone-link', { headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() } }),
   )
 }
 
@@ -311,9 +327,9 @@ export async function listDevices(): Promise<DeviceList | null> {
 }
 
 export function allowDevice(id: string, name: string) {
-  return json<unknown>(
+  return gatedJson<unknown>(
     fetch(`/api/devices/${encodeURIComponent(id)}/allow`, {
-      method: 'POST', headers: DASHBOARD_HEADERS, body: JSON.stringify({ name }),
+      method: 'POST', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() }, body: JSON.stringify({ name }),
     }),
   )
 }
@@ -335,9 +351,19 @@ export async function forgetDevice(id: string) {
 }
 
 export function rotateToken(kind: TokenKind) {
-  return json<{ kind: TokenKind; token: string }>(
-    fetch(`/api/tokens/${kind}/rotate`, { method: 'POST', headers: DASHBOARD_HEADERS }),
+  return gatedJson<{ kind: TokenKind; token: string }>(
+    fetch(`/api/tokens/${kind}/rotate`, {
+      method: 'POST', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
+    }),
   )
+}
+
+/** Let a locked-out device try the terminal password again. 204. */
+export async function clearLockout(id: string) {
+  const response = await fetch(`/api/devices/${encodeURIComponent(id)}/clear-lockout`, {
+    method: 'POST', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
+  })
+  if (!response.ok) await gatedJson<never>(Promise.resolve(response))
 }
 
 /** The room: messages and voice notes between the owner and testers. */

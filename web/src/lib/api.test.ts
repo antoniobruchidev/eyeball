@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchEnv, setVerdict, startScreenings } from './api'
+import { clearLockout, fetchEnv, phoneLink, rotateToken, setVerdict, startScreenings } from './api'
+import { LockedError, UnlockError } from './terminalLock'
 
 /** Capture one fetch call. The module talks to the network and nothing else,
  * so a stubbed global is the whole harness it needs. */
@@ -101,5 +102,30 @@ describe('error responses', () => {
     } as Response))
 
     await expect(fetchEnv('web')).rejects.toThrow('request failed')
+  })
+})
+
+describe('terminal-lock gated device routes', () => {
+  const reply = (status: number, body: unknown) => ({
+    ok: status < 400, status, json: () => Promise.resolve(body),
+    clone() { return this },
+  } as unknown as Response)
+
+  it('a locked 403 becomes LockedError; a 423 becomes a locked_out UnlockError', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve(reply(403, { locked: true, detail: 'unlock first' })))
+    await expect(phoneLink()).rejects.toBeInstanceOf(LockedError)
+    vi.stubGlobal('fetch', () => Promise.resolve(reply(423, { locked_out: true, detail: 'out' })))
+    await expect(rotateToken('owner')).rejects.toMatchObject({ kind: 'locked_out' })
+    await expect(rotateToken('owner')).rejects.toBeInstanceOf(UnlockError)
+  })
+
+  it('clearLockout posts to the device and treats 204 as success', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      calls.push(`${init.method} ${url}`)
+      return Promise.resolve(reply(204, null))
+    })
+    await clearLockout('d 1')
+    expect(calls).toEqual(['POST /api/devices/d%201/clear-lockout'])
   })
 })

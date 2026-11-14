@@ -2,6 +2,7 @@ import { useState } from 'react'
 import * as api from '../lib/api'
 import { relativeTime } from '../lib/devices'
 import type { DeviceList, TokenKind } from '../types'
+import { useGatedAction } from './useGatedAction'
 
 interface Props {
   list: DeviceList
@@ -23,12 +24,21 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone }: Props) {
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
 
+  // A lockout does not move the devices stream: refetch after a refusal.
+  const { run, prompt } = useGatedAction(onChanged)
+
   function rotate(kind: TokenKind) {
     setError(null)
-    api.rotateToken(kind).then(
+    run(
+      () => api.rotateToken(kind),
       r => { setRotation({ step: 'done', kind, token: r.token }); onChanged() },
       fail,
     )
+  }
+
+  function clearLockout(id: string) {
+    setError(null)
+    run(() => api.clearLockout(id), onChanged, fail)
   }
 
   function forget(id: string) {
@@ -55,11 +65,16 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone }: Props) {
               <tr key={d.id}>
                 <td>{d.name}</td>
                 <td>{d.kind}</td>
-                <td>{d.state}</td>
+                <td>{d.state}{d.locked_out && ' · Locked out'}</td>
                 <td>{relativeTime(d.last_seen, now)}</td>
                 <td>{d.first_ip}</td>
                 <td>{d.last_ip}</td>
-                <td><button type="button" onClick={() => forget(d.id)}>Forget</button></td>
+                <td>
+                  {d.locked_out && (
+                    <button type="button" onClick={() => clearLockout(d.id)}>Clear lockout</button>
+                  )}
+                  <button type="button" onClick={() => forget(d.id)}>Forget</button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -102,6 +117,7 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone }: Props) {
         </div>
       )}
 
+      {prompt}
       {error && <p className="modal-error">{error}</p>}
     </div>
   )

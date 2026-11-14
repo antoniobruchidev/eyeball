@@ -53,4 +53,10 @@ describe('ConnectPhone', () => {
     expect(html).toContain('server is not reachable')
     expect(html).not.toContain('<svg')
   })
+
+  it('shows the prompt instead of Loading while the link is gated', () => {
+    const html = render({ link: null, prompt: <p>unlock please</p> })
+    expect(html).toContain('unlock please')
+    expect(html).not.toContain('Loading')
+  })
 })

@@ -21,6 +21,7 @@ import { RolesField } from './components/RolesField'
 import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
 import { TerminalPanel } from './components/TerminalPanel'
+import { useGatedAction } from './components/useGatedAction'
 import { useHandoffWatch } from './lib/useHandoffWatch'
 import type { VerdictPanelHandle } from './components/VerdictPanel'
 import * as api from './lib/api'
@@ -436,9 +437,11 @@ export default function App() {
   const { tick: terminalTick, onEvent: onTerminalsEvent } = useHandoffWatch(terminalOn, () => openWindow('terminal'))
   terminalsRef.current = onTerminalsEvent
   const [phone, setPhone] = useState<{ link: PhoneLinkInfo | null; error: string | null } | null>(null)
+  const { run: runPhone, prompt: phonePrompt } = useGatedAction(refreshDevices)
   const openPhone = () => {
     setPhone({ link: null, error: null })
-    api.phoneLink().then(
+    runPhone(
+      () => api.phoneLink(),
       link => setPhone({ link, error: null }),
       (e: unknown) => setPhone({ link: null, error: e instanceof Error ? e.message : String(e) }),
     )
@@ -648,7 +651,7 @@ export default function App() {
           />
         )}
         {phone && (
-          <ConnectPhone link={phone.link} error={phone.error} onClose={() => setPhone(null)} />
+          <ConnectPhone link={phone.link} error={phone.error} prompt={phonePrompt} onClose={() => setPhone(null)} />
         )}
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}

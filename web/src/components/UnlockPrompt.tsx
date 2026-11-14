@@ -4,7 +4,7 @@ import { unlock, UnlockError } from '../lib/terminalLock'
 export const NO_PASSWORD_MESSAGE =
   'Set a terminal password on the host with `eyeball terminal-password` to use the terminal remotely.'
 
-function errorCopy(e: unknown): string {
+export function errorCopy(e: unknown): string {
   if (!(e instanceof UnlockError)) return e instanceof Error ? e.message : 'could not unlock'
   switch (e.kind) {
     case 'wrong':
@@ -22,8 +22,10 @@ function errorCopy(e: unknown): string {
 
 /** Asks for the terminal password. `noPassword` is what `/api/config`
  * already says, so the dead end is shown without a pointless attempt. */
-export function UnlockPrompt({ onUnlocked, noPassword = false }: {
+export function UnlockPrompt({ onUnlocked, onFailed, noPassword = false }: {
   onUnlocked: () => void
+  /** After a wrong attempt: a host-side count may have changed. */
+  onFailed?: () => void
   noPassword?: boolean
 }) {
   const [password, setPassword] = useState('')
@@ -43,6 +45,7 @@ export function UnlockPrompt({ onUnlocked, noPassword = false }: {
     } catch (e) {
       setPassword('')
       setError(errorCopy(e))
+      onFailed?.()
     } finally {
       setBusy(false)
     }

@@ -248,6 +248,8 @@ export interface Device {
   last_ip: string
   created_at: string
   last_seen: string
+  /** Too many wrong terminal passwords: this device cannot unlock until cleared. */
+  locked_out?: boolean
 }
 
 export interface DeviceReturn {
