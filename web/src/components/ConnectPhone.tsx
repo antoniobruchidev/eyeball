@@ -34,6 +34,17 @@ export function ConnectPhone({ link, error, prompt, all, onClose }: Props) {
   const [edited, setEdited] = useState<string | null>(null)
   const [allOn, setAllOn] = useState(false)
   const host = edited ?? link?.hosts[0] ?? ''
+  // qrcode-generator throws when the data exceeds the largest QR; a host with
+  // many repos can. Catch it here so render never throws, and say why.
+  let qr = ''
+  let tooMany = false
+  if (link) {
+    try {
+      qr = qrSvg(all && allOn ? pairAllUrl(host, all.servers) : phoneLinkUrl({ ...link, host }))
+    } catch {
+      tooMany = true
+    }
+  }
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -60,10 +71,9 @@ export function ConnectPhone({ link, error, prompt, all, onClose }: Props) {
             <div
               className="phone-qr"
               aria-label="QR code"
-              dangerouslySetInnerHTML={{
-                __html: qrSvg(all && allOn ? pairAllUrl(host, all.servers) : phoneLinkUrl({ ...link, host })),
-              }}
+              dangerouslySetInnerHTML={{ __html: qr }}
             />
+            {tooMany && <p className="modal-error">Too many repos for one code. Turn off "All repos on this host".</p>}
             <label className="phone-field">
               Host
               <input
