@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -8,14 +8,21 @@ import {
 } from '../lib/terminal'
 import { TERMINAL_CLASS } from '../lib/hotkeys'
 import { VoiceButton } from './VoiceButton'
+import { UnlockPrompt } from './UnlockPrompt'
+import { hasToken, lock, LockedError, subscribe } from '../lib/terminalLock'
 import { finishedMarker, newHandoffTabs, tabBadge, tabLabel, visibleTabs } from '../lib/terminalTabs'
 import type { TerminalSession } from '../types'
 
 const PHONE_WIDTH = 700
+// The server closes a socket with this when its unlock ended (idle, locked,
+// revoked); it is neither the 1013 slow-viewer drop nor a finished shell.
+const LOCKED_CLOSE_CODE = 4002
 
-export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveChange }: {
+export function TerminalPanel({ fontSize, voice = false, terminalLock = 'none', refreshTick, onActiveChange }: {
   fontSize: number
   voice?: boolean
+  /** `/api/config.terminal_lock`: whether this client must unlock first. */
+  terminalLock?: 'none' | 'required' | 'no_password'
   /** Bumped by the app whenever the server says a tab or a handoff changed;
    * each bump re-reads the listing. Additive to the refreshes the panel
    * does on mount and after its own open/close. */
@@ -23,6 +30,16 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
   /** Told the tab being viewed. */
   onActiveChange?: (id: string | null) => void
 }) {
+  // A remote owner types the terminal password before anything here may
+  // reach the server; the token lives in terminalLock's memory, so this
+  // re-renders when it is dropped (hidden page, 4002, a locked refusal).
+  const holdsToken = useSyncExternalStore(subscribe, hasToken)
+  const gated = terminalLock !== 'none'
+  const unlocked = !gated || holdsToken
+  const unlockedRef = useRef(unlocked)
+  unlockedRef.current = unlocked
+  // The first listing/open ran; later unlocks reattach instead.
+  const bootedRef = useRef(false)
   const [sessions, setSessions] = useState<TerminalSession[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -125,6 +142,7 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
     // bumped attachSeq) — no socket exists yet for this attach, so there
     // is nothing to close, just nothing left to do.
     if (seq !== attachSeq.current) return
+    if (!unlockedRef.current) return
     // openSocket, never `new WebSocket(wsUrl(...))` — it is the one place
     // that sets binaryType to 'arraybuffer'. A raw socket defaults to
     // 'blob' and decodeDown silently returns `{kind:'ignored'}` for every
@@ -180,7 +198,11 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
       if (seq !== attachSeq.current) return
       if (termRef.current !== term) return
       if (exited) return // already reported via the exit frame
-      if (event.code === 1013) {
+      if (event.code === LOCKED_CLOSE_CODE) {
+        // The unlock ended; the session keeps running. Dropping the token
+        // is what brings the prompt up (and a later unlock reattaches).
+        lock()
+      } else if (event.code === 1013) {
         // This viewer fell behind the session's output and the server
         // evicted it to protect the pty from an unbounded backlog. The
         // session is still alive and reattachable — say so, and offer the
@@ -237,6 +259,7 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
     // that resolves after the panel was closed and reopened (or after a
     // second run already started) would otherwise stomp fresher
     // sessions/activeId state with what it fetched a beat too late.
+    if (!unlocked || bootedRef.current) return
     let cancelled = false
     listSessions()
       .then(async existing => {
@@ -254,13 +277,16 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
           sessionsRef.current = [...sessionsRef.current, target]
           setSessions(sessionsRef.current)
         }
+        bootedRef.current = true
         setActiveId(target.id)
       })
       .catch(e => {
-        if (!cancelled) setError(e instanceof Error ? e.message : 'could not open a terminal')
+        if (cancelled) return
+        if (e instanceof LockedError) lock()
+        else setError(e instanceof Error ? e.message : 'could not open a terminal')
       })
     return () => { cancelled = true }
-  }, [])
+  }, [unlocked])
 
   // The app saw the server's set of tabs or a handoff change.
   useEffect(() => {
@@ -277,7 +303,10 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
 
   useEffect(() => {
     activeIdRef.current = activeId
-    if (activeId) attach(activeId).catch(() => setError('could not attach'))
+    if (activeId) attach(activeId).catch(e => {
+      if (e instanceof LockedError) lock()
+      else setError('could not attach')
+    })
   }, [activeId, attach])
 
   useEffect(() => { onActiveChange?.(activeId) }, [activeId, onActiveChange])
@@ -321,6 +350,12 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
   }
   const active = sessions.find(s => s.id === activeId)
   const activeFinished = active?.exited === true
+  // Reattach what was on screen; before the first boot the effect above
+  // does the work as soon as `unlocked` flips.
+  const afterUnlock = () => {
+    const id = activeIdRef.current
+    if (bootedRef.current && id) attach(id).catch(() => setError('could not attach'))
+  }
 
   return (
     <section className={TERMINAL_CLASS}>
@@ -384,9 +419,15 @@ export function TerminalPanel({ fontSize, voice = false, refreshTick, onActiveCh
             }
           }}
         >+</button>
-        {voice && !activeFinished && <VoiceButton sessionId={activeId} />}
+        {voice && unlocked && !activeFinished && <VoiceButton sessionId={activeId} />}
       </div>
       {error && <p className="terminal-error">{error}</p>}
+      {!unlocked && (
+        <div className="terminal-locked">
+          <p>Locked{terminalLock === 'required' ? ' — type the terminal password to continue.' : ''}</p>
+          <UnlockPrompt onUnlocked={afterUnlock} noPassword={terminalLock === 'no_password'} />
+        </div>
+      )}
       {evicted && (
         <p className="terminal-evicted">
           disconnected — this viewer fell behind, but the session is still running.{' '}

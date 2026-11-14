@@ -1,3 +1,5 @@
+import { isLockedResponse, LockedError, unlockHeaders } from './terminalLock'
+
 /** Talking to Claude instead of typing on a phone: the clip goes to the
  * server, which transcribes it with Whisper on the machine and pastes the
  * text into the terminal session (see the voice-input spec). */
@@ -23,12 +25,14 @@ export async function sendVoice(sessionId: string, clip: Blob): Promise<VoiceRes
     method: 'POST',
     headers: {
       'x-eyeball-dashboard': '1',
+      ...unlockHeaders(),
       'content-type': clip.type || 'application/octet-stream',
     },
     body: clip,
   })
   const body = await response.json().catch(() => ({ detail: response.statusText }))
   if (!response.ok) {
+    if (isLockedResponse(body)) throw new LockedError(body.detail)
     throw new VoiceError(body.detail ?? 'voice input failed', typeof body.text === 'string' ? body.text : null)
   }
   return body as VoiceResult

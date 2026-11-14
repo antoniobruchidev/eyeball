@@ -111,6 +111,8 @@ export interface Config {
   terminal: boolean
   /** The terminal's voice button is on (owner only); absent from older servers. */
   voice?: boolean
+  /** Must this client unlock the terminal first (remote owner); absent from older servers. */
+  terminal_lock?: 'none' | 'required' | 'no_password'
   /** Which token this dashboard was opened with; absent from older servers. */
   role?: 'owner' | 'tester' | 'probe'
   /** The app roles the project declares; absent from older servers. */

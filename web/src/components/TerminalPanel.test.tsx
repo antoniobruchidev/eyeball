@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TerminalPanel } from './TerminalPanel'
 import * as terminalLib from '../lib/terminal'
 import type { TerminalSession } from '../types'
+import * as lockLib from '../lib/terminalLock'
 
 // What the mocked xterm last wrote and the keystroke handler it was given,
 // so a test can type into it and read what the panel printed.
@@ -182,5 +183,62 @@ describe('TerminalPanel handoff tabs', () => {
     const plus = screen.getByText('+')
     expect(scroller.contains(plus)).toBe(false)
     expect(container.querySelector('.terminal-bar')!.contains(plus)).toBe(true)
+  })
+})
+
+describe('TerminalPanel lock', () => {
+  const unlockWith = async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ token: 'tok', expires_in: 600 }), { status: 200 })))
+    await lockLib.unlock('correct horse')
+  }
+  afterEach(() => {
+    lockLib.lock()
+    vi.unstubAllGlobals()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+  })
+
+  it('required with no token shows the prompt and opens no socket', async () => {
+    vi.mocked(terminalLib.listSessions).mockClear()
+    vi.mocked(terminalLib.ticketFor).mockClear()
+    render(<TerminalPanel fontSize={14} terminalLock="required" refreshTick={0} />)
+    expect(await screen.findByLabelText('terminal password')).toBeTruthy()
+    expect(terminalLib.listSessions).not.toHaveBeenCalled()
+    expect(terminalLib.ticketFor).not.toHaveBeenCalled()
+    expect(sockets.length).toBe(0)
+  })
+
+  it('no_password shows the host message, with no field', async () => {
+    render(<TerminalPanel fontSize={14} terminalLock="no_password" refreshTick={0} />)
+    expect((await screen.findByRole('alert')).textContent).toContain('eyeball terminal-password')
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+  })
+
+  it('close 4002 shows Locked with the prompt, not Reattach and not ended', async () => {
+    await unlockWith()
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
+    let socket: { onclose?: (e: { code: number }) => void } = {}
+    vi.mocked(terminalLib.openSocket).mockImplementation(() => {
+      socket = { close() {}, send: vi.fn(), readyState: 1 } as never
+      return socket as unknown as WebSocket
+    })
+    vi.mocked(terminalLib.openSocket).mockClear()
+    render(<TerminalPanel fontSize={14} terminalLock="required" refreshTick={0} />)
+    await waitFor(() => expect(terminalLib.openSocket).toHaveBeenCalled())
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
+    act(() => socket.onclose?.({ code: 4002 }))
+    expect(await screen.findByLabelText('terminal password')).toBeTruthy()
+    expect(screen.getByText(/^Locked/)).toBeTruthy()
+    expect(screen.queryByText('Reattach')).toBeNull()
+    expect(xterm.written.join('')).not.toContain('disconnected')
+    expect(lockLib.hasToken()).toBe(false)
+  })
+
+  it('none behaves as before: no prompt', async () => {
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
+    vi.mocked(terminalLib.openSocket).mockClear()
+    render(<TerminalPanel fontSize={14} terminalLock="none" refreshTick={0} />)
+    await waitFor(() => expect(terminalLib.openSocket).toHaveBeenCalled())
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
   })
 })

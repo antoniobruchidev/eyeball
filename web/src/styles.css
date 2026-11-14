@@ -387,6 +387,9 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .terminal-tab-badge.is-ok { color: var(--pass); }
 .terminal-tab-badge.is-failed { color: var(--fail); }
 .terminal-error { color: var(--fail); font-size: 12px; margin: 0 10px 4px; }
+.terminal-locked { margin: 0 10px 6px; font-size: 12px; }
+.terminal-unlock { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+.terminal-unlock .terminal-error { flex-basis: 100%; margin: 0; }
 .terminal-mic.is-recording { background: var(--fail); color: #fff; font-variant-numeric: tabular-nums; }
 .terminal-voice-status {
   margin-left: auto; min-width: 0; font-size: 12px;

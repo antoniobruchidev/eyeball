@@ -1,4 +1,5 @@
 import type { TerminalSession } from '../types'
+import { isLockedResponse, LockedError, unlockHeaders } from './terminalLock'
 
 const DASHBOARD_HEADERS = {
   'content-type': 'application/json',
@@ -9,13 +10,16 @@ async function json<T>(responsePromise: Promise<Response>): Promise<T> {
   const response = await responsePromise
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }))
+    if (isLockedResponse(body)) throw new LockedError(body.detail)
     throw new Error(body.detail ?? 'request failed')
   }
   return response.json() as Promise<T>
 }
 
 export function openSession(): Promise<TerminalSession> {
-  return json(fetch('/api/terminal/sessions', { method: 'POST', headers: DASHBOARD_HEADERS }))
+  return json(fetch('/api/terminal/sessions', {
+    method: 'POST', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
+  }))
 }
 
 export async function listSessions(): Promise<TerminalSession[]> {
@@ -27,7 +31,7 @@ export async function listSessions(): Promise<TerminalSession[]> {
 
 export function closeSession(id: string): Promise<void> {
   return json(fetch(`/api/terminal/sessions/${id}`, {
-    method: 'DELETE', headers: DASHBOARD_HEADERS,
+    method: 'DELETE', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
   }))
 }
 
@@ -39,7 +43,7 @@ export function closeSession(id: string): Promise<void> {
 export async function ticketFor(id: string): Promise<string> {
   const body = await json<{ ticket: string }>(
     fetch(`/api/terminal/sessions/${id}/ticket`, {
-      method: 'POST', headers: DASHBOARD_HEADERS,
+      method: 'POST', headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
     }),
   )
   return body.ticket

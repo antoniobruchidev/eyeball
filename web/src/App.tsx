@@ -44,6 +44,7 @@ import type { PanelId, Rect, WindowId } from './lib/windows'
 import { applyNoteIntent, filesAllowed, visiblePanels } from './lib/workspace'
 import type { NoteIntent } from './lib/workspace'
 import { fromServer } from './lib/services'
+import { installHiddenLock } from './lib/terminalLock'
 import type { Config, Counts, DeviceList, DeviceReturn, ScreenerInfo, Service, Task } from './types'
 import './styles.css'
 
@@ -133,6 +134,8 @@ export default function App() {
 
   // A version choice belongs to the task it was made on.
   useEffect(() => { setSelectedVersion(null) }, [selectedId])
+  // A remote dashboard locks the terminal again after being hidden a while.
+  useEffect(() => installHiddenLock(), [])
 
   // Set just before the refresh that follows a verdict or an archive: that
   // task is done with, so the queue should move on to the next pending one.
@@ -579,6 +582,7 @@ export default function App() {
         return (
           <TerminalPanel
             fontSize={Math.round(13 * scale)} voice={config?.voice === true}
+            terminalLock={config?.terminal_lock}
             refreshTick={terminalTick}
           />
         )

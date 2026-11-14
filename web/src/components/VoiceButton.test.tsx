@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { VoiceButton } from './VoiceButton'
+import * as lockLib from '../lib/terminalLock'
 
 class FakeRecorder {
   static last: FakeRecorder | null = null
@@ -128,5 +129,23 @@ describe('VoiceButton', () => {
     expect(track.stop).toHaveBeenCalled()
     expect(screen.getByRole('status').textContent).toBe('could not start recording')
     expect(screen.getByRole('button', { name: 'record a voice message' })).toBeTruthy()
+  })
+
+  it('on a locked refusal shows the prompt, then sends the same clip after unlocking', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(
+      JSON.stringify({ detail: 'the terminal is locked', locked: true }), { status: 403 }))
+    await record()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
+    expect(await screen.findByLabelText('terminal password')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('Locked')
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ token: 'tk', expires_in: 600 }), { status: 200 }))
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ text: 'run the tests', injected: true }), { status: 200 }))
+    fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('sent: run the tests'))
+    const resend = fetchMock.mock.calls[2]
+    expect(resend[0]).toBe('/api/terminal/sessions/abc/voice')
+    expect(resend[1].headers['x-eyeball-terminal-unlock']).toBe('tk')
+    lockLib.lock()
   })
 })

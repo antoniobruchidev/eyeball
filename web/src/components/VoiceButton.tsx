@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { LockedError } from '../lib/terminalLock'
+import { UnlockPrompt } from './UnlockPrompt'
 import { formatElapsed, MAX_RECORDING_MS, sendVoice, VoiceError, voiceBlocker } from '../lib/voice'
 
 type Phase =
@@ -8,6 +10,8 @@ type Phase =
   | { kind: 'sending' }
   | { kind: 'done'; message: string }
   | { kind: 'error'; message: string }
+  /** The server wanted an unlock; the clip waits to be sent after it. */
+  | { kind: 'locked'; clip: Blob; target: string }
 
 /** Tap to record, tap again to send. The server transcribes the clip and
  * types it into the session that was active when recording STARTED, so
@@ -37,6 +41,10 @@ export function VoiceButton({ sessionId }: { sessionId: string | null }) {
       }
     } catch (e) {
       if (unmounted.current) return
+      if (e instanceof LockedError) {
+        setPhase({ kind: 'locked', clip, target })
+        return
+      }
       const message = e instanceof VoiceError && e.transcript
         ? `${e.message} — you said: ${e.transcript}`
         : e instanceof Error ? e.message : 'voice input failed'
@@ -130,6 +138,16 @@ export function VoiceButton({ sessionId }: { sessionId: string | null }) {
       >
         {recording ? `■ ${formatElapsed(now - phase.startedAt)}` : phase.kind === 'sending' ? '…' : '🎤'}
       </button>
+      {phase.kind === 'locked' && (
+        <span role="status" className="terminal-voice-status is-error">
+          Locked, so nothing was sent. Unlock to send what you recorded.
+          <UnlockPrompt onUnlocked={() => {
+            const { clip, target } = phase
+            setPhase({ kind: 'sending' })
+            void send(clip, target)
+          }} />
+        </span>
+      )}
       {(phase.kind === 'done' || phase.kind === 'error') && (
         <span role="status" aria-live="polite" className={`terminal-voice-status is-${phase.kind}`}>
           {phase.message}
