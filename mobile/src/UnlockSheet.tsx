@@ -1,5 +1,5 @@
 import { ReactElement, useCallback, useRef, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useServers } from './ServersContext';
 import { useTerminalLock } from './TerminalLockContext';
 import { useColors } from './theme';
@@ -36,6 +36,7 @@ export function UnlockSheet({ host, onDone }: { host: string; onDone: (unlocked:
   return (
     <Modal transparent animationType="slide" onRequestClose={() => onDone(false)}>
       <Pressable style={styles.scrim} onPress={() => onDone(false)} accessibilityLabel="Close" />
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.sheet, { backgroundColor: colors.page, borderColor: colors.border }]}>
         <Text style={[styles.title, { color: colors.text }]}>Unlock the terminal</Text>
         <Text style={{ color: colors.muted }}>{host}</Text>
@@ -66,6 +67,7 @@ export function UnlockSheet({ host, onDone }: { host: string; onDone: (unlocked:
           <Text style={{ color: colors.onAccent, fontWeight: '600' }}>{busy ? 'Unlocking…' : 'Unlock'}</Text>
         </Pressable>
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

@@ -10,6 +10,10 @@ describe('voiceCardLabel', () => {
 });
 
 describe('unlockErrorText', () => {
+  it('says 1 try left in the singular', () => {
+    expect(unlockErrorText({ kind: 'wrong', remaining: 1 })).toBe('Wrong password. 1 try left.');
+  });
+
   it('counts the tries left', () => {
     expect(unlockErrorText({ kind: 'wrong', remaining: 3 })).toBe('Wrong password. 3 tries left.');
     expect(unlockErrorText({ kind: 'wrong', remaining: null })).toBe('Wrong password.');

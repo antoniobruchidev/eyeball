@@ -12,7 +12,7 @@ export function unlockErrorText(result: UnlockResult): string | null {
     case 'need_password':
       return null;
     case 'wrong':
-      return result.remaining === null ? 'Wrong password.' : `Wrong password. ${result.remaining} tries left.`;
+      return result.remaining === null ? 'Wrong password.' : `Wrong password. ${result.remaining} ${result.remaining === 1 ? 'try' : 'tries'} left.`;
     case 'locked_out':
       return 'This phone is locked out of the terminal. Clear it from another unlocked device or on the host.';
     case 'too_many':
