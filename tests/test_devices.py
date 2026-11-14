@@ -420,3 +420,30 @@ def test_track_of_an_allowed_device_does_not_close(gate):
     gate.forget(d.device["id"])
     assert closed == [True]
     untrack()
+
+
+def test_on_forget_is_called_once_per_removed_device(gate):
+    a = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+    b = gate.check(TESTER, b"", IPHONE, "10.0.0.3")
+    kept = gate.check(TESTER, b"", IPHONE, "10.0.0.4")
+    owner = gate.check(OWNER, b"", IPHONE, "10.0.0.5")
+    forgotten = []
+    gate.set_on_forget(forgotten.append)
+    gate.forget(owner.device["id"])
+    assert forgotten == [owner.device["id"]]
+    gate.forget(owner.device["id"])  # nothing left to remove
+    assert forgotten == [owner.device["id"]]
+    gate.forget_kind(TESTER, keep=kept.device["id"])
+    assert sorted(forgotten[1:]) == sorted([a.device["id"], b.device["id"]])
+
+
+def test_on_forget_failure_is_logged_not_raised(gate, caplog):
+    d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
+
+    def boom(_):
+        raise RuntimeError("boom")
+
+    gate.set_on_forget(boom)
+    gate.forget(d.device["id"])
+    assert gate.list() == []
+    assert "boom" in caplog.text

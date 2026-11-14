@@ -254,6 +254,20 @@ def _unlock_required(
     return x_eyeball_terminal_unlock
 
 
+def _device_action_unlock_required(request: Request, unlock: str | None) -> None:
+    """Refuse a remote caller a device-creating action (Connect phone,
+    Allow, Rotate) without a current unlock, or from a locked-out device
+    whatever token it holds: pairing a fresh device would otherwise buy a
+    locked-out one five more guesses. No-op without the terminal.
+    """
+    lock = request.app.state.terminal_lock
+    if lock is None or not remoteauth.is_remote(request.scope):
+        return
+    if lock.ledger.is_locked_out(_unlock_key(lock, request.scope)):
+        raise TerminalLocked("locked_out")
+    _unlock_required(request, unlock)
+
+
 async def _sweep_unlocks(lock: termlock.TerminalLock) -> None:
     """End idle and stale unlocks, so their sockets close on time even
     when nobody presents the token again."""
@@ -964,6 +978,12 @@ def create_app(
                 buzz("device")
 
         devices.set_on_waiting(device_waiting)
+    if devices is not None and app.state.terminal_lock is not None:
+        forget_lock = app.state.terminal_lock
+        # A forgotten device's unlocks end with it (Forget, and Rotate's forget_kind).
+        devices.set_on_forget(
+            lambda device_id: forget_lock.book.revoke_device(forget_lock.key(device_id))
+        )
     app.state.devices = devices
 
     def is_restricted(request: Request) -> bool:
@@ -1178,7 +1198,10 @@ def create_app(
         return values
 
     @app.get("/api/phone-link")
-    def get_phone_link(request: Request):
+    def get_phone_link(
+        request: Request,
+        x_eyeball_terminal_unlock: str | None = Header(default=None),
+    ):
         """What the dashboard encodes into the QR code the phone scans.
 
         Owner only: the answer contains the owner token. A loopback-only
@@ -1186,6 +1209,7 @@ def create_app(
         """
         if remoteauth.role_of(request.scope) != remoteauth.OWNER:
             raise PermissionDenied("the phone link is for the owner only")
+        _device_action_unlock_required(request, x_eyeball_terminal_unlock)
         if keyring is None:
             return JSONResponse(
                 {
@@ -1388,8 +1412,14 @@ def create_app(
     def list_devices(request: Request):
         _owner_only(request, "the device list")
         gate = _gate()
+        rows = gate.list()
+        lock = app.state.terminal_lock
+        for row in rows:
+            row["locked_out"] = lock is not None and lock.ledger.is_locked_out(
+                lock.key(row["id"])
+            )
         return {
-            "devices": gate.list(),
+            "devices": rows,
             "returns": gate.returns(time.time() - devices_mod.RETURN_AFTER_SECONDS),
             "tokens": {
                 kind: keyring is not None and keyring.enabled(kind)
@@ -1398,8 +1428,14 @@ def create_app(
         }
 
     @app.post("/api/devices/{device_id}/allow", dependencies=[Depends(_from_the_dashboard)])
-    def allow_device(device_id: str, body: AllowDeviceBody, request: Request):
+    def allow_device(
+        device_id: str,
+        body: AllowDeviceBody,
+        request: Request,
+        x_eyeball_terminal_unlock: str | None = Header(default=None),
+    ):
         _owner_only(request, "the device list")
+        _device_action_unlock_required(request, x_eyeball_terminal_unlock)
         gate = _gate()
         try:
             return gate.allow(device_id, body.name)
@@ -1423,9 +1459,39 @@ def create_app(
         _gate().forget(device_id)
         return Response(status_code=204)
 
+    @app.post(
+        "/api/devices/{device_id}/clear-lockout",
+        status_code=204,
+        dependencies=[Depends(_from_the_dashboard)],
+    )
+    def clear_lockout(
+        device_id: str,
+        request: Request,
+        x_eyeball_terminal_unlock: str | None = Header(default=None),
+    ):
+        """Let a locked-out device try passwords again. From loopback, or
+        from a *different* remote device that is unlocked right now: a
+        locked-out device can never clear itself."""
+        _owner_only(request, "the device list")
+        lock = app.state.terminal_lock
+        if lock is None:
+            raise NotFound("no terminal lock")
+        if remoteauth.is_remote(request.scope):
+            _unlock_required(request, x_eyeball_terminal_unlock)
+            caller = remoteauth.device_of(request.scope)
+            if caller is None or caller["id"] == device_id:
+                raise PermissionDenied("a device cannot clear its own lockout")
+        lock.ledger.clear(lock.key(device_id))
+        return Response(status_code=204)
+
     @app.post("/api/tokens/{kind}/rotate", dependencies=[Depends(_from_the_dashboard)])
-    def rotate_token(kind: str, request: Request):
+    def rotate_token(
+        kind: str,
+        request: Request,
+        x_eyeball_terminal_unlock: str | None = Header(default=None),
+    ):
         _owner_only(request, "token rotation")
+        _device_action_unlock_required(request, x_eyeball_terminal_unlock)
         if kind not in (remoteauth.OWNER, remoteauth.TESTER, remoteauth.PROBE):
             raise ValidationError(f"unknown token kind {kind!r}")
         if keyring is None or not keyring.enabled(kind):

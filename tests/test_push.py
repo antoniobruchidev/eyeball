@@ -267,3 +267,9 @@ def test_push_file_title():
     [msg] = push.messages([TOKEN_A], "file", "eyeball_tracker", "sid")
     assert msg["title"] == "File from eyeball_tracker"
     assert msg["data"] == {"server": "sid", "kind": "file"}
+
+
+def test_lockout_push_title():
+    [msg] = push.messages([TOKEN_A], "lockout", "eyeball_tracker", "sid")
+    assert msg["title"] == "Device locked out at eyeball_tracker"
+    assert msg["data"] == {"server": "sid", "kind": "lockout"}

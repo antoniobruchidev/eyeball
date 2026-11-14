@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from eyeball import api, config, store
+from eyeball import api, config, store, termlock
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 LOOPBACK_URL = "http://127.0.0.1:7400"
@@ -79,7 +79,7 @@ def test_tls_server_read_over_loopback_is_secure(eyeball_dir, local_ips):
         bind_host="0.0.0.0",
         allowed_hosts=["devbox.tail1.ts.net"],
     )
-    with TestClient(app, base_url=LOOPBACK_URL) as c:
+    with TestClient(app, base_url=LOOPBACK_URL, client=("127.0.0.1", 1)) as c:
         body = c.get("/api/phone-link", headers=OWNER).json()
     assert body["secure"] is True
     assert body["hosts"][0] == "devbox.tail1.ts.net"
@@ -90,7 +90,7 @@ def test_terminal_app_offers_only_hosts_the_guard_accepts(eyeball_dir, local_ips
         eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401),
         terminal=True, bind_host="0.0.0.0",
     )
-    with TestClient(app, base_url=LOOPBACK_URL) as c:
+    with TestClient(app, base_url=LOOPBACK_URL, client=("127.0.0.1", 1)) as c:
         body = c.get("/api/phone-link", headers=OWNER).json()
     assert "devbox" not in body["hosts"]
     assert "100.64.0.7" in body["hosts"]
@@ -99,13 +99,17 @@ def test_terminal_app_offers_only_hosts_the_guard_accepts(eyeball_dir, local_ips
             assert c.get("/api/config", headers={**OWNER, "host": f"{h}:7400"}).status_code != 421
 
 
-def test_terminal_app_keeps_an_allowed_request_host_first(eyeball_dir, local_ips):
+def test_terminal_app_keeps_an_allowed_request_host_first(eyeball_dir, local_ips, tmp_path):
+    # A remote read: with the terminal on, Connect phone needs an unlock.
+    lock = termlock.TerminalLock(tmp_path / "cfg", "srv")
+    lock.password.set("correct horse")
+    unlock = lock.book.issue(lock.key("_remote"))  # no device gate here
     app = api.create_app(
         eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401),
-        terminal=True, bind_host="0.0.0.0", allowed_hosts=["box.ts.net"],
+        terminal=True, terminal_lock=lock, bind_host="0.0.0.0", allowed_hosts=["box.ts.net"],
     )
     with TestClient(app, base_url="http://box.ts.net:7400") as c:
-        body = c.get("/api/phone-link", headers=OWNER).json()
+        body = c.get("/api/phone-link", headers={**OWNER, api.UNLOCK_HEADER: unlock}).json()
     assert body["hosts"][0] == "box.ts.net"
     assert "devbox" not in body["hosts"]
 

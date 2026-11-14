@@ -53,6 +53,7 @@ TESTER_REFUSED = {
     ("GET", "/api/devices"),
     ("POST", "/api/devices/{device_id}/allow"),
     ("POST", "/api/devices/{device_id}/deny"),
+    ("POST", "/api/devices/{device_id}/clear-lockout"),
     ("DELETE", "/api/devices/{device_id}"),
     ("POST", "/api/tokens/{kind}/rotate"),
     ("GET", "/api/inbox"),

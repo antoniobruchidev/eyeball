@@ -121,6 +121,7 @@ class DeviceGate:
         self._db = Path(db_path)
         self._clock = clock
         self._on_waiting = on_waiting
+        self._on_forget: Callable[[str], None] | None = None
         self._lock = threading.Lock()  # guards the in-memory state below
         self._seen: dict[str, float] = {}  # device id -> last check, epoch
         self._written: dict[str, float] = {}  # device id -> last last_seen write
@@ -145,6 +146,12 @@ class DeviceGate:
     def set_on_waiting(self, callback: Callable[[dict], None] | None) -> None:
         """The gate is built before the app that knows how to buzz."""
         self._on_waiting = callback
+
+    def set_on_forget(self, callback: Callable[[str], None] | None) -> None:
+        """Called once per device id a Forget removes (Rotate's included),
+        with no lock held. The terminal lock uses it to end that device's
+        unlocks."""
+        self._on_forget = callback
 
     # -- decisions ---------------------------------------------------------
 
@@ -407,6 +414,11 @@ class DeviceGate:
             conn.close()
         for device_id in ids:
             self.close_streams(device_id)
+            if self._on_forget is not None:
+                try:
+                    self._on_forget(device_id)
+                except Exception:
+                    log.exception("on_forget failed for device %s", device_id)
         return removed
 
     def fingerprint(self) -> str:

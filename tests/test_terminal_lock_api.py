@@ -462,3 +462,168 @@ def test_the_sweep_survives_a_failure(eyeball_dir, lock, monkeypatch, caplog):
             time.sleep(0.01)
     assert len(calls) >= 3
     assert "boom" in caplog.text
+
+
+# -- device-creating actions ------------------------------------------------
+
+
+def _lock_out(client, device):
+    for _ in range(termlock.PER_DEVICE_LIMIT):
+        _unlock(client, device, "wrong password!")
+
+
+def _pending_id(client, gate) -> str:
+    """A new device knocks; returns its pending id."""
+    from conftest import _remote_cookies
+
+    client.get("/api/tasks", headers=_remote_cookies(OWNER_TOK))
+    return gate.list()[0]["id"]
+
+
+def test_phone_link_allow_rotate_require_unlock_remotely(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    pending = _pending_id(client, gate)
+    for headers in (owner, {**owner, api.UNLOCK_HEADER: "made-up"}):
+        r = client.get("/api/phone-link", headers=headers)
+        assert r.status_code == 403 and r.json() == LOCKED
+        r = client.post(f"/api/devices/{pending}/allow", json={"name": "New"}, headers=headers)
+        assert r.status_code == 403 and r.json() == LOCKED
+        r = client.post("/api/tokens/tester/rotate", headers=headers)
+        assert r.status_code == 403 and r.json() == LOCKED
+    unlocked = _unlocked(client, owner)
+    assert client.get("/api/phone-link", headers=unlocked).status_code == 200
+    r = client.post(f"/api/devices/{pending}/allow", json={"name": "New"}, headers=unlocked)
+    assert r.status_code == 200
+    assert client.post("/api/tokens/tester/rotate", headers=unlocked).status_code == 200
+
+
+def test_device_actions_say_when_no_password_is_set(client, gate, lock, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    unlocked = _unlocked(client, owner)
+    lock.password.clear()
+    r = client.get("/api/phone-link", headers=unlocked)
+    assert r.status_code == 403 and r.json() == {"detail": NO_PASSWORD, "no_password": True}
+
+
+def test_phone_link_works_on_loopback_without_unlock(app, gate, lock):
+    lock.password.clear()
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD,
+                    client=("127.0.0.1", 1)) as c:
+        assert c.get("/api/phone-link").status_code == 200
+        pending = gate.check(remoteauth.OWNER, b"", "a phone", "10.0.0.9").device["id"]
+        r = c.post(f"/api/devices/{pending}/allow", json={"name": "New"})
+        assert r.status_code == 200
+        assert c.post("/api/tokens/tester/rotate").status_code == 200
+
+
+def test_forget_and_deny_stay_ungated(client, gate, admit):
+    owner, _ = admit(client, gate, OWNER_TOK)
+    pending = _pending_id(client, gate)
+    assert client.post(f"/api/devices/{pending}/deny", headers=owner).status_code == 200
+    assert client.delete(f"/api/devices/{pending}", headers=owner).status_code == 204
+
+
+def test_locked_out_device_cannot_use_device_creating_actions(client, gate, lock, admit):
+    owner, device_id = admit(client, gate, OWNER_TOK)
+    earlier = _unlocked(client, owner)
+    pending = _pending_id(client, gate)
+    _lock_out(client, owner)
+    # Even a token that somehow survived the lockout's revoke is refused.
+    token = lock.book.issue(lock.key(device_id))
+    for headers in (earlier, {**owner, api.UNLOCK_HEADER: token}):
+        r = client.get("/api/phone-link", headers=headers)
+        assert r.status_code == 423 and r.json() == LOCKED_OUT
+        r = client.post(f"/api/devices/{pending}/allow", json={"name": "New"}, headers=headers)
+        assert r.status_code == 423 and r.json() == LOCKED_OUT
+        r = client.post("/api/tokens/tester/rotate", headers=headers)
+        assert r.status_code == 423 and r.json() == LOCKED_OUT
+
+
+def test_locked_out_device_cannot_clear_itself(client, gate, lock, admit):
+    owner, device_id = admit(client, gate, OWNER_TOK)
+    _lock_out(client, owner)
+    token = lock.book.issue(lock.key(device_id))
+    for headers in (owner, {**owner, api.UNLOCK_HEADER: token}):
+        r = client.post(f"/api/devices/{device_id}/clear-lockout", headers=headers)
+        assert r.status_code == 403
+    assert lock.ledger.is_locked_out(lock.key(device_id))
+
+
+def test_other_unlocked_device_clears_lockout(client, gate, lock, admit):
+    a, a_id = admit(client, gate, OWNER_TOK)
+    b, _ = admit(client, gate, OWNER_TOK)
+    _lock_out(client, a)
+    path = f"/api/devices/{a_id}/clear-lockout"
+    r = client.post(path, headers=b)  # b is not unlocked
+    assert r.status_code == 403 and r.json() == LOCKED
+    assert lock.ledger.is_locked_out(lock.key(a_id))
+    assert client.post(path, headers=_unlocked(client, b)).status_code == 204
+    assert not lock.ledger.is_locked_out(lock.key(a_id))
+    assert _unlock(client, a).status_code == 200
+
+
+def test_loopback_clears_lockout(app, gate, lock, admit):
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD) as remote:
+        a, a_id = admit(remote, gate, OWNER_TOK)
+        _lock_out(remote, a)
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD,
+                    client=("127.0.0.1", 1)) as c:
+        assert c.post(f"/api/devices/{a_id}/clear-lockout").status_code == 204
+    assert not lock.ledger.is_locked_out(lock.key(a_id))
+
+
+def test_clear_lockout_needs_the_dashboard_header(client, gate, lock, admit):
+    a, a_id = admit(client, gate, OWNER_TOK)
+    b, _ = admit(client, gate, OWNER_TOK)
+    _lock_out(client, a)
+    unlocked = _unlocked(client, b)
+    client.headers.pop(api.DASHBOARD_HEADER)
+    r = client.post(f"/api/devices/{a_id}/clear-lockout", headers=unlocked)
+    assert r.status_code == 403
+    assert lock.ledger.is_locked_out(lock.key(a_id))
+
+
+def test_forget_revokes_that_devices_unlocks(client, gate, lock, admit):
+    a, a_id = admit(client, gate, OWNER_TOK)
+    b, b_id = admit(client, gate, OWNER_TOK)
+    a_token = _unlocked(client, a)[api.UNLOCK_HEADER]
+    b_token = _unlocked(client, b)[api.UNLOCK_HEADER]
+    assert client.delete(f"/api/devices/{a_id}", headers=b).status_code == 204
+    assert not lock.book.valid(a_token, lock.key(a_id))
+    assert lock.book.valid(b_token, lock.key(b_id))
+
+
+def test_rotate_revokes_forgotten_devices_unlocks(client, gate, lock, admit):
+    a, a_id = admit(client, gate, OWNER_TOK)
+    b, b_id = admit(client, gate, OWNER_TOK)
+    a_unlocked = _unlocked(client, a)
+    b_token = _unlocked(client, b)[api.UNLOCK_HEADER]
+    assert client.post("/api/tokens/owner/rotate", headers=a_unlocked).status_code == 200
+    assert not lock.book.valid(b_token, lock.key(b_id))
+    # the caller's device is kept, and so is its unlock
+    assert lock.book.valid(a_unlocked[api.UNLOCK_HEADER], lock.key(a_id))
+
+
+def test_device_list_shows_locked_out(client, gate, lock, admit):
+    a, a_id = admit(client, gate, OWNER_TOK)
+    b, b_id = admit(client, gate, OWNER_TOK)
+    _lock_out(client, a)
+    rows = {d["id"]: d for d in client.get("/api/devices", headers=b).json()["devices"]}
+    assert rows[a_id]["locked_out"] is True
+    assert rows[b_id]["locked_out"] is False
+
+
+def test_without_the_terminal_device_actions_are_ungated(eyeball_dir, gate, admit):
+    app = api.create_app(eyeball_dir, remote_token=OWNER_TOK, tester_token=TESTER_TOK,
+                         devices=gate, push_sender=FakePusher())
+    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD) as c:
+        owner, device_id = admit(c, gate, OWNER_TOK)
+        assert c.get("/api/phone-link", headers=owner).status_code == 200
+        pending = _pending_id(c, gate)
+        r = c.post(f"/api/devices/{pending}/allow", json={"name": "New"}, headers=owner)
+        assert r.status_code == 200
+        assert c.post("/api/tokens/tester/rotate", headers=owner).status_code == 200
+        rows = c.get("/api/devices", headers=owner).json()["devices"]
+        assert rows and all(d["locked_out"] is False for d in rows)
+        r = c.post(f"/api/devices/{device_id}/clear-lockout", headers=owner)
+        assert r.status_code == 404
