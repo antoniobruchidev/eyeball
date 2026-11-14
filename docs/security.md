@@ -66,8 +66,8 @@ that touches CI.
 
 The [terminal lock](terminal.md#the-remote-lock) is a second password for
 remote devices. It protects against a lost or stolen approved device, and
-against a stolen login cookie or token. Either one alone no longer gets a
-shell.
+against a stolen login cookie or token. Either one alone no longer opens
+the terminal.
 
 ### What it does not
 
@@ -77,7 +77,8 @@ shell.
   localhost makes every visitor loopback, so it bypasses both the token and
   the terminal lock. Use a tunnel that connects from its own address.
 - It does not lock the rest of the remote dashboard, such as Start or
-  Files.
+  Files. Editing a service's env and pressing Start, for example, is not
+  behind the terminal lock.
 
 ## The screener
 

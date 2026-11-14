@@ -183,7 +183,8 @@ unlock prompt, not "session ended".
   machine, or from another device that is unlocked. A device cannot clear
   its own.
 - More than 20 wrong passwords in an hour, across the whole host, refuse
-  every remote unlock for the rest of that hour.
+  every remote unlock, and stay refused while more than 20 wrong
+  passwords fall within the last hour (a rolling window).
 - The counters survive restarts and are shared by every repo's server on
   the host.
 - If the counter file is corrupt, every remote unlock is refused until you
