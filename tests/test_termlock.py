@@ -162,3 +162,148 @@ def test_corrupt_file_logged_once(tmp_path, caplog):
         led.globally_blocked()
         led.is_locked_out("s:d")
     assert len(caplog.records) == 1
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def _book(tmp_path, clock=None):
+    pw = termlock.PasswordFile(tmp_path / "terminal_password")
+    pw.set("correct horse")
+    clock = clock or _Clock()
+    return pw, clock, termlock.UnlockBook(pw, clock=clock)
+
+
+def test_issue_then_valid_for_same_device_only(tmp_path):
+    _, _, book = _book(tmp_path)
+    tok = book.issue("dev1")
+    assert not book.valid(None, "dev1")
+    assert not book.valid(tok, "dev2")
+    assert not book.valid("nope", "dev1")
+    # a token shown by another device is burned
+    assert not book.valid(tok, "dev1")
+
+
+def test_idle_expiry_after_600s_but_touch_extends(tmp_path):
+    _, clock, book = _book(tmp_path)
+    tok = book.issue("d")
+    clock.now = 599
+    assert book.valid(tok, "d")
+    book.touch(tok)
+    clock.now = 1100
+    assert book.valid(tok, "d")
+    clock.now = 1201
+    assert not book.valid(tok, "d")
+
+
+def test_revoke_only_that_token(tmp_path):
+    _, _, book = _book(tmp_path)
+    a, b = book.issue("d"), book.issue("d")
+    book.revoke(a)
+    assert not book.valid(a, "d") and book.valid(b, "d")
+
+
+def test_revoke_device_ends_all_its_tokens(tmp_path):
+    _, _, book = _book(tmp_path)
+    a, b, c = book.issue("d"), book.issue("d"), book.issue("e")
+    book.revoke_device("d")
+    assert not book.valid(a, "d") and not book.valid(b, "d")
+    assert book.valid(c, "e")
+
+
+def test_revoke_all(tmp_path):
+    _, _, book = _book(tmp_path)
+    a, c = book.issue("d"), book.issue("e")
+    calls = []
+    book.watch(a, lambda: calls.append("a"))
+    book.revoke_all()
+    assert not book.valid(a, "d") and not book.valid(c, "e")
+    assert calls == ["a"]
+
+
+def test_password_change_revokes_tokens(tmp_path):
+    pw, _, book = _book(tmp_path)
+    tok = book.issue("d")
+    calls = []
+    book.watch(tok, lambda: calls.append(1))
+    pw.set("another horse")
+    assert not book.valid(tok, "d")
+    assert not book.valid(tok, "d")
+    assert calls == [1]
+
+
+def test_password_clear_revokes_tokens(tmp_path):
+    pw, _, book = _book(tmp_path)
+    tok = book.issue("d")
+    pw.clear()
+    assert not book.valid(tok, "d")
+
+
+def test_sweep_fires_closers_for_expired(tmp_path):
+    _, clock, book = _book(tmp_path)
+    tok = book.issue("d")
+    calls = []
+    book.watch(tok, lambda: calls.append(1))
+    book.sweep()
+    assert calls == []
+    clock.now = 601
+    book.sweep()
+    book.sweep()
+    assert calls == [1]
+
+
+def test_sweep_catches_password_change_without_a_request(tmp_path):
+    pw, _, book = _book(tmp_path)
+    tok = book.issue("d")
+    calls = []
+    book.watch(tok, lambda: calls.append(1))
+    pw.set("another horse")
+    book.sweep()
+    assert calls == [1]
+
+
+def test_unwatch_prevents_the_closer(tmp_path):
+    _, _, book = _book(tmp_path)
+    tok = book.issue("d")
+    calls = []
+    unwatch = book.watch(tok, lambda: calls.append(1))
+    unwatch()
+    book.revoke(tok)
+    assert calls == []
+
+
+def test_watch_on_ended_token_closes_immediately(tmp_path):
+    _, _, book = _book(tmp_path)
+    calls = []
+    book.watch("gone", lambda: calls.append(1))
+    assert calls == [1]
+
+
+def test_failing_closer_does_not_stop_others_and_is_logged(tmp_path, caplog):
+    _, _, book = _book(tmp_path)
+    tok = book.issue("d")
+    calls = []
+
+    def boom():
+        raise RuntimeError("socket gone")
+
+    book.watch(tok, boom)
+    book.watch(tok, lambda: calls.append(1))
+    with caplog.at_level("ERROR", logger="eyeball"):
+        book.revoke(tok)
+    assert calls == [1]
+    assert "socket gone" in caplog.text or "closer" in caplog.text
+
+
+def test_closers_run_outside_the_lock(tmp_path):
+    _, _, book = _book(tmp_path)
+    tok = book.issue("d")
+    seen = []
+    book.watch(tok, lambda: seen.append(book.valid(tok, "d")))  # re-enters the book
+    book.revoke(tok)
+    assert seen == [False]

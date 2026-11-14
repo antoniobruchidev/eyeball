@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ MIN_LENGTH = 8
 PER_DEVICE_LIMIT = 5
 GLOBAL_LIMIT = 20
 GLOBAL_WINDOW_SECONDS = 3600
+IDLE_SECONDS = 600
 
 log = logging.getLogger("eyeball")
 
@@ -231,3 +233,137 @@ class FailureLedger:
             return True
         cutoff = self._clock() - GLOBAL_WINDOW_SECONDS
         return sum(1 for t in data["failures"] if t > cutoff) > GLOBAL_LIMIT
+
+
+class _Unlock:
+    __slots__ = ("device_key", "stamp", "last", "closers")
+
+    def __init__(self, device_key: str, stamp: str | None, last: float):
+        self.device_key = device_key
+        self.stamp = stamp
+        self.last = last
+        self.closers: dict[int, Callable[[], None]] = {}
+
+
+class UnlockBook:
+    """In-memory record of unlocked terminal tokens (lost on restart).
+
+    A token ends when it is revoked, idles out, or the password it was issued
+    under changes or is cleared. Closers registered with `watch` fire exactly
+    once when that happens, always outside the lock; one raising does not stop
+    the rest.
+    """
+
+    def __init__(
+        self,
+        password: PasswordFile,
+        idle_seconds: float = IDLE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._password = password
+        self._idle = idle_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._tokens: dict[str, _Unlock] = {}
+        self._next_id = 0
+
+    @staticmethod
+    def _fire(closers: list[Callable[[], None]]) -> None:
+        for closer in closers:
+            try:
+                closer()
+            except Exception:
+                log.exception("terminal unlock closer failed")
+
+    def _drop_locked(self, token: str, out: list[Callable[[], None]]) -> None:
+        entry = self._tokens.pop(token, None)
+        if entry is not None:
+            out.extend(entry.closers.values())
+
+    def _is_live(self, entry: _Unlock, stamp: str | None, now: float) -> bool:
+        return (
+            stamp is not None
+            and entry.stamp == stamp
+            and now - entry.last <= self._idle
+        )
+
+    def issue(self, device_key: str) -> str:
+        token = secrets.token_urlsafe(32)
+        stamp = self._password.stamp()
+        with self._lock:
+            self._tokens[token] = _Unlock(device_key, stamp, self._clock())
+        return token
+
+    def valid(self, token: str | None, device_key: str) -> bool:
+        if token is None:
+            return False
+        stamp = self._password.stamp()
+        closers: list[Callable[[], None]] = []
+        with self._lock:
+            entry = self._tokens.get(token)
+            if entry is None:
+                return False
+            ok = self._is_live(entry, stamp, self._clock()) and hmac.compare_digest(
+                entry.device_key.encode(), device_key.encode()
+            )
+            if not ok:  # expired, stale or presented by another device: it is dead
+                self._drop_locked(token, closers)
+        self._fire(closers)
+        return ok
+
+    def touch(self, token: str) -> None:
+        with self._lock:
+            entry = self._tokens.get(token)
+            if entry is not None:
+                entry.last = self._clock()
+
+    def revoke(self, token: str) -> None:
+        closers: list[Callable[[], None]] = []
+        with self._lock:
+            self._drop_locked(token, closers)
+        self._fire(closers)
+
+    def revoke_device(self, device_key: str) -> None:
+        closers: list[Callable[[], None]] = []
+        with self._lock:
+            for token in [t for t, e in self._tokens.items() if e.device_key == device_key]:
+                self._drop_locked(token, closers)
+        self._fire(closers)
+
+    def revoke_all(self) -> None:
+        closers: list[Callable[[], None]] = []
+        with self._lock:
+            for token in list(self._tokens):
+                self._drop_locked(token, closers)
+        self._fire(closers)
+
+    def watch(self, token: str, closer: Callable[[], None]) -> Callable[[], None]:
+        """Call `closer` once when the token ends; returns the unwatch function.
+
+        A token that has already ended closes immediately.
+        """
+        with self._lock:
+            entry = self._tokens.get(token)
+            if entry is not None:
+                self._next_id += 1
+                key = self._next_id
+                entry.closers[key] = closer
+
+        if entry is None:
+            self._fire([closer])
+            return lambda: None
+
+        def unwatch() -> None:
+            with self._lock:
+                entry.closers.pop(key, None)
+
+        return unwatch
+
+    def sweep(self) -> None:
+        stamp = self._password.stamp()
+        closers: list[Callable[[], None]] = []
+        with self._lock:
+            now = self._clock()
+            for token in [t for t, e in self._tokens.items() if not self._is_live(e, stamp, now)]:
+                self._drop_locked(token, closers)
+        self._fire(closers)
