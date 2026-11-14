@@ -25,12 +25,29 @@ def servers_dir() -> Path:
     return config_dir() / "servers"
 
 
+class PortTaken(OSError):
+    """Another live process already holds this port's entry."""
+
+
 def register(repo: str, port: int, pid: int | None = None) -> Path:
+    """Record this server under its port.
+
+    Registration runs before uvicorn binds, so a serve aimed at a port a
+    live sibling already holds must not take its entry over: it would
+    fail to bind, then unregister, and the sibling would vanish from the
+    registry. Raises PortTaken (an OSError) instead of writing.
+    """
     pid = os.getpid() if pid is None else pid
     d = servers_dir()
     d.mkdir(parents=True, mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)
     path = d / f"{port}.json"
+    current = _read(path)
+    if current is not None and current.pid != pid and _alive(current.pid):
+        raise PortTaken(
+            f"port {port} is already recorded for {current.repo!r} "
+            f"(pid {current.pid}), which is still running"
+        )
     tmp = d / f".{port}.json.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
