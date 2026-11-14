@@ -67,6 +67,11 @@ the env file (reading, writing and deleting a key) also need the
 [terminal unlock](terminal.md#what-is-gated). The env file can hold secrets,
 so reading it is gated too. The service list and logs stay open.
 
+Dispatching a screening is not gated. The screener can start a declared
+service the screening needs, and it does that through loopback, so the
+lock does not apply. A remote owner without an unlock can therefore start a
+service indirectly, by dispatching a screening that needs it.
+
 ## The terminal lock
 
 ### What it protects against
