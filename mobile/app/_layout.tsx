@@ -8,6 +8,7 @@ import { isPhone } from '@/layout';
 import { claimTap, opensOnArrival, quietForeground, routeForNotification } from '@/push';
 import { QueueProvider } from '@/QueueContext';
 import { ServersProvider, useServers } from '@/ServersContext';
+import { TerminalLockProvider } from '@/TerminalLockContext';
 import { useColors } from '@/theme';
 
 quietForeground();
@@ -52,25 +53,27 @@ export default function RootLayout() {
   return (
     <ServersProvider>
       <QueueProvider>
-        <StatusBar style="auto" />
-        <NotificationTaps />
-        <Stack
-          screenOptions={{
-            headerStyle: { backgroundColor: colors.page },
-            headerTintColor: colors.text,
-            contentStyle: { backgroundColor: colors.page },
-          }}
-        >
-          <Stack.Screen name="index" options={{ headerShown: false }} />
-          <Stack.Screen name="connect" options={{ title: 'Connect' }} />
-          <Stack.Screen name="queue" options={{ title: 'Eyeball' }} />
-          <Stack.Screen name="check/[id]" options={{ title: 'Check' }} />
-          <Stack.Screen name="devices" options={{ title: 'Devices' }} />
-          <Stack.Screen name="room" options={{ title: 'Room' }} />
-          <Stack.Screen name="inbox" options={{ title: 'Catch up' }} />
-          <Stack.Screen name="file" options={{ title: 'File' }} />
-          <Stack.Screen name="files" options={{ title: 'Files' }} />
-        </Stack>
+        <TerminalLockProvider>
+          <StatusBar style="auto" />
+          <NotificationTaps />
+          <Stack
+            screenOptions={{
+              headerStyle: { backgroundColor: colors.page },
+              headerTintColor: colors.text,
+              contentStyle: { backgroundColor: colors.page },
+            }}
+          >
+            <Stack.Screen name="index" options={{ headerShown: false }} />
+            <Stack.Screen name="connect" options={{ title: 'Connect' }} />
+            <Stack.Screen name="queue" options={{ title: 'Eyeball' }} />
+            <Stack.Screen name="check/[id]" options={{ title: 'Check' }} />
+            <Stack.Screen name="devices" options={{ title: 'Devices' }} />
+            <Stack.Screen name="room" options={{ title: 'Room' }} />
+            <Stack.Screen name="inbox" options={{ title: 'Catch up' }} />
+            <Stack.Screen name="file" options={{ title: 'File' }} />
+            <Stack.Screen name="files" options={{ title: 'Files' }} />
+          </Stack>
+        </TerminalLockProvider>
       </QueueProvider>
     </ServersProvider>
   );

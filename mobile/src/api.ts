@@ -11,7 +11,8 @@ export interface TaskList {
 }
 
 /** `pending` and `denied`: the server knows this phone but the owner has not (or will not) let it in. */
-export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server' | 'pending' | 'denied';
+/** `locked`: a gated action was refused because the terminal is locked (unlock first); never a rejected token. */
+export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server' | 'pending' | 'denied' | 'locked';
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
@@ -230,11 +231,31 @@ async function deviceRefusal(res: Response): Promise<ApiError | null> {
   return err;
 }
 
+/** A 403 the lock refused: `{detail: 'the terminal is locked', locked: true}`. */
+async function isLockedRefusal(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  try {
+    return (await res.clone().json())?.locked === true;
+  } catch {
+    return false;
+  }
+}
+
+const LOCKED_MESSAGE = 'The terminal is locked';
+
+/** The header a gated request carries once the terminal is unlocked. */
+const UNLOCK_HEADER = 'x-eyeball-terminal-unlock';
+
+function withUnlock(headers: Record<string, string>, unlock?: string): Record<string, string> {
+  return unlock ? { ...headers, [UNLOCK_HEADER]: unlock } : headers;
+}
+
 async function parse<T>(res: Response): Promise<T> {
   if (res.status === 401 || landedOnLogin(res.url)) {
     throw new ApiError('unauthorized', 'Token rejected');
   }
   if (!res.ok) {
+    if (await isLockedRefusal(res)) throw new ApiError('locked', LOCKED_MESSAGE);
     const refusal = await deviceRefusal(res);
     if (refusal) throw refusal;
     const detail = await detailOf(res);
@@ -406,13 +427,15 @@ export async function sendVoiceClip(
   conn: Connection,
   sessionId: string,
   clip: Blob,
+  unlock?: string,
 ): Promise<{ text: string; injected: boolean }> {
   const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(sessionId)}/voice`, {
     method: 'POST',
-    headers: { ...apiHeaders(conn, false), 'content-type': 'application/octet-stream' },
+    headers: withUnlock({ ...apiHeaders(conn, false), 'content-type': 'application/octet-stream' }, unlock),
     body: clip,
   }, VOICE_TIMEOUT_MS);
   if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
+  if (await isLockedRefusal(res)) throw new ApiError('locked', LOCKED_MESSAGE);
   let body: { detail?: unknown; text?: unknown; injected?: unknown } = {};
   try {
     body = await res.json();
@@ -506,10 +529,10 @@ export async function listDevices(conn: Connection): Promise<DeviceList | null> 
   return parse<DeviceList>(res);
 }
 
-export async function allowDevice(conn: Connection, id: string, name: string): Promise<void> {
+export async function allowDevice(conn: Connection, id: string, name: string, unlock?: string): Promise<void> {
   await expectOk(await send(conn, `/api/devices/${encodeURIComponent(id)}/allow`, {
     method: 'POST',
-    headers: apiHeaders(conn, true),
+    headers: withUnlock(apiHeaders(conn, true), unlock),
     body: JSON.stringify({ name }),
   }));
 }
@@ -530,10 +553,10 @@ export async function forgetDevice(conn: Connection, id: string): Promise<void> 
 }
 
 /** Signs out everyone on that token and forgets its devices except the one calling. */
-export async function rotateToken(conn: Connection, kind: TokenKind): Promise<{ kind: TokenKind; token: string }> {
+export async function rotateToken(conn: Connection, kind: TokenKind, unlock?: string): Promise<{ kind: TokenKind; token: string }> {
   const res = await send(conn, `/api/tokens/${kind}/rotate`, {
     method: 'POST',
-    headers: apiHeaders(conn, false),
+    headers: withUnlock(apiHeaders(conn, false), unlock),
   });
   return parse<{ kind: TokenKind; token: string }>(res);
 }
@@ -621,4 +644,50 @@ export async function markRoomRead(conn: Connection, lastId: number): Promise<vo
 /** Owner only: every message and voice note goes. */
 export async function clearRoom(conn: Connection): Promise<void> {
   await expectOk(await send(conn, '/api/room', { method: 'DELETE', headers: apiHeaders(conn, false) }));
+}
+
+/** Why the server refused an unlock. A wrong password is a 403 here, never a 401: 401 stays "token rejected". */
+export type UnlockRefusal = 'wrong' | 'locked_out' | 'too_many' | 'no_password';
+
+export class UnlockRefused extends Error {
+  readonly reason: UnlockRefusal;
+  /** Tries left before the lock-out, when the server said. */
+  readonly remaining: number | null;
+  constructor(reason: UnlockRefusal, remaining: number | null = null) {
+    super(`unlock refused: ${reason}`);
+    this.name = 'UnlockRefused';
+    this.reason = reason;
+    this.remaining = remaining;
+  }
+}
+
+/** Trade the terminal password for an unlock token (kept in memory only). Throws `UnlockRefused` on a refusal. */
+export async function unlockTerminal(conn: Connection, password: string): Promise<string> {
+  const res = await send(conn, '/api/terminal/unlock', {
+    method: 'POST',
+    headers: apiHeaders(conn, true),
+    body: JSON.stringify({ password }),
+  });
+  if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
+  let body: { token?: unknown; remaining?: unknown; locked_out?: unknown; no_password?: unknown } = {};
+  try {
+    body = await res.json();
+  } catch {
+    // Handled by the status below.
+  }
+  if (res.status === 423 || body.locked_out === true) throw new UnlockRefused('locked_out');
+  if (res.status === 429) throw new UnlockRefused('too_many');
+  if (body.no_password === true) throw new UnlockRefused('no_password');
+  if (res.status === 403) throw new UnlockRefused('wrong', typeof body.remaining === 'number' ? body.remaining : null);
+  if (!res.ok) throw new ApiError('server', `Server error (HTTP ${res.status})`);
+  if (typeof body.token !== 'string') throw new ApiError('server', 'The server did not issue an unlock token');
+  return body.token;
+}
+
+/** Lock the terminal again on that server; the token goes in the header. */
+export async function lockTerminal(conn: Connection, token: string): Promise<void> {
+  await expectOk(await send(conn, '/api/terminal/lock', {
+    method: 'POST',
+    headers: withUnlock(apiHeaders(conn, false), token),
+  }));
 }

@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -687,5 +687,59 @@ describe('scheme upgrade', () => {
     expect(await kindOf(listTasks(conn))).toBe('unreachable');
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(seen).toEqual([]);
+  });
+});
+
+describe('terminal lock', () => {
+  it('sendVoiceClip sends the unlock header', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ text: 'hi', injected: true })));
+    await sendVoiceClip(conn, 'abc', {} as Blob, 'utok');
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'utok' });
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ text: 'hi', injected: true })));
+    await sendVoiceClip(conn, 'abc', {} as Blob);
+    expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty('x-eyeball-terminal-unlock');
+  });
+
+  it('allow and rotate send the unlock header', async () => {
+    fetchMock.mockResolvedValue(respond(200, JSON.stringify({ kind: 'owner', token: 'n' })));
+    await allowDevice(conn, 'd1', 'iPad', 'utok');
+    await rotateToken(conn, 'owner', 'utok');
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'utok' });
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'utok' });
+  });
+
+  it('locked 403 becomes ApiError locked', async () => {
+    const locked = JSON.stringify({ detail: 'the terminal is locked', locked: true });
+    fetchMock.mockResolvedValueOnce(respond(403, locked));
+    expect(await kindOf(sendVoiceClip(conn, 'abc', {} as Blob))).toBe('locked');
+    fetchMock.mockResolvedValueOnce(respond(403, locked));
+    expect(await kindOf(allowDevice(conn, 'd1', 'iPad'))).toBe('locked');
+    fetchMock.mockResolvedValueOnce(respond(403, locked));
+    expect(await kindOf(rotateToken(conn, 'owner'))).toBe('locked');
+  });
+
+  it('unlockTerminal returns the token and maps each refusal', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ token: 'u1', expires_in: 60 })));
+    await expect(unlockTerminal(conn, 'pw')).resolves.toBe('u1');
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/unlock');
+    expect(JSON.parse(init.body)).toEqual({ password: 'pw' });
+    const reason = async (status: number, body: object) => {
+      fetchMock.mockResolvedValueOnce(respond(status, JSON.stringify(body)));
+      const e = await unlockTerminal(conn, 'pw').catch((x) => x);
+      return e instanceof UnlockRefused ? [e.reason, e.remaining] : e;
+    };
+    expect(await reason(403, { detail: 'wrong password', remaining: 3 })).toEqual(['wrong', 3]);
+    expect(await reason(423, { locked_out: true })).toEqual(['locked_out', null]);
+    expect(await reason(429, { detail: 'slow down' })).toEqual(['too_many', null]);
+    expect(await reason(403, { no_password: true })).toEqual(['no_password', null]);
+  });
+
+  it('lockTerminal posts the token', async () => {
+    fetchMock.mockResolvedValueOnce(respond(204, 'null'));
+    await lockTerminal(conn, 'u1');
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/lock');
+    expect(init.headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'u1' });
   });
 });
