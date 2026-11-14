@@ -182,11 +182,32 @@ def _book(tmp_path, clock=None):
 def test_issue_then_valid_for_same_device_only(tmp_path):
     _, _, book = _book(tmp_path)
     tok = book.issue("dev1")
+    assert book.valid(tok, "dev1")
     assert not book.valid(None, "dev1")
-    assert not book.valid(tok, "dev2")
     assert not book.valid("nope", "dev1")
-    # a token shown by another device is burned
+
+
+def test_token_shown_by_another_device_is_burned(tmp_path):
+    _, _, book = _book(tmp_path)
+    tok = book.issue("dev1")
+    assert not book.valid(tok, "dev2")
     assert not book.valid(tok, "dev1")
+
+
+def test_touch_does_not_revive_an_idle_expired_token(tmp_path):
+    _, clock, book = _book(tmp_path)
+    tok = book.issue("d")
+    clock.now = 601
+    book.touch(tok)
+    clock.now = 602
+    assert not book.valid(tok, "d")
+
+
+def test_terminal_lock_bundles_one_of_each_and_keys_by_server(tmp_path):
+    lock = termlock.TerminalLock(tmp_path, "srv")
+    assert lock.key("d1") == "srv:d1"
+    assert lock.password.path.parent == tmp_path
+    assert lock.ledger.path.parent == tmp_path
 
 
 def test_idle_expiry_after_600s_but_touch_extends(tmp_path):

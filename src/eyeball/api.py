@@ -46,6 +46,7 @@ from . import (
     store,
     supervisor as supervisor_mod,
     terminal as terminal_mod,
+    termlock,
     voice as voice_mod,
 )
 from .errors import (
@@ -665,6 +666,7 @@ def create_app(
     keyring: remoteauth.Keyring | None = None,
     devices=None,
     autostart: bool = False,
+    terminal_lock: termlock.TerminalLock | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -859,6 +861,11 @@ def create_app(
         else None
     )
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
+    app.state.terminal_lock = (
+        (terminal_lock or termlock.TerminalLock.default(config.server_id(eyeball_dir)))
+        if terminal
+        else None
+    )
     # Voice types into a terminal session, so it exists only alongside one.
     app.state.transcriber = transcriber if terminal else None
 

@@ -5,6 +5,12 @@ import pytest
 from eyeball import store
 
 
+@pytest.fixture(autouse=True)
+def _isolated_config_home(tmp_path_factory, monkeypatch):
+    """No test reads or writes the real ~/.config/eyeball."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg")))
+
+
 @pytest.fixture
 def db_path(tmp_path):
     return tmp_path / "db.sqlite"

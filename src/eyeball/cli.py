@@ -277,6 +277,23 @@ def _build_parser() -> argparse.ArgumentParser:
         description=_INIT_DESCRIPTION,
         formatter_class=_RAW,
     )
+    termpw = sub.add_parser(
+        "terminal-password",
+        help="set the password remote devices need to use the terminal",
+        description=(
+            "Prompts twice for a password (at least 8 characters) that remote "
+            "devices must enter before they can use the terminal. It is stored "
+            "hashed in ~/.config/eyeball/terminal_password (or under "
+            "$XDG_CONFIG_HOME), shared by every repo's server. Devices on this "
+            "machine are never asked. Changing or clearing it locks every "
+            "remote device again."
+        ),
+        formatter_class=_RAW,
+    )
+    termpw.add_argument(
+        "--clear", action="store_true",
+        help="remove the password; remote devices can no longer use the terminal",
+    )
     # The top-level help lists every command's options too, built from the
     # subparsers themselves so the overview can never drift from them.
     summaries = {a.dest: a.help for a in sub._choices_actions}
@@ -1049,6 +1066,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("warning:             anyone who can open the dashboard can run commands on this machine")
         if not _is_loopback(args.host):
             print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
+            from . import termlock
+
+            if termlock.PasswordFile(termlock.config_dir() / "terminal_password").is_set():
+                print("terminal password:   set")
+            else:
+                print("terminal password:   not set — remote devices cannot use the terminal")
     if not _is_loopback(args.host) and not allowed_hosts:
         print("note:                DNS names other than localhost and --host need --allowed-host "
               "(IP addresses always work)")
@@ -1363,6 +1386,31 @@ def cmd_handoff_run(_: argparse.Namespace) -> int:
     os.execv(shell, [shell, "-c", command])
 
 
+def cmd_terminal_password(args: argparse.Namespace) -> int:
+    import getpass
+
+    from . import termlock
+
+    pw = termlock.PasswordFile(termlock.config_dir() / "terminal_password")
+    if args.clear:
+        if pw.clear():
+            print("terminal password cleared; remote devices can no longer use the terminal")
+        else:
+            print("no terminal password was set")
+        return 0
+    first = getpass.getpass("New terminal password: ")
+    if len(first) < termlock.MIN_LENGTH:
+        print(f"error: the password must be at least {termlock.MIN_LENGTH} characters",
+              file=sys.stderr)
+        return 1
+    if getpass.getpass("Repeat it: ") != first:
+        print("error: the two passwords differ; nothing changed", file=sys.stderr)
+        return 1
+    pw.set(first)
+    print("terminal password set")
+    return 0
+
+
 def cmd_init(_: argparse.Namespace) -> int:
     from .install import setup
 
@@ -1392,6 +1440,7 @@ def main(argv: list[str] | None = None) -> int:
         "command-done": cmd_command_done,
         "handoff-run": cmd_handoff_run,
         "init": cmd_init,
+        "terminal-password": cmd_terminal_password,
     }
     handler = handlers.get(args.command)
     if handler is None:

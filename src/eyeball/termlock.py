@@ -314,8 +314,12 @@ class UnlockBook:
     def touch(self, token: str) -> None:
         with self._lock:
             entry = self._tokens.get(token)
-            if entry is not None:
-                entry.last = self._clock()
+            if entry is None:
+                return
+            now = self._clock()
+            # An idle-expired or stale token stays dead; only `valid`/`sweep` drop it.
+            if self._is_live(entry, self._password.stamp(), now):
+                entry.last = now
 
     def revoke(self, token: str) -> None:
         closers: list[Callable[[], None]] = []
@@ -367,3 +371,25 @@ class UnlockBook:
             for token in [t for t, e in self._tokens.items() if not self._is_live(e, stamp, now)]:
                 self._drop_locked(token, closers)
         self._fire(closers)
+
+
+class TerminalLock:
+    """The password file, failure ledger and unlock book for one server.
+
+    One instance per app: the ledger logs a corrupt file once per instance,
+    and the book's tokens live in this instance's memory.
+    """
+
+    def __init__(self, dir: Path, server_id: str):
+        self.dir = Path(dir)
+        self.server_id = server_id
+        self.password = PasswordFile(self.dir / "terminal_password")
+        self.ledger = FailureLedger(self.dir / "terminal_failures.json")
+        self.book = UnlockBook(self.password)
+
+    @classmethod
+    def default(cls, server_id: str) -> "TerminalLock":
+        return cls(config_dir(), server_id)
+
+    def key(self, device_id: str) -> str:
+        return f"{self.server_id}:{device_id}"
