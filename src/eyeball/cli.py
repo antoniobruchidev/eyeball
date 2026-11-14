@@ -1231,7 +1231,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
         sig: signal.signal(sig, _absorb_signal) for sig in handled_signals
     }
     # The ports are final here; sibling servers on this host find us by this.
-    hostservers.register(eyeball_dir.parent.name, port)
+    try:
+        hostservers.register(eyeball_dir.parent.name, port)
+    except OSError as exc:
+        print(
+            f"eyeball could not record this server for sibling lookup: {exc}",
+            file=sys.stderr,
+        )
     try:
         try:
             asyncio.run(run_all())

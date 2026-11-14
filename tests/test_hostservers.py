@@ -41,3 +41,9 @@ def test_live_sorted_by_port():
     hostservers.register("b", 7500)
     hostservers.register("a", 7400)
     assert [e.port for e in hostservers.live()] == [7400, 7500]
+
+
+def test_live_skips_non_positive_pids():
+    hostservers.register("zero", 7400, pid=0)
+    hostservers.register("neg", 7500, pid=-1)
+    assert hostservers.live() == []

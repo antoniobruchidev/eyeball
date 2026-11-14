@@ -55,11 +55,13 @@ def unregister(port: int, pid: int | None = None) -> None:
         return
     try:
         path.unlink()
-    except FileNotFoundError:
+    except OSError:
         pass
 
 
 def _alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
     except PermissionError:
