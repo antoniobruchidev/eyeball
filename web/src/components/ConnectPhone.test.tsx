@@ -103,6 +103,27 @@ describe('ConnectPhone', () => {
       fireEvent.change(screen.getByLabelText('Host'), { target: { value: '10.0.0.2' } })
       expect(qrOf(screen.getByLabelText('QR code'))).toBe(qrFor(pairAllUrl('10.0.0.2', all.servers)))
     })
+    it('defaults the pair-all host to the name every sibling accepts', () => {
+      const shared = { ...all, host: 'box.local' }
+      rtl(<ConnectPhone link={link} all={shared} error={null} onClose={noop} />)
+      fireEvent.click(screen.getByLabelText(/All repos on this host/))
+      expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('box.local')
+      expect(qrOf(screen.getByLabelText('QR code'))).toBe(qrFor(pairAllUrl('box.local', all.servers)))
+      fireEvent.click(screen.getByLabelText(/All repos on this host/))
+      expect((screen.getByLabelText('Host') as HTMLInputElement).value).toBe('192.168.1.5')
+    })
+
+    it('asks for a shared host when the repos agree on none', () => {
+      const none = { ...all, host: null }
+      rtl(<ConnectPhone link={link} all={none} error={null} onClose={noop} />)
+      expect(screen.queryByText(/Type a host every repo accepts/)).toBeNull()
+      fireEvent.click(screen.getByLabelText(/All repos on this host/))
+      expect(screen.getByText(/Type a host every repo accepts/)).toBeTruthy()
+      fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'box.lan' } })
+      expect(screen.queryByText(/Type a host every repo accepts/)).toBeNull()
+      expect(qrOf(screen.getByLabelText('QR code'))).toBe(qrFor(pairAllUrl('box.lan', all.servers)))
+    })
+
     it('too many repos for one QR shows a note instead of crashing', () => {
       const many = { ...all, servers: Array.from({ length: 40 }, (_, i) => ({ repo: `repo${i}`, port: 9000 + i, secure: true, token: 'x'.repeat(40), pair: 'y'.repeat(20) })) }
       rtl(<ConnectPhone link={link} all={many} error={null} onClose={noop} />)

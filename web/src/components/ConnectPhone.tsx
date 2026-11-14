@@ -33,14 +33,18 @@ export function ConnectPhone({ link, error, prompt, all, onClose }: Props) {
   // link arrives, and an edit must win over it once it has.
   const [edited, setEdited] = useState<string | null>(null)
   const [allOn, setAllOn] = useState(false)
-  const host = edited ?? link?.hosts[0] ?? ''
+  const pairAll = all && allOn ? all : null
+  // Pair-all defaults to the one name every sibling accepts, which the server
+  // worked out; this server's first address may be one only it allows.
+  const host = edited ?? (pairAll ? pairAll.host ?? '' : link?.hosts[0] ?? '')
+  const needHost = pairAll !== null && edited === null && pairAll.host === null
   // qrcode-generator throws when the data exceeds the largest QR; a host with
   // many repos can. Catch it here so render never throws, and say why.
   let qr = ''
   let tooMany = false
-  if (link) {
+  if (link && !needHost) {
     try {
-      qr = qrSvg(all && allOn ? pairAllUrl(host, all.servers) : phoneLinkUrl({ ...link, host }))
+      qr = qrSvg(pairAll ? pairAllUrl(host, pairAll.servers) : phoneLinkUrl({ ...link, host }))
     } catch {
       tooMany = true
     }
@@ -73,6 +77,11 @@ export function ConnectPhone({ link, error, prompt, all, onClose }: Props) {
               aria-label="QR code"
               dangerouslySetInnerHTML={{ __html: qr }}
             />
+            {needHost && (
+              <p className="modal-note">
+                The repos on this host accept no common host name. Type a host every repo accepts.
+              </p>
+            )}
             {tooMany && <p className="modal-error">Too many repos for one code. Turn off "All repos on this host".</p>}
             <label className="phone-field">
               Host
