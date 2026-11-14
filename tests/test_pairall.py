@@ -138,3 +138,19 @@ def test_loopback_fetch_sends_dashboard_header(monkeypatch):
     assert seen["url"] == "http://127.0.0.1:7400/api/phone-link"
     assert any(k.lower() == "x-eyeball-dashboard" for k in seen["headers"])
     assert seen["timeout"] == 5.0
+
+
+def test_collect_skips_non_string_token_or_pair():
+    result = pairall.collect(
+        [A, B, Entry("gamma", 7404, 13)],
+        fake({
+            7400: (200, body(None, "PA")),
+            7402: (200, body("TB", pair=123)),
+            7404: (200, body("TC", "PC")),
+        }),
+    )
+    assert [s["repo"] for s in result["servers"]] == ["gamma"]
+    assert result["skipped"] == [
+        {"repo": "alpha", "port": 7400, "reason": "not answering"},
+        {"repo": "beta", "port": 7402, "reason": "not answering"},
+    ]

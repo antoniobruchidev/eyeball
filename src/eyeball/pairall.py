@@ -68,7 +68,12 @@ def collect(
         reason = None
         if status == 409:
             reason = LOOPBACK_ONLY
-        elif status != 200 or not isinstance(body, dict) or "token" not in body:
+        elif (
+            status != 200
+            or not isinstance(body, dict)
+            or not isinstance(body.get("token"), str)
+            or not isinstance(body.get("pair", ""), str)
+        ):
             reason = NOT_ANSWERING
         elif not body.get("pair"):
             reason = NO_DEVICE_GATE

@@ -221,3 +221,23 @@ def test_pair_all_without_common_host_has_no_link(eyeball_dir, monkeypatch):
     with TestClient(api.create_app(eyeball_dir), base_url=LOOPBACK_URL) as c:
         body = c.get("/api/phone-link/all?host=box.lan", headers=DASHBOARD).json()
     assert body["host"] == "box.lan" and "link" in body
+
+
+def test_pair_all_allowed_on_loopback_with_a_remote_layer(eyeball_dir, monkeypatch):
+    # The remote layer is installed, but a loopback caller is not remote.
+    from eyeball import hostservers, pairall
+
+    monkeypatch.setattr(hostservers, "live", lambda: [hostservers.Entry("alpha", 7400, 1)])
+    monkeypatch.setattr(
+        pairall, "loopback_fetch",
+        lambda port: (200, {"hosts": ["devbox.ts.net"], "port": 7400, "secure": True,
+                            "token": "TA", "pair": "PA"}),
+    )
+    app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
+    with TestClient(app, base_url=LOOPBACK_URL, client=("127.0.0.1", 1)) as c:
+        r = c.get("/api/phone-link/all", headers=DASHBOARD)
+    assert r.status_code == 200
+    body = r.json()
+    assert [s["repo"] for s in body["servers"]] == ["alpha"]
+    assert body["skipped"] == []
+    assert body["link"].startswith("eyeball://connect?host=devbox.ts.net&all=")
