@@ -39,3 +39,30 @@ export function summarizeOutcomes(list: PairOutcome[]): string {
     .map(([n, text]) => `${n} ${text}`)
     .join(', ');
 }
+
+interface SaveDeps {
+  add(s: { id: string; project: string; conn: Connection }): Promise<void>;
+  addPending(conn: Connection): Promise<unknown>;
+  /** Strips the one-time pair code before anything is saved. */
+  strip(conn: Connection): Connection;
+}
+
+/** Save each repo on its own: one that throws becomes its own error outcome and the others still complete. */
+export async function saveOutcomes(outcomes: PairOutcome[], deps: SaveDeps): Promise<PairOutcome[]> {
+  const result: PairOutcome[] = [];
+  for (const o of outcomes) {
+    try {
+      if (o.state === 'ready') await deps.add({ id: o.id, project: o.project, conn: deps.strip(o.conn) });
+      else if (o.state === 'waiting') await deps.addPending(deps.strip(o.conn));
+      result.push(o);
+    } catch (e) {
+      result.push({ repo: o.repo, state: 'error', message: describeError(e) });
+    }
+  }
+  return result;
+}
+
+/** One line per repo that did not make it, with the reason. */
+export function failureLines(list: PairOutcome[]): string[] {
+  return list.flatMap((o) => (o.state === 'error' ? [`${o.repo}: ${o.message}`] : []));
+}

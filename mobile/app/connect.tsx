@@ -13,7 +13,7 @@ import {
 import { connect, describeError, getConfig, identityOf, isApiError, terminalLockOf } from '@/api';
 import { parseConnectLink, parsePairAllLink } from '@/connectLink';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
-import { checkEntry, summarizeOutcomes, type PairOutcome } from '@/pairAll';
+import { checkEntry, failureLines, saveOutcomes, summarizeOutcomes, type PairOutcome } from '@/pairAll';
 import { sameAddress } from '@/servers';
 import { useQueue } from '@/QueueContext';
 import { useServers } from '@/ServersContext';
@@ -49,7 +49,7 @@ export default function ConnectScreen() {
     [params.host, params.all],
   );
   const [allState, setAllState] = useState<
-    { state: 'checking' } | { state: 'ask'; outcomes: PairOutcome[] } | { state: 'done'; summary: string } | null
+    { state: 'checking' } | { state: 'ask'; outcomes: PairOutcome[] } | { state: 'done'; summary: string; failures: string[]; added: Connection[] } | null
   >(null);
   const [pending, setPending] = useState<
     | { state: 'checking' }
@@ -148,23 +148,26 @@ export default function ConnectScreen() {
   async function onAddAll(outcomes: PairOutcome[]) {
     setBusy(true);
     try {
-      const added: Connection[] = [];
-      for (const o of outcomes) {
-        if (o.state === 'ready') {
-          await add({ id: o.id, project: o.project, conn: withoutPair(o.conn) });
-          added.push(o.conn);
-        } else if (o.state === 'waiting') {
-          await addPending(withoutPair(o.conn));
-        }
-      }
-      setAllState({ state: 'done', summary: summarizeOutcomes(outcomes) });
-      await unlockAfterSignIn(added);
-      leave();
-    } catch (e) {
-      setAllState({ state: 'done', summary: describeError(e) });
+      const saved = await saveOutcomes(outcomes, { add, addPending, strip: withoutPair });
+      setAllState({
+        state: 'done',
+        summary: summarizeOutcomes(saved),
+        failures: failureLines(saved),
+        added: saved.flatMap((o) => (o.state === 'ready' ? [o.conn] : [])),
+      });
     } finally {
       setBusy(false);
     }
+  }
+
+  async function onDone(added: Connection[]) {
+    setBusy(true);
+    try {
+      await unlockAfterSignIn(added);
+    } finally {
+      setBusy(false);
+    }
+    leave();
   }
 
   async function onAdd(ask: { conn: Connection; id: string; project: string }) {
@@ -252,7 +255,22 @@ export default function ConnectScreen() {
             </Pressable>
           </>
         )}
-        {allState.state === 'done' && <Text style={[styles.question, { color: colors.text }]}>{allState.summary}</Text>}
+        {allState.state === 'done' && (
+          <>
+            <Text style={[styles.question, { color: colors.text }]}>{allState.summary}</Text>
+            {allState.failures.map((f) => (
+              <Text key={f} style={{ color: colors.error }}>{f}</Text>
+            ))}
+            <Pressable
+              onPress={() => onDone(allState.added)}
+              disabled={busy}
+              style={button(busy ? colors.disabled : colors.pass)}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.buttonText, { color: colors.onAccent }]}>Done</Text>
+            </Pressable>
+          </>
+        )}
         {allState.state !== 'done' && (
           <Pressable onPress={cancelLink} style={button(colors.card)} accessibilityRole="button">
             <Text style={[styles.buttonText, { color: colors.text }]}>Cancel</Text>

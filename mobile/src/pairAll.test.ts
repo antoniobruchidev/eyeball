@@ -1,5 +1,5 @@
 import { ApiError } from './api';
-import { checkEntry, summarizeOutcomes, type PairOutcome } from './pairAll';
+import { checkEntry, failureLines, saveOutcomes, summarizeOutcomes, type PairOutcome } from './pairAll';
 import type { Connection } from './types';
 
 const conn: Connection & { repo: string } = { repo: 'api', host: 'devbox.ts.net', port: 7400, token: 't', secure: true, pair: 'p' };
@@ -41,5 +41,23 @@ describe('summarizeOutcomes', () => {
   it('omits zero parts', () => {
     expect(summarizeOutcomes([ready])).toBe('1 added');
     expect(summarizeOutcomes([waiting, error])).toBe('1 waiting for approval, 1 could not be reached');
+  });
+});
+
+describe('saveOutcomes', () => {
+  const ready = (repo: string): PairOutcome => ({ repo, state: 'ready', conn, id: repo, project: repo });
+  it('turns a throwing add into that repo\'s failure and still saves the rest', async () => {
+    const saved: string[] = [];
+    const out = await saveOutcomes(
+      [ready('a'), ready('b'), { repo: 'c', state: 'waiting', conn }, { repo: 'd', state: 'error', message: 'x' }],
+      {
+        add: async (s) => { if (s.id === 'a') throw new ApiError('server', 'disk full'); saved.push(s.id); },
+        addPending: async () => { saved.push('pending'); },
+        strip: (c) => c,
+      },
+    );
+    expect(saved).toEqual(['b', 'pending']);
+    expect(out.map((o) => o.state)).toEqual(['error', 'ready', 'waiting', 'error']);
+    expect(failureLines(out)).toEqual(['a: disk full', 'd: x']);
   });
 });
