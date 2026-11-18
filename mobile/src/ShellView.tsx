@@ -54,8 +54,8 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
   const [ctrlOn, setCtrlOn] = useState(false);
 
   // Callbacks read through refs, so a socket outlives a parent re-render.
-  const latest = useRef({ conn, onLocked, onEnded, lock });
-  useLayoutEffect(() => { latest.current = { conn, onLocked, onEnded, lock }; });
+  const latest = useRef({ conn, onLocked, onEnded, lock, unlockToken });
+  useLayoutEffect(() => { latest.current = { conn, onLocked, onEnded, lock, unlockToken }; });
 
   const post = useCallback((msg: Down) => {
     if (ready.current && web.current) web.current.injectJavaScript(injectCall(msg));
@@ -69,12 +69,18 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
   const hostKey = `${conn.host}:${conn.port}`;
   // A fresh link per session: the cleanup closes the old socket before the next one is opened.
   useEffect(() => {
-    const l = new ShellLink({
+    // The token the latest ticket was asked for with: a refusal or a 4002 forgets that token only, never a fresher one.
+    let used: string | undefined;
+    const l: ShellLink = new ShellLink({
       ticket: () => {
         const { conn: c, lock: lk } = latest.current;
         return runGated((unlock) => terminalTicket(c, session, unlock), {
-          token: () => lk.state.tokenFor(c),
-          forget: () => lk.state.forget(c),
+          token: () => (used = lk.state.tokenFor(c)),
+          forget: () => {
+            if (used === undefined || lk.state.tokenFor(c) !== used) return;
+            l.expectOwnLoss();
+            lk.state.forget(c, used);
+          },
           ask: () => latest.current.onLocked(),
         });
       },
@@ -88,15 +94,26 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
         });
       },
       view: post,
-      onPhase: (p) => { phaseNow.current = p; setPhase(p); },
+      onPhase: (p) => {
+        phaseNow.current = p;
+        setPhase(p);
+        // Focused on every attach, so a hardware Esc reaches the page (unfocused, Android turns it into Back).
+        if (p === 'open') post({ t: 'focus' });
+      },
       onLocked: () => {
         const { conn: c, lock: lk } = latest.current;
-        lk.state.forget(c);
+        const held = lk.state.tokenFor(c);
+        if (held !== undefined && held !== used) {
+          // A fresh unlock landed before this late 4002: use it rather than asking again.
+          l.revive();
+          return;
+        }
+        if (used !== undefined) lk.state.forget(c, used);
         askThenRevive(l);
       },
       onExited: (status) => latest.current.onEnded(status),
       now: () => Date.now(),
-    });
+    }, latest.current.unlockToken);
     link.current = l;
     l.attach();
     return () => {
@@ -105,9 +122,10 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
     };
   }, [hostKey, session, post, askThenRevive]);
 
-  // Unlocked from anywhere (this view's sheet, another shell's): a Locked view reattaches.
+  // Unlocked from anywhere (this view's sheet, another shell's) revives a Locked view; the unlock going away
+  // (a background) closes an open one, even if the server never heard the lock.
   useEffect(() => {
-    if (unlockToken !== undefined && phaseNow.current === 'locked') link.current?.revive();
+    link.current?.unlockChanged(unlockToken);
   }, [unlockToken]);
 
   useEffect(() => {
@@ -135,6 +153,7 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
         const queued = pending.current;
         pending.current = [];
         queued.forEach(post);
+        post({ t: 'focus' });
         link.current?.resize(up.cols, up.rows);
         break;
       }

@@ -131,7 +131,7 @@ describe('ShellSocket', () => {
 });
 
 describe('ShellLink', () => {
-  function link(tickets: (string | null | Promise<string | null>)[] = ['t1', 't2', 't3', 't4']) {
+  function link(tickets: (string | null | Promise<string | null>)[] = ['t1', 't2', 't3', 't4'], unlock?: string) {
     const views: Down[] = [];
     const phases: LinkPhase[] = [];
     const onLocked = jest.fn();
@@ -151,7 +151,7 @@ describe('ShellLink', () => {
       onLocked,
       onExited,
       now: () => now,
-    });
+    }, unlock);
     return { l, views, phases, onLocked, onExited, ticket, tick: (ms: number) => { now += ms; } };
   }
   const flush = () => new Promise((r) => setImmediate(r));
@@ -224,6 +224,77 @@ describe('ShellLink', () => {
     expect(first.sent).toEqual([]);
     expect(second.sent).toHaveLength(1);
     expect(onLocked).toHaveBeenCalledTimes(1);
+  });
+
+  describe('unlockChanged', () => {
+    const withToken = (token: string | undefined, tickets?: (string | null | Promise<string | null>)[]) => link(tickets, token);
+
+    it('losing the unlock closes an open shell and shows Locked without asking', async () => {
+      const { l, views, phases, onLocked } = withToken('u1');
+      l.attach();
+      await flush();
+      const ws = FakeSocket.instances[0];
+      ws.serverOpen();
+      l.unlockChanged(undefined);
+      expect(ws.closedWith).toEqual([1000]);
+      expect(live()).toEqual([]);
+      expect(phases[phases.length - 1]).toBe('locked');
+      expect(views[views.length - 1]).toEqual({ t: 'note', text: 'Locked' });
+      expect(onLocked).not.toHaveBeenCalled();
+      l.send('x');
+      expect(ws.sent).toEqual([]);
+      // A token arriving reattaches into one socket.
+      l.unlockChanged('u2');
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(live()).toEqual([FakeSocket.instances[1]]);
+    });
+
+    it('losing the unlock while attaching drops the ticket in flight', async () => {
+      let release: (t: string) => void = () => {};
+      const slow = new Promise<string>((r) => { release = r; });
+      const { l, phases } = withToken('u1', [slow]);
+      l.attach();
+      l.unlockChanged(undefined);
+      release('late');
+      await flush();
+      expect(FakeSocket.instances).toHaveLength(0);
+      expect(phases).toEqual(['attaching', 'locked']);
+    });
+
+    it('a host that never issues a token is untouched', async () => {
+      const { l, phases } = withToken(undefined);
+      l.attach();
+      await flush();
+      FakeSocket.instances[0].serverOpen();
+      l.unlockChanged(undefined);
+      expect(phases).toEqual(['attaching', 'open']);
+      expect(live()).toHaveLength(1);
+    });
+
+    it('a loss the link expected (its own gate forgetting a refused token) does not close it', async () => {
+      const { l, phases } = withToken('u1');
+      l.attach();
+      l.expectOwnLoss();
+      l.unlockChanged(undefined);
+      await flush();
+      expect(phases).toEqual(['attaching']);
+      expect(FakeSocket.instances).toHaveLength(1);
+      // The expectation is spent: the next loss locks.
+      l.unlockChanged('u2');
+      l.unlockChanged(undefined);
+      expect(phases[phases.length - 1]).toBe('locked');
+    });
+
+    it('a token arriving does nothing to a link that is not Locked', async () => {
+      const { l, ticket } = withToken(undefined);
+      l.attach();
+      await flush();
+      FakeSocket.instances[0].serverOpen();
+      l.unlockChanged('u1');
+      await flush();
+      expect(ticket).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('a closed unlock sheet leaves the link locked without asking again', async () => {

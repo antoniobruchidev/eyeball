@@ -149,8 +149,13 @@ export class ShellLink {
   private phase: LinkPhase | null = null;
   private lastEvictAt: number | null = null;
   private size: { cols: number; rows: number } | null = null;
+  private unlock: string | undefined;
+  private ownLoss = false;
 
-  constructor(private readonly deps: ShellLinkDeps) {}
+  /** `unlock` is the host's unlock token when the link is made, so the first loss is seen as one. */
+  constructor(private readonly deps: ShellLinkDeps, unlock?: string) {
+    this.unlock = unlock;
+  }
 
   /** Closes any current socket first (synchronously), then fetches a ticket and opens a new one. */
   attach(): void {
@@ -187,6 +192,35 @@ export class ShellLink {
   /** Attaches again if the link is waiting on the user (locked, or a reconnect offered); otherwise nothing. */
   revive(): void {
     if (this.phase !== null && REVIVABLE.includes(this.phase)) this.attach();
+  }
+
+  /** The host's unlock token, as it is now. A token arriving revives a Locked link. A token going away (a background
+   * cleared it, whether or not the server heard the lock) closes an open or attaching link and shows Locked, without
+   * asking: the overlay asks on tap. Only a defined -> undefined change counts, so a host that never issues tokens is untouched. */
+  unlockChanged(token: string | undefined): void {
+    const lost = this.unlock !== undefined && token === undefined;
+    this.unlock = token;
+    if (token !== undefined) {
+      this.ownLoss = false;
+      if (this.phase === 'locked') this.attach();
+      return;
+    }
+    if (!lost) return;
+    if (this.ownLoss) {
+      this.ownLoss = false;
+      return;
+    }
+    if (this.disposed || (this.phase !== 'open' && this.phase !== 'attaching')) return;
+    this.current?.close();
+    this.current = null;
+    this.gen += 1;
+    this.deps.view({ t: 'note', text: 'Locked' });
+    this.setPhase('locked');
+  }
+
+  /** The next token loss is this link's own ticket gate dropping a token the server refused (it is already asking), not a lock. */
+  expectOwnLoss(): void {
+    this.ownLoss = true;
   }
 
   send(text: string): void {

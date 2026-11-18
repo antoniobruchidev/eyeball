@@ -140,9 +140,12 @@ export class TerminalLockState {
     if (held.length) this.changed();
   }
 
-  /** The server ended this token (idle, restart, revoke): drop it so the UI asks again. */
-  forget(conn: Connection): void {
-    if (this.tokens.delete(connKey(conn))) this.changed();
+  /** The server ended this token (idle, restart, revoke): drop it so the UI asks again. With `token`, only that token
+   * is dropped: one issued since (a fresh unlock that landed first) is kept. */
+  forget(conn: Connection, token?: string): void {
+    const k = connKey(conn);
+    if (token !== undefined && this.tokens.get(k)?.token !== token) return;
+    if (this.tokens.delete(k)) this.changed();
   }
 
   async forgetRemembered(host: string): Promise<void> {
