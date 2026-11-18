@@ -14,15 +14,22 @@ export interface TaskList {
 /** `locked`: a gated action was refused because the terminal is locked (unlock first); never a rejected token. */
 export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server' | 'pending' | 'denied' | 'locked';
 
+/** Why a `locked` error was raised: `locked` an unlock would help; `no_password` (no terminal password is set on the
+ * computer) and `locked_out` (too many wrong passwords) an unlock cannot fix, so they are shown, not asked about. */
+export type LockReason = 'locked' | 'no_password' | 'locked_out';
+
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
   /** Set by `connect` on a pending refusal: the connection that reached the server, device included, so the caller can keep it. */
   conn?: Connection;
+  /** Set on `locked` errors raised from the server's lock refusals. */
+  readonly lockReason?: LockReason;
 
-  constructor(kind: ApiErrorKind, message: string) {
+  constructor(kind: ApiErrorKind, message: string, lockReason?: LockReason) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;
+    if (lockReason !== undefined) this.lockReason = lockReason;
   }
 }
 
@@ -237,7 +244,7 @@ const LOCKED_OUT_MESSAGE = 'Too many wrong passwords: try again later';
 
 /** The lock's refusals as `locked` errors: 403 locked, 403 no_password, 423 locked out. Null for anything else. */
 async function lockRefusal(res: Response): Promise<ApiError | null> {
-  if (res.status === 423) return new ApiError('locked', LOCKED_OUT_MESSAGE);
+  if (res.status === 423) return new ApiError('locked', LOCKED_OUT_MESSAGE, 'locked_out');
   if (res.status !== 403) return null;
   let body: { locked?: unknown; no_password?: unknown } | null = null;
   try {
@@ -245,8 +252,8 @@ async function lockRefusal(res: Response): Promise<ApiError | null> {
   } catch {
     return null;
   }
-  if (body?.locked === true) return new ApiError('locked', LOCKED_MESSAGE);
-  if (body?.no_password === true) return new ApiError('locked', NO_PASSWORD_MESSAGE);
+  if (body?.locked === true) return new ApiError('locked', LOCKED_MESSAGE, 'locked');
+  if (body?.no_password === true) return new ApiError('locked', NO_PASSWORD_MESSAGE, 'no_password');
   return null;
 }
 
@@ -461,9 +468,18 @@ export function terminalSocketUrl(conn: Connection, ticket: string): string {
   return `${baseUrl(conn).replace(/^http/, 'ws')}/api/terminal/ws?ticket=${encodeURIComponent(ticket)}`;
 }
 
+/** The origin the server's check expects: it compares the origin's host[:port] with the Host header byte for byte, and
+ * the socket stacks leave the scheme's default port (443 secure, 80 plain) out of Host, so the origin leaves it out too. */
+function socketOrigin(conn: Connection): string {
+  const host = conn.host.includes(':') ? `[${conn.host}]` : conn.host;
+  const scheme = conn.secure ? 'https' : 'http';
+  const defaultPort = conn.secure ? 443 : 80;
+  return conn.port === defaultPort ? `${scheme}://${host}` : `${scheme}://${host}:${conn.port}`;
+}
+
 /** What the socket handshake sends: the API cookie, and the origin the server's check expects. */
 export function terminalSocketHeaders(conn: Connection): Record<string, string> {
-  return { cookie: cookieFor(conn), origin: baseUrl(conn) };
+  return { cookie: cookieFor(conn), origin: socketOrigin(conn) };
 }
 
 export type TerminalLock = 'none' | 'no_password' | 'required';

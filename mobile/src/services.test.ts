@@ -65,6 +65,30 @@ describe('runGated', () => {
     expect(call).toHaveBeenCalledTimes(2);
   });
 
+  it('shows, rather than asks about, a refusal an unlock cannot fix', async () => {
+    for (const [reason, message] of [
+      ['no_password', 'Set a terminal password on the computer first: eyeball terminal-password'],
+      ['locked_out', 'Too many wrong passwords: try again later'],
+    ] as const) {
+      const { deps: d, ask, forget } = deps(['t'], true);
+      const call = jest.fn(async () => { throw new ApiError('locked', message, reason); });
+      await expect(runGated(call, d)).rejects.toThrow(message);
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(ask).not.toHaveBeenCalled();
+      expect(forget).not.toHaveBeenCalled();
+    }
+  });
+
+  it('asks on a plain locked refusal that carries its reason', async () => {
+    const { deps: d, ask } = deps(['old', 'new'], true);
+    const call = jest.fn(async (u?: string) => {
+      if (u === 'old') throw new ApiError('locked', 'The terminal is locked', 'locked');
+      return `ok:${u}`;
+    });
+    await expect(runGated(call, d)).resolves.toBe('ok:new');
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
   it('propagates any other error', async () => {
     const { deps: d, ask } = deps(['t'], true);
     const call = jest.fn(async () => { throw new ApiError('server', 'boom'); });

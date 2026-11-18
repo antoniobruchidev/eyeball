@@ -780,6 +780,19 @@ describe('shells, services and the lock state', () => {
     });
   });
 
+  it('leaves the default port out of the socket origin, as the socket stacks leave it out of Host', () => {
+    const origin = (c: typeof tls) => terminalSocketHeaders(c).origin;
+    expect(origin({ ...tls, port: 443 })).toBe('https://box.tail.ts.net');
+    expect(origin({ ...tls, port: 80, secure: false })).toBe('http://box.tail.ts.net');
+    expect(origin(tls)).toBe('https://box.tail.ts.net:7317');
+    expect(origin({ ...tls, secure: false })).toBe('http://box.tail.ts.net:7317');
+    // A default port only for its own scheme.
+    expect(origin({ ...tls, port: 80 })).toBe('https://box.tail.ts.net:80');
+    expect(origin({ ...tls, port: 443, secure: false })).toBe('http://box.tail.ts.net:443');
+    expect(origin({ ...tls, host: 'fd7a::1', port: 443 })).toBe('https://[fd7a::1]');
+    expect(origin({ ...tls, host: 'fd7a::1' })).toBe('https://[fd7a::1]:7317');
+  });
+
   it('opens a session and fills the fields the create route omits', async () => {
     fetchMock.mockResolvedValueOnce(respond(201, JSON.stringify({ id: 'n', exited: false, foreground_agent: null, at_prompt: true, label: 'x', kept: false })));
     const s = await openTerminalSession(conn, 'U');
@@ -822,6 +835,15 @@ describe('shells, services and the lock state', () => {
     const b = await startService(conn, 'web').catch((e) => e);
     expect(b.kind).toBe('locked');
     expect(b.message).toBe('Too many wrong passwords: try again later');
+  });
+
+  it('tells the lock refusals apart by lockReason', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'x', locked: true })));
+    expect((await startService(conn, 'web').catch((e) => e)).lockReason).toBe('locked');
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'x', no_password: true })));
+    expect((await startService(conn, 'web').catch((e) => e)).lockReason).toBe('no_password');
+    fetchMock.mockResolvedValueOnce(respond(423, JSON.stringify({ detail: 'x', locked_out: true })));
+    expect((await startService(conn, 'web').catch((e) => e)).lockReason).toBe('locked_out');
   });
 
   it('start and stop post to the service route with the unlock header', async () => {

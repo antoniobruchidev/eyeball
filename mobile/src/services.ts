@@ -1,4 +1,4 @@
-import { isApiError, type ServiceRow } from './api';
+import { isApiError, type ApiError, type ServiceRow } from './api';
 
 /** The port a service's URL points at: the explicit one, else the scheme's default; null for no URL or one that does not parse. */
 export function servicePort(url: string | null): number | null {
@@ -26,12 +26,17 @@ export interface GateDeps {
 }
 
 /** Runs a terminal-locked call with the current unlock token. A `locked` refusal means the server ended the token:
- * forget it, ask for an unlock, and retry once if unlocked. A closed sheet gives null; any other error propagates. */
+ * forget it, ask for an unlock, and retry once if unlocked. A closed sheet gives null; any other error propagates,
+ * including the lock refusals an unlock cannot fix (no terminal password set, locked out), so their message is shown. */
+function askable(e: ApiError): boolean {
+  return e.lockReason !== 'no_password' && e.lockReason !== 'locked_out';
+}
+
 export async function runGated<T>(call: (unlock?: string) => Promise<T>, deps: GateDeps): Promise<T | null> {
   try {
     return await call(deps.token());
   } catch (e) {
-    if (!isApiError(e, 'locked')) throw e;
+    if (!isApiError(e, 'locked') || !askable(e)) throw e;
     deps.forget();
     if (!(await deps.ask())) return null;
     return call(deps.token());
