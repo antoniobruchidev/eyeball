@@ -10,6 +10,7 @@ import { useReplyPlayer } from './useReplyPlayer';
 jest.mock('expo-speech', () => ({
   speak: jest.fn(),
   stop: jest.fn(async () => {}),
+  getAvailableVoicesAsync: jest.fn(async () => []),
   maxSpeechInputLength: 4000,
 }));
 jest.mock('expo-audio', () => ({ setAudioModeAsync: jest.fn(async () => {}) }));

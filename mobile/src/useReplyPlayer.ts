@@ -3,12 +3,20 @@ import * as Speech from 'expo-speech';
 import { useEffect, useReducer, useRef, type Dispatch } from 'react';
 import { AppState } from 'react-native';
 import { isRecording, subscribeRecording } from './micState';
+import { pickVoiceLanguage } from './speechVoice';
 import {
   chunkUtterance, CUE_PAUSE_MS, initialPlayer, isBlock, playerReducer, speakKey, utteranceFor,
   type PlayerEvent, type PlayerState,
 } from './replyPlayer';
 
 const stopSpeech = () => { Speech.stop().catch(() => {}); };
+
+/** The device's voices, asked for once per app run. A failure counts as none. */
+let voicesOnce: Promise<{ language: string }[]> | undefined;
+const availableVoices = () => {
+  voicesOnce ??= Speech.getAvailableVoicesAsync().catch(() => []);
+  return voicesOnce;
+};
 
 /** The player plus the last reply heard to its end (`seq` counts them, so the same reply finishing twice is told twice). */
 interface Tracked { player: PlayerState; finished: { id: string; seq: number } | null }
@@ -91,6 +99,11 @@ export function useReplyPlayer(
       // leaving the recording mode resets it and speech must not race that.
       await setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
       if (cancelled || isRecording()) return;
+      // A speak segment in another language gets a voice for it; code and
+      // table cues are spoken in the default voice.
+      const voice = seg.kind === 'speak' ? pickVoiceLanguage(seg.language, await availableVoices()) : undefined;
+      if (cancelled || isRecording()) return;
+      const options = voice ? { language: voice } : {};
       // Android drops input over its limit without any callback, so a long
       // utterance is spoken as sentence-sized chunks, one after another.
       const chunks = chunkUtterance(utteranceFor(seg), Speech.maxSpeechInputLength || 1500);
@@ -101,7 +114,7 @@ export function useReplyPlayer(
           else done();
           return;
         }
-        Speech.speak(chunks[i], { onDone: () => speakChunk(i + 1), onError: failed });
+        Speech.speak(chunks[i], { ...options, onDone: () => speakChunk(i + 1), onError: failed });
       };
       speakChunk(0);
     };

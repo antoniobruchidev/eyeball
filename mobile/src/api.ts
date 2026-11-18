@@ -452,7 +452,7 @@ export async function sendVoiceClip(
 }
 
 export type ReplySegment =
-  | { kind: 'speak'; text: string }
+  | { kind: 'speak'; text: string; language?: string }
   | { kind: 'code'; n: number; lang: string; text: string }
   | { kind: 'table'; n: number; text: string };
 
