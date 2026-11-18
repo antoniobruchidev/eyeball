@@ -14,6 +14,9 @@ export function claudeButton(s: AgentSession): ClaudeButton {
   return { kind: 'off', reason: 'Another program is running' };
 }
 
+/** What Start types: Ctrl-U first, so a half-typed prompt line is killed rather than run with `claude` on its end. */
+export const START_CLAUDE = '\x15claude --continue\r';
+
 /** What a tap on the Claude button does: a recording for this shell is always stoppable, whatever the detection says now. */
 export type ClaudeAction = 'stop' | 'explain' | 'start' | 'record' | 'busy';
 

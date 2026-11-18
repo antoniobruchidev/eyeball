@@ -17,7 +17,8 @@ export function keySequence(name: KeyName, appCursor: boolean): string {
 
 /** Control-modified form of a single ASCII character; anything else is returned unchanged. */
 export function ctrlOf(data: string): string {
-  if (data.length !== 1) return data;
+  // Non-ASCII is left alone: 'ß'.toUpperCase() is 'SS', which would read as Ctrl-S.
+  if (data.length !== 1 || data.charCodeAt(0) > 0x7f) return data;
   const code = data.toUpperCase().charCodeAt(0);
   if (code === 0x3f) return '\x7f';
   if (code === 0x20) return '\x00';

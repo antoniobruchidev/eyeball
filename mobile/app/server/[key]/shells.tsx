@@ -5,7 +5,7 @@ import {
   closeTerminalSession, describeError, getConfig, isApiError, listTerminalSessions, openTerminalSession, sendVoiceClip,
   terminalFlagsOf, type AgentSession,
 } from '@/api';
-import { claudeAction, claudeButton, orphanedTake } from '@/claudeButton';
+import { claudeAction, claudeButton, orphanedTake, START_CLAUDE } from '@/claudeButton';
 import { startPolling } from '@/polling';
 import { keyFromParam } from '@/serverRoutes';
 import { runGated } from '@/services';
@@ -24,7 +24,6 @@ const BUTTON = 56;
 const CLAUDE_ACCENT = '#d97757';
 const NOTE_SHOWN_MS = 4000;
 const SWIPE_PX = 40;
-const START_CLAUDE = 'claude --continue\r';
 
 function clock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));

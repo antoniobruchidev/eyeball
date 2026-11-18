@@ -1,5 +1,5 @@
 import type { AgentSession } from './api';
-import { claudeAction, claudeButton, orphanedTake, type ClaudeButton } from './claudeButton';
+import { claudeAction, claudeButton, orphanedTake, START_CLAUDE, type ClaudeButton } from './claudeButton';
 import type { VoiceState } from './voiceState';
 
 const base: AgentSession = {
@@ -88,5 +88,11 @@ describe('orphanedTake', () => {
     expect(orphanedTake({ kind: 'done', target, message: 'sent: hi' }, { ...shown, focused: false })).toBe(false);
     expect(orphanedTake({ kind: 'idle' }, { ...shown, focused: false })).toBe(false);
     expect(orphanedTake(recording, { ...shown, server: 's2' })).toBe(false);
+  });
+});
+
+describe('START_CLAUDE', () => {
+  it('kills a half-typed prompt line (Ctrl-U) before running claude --continue', () => {
+    expect(START_CLAUDE).toBe('\x15claude --continue\r');
   });
 });

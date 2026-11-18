@@ -31,6 +31,9 @@ describe('ctrlOf', () => {
   it('leaves other input alone', () => {
     expect(ctrlOf('ab')).toBe('ab');
     expect(ctrlOf('é')).toBe('é');
+    // 'ß'.toUpperCase() is 'SS': it must not become Ctrl-S (XOFF).
+    expect(ctrlOf('ß')).toBe('ß');
+    expect(ctrlOf('ı')).toBe('ı');
   });
 });
 
