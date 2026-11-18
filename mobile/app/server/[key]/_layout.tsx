@@ -6,13 +6,14 @@ import { serverKey } from '@/servers';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
 
-/** The tabs this layout has a screen for, in tab-bar order; `tabsFor` may name more, which later screens add. */
+/** The tabs this layout has a screen for, in tab-bar order. */
 const SCREENS: { name: TabName; title: string; icon: string }[] = [
   { name: 'queue', title: 'Queue', icon: '☑' },
   { name: 'room', title: 'Room', icon: '💬' },
   { name: 'devices', title: 'Devices', icon: '📱' },
   { name: 'files', title: 'Files', icon: '📁' },
   { name: 'services', title: 'Services', icon: '⚙' },
+  { name: 'shells', title: 'Shells', icon: '⌨' },
 ];
 
 const badge = (n: number) => (n > 0 ? (n > 99 ? '99+' : n) : undefined);

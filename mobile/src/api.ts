@@ -231,16 +231,6 @@ async function deviceRefusal(res: Response): Promise<ApiError | null> {
   return err;
 }
 
-/** A 403 the lock refused: `{detail: 'the terminal is locked', locked: true}`. */
-async function isLockedRefusal(res: Response): Promise<boolean> {
-  if (res.status !== 403) return false;
-  try {
-    return (await res.clone().json())?.locked === true;
-  } catch {
-    return false;
-  }
-}
-
 const LOCKED_MESSAGE = 'The terminal is locked';
 const NO_PASSWORD_MESSAGE = 'Set a terminal password on the computer first: eyeball terminal-password';
 const LOCKED_OUT_MESSAGE = 'Too many wrong passwords: try again later';
@@ -545,7 +535,8 @@ export async function sendVoiceClip(
     body: clip,
   }, VOICE_TIMEOUT_MS);
   if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
-  if (await isLockedRefusal(res)) throw new ApiError('locked', LOCKED_MESSAGE);
+  const locked = await lockRefusal(res);
+  if (locked) throw locked;
   let body: { detail?: unknown; text?: unknown; injected?: unknown } = {};
   try {
     body = await res.json();

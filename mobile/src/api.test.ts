@@ -308,6 +308,24 @@ describe('sendVoiceClip', () => {
     expect(error.message).toBe('session ended');
     expect(error.transcript).toBe('my words');
   });
+
+  it('keeps the server detail of a 409 when Claude is not in front', async () => {
+    fetchMock.mockResolvedValueOnce(respond(409, JSON.stringify({ detail: 'claude is not in the foreground', reason: 'not_foreground' })));
+    const error = await sendVoiceClip(conn, 'abc', {} as Blob).catch((e) => e);
+    expect(error).toBeInstanceOf(VoiceUploadError);
+    expect(error.message).toBe('claude is not in the foreground');
+  });
+
+  it('maps every lock refusal to a locked error, as the other gated calls do', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ no_password: true })));
+    const noPassword = await sendVoiceClip(conn, 'abc', {} as Blob).catch((e) => e);
+    expect(isApiError(noPassword, 'locked')).toBe(true);
+    expect(noPassword.message).toBe('Set a terminal password on the computer first: eyeball terminal-password');
+    fetchMock.mockResolvedValueOnce(respond(423, JSON.stringify({ locked_out: true })));
+    const lockedOut = await sendVoiceClip(conn, 'abc', {} as Blob).catch((e) => e);
+    expect(isApiError(lockedOut, 'locked')).toBe(true);
+    expect(lockedOut.message).toBe('Too many wrong passwords: try again later');
+  });
 });
 
 describe('push tokens', () => {

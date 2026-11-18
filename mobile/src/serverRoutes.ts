@@ -1,6 +1,6 @@
 import type { Role } from './types';
 
-/** The tabs of one server's screen. Services and shells arrive in later screens; the layout skips names it has no screen for. */
+/** The tabs of one server's screen. */
 export type TabName = 'queue' | 'room' | 'devices' | 'files' | 'services' | 'shells';
 
 const OWNER_TABS: TabName[] = ['queue', 'room', 'devices', 'files', 'services', 'shells'];
