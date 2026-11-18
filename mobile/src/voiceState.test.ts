@@ -63,6 +63,14 @@ describe('voiceReducer', () => {
     expect(at(done, { type: 'record', now: 9, target: B })).toEqual({ kind: 'asking', target: B });
   });
 
+  it('abandon throws away a take in progress or under review, but not one being sent', () => {
+    expect(at(initialVoice, { type: 'record', now: 1, target: A }, { type: 'abandon' })).toEqual({ kind: 'idle' });
+    expect(at(recorded(), { type: 'abandon' })).toEqual({ kind: 'idle' });
+    expect(at(recorded(1), { type: 'stop', now: 2 }, { type: 'abandon' })).toEqual({ kind: 'idle' });
+    expect(at(reviewing(), { type: 'abandon' })).toEqual({ kind: 'idle' });
+    expect(at(reviewing(), { type: 'send' }, { type: 'abandon' }).kind).toBe('sending');
+  });
+
   it('backgrounding discards a recording but keeps a take under review, and spares the permission prompt', () => {
     expect(at(recorded(), { type: 'background' })).toEqual({ kind: 'idle' });
     expect(at(reviewing(), { type: 'background' }).kind).toBe('review');

@@ -134,6 +134,8 @@ export function useVoiceMessage(
   const stop = useCallback(() => dispatch({ type: 'stop', now: Date.now() }), []);
   const sendTake = useCallback(() => dispatch({ type: 'send' }), []);
   const discard = useCallback(() => dispatch({ type: 'discard' }), []);
+  /** Throw away a take in progress or under review (its controls left the screen); one being sent goes on. */
+  const abandon = useCallback(() => dispatch({ type: 'abandon' }), []);
   const uri = state.kind === 'review' ? state.take.uri : null;
   const replaying = uri !== null && playerStatus.playing;
   const replay = useCallback(() => {
@@ -146,5 +148,5 @@ export function useVoiceMessage(
     });
   }, [player, uri]);
 
-  return { state, record, stop, send: sendTake, discard, replay, replaying };
+  return { state, record, stop, send: sendTake, discard, abandon, replay, replaying };
 }

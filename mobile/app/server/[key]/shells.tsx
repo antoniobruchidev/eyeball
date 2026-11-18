@@ -5,7 +5,7 @@ import {
   closeTerminalSession, describeError, getConfig, isApiError, listTerminalSessions, openTerminalSession, sendVoiceClip,
   terminalFlagsOf, type AgentSession,
 } from '@/api';
-import { claudeButton } from '@/claudeButton';
+import { claudeAction, claudeButton, orphanedTake } from '@/claudeButton';
 import { startPolling } from '@/polling';
 import { keyFromParam } from '@/serverRoutes';
 import { runGated } from '@/services';
@@ -180,6 +180,23 @@ export default function ShellsScreen() {
     (dir: 1 | -1) => setCurrent((cur) => nextIndex(idsRef.current, keepCurrent(idsRef.current, cur), dir)),
     [],
   );
+  // The chosen shell while it is listed; once it closes or ends, the first.
+  const currentId = keepCurrent(ids, current);
+
+  // A take is only kept while its controls are on screen: its shell shown, still live, and this tab in front.
+  const [focused, setFocused] = useState(false);
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+  const orphaned = orphanedTake(voice.state, { server: key, current: currentId, live: ids, focused });
+  const { abandon } = voice;
+  useEffect(() => {
+    if (!orphaned) return;
+    abandon();
+    if (focused) setNote({ text: 'Your recording was discarded', error: false });
+  }, [orphaned, focused, abandon]);
+
   const swipe = useMemo(() => PanResponder.create({
     onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
     onPanResponderRelease: (_e, g) => {
@@ -204,8 +221,6 @@ export default function ShellsScreen() {
     );
   }
 
-  // The chosen shell while it is listed; once it closes or ends, the first.
-  const currentId = keepCurrent(ids, current);
   const session = sessions.find((s) => s.id === currentId) ?? null;
   if (!session) {
     return (
@@ -238,21 +253,29 @@ export default function ShellsScreen() {
   const take = reviewing ? state.take : null;
   const sending = reviewing && state.kind === 'sending';
   const sendError = reviewing && state.kind === 'review' ? state.error : null;
-  const recorderFree = state.kind === 'idle' || state.kind === 'done' || state.kind === 'error';
   const voiceText = mine && (state.kind === 'done' || state.kind === 'error') ? state.message
     : mine && state.kind === 'asking' ? 'Starting the microphone…'
       : mine && state.kind === 'stopping' ? 'Stopping…' : null;
 
+  const here = { server: key, session: session.id };
   const onClaude = () => {
-    if (button.kind === 'off') { setNote({ text: button.reason, error: false }); return; }
-    if (button.kind === 'start') { shell.current?.type(START_CLAUDE); return; }
-    if (recording) { voice.stop(); return; }
-    if (!recorderFree) return;
-    if (lock.needsUnlock(conn)) {
-      void ask(conn.host).then((ok) => { if (ok) voice.record({ server: key, session: session.id }); });
-      return;
+    switch (claudeAction(button, state, here)) {
+      case 'stop':
+        voice.stop();
+        return;
+      case 'explain':
+        if (button.kind === 'off') setNote({ text: button.reason, error: false });
+        return;
+      case 'start':
+        shell.current?.type(START_CLAUDE);
+        return;
+      case 'record':
+        if (lock.needsUnlock(conn)) void ask(conn.host).then((ok) => { if (ok) voice.record(here); });
+        else voice.record(here);
+        return;
+      case 'busy':
+        return;
     }
-    voice.record({ server: key, session: session.id });
   };
 
   const barButton = (label: string, onPress: () => void, a11y: string, disabled = false) => (
@@ -268,10 +291,13 @@ export default function ShellsScreen() {
     </Pressable>
   );
 
-  const off = button.kind === 'off';
-  const claudeLabel = button.kind === 'start' ? 'Start Claude'
-    : button.kind === 'mic' ? (recording ? 'Stop recording' : 'Record a message for Claude')
-      : `Claude unavailable: ${button.reason}`;
+  // A recording for this shell shows as the red stop, whatever the detection says now.
+  const off = !recording && button.kind === 'off';
+  const red = recording || button.kind === 'mic';
+  const claudeLabel = recording ? 'Stop recording'
+    : button.kind === 'start' ? 'Start Claude'
+      : button.kind === 'mic' ? 'Record a message for Claude'
+        : `Claude unavailable: ${button.reason}`;
 
   return (
     <View style={styles.fill}>
@@ -305,12 +331,12 @@ export default function ShellsScreen() {
             accessibilityLabel={claudeLabel}
             accessibilityState={{ disabled: off }}
             style={({ pressed }) => [styles.claude, {
-              backgroundColor: off ? colors.disabled : button.kind === 'mic' ? colors.fail : CLAUDE_ACCENT,
+              backgroundColor: off ? colors.disabled : red ? colors.fail : CLAUDE_ACCENT,
               opacity: off ? 0.6 : pressed ? 0.8 : 1,
             }]}
           >
-            {button.kind === 'mic' && recording ? <View style={styles.stopSquare} />
-              : <Text style={styles.claudeText}>{button.kind === 'mic' ? '🎤' : 'C'}</Text>}
+            {recording ? <View style={styles.stopSquare} />
+              : <Text style={styles.claudeText}>{red ? '🎤' : 'C'}</Text>}
           </Pressable>
           {recording && (
             <Text style={[styles.clock, { color: colors.text, backgroundColor: colors.page }]}>

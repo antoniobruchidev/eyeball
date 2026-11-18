@@ -30,6 +30,8 @@ export type VoiceEvent =
   | { type: 'failed'; message: string; transcript: string | null }
   | { type: 'discard' }
   | { type: 'background' }
+  /** The take's controls left the screen: drop it, unless it is already being sent. */
+  | { type: 'abandon' }
   | { type: 'unmount' }
   | { type: 'clear' };
 
@@ -84,6 +86,10 @@ export function voiceReducer(state: VoiceState, event: VoiceEvent): VoiceState {
       };
     case 'discard':
       return state.kind === 'review' ? { kind: 'idle' } : state;
+    case 'abandon':
+      return state.kind === 'asking' || state.kind === 'recording' || state.kind === 'stopping' || state.kind === 'review'
+        ? { kind: 'idle' }
+        : state;
     case 'background':
       // Not while asking: Android reports 'background' while its own
       // permission dialog is up, and that dialog is the thing being awaited.
