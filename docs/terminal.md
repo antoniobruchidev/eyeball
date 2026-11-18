@@ -57,7 +57,8 @@ running process never knew you left.
 ### Several viewers at once
 
 Attached viewers are mirrored, not isolated: everyone attached sees the
-same output and can type. The PTY takes the smallest attached viewer's
+same output and can type. The phone app is one of them: its
+[Shells tab](mobile-app.md#shells) attaches to the same sessions. The PTY takes the smallest attached viewer's
 size, so a laptop and a phone attached together reflow to the phone's size
 instead of wrapping unreadably. This works the same for any number of
 viewers.
@@ -147,7 +148,8 @@ puts each background job in its own process group.
 A device that reaches the dashboard over the network starts with the
 terminal locked. It opens only after the terminal password, a second
 secret on top of the login token and the Allow. Requests from this machine
-never ask. The phone side is in [Mobile app](mobile-app.md#unlocking-the-terminal).
+never ask. The phone side is in [Mobile app](mobile-app.md#unlocking-the-terminal),
+which also covers [shells on the phone](mobile-app.md#shells).
 The threat model is in [Security](security.md#the-terminal-lock).
 
 ### Setting the password

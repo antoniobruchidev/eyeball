@@ -39,6 +39,8 @@ next session.
   what to look at, and why.
 - You pass or fail each check in a browser dashboard, or in the phone app.
   Your note stays on the task.
+- The phone app also shows your services, gives you shells on the dev box
+  and talks to Claude, with a card per server and tablet support.
 - Every new agent session starts with a digest of what failed and what is
   still waiting.
 - No agent can mark its own work verified. See
@@ -201,7 +203,8 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 ### The phone app
 
 - [Mobile app](docs/mobile-app.md): connecting (one code can pair every
-  repo on the host), tabs, tablets and builds
+  repo on the host), a card per server, the queue, services and shells on
+  the dev box, tablets and builds
 - [Phone and Claude](docs/phone-and-claude.md): voice messages, spoken
   replies (read in each sentence's language) and push notifications
 

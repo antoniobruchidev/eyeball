@@ -31,7 +31,8 @@ Back to the [README](../README.md).
 - `eyeball serve --terminal --voice` (see [Voice input](voice-input.md) for
   the transcriber setup)
 - Claude running directly in a tab of the dashboard's
-  [terminal](terminal.md). Claude inside tmux or screen isn't detected, so
+  [terminal](terminal.md), or in a [shell on the phone](mobile-app.md#shells),
+  which is the same terminal. Claude inside tmux or screen isn't detected, so
   its session gets no card.
 
 ### Recording a message
@@ -52,7 +53,9 @@ over plain http on the tailnet as well as over https.
 - Going to the background while recording discards the recording. One
   waiting for review is kept.
 - A recording stops at 5 minutes and waits for review.
-- The app has no terminal view. The desktop dashboard still has one.
+- The Claude button on a phone [shell](mobile-app.md#shells) records to
+  the shell in front. The Catch up card records to a Claude session chosen
+  there.
 - Tester and probe tokens never see the card.
 
 ## Spoken replies
@@ -81,6 +84,9 @@ switches language is read in the right voice. It is found on the server,
 offline, one sentence at a time, by counting common words. A short or
 unclear sentence takes the language of the rest of the reply. Code segments
 keep `lang`, which is the code's language, not the spoken one.
+
+The app picks the voice installed for each piece's language and falls back
+to the default voice when it has none.
 
 Code blocks and tables aren't read out. The voice says "See code block N"
 (or "See table N") and stops, and **Continue** resumes. **Copy** copies the
@@ -140,7 +146,7 @@ Catch up gets no replies.
 
 ### What it lists
 
-The catch-up screen opens from the icon in the tab row, which shows the
+The catch-up screen opens from the Catch up row on Home, which shows the
 total waiting, or from a notification tap. It lists what you missed,
 grouped by repo: permission requests first, then replies newest first, plus
 files Claude sent.
