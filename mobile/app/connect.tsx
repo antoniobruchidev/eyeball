@@ -10,12 +10,15 @@ import {
   Text,
   TextInput,
 } from 'react-native';
-import { connect, describeError, getConfig, identityOf, isApiError } from '@/api';
-import { parseConnectLink } from '@/connectLink';
+import { connect, describeError, getConfig, identityOf, isApiError, terminalLockOf } from '@/api';
+import { parseConnectLink, parsePairAllLink } from '@/connectLink';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
+import { checkEntry, summarizeOutcomes, type PairOutcome } from '@/pairAll';
 import { sameAddress } from '@/servers';
 import { useQueue } from '@/QueueContext';
 import { useServers } from '@/ServersContext';
+import { useTerminalLock } from '@/TerminalLockContext';
+import { useUnlockPrompt } from '@/UnlockSheet';
 import { useColors } from '@/theme';
 import type { Connection } from '@/types';
 
@@ -29,6 +32,8 @@ export default function ConnectScreen() {
   const colors = useColors();
   const { conn } = useQueue();
   const { add, addPending, select, servers } = useServers();
+  const { needsUnlock } = useTerminalLock();
+  const unlockPrompt = useUnlockPrompt();
   const params = useLocalSearchParams();
   const { reason, mode } = params as { reason?: string; mode?: string };
   // A scanned QR arrives as eyeball://connect?...; a partial link is just the form.
@@ -37,6 +42,15 @@ export default function ConnectScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [params.host, params.port, params.secure, params.token, params.pair],
   );
+  // A pair-all link carries every repo on one host; a single link keeps its own flow.
+  const allLink = useMemo(
+    () => parsePairAllLink(params),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [params.host, params.all],
+  );
+  const [allState, setAllState] = useState<
+    { state: 'checking' } | { state: 'ask'; outcomes: PairOutcome[] } | { state: 'done'; summary: string } | null
+  >(null);
   const [pending, setPending] = useState<
     | { state: 'checking' }
     | { state: 'error'; message: string }
@@ -56,13 +70,29 @@ export default function ConnectScreen() {
   );
 
   // A server already listed keeps its device: a new one would need approving all over again.
-  const withKnownDevice = (c: Connection): Connection => {
+  const withKnownDevice = <T extends Connection>(c: T): T => {
     const device = servers.find((s) => sameAddress(s.conn, c))?.conn.device;
     return device && !c.device ? { ...c, device } : c;
   };
 
   useEffect(() => {
-    if (!link) {
+    if (!allLink) {
+      setAllState(null);
+      return;
+    }
+    let live = true;
+    setAllState({ state: 'checking' });
+    // Pair codes expire in minutes: every repo is checked at once, as soon as the link opens.
+    Promise.all(allLink.entries.map((e) => checkEntry(withKnownDevice(e), { connect, getConfig }))).then((outcomes) => {
+      if (live) setAllState({ state: 'ask', outcomes });
+    });
+    return () => {
+      live = false;
+    };
+  }, [allLink]);
+
+  useEffect(() => {
+    if (allLink || !link) {
       setPending(null);
       return;
     }
@@ -91,13 +121,50 @@ export default function ConnectScreen() {
 
   function leave() {
     if (router.canGoBack()) router.back();
-    else router.replace('/queue');
+    else router.replace('/home');
   }
 
   function cancelLink() {
     if (router.canGoBack()) router.back();
-    else if (servers.length > 0) router.replace('/queue');
+    else if (servers.length > 0) router.replace('/home');
     else router.replace({ pathname: '/connect' });
+  }
+
+  // Only an owner token sees `required`, so a tester or probe is never asked. Closing the sheet is fine: unlock later.
+  async function unlockAfterSignIn(conns: Connection[]) {
+    const asked = new Set<string>();
+    for (const c of conns) {
+      if (asked.has(c.host) || !needsUnlock(c)) continue;
+      try {
+        if (terminalLockOf(await getConfig(c)) !== 'required') continue;
+      } catch {
+        continue;
+      }
+      asked.add(c.host);
+      await unlockPrompt.ask(c.host);
+    }
+  }
+
+  async function onAddAll(outcomes: PairOutcome[]) {
+    setBusy(true);
+    try {
+      const added: Connection[] = [];
+      for (const o of outcomes) {
+        if (o.state === 'ready') {
+          await add({ id: o.id, project: o.project, conn: withoutPair(o.conn) });
+          added.push(o.conn);
+        } else if (o.state === 'waiting') {
+          await addPending(withoutPair(o.conn));
+        }
+      }
+      setAllState({ state: 'done', summary: summarizeOutcomes(outcomes) });
+      await unlockAfterSignIn(added);
+      leave();
+    } catch (e) {
+      setAllState({ state: 'done', summary: describeError(e) });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onAdd(ask: { conn: Connection; id: string; project: string }) {
@@ -105,6 +172,7 @@ export default function ConnectScreen() {
     try {
       await add({ id: ask.id, project: ask.project, conn: withoutPair(ask.conn) });
       select(ask.id);
+      await unlockAfterSignIn([ask.conn]);
       leave();
     } catch (e) {
       setPending({ state: 'error', message: describeError(e) });
@@ -142,6 +210,7 @@ export default function ConnectScreen() {
       }
       await add({ ...identity, conn: withoutPair(result.conn) });
       select(identity.id);
+      await unlockAfterSignIn([result.conn]);
       leave();
     } catch (e) {
       if (isApiError(e, 'pending') && e.conn) {
@@ -158,8 +227,43 @@ export default function ConnectScreen() {
   const input = [styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }];
   const label = [styles.label, { color: colors.muted }];
 
+  const button = (bg: string) => [styles.button, { backgroundColor: bg }];
+  if (allLink && allState) {
+    const rowText = (o: PairOutcome) =>
+      o.state === 'ready' ? 'ready' : o.state === 'waiting' ? 'waiting for approval' : o.message;
+    return (
+      <ScrollView contentContainerStyle={styles.body}>
+        {allState.state === 'checking' && <ActivityIndicator color={colors.text} />}
+        {allState.state === 'ask' && (
+          <>
+            <Text style={[styles.question, { color: colors.text }]}>Add these repos on {allLink.host}?</Text>
+            {allState.outcomes.map((o) => (
+              <Text key={o.repo} style={{ color: o.state === 'error' ? colors.error : colors.text }}>
+                {o.repo}: {rowText(o)}
+              </Text>
+            ))}
+            <Pressable
+              onPress={() => onAddAll(allState.outcomes)}
+              disabled={busy}
+              style={button(busy ? colors.disabled : colors.pass)}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.buttonText, { color: colors.onAccent }]}>Add</Text>
+            </Pressable>
+          </>
+        )}
+        {allState.state === 'done' && <Text style={[styles.question, { color: colors.text }]}>{allState.summary}</Text>}
+        {allState.state !== 'done' && (
+          <Pressable onPress={cancelLink} style={button(colors.card)} accessibilityRole="button">
+            <Text style={[styles.buttonText, { color: colors.text }]}>Cancel</Text>
+          </Pressable>
+        )}
+        {unlockPrompt.sheet}
+      </ScrollView>
+    );
+  }
+
   if (pending) {
-    const button = (bg: string) => [styles.button, { backgroundColor: bg }];
     return (
       <ScrollView contentContainerStyle={styles.body}>
         {pending.state === 'checking' && <ActivityIndicator color={colors.text} />}
@@ -197,6 +301,7 @@ export default function ConnectScreen() {
         <Pressable onPress={cancelLink} style={button(colors.card)} accessibilityRole="button">
           <Text style={[styles.buttonText, { color: colors.text }]}>Cancel</Text>
         </Pressable>
+        {unlockPrompt.sheet}
       </ScrollView>
     );
   }
@@ -249,6 +354,7 @@ export default function ConnectScreen() {
             <Text style={[styles.buttonText, { color: colors.onAccent }]}>Connect</Text>
           )}
         </Pressable>
+        {unlockPrompt.sheet}
       </ScrollView>
     </KeyboardAvoidingView>
   );

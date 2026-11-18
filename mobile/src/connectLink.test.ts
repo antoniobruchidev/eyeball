@@ -1,4 +1,4 @@
-import { parseConnectLink } from './connectLink';
+import { parseConnectLink, parsePairAllLink } from './connectLink';
 
 describe('parseConnectLink', () => {
   it('keeps the pairing code, apart from the saved fields', () => {
@@ -36,5 +36,43 @@ describe('parseConnectLink', () => {
   it('is null for array params', () => {
     expect(parseConnectLink({ host: ['a', 'b'], token: 't' })).toBeNull();
     expect(parseConnectLink({ host: 'a.b', token: ['t'] })).toBeNull();
+  });
+});
+
+describe('parsePairAllLink', () => {
+  const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const list = [
+    { repo: 'api', port: 7400, secure: true, token: 't1', pair: 'p1' },
+    { repo: 'web', port: 7401, secure: false, token: 't2', pair: 'p2' },
+  ];
+  const link = (entries: unknown, host = 'devbox.ts.net') => ({ host, all: b64url(JSON.stringify(entries)) });
+
+  it('reads every repo on the host', () => {
+    expect(parsePairAllLink(link(list))).toEqual({
+      host: 'devbox.ts.net',
+      entries: [
+        { repo: 'api', host: 'devbox.ts.net', port: 7400, secure: true, token: 't1', pair: 'p1' },
+        { repo: 'web', host: 'devbox.ts.net', port: 7401, secure: false, token: 't2', pair: 'p2' },
+      ],
+    });
+  });
+  it('drops an entry with a bad port and keeps the rest', () => {
+    const got = parsePairAllLink(link([{ ...list[0], port: 99999 }, list[1]]));
+    expect(got?.entries.map((e) => e.repo)).toEqual(['web']);
+  });
+  it('is null for invalid base64, non-array JSON, or no valid entry', () => {
+    expect(parsePairAllLink({ host: 'devbox.ts.net', all: '!!!' })).toBeNull();
+    expect(parsePairAllLink(link({ repo: 'api' }))).toBeNull();
+    expect(parsePairAllLink(link([{ repo: 'api', port: 0, secure: true, token: 't' }]))).toBeNull();
+    expect(parsePairAllLink({ all: b64url('[]') })).toBeNull();
+  });
+  it('decodes a unicode escape in the repo name', () => {
+    const raw = '[{"repo":"caf\\u00e8","port":7400,"secure":true,"token":"t","pair":"p"}]';
+    expect(parsePairAllLink({ host: 'devbox.ts.net', all: b64url(raw) })?.entries[0].repo).toBe('cafè');
+    const utf8 = '[{"repo":"cafè","port":7400,"secure":true,"token":"t","pair":"p"}]';
+    expect(parsePairAllLink({ host: 'devbox.ts.net', all: b64url(utf8) })?.entries[0].repo).toBe('cafè');
+  });
+  it('accepts an IPv6 host', () => {
+    expect(parsePairAllLink(link(list, 'fd7a::1'))?.entries[0].host).toBe('fd7a::1');
   });
 });
