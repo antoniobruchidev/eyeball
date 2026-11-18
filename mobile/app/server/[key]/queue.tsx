@@ -1,4 +1,4 @@
-import { Redirect, router, Stack } from 'expo-router';
+import { Redirect, router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { CheckPane } from '@/CheckPane';
@@ -7,23 +7,20 @@ import { byRoutes, groupQueue, routeChips } from '@/groups';
 import { loadCollapsed, loadRoutes, saveCollapsed, saveRoutes } from '@/queuePrefs';
 import { isSplit } from '@/layout';
 import { useQueue } from '@/QueueContext';
-import { ServerTabs } from '@/ServerTabs';
 import { useServers } from '@/ServersContext';
 import { serverKey } from '@/servers';
+import { serverHref } from '@/serverRoutes';
 import { headerLine, nextAfter } from '@/review';
 import { waitingLine } from '@/devices';
 import { useColors } from '@/theme';
-import { useCanSeeFiles } from '@/useCanSeeFiles';
 
 export default function QueueScreen() {
   const colors = useColors();
   const { conn, list, error, rejected, access, role, declaration, refresh } = useQueue();
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
-  const { selected: server, waitingDevices, summaries } = useServers();
-  const roomUnread = server ? summaries[serverKey(server)]?.room ?? 0 : 0;
+  const { selected: server, waitingDevices } = useServers();
   const serverId = server?.id ?? null;
   const [pulling, setPulling] = useState(false);
-  const filesOk = useCanSeeFiles();
   const { width } = useWindowDimensions();
   const split = isSplit(width);
   // null: follow the top of the queue. 'none': caught up — kept until the
@@ -85,56 +82,9 @@ export default function QueueScreen() {
 
   if (!conn) return <Redirect href="/connect" />;
 
-  const header = (
-      <Stack.Screen
-        options={{
-          headerRight: () => (
-            <View style={styles.headerRight}>
-              {role !== 'owner' && (
-                <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>{role}</Text>
-              )}
-              {filesOk && !access && !rejected && (
-                <Pressable
-                  onPress={() => router.push({ pathname: '/files', params: serverId ? { server: serverId } : {} })}
-                  accessibilityRole="button"
-                  accessibilityLabel="Files"
-                  hitSlop={12}
-                >
-                  <Text style={{ color: colors.text, fontSize: 15 }}>Files</Text>
-                </Pressable>
-              )}
-              {!access && !rejected && (
-                <Pressable
-                  onPress={() => router.push({ pathname: '/room', params: serverId ? { server: serverId } : {} })}
-                  accessibilityRole="button"
-                  accessibilityLabel={roomUnread > 0 ? `Room, ${roomUnread} unread` : 'Room'}
-                  hitSlop={12}
-                >
-                  <Text style={{ color: colors.text, fontSize: 20 }}>💬</Text>
-                  {roomUnread > 0 && (
-                    <View style={[styles.badge, { backgroundColor: colors.fail }]}>
-                      <Text style={{ color: colors.onAccent, fontSize: 10, fontWeight: '700' }}>{roomUnread > 99 ? '99+' : roomUnread}</Text>
-                    </View>
-                  )}
-                </Pressable>
-              )}
-              <Pressable
-                onPress={() => router.push('/connect')}
-                accessibilityRole="button"
-                accessibilityLabel="Connection settings"
-                hitSlop={12}
-              >
-                <Text style={{ color: colors.text, fontSize: 22 }}>⚙</Text>
-              </Pressable>
-            </View>
-          ),
-        }}
-      />
-  );
-
   const picker = <RouteChips tasks={all} on={activeRoutes} onChange={chooseRoutes} />;
 
-  // Only this tab's token is refused: the other tabs stay reachable above.
+  // Only this server's token is refused: the other servers stay reachable from Home.
   const refused = (
     <View style={styles.refused}>
       <Text style={[styles.empty, { color: colors.error }]}>Token rejected — re-enter it</Text>
@@ -161,7 +111,7 @@ export default function QueueScreen() {
   const waiting = serverId && role === 'owner' ? waitingDevices[serverId] ?? 0 : 0;
   const deviceBanner = waiting > 0 ? (
     <Pressable
-      onPress={() => router.push({ pathname: '/devices', params: { server: serverId! } })}
+      onPress={() => router.navigate(serverHref(serverKey(server!), 'devices') as never)}
       style={[styles.banner, { borderColor: colors.border, backgroundColor: colors.card }]}
       accessibilityRole="button"
     >
@@ -241,27 +191,24 @@ export default function QueueScreen() {
       />
   );
 
-  if (!split) return (<>{header}<View style={{ flex: 1 }}><ServerTabs />{picker}{queue}</View></>);
+  if (!split) return <View style={{ flex: 1 }}>{picker}{queue}</View>;
 
   return (
-    <>
-      {header}
-      <View style={styles.split}>
-        <View style={[styles.splitList, { borderColor: colors.border }]}><ServerTabs />{picker}{queue}</View>
-        <View style={styles.splitPane}>
-          {access ? null : shown === null || rejected ? (
-            <Text style={[styles.empty, { color: colors.muted }]}>All caught up.</Text>
-          ) : (
-            <CheckPane
-              key={shown}
-              id={shown}
-              leaveLabel="Next check"
-              onDone={() => setSelected(nextAfter(tasks, shown) ?? 'none')}
-            />
-          )}
-        </View>
+    <View style={styles.split}>
+      <View style={[styles.splitList, { borderColor: colors.border }]}>{picker}{queue}</View>
+      <View style={styles.splitPane}>
+        {access ? null : shown === null || rejected ? (
+          <Text style={[styles.empty, { color: colors.muted }]}>All caught up.</Text>
+        ) : (
+          <CheckPane
+            key={shown}
+            id={shown}
+            leaveLabel="Next check"
+            onDone={() => setSelected(nextAfter(tasks, shown) ?? 'none')}
+          />
+        )}
       </View>
-    </>
+    </View>
   );
 }
 
@@ -269,9 +216,6 @@ const styles = StyleSheet.create({
   split: { flex: 1, flexDirection: 'row' },
   splitList: { width: 340, borderRightWidth: StyleSheet.hairlineWidth },
   splitPane: { flex: 1 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  badge: { position: 'absolute', top: -6, right: -10, minWidth: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3 },
-  pill: { fontSize: 12, fontWeight: '600', borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
   banner: { margin: 16, marginBottom: 0, padding: 10, borderWidth: 1, borderRadius: 8, fontSize: 14 },
   header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, fontSize: 13 },
   empty: { padding: 32, textAlign: 'center', fontSize: 15 },

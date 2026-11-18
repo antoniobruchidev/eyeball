@@ -61,8 +61,8 @@ describe('routeForNotification', () => {
     expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'permission' }, servers)).toBe('/inbox');
   });
   it('opens the dashboard of devices for a device buzz, and the room for a message', () => {
-    expect(routeForNotification({ server: ID_A, kind: 'device' }, servers)).toBe(`/devices?server=${ID_A}`);
-    expect(routeForNotification({ server: ID_A, kind: 'message' }, servers)).toBe(`/room?server=${ID_A}`);
+    expect(routeForNotification({ server: ID_A, kind: 'device' }, servers)).toBe(`/server/${ID_A}/devices`);
+    expect(routeForNotification({ server: ID_A, kind: 'message' }, servers)).toBe(`/server/${ID_A}/room`);
   });
   it('sends a device or message buzz from an unknown server to the catch-up list', () => {
     expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'device' }, servers)).toBe('/inbox');
@@ -161,8 +161,8 @@ describe('quietForeground', () => {
 
 describe('startRoute', () => {
   const { startRoute } = freshPush();
-  it('opens the queue, or Connect with no servers, when no tap started the app', () => {
-    expect(startRoute(undefined, servers)).toBe('/queue');
+  it('opens Home, or Connect with no servers, when no tap started the app', () => {
+    expect(startRoute(undefined, servers)).toBe('/home');
     expect(startRoute(undefined, [])).toBe('/connect');
   });
   it('opens the catch-up screen a cold-start tap names', () => {
@@ -172,9 +172,9 @@ describe('startRoute', () => {
   it('opens a sent file on its newest', () => {
     expect(startRoute({ server: ID_A, kind: 'file' }, servers)).toBe(`/file?server=${ID_A}&latest=1`);
   });
-  it('falls back to the queue for a tap that is not a buzz', () => {
-    expect(startRoute({ foo: 1 }, servers)).toBe('/queue');
-    expect(startRoute(null, servers)).toBe('/queue');
+  it('falls back to Home for a tap that is not a buzz', () => {
+    expect(startRoute({ foo: 1 }, servers)).toBe('/home');
+    expect(startRoute(null, servers)).toBe('/home');
   });
   it('sends a tap to Connect when there are no servers', () => {
     expect(startRoute({ server: ID_A }, [])).toBe('/connect');

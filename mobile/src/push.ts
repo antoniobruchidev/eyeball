@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import type { Server } from './servers';
+import { serverHref } from './serverRoutes';
 import type { Role } from './types';
 
 /** Only the owner is buzzed: testers and probes have no inbox. */
@@ -16,9 +17,9 @@ export function routeForNotification(data: unknown, servers: Server[]): string |
   const known = servers.some((s) => s.id === server);
   const kind = (data as { kind?: unknown }).kind;
   // A device knocking, or a room message: both belong to one server, so an unknown server falls back to the catch-up list.
-  if (known && kind === 'device') return `/devices?server=${encodeURIComponent(server)}`;
+  if (known && kind === 'device') return serverHref(server, 'devices');
   if (known && kind === 'file') return fileRoute(server);
-  if (known && kind === 'message') return `/room?server=${encodeURIComponent(server)}`;
+  if (known && kind === 'message') return serverHref(server, 'room');
   return known ? `/inbox?server=${encodeURIComponent(server)}` : '/inbox';
 }
 
@@ -54,10 +55,10 @@ export function claimTap(response: { notification: { request: { identifier: stri
   return true;
 }
 
-/** Where the app opens: the server a cold-start tap names, else the queue, or Connect with no servers at all. */
+/** Where the app opens: the server a cold-start tap names, else Home, or Connect with no servers at all. */
 export function startRoute(tapData: unknown | undefined, servers: Server[]): string {
   if (servers.length === 0) return '/connect';
-  return (tapData !== undefined && routeForNotification(tapData, servers)) || '/queue';
+  return (tapData !== undefined && routeForNotification(tapData, servers)) || '/home';
 }
 
 /** Null when permission is refused; throws when the token can't be had (a simulator, no network). */

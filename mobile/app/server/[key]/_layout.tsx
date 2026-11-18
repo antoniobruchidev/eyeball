@@ -1,0 +1,108 @@
+import { Redirect, router, Stack, Tabs, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useRef } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { keyFromParam, tabsFor, type TabName } from '@/serverRoutes';
+import { serverKey } from '@/servers';
+import { useServers } from '@/ServersContext';
+import { useColors } from '@/theme';
+
+/** The tabs this layout has a screen for, in tab-bar order; `tabsFor` may name more, which later screens add. */
+const SCREENS: { name: TabName; title: string; icon: string }[] = [
+  { name: 'queue', title: 'Queue', icon: '☑' },
+  { name: 'room', title: 'Room', icon: '💬' },
+  { name: 'devices', title: 'Devices', icon: '📱' },
+  { name: 'files', title: 'Files', icon: '📁' },
+];
+
+const badge = (n: number) => (n > 0 ? (n > 99 ? '99+' : n) : undefined);
+
+/** One server full screen: its tabs by role, under a header naming it. The screens inside read it as the selected server. */
+export default function ServerLayout() {
+  const colors = useColors();
+  const { key: param } = useLocalSearchParams<{ key: string }>();
+  const key = keyFromParam(param);
+  const { ready, servers, selected, roles, summaries, waitingDevices, select } = useServers();
+  const server = servers.find((s) => serverKey(s) === key) ?? null;
+  const selectedKey = selected ? serverKey(selected) : null;
+
+  // While in front, this server is the selected one; a screen pushed over it (Connect) may have picked another.
+  useFocusEffect(useCallback(() => {
+    if (key && server && selectedKey !== key) select(key);
+  }, [key, server, selectedKey, select]));
+
+  // Until the selection has caught up once, the tabs would show the last server's queue: render nothing.
+  const caughtUp = useRef(false);
+  if (server && selectedKey === key) caughtUp.current = true;
+
+  if (!ready) return null;
+  if (!key || !server) return <Redirect href="/home" />;
+
+  // Unknown role (config not read yet, or an id-less entry) is treated as the restricted set.
+  const role = server.id ? roles[server.id] : undefined;
+  const shown = new Set(tabsFor(role));
+  const room = summaries[key]?.room ?? 0;
+  const devices = server.id && role === 'owner' ? waitingDevices[server.id] ?? 0 : 0;
+
+  const header = (
+    <Stack.Screen
+      options={{
+        title: server.project ?? server.conn.host,
+        headerRight: () => (
+          <View style={styles.headerRight}>
+            {role !== undefined && role !== 'owner' && (
+              <Text style={[styles.pill, { color: colors.muted, borderColor: colors.border }]}>{role}</Text>
+            )}
+            <Pressable
+              onPress={() => router.push('/connect')}
+              accessibilityRole="button"
+              accessibilityLabel="Connection settings"
+              hitSlop={12}
+            >
+              <Text style={{ color: colors.text, fontSize: 22 }}>⚙</Text>
+            </Pressable>
+          </View>
+        ),
+      }}
+    />
+  );
+
+  if (!caughtUp.current) return header;
+
+  return (
+    <>
+      {header}
+      <Tabs
+        screenOptions={{
+          headerShown: false,
+          tabBarHideOnKeyboard: true,
+          tabBarActiveTintColor: colors.text,
+          tabBarInactiveTintColor: colors.muted,
+          tabBarStyle: { backgroundColor: colors.page, borderTopColor: colors.border },
+          sceneStyle: { backgroundColor: colors.page },
+        }}
+      >
+        {SCREENS.map((t) => (
+          <Tabs.Screen
+            key={t.name}
+            name={t.name}
+            options={{
+              title: t.title,
+              href: shown.has(t.name) ? undefined : null,
+              tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 18 }}>{t.icon}</Text>,
+              tabBarBadge: t.name === 'room' ? badge(room) : t.name === 'devices' ? badge(devices) : undefined,
+              tabBarAccessibilityLabel:
+                t.name === 'room' && room > 0 ? `Room, ${room} unread`
+                  : t.name === 'devices' && devices > 0 ? `Devices, ${devices} waiting`
+                    : undefined,
+            }}
+          />
+        ))}
+      </Tabs>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  pill: { fontSize: 12, fontWeight: '600', borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
+});

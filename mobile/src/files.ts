@@ -1,6 +1,7 @@
 /** Mirrors web/src/lib/files.ts — keep the two in step. */
 import type { FileCategory, Role, TreeFile } from './types'
 import type { FILE_COLORS } from './theme'
+import { serverHref } from './serverRoutes'
 
 export const CATEGORY_LABEL: Record<FileCategory, string> = {
   python: 'Python',
@@ -123,13 +124,14 @@ export function headLabel(branch: string | null, commit: string | null): string 
   return `${branch ?? 'detached'}${at}`;
 }
 
-/** The tree screen for a server, narrowed to `prefix`, opened down to `focus`, listing `checkout` (the main checkout when absent). */
+/** The tree screen for a server (its `serverKey`), narrowed to `prefix`, opened down to `focus`, listing `checkout` (the main checkout when absent). */
 export function filesRoute(serverId: string, opts: { prefix?: string; focus?: string; checkout?: string | null } = {}): string {
-  let url = `/files?server=${encodeURIComponent(serverId)}`;
-  if (opts.prefix) url += `&prefix=${encodeURIComponent(opts.prefix)}`;
-  if (opts.focus) url += `&focus=${encodeURIComponent(opts.focus)}`;
-  if (opts.checkout) url += `&checkout=${encodeURIComponent(opts.checkout)}`;
-  return url;
+  const query: string[] = [];
+  if (opts.prefix) query.push(`prefix=${encodeURIComponent(opts.prefix)}`);
+  if (opts.focus) query.push(`focus=${encodeURIComponent(opts.focus)}`);
+  if (opts.checkout) query.push(`checkout=${encodeURIComponent(opts.checkout)}`);
+  const url = serverHref(serverId, 'files');
+  return query.length ? `${url}?${query.join('&')}` : url;
 }
 
 /** One file's screen, read from `checkout` (the main checkout when absent). */

@@ -1,4 +1,5 @@
 import type { InboxItem } from './api';
+import { filesRoute } from './files';
 import type { ServerSummary } from './serverStatus';
 import { serverKey, type Server } from './servers';
 import type { Role } from './types';
@@ -61,6 +62,6 @@ export function itemRoute(serverId: string, item: InboxItem): string | null {
   if (item.kind !== 'file') return null;
   const s = encodeURIComponent(serverId);
   return item.is_dir && item.path
-    ? `/files?server=${s}&prefix=${encodeURIComponent(item.path)}`
+    ? filesRoute(serverId, { prefix: item.path })
     : `/file?server=${s}&item=${encodeURIComponent(item.id)}`;
 }

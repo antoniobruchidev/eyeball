@@ -42,7 +42,7 @@ describe('file rows', () => {
 
   it('open the file, or the tree for a directory; replies and prompts open nothing', () => {
     expect(itemRoute('k', fileItem('f1', '2026-10-16T10:00:00+00:00'))).toBe('/file?server=k&item=f1');
-    expect(itemRoute('k', fileItem('f2', '2026-10-16T10:00:00+00:00', { path: 'src/x', is_dir: true }))).toBe('/files?server=k&prefix=src%2Fx');
+    expect(itemRoute('k', fileItem('f2', '2026-10-16T10:00:00+00:00', { path: 'src/x', is_dir: true }))).toBe('/server/k/files?prefix=src%2Fx');
     expect(itemRoute('k', item('r', 'reply', '2026-10-16T10:00:00+00:00'))).toBeNull();
   });
 

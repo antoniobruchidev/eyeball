@@ -65,13 +65,12 @@ export default function RootLayout() {
           >
             <Stack.Screen name="index" options={{ headerShown: false }} />
             <Stack.Screen name="connect" options={{ title: 'Connect' }} />
-            <Stack.Screen name="queue" options={{ title: 'Eyeball' }} />
+            <Stack.Screen name="home" options={{ title: 'Eyeball' }} />
+            {/* Its title and header buttons are the server layout's own: it knows which server it shows. */}
+            <Stack.Screen name="server/[key]" options={{ title: '' }} />
             <Stack.Screen name="check/[id]" options={{ title: 'Check' }} />
-            <Stack.Screen name="devices" options={{ title: 'Devices' }} />
-            <Stack.Screen name="room" options={{ title: 'Room' }} />
             <Stack.Screen name="inbox" options={{ title: 'Catch up' }} />
             <Stack.Screen name="file" options={{ title: 'File' }} />
-            <Stack.Screen name="files" options={{ title: 'Files' }} />
           </Stack>
         </TerminalLockProvider>
       </QueueProvider>
