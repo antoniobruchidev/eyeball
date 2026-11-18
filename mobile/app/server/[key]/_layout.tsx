@@ -1,7 +1,7 @@
-import { Redirect, router, Stack, Tabs, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, Stack, Tabs, useFocusEffect, useLocalSearchParams, useSegments } from 'expo-router';
 import { useCallback, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { keyFromParam, tabsFor, type TabName } from '@/serverRoutes';
+import { allowedTab, keyFromParam, serverHref, tabsFor, type TabName } from '@/serverRoutes';
 import { serverKey } from '@/servers';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
@@ -12,6 +12,7 @@ const SCREENS: { name: TabName; title: string; icon: string }[] = [
   { name: 'room', title: 'Room', icon: '💬' },
   { name: 'devices', title: 'Devices', icon: '📱' },
   { name: 'files', title: 'Files', icon: '📁' },
+  { name: 'services', title: 'Services', icon: '⚙' },
 ];
 
 const badge = (n: number) => (n > 0 ? (n > 99 ? '99+' : n) : undefined);
@@ -23,6 +24,7 @@ export default function ServerLayout() {
   const key = keyFromParam(param);
   const { ready, servers, selected, roles, summaries, waitingDevices, select } = useServers();
   const server = servers.find((s) => serverKey(s) === key) ?? null;
+  const segments = useSegments() as string[];
   const selectedKey = selected ? serverKey(selected) : null;
 
   // While in front, this server is the selected one; a screen pushed over it (Connect) may have picked another.
@@ -39,6 +41,9 @@ export default function ServerLayout() {
 
   // Unknown role (config not read yet, or an id-less entry) is treated as the restricted set.
   const role = server.id ? roles[server.id] : undefined;
+  // `href: null` only hides the button; a deep link would still mount the tab, so a tab this role may not have goes to the queue.
+  const tab = segments[0] === 'server' ? segments[2] : undefined;
+  if (tab && !allowedTab(role, tab)) return <Redirect href={serverHref(key, 'queue') as never} />;
   const shown = new Set(tabsFor(role));
   const room = summaries[key]?.room ?? 0;
   const devices = server.id && role === 'owner' ? waitingDevices[server.id] ?? 0 : 0;

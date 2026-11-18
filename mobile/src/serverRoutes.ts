@@ -11,6 +11,11 @@ export function tabsFor(role: Role | undefined): TabName[] {
   return role === 'owner' ? [...OWNER_TABS] : [...RESTRICTED_TABS];
 }
 
+/** Whether `role` may open the tab named `tab`; an unknown role counts as restricted and a name that is no tab is refused. */
+export function allowedTab(role: Role | undefined, tab: string): boolean {
+  return (tabsFor(role) as string[]).includes(tab);
+}
+
 /** One server's screen (`key` is its `serverKey`), opened on `tab` when given. */
 export function serverHref(key: string, tab?: TabName): string {
   const base = `/server/${encodeURIComponent(key)}`;

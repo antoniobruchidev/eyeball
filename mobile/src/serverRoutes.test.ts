@@ -1,4 +1,4 @@
-import { keyFromParam, serverHref, tabsFor } from './serverRoutes';
+import { allowedTab, keyFromParam, serverHref, tabsFor, type TabName } from './serverRoutes';
 
 describe('tabsFor', () => {
   it('gives the owner all six tabs in order', () => {
@@ -32,5 +32,18 @@ describe('serverHref and keyFromParam', () => {
   it('keeps a key that is already decoded', () => {
     expect(keyFromParam('box.tail.ts.net:7317')).toBe('box.tail.ts.net:7317');
     expect(keyFromParam('100%')).toBe('100%');
+  });
+});
+
+describe('allowedTab', () => {
+  const all: TabName[] = ['queue', 'room', 'devices', 'files', 'services', 'shells'];
+  it('lets the owner into every tab', () => {
+    for (const t of all) expect(allowedTab('owner', t)).toBe(true);
+  });
+  it.each(['tester', 'probe', undefined] as const)('lets %s into the queue and room only', (role) => {
+    for (const t of all) expect(allowedTab(role, t)).toBe(t === 'queue' || t === 'room');
+  });
+  it('refuses a name that is no tab', () => {
+    expect(allowedTab('owner', 'nope')).toBe(false);
   });
 });
