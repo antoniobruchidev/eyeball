@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused, openTerminalSession, closeTerminalSession, terminalTicket, terminalSocketUrl, terminalSocketHeaders, terminalLockOf, listServices, startService, stopService, serviceLogs } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -274,7 +274,9 @@ describe('https', () => {
 describe('terminal helpers', () => {
   it('lists sessions with the cookie and dashboard header', async () => {
     fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ sessions: [{ id: 'a', agent: 'claude', exited: false }] })));
-    await expect(listTerminalSessions(conn)).resolves.toEqual([{ id: 'a', agent: 'claude', exited: false }]);
+    await expect(listTerminalSessions(conn)).resolves.toEqual([
+      { id: 'a', agent: 'claude', exited: false, foreground_agent: null, at_prompt: false, label: null, handoff: null },
+    ]);
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions');
     expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });
@@ -741,5 +743,99 @@ describe('terminal lock', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.0.2:7317/api/terminal/lock');
     expect(init.headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'u1' });
+  });
+});
+
+describe('shells, services and the lock state', () => {
+  const tls = { host: 'box.tail.ts.net', port: 7317, token: 'T', secure: true };
+
+  it('builds the terminal socket URL for https, http and IPv6', () => {
+    expect(terminalSocketUrl(tls, 'a b')).toBe('wss://box.tail.ts.net:7317/api/terminal/ws?ticket=a%20b');
+    expect(terminalSocketUrl({ ...tls, secure: false }, 't')).toBe('ws://box.tail.ts.net:7317/api/terminal/ws?ticket=t');
+    expect(terminalSocketUrl({ ...tls, host: 'fd7a::1', secure: false }, 't')).toBe('ws://[fd7a::1]:7317/api/terminal/ws?ticket=t');
+  });
+
+  it('sends the API cookie and the origin on the socket', () => {
+    expect(terminalSocketHeaders({ ...tls, device: 'D' })).toEqual({
+      cookie: 'eyeball_remote=T; eyeball_device=D',
+      origin: 'https://box.tail.ts.net:7317',
+    });
+  });
+
+  it('opens a session and fills the fields the create route omits', async () => {
+    fetchMock.mockResolvedValueOnce(respond(201, JSON.stringify({ id: 'n', exited: false, foreground_agent: null, at_prompt: true, label: 'x', kept: false })));
+    const s = await openTerminalSession(conn, 'U');
+    expect(s).toMatchObject({ id: 'n', agent: null, at_prompt: true, label: 'x', handoff: null });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'U' });
+  });
+
+  it('closes a session with DELETE', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, '{"ok":true}'));
+    await closeTerminalSession(conn, 'a/b', 'U');
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/a%2Fb');
+    expect(init.method).toBe('DELETE');
+    expect(init.headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'U' });
+  });
+
+  it('terminalTicket posts with the unlock header and returns the ticket', async () => {
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ ticket: 'tk', expires_in: 30 })));
+    await expect(terminalTicket(conn, 'abc', 'U')).resolves.toBe('tk');
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/ticket');
+    expect(init.method).toBe('POST');
+    expect(init.headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'U' });
+  });
+
+  it('terminalTicket maps a locked 403 to kind locked', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'the terminal is locked', locked: true })));
+    expect(await kindOf(terminalTicket(conn, 'abc'))).toBe('locked');
+  });
+
+  it('startService maps no_password and lock-out refusals to locked with their messages', async () => {
+    fetchMock.mockResolvedValueOnce(respond(403, JSON.stringify({ detail: 'x', no_password: true })));
+    const a = await startService(conn, 'web').catch((e) => e);
+    expect(a.kind).toBe('locked');
+    expect(a.message).toBe('Set a terminal password on the computer first: eyeball terminal-password');
+    fetchMock.mockResolvedValueOnce(respond(423, JSON.stringify({ detail: 'x', locked_out: true })));
+    const b = await startService(conn, 'web').catch((e) => e);
+    expect(b.kind).toBe('locked');
+    expect(b.message).toBe('Too many wrong passwords: try again later');
+  });
+
+  it('start and stop post to the service route with the unlock header', async () => {
+    fetchMock.mockResolvedValueOnce(respond(202, '{}'));
+    await startService(conn, 'my web', 'U');
+    fetchMock.mockResolvedValueOnce(respond(200, '{}'));
+    await stopService(conn, 'my web', 'U');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/services/my%20web/start');
+    expect(fetchMock.mock.calls[1][0]).toBe('http://10.0.0.2:7317/api/services/my%20web/stop');
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'U' });
+  });
+
+  it('lists services', async () => {
+    const body = { services: [{ name: 'web', state: 'up', url: null, exit_code: null }], error: null };
+    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify(body)));
+    await expect(listServices(conn)).resolves.toEqual(body);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/services');
+  });
+
+  it('serviceLogs returns the text and asks for 200 lines', async () => {
+    const res = respond(200, '');
+    (res as unknown as { text: () => Promise<string> }).text = async () => 'line1\nline2';
+    fetchMock.mockResolvedValueOnce(res);
+    await expect(serviceLogs(conn, 'web')).resolves.toBe('line1\nline2');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/services/web/logs?lines=200');
+  });
+
+  it('reads the lock state from the config', () => {
+    expect(terminalLockOf({ terminal_lock: 'required' })).toBe('required');
+    expect(terminalLockOf({ terminal_lock: 'no_password' })).toBe('no_password');
+    expect(terminalLockOf({})).toBe('none');
+    expect(terminalLockOf({ terminal_lock: 'bogus' })).toBe('none');
+    expect(terminalLockOf(null)).toBe('none');
   });
 });

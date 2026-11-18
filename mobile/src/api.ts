@@ -242,6 +242,23 @@ async function isLockedRefusal(res: Response): Promise<boolean> {
 }
 
 const LOCKED_MESSAGE = 'The terminal is locked';
+const NO_PASSWORD_MESSAGE = 'Set a terminal password on the computer first: eyeball terminal-password';
+const LOCKED_OUT_MESSAGE = 'Too many wrong passwords: try again later';
+
+/** The lock's refusals as `locked` errors: 403 locked, 403 no_password, 423 locked out. Null for anything else. */
+async function lockRefusal(res: Response): Promise<ApiError | null> {
+  if (res.status === 423) return new ApiError('locked', LOCKED_OUT_MESSAGE);
+  if (res.status !== 403) return null;
+  let body: { locked?: unknown; no_password?: unknown } | null = null;
+  try {
+    body = await res.clone().json();
+  } catch {
+    return null;
+  }
+  if (body?.locked === true) return new ApiError('locked', LOCKED_MESSAGE);
+  if (body?.no_password === true) return new ApiError('locked', NO_PASSWORD_MESSAGE);
+  return null;
+}
 
 /** The header a gated request carries once the terminal is unlocked. */
 const UNLOCK_HEADER = 'x-eyeball-terminal-unlock';
@@ -255,7 +272,8 @@ async function parse<T>(res: Response): Promise<T> {
     throw new ApiError('unauthorized', 'Token rejected');
   }
   if (!res.ok) {
-    if (await isLockedRefusal(res)) throw new ApiError('locked', LOCKED_MESSAGE);
+    const locked = await lockRefusal(res);
+    if (locked) throw locked;
     const refusal = await deviceRefusal(res);
     if (refusal) throw refusal;
     const detail = await detailOf(res);
@@ -398,11 +416,103 @@ export interface AgentSession {
   id: string;
   agent: string | null;
   exited: boolean;
+  foreground_agent: string | null;
+  at_prompt: boolean;
+  label: string | null;
+  handoff: unknown | null;
+}
+
+/** A session row as the server sends it; an older server, or the create route, leaves some fields out. */
+function sessionOf(row: Partial<AgentSession> & { id: string }): AgentSession {
+  return {
+    ...row,
+    id: row.id,
+    agent: row.agent ?? null,
+    exited: row.exited === true,
+    foreground_agent: row.foreground_agent ?? null,
+    at_prompt: row.at_prompt === true,
+    label: row.label ?? null,
+    handoff: row.handoff ?? null,
+  };
 }
 
 export async function listTerminalSessions(conn: Connection): Promise<AgentSession[]> {
   const res = await send(conn, '/api/terminal/sessions', { headers: apiHeaders(conn, false) });
-  return (await parse<{ sessions: AgentSession[] }>(res)).sessions;
+  return (await parse<{ sessions: Array<Partial<AgentSession> & { id: string }> }>(res)).sessions.map(sessionOf);
+}
+
+export async function openTerminalSession(conn: Connection, unlock?: string): Promise<AgentSession> {
+  const res = await send(conn, '/api/terminal/sessions', {
+    method: 'POST',
+    headers: withUnlock(apiHeaders(conn, false), unlock),
+  });
+  return sessionOf(await parse<Partial<AgentSession> & { id: string }>(res));
+}
+
+export async function closeTerminalSession(conn: Connection, id: string, unlock?: string): Promise<void> {
+  await expectOk(await send(conn, `/api/terminal/sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: withUnlock(apiHeaders(conn, false), unlock),
+  }));
+}
+
+/** A one-time ticket for the session's websocket. */
+export async function terminalTicket(conn: Connection, id: string, unlock?: string): Promise<string> {
+  const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(id)}/ticket`, {
+    method: 'POST',
+    headers: withUnlock(apiHeaders(conn, false), unlock),
+  });
+  const ticket = (await parse<{ ticket?: unknown }>(res)).ticket;
+  if (typeof ticket !== 'string') throw new ApiError('server', 'The server did not issue a terminal ticket');
+  return ticket;
+}
+
+export function terminalSocketUrl(conn: Connection, ticket: string): string {
+  return `${baseUrl(conn).replace(/^http/, 'ws')}/api/terminal/ws?ticket=${encodeURIComponent(ticket)}`;
+}
+
+/** What the socket handshake sends: the API cookie, and the origin the server's check expects. */
+export function terminalSocketHeaders(conn: Connection): Record<string, string> {
+  return { cookie: cookieFor(conn), origin: baseUrl(conn) };
+}
+
+export type TerminalLock = 'none' | 'no_password' | 'required';
+
+export function terminalLockOf(config: unknown): TerminalLock {
+  const lock = (config as { terminal_lock?: unknown } | null)?.terminal_lock;
+  return lock === 'required' || lock === 'no_password' ? lock : 'none';
+}
+
+export interface ServiceRow {
+  name: string;
+  state: 'up' | 'starting' | 'exited' | 'down';
+  url: string | null;
+  exit_code: number | null;
+}
+
+export async function listServices(conn: Connection): Promise<{ services: ServiceRow[]; error: string | null }> {
+  const res = await send(conn, '/api/services', { headers: apiHeaders(conn, false) });
+  return parse<{ services: ServiceRow[]; error: string | null }>(res);
+}
+
+export async function startService(conn: Connection, name: string, unlock?: string): Promise<void> {
+  await expectOk(await send(conn, `/api/services/${encodeURIComponent(name)}/start`, {
+    method: 'POST',
+    headers: withUnlock(apiHeaders(conn, false), unlock),
+  }));
+}
+
+export async function stopService(conn: Connection, name: string, unlock?: string): Promise<void> {
+  await expectOk(await send(conn, `/api/services/${encodeURIComponent(name)}/stop`, {
+    method: 'POST',
+    headers: withUnlock(apiHeaders(conn, false), unlock),
+  }));
+}
+
+export async function serviceLogs(conn: Connection, name: string, lines = 200): Promise<string> {
+  const res = await send(conn, `/api/services/${encodeURIComponent(name)}/logs?lines=${lines}`, { headers: apiHeaders(conn, false) });
+  await expectOk(res);
+  return res.text();
 }
 
 export function terminalFlagsOf(config: unknown): { terminal: boolean; voice: boolean } {
