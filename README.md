@@ -30,6 +30,7 @@ next session.
   - [The terminal](#the-terminal)
   - [The phone app](#the-phone-app)
   - [Reference](#reference)
+- [Licence](#licence)
 
 ## Overview
 
@@ -213,3 +214,20 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 - [Security model](docs/security.md): what eyeball guarantees, and what it
   does not
 - [Development](docs/development.md): working on eyeball itself
+
+## Licence
+
+The server (`src/eyeball/`), the web dashboard (`web/`) and the rest of this
+repository outside `mobile/` are licensed under the
+[GNU Affero General Public License, version 3 only](LICENSE), with one
+[additional term](LICENSE-ADDITIONAL-TERMS.md) under its section 7(b): any
+copy that runs with a user interface keeps the visible "Built on Eyeball by
+Antonio Bruchi" link.
+
+The phone app in `mobile/` is source-available under the
+[PolyForm Noncommercial License 1.0.0](mobile/LICENSE.md): you can read it,
+build it and change it for noncommercial use, but not sell it. The official
+app is the one in the App Store and Google Play.
+
+For a commercial licence to either part, get in touch through
+[antoniobruchi.dev](https://antoniobruchi.dev).
