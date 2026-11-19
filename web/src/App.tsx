@@ -15,6 +15,7 @@ import type { DockItem } from './components/Dock'
 import { FlashToast } from './components/FlashToast'
 import { FloatingWindow } from './components/FloatingWindow'
 import { HeaderDocs } from './components/HeaderDocs'
+import { Attribution } from './components/Attribution'
 import { PreviewPane } from './components/PreviewPane'
 import { QueueRail } from './components/QueueRail'
 import { BuzzSwitch } from './components/BuzzSwitch'
@@ -660,6 +661,7 @@ export default function App() {
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}
         {flash && <FlashToast key={flash.id} flash={flash} />}
+        <Attribution />
       </header>
       {devicesOn && (
         <DevicePrompts devices={waiting(deviceList.devices)} onAnswered={refreshDevices} />
