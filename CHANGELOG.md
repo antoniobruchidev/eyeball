@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to Eyeball are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+The server and the web dashboard share one version. The phone app keeps its
+own store version numbers; each release says which app versions it pairs with.
+
+## [Unreleased]
+
+First release. What Eyeball does today:
+
+### Added
+
+- A per-repo queue of things a person checks in a browser. Coding agents file
+  checks through an MCP server: a page to open or a hosted HTML preview, one
+  thing to look at, and why.
+- A browser dashboard where you pass or fail each check and leave a note.
+  Failed checks become a bug report the agent reads at the start of its next
+  session.
+- Checks grouped by page, by plan tier and by role or duties, plus probe
+  checks that confirm the backend refuses what the UI hides.
+- Start and stop buttons for the app under review, with its live log and an
+  `.env` editor.
+- A files viewer that highlights the files each check covers.
+- Remote access over a tunnel with a token, separate tester and probe tokens,
+  device approval, and a shared room chat.
+- A terminal in the dashboard, behind its own terminal password, and
+  interactive commands that Claude hands to a dashboard tab.
+- Voice input to Claude and spoken replies.
+- A phone and tablet app (iOS and Android, version 1.0.0): a card per server,
+  pairing every repo on a computer from one QR code, the queue, room, devices,
+  files and services, full-screen shells with a key bar, and a Claude button
+  that starts Claude or records a voice message to it. The terminal unlocks
+  with Face ID or fingerprint plus the terminal password.
