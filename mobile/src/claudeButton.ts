@@ -14,14 +14,15 @@ export function claudeButton(s: AgentSession): ClaudeButton {
   return { kind: 'off', reason: 'Another program is running' };
 }
 
-/** Why the mic is greyed when the server's voice is off: transcribe's status, or the plain --voice reason when the server sends none. */
-export function voiceOffReason(voiceStatus: string | undefined): string {
+/** Why the mic is greyed when the server's voice is off: transcribe's status, or the plain --voice reason when the server sends none.
+ * `error` (or a status this app does not know) has several causes: the server's `reason` names it, else a neutral line. */
+export function voiceOffReason(voiceStatus: string | undefined, reason?: string): string {
   switch (voiceStatus) {
     case undefined: return 'This server runs without --voice';
     case 'not_configured': return 'Voice needs transcribe on the computer';
     case 'unreachable': return 'transcribe is not running on the computer';
     case 'loading': return 'transcribe is loading; try again in a moment';
-    default: return 'transcribe refused eyeball; run eyeball voice-setup';
+    default: return reason || "transcribe reports a problem; see eyeball's log or run eyeball voice-setup";
   }
 }
 

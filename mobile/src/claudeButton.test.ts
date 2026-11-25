@@ -102,7 +102,16 @@ describe('voiceOffReason', () => {
     expect(voiceOffReason('not_configured')).toBe('Voice needs transcribe on the computer');
     expect(voiceOffReason('unreachable')).toBe('transcribe is not running on the computer');
     expect(voiceOffReason('loading')).toBe('transcribe is loading; try again in a moment');
-    expect(voiceOffReason('error')).toBe('transcribe refused eyeball; run eyeball voice-setup');
+    expect(voiceOffReason('error')).toBe("transcribe reports a problem; see eyeball's log or run eyeball voice-setup");
+  });
+
+  it("shows the server's reason for an error, and only for an error", () => {
+    const reason = "transcribe could not load its model; see transcribe's log";
+    expect(voiceOffReason('error', reason)).toBe(reason);
+    expect(voiceOffReason('something_new', reason)).toBe(reason);
+    expect(voiceOffReason('error', '')).toBe(voiceOffReason('error'));
+    expect(voiceOffReason('loading', reason)).toBe('transcribe is loading; try again in a moment');
+    expect(voiceOffReason(undefined, reason)).toBe('This server runs without --voice');
   });
 
   it('keeps the --voice reason for an older server and treats an unknown status as an error', () => {

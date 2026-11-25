@@ -251,7 +251,7 @@ export default function ShellsScreen() {
   const at = ids.indexOf(session.id);
   const last = at === ids.length - 1;
   const button = !flags.voice && claudeButton(session).kind === 'mic'
-    ? { kind: 'off' as const, reason: voiceOffReason(flags.voiceStatus) }
+    ? { kind: 'off' as const, reason: voiceOffReason(flags.voiceStatus, flags.voiceReason) }
     : claudeButton(session);
   const { state } = voice;
   const mine = 'target' in state && state.target?.server === key && state.target.session === session.id;

@@ -295,11 +295,21 @@ describe('terminal helpers', () => {
     expect(terminalFlagsOf({ voice_status: 7 }).voiceStatus).toBeUndefined();
   });
 
+  it('carries voice_reason when the server sends a non-empty string', () => {
+    const reason = "transcribe refused eyeball's token; run eyeball voice-setup";
+    expect(terminalFlagsOf({ terminal: true, voice: false, voice_status: 'error', voice_reason: reason }))
+      .toEqual({ terminal: true, voice: false, voiceStatus: 'error', voiceReason: reason });
+    expect(terminalFlagsOf({ voice_reason: 7 }).voiceReason).toBeUndefined();
+    expect(terminalFlagsOf({ voice_reason: '' }).voiceReason).toBeUndefined();
+  });
+
   it('compares flags including the voice status', () => {
     const a = { terminal: true, voice: false, voiceStatus: 'unreachable' };
     expect(sameFlags(a, { ...a })).toBe(true);
     expect(sameFlags(a, { ...a, voiceStatus: 'ready', voice: true })).toBe(false);
     expect(sameFlags(a, { terminal: true, voice: false })).toBe(false);
+    const e = { terminal: true, voice: false, voiceStatus: 'error', voiceReason: 'x' };
+    expect(sameFlags(e, { ...e, voiceReason: 'y' })).toBe(false);
   });
 });
 
