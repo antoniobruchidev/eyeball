@@ -33,7 +33,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `terminal.md` — Guide to the optional owner-only dashboard terminal enabled by eyeball serve with the terminal flag, covering sessions, the remote password lock, logs and safety. <!--hash:2991bb95-->
 - `tiers-roles-duties.md` — Guide to how a repo declares check variations by role or by plan tier and duty, and how tasks are filed against those dimensions. <!--hash:35e90dd7-->
 - `tls.md` — Guide to TLS mode, which serves the dashboard and previews over https, built for a Tailscale certificate and needed for phone microphone use. <!--hash:c311adbe-->
-- `voice-input.md` — Guide to voice input: the terminal's microphone button records speech, has the local transcribe service turn it into text, and pastes it into the session. <!--hash:e39ad258-->
+- `voice-input.md` — Guide to voice input: the terminal's microphone button records speech, has the local transcribe service turn it into text, and pastes it into the session. <!--hash:c5a33f95-->
 
 ## docs/superpowers/plans/
 
@@ -134,7 +134,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `queue.tsx` — Queue tab grouping checks by tier and who, with route chips, collapsible groups and split-view review on tablets. <!--hash:1ea3f010-->
 - `room.tsx` — Room tab for the owner-and-devices chat, with text and voice messages, read marks, deletion and secret messages hidden until tapped. <!--hash:79423aff-->
 - `services.tsx` — Services tab listing declared services with state and port, Start and Stop behind the terminal unlock, and a tap-to-open log. <!--hash:f6a631f0-->
-- `shells.tsx` — Shells tab: a carousel of the server's terminal sessions with the Claude button for starting Claude or recording a voice message, showing why voice is off and re-reading the voice flags on focus. <!--hash:0b5703bb-->
+- `shells.tsx` — Shells tab: a carousel of the server's terminal sessions with the Claude button for starting Claude or recording a voice message, showing why voice is off and re-reading the voice flags on focus. <!--hash:0fffb03b-->
 
 ## mobile/scripts/
 
@@ -156,12 +156,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TaskFiles.tsx` — Mobile list of the files behind a check, declared and undeclared, shown to the owner only. <!--hash:e7f8d14b-->
 - `TerminalLockContext.tsx` — React context holding the phone's terminal unlock state; handles biometric gate, remembered password in secure store, and relock on background. <!--hash:41c12f3a-->
 - `UnlockSheet.tsx` — Bottom sheet prompting for the terminal password on the phone, with biometric gate and a Remember on this phone option. <!--hash:14dbf5a8-->
-- `api.test.ts` — Tests the mobile API client: base URL building, task listing headers, and mapping 401s and login redirects to unauthorized. <!--hash:bc50aca5-->
-- `api.ts` — Mobile HTTP client for an eyeball server: task, verdict and device calls with timeouts, typed error kinds and device secrets, and the terminal and voice-status flags read from the server config. <!--hash:6d7929c1-->
+- `api.test.ts` — Tests the mobile API client: base URL building, task listing headers, mapping 401s and login redirects to unauthorized, and the terminal and voice flags. <!--hash:cbbdcc36-->
+- `api.ts` — Mobile HTTP client for an eyeball server: task, verdict and device calls with timeouts, typed error kinds and device secrets, and the terminal and voice flags (status and reason) read from the server config. <!--hash:2d1b0aac-->
 - `base64.test.ts` — Tests base64 encoding and decoding: round-trips every byte value and matches the standard alphabet and padding. <!--hash:25d39e46-->
 - `base64.ts` — Explicit bytes-to-base64 conversion for strings crossing the DOM-view bridge, since Hermes atob and btoa are text-oriented. <!--hash:3a4ed4e5-->
-- `claudeButton.test.ts` — Tests the Claude button states, tap actions and which voice takes are orphaned when a shell leaves the screen. <!--hash:a8ad0548-->
-- `claudeButton.ts` — Decides what the Claude button on a shell does: record, start Claude, or stay greyed with a reason. <!--hash:f320596f-->
+- `claudeButton.test.ts` — Tests the Claude button states, tap actions, why voice is off, and which voice takes are orphaned when a shell leaves the screen. <!--hash:3625a29d-->
+- `claudeButton.ts` — Decides what the Claude button on a shell does: record, start Claude, or stay greyed with a reason. <!--hash:dccd775f-->
 - `connectLink.test.ts` — Tests parsing eyeball://connect links: full links, default port, secure flag and the one-time pairing code. <!--hash:f9fbe85d-->
 - `connectLink.ts` — Parses an eyeball://connect deep link into a connection, carrying any one-time pairing code without saving it. <!--hash:55cc33bd-->
 - `connection.test.ts` — Tests manual connection parsing: host cleanup, IPv6 literals, embedded port rejection and the default port. <!--hash:bc6ea6b8-->
@@ -253,7 +253,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Empty package marker for the eyeball Python package. <!--hash:e69de29b-->
 - `__main__.py` — Module entry point so that running the eyeball package as a module starts the command-line interface. <!--hash:eb53e2f3-->
-- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints, handoff routes and wake-up loop, remote access checks and static assets; voice clips go to transcribe and /api/config reports voice_status and voice_help. <!--hash:da32994f-->
+- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints, handoff routes and wake-up loop, remote access checks and static assets; voice clips go to transcribe and /api/config reports voice_status, voice_help and, for an error, voice_reason. <!--hash:55446828-->
 - `browserwin.py` — Launches and owns the dedicated Chromium window whose lifetime follows the eyeball server, exposing a loopback debugging port. <!--hash:8d483d13-->
 - `cli.py` — The eyeball command-line interface: argument parsing and subcommands such as init, serve, voice-setup, task management, the handoffs hook and handoff-run; serve --voice probes transcribe, prints the voice status and notes old Whisper keys. <!--hash:7a049c7e-->
 - `config.py` — Loads and saves the repo's .eyeball/config.json with defaults, validates and writes the editable settings safely, and resolves the transcribe voice settings (url and token) from the repo's token or token_file override or the per-user transcribe.json saved 0600. <!--hash:a23ab81f-->
@@ -286,7 +286,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `supervisor.py` — Starts, stops, probes and logs declared services, tracks owned processes across restarts, and autostarts flagged services when serve starts. <!--hash:bc69ed68-->
 - `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction. <!--hash:2f24d7ef-->
 - `termlock.py` — Terminal lock core: scrypt password file, in-memory unlock tokens with idle expiry, and the shared failure ledger for per-device and global lockouts. <!--hash:b9d926b7-->
-- `transcribe_client.py` — Client for the local transcribe service: sends a clip from memory, probes its health and maps failures to the voice statuses. <!--hash:43cb1005-->
+- `transcribe_client.py` — Client for the local transcribe service: sends a clip from memory without proxies, probes its health and whether eyeball's token is accepted, and maps failures to the voice statuses with a reason. <!--hash:cdb48d16-->
 - `voice.py` — Voice input helpers: the clip size cap, transcript cleaning, the bracketed-paste bytes and the transcription error type. <!--hash:cd908ab7-->
 - `voice_setup.py` — The `eyeball voice-setup` flow: finds transcribe, gets a token for eyeball and saves the shared settings. <!--hash:f7be2627-->
 
@@ -379,11 +379,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_terminal_lock_api.py` — Tests the terminal lock over HTTP: every gated route for remote callers, loopback exemption, lockouts and revocation. <!--hash:dc28b924-->
 - `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:a7b2700c-->
 - `test_tester_access.py` — Tests tester access control: every API route must be classified as allowed or refused for tester tokens. <!--hash:4cff8794-->
-- `test_transcribe_client.py` — Tests the transcribe client against a fake service: requests, errors, health probing and statuses. <!--hash:9c2c1b0b-->
+- `test_transcribe_client.py` — Tests the transcribe client against a fake service: requests, errors, health and token probing, statuses and reasons, and ignoring proxy settings. <!--hash:9974e1ae-->
 - `test_voice.py` — Tests the voice helpers: transcript cleaning and the bracketed paste sent to the terminal. <!--hash:176a3219-->
-- `test_voice_api.py` — Tests the voice API: transcripts pasted into terminal sessions and submitted, using a fake transcribe client. <!--hash:f38863da-->
+- `test_voice_api.py` — Tests the voice API: transcripts pasted into terminal sessions and submitted, and the voice status and reason in the config, using a fake transcribe client. <!--hash:4e88bc29-->
 - `test_voice_setup.py` — Tests the voice-setup flow with injected stand-ins for transcribe and the prompts. <!--hash:97f3605a-->
-- `voice_fakes.py` — Test double for the transcribe client that returns scripted text, statuses or errors. <!--hash:63138830-->
+- `voice_fakes.py` — Test double for the transcribe client that returns scripted text, statuses, reasons or errors. <!--hash:b61e4a36-->
 
 ## web/
 
@@ -399,11 +399,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## web/src/
 
-- `App.tsx` — Root dashboard component; loads tasks and config, wires live updates, verdict and archive actions, the handoff watch and the floating window layout. <!--hash:ff63f90f-->
+- `App.tsx` — Root dashboard component; loads tasks and config, wires live updates, verdict and archive actions, the handoff watch and the floating window layout. <!--hash:ea3e4aea-->
 - `main.tsx` — Browser entry point; mounts the root App component into the page's root element. <!--hash:2a6ca91f-->
 - `styles.css` — Global dashboard stylesheet: dark theme tokens, header, task rail, verdict buttons, previews, services, and flash confirmations. <!--hash:34773e5c-->
 - `test-setup.ts` — Vitest setup that unmounts Testing Library DOM after each test to prevent leaks between tests. <!--hash:52cfc11b-->
-- `types.ts` — Shared TypeScript types mirroring the server API: tasks, screenings, config (with the voice status and help link), services, devices, room, and commands. <!--hash:c5e5841c-->
+- `types.ts` — Shared TypeScript types mirroring the server API: tasks, screenings, config (with the voice status, reason and help link), services, devices, room, and commands. <!--hash:028529c1-->
 
 ## web/src/components/
 
@@ -456,14 +456,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TaskPane.test.tsx` — Tests the dev-server task pane: no iframe, a real new-tab link to the page under review, and the files the agent named. <!--hash:755b5a59-->
 - `TaskPane.tsx` — Dev-server task pane with an Open link to the page under review plus commit and file details, framing nothing. <!--hash:057d6f3b-->
 - `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:72075c3f-->
-- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input and the reason when voice is off. <!--hash:6817072e-->
+- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input and the reason when voice is off. <!--hash:a8da758d-->
 - `TerminalPanelVoice.test.tsx` — Tests the terminal panel voice button: recording, and the refusal shown when Claude is not the program in front. <!--hash:17e0af75-->
 - `UnlockPrompt.test.tsx` — Tests the dashboard unlock prompt: submitting the password, error and lockout messages. <!--hash:2fecc7fb-->
 - `UnlockPrompt.tsx` — Password prompt the dashboard shows inside locked remote windows such as the terminal, Connect phone and Devices. <!--hash:4a7855ac-->
 - `VerdictPanel.test.tsx` — Tests the verdict panel: pass and fail note labels, verdict callbacks, and the handle that focuses the note box. <!--hash:6362091c-->
 - `VerdictPanel.tsx` — Verdict pane for a check: pass or fail with a note, archive with a reason, and an imperative handle for adopting screener text. <!--hash:9aa00ec8-->
-- `VoiceButton.test.tsx` — Tests the voice button: disabled on insecure pages, record-and-send flow, and the confirmation text shown afterwards. <!--hash:ddd24571-->
-- `VoiceButton.tsx` — Tap-to-record voice button; sends the clip to the terminal session that was active when recording started. <!--hash:acc02549-->
+- `VoiceButton.test.tsx` — Tests the voice button: disabled on insecure pages, record-and-send flow, the confirmation text shown afterwards, and what the mic says when voice is off. <!--hash:0ce17792-->
+- `VoiceButton.tsx` — Tap-to-record voice button; sends the clip to the terminal session that was active when recording started. Also the disabled mic that says why voice is off. <!--hash:2fcb3c03-->
 - `useGatedAction.test.tsx` — Tests the gated-action hook: running at once when unlocked and prompting then retrying when locked. <!--hash:b10cd905-->
 - `useGatedAction.tsx` — Hook that runs a lock-gated dashboard action, showing the unlock prompt first and retrying once unlocked. <!--hash:b0897975-->
 
@@ -521,7 +521,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `useWindowLayout.test.ts` — Tests the window layout hook: collapsed panels stay mounted and a shrinking browser never rewrites the saved layout. <!--hash:32791a18-->
 - `useWindowLayout.ts` — React hook holding the floating-window layout state, clamping to the canvas and persisting changes. <!--hash:8e861cbb-->
 - `voice.test.ts` — Tests voice recording prerequisites, secure context and MediaRecorder, and elapsed time formatting. <!--hash:9ab51d1e-->
-- `voice.ts` — Dashboard voice input: records a clip, sends it to the server to be transcribed and pasted into the terminal, with limits and errors. <!--hash:5fb4c0de-->
+- `voice.ts` — Dashboard voice input: records a clip, sends it to the server to be transcribed and pasted into the terminal, with limits and errors. <!--hash:785322f6-->
 - `voiceNote.test.ts` — Tests room voice-note recording support detection for audio/mp4 and the server length cap. <!--hash:4a66eb0e-->
 - `voiceNote.ts` — Records room voice notes as AAC in MP4, the one format the phone plays, capped at the server limit. <!--hash:55c9232e-->
 - `windows.test.ts` — Tests floating window geometry, stacking, opening and dock layout persistence, including clamping to the canvas. <!--hash:6e55765c-->

@@ -63,8 +63,10 @@ eyeball voice-setup
 This checks that transcribe is installed and set up, asks it for a token for
 eyeball, and saves the address and token for you. It never overwrites a
 token that still works, and it asks before replacing one. Then restart any
-running `eyeball serve`. Once transcribe is up, voice recovers on its own;
-you don't need to restart eyeball again.
+running `eyeball serve`. Once transcribe is up you don't need to restart
+eyeball again: the dashboard turns the microphone back on the next time you
+switch back to its window or reload it, and the phone the next time you open
+a server's shells screen.
 
 ### Settings
 
@@ -95,14 +97,17 @@ and starts normally.
 ### When voice is off
 
 `serve` prints whether voice is on. When it is off, the dashboard's
-microphone button and the phone's Claude button say why and link to the
-transcribe README:
+microphone button says why and links to the transcribe README; the phone's
+Claude button says why, without a link:
 
 - not configured: no token yet; run `eyeball voice-setup`
 - unreachable: transcribe isn't running, or the address is wrong
 - loading: transcribe is up but still loading its model; try again shortly
-- error: transcribe answered but reports a problem, or it refused eyeball's
-  token (run `eyeball voice-setup`)
+- error: the message names the cause. transcribe could not load its model
+  (see transcribe's log), it refused eyeball's token (run
+  `eyeball voice-setup`), or eyeball's voice settings are invalid (`serve`
+  printed why when it started). A refused token stays reported until
+  transcribe accepts it again.
 
 ### Languages, GPUs and models
 
