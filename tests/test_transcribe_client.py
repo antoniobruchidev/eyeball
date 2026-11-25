@@ -102,6 +102,27 @@ def test_read_timeout_is_too_long():
     assert status == "error"
 
 
+def test_an_unexpected_failure_is_an_error_without_the_token():
+    def handler(request):
+        raise OverflowError(f"connect(): port must be 0-65535 {TOKEN}")
+
+    msg, status = failure(handler)
+    assert msg == f"eyeball could not send the clip to transcribe at {URL}"
+    assert TOKEN not in msg
+    assert status == "error"
+
+
+def test_probe_of_a_url_that_cannot_be_requested_is_error():
+    async def go():
+        c = TranscribeClient("http://127.0.0.1:99999", TOKEN)
+        try:
+            return await c.probe(), await c.current_status()
+        finally:
+            await c.aclose()
+
+    assert run(go()) == ("error", "error")
+
+
 def test_401_is_error_not_unreachable():
     msg, status = failure(lambda r: err(401, "invalid_api_key"))
     assert msg == "transcribe refused eyeball's token; run eyeball voice-setup"

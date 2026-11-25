@@ -90,8 +90,10 @@ _TERMINAL_LOCKED_BODIES = {
 
 # Where GET /api/config points the owner when voice is not ready.
 VOICE_HELP_URL = "https://github.com/antoniobruchidev/transcribe#readme"
-# transcribe decodes by the clip's extension, so the name follows the type
-# the recorder declared. Parameters (`;codecs=opus`) are dropped.
+# transcribe identifies the format from the bytes themselves, so the name is
+# a courtesy: it follows the type the recorder declared, and anything else
+# (the phone posts application/octet-stream) goes as clip.bin and still
+# works. Parameters (`;codecs=opus`) are dropped.
 _CLIP_NAMES = {
     "audio/mp4": "clip.m4a",
     "audio/webm": "clip.webm",
@@ -787,6 +789,7 @@ def create_app(
     host_guard: bool = False,
     voice: bool = False,
     voice_client=None,
+    voice_settings_invalid: bool = False,
     push_sender=None,
     tls_cert: str | None = None,
     keyring: remoteauth.Keyring | None = None,
@@ -1004,9 +1007,12 @@ def create_app(
     )
     # Voice types into a terminal session, so it exists only alongside one.
     # `voice` is `serve --voice`; the client is absent when transcribe is not
-    # set up, and the route then says so. A client passed alone implies voice.
-    app.state.voice = bool(terminal and (voice or voice_client is not None))
+    # set up (or its settings are invalid), and the route then says so.
+    app.state.voice = bool(terminal and voice)
     app.state.voice_client = voice_client if app.state.voice else None
+    # Without a client: "error" when the settings could not be read,
+    # "not_configured" when there are none.
+    app.state.voice_absent_status = "error" if voice_settings_invalid else "not_configured"
 
     # Anything with a `notify(kind)` that returns at once; tests pass a fake.
     if push_sender is None:
@@ -1234,7 +1240,11 @@ def create_app(
             # Asked on every load: the re-probe in current_status() is how
             # voice comes back once transcribe starts, without a restart.
             client = app.state.voice_client
-            status = await client.current_status() if client is not None else "not_configured"
+            status = (
+                await client.current_status()
+                if client is not None
+                else app.state.voice_absent_status
+            )
             values["voice_status"] = status
             values["voice"] = status == "ready"
             if status != "ready":

@@ -1294,15 +1294,16 @@ def test_voice_settings_for_uses_load_voice(tmp_path, capsys):
     d = _repo(tmp_path)
     (d / "config.json").write_text(json.dumps(
         {"voice": {"url": "http://127.0.0.1:7999/", "token": "tok-123"}}))
-    settings = cli._voice_settings_for(d)
+    settings, invalid = cli._voice_settings_for(d)
     assert (settings.url, settings.token) == ("http://127.0.0.1:7999", "tok-123")
+    assert invalid is None
     out = capsys.readouterr()
     assert "tok-123" not in out.out + out.err
 
 
 def test_voice_settings_for_is_none_when_not_set_up(tmp_path, capsys):
     d = _repo(tmp_path)
-    assert cli._voice_settings_for(d) is None
+    assert cli._voice_settings_for(d) == (None, None)
     out = capsys.readouterr()
     assert out.out == "" and out.err == ""
 
@@ -1310,9 +1311,15 @@ def test_voice_settings_for_is_none_when_not_set_up(tmp_path, capsys):
 def test_voice_settings_for_reports_a_malformed_voice_block_and_goes_on(tmp_path, capsys):
     d = _repo(tmp_path)
     (d / "config.json").write_text(json.dumps({"voice": "nope"}))
-    assert cli._voice_settings_for(d) is None
-    err = capsys.readouterr().err
-    assert err.count('"voice" in config.json must be an object') == 1
+    assert cli._voice_settings_for(d) == (None, '"voice" in config.json must be an object')
+    out = capsys.readouterr()
+    assert out.out == "" and out.err == ""  # the startup line prints it, once
+
+
+def test_voice_startup_line_says_the_settings_are_invalid():
+    assert cli._voice_startup_line(None, "bad url") == (
+        "voice:               off — transcribe settings are invalid: bad url"
+    )
 
 
 def test_voice_startup_line_off_when_not_set_up():
@@ -1350,7 +1357,8 @@ def _serve_captured(tmp_path, monkeypatch, *extra):
 
     def _wrapped_create_app(eyeball_dir, **kwargs):
         seen["dashboard"] = kwargs
-        return original_create_app(eyeball_dir, **kwargs)
+        seen["app"] = original_create_app(eyeball_dir, **kwargs)
+        return seen["app"]
 
     def _stop_at_preview(eyeball_dir, **kwargs):
         seen["previews"] = kwargs
@@ -1378,6 +1386,25 @@ def test_serve_starts_with_legacy_voice_block(tmp_path, monkeypatch, capsys):
             "are ignored now; voice uses the transcribe service")
     assert out.count(note) == 1
     assert [line.split()[0] for line in out.splitlines() if note in line] == ["note:"]
+
+
+def test_serve_starts_with_a_bad_transcribe_port(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from eyeball import api as api_mod
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps(
+        {"voice": {"url": "http://127.0.0.1:99999", "token": "tok-123"}}))
+    seen = _serve_captured(tmp_path, monkeypatch, "--terminal", "--voice")
+    assert seen["dashboard"]["voice_client"] is None
+    assert seen["dashboard"]["voice_settings_invalid"] is True
+    with TestClient(seen["app"], base_url="http://localhost:7317",
+                    headers={api_mod.DASHBOARD_HEADER: "1"}) as client:
+        r = client.get("/api/config")
+    assert r.status_code == 200
+    assert r.json()["voice"] is False and r.json()["voice_status"] == "error"
 
 
 def test_serve_passes_device_gate(tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ import secrets
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .errors import NotFound, ValidationError
 from .termlock import config_dir as user_config_dir
@@ -155,6 +156,22 @@ def _text(value: object, where: str) -> str:
     return value.strip()
 
 
+def _url(value: object, where: str) -> str:
+    """A transcribe address: http(s), a host, and a port that exists."""
+    text = _text(value, where)
+    problem = f"{where} must be an http:// or https:// address with a host"
+    try:
+        parts = urlsplit(text)
+        parts.port  # raises ValueError when out of range or not a number
+    except ValueError:
+        raise ValidationError(f"{problem} and a port from 1 to 65535") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValidationError(problem)
+    if parts.port == 0:
+        raise ValidationError(f"{problem} and a port from 1 to 65535")
+    return text
+
+
 def _token_from(block: dict, where: str) -> str | None:
     """The token a block names inline or by file, or None when it names neither."""
     if block.get("token") is not None:
@@ -179,10 +196,10 @@ def load_voice(eyeball_dir: Path) -> VoiceSettings | None:
     repo = _voice_block(eyeball_dir)
     token = _token_from(repo, "voice")
     if token is not None:
-        url = _text(repo["url"], '"voice.url"') if "url" in repo else DEFAULT_VOICE_URL
+        url = _url(repo["url"], '"voice.url"') if "url" in repo else DEFAULT_VOICE_URL
         return VoiceSettings(url.rstrip("/"), token)
     if "url" in repo:
-        _text(repo["url"], '"voice.url"')  # a wrong shape is an error even unused
+        _url(repo["url"], '"voice.url"')  # a wrong shape is an error even unused
     path = user_config_dir() / "transcribe.json"
     try:
         text = path.read_text()
@@ -199,7 +216,7 @@ def load_voice(eyeball_dir: Path) -> VoiceSettings | None:
     token = _token_from(user, path.name)
     if token is None:
         return None
-    url = _text(user["url"], f'"{path.name}.url"') if "url" in user else DEFAULT_VOICE_URL
+    url = _url(user["url"], f'"{path.name}.url"') if "url" in user else DEFAULT_VOICE_URL
     return VoiceSettings(url.rstrip("/"), token)
 
 

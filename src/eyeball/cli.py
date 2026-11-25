@@ -463,11 +463,12 @@ def _probe_token_for(
 
 
 def _voice_settings_for(eyeball_dir: Path):
-    """Where `serve --voice` finds transcribe, or None when voice is off.
+    """(settings, None), or (None, why) when voice is off.
 
-    Never fails serve's start: transcribe not set up means None (the
-    dashboard says how to set it up), and unreadable settings are printed
-    once and also mean None. Old in-process Whisper keys get one note.
+    Never fails serve's start: transcribe not set up gives (None, None) (the
+    dashboard says how to set it up), and unreadable settings give their
+    message, which the startup line prints. Old in-process Whisper keys get
+    one note.
     """
     legacy = config.legacy_voice_keys(eyeball_dir)
     if legacy:
@@ -476,18 +477,19 @@ def _voice_settings_for(eyeball_dir: Path):
             "are ignored now; voice uses the transcribe service"
         )
     try:
-        return config.load_voice(eyeball_dir)
+        return config.load_voice(eyeball_dir), None
     except ValidationError as exc:
-        print(f"voice is off: {exc}", file=sys.stderr)
-        return None
+        return None, str(exc)
 
 
-def _voice_startup_line(settings) -> str:
+def _voice_startup_line(settings, invalid: str | None = None) -> str:
     """What serve prints about voice, after one health probe.
 
     The probe runs on its own client: the server's client is used from the
     server's event loop, and its connections must not belong to this one.
     """
+    if invalid is not None:
+        return f"voice:               off — transcribe settings are invalid: {invalid}"
     if settings is None:
         return "voice:               off — transcribe is not set up; run eyeball voice-setup"
     import asyncio
@@ -912,7 +914,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         return 1
 
     eyeball_dir = config.require_dir(Path.cwd())
-    voice_settings = _voice_settings_for(eyeball_dir) if args.voice else None
+    voice_settings, voice_invalid = _voice_settings_for(eyeball_dir) if args.voice else (None, None)
     try:
         tls = _tls_files(args, eyeball_dir)
         tls_address = _tls_address(args.host) if tls else None
@@ -996,6 +998,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         terminal=args.terminal,
         voice=args.voice,
         voice_client=voice_client,
+        voice_settings_invalid=voice_invalid is not None,
         # What the Host allowlist counts as ours; the guard is on for every
         # serve. See api._HostGuardMiddleware.
         bind_host=args.host,
@@ -1119,7 +1122,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("note:                DNS names other than localhost and --host need --allowed-host "
               "(IP addresses always work)")
     if args.voice:
-        print(_voice_startup_line(voice_settings))
+        print(
+            _voice_startup_line(voice_settings, voice_invalid),
+            file=sys.stderr if voice_invalid is not None else sys.stdout,
+        )
 
     # Launch happens inside run_all, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode

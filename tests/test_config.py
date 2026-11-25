@@ -410,3 +410,20 @@ def test_bad_shapes_raise_validation_error(tmp_path, user_dir, voice):
     d = _repo(tmp_path, {"voice": voice})
     with pytest.raises(ValidationError):
         config.load_voice(d)
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:99999", "http://127.0.0.1:0", "http://127.0.0.1:port",
+    "ftp://127.0.0.1:7390", "127.0.0.1:7390", "http://:7390", "http://",
+])
+def test_bad_transcribe_urls_raise_validation_error(tmp_path, user_dir, url):
+    with pytest.raises(ValidationError, match="voice.url"):
+        config.load_voice(_repo(tmp_path, {"voice": {"url": url, "token": "t"}}))
+    with pytest.raises(ValidationError, match="transcribe.json.url"):
+        _user_file(user_dir, {"url": url, "token": "t"})
+        config.load_voice(_repo(tmp_path / "other", {}))
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:7390", "https://host.example", "http://[::1]:7390/"])
+def test_good_transcribe_urls_are_accepted(tmp_path, user_dir, url):
+    assert config.load_voice(_repo(tmp_path, {"voice": {"url": url, "token": "t"}})).url == url.rstrip("/")

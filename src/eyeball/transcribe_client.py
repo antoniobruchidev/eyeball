@@ -59,6 +59,12 @@ class TranscribeClient:
             raise self._fail(
                 "unreachable", f"transcribe is not running at {self.url}"
             ) from None
+        except Exception:
+            # A request that could not even be built (a URL httpx or the
+            # socket layer refuses): never a crash, never the details.
+            raise self._fail(
+                "error", f"eyeball could not send the clip to transcribe at {self.url}"
+            ) from None
 
         if response.status_code == 200:
             try:
@@ -112,7 +118,7 @@ class TranscribeClient:
                 status = "ready" if body.get("loaded") else "loading"
         except httpx.HTTPError:
             status = "unreachable"
-        except ValueError:
+        except Exception:  # a bad body, or a URL that cannot be requested
             status = "error"
         self.status = status
         self._probed_at = time.monotonic()

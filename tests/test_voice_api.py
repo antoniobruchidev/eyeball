@@ -224,6 +224,38 @@ def test_voice_help_when_not_ready(eyeball_dir, status):
         assert "voice_help" not in client.get("/api/config").json()
 
 
+def test_a_client_alone_does_not_turn_voice_on(eyeball_dir):
+    built = api.create_app(eyeball_dir, terminal=True, voice_client=FakeTranscribeClient())
+    with TestClient(built, base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        values = client.get("/api/config").json()
+        assert _voice(client, "x").status_code in (404, 405)
+    assert values["voice"] is False and "voice_status" not in values
+
+
+def test_invalid_voice_settings_report_error(eyeball_dir):
+    built = api.create_app(eyeball_dir, terminal=True, voice=True, voice_settings_invalid=True)
+    with TestClient(built, base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        values = client.get("/api/config").json()
+    assert values["voice"] is False
+    assert values["voice_status"] == "error"
+    assert values["voice_help"] == HELP
+
+
+def test_config_is_200_when_the_client_url_cannot_be_requested(eyeball_dir):
+    from eyeball.transcribe_client import TranscribeClient
+
+    client_ = TranscribeClient("http://127.0.0.1:99999", "tok-123")
+    with TestClient(_app(eyeball_dir, client_), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        r = client.get("/api/config")
+        assert r.status_code == 200
+        assert r.json()["voice_status"] == "error"
+        session_id, written = _open_session(client)
+        v = _voice(client, session_id)
+    assert v.status_code == 503 and v.json()["reason"] == "voice_unavailable"
+    assert "tok-123" not in v.text
+    assert written == []
+
+
 def test_voice_not_configured_reports_status_and_help(eyeball_dir):
     with TestClient(_app(eyeball_dir, None, voice_on=True), base_url=LOOPBACK_URL,
                     headers=DASHBOARD) as client:
