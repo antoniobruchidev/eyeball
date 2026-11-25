@@ -17,9 +17,11 @@ for (const [name, language] of Object.entries({
  * nest), or null for plain text. */
 export type Token = { text: string; cls: string | null }
 
-const ENTITIES: Record<string, string> = {
-  '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#x27;': "'",
-}
+// A Map, not an object: source text is looked up here too, and a word like
+// `constructor` would find Object.prototype's member instead of nothing.
+const ENTITIES = new Map([
+  ['&amp;', '&'], ['&lt;', '<'], ['&gt;', '>'], ['&quot;', '"'], ['&#x27;', "'"],
+])
 
 /** Source text as lines of tokens. The highlighter returns HTML, but only
  * `<span class="hljs-...">`, `</span>` and five entities; a small tag parser
@@ -43,7 +45,7 @@ export function highlightLines(text: string, language: string | null): Token[][]
   for (const m of html.matchAll(re)) {
     if (m[1] !== undefined) open.push(m[1])
     else if (m[0] === '</span>') open.pop()
-    else emit(ENTITIES[m[0]] ?? m[0], open.length ? open.join(' ') : null)
+    else emit(ENTITIES.get(m[0]) ?? m[0], open.length ? open.join(' ') : null)
   }
   return lines
 }

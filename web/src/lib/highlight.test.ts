@@ -25,6 +25,14 @@ describe('highlightLines', () => {
     expect(lines[1][0].cls).toContain('comment')
   })
 
+  it('keeps words that are also Object.prototype members as text', () => {
+    // `constructor` arrives as its own chunk inside a span; looked up in a
+    // plain object it would come back as a function and crash the viewer.
+    const src = 'class A {\n  constructor() { this.toString; x.valueOf; }\n}'
+    const lines = highlightLines(src, 'typescript')
+    expect(lines.map(joined).join('\n')).toBe(src)
+  })
+
   it('joins nested classes and falls back to plain text for an unknown language', () => {
     const nested = highlightLines('f"{x}"', 'python').flat()
     expect(nested.some((t) => t.cls?.includes(' '))).toBe(true)
