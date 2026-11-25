@@ -400,3 +400,58 @@ def test_voice_refuses_when_claude_leaves_foreground_during_transcription(
     }
     assert fake.clips == [b"audio"]
     assert written == []
+
+
+@pytest.mark.parametrize("reason", [
+    "transcribe could not load its model; see transcribe's log",
+    "transcribe refused eyeball's token; run eyeball voice-setup",
+])
+def test_config_names_the_cause_of_an_error(eyeball_dir, reason):
+    fake = FakeTranscribeClient(status="error", reason=reason)
+    app = _app(eyeball_dir, fake, **TOKENS)
+    assert _remote(app, "owner-tok").get("/api/config").json()["voice_reason"] == reason
+    for token in ("tester-tok", "probe-tok"):
+        assert "voice_reason" not in _remote(app, token).get("/api/config").json()
+
+
+@pytest.mark.parametrize("status", ["ready", "loading", "unreachable"])
+def test_no_voice_reason_unless_error(eyeball_dir, status):
+    fake = FakeTranscribeClient(status=status, reason="something")
+    with TestClient(_app(eyeball_dir, fake), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        assert "voice_reason" not in client.get("/api/config").json()
+
+
+def test_no_voice_reason_when_not_configured(eyeball_dir):
+    with TestClient(_app(eyeball_dir, None, voice_on=True), base_url=LOOPBACK_URL,
+                    headers=DASHBOARD) as client:
+        assert "voice_reason" not in client.get("/api/config").json()
+
+
+def test_invalid_voice_settings_give_their_reason(eyeball_dir):
+    built = api.create_app(eyeball_dir, terminal=True, voice=True, voice_settings_invalid=True)
+    with TestClient(built, base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        values = client.get("/api/config").json()
+    assert values["voice_reason"] == api.VOICE_SETTINGS_INVALID
+
+
+def test_a_refused_token_reaches_the_config_without_the_token(eyeball_dir):
+    import httpx
+
+    from eyeball.transcribe_client import TOKEN_REFUSED, TranscribeClient
+
+    secret = "a-long-secret-token-value-1234567890"
+
+    def handler(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"ok": True, "model": "m", "loaded": True})
+        return httpx.Response(401, json={"error": {"message": "Incorrect API key provided.",
+                                                   "code": "invalid_api_key"}})
+
+    client_ = TranscribeClient("http://127.0.0.1:7390", secret,
+                               transport=httpx.MockTransport(handler))
+    with TestClient(_app(eyeball_dir, client_), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        r = client.get("/api/config")
+    values = r.json()
+    assert values["voice_status"] == "error" and values["voice"] is False
+    assert values["voice_reason"] == TOKEN_REFUSED
+    assert secret not in r.text

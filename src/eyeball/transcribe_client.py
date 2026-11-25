@@ -14,6 +14,9 @@ from eyeball.voice import TranscriptionError
 PROBE_TIMEOUT = 3.0
 STATUS_MAX_AGE = 10.0
 
+TOKEN_REFUSED = "transcribe refused eyeball's token; run eyeball voice-setup"
+MODEL_FAILED = "transcribe could not load its model; see transcribe's log"
+
 
 class TranscribeClient:
     def __init__(
@@ -26,8 +29,14 @@ class TranscribeClient:
     ) -> None:
         self.url = url.rstrip("/")
         self._token = token
-        self._http = httpx.AsyncClient(timeout=timeout, transport=transport)
+        # transcribe is local: a proxy from the environment must never see
+        # the clip or the bearer token.
+        self._http = httpx.AsyncClient(
+            timeout=timeout, transport=transport, trust_env=False
+        )
         self.status = "unreachable"
+        # A short, token-free sentence on why the status is not `ready`.
+        self.reason: str | None = None
         self._probed_at: float | None = None
         self._last_failed = False
         self._probe_lock = asyncio.Lock()
@@ -36,9 +45,11 @@ class TranscribeClient:
         return text.replace(self._token, "***") if self._token else text
 
     def _fail(self, status: str, message: str) -> TranscriptionError:
+        message = self._scrub(message)
         self.status = status
+        self.reason = None if status == "ready" else message
         self._last_failed = True
-        return TranscriptionError(self._scrub(message))
+        return TranscriptionError(message)
 
     async def transcribe(self, audio: bytes, filename: str, content_type: str) -> str:
         try:
@@ -74,6 +85,7 @@ class TranscribeClient:
             if not isinstance(text, str):
                 raise self._fail("error", "transcribe sent something that is not a reply")
             self.status = "ready"
+            self.reason = None
             self._last_failed = False
             return text.strip()
 
@@ -87,9 +99,7 @@ class TranscribeClient:
         code = error.get("code")
         status = response.status_code
         if status == 401:
-            raise self._fail(
-                "error", "transcribe refused eyeball's token; run eyeball voice-setup"
-            )
+            raise self._fail("error", TOKEN_REFUSED)
         if status == 413:
             raise self._fail("error", "that recording is too large for transcribe")
         if status == 503 and code == "model_loading":
@@ -107,23 +117,46 @@ class TranscribeClient:
         )
 
     async def probe(self) -> str:
+        reason: str | None = None
         try:
             response = await self._http.get(f"{self.url}/healthz", timeout=PROBE_TIMEOUT)
             body = response.json()
             if not isinstance(body, dict):
                 raise ValueError
             if not body.get("ok"):
-                status = "error"
+                status, reason = "error", MODEL_FAILED
+            elif not body.get("loaded"):
+                status = "loading"
+                reason = "transcribe is still loading its model"
             else:
-                status = "ready" if body.get("loaded") else "loading"
+                status = "ready"
+                # /healthz takes no token, so on its own it would turn a
+                # refused token back to ready on the next look.
+                if self._token and await self._token_refused():
+                    status, reason = "error", TOKEN_REFUSED
         except httpx.HTTPError:
-            status = "unreachable"
+            status, reason = "unreachable", f"transcribe is not running at {self.url}"
         except Exception:  # a bad body, or a URL that cannot be requested
             status = "error"
+            reason = f"eyeball could not use transcribe at {self.url}"
         self.status = status
+        self.reason = reason
         self._probed_at = time.monotonic()
         self._last_failed = False
         return status
+
+    async def _token_refused(self) -> bool:
+        """True only on a plain refusal of the token; any other failure of
+        this check leaves the health answer alone."""
+        try:
+            response = await self._http.get(
+                f"{self.url}/v1/models",
+                headers={"Authorization": f"Bearer {self._token}"},
+                timeout=PROBE_TIMEOUT,
+            )
+        except Exception:
+            return False
+        return response.status_code in (401, 403)
 
     async def current_status(self) -> str:
         """The last known status, re-probed when stale or after a failed clip."""

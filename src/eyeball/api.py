@@ -90,6 +90,10 @@ _TERMINAL_LOCKED_BODIES = {
 
 # Where GET /api/config points the owner when voice is not ready.
 VOICE_HELP_URL = "https://github.com/antoniobruchidev/transcribe#readme"
+# GET /api/config's voice_reason when the settings could not be read.
+VOICE_SETTINGS_INVALID = (
+    "eyeball's voice settings are invalid; see eyeball's log or run eyeball voice-setup"
+)
 # transcribe identifies the format from the bytes themselves, so the name is
 # a courtesy: it follows the type the recorder declared, and anything else
 # (the phone posts application/octet-stream) goes as clip.bin and still
@@ -1249,6 +1253,17 @@ def create_app(
             values["voice"] = status == "ready"
             if status != "ready":
                 values["voice_help"] = VOICE_HELP_URL
+            if status == "error":
+                # `error` has several causes; the mic names the real one.
+                # The client's reasons are fixed sentences and never hold
+                # the token.
+                reason = (
+                    getattr(client, "reason", None)
+                    if client is not None
+                    else VOICE_SETTINGS_INVALID
+                )
+                if reason:
+                    values["voice_reason"] = reason
         values["role"] = remoteauth.role_of(request.scope)
         # Response-only, like `role`: identity and label for the phone.
         values["server_id"] = config.server_id(eyeball_dir)

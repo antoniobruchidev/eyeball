@@ -3,7 +3,8 @@ import asyncio
 import httpx
 import pytest
 
-from eyeball.transcribe_client import TranscribeClient
+from eyeball import transcribe_client
+from eyeball.transcribe_client import MODEL_FAILED, TOKEN_REFUSED, TranscribeClient
 from eyeball.voice import TranscriptionError
 
 URL = "http://transcribe.test:7390"
@@ -211,7 +212,7 @@ def test_current_status_concurrent_calls_share_one_probe():
             await c.aclose()
 
     assert run(go()) == ["ready"] * 5
-    assert calls == ["/healthz"]
+    assert calls == ["/healthz", "/v1/models"]
 
 
 def test_token_never_in_exception_text():
@@ -224,3 +225,124 @@ def test_token_never_in_exception_text():
     assert TOKEN not in msg
     msg, _ = failure(lambda r: err(500, "internal", f"echo {TOKEN}"))
     assert TOKEN not in msg
+
+
+HEALTHY = {"ok": True, "model": "m", "loaded": True}
+
+
+def probe_and_reason(handler, token=TOKEN):
+    async def go():
+        c = TranscribeClient(URL, token, transport=httpx.MockTransport(handler))
+        try:
+            return await c.probe(), c.reason
+        finally:
+            await c.aclose()
+
+    return run(go())
+
+
+def test_the_client_ignores_proxy_settings(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.test:3128")
+    monkeypatch.setenv("ALL_PROXY", "socks5://proxy.test:1080")
+
+    async def go():
+        c = TranscribeClient(URL, TOKEN)
+        try:
+            return c._http.trust_env
+        finally:
+            await c.aclose()
+
+    assert run(go()) is False
+
+
+def test_a_model_that_failed_to_load_says_so():
+    body = {"ok": False, "model": "m", "loaded": False, "error": "no GPU"}
+    status, reason = probe_and_reason(lambda r: httpx.Response(200, json=body))
+    assert (status, reason) == ("error", MODEL_FAILED)
+
+
+def test_probe_reasons_for_the_other_statuses():
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    assert probe_and_reason(down) == ("unreachable", f"transcribe is not running at {URL}")
+    loading = {"ok": True, "model": "m", "loaded": False}
+    assert probe_and_reason(lambda r: httpx.Response(200, json=loading))[0] == "loading"
+    assert probe_and_reason(lambda r: httpx.Response(200, json=HEALTHY)) == ("ready", None)
+
+
+@pytest.mark.parametrize("refusal", [401, 403])
+def test_probe_checks_the_token_once_healthy(refusal):
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, request.headers.get("authorization")))
+        if request.url.path == "/v1/models":
+            return err(refusal, "invalid_api_key")
+        return httpx.Response(200, json=HEALTHY)
+
+    status, reason = probe_and_reason(handler)
+    assert (status, reason) == ("error", TOKEN_REFUSED)
+    assert TOKEN not in reason
+    assert seen == [("/healthz", None), ("/v1/models", f"Bearer {TOKEN}")]
+
+
+@pytest.mark.parametrize("models", [
+    lambda r: httpx.Response(500, json={}),
+    lambda r: err(503, "model_loading"),
+    "raise",
+])
+def test_other_token_check_failures_leave_ready(models):
+    def handler(request):
+        if request.url.path == "/v1/models":
+            if models == "raise":
+                raise httpx.ReadTimeout("slow", request=request)
+            return models(request)
+        return httpx.Response(200, json=HEALTHY)
+
+    assert probe_and_reason(handler) == ("ready", None)
+
+
+def test_no_token_check_without_a_token():
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        return httpx.Response(200, json=HEALTHY)
+
+    assert probe_and_reason(handler, token="") == ("ready", None)
+    assert seen == ["/healthz"]
+
+
+def test_a_refused_token_stays_error_until_it_is_accepted(monkeypatch):
+    accepted = {"v": False}
+
+    def handler(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json=HEALTHY)
+        if not accepted["v"]:
+            return err(401, "invalid_api_key")
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"object": "list", "data": []})
+        return httpx.Response(200, json={"text": "hi"})
+
+    async def go():
+        c = client_for(handler)
+        try:
+            with pytest.raises(TranscriptionError):
+                await c.transcribe(b"a", "clip.m4a", "audio/mp4")
+            assert (c.status, c.reason) == ("error", TOKEN_REFUSED)
+            # The failed clip forces a re-probe: health alone would say ready.
+            assert await c.current_status() == "error"
+            assert c.reason == TOKEN_REFUSED
+            monkeypatch.setattr(transcribe_client, "STATUS_MAX_AGE", -1.0)
+            assert await c.current_status() == "error"
+            accepted["v"] = True
+            assert await c.current_status() == "ready"
+            assert c.reason is None
+            assert await c.transcribe(b"a", "clip.m4a", "audio/mp4") == "hi"
+        finally:
+            await c.aclose()
+
+    run(go())

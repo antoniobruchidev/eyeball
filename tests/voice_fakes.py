@@ -7,13 +7,14 @@ class FakeTranscribeClient:
     leaves it at `error_status`, a clip that gets text sets it to ready."""
 
     def __init__(self, text="hello", error=None, during=None, status="ready",
-                 error_status="unreachable"):
+                 error_status="unreachable", reason=None):
         self.url = "http://127.0.0.1:7390"
         self.text = text
         self.error = error
         self.during = during  # async callable run mid-transcription
         self.status = status
         self.error_status = error_status
+        self.reason = reason
         self.clips: list[bytes] = []
         self.uploads: list[tuple[str, str]] = []  # (filename, content_type)
         self.status_asks = 0
