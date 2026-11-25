@@ -28,14 +28,12 @@ First release. What Eyeball does today:
   device approval, and a shared room chat.
 - A terminal in the dashboard, behind its own terminal password, and
   interactive commands that Claude hands to a dashboard tab.
-- Voice input to Claude and spoken replies.
+- Voice input to Claude, through the separate transcribe service so several
+  apps share one loaded speech model, and spoken replies.
 - A phone and tablet app (iOS and Android, version 1.0.0): a card per server,
   pairing every repo on a computer from one QR code, the queue, room, devices,
   files and services, full-screen shells with a key bar, and a Claude button
   that starts Claude or records a voice message to it. The terminal unlocks
   with Face ID or fingerprint plus the terminal password.
-- `eyeball voice-setup` connects eyeball to the transcribe service and, the first time, asks your preferred language (English is the fallback).
-
-### Changed
-
-- Voice input now uses the separate transcribe service, so several apps share one loaded speech model.
+- `eyeball voice-setup` connects eyeball to the transcribe service and, the
+  first time, asks your preferred language (English is the fallback).

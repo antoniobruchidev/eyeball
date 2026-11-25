@@ -13,11 +13,11 @@ TOKEN = "tok-secret-123"
 
 class Fake:
     def __init__(self, *, installed=True, has_token_app=False, status="ready",
-                 accepted=True, answer="y"):
+                 verdict="accepted", answer="y"):
         self.installed = installed
         self.has_token_app = has_token_app
         self.status = status
-        self.accepted = accepted
+        self.verdict = verdict
         self.answer = answer
         self.said: list[str] = []
         self.ran: list[list[str]] = []
@@ -42,7 +42,7 @@ class Fake:
         return run_voice_setup(
             which=self.which, run=self.run, capture=self.capture,
             probe=lambda url: self.status, say=self.said.append,
-            ask=lambda q: self.answer, check_token=lambda u, t: self.accepted,
+            ask=lambda q: self.answer, check_token=lambda u, t: self.verdict,
         )
 
 
@@ -92,7 +92,7 @@ def test_existing_token_kept_when_accepted(tdir):
     set_up(tdir)
     user_config_dir().mkdir(parents=True, exist_ok=True)
     saved_path().write_text(json.dumps({"url": "http://127.0.0.1:7390", "token": "old"}))
-    f = Fake(accepted=True)
+    f = Fake(verdict="accepted")
     assert f.go() == 0
     assert f.captured == []
     assert json.loads(saved_path().read_text())["token"] == "old"
@@ -102,7 +102,7 @@ def test_rejected_saved_token_is_replaced(tdir):
     set_up(tdir)
     user_config_dir().mkdir(parents=True, exist_ok=True)
     saved_path().write_text(json.dumps({"url": "http://127.0.0.1:7390", "token": "old"}))
-    f = Fake(accepted=False)
+    f = Fake(verdict="rejected")
     assert f.go() == 0
     assert json.loads(saved_path().read_text())["token"] == TOKEN
 
@@ -142,7 +142,6 @@ def test_failed_add_does_not_print_output(tdir):
 
 @pytest.mark.parametrize("status,hint", [
     ("unreachable", "systemctl --user enable --now transcribe"),
-    ("error", "systemctl --user enable --now transcribe"),
     ("loading", "loading"),
 ])
 def test_not_running_hint(tdir, status, hint):
@@ -159,3 +158,58 @@ def test_restart_hint_printed_not_run(tdir):
     assert f.go() == 0
     assert "systemctl --user restart 'eyeball@*'" in "\n".join(f.said)
     assert all(c[0] == "transcribe" for c in f.ran + f.captured)
+
+
+def test_unconfirmed_saved_token_is_kept_not_revoked(tdir):
+    set_up(tdir)
+    user_config_dir().mkdir(parents=True, exist_ok=True)
+    saved_path().write_text(json.dumps({"url": "http://127.0.0.1:9999", "token": "old"}))
+    f = Fake(verdict="unknown", has_token_app=True)
+    assert f.go() == 0
+    assert f.captured == [] and f.ran == []
+    assert json.loads(saved_path().read_text()) == {"url": "http://127.0.0.1:9999", "token": "old"}
+    assert any("could not confirm" in s for s in f.said)
+
+
+def test_rejected_token_listed_then_revoked_and_replaced(tdir):
+    set_up(tdir)
+    user_config_dir().mkdir(parents=True, exist_ok=True)
+    saved_path().write_text(json.dumps({"url": "http://127.0.0.1:7390", "token": "old"}))
+    f = Fake(verdict="rejected", has_token_app=True, answer="y")
+    assert f.go() == 0
+    assert f.ran == [["transcribe", "token", "revoke", "eyeball"]]
+    assert f.captured[-1] == ["transcribe", "token", "add", "eyeball"]
+    assert json.loads(saved_path().read_text())["token"] == TOKEN
+    assert all(TOKEN not in s and "old" != s for s in f.said)
+
+
+def test_token_list_failure_is_reported(tdir):
+    set_up(tdir)
+    f = Fake()
+    f.capture = lambda cmd: (2, "")
+    assert f.go() == 1
+    assert any("token list" in s for s in f.said)
+    assert not saved_path().exists()
+
+
+def test_ask_eof_counts_as_no(tdir):
+    set_up(tdir)
+    f = Fake(has_token_app=True)
+
+    def eof(q):
+        raise EOFError
+
+    out = run_voice_setup(
+        which=f.which, run=f.run, capture=f.capture, probe=lambda u: "ready",
+        say=f.said.append, ask=eof, check_token=lambda u, t: "rejected",
+    )
+    assert out == 1
+    assert f.ran == [] and not saved_path().exists()
+
+
+def test_error_status_gets_its_own_hint(tdir):
+    set_up(tdir)
+    f = Fake(status="error")
+    assert f.go() == 0
+    text = "\n".join(f.said)
+    assert "reports a problem" in text and "not reachable" not in text

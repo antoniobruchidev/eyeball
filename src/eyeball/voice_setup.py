@@ -33,13 +33,19 @@ def _transcribe_is_set_up() -> bool:
     return isinstance(data, dict) and bool(data.get("preferred_language"))
 
 
-def _saved_token() -> str | None:
+def _saved_voice() -> tuple[str | None, str] | None:
+    """The saved (url, token) from transcribe.json, or None without a token."""
     try:
         data = json.loads((user_config_dir() / "transcribe.json").read_text())
     except (OSError, ValueError):
         return None
-    token = data.get("token") if isinstance(data, dict) else None
-    return token if isinstance(token, str) and token else None
+    if not isinstance(data, dict):
+        return None
+    token = data.get("token")
+    if not isinstance(token, str) or not token:
+        return None
+    saved_url = data.get("url")
+    return (saved_url if isinstance(saved_url, str) and saved_url else None), token
 
 
 def run_voice_setup(
@@ -50,7 +56,7 @@ def run_voice_setup(
     probe: Callable[[str], str],
     say: Callable[[str], None],
     ask: Callable[[str], str],
-    check_token: Callable[[str, str], bool],
+    check_token: Callable[[str, str], str],
     url: str = DEFAULT_VOICE_URL,
 ) -> int:
     if which("transcribe") is None:
@@ -69,22 +75,33 @@ def run_voice_setup(
             say("`transcribe setup` did not finish; run `eyeball voice-setup` again.")
             return 1
 
-    saved = _saved_token()
-    keep = False
+    saved = _saved_voice()
+    verdict = "rejected"
     if saved is not None:
-        # An unreachable service cannot say no, so a saved token is not replaced then.
-        keep = probe(url) == "unreachable" or check_token(url, saved)
-    if keep:
-        say("Keeping the transcribe token eyeball already has.")
+        url = saved[0] or url
+        # Only a plain refusal replaces the token; a 503 or a dead service is "unknown".
+        verdict = check_token(url, saved[1])
+    if verdict != "rejected":
+        if verdict == "accepted":
+            say("Keeping the transcribe token eyeball already has.")
+        else:
+            say("Keeping the saved transcribe token; transcribe could not confirm it just now.")
     else:
         code, listing = capture(["transcribe", "token", "list"])
-        if code == 0 and APP in listing.split():
+        if code != 0:
+            say("`transcribe token list` failed, so eyeball cannot tell whether it has a token.")
+            return 1
+        if APP in listing.split():
             say(
                 "transcribe already has a token for eyeball that this machine "
                 "does not hold. Replacing it revokes the old one, so any other "
                 "eyeball using it stops working until it runs voice-setup."
             )
-            if ask("Revoke it and create a new one? [y/N] ").strip().lower() not in ("y", "yes"):
+            try:
+                answer = ask("Revoke it and create a new one? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
                 say("Left as is; no token saved. Voice stays off.")
                 return 1
             if run(["transcribe", "token", "revoke", APP]) != 0:
@@ -103,6 +120,11 @@ def run_voice_setup(
         say("transcribe is ready.")
     elif status == "loading":
         say("transcribe is running but still loading its model; voice works once it is ready.")
+    elif status == "error":
+        say(
+            "transcribe answered but reports a problem; check "
+            "`systemctl --user status transcribe`. The settings are saved."
+        )
     else:
         say(
             "transcribe is not reachable. Start it with "

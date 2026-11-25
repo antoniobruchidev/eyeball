@@ -1524,16 +1524,20 @@ def cmd_voice_setup(_: argparse.Namespace) -> int:
         done = subprocess.run(cmd, capture_output=True, text=True)
         return done.returncode, done.stdout
 
-    def check_token(url: str, token: str) -> bool:
+    def check_token(url: str, token: str) -> str:
         try:
             response = httpx.get(
                 f"{url}/v1/models",
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=5.0,
+                trust_env=False,
             )
         except httpx.HTTPError:
-            return False
-        return response.status_code == 200
+            return "unknown"
+        if response.status_code == 200:
+            return "accepted"
+        # Only a plain refusal means the token is bad; 503 while loading is not.
+        return "rejected" if response.status_code in (401, 403) else "unknown"
 
     return voice_setup.run_voice_setup(
         which=shutil.which,
