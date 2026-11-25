@@ -313,6 +313,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="the name the phone uses to reach this machine (default: the "
         "first name every server offers)",
     )
+    sub.add_parser(
+        "voice-setup",
+        help="connect eyeball to the transcribe speech service",
+        description=(
+            "Connects eyeball to the local transcribe service: the first time, "
+            "transcribe asks your preferred language (English is the fallback); "
+            "then eyeball gets its own token, saved for your user only in "
+            "~/.config/eyeball/transcribe.json (or under $XDG_CONFIG_HOME). "
+            "The token is never printed. Restart eyeball servers afterwards."
+        ),
+        formatter_class=_RAW,
+    )
     # The top-level help lists every command's options too, built from the
     # subparsers themselves so the overview can never drift from them.
     summaries = {a.dest: a.help for a in sub._choices_actions}
@@ -1488,6 +1500,52 @@ def cmd_pair_all(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_voice_setup(_: argparse.Namespace) -> int:
+    import asyncio
+    import shutil
+    import subprocess
+
+    import httpx
+
+    from . import voice_setup
+    from .transcribe_client import TranscribeClient
+
+    def probe(url: str) -> str:
+        async def go() -> str:
+            client = TranscribeClient(url, "")
+            try:
+                return await client.probe()
+            finally:
+                await client.aclose()
+
+        return asyncio.run(go())
+
+    def capture(cmd: list[str]) -> tuple[int, str]:
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        return done.returncode, done.stdout
+
+    def check_token(url: str, token: str) -> bool:
+        try:
+            response = httpx.get(
+                f"{url}/v1/models",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=5.0,
+            )
+        except httpx.HTTPError:
+            return False
+        return response.status_code == 200
+
+    return voice_setup.run_voice_setup(
+        which=shutil.which,
+        run=lambda cmd: subprocess.run(cmd).returncode,
+        capture=capture,
+        probe=probe,
+        say=print,
+        ask=input,
+        check_token=check_token,
+    )
+
+
 def cmd_init(_: argparse.Namespace) -> int:
     from .install import setup
 
@@ -1519,6 +1577,7 @@ def main(argv: list[str] | None = None) -> int:
         "init": cmd_init,
         "terminal-password": cmd_terminal_password,
         "pair-all": cmd_pair_all,
+        "voice-setup": cmd_voice_setup,
     }
     handler = handlers.get(args.command)
     if handler is None:
