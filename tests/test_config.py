@@ -334,3 +334,88 @@ def test_a_null_duty_tier_is_refused_when_tiers_are_declared(tmp_path, caplog):
 def test_old_commands_budget_key_is_ignored(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({"commands_budget_mb": 2048}))
     assert "commands_budget_mb" not in config.load(tmp_path)
+
+
+# --- voice settings (transcribe) ---------------------------------------------
+
+
+@pytest.fixture
+def user_dir(tmp_path, monkeypatch):
+    home = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    return home / "eyeball"
+
+
+def _repo(tmp_path, data):
+    d = tmp_path / "repo" / ".eyeball"
+    d.mkdir(parents=True)
+    (d / "config.json").write_text(json.dumps(data))
+    return d
+
+
+def _user_file(user_dir, data):
+    user_dir.mkdir(parents=True)
+    (user_dir / "transcribe.json").write_text(json.dumps(data))
+
+
+def test_repo_block_wins_over_user_file(tmp_path, user_dir):
+    _user_file(user_dir, {"url": "http://user.example:1", "token": "user-token"})
+    d = _repo(tmp_path, {"voice": {"url": "http://repo.example:2", "token": "repo-token"}})
+    assert config.load_voice(d) == config.VoiceSettings("http://repo.example:2", "repo-token")
+
+
+def test_user_file_used_when_repo_has_none(tmp_path, user_dir):
+    _user_file(user_dir, {"url": "http://user.example:1", "token": "user-token"})
+    d = _repo(tmp_path, {})
+    assert config.load_voice(d) == config.VoiceSettings("http://user.example:1", "user-token")
+
+
+def test_token_file_is_read(tmp_path, user_dir, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "tok").write_text("  from-file\n")
+    d = _repo(tmp_path, {"voice": {"token_file": "~/tok"}})
+    assert config.load_voice(d).token == "from-file"
+
+
+def test_no_token_is_none(tmp_path, user_dir):
+    d = _repo(tmp_path, {"voice": {"url": "http://repo.example:2"}})
+    assert config.load_voice(d) is None
+
+
+def test_default_url(tmp_path, user_dir):
+    _user_file(user_dir, {"token": "t"})
+    d = _repo(tmp_path, {})
+    assert config.load_voice(d).url == "http://127.0.0.1:7390"
+
+
+def test_legacy_keys_warn_and_fall_through(tmp_path, user_dir):
+    _user_file(user_dir, {"url": "http://user.example:1", "token": "user-token"})
+    d = _repo(tmp_path, {"voice": {"python": "/x", "model": "m", "language": "it"}})
+    assert config.legacy_voice_keys(d) == ["python", "model", "language"]
+    assert config.load_voice(d) == config.VoiceSettings("http://user.example:1", "user-token")
+
+
+def test_legacy_keys_empty_without_old_keys(tmp_path, user_dir):
+    assert config.legacy_voice_keys(_repo(tmp_path, {"voice": {"token": "t"}})) == []
+    assert config.legacy_voice_keys(tmp_path / "nowhere") == []
+
+
+def test_save_voice_user_is_0600(tmp_path, user_dir):
+    path = config.save_voice_user("http://127.0.0.1:7390", "secret")
+    assert path == user_dir / "transcribe.json"
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert json.loads(path.read_text()) == {"url": "http://127.0.0.1:7390", "token": "secret"}
+    config.save_voice_user("http://127.0.0.1:7390", "second")
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert config.load_voice(_repo(tmp_path, {})).token == "second"
+    assert [p.name for p in user_dir.iterdir()] == ["transcribe.json"]
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [[], "x", {"url": 5, "token": "t"}, {"url": "", "token": "t"}, {"token": 5}, {"token_file": 5}],
+)
+def test_bad_shapes_raise_validation_error(tmp_path, user_dir, voice):
+    d = _repo(tmp_path, {"voice": voice})
+    with pytest.raises(ValidationError):
+        config.load_voice(d)

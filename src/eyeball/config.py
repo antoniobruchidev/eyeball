@@ -4,9 +4,12 @@ import json
 import logging
 import os
 import secrets
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import NotFound, ValidationError
+from .termlock import config_dir as user_config_dir
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +138,115 @@ def load_server(eyeball_dir: Path) -> dict:
         if value is not None and not isinstance(value, str):
             raise ValidationError(f'"{key}" in config.json must be a file path')
     return {"voice": voice, "tls_cert": stored.get("tls_cert"), "tls_key": stored.get("tls_key")}
+
+
+DEFAULT_VOICE_URL = "http://127.0.0.1:7390"
+_LEGACY_VOICE_KEYS = (
+    "python",
+    "model",
+    "device",
+    "compute_type",
+    "language",
+    "expect_language",
+    "fallback_language",
+)
+
+
+@dataclass(frozen=True)
+class VoiceSettings:
+    """Where the transcribe service is and the token that lets us use it."""
+
+    url: str
+    token: str
+
+
+def _voice_block(eyeball_dir: Path) -> dict:
+    raw = _stored(eyeball_dir).get("voice", {})
+    if not isinstance(raw, dict):
+        raise ValidationError('"voice" in config.json must be an object')
+    return raw
+
+
+def legacy_voice_keys(eyeball_dir: Path) -> list[str]:
+    """The old in-process Whisper keys still present in the repo's voice block."""
+    raw = _stored(eyeball_dir).get("voice")
+    if not isinstance(raw, dict):
+        return []
+    return [k for k in raw if k in _LEGACY_VOICE_KEYS]
+
+
+def _text(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError(f"{where} must be non-empty text")
+    return value.strip()
+
+
+def _token_from(block: dict, where: str) -> str | None:
+    """The token a block names inline or by file, or None when it names neither."""
+    if block.get("token") is not None:
+        return _text(block["token"], f'"{where}.token"')
+    if block.get("token_file") is not None:
+        name = _text(block["token_file"], f'"{where}.token_file"')
+        try:
+            token = Path(name).expanduser().read_text().strip()
+        except OSError as exc:
+            raise ValidationError(f'"{where}.token_file" cannot be read: {exc}') from exc
+        return token or None
+    return None
+
+
+def load_voice(eyeball_dir: Path) -> VoiceSettings | None:
+    """The transcribe URL and token, or None when no token is configured.
+
+    A token in the repo's `voice` block wins; otherwise the per-user
+    `transcribe.json`. Old Whisper keys in the repo block are not url/token
+    and are ignored (see legacy_voice_keys).
+    """
+    repo = _voice_block(eyeball_dir)
+    token = _token_from(repo, "voice")
+    if token is not None:
+        url = _text(repo["url"], '"voice.url"') if "url" in repo else DEFAULT_VOICE_URL
+        return VoiceSettings(url.rstrip("/"), token)
+    if "url" in repo:
+        _text(repo["url"], '"voice.url"')  # a wrong shape is an error even unused
+    path = user_config_dir() / "transcribe.json"
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ValidationError(f"cannot read {path}: {exc}") from exc
+    try:
+        user = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"{path} is not valid JSON") from exc
+    if not isinstance(user, dict):
+        raise ValidationError(f"{path} must be a JSON object")
+    token = _token_from(user, path.name)
+    if token is None:
+        return None
+    url = _text(user["url"], f'"{path.name}.url"') if "url" in user else DEFAULT_VOICE_URL
+    return VoiceSettings(url.rstrip("/"), token)
+
+
+def save_voice_user(url: str, token: str) -> Path:
+    """Write the per-user transcribe.json atomically, readable by the owner only."""
+    directory = user_config_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "transcribe.json"
+    # mkstemp creates the file 0600, so the token is never world-readable.
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".transcribe-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps({"url": url, "token": token}, indent=2) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
 
 
 NAME_MAX = 32
