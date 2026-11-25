@@ -76,8 +76,9 @@ you don't need to restart eyeball again.
 ```
 
 Every repo on the machine uses it. To give one repo something different, add
-a `voice` block to that repo's `.eyeball/config.json`; it wins over the
-shared file:
+a `voice` block to that repo's `.eyeball/config.json`. It wins over the
+shared file only when it gives a `token` or `token_file`; without one, the
+shared file is used:
 
 ```json
 { "voice": { "url": "http://127.0.0.1:7390", "token_file": "~/.config/eyeball/other-token" } }
@@ -100,7 +101,8 @@ transcribe README:
 - not configured: no token yet; run `eyeball voice-setup`
 - unreachable: transcribe isn't running, or the address is wrong
 - loading: transcribe is up but still loading its model; try again shortly
-- error: transcribe answered but reports a problem
+- error: transcribe answered but reports a problem, or it refused eyeball's
+  token (run `eyeball voice-setup`)
 
 ### Languages, GPUs and models
 
