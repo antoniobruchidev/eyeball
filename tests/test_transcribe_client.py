@@ -1,0 +1,187 @@
+import asyncio
+
+import httpx
+import pytest
+
+from eyeball.transcribe_client import TranscribeClient
+from eyeball.voice import TranscriptionError
+
+URL = "http://transcribe.test:7390"
+TOKEN = "s3cret-token-value"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def err(status, code, message="boom"):
+    return httpx.Response(
+        status, json={"error": {"message": message, "type": "x", "code": code}}
+    )
+
+
+def client_for(handler):
+    return TranscribeClient(URL, TOKEN, transport=httpx.MockTransport(handler))
+
+
+def transcribe(handler, **kw):
+    async def go():
+        c = client_for(handler)
+        try:
+            return await c.transcribe(b"audio", "clip.m4a", "audio/mp4"), c.status
+        finally:
+            await c.aclose()
+
+    return run(go())
+
+
+def failure(handler):
+    async def go():
+        c = client_for(handler)
+        try:
+            with pytest.raises(TranscriptionError) as exc:
+                await c.transcribe(b"audio", "clip.m4a", "audio/mp4")
+            return str(exc.value), c.status
+        finally:
+            await c.aclose()
+
+    return run(go())
+
+
+def test_clip_sent_with_filename_and_type():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["authorization"]
+        seen["ctype"] = request.headers["content-type"]
+        seen["body"] = request.content
+        return httpx.Response(200, json={"text": "hi"})
+
+    transcribe(handler)
+    assert seen["url"] == URL + "/v1/audio/transcriptions"
+    assert seen["auth"] == f"Bearer {TOKEN}"
+    assert seen["ctype"].startswith("multipart/form-data")
+    body = seen["body"]
+    assert b'name="file"; filename="clip.m4a"' in body
+    assert b"Content-Type: audio/mp4" in body
+    assert b'name="response_format"' in body and b"json" in body
+    assert b"language" not in body
+
+
+def test_returns_text():
+    text, status = transcribe(lambda r: httpx.Response(200, json={"text": " hello "}))
+    assert text == "hello"
+    assert status == "ready"
+
+
+def test_unreachable_message_and_status():
+    def handler(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    msg, status = failure(handler)
+    assert msg == f"transcribe is not running at {URL}"
+    assert status == "unreachable"
+
+
+def test_401_is_error_not_unreachable():
+    msg, status = failure(lambda r: err(401, "invalid_api_key"))
+    assert msg == "transcribe refused eyeball's token; run eyeball voice-setup"
+    assert status == "error"
+
+
+def test_loading_and_queue_full_messages():
+    msg, status = failure(lambda r: err(503, "model_loading"))
+    assert msg == "transcribe is still loading its model; try again in a moment"
+    assert status == "loading"
+    msg, _ = failure(lambda r: err(503, "queue_full"))
+    assert msg == "transcribe is busy; try again in a moment"
+    msg, _ = failure(lambda r: err(504, "timeout"))
+    assert msg == "transcribe took too long"
+    msg, _ = failure(lambda r: err(413, "too_large"))
+    assert msg == "that recording is too large for transcribe"
+    msg, _ = failure(lambda r: err(500, "internal", "it broke"))
+    assert msg == "it broke"
+
+
+def probe_with(body):
+    async def go():
+        c = client_for(lambda r: httpx.Response(200, json=body))
+        try:
+            return await c.probe(), c.status
+        finally:
+            await c.aclose()
+
+    return run(go())
+
+
+def test_probe_statuses():
+    assert probe_with({"ok": True, "model": "m", "loaded": True}) == ("ready", "ready")
+    assert probe_with({"ok": True, "model": "m", "loaded": False})[0] == "loading"
+    assert probe_with({"ok": False, "model": "m", "loaded": False, "error": "x"})[0] == "error"
+
+    def down(request):
+        raise httpx.ConnectTimeout("slow", request=request)
+
+    async def go():
+        c = client_for(down)
+        try:
+            return await c.probe()
+        finally:
+            await c.aclose()
+
+    assert run(go()) == "unreachable"
+
+
+def test_status_recovers_after_transcribe_comes_back():
+    up = {"v": False}
+
+    def handler(request):
+        if not up["v"]:
+            raise httpx.ConnectError("refused", request=request)
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"ok": True, "model": "m", "loaded": True})
+        return httpx.Response(200, json={"text": "x"})
+
+    async def go():
+        c = client_for(handler)
+        try:
+            with pytest.raises(TranscriptionError):
+                await c.transcribe(b"a", "clip.m4a", "audio/mp4")
+            assert c.status == "unreachable"
+            up["v"] = True
+            return await c.current_status()
+        finally:
+            await c.aclose()
+
+    assert run(go()) == "ready"
+
+
+def test_current_status_concurrent_calls_share_one_probe():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"ok": True, "model": "m", "loaded": True})
+
+    async def go():
+        c = client_for(handler)
+        try:
+            return await asyncio.gather(*[c.current_status() for _ in range(5)])
+        finally:
+            await c.aclose()
+
+    assert run(go()) == ["ready"] * 5
+    assert calls == ["/healthz"]
+
+
+def test_token_never_in_exception_text():
+    def handler(request):
+        raise httpx.ConnectError(f"failed with {TOKEN}", request=request)
+
+    msg, _ = failure(handler)
+    assert TOKEN not in msg
+    msg, _ = failure(lambda r: err(401, "invalid_api_key", f"bad {TOKEN}"))
+    assert TOKEN not in msg
+    msg, _ = failure(lambda r: err(500, "internal", f"echo {TOKEN}"))
+    assert TOKEN not in msg
