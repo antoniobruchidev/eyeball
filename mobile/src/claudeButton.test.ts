@@ -1,5 +1,5 @@
 import type { AgentSession } from './api';
-import { claudeAction, claudeButton, orphanedTake, START_CLAUDE, type ClaudeButton } from './claudeButton';
+import { claudeAction, claudeButton, orphanedTake, START_CLAUDE, voiceOffReason, type ClaudeButton } from './claudeButton';
 import type { VoiceState } from './voiceState';
 
 const base: AgentSession = {
@@ -94,5 +94,19 @@ describe('orphanedTake', () => {
 describe('START_CLAUDE', () => {
   it('kills a half-typed prompt line (Ctrl-U) before running claude --continue', () => {
     expect(START_CLAUDE).toBe('\x15claude --continue\r');
+  });
+});
+
+describe('voiceOffReason', () => {
+  it('names why transcribe cannot take the clip', () => {
+    expect(voiceOffReason('not_configured')).toBe('Voice needs transcribe on the computer');
+    expect(voiceOffReason('unreachable')).toBe('transcribe is not running on the computer');
+    expect(voiceOffReason('loading')).toBe('transcribe is loading; try again in a moment');
+    expect(voiceOffReason('error')).toBe('transcribe refused eyeball; run eyeball voice-setup');
+  });
+
+  it('keeps the --voice reason for an older server and treats an unknown status as an error', () => {
+    expect(voiceOffReason(undefined)).toBe('This server runs without --voice');
+    expect(voiceOffReason('something_new')).toBe(voiceOffReason('error'));
   });
 });

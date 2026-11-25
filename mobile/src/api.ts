@@ -521,9 +521,18 @@ export async function serviceLogs(conn: Connection, name: string, lines = 200): 
   return res.text();
 }
 
-export function terminalFlagsOf(config: unknown): { terminal: boolean; voice: boolean } {
-  const c = config as { terminal?: unknown; voice?: unknown } | null;
-  return { terminal: c?.terminal === true, voice: c?.voice === true };
+/** `voiceStatus` is why voice is on or off; an older server, or one without --voice, sends none. */
+export interface TerminalFlags { terminal: boolean; voice: boolean; voiceStatus?: string }
+
+export function terminalFlagsOf(config: unknown): TerminalFlags {
+  const c = config as { terminal?: unknown; voice?: unknown; voice_status?: unknown } | null;
+  const flags: TerminalFlags = { terminal: c?.terminal === true, voice: c?.voice === true };
+  if (typeof c?.voice_status === 'string') flags.voiceStatus = c.voice_status;
+  return flags;
+}
+
+export function sameFlags(a: TerminalFlags, b: TerminalFlags): boolean {
+  return a.terminal === b.terminal && a.voice === b.voice && a.voiceStatus === b.voiceStatus;
 }
 
 /** A first clip waits for the server to load Whisper (up to 120 s) and

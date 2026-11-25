@@ -39,3 +39,5 @@ First release. What Eyeball does today:
   first time, asks your preferred language (English is the fallback).
 - When voice is off, the dashboard's microphone says why and links to the
   transcribe install guide.
+- On the phone, the Claude button says when voice is off because transcribe is
+  missing or not running.

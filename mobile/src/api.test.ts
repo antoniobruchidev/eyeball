@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused, openTerminalSession, closeTerminalSession, terminalTicket, terminalSocketUrl, terminalSocketHeaders, terminalLockOf, listServices, startService, stopService, serviceLogs } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, sameFlags, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused, openTerminalSession, closeTerminalSession, terminalTicket, terminalSocketUrl, terminalSocketHeaders, terminalLockOf, listServices, startService, stopService, serviceLogs } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -286,6 +286,20 @@ describe('terminal helpers', () => {
     expect(terminalFlagsOf({ terminal: true, voice: true })).toEqual({ terminal: true, voice: true });
     expect(terminalFlagsOf({})).toEqual({ terminal: false, voice: false });
     expect(terminalFlagsOf(null)).toEqual({ terminal: false, voice: false });
+    expect(terminalFlagsOf({ terminal: true }).voiceStatus).toBeUndefined();
+  });
+
+  it('carries voice_status when the server sends a string', () => {
+    expect(terminalFlagsOf({ terminal: true, voice: false, voice_status: 'unreachable' }))
+      .toEqual({ terminal: true, voice: false, voiceStatus: 'unreachable' });
+    expect(terminalFlagsOf({ voice_status: 7 }).voiceStatus).toBeUndefined();
+  });
+
+  it('compares flags including the voice status', () => {
+    const a = { terminal: true, voice: false, voiceStatus: 'unreachable' };
+    expect(sameFlags(a, { ...a })).toBe(true);
+    expect(sameFlags(a, { ...a, voiceStatus: 'ready', voice: true })).toBe(false);
+    expect(sameFlags(a, { terminal: true, voice: false })).toBe(false);
   });
 });
 

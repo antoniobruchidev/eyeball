@@ -3,9 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   closeTerminalSession, describeError, getConfig, isApiError, listTerminalSessions, openTerminalSession, sendVoiceClip,
-  terminalFlagsOf, type AgentSession,
+  sameFlags, terminalFlagsOf, type AgentSession, type TerminalFlags,
 } from '@/api';
-import { claudeAction, claudeButton, orphanedTake, START_CLAUDE } from '@/claudeButton';
+import { claudeAction, claudeButton, orphanedTake, START_CLAUDE, voiceOffReason } from '@/claudeButton';
 import { startPolling } from '@/polling';
 import { keyFromParam } from '@/serverRoutes';
 import { runGated } from '@/services';
@@ -45,7 +45,7 @@ export default function ShellsScreen() {
   lockRef.current = lock;
   const { ask, sheet } = useUnlockPrompt();
 
-  const [flags, setFlags] = useState<{ terminal: boolean; voice: boolean } | null>(null);
+  const [flags, setFlags] = useState<TerminalFlags | null>(null);
   const [sessions, setSessions] = useState<AgentSession[] | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -93,6 +93,15 @@ export default function ShellsScreen() {
         .catch((e) => { if (alive.current) setListError(describeError(e)); });
       return;
     }
+    // Known flags are re-read on each focus (voice can come back); the old ones stay on screen meanwhile.
+    const asked = hostKeyRef.current;
+    getConfig(c)
+      .then((config) => {
+        if (!alive.current || hostKeyRef.current !== asked) return;
+        const next = terminalFlagsOf(config);
+        setFlags((old) => (old && sameFlags(old, next) ? old : next));
+      })
+      .catch(() => {});
     if (!terminalOn) return;
     return startPolling(() => { void load(); }, POLL_MS, AppState);
   }, [flagsKnown, terminalOn, hostKey, load]));
@@ -242,7 +251,7 @@ export default function ShellsScreen() {
   const at = ids.indexOf(session.id);
   const last = at === ids.length - 1;
   const button = !flags.voice && claudeButton(session).kind === 'mic'
-    ? { kind: 'off' as const, reason: 'This server runs without --voice' }
+    ? { kind: 'off' as const, reason: voiceOffReason(flags.voiceStatus) }
     : claudeButton(session);
   const { state } = voice;
   const mine = 'target' in state && state.target?.server === key && state.target.session === session.id;
