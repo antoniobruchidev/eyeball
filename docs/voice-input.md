@@ -2,7 +2,8 @@
 
 `eyeball serve --terminal --voice` adds a microphone button to the
 [terminal](terminal.md) window. Record a sentence, and it is transcribed on
-this machine with faster-whisper, then pasted into the active session and
+this machine by the [transcribe](https://github.com/antoniobruchidev/transcribe#readme)
+speech service, then pasted into the active session and
 submitted, so you can talk to Claude from a phone. Back to the
 [README](../README.md).
 
@@ -16,10 +17,10 @@ The mobile app has its own record button; see
   - [How the text is typed](#how-the-text-is-typed)
   - [HTTPS is required](#https-is-required)
 - [The transcriber](#the-transcriber)
-  - [Configuration](#configuration)
-  - [Languages](#languages)
-  - [GPUs](#gpus)
-  - [Downloading the model](#downloading-the-model)
+  - [Setting it up](#setting-it-up)
+  - [Settings](#settings)
+  - [When voice is off](#when-voice-is-off)
+  - [Languages, GPUs and models](#languages-gpus-and-models)
 - [Limits](#limits)
   - [Who can use it](#who-can-use-it)
   - [Sizes and timeouts](#sizes-and-timeouts)
@@ -48,50 +49,65 @@ plain http the button is disabled, with a tooltip saying HTTPS is needed.
 
 ## The transcriber
 
-### Configuration
+Eyeball does not transcribe anything itself. It sends each clip to
+[transcribe](https://github.com/antoniobruchidev/transcribe#readme), a small
+speech service that runs on this machine and can be shared by every repo.
+Install and set it up by following its README, then connect eyeball to it:
 
-Eyeball doesn't depend on faster-whisper. The transcriber is a small worker
-run by a Python that has it installed, named in the
-[server-only](serving.md#why-some-settings-are-flags-only) `voice` block of
-`.eyeball/config.json`. Every key is optional. These are the defaults:
+### Setting it up
 
-```json
-{
-  "voice": {
-    "python": "~/.pyenv/versions/backend/bin/python",
-    "model": "Systran/faster-whisper-large-v3",
-    "device": "cpu",
-    "compute_type": "int8",
-    "language": null,
-    "expect_language": null,
-    "fallback_language": null
-  }
-}
+```bash
+eyeball voice-setup
 ```
 
-### Languages
+This checks that transcribe is installed and set up, asks it for a token for
+eyeball, and saves the address and token for you. It never overwrites a
+token that still works, and it asks before replacing one. Then restart any
+running `eyeball serve`. Once transcribe is up, voice recovers on its own;
+you don't need to restart eyeball again.
 
-`language: null` lets Whisper detect the language. A fixed `language` wins
-over the two keys below.
+### Settings
 
-To speak mostly one language and sometimes another, set `expect_language`
-and `fallback_language` together, say `"it"` and `"en"`. A clip detected as
-anything but Italian is transcribed again, forced to English. This costs
-almost nothing, because Whisper detects the language before it decodes.
+`eyeball voice-setup` writes `transcribe.json` in your eyeball config folder
+(`~/.config/eyeball`, or `$XDG_CONFIG_HOME/eyeball`), readable only by you:
 
-### GPUs
+```json
+{ "url": "http://127.0.0.1:7390", "token": "..." }
+```
 
-For a GPU, set `device` to `cuda` and `compute_type` to something like
-`float16`. That needs a GPU build of CTranslate2 in the Python you named.
-On an AMD card, the ROCm build of CTranslate2 (published on its GitHub
-releases page, not on PyPI) also takes `device: "cuda"`.
+Every repo on the machine uses it. To give one repo something different, add
+a `voice` block to that repo's `.eyeball/config.json`; it wins over the
+shared file:
 
-### Downloading the model
+```json
+{ "voice": { "url": "http://127.0.0.1:7390", "token_file": "~/.config/eyeball/other-token" } }
+```
 
-The worker loads the model from the local Hugging Face cache only
-(`HF_HUB_OFFLINE=1`), so download it once beforehand. The worker starts on
-the first clip, which can take a minute on CPU while the model loads. After
-that, a clip takes a few seconds on CPU.
+Use `token` for the token itself or `token_file` for a file holding it. The
+`url` is optional and defaults to `http://127.0.0.1:7390`.
+
+The old settings from when eyeball ran Whisper itself (`python`, `model`,
+`device`, `compute_type`, `language`, `expect_language`,
+`fallback_language`) are ignored. `serve` prints one note if it finds them,
+and starts normally.
+
+### When voice is off
+
+`serve` prints whether voice is on. When it is off, the dashboard's
+microphone button and the phone's Claude button say why and link to the
+transcribe README:
+
+- not configured: no token yet; run `eyeball voice-setup`
+- unreachable: transcribe isn't running, or the address is wrong
+- loading: transcribe is up but still loading its model; try again shortly
+- error: transcribe answered but reports a problem
+
+### Languages, GPUs and models
+
+Eyeball sends no language. Which language is expected, what happens to a
+clip in any other language, GPU use and downloading models are all handled
+by transcribe (`transcribe setup`, `transcribe download`); see its
+[README](https://github.com/antoniobruchidev/transcribe#readme).
 
 ## Limits
 
@@ -108,9 +124,9 @@ refused with 409 and nothing is typed. See
 
 - A clip is capped at 10 MB.
 - The browser stops recording after 5 minutes.
-- A single transcription gets 60 seconds.
+- A single transcription gets 120 seconds.
 
 ### What is stored
 
-Audio is written to `.eyeball/voice/` (mode 0600) only for the length of the
-request and deleted afterwards, success or failure. Nothing is kept.
+Eyeball keeps no audio. A clip is sent to transcribe from memory and is
+never written to disk by eyeball, and only the transcript is used.

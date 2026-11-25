@@ -153,7 +153,7 @@ You don't run these yourself. Your agent or its hooks call them.
 eyeball serve                                   # local only, on this machine
 eyeball serve --no-window                       # no owned browser window
 eyeball serve --terminal                        # add a shell window
-eyeball serve --terminal --voice                # plus a microphone button
+eyeball serve --terminal --voice                # plus a microphone button (needs transcribe)
 eyeball serve --host 0.0.0.0                    # reachable over Tailscale/WireGuard, token required
 eyeball serve --host 0.0.0.0 --tester --probe   # also print tester and probe logins
 eyeball serve --host 0.0.0.0 --allowed-host box.tailnet.ts.net
@@ -198,7 +198,8 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 - [Interactive commands](docs/interactive-commands.md): commands Claude
   hands to you to run
 - [Voice input](docs/voice-input.md): talk to Claude through the terminal,
-  only while Claude is the program in front
+  only while Claude is the program in front; speech is transcribed by the
+  separate transcribe service
 
 ### The phone app
 

@@ -28,8 +28,8 @@ Back to the [README](../README.md).
 
 ### Requirements
 
-- `eyeball serve --terminal --voice` (see [Voice input](voice-input.md) for
-  the transcriber setup)
+- `eyeball serve --terminal --voice` (see [Voice input](voice-input.md); the
+  transcribe speech service must be running on the computer)
 - Claude running directly in a tab of the dashboard's
   [terminal](terminal.md), or in a [shell on the phone](mobile-app.md#shells),
   which is the same terminal. Claude inside tmux or screen isn't detected, so

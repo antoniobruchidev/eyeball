@@ -33,7 +33,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `terminal.md` — Guide to the optional owner-only dashboard terminal enabled by eyeball serve with the terminal flag, covering sessions, the remote password lock, logs and safety. <!--hash:2991bb95-->
 - `tiers-roles-duties.md` — Guide to how a repo declares check variations by role or by plan tier and duty, and how tasks are filed against those dimensions. <!--hash:35e90dd7-->
 - `tls.md` — Guide to TLS mode, which serves the dashboard and previews over https, built for a Tailscale certificate and needed for phone microphone use. <!--hash:c311adbe-->
-- `voice-input.md` — Guide to voice input: the terminal's microphone button records speech, transcribes it locally with faster-whisper, and pastes it into the session. <!--hash:5388878b-->
+- `voice-input.md` — Guide to voice input: the terminal's microphone button records speech, has the local transcribe service turn it into text, and pastes it into the session. <!--hash:5388878b-->
 
 ## docs/superpowers/plans/
 
@@ -286,8 +286,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `supervisor.py` — Starts, stops, probes and logs declared services, tracks owned processes across restarts, and autostarts flagged services when serve starts. <!--hash:bc69ed68-->
 - `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction. <!--hash:2f24d7ef-->
 - `termlock.py` — Terminal lock core: scrypt password file, in-memory unlock tokens with idle expiry, and the shared failure ledger for per-device and global lockouts. <!--hash:b9d926b7-->
-- `voice.py` — Manages the Whisper worker process for voice input: lazy start, one clip at a time, restart on crash or timeout. <!--hash:454afdd6-->
-- `voice_worker.py` — Standalone Whisper transcription worker speaking a JSON-lines protocol, run under the owner's GPU Python environment. <!--hash:abe52a4c-->
+- `transcribe_client.py` — Client for the local transcribe service: sends a clip from memory, probes its health and maps failures to the voice statuses. <!--hash:00000000-->
+- `voice.py` — Voice input helpers: the clip size cap, transcript cleaning, the bracketed-paste bytes and the transcription error type. <!--hash:00000000-->
+- `voice_setup.py` — The `eyeball voice-setup` flow: finds transcribe, gets a token for eyeball and saves the shared settings. <!--hash:00000000-->
 
 ## src/eyeball/install/
 
@@ -299,7 +300,6 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `conftest.py` — Shared pytest fixtures providing a fresh eyeball database path and connection for tests. <!--hash:ee4ffff7-->
 - `fake_claude.py` — A claude -p stand-in for screener runner tests that emits stream-json and optionally reports screenings. <!--hash:dc1a7094-->
-- `fake_voice_worker.py` — A model-free stand-in for the Whisper worker that speaks the same protocol, with modes for failure cases. <!--hash:0636552d-->
 - `test_api.py` — Tests the dashboard API: task listing, verdicts, the dashboard guard header and related routes. <!--hash:5eb516e7-->
 - `test_api_env.py` — Tests the env file API: listing, duplicate-key handling, single-line writes and creating the file on first write. <!--hash:fd8eb22c-->
 - `test_api_phone_link.py` — Tests the owner-only phone-link API route: loopback refusal, host ordering, loopback host exclusion, and tester denial. <!--hash:f018d692-->
@@ -379,10 +379,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_terminal_lock_api.py` — Tests the terminal lock over HTTP: every gated route for remote callers, loopback exemption, lockouts and revocation. <!--hash:2c6d0c0d-->
 - `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:a7b2700c-->
 - `test_tester_access.py` — Tests tester access control: every API route must be classified as allowed or refused for tester tokens. <!--hash:ef18dcdf-->
-- `test_voice.py` — Tests the voice transcriber: worker argv building, lazy worker start, and stripped transcript output via a fake worker. <!--hash:94d2b19a-->
-- `test_voice_api.py` — Tests the voice API: transcripts pasted into terminal sessions and submitted, using a fake transcriber. <!--hash:c5d9f3c1-->
-- `test_voice_worker.py` — Tests the standalone voice worker script run as a separate interpreter with a stubbed faster_whisper module. <!--hash:bb2756d8-->
-- `voice_fakes.py` — Test double for the voice transcriber that returns scripted text or errors without starting a worker. <!--hash:4b42361c-->
+- `test_voice.py` — Tests the voice helpers: transcript cleaning and the bracketed paste sent to the terminal. <!--hash:00000000-->
+- `test_voice_setup.py` — Tests the voice-setup flow with injected stand-ins for transcribe and the prompts. <!--hash:00000000-->
+- `test_voice_api.py` — Tests the voice API: transcripts pasted into terminal sessions and submitted, using a fake transcribe client. <!--hash:c5d9f3c1-->
+- `test_transcribe_client.py` — Tests the transcribe client against a fake service: requests, errors, health probing and statuses. <!--hash:00000000-->
+- `voice_fakes.py` — Test double for the transcribe client that returns scripted text, statuses or errors. <!--hash:4b42361c-->
 
 ## web/
 
