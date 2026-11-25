@@ -37,3 +37,5 @@ First release. What Eyeball does today:
   with Face ID or fingerprint plus the terminal password.
 - `eyeball voice-setup` connects eyeball to the transcribe service and, the
   first time, asks your preferred language (English is the fallback).
+- When voice is off, the dashboard's microphone says why and links to the
+  transcribe install guide.

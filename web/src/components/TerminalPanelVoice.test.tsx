@@ -90,4 +90,21 @@ describe('TerminalPanel voice with the real VoiceButton', () => {
     expect(resend).toBeTruthy()
     expect(screen.queryByLabelText('terminal password')).toBeNull()
   })
+
+  it('shows a disabled mic with the reason and link when voice is off', async () => {
+    render(<TerminalPanel fontSize={14} voiceStatus="unreachable" voiceHelp="https://example.test/t#readme"
+      refreshTick={0} />)
+    const mic = await screen.findByRole('button', { name: 'voice unavailable' }) as HTMLButtonElement
+    expect(mic.disabled).toBe(true)
+    expect(screen.getByText(/transcribe is not running/)).toBeTruthy()
+    expect(screen.getByRole('link').getAttribute('href')).toBe('https://example.test/t#readme')
+  })
+
+  it('shows no voice control when the server reports no voice status', async () => {
+    render(<TerminalPanel fontSize={14} refreshTick={0} />)
+    await waitFor(() => expect(terminalLib.listSessions).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByRole('button', { name: 'voice unavailable' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'record a voice message' })).toBeNull()
+  })
 })

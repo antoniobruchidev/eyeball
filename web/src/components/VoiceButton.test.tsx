@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { VoiceButton } from './VoiceButton'
+import { VoiceButton, VoiceOff } from './VoiceButton'
 import * as lockLib from '../lib/terminalLock'
 
 class FakeRecorder {
@@ -148,5 +148,36 @@ describe('VoiceButton', () => {
     expect(resend[0]).toBe('/api/terminal/sessions/abc/voice')
     expect(resend[1].headers['x-eyeball-terminal-unlock']).toBe('tk')
     lockLib.lock()
+  })
+})
+
+describe('VoiceOff', () => {
+  const help = 'https://example.test/transcribe#readme'
+  const cases = [
+    ['not_configured', 'Voice needs the transcribe service — set it up'],
+    ['unreachable', 'transcribe is not running'],
+    ['loading', 'transcribe is loading its model'],
+    ['error', 'transcribe refused eyeball — run eyeball voice-setup'],
+  ] as const
+  for (const [status, label] of cases) {
+    it(`says why for ${status}`, () => {
+      render(<VoiceOff status={status} help={help} />)
+      const mic = screen.getByRole('button', { name: 'voice unavailable' }) as HTMLButtonElement
+      expect(mic.disabled).toBe(true)
+      expect(mic.title).toBe(label.replace(/ — set it up$/, ''))
+      expect(screen.getByRole('status').textContent).toContain(label.replace(/ — set it up$/, ''))
+      const link = screen.getByRole('link')
+      expect(link.getAttribute('href')).toBe(help)
+      expect(link.getAttribute('target')).toBe('_blank')
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+    })
+  }
+  it('names the exact not_configured wording', () => {
+    render(<VoiceOff status="not_configured" help={help} />)
+    expect(screen.getByRole('status').textContent).toBe('Voice needs the transcribe service — set it up')
+  })
+  it('shows no link without a help url', () => {
+    render(<VoiceOff status="unreachable" />)
+    expect(screen.queryByRole('link')).toBeNull()
   })
 })

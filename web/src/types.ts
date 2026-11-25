@@ -104,6 +104,8 @@ export interface BridgeEntry {
   summary?: string
 }
 
+export type VoiceStatus = 'ready' | 'loading' | 'unreachable' | 'error' | 'not_configured'
+
 export interface Config {
   base_url: string
   port: number
@@ -111,6 +113,10 @@ export interface Config {
   terminal: boolean
   /** The terminal's voice button is on (owner only); absent from older servers. */
   voice?: boolean
+  /** Why voice is on or off (owner only, server run with --voice); absent otherwise. */
+  voice_status?: VoiceStatus
+  /** The transcribe install guide, present when voice is not ready. */
+  voice_help?: string
   /** Must this client unlock the terminal first (remote owner); absent from older servers. */
   terminal_lock?: 'none' | 'required' | 'no_password'
   /** Which token this dashboard was opened with; absent from older servers. */

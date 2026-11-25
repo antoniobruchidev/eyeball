@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { VoiceStatus } from '../types'
 import { LockedError } from '../lib/terminalLock'
 import { UnlockPrompt } from './UnlockPrompt'
 import { formatElapsed, MAX_RECORDING_MS, sendVoice, VoiceError, voiceBlocker } from '../lib/voice'
@@ -172,6 +173,28 @@ export function VoiceButton({ sessionId, locked = false, onLockedClip, onUnlocke
           {phase.message}
         </span>
       )}
+    </>
+  )
+}
+
+const VOICE_OFF: Record<Exclude<VoiceStatus, 'ready'>, { text: string; link: string }> = {
+  not_configured: { text: 'Voice needs the transcribe service — ', link: 'set it up' },
+  unreachable: { text: 'transcribe is not running — ', link: 'install guide' },
+  loading: { text: 'transcribe is loading its model — ', link: 'install guide' },
+  error: { text: 'transcribe refused eyeball — run eyeball voice-setup — ', link: 'install guide' },
+}
+
+/** Voice is configured on the server but not usable: a disabled mic that says why. */
+export function VoiceOff({ status, help }: { status: Exclude<VoiceStatus, 'ready'>; help?: string }) {
+  const { text, link } = VOICE_OFF[status]
+  const message = text.replace(/ — $/, '')
+  return (
+    <>
+      <button className="terminal-tab terminal-mic" disabled title={message} aria-label="voice unavailable">🎤</button>
+      <span role="status" className="terminal-voice-status is-error">
+        {help ? text : message}
+        {help && <a href={help} target="_blank" rel="noopener noreferrer">{link}</a>}
+      </span>
     </>
   )
 }
