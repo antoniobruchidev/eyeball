@@ -34,3 +34,7 @@ First release. What Eyeball does today:
   files and services, full-screen shells with a key bar, and a Claude button
   that starts Claude or records a voice message to it. The terminal unlocks
   with Face ID or fingerprint plus the terminal password.
+
+### Changed
+
+- Voice input now uses the separate transcribe service, so several apps share one loaded speech model.

@@ -88,6 +88,26 @@ _TERMINAL_LOCKED_BODIES = {
     }),
 }
 
+# Where GET /api/config points the owner when voice is not ready.
+VOICE_HELP_URL = "https://github.com/antoniobruchidev/transcribe#readme"
+# transcribe decodes by the clip's extension, so the name follows the type
+# the recorder declared. Parameters (`;codecs=opus`) are dropped.
+_CLIP_NAMES = {
+    "audio/mp4": "clip.m4a",
+    "audio/webm": "clip.webm",
+    "audio/ogg": "clip.ogg",
+    "audio/wav": "clip.wav",
+}
+
+
+def _clip_name(content_type: str | None) -> tuple[str, str]:
+    """The (filename, content type) a clip is sent to transcribe with."""
+    media = (content_type or "").split(";", 1)[0].strip().lower()
+    if media in _CLIP_NAMES:
+        return _CLIP_NAMES[media], media
+    return "clip.bin", "application/octet-stream"
+
+
 # The revision of a file that is not there yet. A real hash can never equal
 # it, which is what makes creation safe: two tabs that both opened an empty
 # modal both hold this, so the second to save finds a hash where it expected
@@ -765,7 +785,8 @@ def create_app(
     bind_host: str | None = None,
     allowed_hosts: list[str] | None = None,
     host_guard: bool = False,
-    transcriber=None,
+    voice: bool = False,
+    voice_client=None,
     push_sender=None,
     tls_cert: str | None = None,
     keyring: remoteauth.Keyring | None = None,
@@ -894,9 +915,9 @@ def create_app(
             # brings these down — not uvicorn's shutdown, not the exit of
             # this process.
             await registry.close_all()
-        voice_worker = getattr(built.state, "transcriber", None)
-        if voice_worker is not None:
-            await voice_worker.aclose()
+        voice_client_ = getattr(built.state, "voice_client", None)
+        if voice_client_ is not None:
+            await voice_client_.aclose()
 
     app = FastAPI(title="Eyeball Tracker", lifespan=lifespan)
     # What the Host guard accepts, or None when no guard is installed. The
@@ -982,7 +1003,10 @@ def create_app(
         else None
     )
     # Voice types into a terminal session, so it exists only alongside one.
-    app.state.transcriber = transcriber if terminal else None
+    # `voice` is `serve --voice`; the client is absent when transcribe is not
+    # set up, and the route then says so. A client passed alone implies voice.
+    app.state.voice = bool(terminal and (voice or voice_client is not None))
+    app.state.voice_client = voice_client if app.state.voice else None
 
     # Anything with a `notify(kind)` that returns at once; tests pass a fake.
     if push_sender is None:
@@ -1182,7 +1206,7 @@ def create_app(
             conn.close()
 
     @app.get("/api/config")
-    def get_config(request: Request):
+    async def get_config(request: Request):
         """Where the servers actually are, not what the file prefers.
 
         The dashboard builds every preview URL from `preview_port`, so when a
@@ -1201,9 +1225,20 @@ def create_app(
         # capability to spawn shells must not be switchable by an HTTP
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
-        values["voice"] = app.state.transcriber is not None and remoteauth.may_use_voice(
-            remoteauth.role_of(request.scope)
-        )
+        values["voice"] = False
+        if (
+            app.state.voice
+            and not is_restricted(request)
+            and remoteauth.may_use_voice(remoteauth.role_of(request.scope))
+        ):
+            # Asked on every load: the re-probe in current_status() is how
+            # voice comes back once transcribe starts, without a restart.
+            client = app.state.voice_client
+            status = await client.current_status() if client is not None else "not_configured"
+            values["voice_status"] = status
+            values["voice"] = status == "ready"
+            if status != "ready":
+                values["voice_help"] = VOICE_HELP_URL
         values["role"] = remoteauth.role_of(request.scope)
         # Response-only, like `role`: identity and label for the phone.
         values["server_id"] = config.server_id(eyeball_dir)
@@ -2616,8 +2651,8 @@ def create_app(
             return reply
 
 
-        if app.state.transcriber is not None:
-            transcriber_ = app.state.transcriber
+        if app.state.voice:
+            voice_client_ = app.state.voice_client
 
             def _gone(session) -> bool:
                 return session is None or session.exit_status is not None or session.master_fd < 0
@@ -2647,6 +2682,14 @@ def create_app(
                 # allowlist.
                 if not remoteauth.may_use_voice(remoteauth.role_of(request.scope)):
                     raise PermissionDenied("voice input is for the owner only")
+                if voice_client_ is None:
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "detail": "voice needs the transcribe service; run eyeball voice-setup",
+                            "reason": "voice_unavailable",
+                        },
+                    )
                 if _gone(terminals.get(session_id)):
                     if terminals.get(session_id) is None:
                         raise NotFound(f"no terminal session {session_id!r}")
@@ -2673,13 +2716,18 @@ def create_app(
                 if unlock is not None:
                     lock.book.touch(unlock)  # an accepted clip is activity
                 try:
-                    text = await transcriber_.transcribe(bytes(audio))
+                    text = await voice_client_.transcribe(
+                        bytes(audio), *_clip_name(request.headers.get("content-type"))
+                    )
                 except voice_mod.TranscriptionError as exc:
-                    return JSONResponse(status_code=503, content={"detail": str(exc)})
+                    return JSONResponse(
+                        status_code=503,
+                        content={"detail": str(exc), "reason": "voice_unavailable"},
+                    )
                 text = voice_mod.clean_transcript(text)
                 if not text:
                     return {"text": "", "injected": False}
-                # Looked up again: Whisper took seconds, and the session may
+                # Looked up again: transcribing took seconds, and the session may
                 # have ended meanwhile. Keep the words in the reply so they are
                 # not lost.
                 session = terminals.get(session_id)
@@ -2698,7 +2746,7 @@ def create_app(
                 ):
                     raise TerminalLocked("locked")
                 # Claude may have been suspended, or have exited to the
-                # shell, while Whisper ran.
+                # shell, while transcribe ran.
                 if not _claude_in_front(session):
                     return JSONResponse(
                         status_code=409,

@@ -10,7 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 from eyeball import api, config, remoteauth, store, termlock
 from eyeball import terminal as terminal_mod
 from eyeball.devices import DeviceGate
-from voice_fakes import FakeTranscriber
+from voice_fakes import FakeTranscribeClient
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 OWNER_TOK = "owner-tok"
@@ -63,14 +63,14 @@ def pusher():
 
 
 @pytest.fixture
-def transcriber():
-    return FakeTranscriber(text="run the tests")
+def voice_client():
+    return FakeTranscribeClient(text="run the tests")
 
 
-def _build(eyeball_dir, lock, transcriber=None, pusher=None, **kw):
+def _build(eyeball_dir, lock, voice_client=None, pusher=None, **kw):
     app = api.create_app(
         eyeball_dir, terminal=True, terminal_lock=lock,
-        transcriber=transcriber or FakeTranscriber(),
+        voice=True, voice_client=voice_client or FakeTranscribeClient(),
         push_sender=pusher or FakePusher(), **kw,
     )
     app.state.terminals.argv = ["/bin/sh"]
@@ -78,9 +78,9 @@ def _build(eyeball_dir, lock, transcriber=None, pusher=None, **kw):
 
 
 @pytest.fixture
-def app(eyeball_dir, gate, lock, transcriber, pusher):
+def app(eyeball_dir, gate, lock, voice_client, pusher):
     return _build(
-        eyeball_dir, lock, transcriber, pusher,
+        eyeball_dir, lock, voice_client, pusher,
         remote_token=OWNER_TOK, tester_token=TESTER_TOK, devices=gate,
     )
 
@@ -227,7 +227,7 @@ def test_a_loopback_ticket_does_not_open_a_remote_socket(client, gate, admit):
             pass
 
 
-def test_voice_requires_unlock(client, gate, lock, transcriber, admit, monkeypatch):
+def test_voice_requires_unlock(client, gate, lock, voice_client, admit, monkeypatch):
     monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: "claude")
     owner, _ = admit(client, gate, OWNER_TOK)
     headers = _unlocked(client, owner)
@@ -238,7 +238,7 @@ def test_voice_requires_unlock(client, gate, lock, transcriber, admit, monkeypat
 
     r = client.post(url, content=b"audio", headers=owner)
     assert r.status_code == 403 and r.json() == LOCKED
-    assert written == [] and transcriber.clips == []
+    assert written == [] and voice_client.clips == []
 
     touched = []
     real_touch = lock.book.touch
@@ -250,7 +250,7 @@ def test_voice_requires_unlock(client, gate, lock, transcriber, admit, monkeypat
 
 
 def test_voice_revoked_while_transcribing_writes_nothing(
-    client, gate, lock, transcriber, admit, monkeypatch
+    client, gate, lock, voice_client, admit, monkeypatch
 ):
     monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: "claude")
     owner, _ = admit(client, gate, OWNER_TOK)
@@ -262,7 +262,7 @@ def test_voice_revoked_while_transcribing_writes_nothing(
     async def lock_it():
         lock.book.revoke(headers[api.UNLOCK_HEADER])
 
-    transcriber.during = lock_it
+    voice_client.during = lock_it
     r = client.post(f"/api/terminal/sessions/{session_id}/voice", content=b"a", headers=headers)
     assert r.status_code == 403 and r.json() == LOCKED
     assert written == []

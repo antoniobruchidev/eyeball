@@ -84,6 +84,24 @@ def test_unreachable_message_and_status():
     assert status == "unreachable"
 
 
+def test_connect_timeout_is_unreachable_like_the_probe():
+    def handler(request):
+        raise httpx.ConnectTimeout("slow", request=request)
+
+    msg, status = failure(handler)
+    assert msg == f"transcribe is not running at {URL}"
+    assert status == "unreachable"
+
+
+def test_read_timeout_is_too_long():
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    msg, status = failure(handler)
+    assert msg == "transcribe took too long"
+    assert status == "error"
+
+
 def test_401_is_error_not_unreachable():
     msg, status = failure(lambda r: err(401, "invalid_api_key"))
     assert msg == "transcribe refused eyeball's token; run eyeball voice-setup"

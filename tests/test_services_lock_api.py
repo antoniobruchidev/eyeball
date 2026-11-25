@@ -8,7 +8,7 @@ from eyeball import api, termlock
 from test_api_services import StubSupervisor
 from test_terminal_lock_api import (  # noqa: F401 - fixtures
     DASHBOARD, HOST, LOCKED, LOCKED_OUT, NO_PASSWORD, OWNER_TOK, TESTER_TOK,
-    FakePusher, _build, _unlock, _unlocked, gate, lock, transcriber, pusher,
+    FakePusher, _build, _unlock, _unlocked, gate, lock, voice_client, pusher,
 )
 from test_api_services import eyeball_dir  # noqa: F401 - services.json fixture
 
@@ -28,9 +28,9 @@ def stub():
 
 
 @pytest.fixture
-def app(eyeball_dir, gate, lock, transcriber, pusher, stub, env_file):
+def app(eyeball_dir, gate, lock, voice_client, pusher, stub, env_file):
     return _build(
-        eyeball_dir, lock, transcriber, pusher,
+        eyeball_dir, lock, voice_client, pusher,
         remote_token=OWNER_TOK, tester_token=TESTER_TOK, devices=gate, supervisor=stub,
     )
 

@@ -149,8 +149,9 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "add a record button to the terminal window: speech is "
-            "transcribed on this machine by the Python in config.json "
-            "\"voice\" and typed into the session (needs --terminal; owner only)"
+            "transcribed by the local transcribe service (set up with "
+            "`eyeball voice-setup`) and typed into the session (needs "
+            "--terminal; owner only)"
         ),
     )
     serve.add_argument(
@@ -461,28 +462,46 @@ def _probe_token_for(
     return token
 
 
-def _transcriber_for(eyeball_dir: Path):
-    """The voice transcriber, or a ValueError a human can act on.
+def _voice_settings_for(eyeball_dir: Path):
+    """Where `serve --voice` finds transcribe, or None when voice is off.
 
-    The worker is checked for existence here and not started: loading
-    Whisper takes tens of seconds and gigabytes, and is paid on the first
-    clip instead of on every serve.
+    Never fails serve's start: transcribe not set up means None (the
+    dashboard says how to set it up), and unreadable settings are printed
+    once and also mean None. Old in-process Whisper keys get one note.
     """
-    from . import voice
-
-    try:
-        settings = config.load_server(eyeball_dir)["voice"]
-    except ValidationError as exc:
-        raise ValueError(f"{exc} ({eyeball_dir}/config.json)") from None
-    argv = voice.worker_argv(settings)
-    python = argv[0]
-    if not (os.path.isfile(python) and os.access(python, os.X_OK)):
-        raise ValueError(
-            f"voice.python {python!r} is not an executable file; set "
-            f'"voice": {{"python": "/path/to/python-with-faster-whisper"}} '
-            f"in {eyeball_dir}/config.json"
+    legacy = config.legacy_voice_keys(eyeball_dir)
+    if legacy:
+        print(
+            f"note:                config.json voice keys {', '.join(legacy)} "
+            "are ignored now; voice uses the transcribe service"
         )
-    return voice.Transcriber(argv, eyeball_dir / "voice")
+    try:
+        return config.load_voice(eyeball_dir)
+    except ValidationError as exc:
+        print(f"voice is off: {exc}", file=sys.stderr)
+        return None
+
+
+def _voice_startup_line(settings) -> str:
+    """What serve prints about voice, after one health probe.
+
+    The probe runs on its own client: the server's client is used from the
+    server's event loop, and its connections must not belong to this one.
+    """
+    if settings is None:
+        return "voice:               off — transcribe is not set up; run eyeball voice-setup"
+    import asyncio
+
+    from .transcribe_client import TranscribeClient
+
+    async def probe_once() -> str:
+        client = TranscribeClient(settings.url, settings.token)
+        try:
+            return await client.probe()
+        finally:
+            await client.aclose()
+
+    return f"voice:               on — transcribe at {settings.url} ({asyncio.run(probe_once())})"
 
 
 def _serve_url_lines(tls: bool, shown_host: str, port: int, preview_port: int) -> list[str]:
@@ -610,7 +629,7 @@ def _uvicorn_config_kwargs(listener: Listener, tls: tuple[str, str] | None) -> d
     elif tls is not None:
         # The https listener serves the same app object and runs its
         # lifespan. A second run would close terminals and the voice
-        # worker twice, concurrently.
+        # client twice, concurrently.
         kwargs["lifespan"] = "off"
     return kwargs
 
@@ -893,13 +912,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         return 1
 
     eyeball_dir = config.require_dir(Path.cwd())
-    transcriber = None
-    if args.voice:
-        try:
-            transcriber = _transcriber_for(eyeball_dir)
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
+    voice_settings = _voice_settings_for(eyeball_dir) if args.voice else None
     try:
         tls = _tls_files(args, eyeball_dir)
         tls_address = _tls_address(args.host) if tls else None
@@ -968,6 +981,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
         keyring = remoteauth.Keyring(eyeball_dir, remote_token, tester_token, probe_token)
         devices = devices_mod.DeviceGate(config.db_path(eyeball_dir))
 
+    voice_client = None
+    if voice_settings is not None:
+        from .transcribe_client import TranscribeClient
+
+        voice_client = TranscribeClient(voice_settings.url, voice_settings.token)
     dashboard_app = api.create_app(
         eyeball_dir,
         live_ports=(port, preview_port),
@@ -976,7 +994,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         tester_token=tester_token,
         probe_token=probe_token,
         terminal=args.terminal,
-        transcriber=transcriber,
+        voice=args.voice,
+        voice_client=voice_client,
         # What the Host allowlist counts as ours; the guard is on for every
         # serve. See api._HostGuardMiddleware.
         bind_host=args.host,
@@ -1004,7 +1023,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # uvicorn's handle_exit reads a SIGINT that arrives while
         # should_exit is already set as a second Ctrl+C, and sets
         # force_exit — which skips the lifespan shutdown (the dashboard
-        # app's closes terminals and the voice worker) and logs a
+        # app's closes terminals and the voice client) and logs a
         # CancelledError traceback from it. That reading is right for a
         # human pressing Ctrl+C twice, but should_exit can also have been
         # set by run_all below, which asks every survivor to exit as soon
@@ -1099,8 +1118,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if not _is_loopback(args.host) and not allowed_hosts:
         print("note:                DNS names other than localhost and --host need --allowed-host "
               "(IP addresses always work)")
-    if transcriber is not None:
-        print("voice:               on — Whisper loads on the first clip (can take a minute on CPU)")
+    if args.voice:
+        print(_voice_startup_line(voice_settings))
 
     # Launch happens inside run_all, once the server tasks are created:
     # uvicorn's own bind is faster than Chromium's startup, so the app-mode
@@ -1314,9 +1333,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
                     "closed; check for stray shells.",
                     file=sys.stderr,
                 )
-        voice_worker = getattr(dashboard_app.state, "transcriber", None)
-        if voice_worker is not None:
-            voice_worker.kill_now()
         if window is not None:
             window.close()
         # adopt() re-verifies every recorded pid, so this reports what is

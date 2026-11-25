@@ -48,6 +48,11 @@ class TranscribeClient:
                 files={"file": (filename, audio, content_type)},
                 data={"response_format": "json"},
             )
+        except httpx.ConnectTimeout:
+            # Nothing answered at all: the same "not running" a probe reports.
+            raise self._fail(
+                "unreachable", f"transcribe is not running at {self.url}"
+            ) from None
         except httpx.TimeoutException:
             raise self._fail("error", "transcribe took too long") from None
         except httpx.HTTPError:

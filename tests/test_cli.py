@@ -1290,36 +1290,46 @@ def test_voice_needs_the_terminal(tmp_path, monkeypatch, capsys):
     assert "--voice needs --terminal" in capsys.readouterr().err
 
 
-def test_transcriber_for_uses_the_configured_python(tmp_path):
+def test_voice_settings_for_uses_load_voice(tmp_path, capsys):
     d = _repo(tmp_path)
-    python = tmp_path / "python"
-    python.write_text("#!/bin/sh\n")
-    python.chmod(0o755)
-    (d / "config.json").write_text(json.dumps({"voice": {"python": str(python), "language": "it"}}))
-    transcriber = cli._transcriber_for(d)
-    assert transcriber.argv[0] == str(python)
-    assert transcriber.argv[-2:] == ["--language", "it"]
-    assert transcriber.scratch_dir == d / "voice"
+    (d / "config.json").write_text(json.dumps(
+        {"voice": {"url": "http://127.0.0.1:7999/", "token": "tok-123"}}))
+    settings = cli._voice_settings_for(d)
+    assert (settings.url, settings.token) == ("http://127.0.0.1:7999", "tok-123")
+    out = capsys.readouterr()
+    assert "tok-123" not in out.out + out.err
 
 
-@pytest.mark.parametrize("python", ["/nonexistent/python", "NOT_EXECUTABLE"])
-def test_transcriber_for_refuses_a_python_it_cannot_run(tmp_path, python):
+def test_voice_settings_for_is_none_when_not_set_up(tmp_path, capsys):
     d = _repo(tmp_path)
-    if python == "NOT_EXECUTABLE":
-        target = tmp_path / "python"
-        target.write_text("")
-        target.chmod(0o644)
-        python = str(target)
-    (d / "config.json").write_text(json.dumps({"voice": {"python": python}}))
-    with pytest.raises(ValueError, match="voice.python"):
-        cli._transcriber_for(d)
+    assert cli._voice_settings_for(d) is None
+    out = capsys.readouterr()
+    assert out.out == "" and out.err == ""
 
 
-def test_transcriber_for_reports_a_malformed_voice_block(tmp_path):
+def test_voice_settings_for_reports_a_malformed_voice_block_and_goes_on(tmp_path, capsys):
     d = _repo(tmp_path)
     (d / "config.json").write_text(json.dumps({"voice": "nope"}))
-    with pytest.raises(ValueError, match="voice"):
-        cli._transcriber_for(d)
+    assert cli._voice_settings_for(d) is None
+    err = capsys.readouterr().err
+    assert err.count('"voice" in config.json must be an object') == 1
+
+
+def test_voice_startup_line_off_when_not_set_up():
+    assert cli._voice_startup_line(None) == (
+        "voice:               off — transcribe is not set up; run eyeball voice-setup"
+    )
+
+
+def test_voice_startup_line_names_the_url_and_status(monkeypatch):
+    from eyeball import transcribe_client
+
+    async def fake_probe(self):
+        return "loading"
+
+    monkeypatch.setattr(transcribe_client.TranscribeClient, "probe", fake_probe)
+    line = cli._voice_startup_line(config.VoiceSettings("http://127.0.0.1:7390", "tok-123"))
+    assert line == "voice:               on — transcribe at http://127.0.0.1:7390 (loading)"
 
 
 class _StopServe(Exception):
@@ -1351,6 +1361,23 @@ def _serve_captured(tmp_path, monkeypatch, *extra):
     with pytest.raises(_StopServe):
         cli.main(_serve_args(*extra))
     return seen
+
+
+def test_serve_starts_with_legacy_voice_block(tmp_path, monkeypatch, capsys):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({"voice": {
+        "python": "/nonexistent/python", "model": "M", "device": "cpu",
+        "compute_type": "int8", "language": "it",
+    }}))
+    seen = _serve_captured(tmp_path, monkeypatch, "--terminal", "--voice")
+    assert seen["dashboard"]["voice"] is True
+    assert seen["dashboard"]["voice_client"] is None  # no transcribe.json either
+    out = capsys.readouterr().out
+    note = ("config.json voice keys python, model, device, compute_type, language "
+            "are ignored now; voice uses the transcribe service")
+    assert out.count(note) == 1
+    assert [line.split()[0] for line in out.splitlines() if note in line] == ["note:"]
 
 
 def test_serve_passes_device_gate(tmp_path, monkeypatch):

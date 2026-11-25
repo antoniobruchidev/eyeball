@@ -25,24 +25,12 @@ DEFAULTS = {
 }
 
 # Settings `eyeball serve` reads at startup and the dashboard never writes:
-# `voice.python` names a program the server runs and `tls_*` name key files
-# it reads, so an HTTP request must not be able to change them. They live
-# in the same config.json but outside DEFAULTS, which is what keeps them
-# out of load() (and so out of GET /api/config) and out of save()'s
+# `voice` holds the transcribe service's address and token, and `tls_*` name
+# key files serve reads, so an HTTP request must not be able to change them.
+# They live in the same config.json but outside DEFAULTS, which is what keeps
+# them out of load() (and so out of GET /api/config) and out of save()'s
 # accepted keys.
 SERVER_KEYS = ("voice", "tls_cert", "tls_key")
-VOICE_DEFAULTS = {
-    "python": "~/.pyenv/versions/backend/bin/python",
-    "model": "Systran/faster-whisper-large-v3",
-    "device": "cpu",
-    "compute_type": "int8",
-    "language": None,
-    # Detect the language; anything but `expect_language` is transcribed
-    # again forced to `fallback_language`. Both or neither. `language` wins.
-    "expect_language": None,
-    "fallback_language": None,
-}
-_OPTIONAL_VOICE = ("language", "expect_language", "fallback_language")
 
 
 def find_dir(start: Path) -> Path | None:
@@ -112,32 +100,18 @@ def project_name(eyeball_dir: Path) -> str:
 
 
 def load_server(eyeball_dir: Path) -> dict:
-    """The server-only settings (see SERVER_KEYS), with voice defaults filled in.
+    """The TLS files named in config.json (voice settings: see load_voice).
 
     Unlike load(), a wrong type here is an error rather than a silent
     default: these are read once at serve startup, where a clean message is
-    better than a voice button that runs the wrong program.
+    better than a server that quietly drops https.
     """
     stored = _stored(eyeball_dir)
-    raw_voice = stored.get("voice", {})
-    if not isinstance(raw_voice, dict):
-        raise ValidationError('"voice" in config.json must be an object')
-    voice = dict(VOICE_DEFAULTS)
-    voice.update({k: v for k, v in raw_voice.items() if k in VOICE_DEFAULTS})
-    for key, value in voice.items():
-        if key in _OPTIONAL_VOICE and value is None:
-            continue
-        if not isinstance(value, str) or not value.strip():
-            raise ValidationError(f'"voice.{key}" in config.json must be non-empty text')
-    if (voice["expect_language"] is None) != (voice["fallback_language"] is None):
-        raise ValidationError(
-            '"voice.expect_language" and "voice.fallback_language" in config.json go together'
-        )
     for key in ("tls_cert", "tls_key"):
         value = stored.get(key)
         if value is not None and not isinstance(value, str):
             raise ValidationError(f'"{key}" in config.json must be a file path')
-    return {"voice": voice, "tls_cert": stored.get("tls_cert"), "tls_key": stored.get("tls_key")}
+    return {"tls_cert": stored.get("tls_cert"), "tls_key": stored.get("tls_key")}
 
 
 DEFAULT_VOICE_URL = "http://127.0.0.1:7390"

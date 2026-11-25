@@ -125,38 +125,29 @@ def _write(tmp_path, values):
 
 def test_load_server_defaults(tmp_path):
     server = config.load_server(tmp_path)
-    assert server["voice"] == config.VOICE_DEFAULTS
-    assert server["tls_cert"] is None and server["tls_key"] is None
+    assert server == {"tls_cert": None, "tls_key": None}
 
 
-def test_load_server_merges_a_partial_voice_block(tmp_path):
-    _write(tmp_path, {"voice": {"device": "cuda", "bogus": 1}, "tls_cert": "/c.crt", "tls_key": "/c.key"})
+def test_load_server_reads_tls_and_ignores_voice(tmp_path):
+    _write(tmp_path, {"voice": "python", "tls_cert": "/c.crt", "tls_key": "/c.key"})
     server = config.load_server(tmp_path)
-    assert server["voice"]["device"] == "cuda"
-    assert server["voice"]["model"] == "Systran/faster-whisper-large-v3"
-    assert "bogus" not in server["voice"]
-    assert (server["tls_cert"], server["tls_key"]) == ("/c.crt", "/c.key")
+    assert server == {"tls_cert": "/c.crt", "tls_key": "/c.key"}
 
 
 @pytest.mark.parametrize("stored", [
     {"voice": {"python": 3}},
-    {"voice": {"language": 5}},
     {"voice": {"expect_language": "it"}},
-    {"voice": {"fallback_language": "en"}},
-    {"voice": {"expect_language": "", "fallback_language": "en"}},
     {"voice": "python"},
-    {"tls_cert": 1},
 ])
-def test_load_server_refuses_wrong_types(tmp_path, stored):
+def test_load_server_never_refuses_old_voice_keys(tmp_path, stored):
     _write(tmp_path, stored)
+    assert config.load_server(tmp_path) == {"tls_cert": None, "tls_key": None}
+
+
+def test_load_server_refuses_a_wrong_tls_type(tmp_path):
+    _write(tmp_path, {"tls_cert": 1})
     with pytest.raises(ValidationError):
         config.load_server(tmp_path)
-
-
-def test_load_server_accepts_the_language_rule(tmp_path):
-    _write(tmp_path, {"voice": {"expect_language": "it", "fallback_language": "en"}})
-    voice = config.load_server(tmp_path)["voice"]
-    assert (voice["expect_language"], voice["fallback_language"]) == ("it", "en")
 
 
 def test_load_never_exposes_server_keys(tmp_path):
