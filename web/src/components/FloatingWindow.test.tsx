@@ -89,3 +89,32 @@ describe('FloatingWindow when a drag is interrupted', () => {
     expect(p.onRect).not.toHaveBeenCalled()
   })
 })
+
+describe('FloatingWindow when its content throws', () => {
+  function Bomb({ armed }: { armed: { current: boolean } }): never | string {
+    if (armed.current) throw new Error('e.split is not a function')
+    return 'recovered'
+  }
+
+  it('keeps the window, says what broke, and tries again on request', () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const armed = { current: true }
+    const p = props()
+    render(
+      <>
+        <FloatingWindow {...p}><Bomb armed={armed} /></FloatingWindow>
+        <FloatingWindow {...props({ title: 'Room' })}>still here</FloatingWindow>
+      </>,
+    )
+    expect(screen.getByText('still here')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('e.split is not a function')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Queue' }))
+    expect(p.onClose).toHaveBeenCalledOnce()
+
+    armed.current = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(screen.getByText('recovered')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    quiet.mockRestore()
+  })
+})

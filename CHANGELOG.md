@@ -39,3 +39,5 @@ First release. What Eyeball does today:
 
 - Opening a file that contains a word like `constructor` or `toString` in the
   file viewer no longer blanks the whole dashboard.
+- An error inside one window now shows a message in that window with a Try
+  again button, instead of blanking the whole dashboard.
