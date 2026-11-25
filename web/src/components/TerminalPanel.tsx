@@ -18,12 +18,13 @@ const PHONE_WIDTH = 700
 // revoked); it is neither the 1013 slow-viewer drop nor a finished shell.
 const LOCKED_CLOSE_CODE = 4002
 
-export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp, terminalLock = 'none', refreshTick, onActiveChange }: {
+export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange }: {
   fontSize: number
   voice?: boolean
-  /** `/api/config.voice_status`/`voice_help`: when voice is off, the mic says why. */
+  /** `/api/config.voice_status`/`voice_help`/`voice_reason`: when voice is off, the mic says why. */
   voiceStatus?: VoiceStatus
   voiceHelp?: string
+  voiceReason?: string
   /** `/api/config.terminal_lock`: whether this client must unlock first. */
   terminalLock?: 'none' | 'required' | 'no_password'
   /** Bumped by the app whenever the server says a tab or a handoff changed;
@@ -443,7 +444,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
           <VoiceButton sessionId={activeId} locked={!unlocked} onLockedClip={setVoiceWaiting} onUnlocked={afterUnlock} />
         )}
         {!voice && voiceStatus && voiceStatus !== 'ready' && !activeFinished && (
-          <VoiceOff status={voiceStatus} help={voiceHelp} />
+          <VoiceOff status={voiceStatus} help={voiceHelp} reason={voiceReason} />
         )}
       </div>
       {error && <p className="terminal-error">{error}</p>}

@@ -590,6 +590,7 @@ export default function App() {
           <TerminalPanel
             fontSize={Math.round(13 * scale)} voice={config?.voice === true}
             voiceStatus={config?.voice_status} voiceHelp={config?.voice_help}
+            voiceReason={config?.voice_reason}
             terminalLock={config?.terminal_lock}
             refreshTick={terminalTick}
           />

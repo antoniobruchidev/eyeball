@@ -181,19 +181,29 @@ const VOICE_OFF: Record<Exclude<VoiceStatus, 'ready'>, { text: string; link: str
   not_configured: { text: 'Voice needs the transcribe service — ', link: 'set it up' },
   unreachable: { text: 'transcribe is not running — ', link: 'install guide' },
   loading: { text: 'transcribe is loading its model — ', link: 'install guide' },
-  error: { text: 'transcribe refused eyeball — run eyeball voice-setup — ', link: 'install guide' },
+  // `error` has several causes; the server's `voice_reason` names the real one.
+  error: { text: "transcribe reports a problem — see eyeball's log or run eyeball voice-setup — ", link: 'install guide' },
 }
 
-/** Voice is configured on the server but not usable: a disabled mic that says why. */
-export function VoiceOff({ status, help }: { status: Exclude<VoiceStatus, 'ready'>; help?: string }) {
-  const { text, link } = VOICE_OFF[status]
+/** Voice is configured on the server but not usable: a disabled mic that says why.
+ * `reason` is the server's `voice_reason`, sent with `error`. */
+export function VoiceOff({ status, help, reason }: {
+  status: Exclude<VoiceStatus, 'ready'>
+  help?: string
+  reason?: string
+}) {
+  // A status this build does not know is shown as an error, never a crash.
+  const known = Object.prototype.hasOwnProperty.call(VOICE_OFF, status)
+  const entry = VOICE_OFF[known ? status : 'error']
+  const isError = !known || status === 'error'
+  const text = isError && reason ? `${reason} — ` : entry.text
   const message = text.replace(/ — $/, '')
   return (
     <>
       <button className="terminal-tab terminal-mic" disabled title={message} aria-label="voice unavailable">🎤</button>
       <span role="status" className="terminal-voice-status is-error">
         {help ? text : message}
-        {help && <a href={help} target="_blank" rel="noopener noreferrer">{link}</a>}
+        {help && <a href={help} target="_blank" rel="noopener noreferrer">{entry.link}</a>}
       </span>
     </>
   )

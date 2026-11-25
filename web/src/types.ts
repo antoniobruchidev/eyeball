@@ -117,6 +117,8 @@ export interface Config {
   voice_status?: VoiceStatus
   /** The transcribe install guide, present when voice is not ready. */
   voice_help?: string
+  /** Why voice_status is `error` (owner only), when the server knows. */
+  voice_reason?: string
   /** Must this client unlock the terminal first (remote owner); absent from older servers. */
   terminal_lock?: 'none' | 'required' | 'no_password'
   /** Which token this dashboard was opened with; absent from older servers. */

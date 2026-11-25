@@ -1,8 +1,8 @@
 import { isLockedResponse, lock, LockedError, unlockHeaders } from './terminalLock'
 
 /** Talking to Claude instead of typing on a phone: the clip goes to the
- * server, which transcribes it with Whisper on the machine and pastes the
- * text into the terminal session (see the voice-input spec). */
+ * server, which has the local transcribe service turn it into text and
+ * pastes that into the terminal session (see docs/voice-input.md). */
 
 export const MAX_RECORDING_MS = 5 * 60 * 1000
 

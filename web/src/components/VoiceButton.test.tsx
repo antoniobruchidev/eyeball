@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { VoiceButton, VoiceOff } from './VoiceButton'
 import * as lockLib from '../lib/terminalLock'
@@ -157,7 +157,7 @@ describe('VoiceOff', () => {
     ['not_configured', 'Voice needs the transcribe service — set it up'],
     ['unreachable', 'transcribe is not running'],
     ['loading', 'transcribe is loading its model'],
-    ['error', 'transcribe refused eyeball — run eyeball voice-setup'],
+    ['error', "transcribe reports a problem — see eyeball's log or run eyeball voice-setup"],
   ] as const
   for (const [status, label] of cases) {
     it(`says why for ${status}`, () => {
@@ -179,5 +179,25 @@ describe('VoiceOff', () => {
   it('shows no link without a help url', () => {
     render(<VoiceOff status="unreachable" />)
     expect(screen.queryByRole('link')).toBeNull()
+  })
+  it("shows the server's reason for an error", () => {
+    const reason = "transcribe refused eyeball's token; run eyeball voice-setup"
+    render(<VoiceOff status="error" help={help} reason={reason} />)
+    const mic = screen.getByRole('button', { name: 'voice unavailable' }) as HTMLButtonElement
+    expect(mic.title).toBe(reason)
+    expect(screen.getByRole('status').textContent).toBe(`${reason} — install guide`)
+  })
+  it('ignores a reason for a status that has its own wording', () => {
+    render(<VoiceOff status="loading" reason="something else" />)
+    expect(screen.getByRole('status').textContent).toBe('transcribe is loading its model')
+  })
+  it('treats an unknown status as an error instead of throwing', () => {
+    const status = 'something_new' as unknown as 'error'
+    render(<VoiceOff status={status} help={help} />)
+    expect(screen.getByRole('status').textContent)
+      .toBe("transcribe reports a problem — see eyeball's log or run eyeball voice-setup — install guide")
+    cleanup()
+    render(<VoiceOff status={status} reason="transcribe could not load its model; see transcribe's log" />)
+    expect(screen.getByRole('status').textContent).toBe("transcribe could not load its model; see transcribe's log")
   })
 })
