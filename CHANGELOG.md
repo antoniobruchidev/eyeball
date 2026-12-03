@@ -43,3 +43,5 @@ First release. What Eyeball does today:
   transcribe install guide.
 - On the phone, the Claude button says why voice is off: transcribe missing,
   not running, still loading, or reporting a problem such as a refused token.
+- An error inside one window shows a message in that window with a Try
+  again button; the rest of the dashboard keeps working.

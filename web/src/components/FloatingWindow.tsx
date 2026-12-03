@@ -1,6 +1,7 @@
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { EDGES, clampRect, dragRect } from '../lib/windows'
 import type { Bounds, Edge, Rect } from '../lib/windows'
+import { CrashBoundary } from './CrashBoundary'
 
 interface Props {
   title: string
@@ -75,7 +76,7 @@ export function FloatingWindow({
       </header>
       <div className="window-body">
         <div className="window-content" style={zoom === undefined ? undefined : { zoom }}>
-          {children}
+          <CrashBoundary what={title}>{children}</CrashBoundary>
         </div>
       </div>
       {EDGES.map(edge => (

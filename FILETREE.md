@@ -400,8 +400,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## web/src/
 
 - `App.tsx` — Root dashboard component; loads tasks and config, wires live updates, verdict and archive actions, the handoff watch and the floating window layout. <!--hash:ea3e4aea-->
-- `main.tsx` — Browser entry point; mounts the root App component into the page's root element. <!--hash:2a6ca91f-->
-- `styles.css` — Global dashboard stylesheet: dark theme tokens, header, task rail, verdict buttons, previews, services, and flash confirmations. <!--hash:34773e5c-->
+- `main.tsx` — Browser entry point; mounts the root App component into the page's root element inside a crash boundary. <!--hash:7cfe33c8-->
+- `styles.css` — Global dashboard stylesheet: dark theme tokens, header, task rail, verdict buttons, previews, services, and flash confirmations. <!--hash:f76a92b5-->
 - `test-setup.ts` — Vitest setup that unmounts Testing Library DOM after each test to prevent leaks between tests. <!--hash:52cfc11b-->
 - `types.ts` — Shared TypeScript types mirroring the server API: tasks, screenings, config (with the voice status, reason and help link), services, devices, room, and commands. <!--hash:028529c1-->
 
@@ -415,6 +415,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `CheckPane.tsx` — Right-hand column of the Queue window showing one check with its screening report, page frame and verdict panel. <!--hash:2b492fff-->
 - `ConnectPhone.test.tsx` — Tests the Connect phone dialog: host prefill, QR regeneration when the host changes, and error display instead of a QR. <!--hash:cab0c81f-->
 - `ConnectPhone.tsx` — Dialog showing a QR code and connection details so a phone can join the dashboard; the host field can be edited. <!--hash:0eb263f6-->
+- `CrashBoundary.tsx` — Error boundary that shows a render error and a Try again button in place of the content it wraps. <!--hash:efbf0097-->
 - `DevicePrompts.test.tsx` — Tests the waiting-device prompts: wording, allowing under an edited name, denying, and rendering nothing when none wait. <!--hash:bc8ab7c9-->
 - `DevicePrompts.tsx` — Top-right overlay asking the owner to allow or deny each device that is waiting to join with a token. <!--hash:4ebc6722-->
 - `DevicesPanel.test.tsx` — Tests the Devices window: device table rows, forget action, token rotation confirmation, and the new-token display. <!--hash:5458944c-->
@@ -430,8 +431,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `FilesPanel.tsx` — Panel showing the repo's tracked files as a tree with type dots, summaries and stale marks. <!--hash:3ee8fb04-->
 - `FlashToast.test.tsx` — Tests the header toast after a verdict or archive: verdict class, live-region announcement, and archive wording without a zone line. <!--hash:edd982ab-->
 - `FlashToast.tsx` — Header toast confirming the latest verdict or archive, announced to screen readers and never blocking clicks underneath. <!--hash:9f95b1e8-->
-- `FloatingWindow.test.tsx` — Tests the draggable floating window: placement, zoom, collapse, focus, clamped dragging, hidden-but-mounted state, and gesture cancellation. <!--hash:e358c9a7-->
-- `FloatingWindow.tsx` — Draggable and resizable window frame with title bar, collapse button and edge handles, used for each dashboard panel. <!--hash:788bd018-->
+- `FloatingWindow.test.tsx` — Tests the draggable floating window: placement, zoom, collapse, focus, clamped dragging, hidden-but-mounted state, and gesture cancellation, and an error staying inside the window. <!--hash:6ccc0709-->
+- `FloatingWindow.tsx` — Draggable and resizable window frame with title bar, collapse button and edge handles, used for each dashboard panel; its content sits in a crash boundary so an error stays inside the window. <!--hash:0c79d037-->
 - `HeaderDocs.test.tsx` — Tests the header docs buttons: which docs appear, scope naming across repos, the sandboxed viewer, and focus restore on close. <!--hash:9690b019-->
 - `HeaderDocs.tsx` — Header buttons opening the agent's CLAUDE.md contract and memory index; individual memory files are deliberately left out. <!--hash:3d5c5380-->
 - `Markdown.test.tsx` — Tests agent markdown rendering: lists, bold, code, safe external links, and that raw HTML never reaches the page. <!--hash:cdce9ac1-->
@@ -483,8 +484,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `flash.ts` — Builds the confirmation shown after a verdict, naming the task and the zone it moved to with a non-colour mark. <!--hash:f0d0035d-->
 - `groups.test.ts` — Tests queue grouping by tier and who-group, including duty and role labels and their ordering. <!--hash:8cd2da52-->
 - `groups.ts` — Groups the task queue by tier and who-group using the repo's declared tiers, roles or duties, and builds route chips. <!--hash:9b00a95c-->
-- `highlight.test.ts` — Tests web source highlighting: token text, plain lines and spans crossing newlines. <!--hash:8257ae62-->
-- `highlight.ts` — Turns source text into coloured tokens for the web file viewer using highlight.js; mirrors the mobile version. <!--hash:cd24fdb5-->
+- `highlight.test.ts` — Tests web source highlighting: token text, plain lines and spans crossing newlines, and words like `constructor` staying plain text. <!--hash:6e46178a-->
+- `highlight.ts` — Turns source text into coloured tokens for the web file viewer using highlight.js; mirrors the mobile version. <!--hash:82f9f7d1-->
 - `hotkeys.test.ts` — Tests the check that keeps single-key dashboard shortcuts from firing while the user is typing. <!--hash:3d0042b1-->
 - `hotkeys.ts` — Decides whether a keystroke targets a form field or the terminal panel, so shortcuts stay out of the way. <!--hash:40d12f10-->
 - `markdown.test.ts` — Tests the instruction-markdown parser: lists, quotes, safe links, images as alt text, and raw HTML kept as text. <!--hash:f800c266-->
