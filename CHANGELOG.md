@@ -28,6 +28,8 @@ First release. What Eyeball does today:
   device approval, and a shared room chat.
 - A terminal in the dashboard, behind its own terminal password, and
   interactive commands that Claude hands to a dashboard tab.
+- Text you select in a program that copies to the clipboard itself, such as
+  Claude Code in fullscreen mode, lands on your computer's clipboard.
 - Voice input to Claude, through the separate transcribe service so several
   apps share one loaded speech model, and spoken replies.
 - A phone and tablet app (iOS and Android, version 1.0.0): a card per server,

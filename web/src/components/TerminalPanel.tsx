@@ -1,3 +1,4 @@
+import { attachOsc52Copy } from '../lib/osc52'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
@@ -233,6 +234,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
+    attachOsc52Copy(term)
     term.open(hostRef.current)
     fit.fit()
     // A finished tab is a record, not a shell: typing into it would reach

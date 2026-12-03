@@ -455,9 +455,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TaskFiles.tsx` — Web list of the files behind a check, declared and undeclared, for the owner only. <!--hash:f5e6e7a1-->
 - `TaskPane.test.tsx` — Tests the dev-server task pane: no iframe, a real new-tab link to the page under review, and the files the agent named. <!--hash:755b5a59-->
 - `TaskPane.tsx` — Dev-server task pane with an Open link to the page under review plus commit and file details, framing nothing. <!--hash:057d6f3b-->
-- `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:72075c3f-->
-- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input and the reason when voice is off. <!--hash:a8da758d-->
-- `TerminalPanelVoice.test.tsx` — Tests the terminal panel voice button: recording, and the refusal shown when Claude is not the program in front. <!--hash:17e0af75-->
+- `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:083aa7b6-->
+- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input, the reason when voice is off, and copy from programs that use OSC 52. <!--hash:dbc9acfc-->
+- `TerminalPanelVoice.test.tsx` — Tests the terminal panel voice button: recording, and the refusal shown when Claude is not the program in front. <!--hash:f931e379-->
 - `UnlockPrompt.test.tsx` — Tests the dashboard unlock prompt: submitting the password, error and lockout messages. <!--hash:2fecc7fb-->
 - `UnlockPrompt.tsx` — Password prompt the dashboard shows inside locked remote windows such as the terminal, Connect phone and Devices. <!--hash:4a7855ac-->
 - `VerdictPanel.test.tsx` — Tests the verdict panel: pass and fail note labels, verdict callbacks, and the handle that focuses the note box. <!--hash:6362091c-->
@@ -489,6 +489,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `hotkeys.ts` — Decides whether a keystroke targets a form field or the terminal panel, so shortcuts stay out of the way. <!--hash:40d12f10-->
 - `markdown.test.ts` — Tests the instruction-markdown parser: lists, quotes, safe links, images as alt text, and raw HTML kept as text. <!--hash:f800c266-->
 - `markdown.ts` — Parses task instructions into plain data for rendering; raw HTML stays text and only http(s) links survive. <!--hash:6c2af730-->
+- `osc52.test.ts` — Tests OSC 52 copy: UTF-8 decoding, any selection target, read requests never answered, malformed and oversized payloads ignored. <!--hash:9906f62b-->
+- `osc52.ts` — Copies what a terminal program sends with OSC 52 (Claude Code's fullscreen selection) to the browser clipboard; write only, never reads it. <!--hash:a218f6d6-->
 - `pages.test.ts` — Tests task display order, note labels, and where the selection moves after a verdict. <!--hash:4b6754d7-->
 - `pages.ts` — Computes the keyboard walk order, the next selection after a verdict, and the label for a task's note. <!--hash:5b65eb19-->
 - `phoneLink.test.ts` — Tests the eyeball:// deep-link builder that encodes host, port, token and optional pairing code. <!--hash:bdc1f45d-->

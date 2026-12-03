@@ -21,6 +21,7 @@ vi.mock('@xterm/xterm', () => ({
     cols = 80
     rows = 24
     loadAddon() {}
+    parser = { registerOscHandler() { return { dispose() {} } } }
     open() {}
     write(chunk: unknown) { if (typeof chunk === 'string') xterm.written.push(chunk) }
     reset() {}
