@@ -1442,3 +1442,40 @@ def test_an_exited_shell_is_not_at_prompt(tmp_path):
             await registry.close_all()
 
     run(go())
+
+
+def test_strip_clipboard_writes_drops_osc52_only():
+    bel = b"\x1b]52;c;aGVsbG8=\x07"
+    st = b"\x1b]52;p;d29ybGQ=\x1b\\"
+    title = b"\x1b]0;my title\x07"
+    data = b"before " + bel + b"middle " + st + title + b" after"
+    assert terminal.strip_clipboard_writes(data) == b"before middle " + title + b" after"
+
+
+def test_strip_clipboard_writes_keeps_an_unfinished_one():
+    # Cut off at the end of the buffer: the rest arrives live, and that
+    # copy is a real one, so the start must still reach the viewer.
+    data = b"text \x1b]52;c;aGVs"
+    assert terminal.strip_clipboard_writes(data) == data
+
+
+def test_replay_does_not_repeat_a_clipboard_write(tmp_path):
+    async def go():
+        # A copy happened once, live. Replaying it to a viewer who switches
+        # back to this tab would overwrite whatever they copied since.
+        session = terminal.start_session(
+            "abc123",
+            ["/bin/sh", "-c", r"printf 'copied\033]52;c;aGVsbG8=\007-done\n'; sleep 5"],
+            cwd=tmp_path, log_path=tmp_path / "t.log", cols=80, rows=24,
+        )
+        try:
+            await read_until(session, b"-done")
+            latecomer = session.attach(80, 24)
+            replayed = await asyncio.wait_for(latecomer.queue.get(), 5)
+            session.detach(latecomer)
+            assert b"copied-done" in replayed
+            assert b"\x1b]52;" not in replayed
+        finally:
+            await session.close()
+
+    run(go())

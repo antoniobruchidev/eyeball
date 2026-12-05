@@ -284,7 +284,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `speechlang.py` — Offline per-sentence language detection for spoken replies using stopword scoring, with short or unclear sentences taking the reply's dominant language. <!--hash:3a16b027-->
 - `store.py` — SQLite store and migrations for eyeball tasks, verdicts, screenings and statuses; the only module touching sqlite3. <!--hash:474ed763-->
 - `supervisor.py` — Starts, stops, probes and logs declared services, tracks owned processes across restarts, and autostarts flagged services when serve starts. <!--hash:bc69ed68-->
-- `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction. <!--hash:2f24d7ef-->
+- `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction, and a reattach replay without past clipboard writes. <!--hash:21c3fb47-->
 - `termlock.py` — Terminal lock core: scrypt password file, in-memory unlock tokens with idle expiry, and the shared failure ledger for per-device and global lockouts. <!--hash:b9d926b7-->
 - `transcribe_client.py` — Client for the local transcribe service: sends a clip from memory without proxies, probes its health and whether eyeball's token is accepted, and maps failures to the voice statuses with a reason. <!--hash:cdb48d16-->
 - `voice.py` — Voice input helpers: the clip size cap, transcript cleaning, the bracketed-paste bytes and the transcription error type. <!--hash:cd908ab7-->
@@ -374,7 +374,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_store_verdict.py` — Tests verdict permissions: agents cannot pass or fail tasks, while human verdicts set status, resolution time, and notes. <!--hash:5308453f-->
 - `test_store_verdict_by.py` — Tests the verdict_by field: human and tester verdicts are recorded, other actors refused, reopening clears it. <!--hash:27b25c8c-->
 - `test_supervisor.py` — Tests the service supervisor: starting multi-step services, tracking step processes, and managing their lifecycle. <!--hash:d27b8e1d-->
-- `test_terminal.py` — Tests the terminal session layer: PTY reads and writes, client eviction, the ten-session cap, kept sessions and eviction. <!--hash:b5a8a08f-->
+- `test_terminal.py` — Tests the terminal session layer: PTY reads and writes, client eviction, the ten-session cap, kept sessions and eviction, and a replay that does not repeat a clipboard write. <!--hash:2b527141-->
 - `test_terminal_api.py` — Tests the terminal HTTP and WebSocket API against a real shell, including host guarding and session input and output. <!--hash:695ea0fb-->
 - `test_terminal_lock_api.py` — Tests the terminal lock over HTTP: every gated route for remote callers, loopback exemption, lockouts and revocation. <!--hash:dc28b924-->
 - `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:a7b2700c-->
