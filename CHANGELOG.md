@@ -9,6 +9,11 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching back to a Claude tab no longer replaces what you just copied in
+  another shell with an old selection from Claude.
+
 ## [0.1.0] - 2026-12-06
 
 First release, paired with the phone app 1.0.0 (iOS and Android). What

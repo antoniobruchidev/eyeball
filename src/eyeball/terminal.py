@@ -37,6 +37,7 @@ import json
 import logging
 import os
 import pty
+import re
 import secrets
 import signal
 import struct
@@ -101,6 +102,21 @@ REPAINT_NUDGE_SECONDS = 0.25
 # property of the platform, not of a pid, and re-testing it per signal
 # would be asking the same question thousands of times during a shutdown.
 _HAS_PROC = Path("/proc").is_dir()
+
+
+# An OSC 52 clipboard write, ended by BEL or ST. The dashboard copies what
+# a program sends this way (Claude Code in fullscreen copies its selection
+# with it), so a replay that still carried an old one would copy that old
+# text again on every reattach, over whatever the person copied since.
+_CLIPBOARD_WRITE = re.compile(rb"\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def strip_clipboard_writes(data: bytes) -> bytes:
+    """`data` without its finished OSC 52 clipboard writes.
+
+    One cut off at the end is kept: its rest arrives live, and that copy
+    is a real one."""
+    return _CLIPBOARD_WRITE.sub(b"", data)
 
 
 def session_members(sid: int) -> list[int]:
@@ -512,7 +528,8 @@ class Session:
     def attach(self, cols: int, rows: int, passive: bool = False) -> Client:
         client = Client(cols, rows, passive)
         if self._buffer:
-            client.queue.put_nowait(bytes(self._buffer))
+            # History, redrawn: a copy it once made is not made again.
+            client.queue.put_nowait(strip_clipboard_writes(bytes(self._buffer)))
         if passive:
             # Queued after the replay, so a viewer receives the replay
             # before the size; the app holds the replay back until this
