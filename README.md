@@ -142,11 +142,12 @@ hook.
 On Linux, a systemd user service can run a repo's dashboard at every boot,
 even before you log in. Save the template from
 [A systemd user unit](docs/serving.md#a-systemd-user-unit) as
-`~/.config/systemd/user/eyeball@.service`, then, per repo:
+`~/.config/systemd/user/eyeball@.service` (it expects repos under `~/code`;
+change `WorkingDirectory` if yours live elsewhere), then, per repo:
 
 ```bash
 loginctl enable-linger "$USER"                 # start user services at boot
-systemctl --user enable --now eyeball@my-app   # my-app: the repo's directory
+systemctl --user enable --now eyeball@my-app   # for ~/code/my-app
 journalctl --user -u eyeball@my-app            # its log and login links
 ```
 
