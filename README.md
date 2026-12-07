@@ -82,7 +82,9 @@ your repos, with the phone app connected if you want it.
 - Optional: [Tailscale](https://tailscale.com/), to reach the dashboard from
   your phone away from home. See [Remote access](docs/remote-access.md).
 
-Voice input needs the separate transcribe service, which isn't public yet.
+Voice input needs the separate
+[transcribe](https://github.com/antoniobruchidev/transcribe) service on the
+same machine; its README covers the install and connecting it to eyeball.
 Everything else works without it.
 
 ### Install the tool
