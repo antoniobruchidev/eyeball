@@ -18,6 +18,7 @@ next session.
   - [Requirements](#requirements)
   - [Install the tool](#install-the-tool)
   - [Set up a repository](#set-up-a-repository)
+  - [Run at startup](#run-at-startup)
   - [Install the phone app](#install-the-phone-app)
   - [Upgrade](#upgrade)
 - [Usage](#usage)
@@ -135,6 +136,22 @@ the MCP server, and files a check whenever it changes something it can't see.
 It merges into existing config files and loudly skips any file it can't
 parse. Running it again is safe. Run it again after an upgrade that adds a
 hook.
+
+### Run at startup
+
+On Linux, a systemd user service can run a repo's dashboard at every boot,
+even before you log in. Save the template from
+[A systemd user unit](docs/serving.md#a-systemd-user-unit) as
+`~/.config/systemd/user/eyeball@.service`, then, per repo:
+
+```bash
+loginctl enable-linger "$USER"                 # start user services at boot
+systemctl --user enable --now eyeball@my-app   # my-app: the repo's directory
+journalctl --user -u eyeball@my-app            # its log and login links
+```
+
+Don't also run `eyeball serve` by hand in that repo: the two fight over the
+port.
 
 ### Install the phone app
 
