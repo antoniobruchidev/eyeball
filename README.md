@@ -18,6 +18,7 @@ next session.
   - [Requirements](#requirements)
   - [Install the tool](#install-the-tool)
   - [Set up a repository](#set-up-a-repository)
+  - [Install the phone app](#install-the-phone-app)
   - [Upgrade](#upgrade)
 - [Usage](#usage)
   - [Commands you run](#commands-you-run)
@@ -30,6 +31,7 @@ next session.
   - [The terminal](#the-terminal)
   - [The phone app](#the-phone-app)
   - [Reference](#reference)
+- [Licence](#licence)
 
 ## Overview
 
@@ -62,22 +64,36 @@ and why.
 
 ## Installation
 
+These steps take a fresh machine to a running dashboard, wired into one of
+your repos, with the phone app connected if you want it.
+
 ### Requirements
 
-- [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer
-- Node.js and npm, to build the dashboard (the built dashboard is not
-  checked in)
+- Linux. macOS should work, with the terminal limits listed in
+  [The terminal](docs/terminal.md). Windows is not supported.
+- Python 3.12 or newer, and [uv](https://docs.astral.sh/uv/) to install it.
+- Node.js 20.19+ or 22.12+ and npm, to build the dashboard once. The built
+  dashboard isn't checked in.
+- [Claude Code](https://claude.com/claude-code), the agent `eyeball init`
+  wires up. Any MCP client can file checks through `eyeball mcp`, but the
+  hooks are Claude Code's.
 - Optional: a Chromium-family browser on `PATH`, for the
-  [owned browser window](docs/serving.md#the-owned-browser-window)
+  [owned browser window](docs/serving.md#the-owned-browser-window).
+- Optional: [Tailscale](https://tailscale.com/), to reach the dashboard from
+  your phone away from home. See [Remote access](docs/remote-access.md).
+
+Voice input needs the separate transcribe service, which isn't public yet.
+Everything else works without it.
 
 ### Install the tool
 
-You install eyeball once per machine, not once per project. Most of the
-repos you track are not Python projects, and none of them should carry a
-dev tool in their dependencies just to be reviewed.
+You install eyeball once per machine, not once per project. The repos you
+track don't need to be Python projects, and they don't carry eyeball in
+their dependencies.
 
 ```bash
-git clone <this repo> eyeball_tracker && cd eyeball_tracker
+git clone https://github.com/antoniobruchidev/eyeball.git
+cd eyeball
 (cd web && npm ci && npm run build)     # build the dashboard
 uv tool install .                       # puts `eyeball` on your PATH
 ```
@@ -92,8 +108,14 @@ In each repo you want to track:
 ```bash
 cd ~/code/my-app
 eyeball init
-eyeball serve                           # dashboard on http://localhost:7317
+eyeball serve
 ```
+
+Open <http://localhost:7317>. If that port is busy, `serve` moves to a
+spare one and prints the address it chose.
+
+Then start Claude Code in the same repo. It picks up the eyeball skill and
+the MCP server, and files a check whenever it changes something it can't see.
 
 `init` does the following:
 
@@ -111,6 +133,33 @@ eyeball serve                           # dashboard on http://localhost:7317
 It merges into existing config files and loudly skips any file it can't
 parse. Running it again is safe. Run it again after an upgrade that adds a
 hook.
+
+### Install the phone app
+
+The phone app isn't in the App Store or Google Play yet. For Android there
+is a preview build: download the APK from the Eyeball page on
+[antoniobruchi.dev](https://antoniobruchi.dev) and open it on the phone.
+Android asks you to allow installs from the app you opened it with (the
+browser or file manager), under **Install unknown apps**. Allow it, then
+install.
+
+There is no preview build for iOS.
+
+To connect the phone, the dashboard has to listen on an address the phone
+can reach. That also turns on the access token:
+
+```bash
+eyeball serve --host 0.0.0.0
+```
+
+1. In the dashboard, click **Connect phone**.
+2. Scan the QR code with the phone's camera and confirm in the app.
+
+With the phone on the same network as the computer, that's all. To reach
+the dashboard from anywhere, put both on Tailscale. The app talks plain
+HTTP unless you set up [TLS](docs/tls.md), so stay on a network you trust
+or on Tailscale, which encrypts the traffic. The details are in
+[Mobile app](docs/mobile-app.md#connecting).
 
 ### Upgrade
 
@@ -214,3 +263,19 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 - [Security model](docs/security.md): what eyeball guarantees, and what it
   does not
 - [Development](docs/development.md): working on eyeball itself
+
+## Licence
+
+The server (`src/eyeball/`), the web dashboard (`web/`) and the rest of this
+repository outside `mobile/` are licensed under the
+[GNU Affero General Public License, version 3 only](LICENSE), with one
+[additional term](LICENSE-ADDITIONAL-TERMS.md) under its section 7(b): any
+copy that runs with a user interface keeps the visible "Built on Eyeball by
+Antonio Bruchi" link.
+
+The phone app in `mobile/` is source-available under the
+[PolyForm Noncommercial License 1.0.0](mobile/LICENSE.md): you can read it,
+build it and change it for noncommercial use, but not sell it.
+
+For a commercial licence to either part, get in touch through
+[antoniobruchi.dev](https://antoniobruchi.dev).

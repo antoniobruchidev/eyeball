@@ -9,6 +9,12 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Added
+
+- Eyeball is open source: the server and dashboard under the AGPL 3.0, the
+  phone app source-available under PolyForm Noncommercial.
+- The dashboard header shows a "Built on Eyeball by Antonio Bruchi" link.
+
 ### Fixed
 
 - Switching back to a Claude tab no longer replaces what you just copied in

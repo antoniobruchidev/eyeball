@@ -40,6 +40,12 @@ body { margin: 0; background: var(--bg); color: var(--text);
   font-family: var(--mono); font-size: 12px; padding: 4px 8px; border-radius: 4px; }
 .base-url:focus { color: var(--text); border-color: var(--accent); outline: none; }
 .error { color: var(--fail); font-size: 13px; }
+/* The licence-required credit (LICENSE-ADDITIONAL-TERMS.md): quiet, but
+   legible. margin-left: auto parks it at the header's right edge; on a narrow
+   screen the header wraps and it takes a row of its own. Keep it visible. */
+.attribution { margin-left: auto; color: var(--muted); font-size: 12px;
+  text-decoration: none; white-space: nowrap; }
+.attribution:hover, .attribution:focus-visible { color: var(--text); text-decoration: underline; }
 
 /* The agent's contract and notebook, in the header beside the base URL.
    Renders nothing at all when the repo has neither, so the header keeps
