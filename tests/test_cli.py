@@ -1,3 +1,4 @@
+import argparse
 import gc
 import json
 import os
@@ -717,6 +718,8 @@ def test_help_lists_every_command(capsys):
     # Every option of every command, not only the command names.
     for name, command in cli._build_parser()._subparsers._group_actions[0].choices.items():
         for action in command._actions:
+            if action.help == argparse.SUPPRESS:  # internal, hidden on purpose
+                continue
             for flag in action.option_strings:
                 if flag not in ("-h", "--help"):
                     assert flag in out, f"{name} {flag} missing from eyeball --help"
@@ -1167,7 +1170,9 @@ def test_serve_exits_1_when_a_token_equals_the_repos_old_owner_token(
     (d / f"{kind}_token").write_text("old-owner\n")
     monkeypatch.chdir(tmp_path)
     assert cli.main(_serve_args("--host", "0.0.0.0", f"--{kind}")) == 1
-    assert f"the {kind} token must" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"the {kind} token must" in err
+    assert f"delete .eyeball/{kind}_token and restart" in err
 
 
 def test_serve_tester_on_loopback_exits_1_and_writes_nothing(tmp_path, monkeypatch, capsys):

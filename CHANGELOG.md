@@ -21,6 +21,8 @@ own store version numbers; each release says which app versions it pairs with.
   Phones that are already connected keep working until you rotate the token.
 - Remote devices need the terminal password to approve devices, rotate tokens,
   connect a phone or control services, even when the terminal is off.
+- `eyeball serve` says when no terminal password is set on any dashboard other
+  devices can reach, not only with `--terminal`.
 
 ### Fixed
 
@@ -30,6 +32,7 @@ own store version numbers; each release says which app versions it pairs with.
   another shell with an old selection from Claude.
 - A stray `.eyeball` folder in your home directory no longer makes every folder
   under it look like an Eyeball repo.
+- Saving the base URL no longer hides the terminal until you reload the page.
 
 ## [0.1.0] - 2026-12-06
 

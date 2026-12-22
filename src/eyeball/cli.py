@@ -6,8 +6,10 @@ import json
 import os
 import socket
 import sys
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,6 +19,7 @@ from .errors import ValidationError
 
 if TYPE_CHECKING:
     from .machine import Machine
+    from .repobook import Book, Repo, RepoBook
 
 
 _RAW = argparse.RawDescriptionHelpFormatter
@@ -96,6 +99,13 @@ root. Creates .eyeball/ (config and database), installs the agent skill,
 registers the MCP server in .mcp.json, adds the SessionStart digest hook
 and updates .gitignore. Safe to run again: existing files are merged,
 not replaced."""
+
+
+# What a remote device needs the terminal password for (see access.py).
+_PASSWORD_COVERS = (
+    "use the terminal, approve devices, connect a phone, rotate tokens, "
+    "control services or open environment files"
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -203,6 +213,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--tls-key", default=None, metavar="PATH",
         help="the certificate's private key (default: \"tls_key\" in .eyeball/config.json)",
     )
+    # Internal: how the repo manager starts a repo from its list. Alone, it
+    # stands for every flag above (see managed_args).
+    serve.add_argument("--managed", default=None, metavar="SLUG", help=argparse.SUPPRESS)
+    serve.set_defaults(managed_settings="")
 
     mcp_parser = sub.add_parser(
         "mcp",
@@ -286,7 +300,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     termpw = sub.add_parser(
         "terminal-password",
-        help="set the password remote devices need to use the terminal",
+        help="set the password remote devices need for the terminal and other owner actions",
         description=(
             "Prompts twice for a password (at least 8 characters) that remote "
             "devices must enter before they can use the terminal, approve "
@@ -301,7 +315,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     termpw.add_argument(
         "--clear", action="store_true",
-        help="remove the password; remote devices can no longer use the terminal",
+        help=(
+            "remove the password; until a new one is set, remote devices "
+            f"cannot {_PASSWORD_COVERS}"
+        ),
     )
     pairall = sub.add_parser(
         "pair-all",
@@ -371,7 +388,7 @@ _TAILSCALE_DNS = "100.100.100.100"
 
 def _shown_host(host: str, allowed_hosts: list[str]) -> str:
     """The host to print in serve's URLs: see the comment at its call."""
-    if host not in ("0.0.0.0", "::", "[::]"):
+    if not _is_wildcard(host):
         return host
     if allowed_hosts:
         return allowed_hosts[0]
@@ -393,6 +410,37 @@ def _tailnet_address() -> str | None:
     finally:
         sock.close()
     return address if ipaddress.ip_address(address) in _TAILNET else None
+
+
+def wait_for_tailnet(
+    timeout: float = 180.0,
+    interval: float = 2.0,
+    sleep: Callable[[float], None] = time.sleep,
+    host: str | None = None,
+) -> bool:
+    """Wait until this machine has the tailnet address `host`, or any if None.
+
+    A server started at boot comes up before Tailscale does. False when the
+    address did not appear in time.
+    """
+    waited = 0.0
+    while not (_ports_free(host, 0) if host else _tailnet_address()):
+        if waited >= timeout:
+            return False
+        sleep(interval)
+        waited += interval
+    return True
+
+
+def _in_tailnet(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host) in _TAILNET
+    except ValueError:  # a name
+        return False
+
+
+def _is_wildcard(host: str) -> bool:
+    return host in ("0.0.0.0", "::", "[::]")
 
 
 def _is_loopback(host: str) -> bool:
@@ -618,7 +666,7 @@ def _tls_address(host: str) -> str:
     """Where https listens. A wildcard becomes the tailnet address: in TLS
     mode nothing binds 0.0.0.0, because 127.0.0.1 keeps a plain http
     listener of its own on the same port."""
-    if host in ("0.0.0.0", "::", "[::]"):
+    if _is_wildcard(host):
         address = _tailnet_address()
         if address is None:
             raise ValueError(
@@ -910,6 +958,126 @@ def _still_running_notice(names: list[str]) -> str | None:
     )
 
 
+def eyeball_version() -> str:
+    from importlib import metadata
+
+    try:
+        return metadata.version("eyeball")
+    except metadata.PackageNotFoundError:  # run from a source tree
+        return ""
+
+
+def _managed(book: Book, slug: str) -> tuple[Repo, argparse.Namespace]:
+    """The listed repo and the arguments `cmd_serve` runs it with."""
+    from . import repobook
+
+    repo = repobook.effective(book, slug)
+    # The parser's own defaults, so a flag added later is never missing.
+    args = _build_parser().parse_args(["serve"])
+    args.managed = slug
+    args.managed_settings = repobook.fingerprint(book, slug)
+    args.no_window = True
+    args.host = repo.network.host
+    args.allowed_host = list(repo.network.allowed_hosts) or None
+    args.tls_cert = repo.network.tls_cert
+    args.tls_key = repo.network.tls_key
+    args.terminal = repo.terminal
+    # Voice types into the terminal, and serve refuses it without one. A repo
+    # that only turned its terminal off must still start.
+    args.voice = repo.voice and repo.terminal
+    args.tester = repo.tester
+    args.probe = repo.probe
+    return repo, args
+
+
+def managed_args(book: RepoBook, slug: str) -> argparse.Namespace:
+    """The arguments a listed repo is served with; KeyError if it is not listed."""
+    return _managed(book.read(), slug)[1]
+
+
+def _flags_beside_managed(args: argparse.Namespace) -> list[str]:
+    defaults = vars(_build_parser().parse_args(["serve"]))
+    return [
+        "--" + name.replace("_", "-")
+        for name, value in vars(args).items()
+        if name != "managed" and value != defaults[name]
+    ]
+
+
+class _CannotStart(Exception):
+    """Why a listed repo cannot be served, in words for its owner."""
+
+
+def _enter_managed(args: argparse.Namespace) -> argparse.Namespace:
+    """Take on the listed repo's folder and environment; its arguments."""
+    from . import repobook
+
+    slug = args.managed
+    flags = _flags_beside_managed(args)
+    if flags:
+        raise _CannotStart(
+            f"--managed takes every setting from the repo list; drop {', '.join(flags)}"
+        )
+    book = repobook.RepoBook()
+    try:
+        repo, args = _managed(book.read(), slug)
+    except repobook.Corrupt as exc:
+        raise _CannotStart(str(exc)) from None
+    except OSError as exc:
+        raise _CannotStart(f"cannot read {book.path}: {exc.strerror}") from None
+    except KeyError:
+        raise _CannotStart(f"no repo {slug!r} in the repo manager's list") from None
+
+    # Before anything reads them: the terminal's shell, where to find claude,
+    # node and docker, eyeball's own variables.
+    for name, value in repo.env.items():
+        try:
+            os.environ[name] = value
+        except (ValueError, OSError):  # never the exception's text: it may quote the value
+            raise _CannotStart(
+                f"{slug}: the environment variable {name!r} cannot be set; "
+                "fix its name or value"
+            ) from None
+    try:
+        os.chdir(repo.path)
+        root = Path.cwd()
+        found = config.find_dir(root)
+    except (OSError, ValueError) as exc:
+        reason = getattr(exc, "strerror", None) or exc
+        raise _CannotStart(f"cannot open the folder {repo.path}: {reason}") from None
+    if found is None or found.parent != root:  # else a repo around this one
+        raise _CannotStart(
+            f"{repo.path} is not set up for eyeball: use Set up in the repo "
+            "manager, or run `eyeball init` there"
+        )
+    _await_tailnet(args, found)
+    return args
+
+
+def _await_tailnet(args: argparse.Namespace, eyeball_dir: Path) -> None:
+    """Wait for the Tailscale address when the arguments need one to bind."""
+    try:
+        tls = _tls_files(args, eyeball_dir)
+    except ValueError as exc:
+        raise _CannotStart(str(exc)) from None
+    wildcard = _is_wildcard(args.host)
+    # Without TLS a wildcard binds whatever addresses there are.
+    needed = tls is not None if wildcard else _in_tailnet(args.host)
+    if needed and not wait_for_tailnet(host=None if wildcard else args.host):
+        address = "a Tailscale address" if wildcard else f"the Tailscale address {args.host}"
+        raise _CannotStart(f"this machine did not get {address} in time; is Tailscale running?")
+
+
+def cmd_serve_managed(args: argparse.Namespace) -> int:
+    """`serve --managed <slug>`: serve a listed repo with its saved settings."""
+    try:
+        args = _enter_managed(args)
+    except _CannotStart as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return cmd_serve(args)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import asyncio
     import signal
@@ -1131,12 +1299,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if tls:
         print(f"note:                https on {tls_address}, plain http on 127.0.0.1 only — "
               "nothing listens on other addresses")
-    if args.terminal:
-        password_set = False
-        if not _is_loopback(args.host):
-            from . import termlock
+    password_set = False
+    if not _is_loopback(args.host):
+        from . import termlock
 
-            password_set = termlock.PasswordFile(termlock.config_dir() / "terminal_password").is_set()
+        password_set = termlock.PasswordFile(termlock.config_dir() / "terminal_password").is_set()
+    if args.terminal:
         if password_set:
             print("warning:             anyone who can open the dashboard and knows the terminal "
                   "password can run commands on this machine")
@@ -1146,8 +1314,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
             print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
             if password_set:
                 print("terminal password:   set")
-            else:
-                print("terminal password:   not set — remote devices cannot use the terminal")
+    if not _is_loopback(args.host) and not password_set:
+        # Whether or not the terminal is on: the password covers more.
+        print(f"terminal password:   not set — remote devices cannot {_PASSWORD_COVERS}; "
+              "set one with `eyeball terminal-password`")
     if not _is_loopback(args.host) and not allowed_hosts:
         print("note:                DNS names other than localhost and --host need --allowed-host "
               "(IP addresses always work)")
@@ -1304,7 +1474,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     }
     # The ports are final here; sibling servers on this host find us by this.
     try:
-        hostservers.register(eyeball_dir.parent.name, port)
+        hostservers.register(
+            eyeball_dir.parent.name,
+            port,
+            path=str(eyeball_dir.parent),
+            slug=args.managed or "",
+            version=eyeball_version(),
+            settings=args.managed_settings,
+            remote=not _is_loopback(args.host),
+            secure=tls is not None,
+        )
     except OSError as exc:
         print(
             f"eyeball could not record this server for sibling lookup: {exc}",
@@ -1479,7 +1658,7 @@ def cmd_terminal_password(args: argparse.Namespace) -> int:
     pw = termlock.PasswordFile(termlock.config_dir() / "terminal_password")
     if args.clear:
         if pw.clear():
-            print("terminal password cleared; remote devices can no longer use the terminal")
+            print(f"terminal password cleared; remote devices can no longer {_PASSWORD_COVERS}")
         else:
             print("no terminal password was set")
         return 0
@@ -1605,6 +1784,8 @@ def main(argv: list[str] | None = None) -> int:
     if handler is None:
         print(f"command not implemented: {args.command}", file=sys.stderr)
         return 1
+    if handler is cmd_serve and args.managed is not None:
+        handler = cmd_serve_managed
     return handler(args)
 
 

@@ -34,7 +34,9 @@ _TERMINAL_LOCKED_BODIES = {
     "locked": (403, {"detail": "the terminal is locked", "locked": True}),
     "no_password": (403, {
         "detail": "Set a terminal password on the host with "
-        "`eyeball terminal-password` to use the terminal remotely.",
+        "`eyeball terminal-password`. Remote devices need it to use the "
+        "terminal, approve devices, connect a phone, rotate tokens, control "
+        "services and open environment files.",
         "no_password": True,
     }),
     # 423, and never 401: the phone app reads 401 as "token rejected".

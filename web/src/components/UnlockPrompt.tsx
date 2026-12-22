@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { unlock, UnlockError } from '../lib/terminalLock'
 
 export const NO_PASSWORD_MESSAGE =
-  'Set a terminal password on the host with `eyeball terminal-password` to use the terminal remotely.'
+  'Set a terminal password on the host with `eyeball terminal-password`. Remote devices need it to use the ' +
+  'terminal, approve devices, connect a phone, rotate tokens, control services and open environment files.'
 
 export function errorCopy(e: unknown): string {
   if (!(e instanceof UnlockError)) return e instanceof Error ? e.message : 'could not unlock'

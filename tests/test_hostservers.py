@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 
-from eyeball import hostservers
+import pytest
+
+from eyeball import hostservers, termlock
 from eyeball.hostservers import Entry
 
 
@@ -77,3 +80,84 @@ def test_register_replaces_a_dead_or_own_entry():
     hostservers.register("us", 7400)
     hostservers.register("us-again", 7400)
     assert hostservers.live() == [Entry("us-again", 7400, os.getpid())]
+
+
+# -- what an entry says about its server -----------------------------------
+
+
+def test_an_entry_carries_the_extras_and_keeps_the_old_keys():
+    path = hostservers.register(
+        "my-app", 7400, path="/src/my-app", slug="my-app", version="1.2.3",
+        settings="abc", remote=True, secure=True,
+    )
+    assert hostservers.live() == [Entry(
+        "my-app", 7400, os.getpid(), "/src/my-app", "my-app", "1.2.3", "abc", True, True)]
+    data = json.loads(path.read_text())
+    assert (data["repo"], data["port"], data["pid"]) == ("my-app", 7400, os.getpid())
+
+
+def _write(name: str, **data):
+    hostservers.servers_dir().mkdir(parents=True, exist_ok=True)
+    (hostservers.servers_dir() / name).write_text(json.dumps(data))
+
+
+def test_old_registry_files_still_read():
+    _write("7400.json", repo="old", port=7400, pid=os.getpid())
+    assert hostservers.live() == [
+        Entry("old", 7400, os.getpid(), path="", slug="", version="", settings="",
+              remote=False, secure=False)]
+
+
+def test_wrong_types_and_unknown_keys_do_not_drop_an_entry():
+    _write("7400.json", repo="a", port=7400, pid=os.getpid(), path=3, slug=None, version=[1],
+           settings={}, remote="yes", secure=1, from_the_future=True)
+    assert hostservers.live() == [Entry("a", 7400, os.getpid())]
+
+
+# -- the manager's own entry -----------------------------------------------
+
+
+def _manager_file():
+    return termlock.config_dir() / "manager-running.json"
+
+
+def test_no_manager_until_one_registers():
+    assert hostservers.manager() is None
+
+
+def test_the_manager_is_recorded_apart_from_the_servers():
+    path = hostservers.register_manager(7400, "1.2.3", "abc", remote=True)
+    assert path == _manager_file()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    found = hostservers.manager()
+    assert (found.port, found.pid, found.version, found.settings, found.remote) == (
+        7400, os.getpid(), "1.2.3", "abc", True)
+    assert hostservers.live() == []  # pair-all must not try to pair it
+    hostservers.unregister_manager()
+    assert hostservers.manager() is None and not path.exists()
+    hostservers.unregister_manager()  # missing file is fine
+
+
+def test_a_dead_manager_is_ignored_and_replaced():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    hostservers.register_manager(7400, "1", "a", remote=False)
+    _manager_file().write_text(json.dumps({"repo": "", "port": 7400, "pid": proc.pid}))
+    assert hostservers.manager() is None
+    hostservers.register_manager(7401, "1", "a", remote=False)
+    assert hostservers.manager().port == 7401
+
+
+def test_a_live_managers_entry_is_neither_taken_nor_removed():
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        termlock.config_dir().mkdir(parents=True, exist_ok=True)
+        _manager_file().write_text(json.dumps({"repo": "", "port": 7400, "pid": other.pid}))
+        with pytest.raises(hostservers.PortTaken, match=str(other.pid)):
+            hostservers.register_manager(7400, "1", "a", remote=False)
+        hostservers.unregister_manager()
+        assert hostservers.manager().pid == other.pid
+    finally:
+        other.kill()
+        other.wait()

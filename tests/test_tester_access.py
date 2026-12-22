@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from starlette.routing import Route
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import api, config, remoteauth, store
+from eyeball import api, config, hostservers, remoteauth, store
 # tests/ is not a package; pytest's default prepend import mode puts it on sys.path.
 from test_api_services import StubSupervisor
 from voice_fakes import FakeTranscribeClient
@@ -184,6 +184,25 @@ def test_config_tells_the_owner_its_role(eyeball_dir, stub):
 def test_config_on_a_loopback_app_is_owner(eyeball_dir, stub):
     app = api.create_app(eyeball_dir, supervisor=stub)
     assert TestClient(app).get("/api/config").json()["role"] == "owner"
+
+
+def test_config_names_the_manager_port_for_the_owner_only(eyeball_dir, stub):
+    app = _app(eyeball_dir, stub)
+    at_the_machine = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
+
+    def port(client):
+        return client.get("/api/config").json()["manager_port"]
+
+    assert port(at_the_machine) is None  # no manager is running
+    hostservers.register_manager(7400, "1", "a", remote=True)  # read per request
+    assert port(at_the_machine) == port(_client(app, "owner-tok")) == 7400
+    for token in ("tester-tok", "probe-tok"):
+        assert "manager_port" not in _client(app, token).get("/api/config").json()
+
+    # A manager on loopback only is a link that would not open from elsewhere.
+    hostservers.register_manager(7400, "1", "a", remote=False)
+    assert port(at_the_machine) == 7400
+    assert port(_client(app, "owner-tok")) is None
 
 
 def test_services_are_reduced_for_a_tester(eyeball_dir, stub):

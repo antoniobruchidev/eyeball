@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { AllReposLink } from './components/AllReposLink'
 import { BaseUrlField } from './components/BaseUrlField'
 import { ConnectPhone } from './components/ConnectPhone'
 import type { PhoneLinkInfo } from './components/ConnectPhone'
@@ -245,7 +246,11 @@ export default function App() {
       const merged = await api.putConfig({ base_url: sent })
       setError(null)
       if (baseUrlRef.current === sent) {
-        adoptServerConfig(merged)
+        // Only the base URL: the reply holds what the file does, so adopting
+        // it whole would lose what only a GET reports (the terminal, the
+        // manager's port).
+        baseUrlRef.current = savedRef.current = merged.base_url
+        setConfig(current => current ? { ...current, base_url: merged.base_url } : current)
       } else {
         // Someone kept typing while the request was in flight. The server
         // does hold `merged` now, so record that — but putting it on screen
@@ -255,7 +260,7 @@ export default function App() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'failed to save base URL')
     }
-  }, [config, adoptServerConfig])
+  }, [config])
 
   // A tab left open goes stale: nothing pushes config changes, and the SSE
   // stream deliberately carries only tasks and services. Re-read on focus so
@@ -634,6 +639,7 @@ export default function App() {
     <div className="app">
       <header className="header">
         <h1>Eyeball</h1>
+        <AllReposLink port={config?.manager_port} />
         {config && !isTester && (
           <BaseUrlField
             value={config.base_url}

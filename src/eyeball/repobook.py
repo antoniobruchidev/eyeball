@@ -329,22 +329,32 @@ class RepoBook:
 
     def fingerprint(self, slug: str | None) -> str:
         """A hash of the settings a restart applies; None for the manager's own."""
-        book = self.read()
-        settings = book.settings
-        if slug is None:
-            effective: dict = {"network": asdict(settings.network)}
-        else:
-            repo = _find(book, slug)
-            effective = {
-                "network": asdict(repo.network or settings.network),
-                "terminal": settings.terminal if repo.terminal is None else repo.terminal,
-                "voice": settings.voice if repo.voice is None else repo.voice,
-                "tester": repo.tester,
-                "probe": repo.probe,
-                "env": repo.env,
-            }
-        canonical = json.dumps(effective, sort_keys=True)
-        return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+        return fingerprint(self.read(), slug)
+
+
+def effective(book: Book, slug: str) -> Repo:
+    """The repo with the machine's settings filled in where it has none."""
+    repo, machine = _find(book, slug), book.settings
+    return replace(
+        repo,
+        network=machine.network if repo.network is None else repo.network,
+        terminal=machine.terminal if repo.terminal is None else repo.terminal,
+        voice=machine.voice if repo.voice is None else repo.voice,
+    )
+
+
+def fingerprint(book: Book, slug: str | None) -> str:
+    """`RepoBook.fingerprint`, for a book already read."""
+    if slug is None:
+        settings: dict = {"network": asdict(book.settings.network)}
+    else:
+        applied = asdict(effective(book, slug))
+        settings = {
+            key: applied[key]
+            for key in ("network", "terminal", "voice", "tester", "probe", "env")
+        }
+    canonical = json.dumps(settings, sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
 def _find(book: Book, slug: str) -> Repo:

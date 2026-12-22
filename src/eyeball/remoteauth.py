@@ -313,10 +313,14 @@ class Keyring:
         if tester is not None and (not tester or tester in owners):
             # Equal tokens would make every owner a tester or the reverse,
             # depending on which comparison ran first.
-            raise ValueError("the tester token must be non-empty and differ from the owner token")
+            raise ValueError(
+                "the tester token must be non-empty and differ from the owner token; "
+                f"delete .eyeball/{TOKEN_FILES[TESTER]} and restart"
+            )
         if probe is not None and (not probe or probe in owners or probe == tester):
             raise ValueError(
-                "the probe token must be non-empty and differ from the owner and tester tokens"
+                "the probe token must be non-empty and differ from the owner and tester tokens; "
+                f"delete .eyeball/{TOKEN_FILES[PROBE]} and restart"
             )
         # Browsers scope cookies by host, not port, so every dashboard on one
         # host name shares a jar: with one name for all of them, logging in

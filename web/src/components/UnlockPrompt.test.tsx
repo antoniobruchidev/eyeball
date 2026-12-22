@@ -47,7 +47,8 @@ describe('UnlockPrompt', () => {
   it('shows the exact set-a-password message for no_password', () => {
     render(<UnlockPrompt onUnlocked={() => {}} noPassword />)
     expect(screen.getByRole('alert').textContent).toBe(
-      'Set a terminal password on the host with `eyeball terminal-password` to use the terminal remotely.')
+      'Set a terminal password on the host with `eyeball terminal-password`. Remote devices need it to use the '
+      + 'terminal, approve devices, connect a phone, rotate tokens, control services and open environment files.')
     expect(screen.queryByLabelText('terminal password')).toBeNull()
   })
 })

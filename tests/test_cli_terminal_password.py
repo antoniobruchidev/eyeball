@@ -71,3 +71,37 @@ def test_serve_warning_says_whether_password_is_set(tmp_path, monkeypatch, capsy
     else:
         assert "anyone who can open the dashboard can run commands on this machine" in out
         assert "terminal password:   not set — remote devices cannot use the terminal" in out
+
+
+@pytest.mark.parametrize("is_set", [False, True])
+def test_a_remote_serve_without_the_terminal_says_when_no_password_is_set(
+    tmp_path, monkeypatch, capsys, is_set
+):
+    """Approvals and service control need the password there too."""
+    if is_set:
+        _password_file().set("longenough")
+    (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball" / "config.json").write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    with socket.socket() as blocker:
+        blocker.bind(("0.0.0.0", 0))
+        blocker.listen(1)
+        port = str(blocker.getsockname()[1])
+        cli.main(_serve_args("--host", "0.0.0.0", "--port", port))
+        remote = capsys.readouterr().out
+        cli.main(_serve_args("--port", port))
+        local = capsys.readouterr().out
+    assert ("terminal password:   not set" in remote) is not is_set
+    if not is_set:
+        assert "approve devices" in remote and "eyeball terminal-password" in remote
+    assert "can run commands on this machine" not in remote
+    assert "terminal password:" not in local
+
+
+def test_clear_help_and_message_name_more_than_the_terminal(capsys):
+    _password_file().set("longenough")
+    assert cli.main(["terminal-password", "--clear"]) == 0
+    assert "approve devices" in capsys.readouterr().out
+    assert cli.main(["terminal-password", "--help"]) == 0
+    clear_help = capsys.readouterr().out.split("--clear")[-1]
+    assert "approve devices" in " ".join(clear_help.split())

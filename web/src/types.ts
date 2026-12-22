@@ -131,6 +131,8 @@ export interface Config {
   duties?: Record<string, string | null>
   /** Phone notifications and the inbox are on (default); absent from older servers. */
   buzz?: boolean
+  /** The repo manager's port while one runs that this owner can reach; absent for others. */
+  manager_port?: number | null
 }
 
 /** A command Claude handed the owner to run in a tab of their own. */

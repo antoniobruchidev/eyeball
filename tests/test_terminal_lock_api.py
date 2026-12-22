@@ -18,8 +18,9 @@ TESTER_TOK = "tester-tok"
 PASSWORD = "correct horse"
 HOST = "localhost:7317"
 NO_PASSWORD = (
-    "Set a terminal password on the host with `eyeball terminal-password` "
-    "to use the terminal remotely."
+    "Set a terminal password on the host with `eyeball terminal-password`. "
+    "Remote devices need it to use the terminal, approve devices, connect a "
+    "phone, rotate tokens, control services and open environment files."
 )
 LOCKED = {"detail": "the terminal is locked", "locked": True}
 LOCKED_OUT = {

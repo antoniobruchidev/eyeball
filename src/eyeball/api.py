@@ -1155,6 +1155,14 @@ def create_app(
             values["terminal_lock"] = "no_password"
         else:
             values["terminal_lock"] = "required"
+        if not is_restricted(request):
+            # Read each time: a manager comes and goes without this server.
+            # A remote caller is not offered one that listens on loopback only.
+            manager = hostservers.manager()
+            reachable = manager is not None and (
+                manager.remote or not remoteauth.is_remote(request.scope)
+            )
+            values["manager_port"] = manager.port if reachable else None
         if is_restricted(request):
             # The middleware already refuses every terminal route to a
             # tester; this keeps the dashboard from offering one.
