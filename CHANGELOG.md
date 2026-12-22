@@ -15,8 +15,8 @@ own store version numbers; each release says which app versions it pairs with.
   phone app source-available under PolyForm Noncommercial.
 - The dashboard header shows a "Built on Eyeball by Antonio Bruchi" link.
 - `eyeball manager`: one page to add your repos, set them up, start and stop
-  them, run them at boot and open each one. `eyeball manager install` keeps it
-  running, and each repo's dashboard links to it with "All repos".
+  them, run them at boot and open each in a new tab. Repo dashboards link back
+  to it with "All repos", and `eyeball manager install` keeps it running.
 
 ### Changed
 

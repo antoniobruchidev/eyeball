@@ -9,7 +9,7 @@ import type { DeviceList, RoomPage, TokenKind, Config, Counts, DocGroup, EnvFile
  * the CORS-safelist, so a cross-origin page cannot send one without a
  * preflight, and the server answers no preflight. That is what keeps a
  * random page you visit from passing tasks on a well-known localhost port. */
-const DASHBOARD_HEADERS = {
+export const DASHBOARD_HEADERS = {
   'content-type': 'application/json',
   'x-eyeball-dashboard': '1',
 }
@@ -32,7 +32,7 @@ async function json<T>(responsePromise: Promise<Response>): Promise<T> {
 /** `json` for the routes a terminal lock gates on a remote device: a locked
  * 403 drops the stale token and throws `LockedError` (type the password,
  * retry); a 423 throws `UnlockError('locked_out')` (a password cannot help). */
-async function gatedJson<T>(responsePromise: Promise<Response>): Promise<T> {
+export async function gatedJson<T>(responsePromise: Promise<Response>): Promise<T> {
   const response = await responsePromise
   if (!response.ok) {
     const body = await response.clone().json().catch(() => ({} as Record<string, unknown>))

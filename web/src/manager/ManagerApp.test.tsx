@@ -1,0 +1,179 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_PASSWORD_MESSAGE } from '../components/UnlockPrompt'
+import { ManagerApp } from './ManagerApp'
+import { aMachine, answer, aRepo, later, serve } from './testSupport'
+import type { Machine, Repo } from './types'
+
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); setHidden(false) })
+
+const list = (repos: Repo[] = [aRepo()], machine: Partial<Machine> = {}) =>
+  answer(200, { machine: aMachine(machine), repos })
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
+const fetches = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/repos').length
+
+function setHidden(hidden: boolean) {
+  Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+}
+
+async function open(routes: Parameters<typeof serve>[0] = {}) {
+  const calls = serve({ 'GET /api/repos': () => list(), ...routes })
+  render(<ManagerApp />)
+  await pass(0)
+  return calls
+}
+
+describe('ManagerApp', () => {
+  it('names the machine and lists its repos', async () => {
+    await open()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Eyeball on my-box')
+    expect(screen.getByRole('listitem', { name: 'my-app' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Built on Eyeball/ })).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('an empty list says so and offers Add repo', async () => {
+    await open({ 'GET /api/repos': () => list([]), 'GET /api/folders': () => answer(422, { detail: 'x' }) })
+    expect(screen.getByText('No repos yet')).toBeTruthy()
+    fireEvent.click(button('Add repo'))
+    expect(screen.getByRole('dialog', { name: 'Add repo' })).toBeTruthy()
+    await pass(0)
+  })
+
+  it('a locked action shows the password prompt, then runs', async () => {
+    let open_ = false
+    const calls = await open({
+      'GET /api/repos': () => list([aRepo({ state: open_ ? 'starting' : 'stopped' })]),
+      'POST /api/repos/my-app/start': ({ headers }) => {
+        if (headers['x-eyeball-terminal-unlock'] !== 't') return answer(403, { detail: 'x', locked: true })
+        open_ = true
+        return answer(202, { ok: true })
+      },
+      'POST /api/terminal/unlock': () => answer(200, { token: 't' }),
+    })
+    fireEvent.click(button('Start my-app'))
+    await pass(0)
+    fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+    fireEvent.click(button('Unlock'))
+    await pass(0)
+    expect(screen.getByText('starting')).toBeTruthy()
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    expect(calls.filter(c => c.url.endsWith('/start'))).toHaveLength(2)
+  })
+
+  it('without a password on the host, says how to set one', async () => {
+    await open({ 'POST /api/repos/my-app/stop': () => answer(403, { detail: 'x', no_password: true }) })
+    fireEvent.click(button('Stop my-app'))
+    await pass(0)
+    expect(screen.getByRole('alert').textContent).toBe(NO_PASSWORD_MESSAGE)
+  })
+
+  it('a failed refresh keeps the last list and says "not connected", until it works', async () => {
+    let up = true
+    await open({ 'GET /api/repos': () => { if (!up) throw new TypeError('Failed to fetch'); return list() } })
+    up = false
+    await pass(3000)
+    expect(screen.getByRole('status').textContent).toContain('not connected')
+    expect(screen.getByRole('listitem', { name: 'my-app' })).toBeTruthy()
+    up = true
+    await pass(3000)
+    expect(screen.queryByText(/not connected/)).toBeNull()
+  })
+
+  it('a device that lost its access is told so, with a way to the page that helps', async () => {
+    await open({ 'GET /api/repos': () => answer(403, { detail: 'device_pending' }) })
+    expect(screen.getByRole('status').textContent).toContain('Waiting for the owner to let this device in.')
+    expect(button('Reload')).toBeTruthy()
+  })
+
+  it('refreshes every 3 s while visible, one request at a time', async () => {
+    const slow = later<Response>()
+    let answers: () => Response | Promise<Response> = () => list()
+    await open({ 'GET /api/repos': () => answers() })
+    await pass(3000)
+    expect(fetches()).toBe(2)
+    answers = () => slow.promise
+    await pass(9000)
+    expect(fetches()).toBe(3)
+    await act(async () => slow.resolve(list()))
+    setHidden(true)
+    await pass(9000)
+    expect(fetches()).toBe(3)
+    answers = () => list()
+    setHidden(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(0)
+    expect(fetches()).toBe(4)
+  })
+
+  it('an answer from before an action never covers its result', async () => {
+    const old = later<Response>()
+    let answers: () => Response | Promise<Response> = () => list()
+    await open({
+      'GET /api/repos': () => answers(),
+      'POST /api/repos/my-app/stop': () => answer(202, { ok: true }),
+    })
+    answers = () => old.promise
+    await pass(3000)
+    answers = () => list([aRepo({ state: 'stopped' })])
+    fireEvent.click(button('Stop my-app'))
+    await pass(0)
+    expect(screen.getByText('stopped')).toBeTruthy()
+    await act(async () => old.resolve(list()))
+    expect(screen.getByText('stopped')).toBeTruthy()
+  })
+
+  it('one row waiting leaves the others usable', async () => {
+    const slow = later<Response>()
+    await open({
+      'GET /api/repos': () => list([aRepo(), aRepo({ slug: 'website', name: 'website' })]),
+      'POST /api/repos/my-app/stop': () => slow.promise,
+    })
+    fireEvent.click(button('Stop my-app'))
+    await pass(0)
+    expect(button('Stop my-app').disabled).toBe(true)
+    expect(button('Stop website').disabled).toBe(false)
+  })
+
+  it('warns at the top when the address settings do not work', async () => {
+    await open({ 'GET /api/repos': () => list([], { network_error: 'The saved address settings cannot be used.' }) })
+    expect(screen.getByRole('alert').textContent).toBe('The saved address settings cannot be used.')
+  })
+
+  it('restarts the manager and waits for it to answer again', async () => {
+    let state: 'old' | 'down' | 'new' = 'old'
+    const calls = await open({
+      'GET /api/repos': () => {
+        if (state === 'down') throw new TypeError('Failed to fetch')
+        return list([aRepo()], { restart_needed: state === 'old' })
+      },
+      'POST /api/restart': () => answer(202, { ok: true }),
+    })
+    fireEvent.click(button('Restart the manager'))
+    await pass(0)
+    expect(screen.getByText(/Restarting the manager/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Restart the manager' })).toBeNull()
+    state = 'down'
+    await pass(3000)
+    expect(screen.getByText(/Restarting the manager/)).toBeTruthy()
+    expect(screen.queryByText(/not connected/)).toBeNull()
+    state = 'new'
+    await pass(3000)
+    expect(screen.queryByText(/Restarting the manager/)).toBeNull()
+    expect(calls).toHaveLength(1)
+  })
+
+  it('a manager that goes on as before can be restarted again', async () => {
+    await open({
+      'GET /api/repos': () => list([aRepo()], { restart_needed: true }),
+      'POST /api/restart': () => answer(202, { ok: true }),
+    })
+    fireEvent.click(button('Restart the manager'))
+    await pass(3000)
+    expect(screen.queryByRole('button', { name: 'Restart the manager' })).toBeNull()
+    await pass(60_000)
+    expect(button('Restart the manager')).toBeTruthy()
+  })
+})

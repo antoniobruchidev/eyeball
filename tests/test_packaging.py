@@ -4,6 +4,8 @@ import logging
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from eyeball import api
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,3 +30,10 @@ def test_missing_dashboard_is_announced_not_swallowed(tmp_path, monkeypatch, cap
     with caplog.at_level(logging.WARNING, logger="eyeball"):
         api._mount_static(api.FastAPI())
     assert "no built dashboard" in caplog.text
+
+
+def test_a_built_dashboard_comes_with_the_manager_page():
+    static = Path(api.__file__).parent / "static"
+    if not (static / "index.html").exists():
+        pytest.skip("the web files are not built here")
+    assert (static / "manager.html").exists()
