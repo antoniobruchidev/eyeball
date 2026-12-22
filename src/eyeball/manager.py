@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 
 import uvicorn
@@ -366,19 +367,25 @@ def _announce(
 # -- install, uninstall, reset-network -------------------------------------
 
 
-def _moving_a_service() -> int:
-    """Say so while the manager moves a service, which must not be cut short;
-    the exit code, 0 if it does not."""
-    if not adoption.in_progress():
-        return 0
-    return _fail("a service is being moved to the repo manager; try again in a few minutes")
+def _not_while_moving(command: Callable[[], int]) -> int:
+    """Run `command`, and have no service moved until it is done; a move must
+    not be cut short, so the command is refused while there is one."""
+    release = adoption.claim()
+    if release is None:
+        return _fail("a service is being moved to the repo manager; try again in a few minutes")
+    try:
+        return command()
+    finally:
+        release()
 
 
 def install(run=subprocess.run) -> int:
     """`eyeball manager install`: run it as a service, or detached where there
     is no user systemd. Safe to repeat."""
-    if _moving_a_service():
-        return 1
+    return _not_while_moving(lambda: _install(run))
+
+
+def _install(run) -> int:
     port = _port()
     try:
         settings = RepoBook().read().settings
@@ -495,8 +502,17 @@ def _say_login_link(port: int) -> None:
 
 def uninstall(run=subprocess.run) -> int:
     """`eyeball manager uninstall`: the manager only, never a repo."""
-    if _moving_a_service():
-        return 1
+    return _not_while_moving(lambda: _uninstall(run))
+
+
+def _uninstall(run) -> int:
+    if os.path.lexists(adoption.record_path()):  # only a manager puts this right
+        return _fail(
+            "a service was being moved to the repo manager and that was not brought to an end. "
+            "Restart the manager, which puts the service back, or start it with `eyeball manager "
+            "install` if it does not run; its page says if something is left to do. Then "
+            "uninstall it"
+        )
     try:
         if isinstance(runner_mod.detect(run), SystemdRunner):
             found = SystemdManager(run=run).uninstall()

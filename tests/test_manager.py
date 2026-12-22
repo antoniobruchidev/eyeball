@@ -759,6 +759,32 @@ def test_no_command_ends_the_manager_while_it_moves_a_service(monkeypatch, capsy
     assert not run.said("systemctl")
 
 
+@pytest.mark.parametrize("command", [manager.install, manager.uninstall])
+def test_no_command_ends_the_manager_between_two_moves(monkeypatch, capsys, command):
+    run = _systemd(monkeypatch)
+    release = adoption.claim()  # held for a whole batch
+    assert command(run=run) == 1
+    assert "being moved" in capsys.readouterr().err and not run.said("systemctl")
+    release()
+    assert command(run=run) == 0
+    adoption.claim()()  # it lets go again
+
+
+@pytest.mark.parametrize("text", ["{", None])
+def test_uninstall_is_refused_while_a_move_is_not_finished(monkeypatch, capsys, text):
+    """Only a manager puts the old service back."""
+    run = _systemd(monkeypatch)
+    assert manager.install(run) == 0
+    adoption.record_path().write_text(text or json.dumps({"unit": "eyeball@my-app.service"}))
+    run.calls.clear()
+    assert manager.uninstall(run) == 1
+    assert "not brought to an end" in capsys.readouterr().err
+    assert run.calls == [] and _unit_file().exists()
+    assert manager.install(run) == 0  # starting it is what puts that right
+    adoption.record_path().unlink()
+    assert manager.uninstall(run) == 0
+
+
 def test_a_manager_that_does_not_stop_keeps_its_unit(monkeypatch, capsys):
     run = _systemd(monkeypatch, disable=(1, "", "Job failed"))
     assert manager.install(run) == 0

@@ -1,4 +1,7 @@
 import json
+import os
+import stat
+import threading
 
 import pytest
 
@@ -469,3 +472,68 @@ def test_a_hand_written_key_cannot_be_written_by_a_caller(tmp_path, key):
     with pytest.raises(ValidationError):
         config.save(tmp_path, {key: "theirs"})
     assert json.loads((tmp_path / "config.json").read_text()) == {key: "mine"}
+
+
+# -- several writers -------------------------------------------------------
+
+
+def test_two_writers_of_different_keys_keep_both_changes(tmp_path, monkeypatch):
+    """The repo's server saves the base URL while the manager moves the ports."""
+    d = tmp_path / ".eyeball"
+    config.save(d, {})
+    barrier, write = threading.Barrier(2), config.replace_text
+
+    def slow(path, text):  # both have read by now, unless one waits for the other
+        try:
+            barrier.wait(timeout=0.2)
+        except threading.BrokenBarrierError:
+            pass
+        write(path, text)
+
+    monkeypatch.setattr(config, "replace_text", slow)
+    changes = [{"base_url": "http://localhost:3000"}, {"port": 7327, "preview_port": 7328}]
+    threads = [threading.Thread(target=config.save, args=(d, c)) for c in changes]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    now = config.load(d)
+    assert (now["base_url"], now["port"], now["preview_port"]) == (
+        "http://localhost:3000", 7327, 7328)
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o644, 0o664])
+def test_a_save_keeps_the_files_mode_and_a_link(tmp_path, mode):
+    d, real = tmp_path / ".eyeball", tmp_path / "shared" / "my-config.json"
+    d.mkdir(), real.parent.mkdir()
+    real.write_text('{"mine": 1}')
+    real.chmod(mode)
+    (d / "config.json").symlink_to("../shared/my-config.json")
+    config.save(d, {"port": 7327})
+    assert (d / "config.json").is_symlink()
+    assert json.loads(real.read_text())["port"] == 7327
+    assert json.loads(real.read_text())["mine"] == 1
+    assert stat.S_IMODE(real.stat().st_mode) == mode
+    assert [p.name for p in real.parent.iterdir()] == [real.name]
+
+
+def test_a_new_file_gets_the_usual_mode(tmp_path):
+    (tmp_path / "other").write_text("")
+    config.save(tmp_path / ".eyeball", {})
+    file = tmp_path / ".eyeball" / "config.json"
+    assert file.stat().st_mode == (tmp_path / "other").stat().st_mode
+
+
+def test_a_save_that_fails_leaves_the_old_file_whole(tmp_path, monkeypatch):
+    d = tmp_path / ".eyeball"
+    config.save(d, {"port": 7327})
+    before = (d / "config.json").read_bytes()
+
+    def full(fd):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError):
+        config.save(d, {"port": 7337})
+    assert (d / "config.json").read_bytes() == before
+    assert not list(d.glob(".*.tmp"))

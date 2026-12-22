@@ -19,8 +19,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from . import config
+from .atomic import file_lock, temp_beside
 from .errors import ValidationError
-from .machine import _file_lock, _temp_beside
 from .termlock import config_dir
 
 MANAGER_PORT = 7307
@@ -253,7 +253,7 @@ class RepoBook:
         """Replace the book with `fn(book)`; nothing is written if `fn` raises."""
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
-        with _file_lock(self.path):
+        with file_lock(self.path):
             raw, book = self._load()
             data = _merged(raw, fn(book))
             text = json.dumps(data, indent=2) + "\n"
@@ -261,7 +261,7 @@ class RepoBook:
                 written = _parse(json.loads(text))  # never write what we cannot read
             except ValueError as exc:
                 raise self._corrupt(exc) from exc
-            with _temp_beside(self.path, text) as tmp:
+            with temp_beside(self.path, text) as tmp:
                 os.replace(tmp, self.path)
         return written
 

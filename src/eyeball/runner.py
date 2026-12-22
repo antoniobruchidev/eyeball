@@ -26,8 +26,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+from .atomic import file_lock, temp_beside
 from .envfile import KEY_RE
-from .machine import _file_lock, _temp_beside
 from .repobook import _SLUG
 from .supervisor import _HAS_PROC, _stat_signature
 from .termlock import config_dir
@@ -131,7 +131,7 @@ def eyeball_command(exe: str | None) -> str:
 
 
 def _replace(path: Path, text: str) -> None:
-    with _temp_beside(path, text) as tmp:
+    with temp_beside(path, text) as tmp:
         os.replace(tmp, path)
 
 
@@ -262,7 +262,7 @@ def changed_service_env(path_value: str) -> Iterator[Path]:
     line = 'PATH="' + re.sub(r'(["\\`$])', r"\\\1", path_value) + '"\n'
     path = _service_env()
     _private_dir(path.parent)
-    with _file_lock(path):
+    with file_lock(path):
         existed, text = path.exists(), read_env_text(path)
         before = text
         spans = [(start, end) for name, _, start, end in assignments(text) if name == "PATH"]
@@ -370,7 +370,7 @@ class _Systemd:
         next call."""
         pending = config_dir() / "unit-reload-pending"
         _private_dir(pending.parent)
-        with _file_lock(pending):
+        with file_lock(pending):
             yield pending
             if pending.exists():
                 self._systemctl("daemon-reload")
@@ -698,7 +698,7 @@ class DetachedRunner(Runner):
     def _lock(self, slug: str) -> Iterator[None]:
         path = self._path(slug)
         _private_dir(path.parent)
-        with _file_lock(path):
+        with file_lock(path):
             yield
 
     def _read(self, slug: str) -> _Started | None:

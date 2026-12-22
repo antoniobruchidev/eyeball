@@ -544,6 +544,7 @@ class _Adoptions:
         self._repos = repos
         self._run = run
         self._busy = threading.Lock()
+        self._release: Callable[[], None] | None = None  # gives back `adoption.claim`
         self._looking = threading.Lock()
         self._seen: tuple | None = None  # what `_look_again` returns, after its time and count
         self._moved = 0  # counts the moves; a list made before the last one is old
@@ -645,6 +646,12 @@ class _Adoptions:
         }
         rows, error, service = self._look_again()
         common = adoption.common_network([plan for plan, _ in rows])
+        # Moved, and there to be moved again: since then somebody put it back.
+        offered = {plan.unit for plan, _ in rows if plan.blocked is None}
+        now["results"] = {
+            unit: result for unit, result in now["results"].items()
+            if not (result["moved"] and unit in offered)
+        }
         return {
             "units": [{**plan.as_json(), "sessions": sessions} for plan, sessions in rows],
             "units_error": error,
@@ -660,6 +667,10 @@ class _Adoptions:
         if not self._busy.acquire(blocking=False):
             raise Conflict("services are being moved already; wait until that is done")
         try:
+            self._release = adoption.claim()
+            if self._release is None:
+                raise Conflict("`eyeball manager install` or `uninstall` is running; try again "
+                               "when it is done")
             if self._ending:
                 raise Conflict("the repo manager is about to restart; try again after that")
             service = self._service()
@@ -688,8 +699,14 @@ class _Adoptions:
                 target=self._move_all, args=(units, body), daemon=True, name="eyeball-adopt",
             ).start()
         except BaseException:
-            self._busy.release()
+            self._done()
             raise
+
+    def _done(self) -> None:
+        if self._release is not None:
+            self._release()
+            self._release = None
+        self._busy.release()
 
     def end(self) -> None:
         """Before the manager restarts itself: Conflict while a service is
@@ -738,7 +755,7 @@ class _Adoptions:
             self._results = {**earlier, **results}
         finally:
             self._running, self._waiting, self._batch = None, [], {}
-            self._busy.release()
+            self._done()
 
     def _move(
         self, unit: str, body: AdoptBody, tell: Callable[[str], None]

@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import threading
@@ -350,9 +351,7 @@ def test_repos_that_cannot_be_read_claim_no_ports(book, tmp_path):
     for path in (missing, broken, fresh):
         book.add(path)
     (broken / ".eyeball" / "config.json").write_text("{nope")
-    (missing / ".eyeball" / "config.json").unlink()
-    (missing / ".eyeball").rmdir()
-    missing.rmdir()
+    shutil.rmtree(missing)
     book.add(_set_up(tmp_path, "app", port=7317, preview_port=7318))
     assert book.assign_ports("app") == (7317, 7318)
 

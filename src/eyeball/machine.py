@@ -11,16 +11,15 @@ they cannot deadlock.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import secrets
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config, store
+from .atomic import file_lock, temp_beside
 from .remoteauth import OWNER
 from .termlock import FailureLedger, config_dir
 
@@ -37,38 +36,12 @@ _COLUMNS = (
 )
 
 
-@contextmanager
-def _temp_beside(path: Path, text: str) -> Iterator[Path]:
-    """A 0600 file holding `text` next to `path`; removed if it is still there."""
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())  # a power cut must not leave an empty value
-        yield tmp
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
 def _link_new(tmp: Path, path: Path) -> None:
     """Put `tmp` at `path` unless something is there: the first one wins."""
     try:
         os.link(tmp, path)
     except FileExistsError:
         pass
-
-
-@contextmanager
-def _file_lock(path: Path) -> Iterator[None]:
-    """Held by whoever replaces `path`."""
-    fd = os.open(path.with_name(path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)  # closing releases the flock
 
 
 def _read(path: Path) -> str:
@@ -80,14 +53,14 @@ def _read_or_create(path: Path, make: Callable[[], str]) -> str:
     try:
         value = _read(path)
     except FileNotFoundError:
-        with _temp_beside(path, make() + "\n") as tmp:
+        with temp_beside(path, make() + "\n") as tmp:
             _link_new(tmp, path)
         value = _read(path)
     if not value:  # never hand out an empty secret
-        with _file_lock(path):
+        with file_lock(path):
             value = _read(path)  # someone else may have repaired it by now
             if not value:
-                with _temp_beside(path, make() + "\n") as tmp:
+                with temp_beside(path, make() + "\n") as tmp:
                     os.replace(tmp, path)
                 value = _read(path)
     return value
@@ -102,7 +75,7 @@ def _create_db(path: Path) -> None:
     and no two race to switch a new file to WAL."""
     if path.exists():
         return
-    with _temp_beside(path, "") as tmp:
+    with temp_beside(path, "") as tmp:
         conn = store.connect(tmp)
         try:
             for statement in _SCHEMA:
@@ -178,10 +151,10 @@ class Machine:
         from overwriting the rotation.
         """
         new = _new_token()
-        with _file_lock(self._token_path), self._connected(write=True) as conn:
+        with file_lock(self._token_path), self._connected(write=True) as conn:
             _set_meta(conn, "legacy_off", 1)
             _count_change(conn, owner_changed=True)
-            with _temp_beside(self._token_path, new + "\n") as tmp:
+            with temp_beside(self._token_path, new + "\n") as tmp:
                 os.replace(tmp, self._token_path)
         return new
 

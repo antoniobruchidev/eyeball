@@ -33,9 +33,9 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from . import catalogue, cli, config, network
+from .atomic import file_lock, replace_text, sync_folder, temp_beside
 from .envfile import KEY_RE
 from .errors import ValidationError
-from .machine import _file_lock, _temp_beside
 from .repobook import (
     MANAGER_PORT, Book, Corrupt, Network, Repo, RepoBook, configured_ports, free_slug,
     usable_port,
@@ -162,6 +162,7 @@ class Plan:
     was_active: bool
     notes: tuple[str, ...] = ()  # facts to read, nothing to tick
     listed: bool = False  # blocked because the manager has this repo already
+    fixed_ports: bool = True  # else it takes a spare pair when these are busy
 
     def as_json(self) -> dict:
         repo = asdict(self.repo)
@@ -185,7 +186,11 @@ class _Blocked(Exception):
 
 
 class _Listed(_Blocked):
-    """Its repo is in the manager's list."""
+    """Its repo is in the manager's list, as this one."""
+
+    def __init__(self, repo: Repo):
+        super().__init__(f"{repo.path} is already in the repo manager's list")
+        self.repo = repo
 
 
 # -- finding ---------------------------------------------------------------
@@ -507,8 +512,9 @@ def _repo_of(folder: str, book: Book) -> tuple[Path, list[str]]:
     if eyeball_dir is None:
         raise _Blocked(f"its folder {folder} is not set up for eyeball")
     root, warnings = RepoBook().check_folder(eyeball_dir.parent)
-    if any(os.path.realpath(repo.path) == str(root) for repo in book.repos):
-        raise _Listed(f"{root} is already in the repo manager's list")
+    for repo in book.repos:
+        if os.path.realpath(repo.path) == str(root):
+            raise _Listed(repo)
     return root, warnings
 
 
@@ -531,9 +537,6 @@ def _ports(
     if pair != stored:
         notes.append(f"Its ports, {pair[0]} and {pair[1]}, will be written to the repo's "
                      "config.json.")
-    if not cli.ports_are_fixed(args, _has_tls(listens)):
-        notes.append(f"If port {pair[0]} or {pair[1]} is busy, it will not start. Until now it "
-                     "moved to a spare pair.")
     for repo in book.repos:
         for port in configured_ports(repo.path) or ():
             if port in pair:
@@ -675,12 +678,14 @@ class _Draft:
     notes: list[str] = field(default_factory=list)
     was_enabled: bool = False
     was_active: bool = False
+    runtime_only: bool = False  # enabled until the machine restarts
+    fixed_ports: bool = True
 
     def done(self, blocked: str | None) -> Plan:
         return Plan(
             self.unit, self.fragment, self.repo, self.ports, tuple(sorted(self.repo.env)),
             tuple(dict.fromkeys(self.drops)), blocked, self.was_enabled, self.was_active,
-            tuple(dict.fromkeys(self.notes)),
+            tuple(dict.fromkeys(self.notes)), fixed_ports=self.fixed_ports,
         )
 
 
@@ -691,12 +696,25 @@ def plan(unit: str, run, book: Book) -> Plan:
     try:
         _fill(draft, Bus(run), book)
     except _Listed as exc:
-        return replace(draft.done(str(exc)), listed=True)
+        return replace(draft.done(str(exc) + _still_enabled(draft, exc.repo)), listed=True)
     except (_Blocked, RunnerError, ValidationError) as exc:
         return draft.done(str(exc))
     except Exception as exc:  # its text could quote a value
         return draft.done(f"this unit cannot be understood ({type(exc).__name__})")
     return draft.done(None)
+
+
+def _still_enabled(draft: _Draft, listed: Repo) -> str:
+    """What to do about a service that starts with the machine although the
+    manager has its repo."""
+    if not draft.was_enabled or draft.runtime_only:
+        return ""
+    who = "both this service and the manager's start" if listed.at_boot else "this service starts"
+    ends = ", which also stops it now and ends its terminal sessions" if draft.was_active else ""
+    now = ["--now"] if draft.was_active else []
+    command = shlex.join(["systemctl", "--user", "disable", *now, draft.unit])
+    return (f". When the machine starts, {who}, and only one of the two can have the repo's "
+            f"ports. To switch this one off{ends}, run:\n{command}")
 
 
 def _fill(draft: _Draft, bus: Bus, book: Book) -> None:
@@ -706,6 +724,7 @@ def _fill(draft: _Draft, bus: Bus, book: Book) -> None:
     unit = bus.get(path, "Unit", *_UNIT_KEYS)
     draft.fragment = unit["FragmentPath"]
     draft.was_enabled = unit["UnitFileState"] in _ENABLED
+    draft.runtime_only = unit["UnitFileState"] == "enabled-runtime"
     draft.was_active = unit["ActiveState"] in _UP
     if unit["LoadState"] != "loaded":
         raise _Blocked(f"systemd cannot use this unit ({unit['LoadState']})")
@@ -769,6 +788,10 @@ def _fill(draft: _Draft, bus: Bus, book: Book) -> None:
         raise _Blocked("`eyeball serve` refuses https without a --host for other devices")
     draft.ports, notes = _ports(args, listens, root, book)
     draft.notes.extend(notes)
+    draft.fixed_ports = cli.ports_are_fixed(args, _has_tls(listens))
+    if not draft.fixed_ports:
+        draft.notes.append(f"If port {draft.ports[0]} or {draft.ports[1]} is busy, it will not "
+                           "start. Until now it moved to a spare pair.")
     draft.notes.extend(_network_notes(service, listens, shared=args.tester or args.probe))
     if not _is_machines(listens, book.settings.network):
         draft.repo = replace(draft.repo, network=listens)
@@ -954,6 +977,7 @@ class Move:
     runtime_only: bool  # it was enabled only until the machine restarts
     was_active: bool
     ports: list[int]
+    fixed_ports: bool  # else it comes back on a spare pair when these are busy
     # As config.json had them: a key that was not there is not here, and None
     # is for no file at all.
     old_ports: dict | None
@@ -993,7 +1017,8 @@ def unfinished() -> Move | None:
             is_service(move.unit)
             and all(isinstance(text, str) and text for text in (move.slug, move.path))
             and all(type(flag) is bool
-                    for flag in (move.was_enabled, move.runtime_only, move.was_active))
+                    for flag in (move.was_enabled, move.runtime_only, move.was_active,
+                                 move.fixed_ports))
             and len(move.ports) == 2 and all(map(usable_port, move.ports))
             and (move.old_ports is None or move.old_ports.keys() <= set(_PORT_KEYS))
             and (usable_port(move.served_on) if move.was_active else move.served_on is None)
@@ -1013,23 +1038,14 @@ def unfinished() -> Move | None:
 
 def _write_record(move: Move) -> None:
     path = record_path()
-    with _temp_beside(path, json.dumps(asdict(move), indent=2) + "\n") as tmp:
+    with temp_beside(path, json.dumps(asdict(move), indent=2) + "\n") as tmp:
         os.replace(tmp, path)
-    _sync_folder(path.parent)
+    sync_folder(path.parent)
 
 
 def _delete_record() -> None:
     record_path().unlink(missing_ok=True)
-    _sync_folder(record_path().parent)
-
-
-def _sync_folder(folder: Path) -> None:
-    """Have a file's new or removed name outlast a power cut."""
-    fd = os.open(folder, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    sync_folder(record_path().parent)
 
 
 @contextmanager
@@ -1038,24 +1054,38 @@ def _alone() -> Iterator[None]:
     holds it until its process ends."""
     folder = config_dir()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with _file_lock(record_path()):
+    with file_lock(record_path()):
         yield
 
 
-def in_progress() -> bool:
-    """Whether some process is moving a service, or undoing that, now."""
-    lock = record_path().with_name(record_path().name + ".lock")
-    try:
-        fd = os.open(lock, os.O_RDWR)
-    except FileNotFoundError:
-        return False
+def _try_lock(name: str) -> int | None:
+    """Take a lock beside the record, until the answer is closed; None if
+    somebody has it."""
+    folder = config_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(folder / name, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return False
+        return fd
     except BlockingIOError:
-        return True
-    finally:
         os.close(fd)
+        return None
+
+
+def claim() -> Callable[[], None] | None:
+    """Have it to oneself whether services are moved: the manager for a whole
+    batch, the moment between two moves included, and `eyeball manager install`
+    and `uninstall` while they work. None if somebody else has it, or is undoing
+    a move, which is done without this. The answer gives it back."""
+    fd = _try_lock("adoption.batch.lock")
+    if fd is None:
+        return None
+    move = _try_lock(record_path().name + ".lock")
+    if move is None:
+        os.close(fd)
+        return None
+    os.close(move)
+    return lambda: os.close(fd)
 
 
 # -- moving ----------------------------------------------------------------
@@ -1087,7 +1117,8 @@ def adopt(
     repo = plan.repo
     move = Move(
         plan.unit, repo.slug, repo.path, plan.was_enabled,
-        plan.was_enabled and not repo.at_boot, plan.was_active, list(plan.ports), None, None,
+        plan.was_enabled and not repo.at_boot, plan.was_active, list(plan.ports),
+        plan.fixed_ports, None, None,
     )
     begun = False
 
@@ -1373,8 +1404,9 @@ def _enable_old(move: Move, run) -> None:
 
 
 def _start_old(move: Move, run, serving: Serving) -> None:
-    """Start it, and wait until its own server answers where it did: systemd
-    counts one as running that is about to end."""
+    """Start it, and wait until its own server answers where it did, or on
+    any pair if it takes a spare one: systemd counts one as running that is
+    about to end."""
     # Also when it runs: a stop that took too long may still be on its way,
     # and this takes its place.
     _change(run, "start", move.unit)
@@ -1383,7 +1415,10 @@ def _start_old(move: Move, run, serving: Serving) -> None:
         now = "unknown"
         try:
             now = _state(move.unit, run)[0]
-            if now in _UP and _answers_on(move, run, serving) in (move.served_on, move.ports[0]):
+            port = _answers_on(move, run, serving) if now in _UP else None
+            if port is not None and (
+                not move.fixed_ports or port in (move.served_on, move.ports[0])
+            ):
                 return
         except RunnerError:
             pass  # systemd may answer the next time
@@ -1434,22 +1469,17 @@ def _ports_in(data: dict) -> dict:
 
 
 def _replace_config(folder: str, data: dict) -> None:
-    """`config.save` writes in place; a power cut then could leave the old
-    service without its settings."""
-    path = _config_file(folder)
-    with _temp_beside(path, json.dumps(data, indent=2) + "\n") as tmp:
-        if path.exists():
-            os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
-        os.replace(tmp, path)
+    replace_text(_config_file(folder), json.dumps(data, indent=2) + "\n")
 
 
 def _write_ports(move: Move, book: RepoBook) -> None:
     def write(current: Book) -> Book:  # inside update() for its lock, as assign_ports
         _check_ports_free(move.ports, move.slug, current)
-        if configured_ports(move.path) != tuple(move.ports):
-            data = _read_config(move.path) or {}
-            _replace_config(move.path, {**data, **dict(zip(_PORT_KEYS, move.ports))})
-        _sync_folder(_config_file(move.path).parent)
+        with config.locked(Path(move.path) / config.DIRNAME):
+            if configured_ports(move.path) != tuple(move.ports):
+                data = _read_config(move.path) or {}
+                _replace_config(move.path, {**data, **dict(zip(_PORT_KEYS, move.ports))})
+        sync_folder(_config_file(move.path).parent)
         return current
 
     book.update(write)
@@ -1457,17 +1487,21 @@ def _write_ports(move: Move, book: RepoBook) -> None:
 
 def _restore_ports(move: Move) -> None:
     """Only where the file still has what the move wrote."""
+    eyeball_dir = Path(move.path) / config.DIRNAME
+    if not eyeball_dir.is_dir():
+        return  # deleted since, and the ports with it
     written = dict(zip(_PORT_KEYS, move.ports))
     old = move.old_ports or {}
-    data = _read_config(move.path)
-    if data is not None and _ports_in(data) == written != old:
-        restored = {
-            key: old.get(key, value) for key, value in data.items()
-            if key not in _PORT_KEYS or key in old
-        }
-        if restored or move.old_ports is not None:
-            _replace_config(move.path, restored)
-        else:
-            _config_file(move.path).unlink()
+    with config.locked(eyeball_dir):
+        data = _read_config(move.path)
+        if data is not None and _ports_in(data) == written != old:
+            restored = {
+                key: old.get(key, value) for key, value in data.items()
+                if key not in _PORT_KEYS or key in old
+            }
+            if restored or move.old_ports is not None:
+                _replace_config(move.path, restored)
+            else:
+                _config_file(move.path).unlink()
     # Also when there was nothing to do: a move cut short may have done it.
-    _sync_folder(_config_file(move.path).parent)
+    sync_folder(_config_file(move.path).parent)

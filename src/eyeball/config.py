@@ -5,10 +5,13 @@ import logging
 import os
 import secrets
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .atomic import file_lock, replace_text
 from .errors import NotFound, ValidationError
 from .termlock import config_dir as user_config_dir
 
@@ -372,7 +375,22 @@ def load(eyeball_dir: Path) -> dict:
     return values
 
 
+@contextmanager
+def locked(eyeball_dir: Path) -> Iterator[None]:
+    """Held around every read-then-write of config.json: the repo's server,
+    the repo manager and the MCP server each change keys of their own."""
+    path = _config_path(eyeball_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(path):
+        yield
+
+
 def save(eyeball_dir: Path, values: dict) -> dict:
+    with locked(eyeball_dir):
+        return _save(eyeball_dir, values)
+
+
+def _save(eyeball_dir: Path, values: dict) -> dict:
     unknown = [k for k in values if k not in DEFAULTS]
     if unknown:
         raise ValidationError(f"unknown config keys {unknown!r}")
@@ -412,7 +430,5 @@ def save(eyeball_dir: Path, values: dict) -> dict:
     # silently erase whatever else was written by hand: the server-only keys,
     # a project name, anything.
     merged.update({k: v for k, v in on_disk.items() if k not in DEFAULTS})
-    path = _config_path(eyeball_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(merged, indent=2) + "\n")
+    replace_text(_config_path(eyeball_dir), json.dumps(merged, indent=2) + "\n")
     return {k: v for k, v in merged.items() if k in DEFAULTS}

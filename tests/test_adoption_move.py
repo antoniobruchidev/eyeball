@@ -603,6 +603,32 @@ def test_one_that_was_on_a_spare_pair_may_come_back_there(systemd, old, adopt, f
     assert_as_before(systemd, folder, before)
 
 
+@pytest.mark.parametrize("flags, back", [((), True), (("--port", "7327"), False)])
+def test_one_without_fixed_ports_may_come_back_on_another_pair(
+        systemd, old, adopt, folder, flags, back):
+    """It takes a spare pair when something has its ports by then."""
+    plan, before = old(*flags), stored(folder)
+    answers = iter([7327])
+    why = adopt(plan, healthy=lambda slug: False, timeout=0.05,
+                serving=lambda repo, pid, ports: next(answers, 57327))
+    assert ("as before" in why) is back and record().exists() is not back
+    if back:
+        assert_as_before(systemd, folder, before)
+
+
+def test_a_deleted_eyeball_folder_does_not_keep_the_record(systemd, old, adopt, folder):
+    plan = old("--port", "7411")
+
+    def healthy(slug):
+        shutil.rmtree(folder / ".eyeball")
+        systemd.units[NEW]["ActiveState"] = "failed"
+        return False
+
+    assert "as before" in adopt(plan, healthy=healthy)
+    assert systemd.state(OLD) == (True, "enabled") and not record().exists()
+    assert not (folder / ".eyeball").exists() and RepoBook().read().repos == ()
+
+
 def test_one_that_does_not_answer_now_is_refused(systemd, old, adopt, folder):
     """After a failure nobody could tell whether it is back."""
     before = stored(folder)
@@ -615,7 +641,7 @@ def test_one_that_does_not_answer_now_is_refused(systemd, old, adopt, folder):
 def test_the_ports_outlast_a_power_cut_before_the_record_goes(
         systemd, old, adopt, folder, monkeypatch, works):
     order = []
-    sync, replace_, delete = adoption._sync_folder, os.replace, adoption._delete_record
+    sync, replace_, delete = adoption.sync_folder, os.replace, adoption._delete_record
 
     def replaced(a, b):
         replace_(a, b)
@@ -623,7 +649,7 @@ def test_the_ports_outlast_a_power_cut_before_the_record_goes(
             order.append("written")
 
     monkeypatch.setattr(os, "replace", replaced)
-    monkeypatch.setattr(adoption, "_sync_folder", lambda path: (
+    monkeypatch.setattr(adoption, "sync_folder", lambda path: (
         sync(path), order.append("synced") if path.name == ".eyeball" else None))
     monkeypatch.setattr(adoption, "_delete_record", lambda: (order.append("done"), delete()))
     adopt(old("--port", "7411"), healthy=lambda slug: works, timeout=0.05)
@@ -948,6 +974,33 @@ def test_the_list_of_services_and_a_batch(api, systemd, two, folder):
     assert back["unit"] == OTHER and "list" in back["blocked"] and back["was_active"]
 
 
+def test_moved_is_not_said_of_a_service_that_can_be_moved_again(api, systemd, two):
+    api.move(OLD, OTHER)
+    api.book.remove("my-app")
+    systemd.units[OLD].update(ActiveState="active", MainPID=900)
+    api.app.state.adoptions._seen = None
+    now = api.get()
+    assert [u["unit"] for u in now["units"]] == [OLD]
+    assert now["results"] == {OTHER: OTHER_MOVED}
+    assert api.move(OLD)[OLD] == MOVED
+
+
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize("at_boot", [True, False])
+def test_an_enabled_service_of_a_listed_repo_says_how_to_switch_it_off(
+        systemd, old, folder, book, active, at_boot):
+    book.add(folder)
+    book.update(lambda b: replace(b, repos=(replace(b.repos[0], at_boot=at_boot),)))
+    plan = old(ActiveState="active" if active else "inactive")
+    assert plan.listed and "already in the repo manager's list" in plan.blocked
+    assert ("both this service and the manager's start" in plan.blocked) is at_boot
+    now = "--now " if active else ""
+    assert plan.blocked.endswith(f"\nsystemctl --user disable {now}{OLD}")
+    assert ("ends its terminal sessions" in plan.blocked) is active
+    off = old(UnitFileState="disabled")
+    assert off.listed and "disable" not in off.blocked
+
+
 def test_a_drop_must_be_accepted_as_it_is_now(api, systemd, old):
     old(ExecStartPre=[command("/usr/bin/prepare")])
     [drop] = api.get()["units"][0]["drops"]
@@ -1214,20 +1267,51 @@ def test_nothing_ends_the_manager_during_a_move(api, systemd, old):
     old()
     go, there = threading.Event(), threading.Event()
     systemd.hooks["disable", OLD] = lambda: (there.set(), go.wait(10))
-    assert not adoption.in_progress()
     assert api.post(OLD, agree=True).status_code == 202
     try:
         assert there.wait(10)
         r = api.client.post("/api/restart")
         assert r.status_code == 409 and "moved" in r.json()["detail"]
-        assert adoption.in_progress()  # what `eyeball manager uninstall` asks
+        assert adoption.claim() is None  # what `eyeball manager uninstall` asks
     finally:
         go.set()
     api.done()
-    assert not adoption.in_progress()
+    adoption.claim()()
     assert api.client.post("/api/restart").status_code == 202
     r = api.post(OLD, agree=True)  # it is on its way out
     assert r.status_code == 409 and "restart" in r.json()["detail"]
+
+
+def test_nothing_ends_the_manager_between_two_moves(api, systemd, two, monkeypatch):
+    """Nobody holds the lock of a single move then."""
+    claims, move = [], manager_app._Adoptions._move
+
+    def moved(*args):
+        claims.append(adoption.claim())
+        why = move(*args)
+        claims.append(adoption.claim())
+        return why
+
+    monkeypatch.setattr(manager_app._Adoptions, "_move", moved)
+    assert api.move(OLD, OTHER) == {OLD: MOVED, OTHER: OTHER_MOVED}
+    assert claims == [None] * 4
+    adoption.claim()()
+
+
+def test_nothing_is_moved_while_the_manager_is_installed_or_uninstalled(api, systemd, old):
+    old()
+    release = adoption.claim()
+    r = api.post(OLD, agree=True)
+    assert r.status_code == 409 and "uninstall" in r.json()["detail"]
+    assert systemd.changes == [] and not api.get()["busy"]
+    release()
+    assert api.move(OLD) == {OLD: MOVED}
+
+
+def test_a_refused_batch_lets_go(api, systemd, old, monkeypatch):
+    old()
+    assert api.post(OLD).status_code == 409  # nobody agreed to end its sessions
+    adoption.claim()()
 
 
 def test_polls_get_the_last_list_while_one_is_made(api, systemd, old, monkeypatch):

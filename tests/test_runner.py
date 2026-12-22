@@ -840,7 +840,7 @@ def test_a_start_that_cannot_be_recorded_leaves_no_process(detached, monkeypatch
     def full(*args):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(runner, "_temp_beside", full)
+    monkeypatch.setattr(runner, "temp_beside", full)
     with pytest.raises(RunnerError, match="No space left"):
         detached().start("my-app")
     assert processes.spawned[0].returncode == -signal.SIGKILL
