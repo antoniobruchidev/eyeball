@@ -102,16 +102,24 @@ provides. That is what lets `serve` work with no manager running.
 
 - **Machine:** bind host (default `127.0.0.1`), allowed host names, TLS
   certificate and key paths, defaults for terminal and voice.
-- **Repo:** slug, absolute path, at boot, tester, probe, and optional
-  overrides of terminal and voice.
+- **Repo:** slug, absolute path, at boot, tester, probe, extra environment
+  variables, and optional overrides of any machine setting. The page shows
+  a repo that overrides network settings as "custom address".
 
 The slug comes from the folder name, with a number added if it is taken,
 and never changes. Repo ports stay in the repo's `.eyeball/config.json`.
 
 These settings are written only by the manager, never by a repo's
 dashboard, so the rule that a repo dashboard cannot grant capabilities
-still holds. Changing a setting marks the affected servers "restart to
-apply"; nothing restarts by itself.
+still holds. Changing a setting marks the affected servers, the manager
+included, "restart to apply", with a Restart button on each. Nothing
+restarts by itself.
+
+Network settings are checked before saving: the certificate and key load
+and match the first allowed name, and the address exists. If the manager
+still cannot start with new network settings, it falls back to the last
+ones that worked and says so on the page. `eyeball manager reset-network`,
+run on the machine, returns it to loopback only.
 
 ### Shared owner sign-in
 
@@ -126,6 +134,14 @@ apply"; nothing restarts by itself.
   effect everywhere. New requests see the change at once; open streams in
   other processes are cut within 2 seconds, by watching the change counter.
   Each repo drops its push tokens for a device that is gone.
+- Every non-loopback server now has the terminal lock, even with its
+  terminal off. Today a repo without `--terminal` has no lock, so any
+  approved device can Allow, Rotate or fetch the phone link there without
+  the password. With shared state that would bypass the password for the
+  whole machine. The unlock route and prompt therefore exist without the
+  terminal, and the lock covers everything it covers today, including
+  service start/stop and env files. (Call: on a repo without the terminal,
+  remote users now need a terminal password for those.)
 - Wrong terminal passwords are counted per device for the whole machine,
   not per repo. Unlocks stay per server, so the manager and a repo each ask
   once. (Call: sharing unlocks between processes means storing them.)
@@ -138,6 +154,24 @@ as an owner token for that repo only, and is no longer created. The first
 owner Rotate turns off all those old tokens for good, through one flag in
 `host.sqlite`. Phones therefore keep working until the owner rotates, and
 then need pairing again, as they do after a rotation today.
+
+A repo first started later must not bring back a device the owner has since
+removed. After any owner Forget, Deny or Rotate, later imports arrive as
+pending instead of allowed.
+
+**One phone, several records.** The current app keeps a separate secret per
+repo, so one phone has a record for each until project 3. The Devices panel
+groups owner records with the same name and user agent into one entry with a
+count, and Allow, Deny and Forget act on the whole group. Two identical
+phones with the same name would be removed together, which errs on the safe
+side. (Call.)
+
+**Phone alerts for a new device.** The manager has no push tokens of its
+own. When a device asks for access there, it reads the registered tokens
+from the listed repos' databases and sends one alert per distinct token,
+skipping repos with Buzz off. The alert carries the id of the repo its
+token came from, so the current app can open it. A request made at a repo
+alerts that repo's phones, as today.
 
 ### The manager server
 
@@ -155,7 +189,10 @@ Loopback is never asked.
 
 `eyeball manager install` writes and starts its user service, captures
 `PATH` (below) and prints the address. `eyeball manager uninstall` stops
-and removes that service and leaves repos and all state alone.
+and removes that service and leaves repos and all state alone. Without user
+systemd, `install` starts a detached manager and says it must be started
+again after a reboot; `uninstall` stops it. No launchd support in this
+version. (Call.)
 
 ### The page
 
@@ -235,14 +272,22 @@ When the manager finds other user units that run `eyeball serve`, it offers
 to adopt them, one or all. It reads each unit's directory, flags and
 environment from systemd and shows what it will do before doing it.
 
-Flags become machine or repo settings: a value shared by all adopted units
-goes to the machine. Anything with no matching setting is shown, and that
-unit cannot be adopted until the owner resolves it, so no flag is lost
-silently.
+Flags become that repo's settings. Network values that differ from the
+machine's become repo overrides, so adopting a unit never changes how the
+manager or another repo listens. When all the units found agree, the screen
+offers a separate, unticked "Use these for the whole machine" option, which
+sets the machine values and drops the matching overrides.
+
+Environment variables, from the unit and its environment file, become the
+repo's extra environment, including `PATH` and `SHELL` when they differ from
+the manager's own. `EYEBALL_EXTRA` is expanded into flags first. The screen
+shows variable names, not values. Anything else the new unit would not
+carry over, such as an `ExecStartPre`, is listed, and adoption waits until
+the owner ticks to drop it. An unknown `eyeball serve` flag blocks adoption.
 
 For each repo: record it, stop and disable the old unit, start the new one
 on the same ports, and wait until it answers. If it does not, stop it,
-re-enable and start the old unit, and report why. The old unit file is
+re-enable and start the old unit, remove the new entry, and report why. The old unit file is
 never deleted. The confirmation warns that terminal sessions in that repo
 end. Adoption is only ever started by the owner.
 
@@ -275,6 +320,9 @@ contract project 3 builds on, so later changes only add fields.
   mobile app's cookie format.
 - Adoption covers a clean move, an unknown flag and a failed start that
   rolls back.
+- A repo without the terminal refuses Allow, Rotate and the phone link to
+  a locked remote device.
+- Late import after a Forget, group Forget, and alert de-duplication.
 - Every manager route is tested as tester, probe, unapproved device,
   approved but locked, and loopback.
 - Visual checks are filed as eyeball tasks. `CHANGELOG.md` gets a line per
