@@ -36,6 +36,8 @@ export interface Machine {
   /** Why the manager does not listen where its settings say. */
   network_error: string | null
   restart_needed: boolean
+  /** Another one after every start of the manager. */
+  instance: string
 }
 
 export interface RepoList { machine: Machine; repos: Repo[] }

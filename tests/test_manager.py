@@ -798,7 +798,7 @@ def test_real_manager_answers_on_loopback_and_stops_on_sigterm(real_manager):
 
 
 def test_real_manager_restarts_in_place(real_manager):
-    _until(_answers)
+    first = _until(_answers)["machine"]["instance"]
     before = hostservers.manager()
     entry = termlock.config_dir() / "manager-running.json"
     written = entry.stat().st_mtime_ns
@@ -810,7 +810,7 @@ def test_real_manager_restarts_in_place(real_manager):
             return False
 
     assert _get("/api/restart", "POST") == (202, {"ok": True})
-    _until(again)
+    assert _until(again)["machine"]["instance"] != first  # how its page knows
     after = hostservers.manager()
     assert (after.pid, after.signature) == (before.pid, before.signature)
     assert real_manager.poll() is None

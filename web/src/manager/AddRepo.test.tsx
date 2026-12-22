@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AddRepo } from './AddRepo'
-import { answer, aRepo, later, serve } from './testSupport'
+import { answer, aRepo, later, letSettle, serve } from './testSupport'
 import type { Folders } from './types'
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 const DISK: Record<string, Folders> = {
   '/home/me': {
@@ -43,10 +43,12 @@ describe('AddRepo', () => {
     const code = await screen.findByRole('button', { name: 'code' })
     expect(path().value).toBe('/home/me')
     expect(screen.getByRole('button', { name: 'notes git already set up' })).toBeTruthy()
+    letSettle()
     fireEvent.click(code)
     expect(path().value).toBe('/home/me/code')
     expect(await screen.findByRole('button', { name: 'my-app git' })).toBeTruthy()
     expect(screen.getByText(/Only the first folder is shown/)).toBeTruthy()
+    letSettle()
     fireEvent.click(screen.getByRole('button', { name: 'Up to /home/me' }))
     expect(await screen.findByRole('button', { name: 'code' })).toBeTruthy()
     expect(path().value).toBe('/home/me')
@@ -71,7 +73,9 @@ describe('AddRepo', () => {
       'GET /api/folders': call =>
         call.url.includes('notes') ? slow.promise : folders(call),
     })
-    fireEvent.click(await screen.findByRole('button', { name: /^notes/ }))
+    const notes = await screen.findByRole('button', { name: /^notes/ })
+    letSettle()
+    fireEvent.click(notes)
     fireEvent.click(screen.getByRole('button', { name: 'code' }))
     await screen.findByRole('button', { name: 'my-app git' })
     await act(async () => slow.resolve(answer(200, { path: '/home/me/notes', parent: null, folders: [], truncated: false })))
@@ -137,5 +141,91 @@ describe('AddRepo', () => {
     expect(document.activeElement).toBe(all[0])
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('a double click on a folder does not open the first one inside it', async () => {
+    const { calls } = show()
+    const code = await screen.findByRole('button', { name: 'code' })
+    letSettle()
+    fireEvent.click(code)
+    const inside = await screen.findByRole('button', { name: 'my-app git' })
+    fireEvent.click(inside)
+    expect(path().value).toBe('/home/me/code')
+    expect(calls).toHaveLength(2)
+    letSettle()
+    fireEvent.click(inside)
+    expect(path().value).toBe('/home/me/code/my-app')
+  })
+
+  it('keeps a space that belongs to the name of a folder', async () => {
+    const odd = '/home/me/odd '
+    const { calls } = show({
+      'GET /api/folders': call => call.url.includes('odd')
+        ? answer(200, { path: odd, parent: '/home/me', folders: [], truncated: false })
+        : answer(200, { path: '/home/me', parent: null, truncated: false,
+          folders: [{ name: 'odd ', path: odd, git: false, set_up: false }] }),
+      'POST /api/repos': () => answer(422, { detail: 'no' }),
+    })
+    const folder = await screen.findByRole('button', { name: 'odd' })
+    letSettle()
+    fireEvent.click(folder)
+    // Added before the browser has even answered.
+    fireEvent.click(add())
+    await screen.findByRole('alert')
+    await act(async () => { await new Promise(r => setTimeout(r, 400)) })
+    expect(calls.map(c => c.body ?? new URLSearchParams(c.url.split('?')[1]).get('path')))
+      .toEqual([null, odd, { path: odd }])
+  })
+
+  it('cannot be closed while a request is on its way, so its result is seen', async () => {
+    const sent = later<Response>()
+    const { onClose } = show({ 'POST /api/repos': () => sent.promise })
+    await screen.findByRole('button', { name: 'code' })
+    fireEvent.click(add())
+    const close = screen.getByRole<HTMLButtonElement>('button', { name: 'Close' })
+    expect(close.disabled).toBe(true)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    fireEvent.click(document.querySelector('.modal-backdrop')!)
+    expect(onClose).not.toHaveBeenCalled()
+    await act(async () => sent.resolve(answer(201, { slug: 'my-app', warnings: ['Mind this.'] })))
+    expect(screen.getByText('Mind this.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('nor while a repo is being set up', async () => {
+    const sent = later<Response>()
+    const { onClose } = show({
+      'POST /api/repos': () => answer(201, { slug: 'my-app', warnings: [] }),
+      'POST /api/repos/my-app/setup': () => sent.promise,
+    })
+    await screen.findByRole('button', { name: 'code' })
+    fireEvent.click(add())
+    const setUp = await screen.findByRole<HTMLButtonElement>('button', { name: 'Set up my-app' })
+    await waitFor(() => expect(setUp.disabled).toBe(false))
+    fireEvent.click(setUp)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+    await act(async () => sent.resolve(answer(200, { actions: ['done'], port: 1, preview_port: 2 })))
+    expect(screen.getByText('done')).toBeTruthy()
+  })
+
+  it('closed while it asks for the password, it adds nothing', async () => {
+    const unlocked = later<Response>()
+    const calls = serve({
+      'GET /api/folders': folders,
+      'POST /api/repos': () => answer(403, { detail: 'x', locked: true }),
+      'POST /api/terminal/unlock': () => unlocked.promise,
+    })
+    const onClose = vi.fn(() => unmount())
+    const { unmount } = render(<AddRepo repos={[]} onChanged={async () => {}} onClose={onClose} />)
+    await screen.findByRole('button', { name: 'code' })
+    fireEvent.click(add())
+    fireEvent.change(await screen.findByLabelText('terminal password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalled()
+    await act(async () => unlocked.resolve(answer(200, { token: 't' })))
+    expect(calls.filter(c => c.url === '/api/repos')).toHaveLength(1)
   })
 })

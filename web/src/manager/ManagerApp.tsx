@@ -8,7 +8,7 @@ import { useAction } from './useAction'
 import { useRepos } from './useRepos'
 import '../styles.css'
 
-/** One that still answers as before after this long did not restart. */
+/** How long a restart may take before the page stops expecting it. */
 const RESTART_MS = 30_000
 
 function Problem({ problem }: { problem: unknown }) {
@@ -28,9 +28,10 @@ function Problem({ problem }: { problem: unknown }) {
 export function ManagerApp() {
   const { list, problem, refresh } = useRepos()
   const [adding, setAdding] = useState(false)
-  // When the manager was told to restart, until it is back.
-  const [restarting, setRestarting] = useState<number | null>(null)
-  const { act, pending, shown } = useAction(refresh)
+  // Which manager was told to restart and when, until another one answers.
+  const [restarting, setRestarting] = useState<{ instance: string; at: number } | null>(null)
+  const [lost, setLost] = useState(false)
+  const { act, doing, pending, shown } = useAction(refresh)
   const closeAdding = useCallback(() => setAdding(false), [])
   const machine = list?.machine
 
@@ -40,10 +41,17 @@ export function ManagerApp() {
   const title = machine ? `Eyeball on ${machine.name}` : 'Eyeball'
   useEffect(() => { document.title = title }, [title])
 
-  // Every answer is a new `list`. Until it goes down, the old one answers.
+  // Every answer is a new `list`. Until it goes down the old manager answers,
+  // and one that still does after a while is not going to.
   useEffect(() => {
     if (restarting === null || !list) return
-    if (!list.machine.restart_needed || Date.now() - restarting > RESTART_MS) setRestarting(null)
+    if (list.machine.instance !== restarting.instance || Date.now() - restarting.at > RESTART_MS) {
+      setRestarting(null)
+      return
+    }
+    setLost(false)
+    const timer = setTimeout(() => setLost(true), RESTART_MS)
+    return () => clearTimeout(timer)
   }, [list, restarting])
 
   return (
@@ -55,19 +63,27 @@ export function ManagerApp() {
       </header>
       <main>
         {machine?.network_error && <p className="manager-warning" role="alert">{machine.network_error}</p>}
-        {restarting !== null && (
+        {restarting !== null && !lost && (
           <p className="manager-warning" role="status">
             Restarting the manager. This page goes on by itself once it answers. If you changed its
             address, open it at the new one.
+          </p>
+        )}
+        {restarting !== null && lost && (
+          <p className="manager-warning" role="status">
+            not connected. The manager did not come back after the restart. Its address may have
+            changed: if so, open this page at the new one. Otherwise, run <code>eyeball manager</code> in
+            a terminal on the machine to see why. This page keeps trying.
           </p>
         )}
         {restarting === null && machine?.restart_needed && (
           <div className="manager-warning">
             <p>The manager itself needs a restart to use its new settings. Your repos keep running.</p>
             <button type="button" className="button" disabled={pending} onClick={() => act({
-              doing: 'restarting…', call: restartManager, onDone: () => setRestarting(Date.now()),
+              doing: 'restarting…', call: restartManager,
+              onDone: () => setRestarting({ instance: machine.instance, at: Date.now() }),
             })}>
-              Restart the manager
+              {doing ?? 'Restart the manager'}
             </button>
             {shown}
           </div>

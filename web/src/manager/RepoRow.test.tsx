@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RepoRow } from './RepoRow'
-import { answer, aRepo, later, serve } from './testSupport'
+import { answer, aRepo, later, letSettle, serve } from './testSupport'
 import type { Repo } from './types'
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 const HERE = new URL('http://127.0.0.1:7307/')
 const ELSEWHERE = new URL('http://192.0.2.7:7307/')
@@ -139,10 +139,11 @@ describe('what a row does', () => {
     [502, 'systemd said no'],
   ])('shows what the server says with a %i, in the row', async (status, detail) => {
     serve({ 'POST /api/repos/my-app/start': () => answer(status, { detail }) })
-    show({ state: 'stopped' })
+    const onChanged = show({ state: 'stopped' })
     fireEvent.click(button('Start my-app'))
     const row = screen.getByRole('listitem')
     expect((await within(row).findByRole('alert')).textContent).toBe(detail)
+    expect(onChanged).toHaveBeenCalledTimes(1)
     expect(button('Start my-app').disabled).toBe(false)
   })
 
@@ -160,6 +161,8 @@ describe('what a row does', () => {
     const question = await screen.findByRole('group', { name: 'Stop my-app?' })
     expect(question.textContent).toContain(text)
     expect(screen.queryByRole('alert')).toBeNull()
+    onChanged.mockClear()
+    letSettle()
     fireEvent.click(within(question).getByRole('button', { name: 'Stop my-app anyway' }))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(calls.map(c => c.body)).toEqual([{ confirm: false }, { confirm: true }])
@@ -180,6 +183,7 @@ describe('what a row does', () => {
     show({ outdated: true })
     fireEvent.click(button('Restart to update: my-app'))
     const question = await screen.findByRole('group', { name: 'Restart my-app?' })
+    letSettle()
     fireEvent.click(within(question).getByRole('button', { name: 'Restart my-app anyway' }))
     await waitFor(() => expect(calls.map(c => c.body)).toEqual([{ confirm: false }, { confirm: true }]))
   })
@@ -191,6 +195,7 @@ describe('what a row does', () => {
     expect(calls).toHaveLength(0)
     const first = screen.getByRole('group', { name: 'Stop my-app?' })
     expect(first.textContent).toContain('was started in a terminal')
+    letSettle()
     fireEvent.click(within(first).getByRole('button', { name: 'Stop my-app' }))
     expect(await screen.findByText(/1 open terminal session will end/)).toBeTruthy()
     expect(calls.map(c => c.body)).toEqual([{ confirm: false }])
@@ -206,8 +211,12 @@ describe('what a row does', () => {
     expect(calls).toHaveLength(0)
     const first = screen.getByRole('group', { name: 'Remove my-app?' })
     expect(first.textContent).toContain('The folder and its Eyeball history stay')
+    letSettle()
     fireEvent.click(within(first).getByRole('button', { name: 'Remove my-app' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove my-app anyway' }))
+    const sure = await screen.findByRole('button', { name: 'Remove my-app anyway' })
+    onChanged.mockClear()
+    letSettle()
+    fireEvent.click(sure)
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(calls).toHaveLength(2)
   })
@@ -252,6 +261,81 @@ describe('what a row does', () => {
   })
 })
 
+describe('a question', () => {
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+  it.each([
+    ['Remove', 'running', 'DELETE /api/repos/my-app'],
+    ['Stop', 'running_elsewhere', 'POST /api/repos/my-app/stop'],
+  ] as const)('%s: a double click never answers the one that follows', async (verb, state, route) => {
+    vi.useFakeTimers()
+    const calls = serve({
+      [route]: async () => {
+        await new Promise(r => setTimeout(r, 60))
+        return answer(409, { detail: 'x', sessions: 2 })
+      },
+    })
+    show({ state })
+    fireEvent.click(button(`${verb} my-app`))
+    const first = () => within(screen.getByRole('group')).getByRole('button', { name: `${verb} my-app` })
+    await pass(150)
+    fireEvent.click(first())
+    expect(calls).toHaveLength(0)
+    await pass(450)
+    fireEvent.click(first())
+    await pass(60)
+    const sure = button(`${verb} my-app anyway`)
+    expect(document.activeElement).toBe(screen.getByRole('group'))
+    await pass(150)
+    fireEvent.click(sure)
+    await pass(100)
+    expect(calls).toHaveLength(1)
+    await pass(350)
+    fireEvent.click(sure)
+    await pass(0)
+    expect(calls).toHaveLength(2)
+  })
+
+  it('is not answered by a key held down', () => {
+    show()
+    fireEvent.click(button('Remove my-app'))
+    const yes = within(screen.getByRole('group')).getByRole('button', { name: 'Remove my-app' })
+    // `false`: the browser is kept from turning the key into a click.
+    expect(fireEvent.keyDown(yes, { key: 'Enter', repeat: true })).toBe(false)
+    expect(fireEvent.keyDown(yes, { key: 'Enter' })).toBe(true)
+  })
+
+  it('goes away when the state it was about changes, not with every refresh', () => {
+    const row = (over: Partial<Repo>) => (
+      <ul><RepoRow repo={aRepo(over)} bootSupported onChanged={async () => {}} page={HERE} /></ul>
+    )
+    const { rerender } = render(row({ state: 'running_elsewhere' }))
+    fireEvent.click(button('Stop my-app'))
+    rerender(row({ state: 'running_elsewhere', to_check: 9 }))
+    expect(screen.getByRole('group')).toBeTruthy()
+    rerender(row({ state: 'stopped' }))
+    expect(screen.queryByRole('group')).toBeNull()
+  })
+})
+
+describe('what a screen reader hears', () => {
+  const live = (text: string) => screen.getByText(text).closest('[aria-live="polite"]')
+
+  it('the state and the result of an action, politely, but not the counts or the log', async () => {
+    serve({ 'PUT /api/repos/my-app/boot': () => answer(200, { command: 'loginctl enable-linger' }) })
+    show({ state: 'failed', log: ['a line'] })
+    expect(live('server failed')).toBeTruthy()
+    expect(live('3 to check')).toBeNull()
+    expect(live('a line')).toBeNull()
+    // There before its content is: one that arrives with it is not read out.
+    const regions = document.querySelectorAll('[aria-live="polite"]').length
+    fireEvent.click(boot())
+    await screen.findByText('loginctl enable-linger')
+    expect(live('loginctl enable-linger')).toBeTruthy()
+    expect(document.querySelectorAll('[aria-live="polite"]')).toHaveLength(regions)
+  })
+})
+
 describe('a locked row', () => {
   const locked = () => answer(403, { detail: 'the terminal is locked', locked: true })
 
@@ -271,6 +355,22 @@ describe('a locked row', () => {
     expect(calls.map(c => c.url)).toEqual(['/api/repos/my-app/stop', '/api/terminal/unlock'])
     expect(screen.queryByRole('alert')).toBeNull()
     expect(button('Stop my-app').disabled).toBe(false)
+  })
+
+  it('a row that has gone takes its waiting action along', async () => {
+    const unlocked = later<Response>()
+    const calls = serve({
+      'POST /api/repos/my-app/stop': locked,
+      'POST /api/terminal/unlock': () => unlocked.promise,
+    })
+    const { unmount } = render(
+      <ul><RepoRow repo={aRepo()} bootSupported onChanged={async () => {}} page={HERE} /></ul>)
+    fireEvent.click(button('Stop my-app'))
+    fireEvent.change(await screen.findByLabelText('terminal password'), { target: { value: 'pw' } })
+    fireEvent.click(button('Unlock'))
+    unmount()
+    await act(async () => unlocked.resolve(answer(200, { token: 't' })))
+    expect(calls.filter(c => c.url.endsWith('/stop'))).toHaveLength(1)
   })
 
   it('a locked-out device is told so', async () => {

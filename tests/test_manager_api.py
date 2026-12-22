@@ -277,6 +277,7 @@ def test_the_catalogue(home):
     m = Manager(home, network_error="the certificate has expired")
     _, slug = m.repo(port=9400)
     body = m.remote.get("/api/repos", headers=_phone(m)).json()
+    assert body["machine"].pop("instance")
     assert body["machine"] == {
         "id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
         "terminal_lock": "no_password", "network_error": "the certificate has expired",
@@ -285,6 +286,15 @@ def test_the_catalogue(home):
     [row] = body["repos"]
     assert (row["slug"], row["state"], row["port"]) == (slug, "stopped", 9400)
     assert m.local.get("/api/repos").json()["machine"]["terminal_lock"] == "none"
+
+
+def test_every_start_of_the_manager_is_another_instance(home):
+    def instance(manager):
+        return manager.local.get("/api/repos").json()["machine"]["instance"]
+
+    first, second = Manager(home), Manager(home)
+    assert instance(first) == instance(first) != instance(second)
+    assert first.machine.id == second.machine.id
 
 
 def test_the_manager_says_when_its_own_settings_changed(m):

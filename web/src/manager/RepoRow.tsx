@@ -3,6 +3,7 @@ import * as api from './api'
 import { SetUpActions } from './SetUpActions'
 import type { Repo, RepoState } from './types'
 import { useAction } from './useAction'
+import { useSettled } from './useSettled'
 
 interface Props {
   repo: Repo
@@ -64,6 +65,9 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
   const [setUpDid, setSetUpDid] = useState<string[] | null>(null)
   const [command, setCommand] = useState<string | null>(null)
 
+  // Asked about a repo that is no longer like that.
+  useEffect(() => { setQuestion(null) }, [state])
+
   function ask(next: Question) {
     clearError()
     setQuestion(next)
@@ -115,7 +119,7 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
       </div>
       <div className="repo-state">
         <span className={`dot dot--${doing ? 'starting' : STATES[state].dot}`} aria-hidden="true" />
-        <span>{doing ?? STATES[state].text}</span>
+        <span aria-live="polite">{doing ?? STATES[state].text}</span>
       </div>
       <div className="repo-counts">
         {usable && (repo.to_check === null
@@ -185,18 +189,22 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
             {repo.log.join('\n')}
           </pre>
         )}
-        {command !== null && <BootCommand command={command} onClose={() => setCommand(null)} />}
-        {setUpDid && (
-          <div className="repo-panel">
-            <SetUpActions actions={setUpDid} />
-            <button type="button" className="button" onClick={() => setSetUpDid(null)}>Close</button>
-          </div>
-        )}
+        {/* Always there: a region that arrives with its text is not read out. */}
+        <div className="repo-result" aria-live="polite">
+          {command !== null && <BootCommand command={command} onClose={() => setCommand(null)} />}
+          {setUpDid && (
+            <div className="repo-panel">
+              <SetUpActions actions={setUpDid} />
+              <button type="button" className="button" onClick={() => setSetUpDid(null)}>Close</button>
+            </div>
+          )}
+        </div>
       </div>
     </li>
   )
 }
 
+/** The focus goes to the question, never to its answer. */
 function Confirm({ verb, name, text, anyway, onYes, onNo }: {
   verb: string
   name: string
@@ -206,6 +214,7 @@ function Confirm({ verb, name, text, anyway, onYes, onNo }: {
   onNo: () => void
 }) {
   const panel = useRef<HTMLDivElement>(null)
+  const settled = useSettled()
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
     panel.current?.focus()
@@ -215,7 +224,10 @@ function Confirm({ verb, name, text, anyway, onYes, onNo }: {
     <div className="repo-panel" role="group" aria-label={`${verb} ${name}?`} tabIndex={-1} ref={panel}>
       <p>{text}</p>
       <div className="repo-panel-row">
-        <button type="button" className="button button--fail" onClick={onYes}
+        <button type="button" className="button button--fail"
+          onClick={() => { if (settled()) onYes() }}
+          // Enter held down is a click for every repeat.
+          onKeyDown={event => { if (event.repeat) event.preventDefault() }}
           aria-label={`${verb} ${name}${anyway ? ' anyway' : ''}`}>
           {verb}{anyway && ' anyway'}
         </button>
@@ -239,7 +251,7 @@ function BootCommand({ command, onClose }: { command: string; onClose: () => voi
   }
 
   return (
-    <div className="repo-panel" role="status">
+    <div className="repo-panel">
       <p>
         It starts when you log in to the machine. To have it start at boot, before anybody
         logs in, run this once in a terminal on the machine:

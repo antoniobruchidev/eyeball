@@ -4,7 +4,8 @@ import { useGatedAction } from '../components/useGatedAction'
 import * as api from './api'
 import { SetUpActions } from './SetUpActions'
 import type { Added, Folders, Repo } from './types'
-import { useAction } from './useAction'
+import { useAction, type Action } from './useAction'
+import { useSettled } from './useSettled'
 
 interface Props {
   /** The current list: whether the added repo still needs setting up. */
@@ -17,6 +18,9 @@ interface Props {
 const FOLLOW_MS = 300
 
 export function AddRepo({ repos, onChanged, onClose }: Props) {
+  // Here, so that closing the dialog drops what waits for the password.
+  const action = useAction(onChanged)
+  const { sending } = action
   const [added, setAdded] = useState<Added | null>(null)
   const panel = useRef<HTMLDivElement>(null)
 
@@ -26,10 +30,13 @@ export function AddRepo({ repos, onChanged, onClose }: Props) {
     return () => opener?.focus?.()
   }, [])
 
+  // Not while a request is on its way: its answer may hold a warning.
+  const close = useCallback(() => { if (!sending) onClose() }, [sending, onClose])
+
   // On the window: the focus is on nothing once a pressed button has gone.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') { onClose(); return }
+      if (event.key === 'Escape') { close(); return }
       if (event.key !== 'Tab' || !panel.current) return
       // Tab goes round inside the dialog instead of into the page behind it.
       const items = [...panel.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')]
@@ -41,36 +48,42 @@ export function AddRepo({ repos, onChanged, onClose }: Props) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [close])
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={close}>
       <div className="modal" role="dialog" aria-modal="true" aria-label="Add repo" tabIndex={-1}
         ref={panel} onClick={event => event.stopPropagation()}>
         <div className="modal-head add-head">
           <h2 className="modal-title">Add repo</h2>
-          <button type="button" className="button" onClick={onClose}>Close</button>
+          <button type="button" className="button" disabled={sending} onClick={close}>Close</button>
         </div>
         {added === null
-          ? <ChooseFolder onChanged={onChanged} onAdded={next => { setAdded(next); panel.current?.focus() }} />
-          : <AfterAdding added={added} repo={repos.find(r => r.slug === added.slug)} onChanged={onChanged} />}
+          ? <ChooseFolder action={action} onAdded={next => { setAdded(next); panel.current?.focus() }} />
+          : <AfterAdding added={added} repo={repos.find(r => r.slug === added.slug)} action={action} />}
       </div>
     </div>
   )
 }
 
-function ChooseFolder({ onChanged, onAdded }: {
-  onChanged: () => Promise<unknown>
+function ChooseFolder({ action, onAdded }: {
+  action: Action
   onAdded: (added: Added) => void
 }) {
   const [typed, setTyped] = useState('')
   const [listing, setListing] = useState<Folders | null>(null)
   const [refusal, setRefusal] = useState<string | null>(null)
   const { run, prompt, gated } = useGatedAction()
-  const { act, doing, pending, shown } = useAction(onChanged)
+  const { act, doing, pending, shown } = action
+  const settled = useSettled(listing)
   const list = useRef<HTMLDivElement>(null)
   // The folder last asked for; an answer about another one comes too late.
   const asked = useRef<string | undefined>(undefined)
+
+  // A path the browser put in the field: exact, spaces in its name included.
+  // A typed one may have brought some along when it was pasted.
+  const picked = useRef<string | null>(null)
+  const exact = (text: string) => text === picked.current ? text : text.trim()
 
   const browse = useCallback((path?: string) => {
     asked.current = path
@@ -83,6 +96,7 @@ function ChooseFolder({ onChanged, onAdded }: {
         // Where the browser starts, unless something was typed meanwhile.
         if (path === undefined) {
           asked.current = found.path
+          picked.current = found.path
           setTyped(current => current || found.path)
         }
       },
@@ -93,7 +107,7 @@ function ChooseFolder({ onChanged, onAdded }: {
   useEffect(() => { browse() }, [browse])
 
   useEffect(() => {
-    const path = typed.trim()
+    const path = exact(typed)
     // Behind the lock it would only be refused, and prompt a second time.
     if (path === '' || path === asked.current || gated || pending) return
     const timer = setTimeout(() => browse(path), FOLLOW_MS)
@@ -101,6 +115,8 @@ function ChooseFolder({ onChanged, onAdded }: {
   }, [typed, gated, pending, browse])
 
   function go(path: string) {
+    if (!settled()) return
+    picked.current = path
     setTyped(path)
     browse(path)
     // The button pressed is about to go.
@@ -108,8 +124,7 @@ function ChooseFolder({ onChanged, onAdded }: {
   }
 
   function add() {
-    // As the browser gave it, or without the spaces a paste brings along.
-    const path = typed === listing?.path ? typed : typed.trim()
+    const path = exact(typed)
     if (path === '') return
     act({ doing: 'Adding…', call: () => api.addRepo(path), onDone: onAdded })
   }
@@ -167,13 +182,13 @@ function ChooseFolder({ onChanged, onAdded }: {
   )
 }
 
-function AfterAdding({ added, repo, onChanged }: {
+function AfterAdding({ added, repo, action }: {
   added: Added
   repo: Repo | undefined
-  onChanged: () => Promise<unknown>
+  action: Action
 }) {
   const [actions, setActions] = useState<string[] | null>(null)
-  const { act, doing, pending, shown } = useAction(onChanged)
+  const { act, doing, pending, shown } = action
   const name = repo?.name ?? added.slug
 
   return (

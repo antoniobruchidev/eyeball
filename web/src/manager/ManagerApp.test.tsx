@@ -142,27 +142,56 @@ describe('ManagerApp', () => {
     expect(screen.getByRole('alert').textContent).toBe('The saved address settings cannot be used.')
   })
 
-  it('restarts the manager and waits for it to answer again', async () => {
-    let state: 'old' | 'down' | 'new' = 'old'
+  it('restarts the manager and waits until a new one answers', async () => {
+    let now: Partial<Machine> | null = { restart_needed: true }
+    const sent = later<Response>()
     const calls = await open({
       'GET /api/repos': () => {
-        if (state === 'down') throw new TypeError('Failed to fetch')
-        return list([aRepo()], { restart_needed: state === 'old' })
+        if (!now) throw new TypeError('Failed to fetch')
+        return list([aRepo()], now)
       },
-      'POST /api/restart': () => answer(202, { ok: true }),
+      'POST /api/restart': () => sent.promise,
     })
     fireEvent.click(button('Restart the manager'))
-    await pass(0)
+    expect(button('restarting…').disabled).toBe(true)
+    await act(async () => sent.resolve(answer(202, { ok: true })))
     expect(screen.getByText(/Restarting the manager/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Restart the manager' })).toBeNull()
-    state = 'down'
+    now = { restart_needed: false } // still the old one, on its way out
+    await pass(3000)
+    expect(screen.getByText(/Restarting the manager/)).toBeTruthy()
+    now = null
     await pass(3000)
     expect(screen.getByText(/Restarting the manager/)).toBeTruthy()
     expect(screen.queryByText(/not connected/)).toBeNull()
-    state = 'new'
+    now = { instance: 'second' }
     await pass(3000)
     expect(screen.queryByText(/Restarting the manager/)).toBeNull()
     expect(calls).toHaveLength(1)
+  })
+
+  it.each([
+    ['refuses', () => { throw new TypeError('Failed to fetch') }],
+    ['never answers', () => new Promise<Response>(() => {})],
+  ])('says so when the manager does not come back and %s, and recovers by itself', async (_, down) => {
+    let answers: () => Response | Promise<Response> = () => list([aRepo()], { restart_needed: true })
+    await open({ 'GET /api/repos': () => answers(), 'POST /api/restart': () => answer(202, { ok: true }) })
+    fireEvent.click(button('Restart the manager'))
+    answers = down
+    await pass(0)
+    await pass(29_000)
+    expect(screen.getByText(/Restarting the manager/)).toBeTruthy()
+    await pass(4000)
+    const said = screen.getByRole('status').textContent
+    expect(said).toContain('not connected')
+    expect(said).toContain('did not come back')
+    expect(said).toContain('address may have changed')
+    expect(said).toContain('eyeball manager')
+    expect(screen.queryByText(/Restarting the manager/)).toBeNull()
+    answers = () => list([aRepo()], { instance: 'second' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(0)
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('a manager that goes on as before can be restarted again', async () => {
@@ -173,7 +202,8 @@ describe('ManagerApp', () => {
     fireEvent.click(button('Restart the manager'))
     await pass(3000)
     expect(screen.queryByRole('button', { name: 'Restart the manager' })).toBeNull()
-    await pass(60_000)
+    await pass(33_000)
     expect(button('Restart the manager')).toBeTruthy()
+    expect(screen.queryByText(/not connected/)).toBeNull()
   })
 })

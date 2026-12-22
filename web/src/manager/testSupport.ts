@@ -15,7 +15,7 @@ export function aRepo(over: Partial<Repo> = {}): Repo {
 export function aMachine(over: Partial<Machine> = {}): Machine {
   return {
     id: 'm1', name: 'my-box', boot_supported: true, terminal_lock: 'none',
-    network_error: null, restart_needed: false, ...over,
+    network_error: null, restart_needed: false, instance: 'first', ...over,
   }
 }
 
@@ -50,4 +50,11 @@ export function later<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(r => { resolve = r })
   return { promise, resolve }
+}
+
+/** Let what is on screen count as having been there for a while, without the
+ * wait. Undone by `vi.restoreAllMocks`. */
+export function letSettle() {
+  const now = performance.now()
+  vi.spyOn(performance, 'now').mockReturnValue(now + 1000)
 }

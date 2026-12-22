@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import signal
 import socket
 import threading
@@ -577,6 +578,9 @@ def create_manager_app(
     ):
         raise ValueError("a manager other devices reach needs a keyring, a gate and a lock")
 
+    # Another one after every start: how the page tells a restarted manager
+    # from the old one on its way out.
+    instance = secrets.token_hex(8)
     repos = _Repos(book, runner, home if home is not None else Path.home())
 
     def alert(kind: str) -> None:
@@ -651,6 +655,7 @@ def create_manager_app(
         return {
             "machine": {
                 "id": machine.id,
+                "instance": instance,
                 "name": socket.gethostname(),
                 "boot_supported": runner.boot_supported,
                 "terminal_lock": access.lock_state(request),

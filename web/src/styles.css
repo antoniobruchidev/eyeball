@@ -745,6 +745,8 @@ button.tf-row:hover { background: var(--bg-rail); }
 .repo-remove { margin-left: 0; padding: 7px 2px; }
 .repo-more { grid-column: 1 / -1; min-width: 0; }
 .repo-more > * { margin-top: 10px; }
+.repo-more > .repo-result:empty { margin: 0; }
+.repo-result > * + * { margin-top: 10px; }
 .repo-more .service-log { min-height: 0; overflow-wrap: anywhere; }
 .repo-error { color: var(--fail-strong); font-size: 14px; margin: 10px 0 0; overflow-wrap: anywhere; }
 .repo-panel { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px;
@@ -789,7 +791,9 @@ button.tf-row:hover { background: var(--bg-rail); }
   .repos { display: block; }
   .repo { display: flex; flex-wrap: wrap; gap: 8px 16px; }
   .repo-id, .repo-actions, .repo-more { flex-basis: 100%; }
-  .repo-counts:empty, .repo-actions:empty, .repo-boot:empty, .repo-more:empty { display: none; }
-  .repo-more > :first-child { margin-top: 0; }
+  .repo-counts:empty, .repo-actions:empty, .repo-boot:empty { display: none; }
+  .repo-more { margin-top: -8px; }  /* mostly empty: no gap for it */
   .repo-remove { margin-left: auto; }
+  /* Below 16px, iOS zooms in on a field that gets the focus. */
+  .manager .terminal-unlock input, .add-path input { font-size: 16px; }
 }
