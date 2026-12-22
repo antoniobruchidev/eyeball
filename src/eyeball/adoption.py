@@ -18,10 +18,13 @@ never quoted either.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import getpass
 import json
 import os
 import re
 import shlex
+import socket
 import stat
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -46,6 +49,7 @@ from .userunits import Bus, expand, file_text, is_service, pairs, settings_in
 
 _FIND_TIME = 60.0  # seconds to look at every unit; it takes about one
 _CHANGE_TIME = 120.0  # for an old unit to stop, or to run what comes before its start
+_BACK_TIME = 60.0  # for an old service that was started again to answer
 _POLL = 0.25
 _LOG_LINES = 5
 _OWN_NAME = re.compile(r"eyeball-repo@.*\.service|" + re.escape(MANAGER_UNIT))
@@ -714,6 +718,8 @@ def _fill(draft: _Draft, bus: Bus, book: Book) -> None:
         )
     if draft.was_enabled:
         _check_not_a_link(draft.fragment)
+        _check_links(
+            draft.unit, unit["UnitFileState"], [draft.fragment, *unit["DropInPaths"]])
     service = bus.get(path, "Service", *_SERVICE_KEYS)
     # The Ex form has the prefixes of the line, such as the `:` of ExecStart=:
     service["ExecStart"] = service.pop("ExecStartEx")
@@ -771,7 +777,7 @@ def _fill(draft: _Draft, bus: Bus, book: Book) -> None:
 def _check_not_a_link(fragment: str) -> None:
     """_Blocked if the unit file is a link in the user's unit folder.
     `systemctl disable` deletes such a link, and the unit is gone with it."""
-    here = config_dir().parent / "systemd" / "user" / os.path.basename(fragment)
+    here = _link_folder("enabled") / os.path.basename(fragment)
     for path in (fragment, here):
         if os.path.islink(path):
             raise _Blocked(
@@ -779,6 +785,99 @@ def _check_not_a_link(fragment: str) -> None:
                 "disabled: put the file itself there, run `systemctl --user daemon-reload` "
                 "and look again"
             )
+
+
+def _link_folder(kind: str) -> Path:
+    """Where `systemctl --user enable` makes links, and `disable` deletes them."""
+    if kind == "enabled-runtime":
+        return Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
+                    "systemd", "user")
+    return config_dir().parent / "systemd" / "user"
+
+
+def _check_links(unit: str, kind: str, paths: list[str]) -> None:
+    """_Blocked unless enabling the unit again would make just the links that
+    disabling it deletes. `kind` is how it is enabled, `paths` its files."""
+    said = _install_links(unit, paths)
+    differ: set[Path] = set()
+    for each in _ENABLED:
+        folder, wanted = _link_folder(each), said if each == kind else set()
+        found = {link for link in wanted if os.path.islink(folder / link)}
+        differ |= {folder / link for link in wanted ^ (found | _links_to(unit, paths[0], folder))}
+    if differ:
+        raise _Blocked(
+            "the links that enable it are not the ones its [Install] section asks for, so they "
+            f"could not be put back as they are ({', '.join(sorted(map(str, differ)))}). Have "
+            "the section say what you want, run `systemctl --user daemon-reload` and "
+            f"`systemctl --user reenable {shlex.quote(unit)}`, and look again"
+        )
+
+
+def _links_to(unit: str, fragment: str, folder: Path) -> set[str]:
+    """The links to this unit in a unit folder, as places in it."""
+    links = [path for path in folder.glob("*") if path.is_symlink()]
+    for ending in ("wants", "requires", "upholds"):
+        links += [path for path in folder.glob(f"*.{ending}/*") if path.is_symlink()]
+    file = os.path.realpath(fragment)
+    _, template, instance = unit.partition("@")
+
+    def is_its(link: Path) -> bool:
+        if unit in (link.name, os.path.basename(os.readlink(link))):
+            return True
+        if os.path.realpath(link) != file:
+            return False
+        # Every instance is a link to the one template.
+        return not template or link.name.partition("@")[2] == instance
+
+    return {str(link.relative_to(folder)) for link in links if is_its(link)}
+
+
+def _install_links(unit: str, paths: list[str]) -> set[str]:
+    """The links `systemctl enable` makes for this unit, as places in the
+    folder. DefaultInstance= has no say: this names its instance."""
+    install: dict[str, list[str]] = {}
+    for path in paths:
+        try:
+            text = file_text(path)
+        except OSError:
+            raise _Blocked(f"its unit file {path or ''} cannot be read") from None
+        for section, name, value in settings_in(text):
+            if section == "Install":  # an empty value takes back the earlier ones
+                install[name] = [*install.get(name, []), *value.split()] if value else []
+    if also := [_specified(name, unit) for name in install.get("Also", [])]:
+        raise _Blocked(
+            f"disabling it would disable {', '.join(also)} as well (Also in its unit file)")
+    links = {
+        f"{_specified(target, unit)}.{ending}/{unit}"
+        for name, ending in (("WantedBy", "wants"), ("RequiredBy", "requires"),
+                             ("UpheldBy", "upholds"))
+        for target in install.get(name, [])
+    }
+    instance = unit.partition("@")[2]
+    for alias in install.get("Alias", []):
+        alias = _specified(alias, unit)
+        if instance and alias.endswith("@.service"):
+            alias = alias.removesuffix(".service") + instance
+        links.add(alias)
+    return links
+
+
+def _specified(text: str, unit: str) -> str:
+    """`text` from an [Install] section with its specifiers filled in."""
+    name = unit.removesuffix(".service")
+    prefix, _, instance = name.partition("@")
+    values = {
+        "%": "%", "n": unit, "N": name, "p": prefix, "i": instance,
+        "j": prefix.rpartition("-")[2], "u": getpass.getuser(), "U": str(os.getuid()),
+        "H": socket.gethostname(),
+    }
+
+    def fill(found: re.Match) -> str:
+        if found[1] not in values:
+            raise _Blocked(f"its [Install] section uses {found[0]}, which is not understood")
+        return values[found[1]]
+
+    return re.sub(r"%(.?)", fill, text)
 
 
 def _network_notes(service: dict, listens: Network) -> Iterable[str]:
@@ -855,7 +954,12 @@ class Move:
     runtime_only: bool  # it was enabled only until the machine restarts
     was_active: bool
     ports: list[int]
-    old_ports: dict  # as config.json had them; a key that was not there is not here
+    # As config.json had them: a key that was not there is not here, and None
+    # is for no file at all.
+    old_ports: dict | None
+    # Where the old server answered: not on `ports` if it had moved to a spare
+    # pair. None if it did not run.
+    served_on: int | None
 
     @property
     def at_boot(self) -> bool:
@@ -891,11 +995,12 @@ def unfinished() -> Move | None:
             and all(type(flag) is bool
                     for flag in (move.was_enabled, move.runtime_only, move.was_active))
             and len(move.ports) == 2 and all(map(usable_port, move.ports))
-            and isinstance(move.old_ports, dict) and move.old_ports.keys() <= set(_PORT_KEYS)
+            and (move.old_ports is None or move.old_ports.keys() <= set(_PORT_KEYS))
+            and (usable_port(move.served_on) if move.was_active else move.served_on is None)
         )
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         ok = False
     if not ok:
         raise Damaged(
@@ -937,19 +1042,42 @@ def _alone() -> Iterator[None]:
         yield
 
 
+def in_progress() -> bool:
+    """Whether some process is moving a service, or undoing that, now."""
+    lock = record_path().with_name(record_path().name + ".lock")
+    try:
+        fd = os.open(lock, os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 # -- moving ----------------------------------------------------------------
+
+# Which port the server of a repo answers on, looking no further than the
+# process of its unit and what that started; None if it does not answer. The
+# pair is the one it usually has.
+Serving = Callable[[Repo, int, tuple[int, int]], int | None]
 
 
 def adopt(
     plan: Plan, accepted_drops: set[str], *, book: RepoBook, runner: Runner, run,
-    healthy: Callable[[str], bool], timeout: float = 60.0,
+    healthy: Callable[[str], bool], serving: Serving, timeout: float = 60.0,
+    tell: Callable[[str], None] = lambda note: None,
 ) -> str | None:
     """Move the unit of `plan`, made just before, to the manager. None when
     the repo runs there; else why not, with the old unit as it was.
 
     Only if that cannot be had is `adoption.json` still there afterwards, and
     the reason says what to do. `healthy` tells whether the server started for
-    a slug answers on the repo's ports.
+    a slug answers on the repo's ports. `tell` gets what the owner should know
+    of a move that worked.
     """
     if plan.blocked is not None:
         return plan.blocked
@@ -959,14 +1087,15 @@ def adopt(
     repo = plan.repo
     move = Move(
         plan.unit, repo.slug, repo.path, plan.was_enabled,
-        plan.was_enabled and not repo.at_boot, plan.was_active, list(plan.ports), {},
+        plan.was_enabled and not repo.at_boot, plan.was_active, list(plan.ports), None, None,
     )
     begun = False
 
     def begin(old: Book) -> Book:
         nonlocal move, begun
         _check_room(plan, old)
-        move = replace(move, old_ports=_ports_in(_read_config(repo.path)))
+        config_now = _read_config(repo.path)
+        move = replace(move, old_ports=None if config_now is None else _ports_in(config_now))
         begun = True
         _write_record(move)
         return replace(old, repos=(*old.repos, repo))
@@ -976,13 +1105,16 @@ def adopt(
             if (left := unfinished()) is not None:
                 raise _Refused(f"the move of {left.unit} is not finished; restart the repo "
                                "manager to have it undone")
+            _check_room(plan, book.read())
+            if move.was_active:
+                move = replace(move, served_on=_served_now(move, run, serving))
             # The record is written under the book's lock: nobody can list the
             # same folder, or take the ports, between the look and the entry.
             book.update(begin)
             _stop_old(move, run)
             _write_ports(move, book)
             if move.at_boot:
-                runner.set_boot(move.slug, True)
+                _start_at_boot(move, runner, tell)
             if move.was_active:
                 deadline = time.monotonic() + timeout
                 runner.start(move.slug)
@@ -995,12 +1127,14 @@ def adopt(
             why = in_words(exc)
         if not begun:
             return why
-        problem = _undo(move, book, runner, run)
+        problem = _undo(move, book, runner, run, serving)
     return f"{why}\n{problem or 'The old service is as before.'}"
 
 
 def recover(
-    book: RepoBook, runner: Runner, run, healthy: Callable[[str], bool] | None = None
+    book: RepoBook, runner: Runner, run, *, serving: Serving,
+    healthy: Callable[[str], bool] | None = None,
+    tell: Callable[[str], None] = lambda note: None,
 ) -> str | None:
     """Undo a move that was cut short, or end it if all of it can be seen to
     be done. For the start of the manager. None if nothing is left to do, else
@@ -1014,9 +1148,9 @@ def recover(
             return str(exc)
         if move is None:
             return None
-        if healthy is not None and _is_done(move, book, runner, run, healthy):
+        if healthy is not None and _is_done(move, book, runner, run, healthy, tell):
             return None
-        return _undo(move, book, runner, run)
+        return _undo(move, book, runner, run, serving)
 
 
 def _check_room(plan: Plan, book: Book) -> None:
@@ -1039,8 +1173,11 @@ def _check_room(plan: Plan, book: Book) -> None:
 
 def _check_ports_free(ports: Iterable[int], slug: str, book: Book) -> None:
     for other in book.repos:
-        shared = set(ports) & set(configured_ports(other.path) or ()) if other.slug != slug else ()
-        if shared:
+        if other.slug == slug:
+            continue
+        # Hand-edited values come through unchecked, hashable or not.
+        theirs = filter(usable_port, configured_ports(other.path) or ())
+        if shared := set(ports).intersection(theirs):
             raise _Refused(f"port {min(shared)} is also set for {other.slug}, which is in the "
                            "list; give one of the two another port first")
 
@@ -1050,6 +1187,34 @@ def _state(unit: str, run) -> tuple[str, str]:
     bus = Bus(run)
     found = bus.get(bus.load(unit), "Unit", "ActiveState", "UnitFileState")
     return found["ActiveState"], found["UnitFileState"]
+
+
+def _main_pid(unit: str, run) -> int:
+    """The process systemd started for a unit; 0 if there is none."""
+    bus = Bus(run)
+    return bus.get(bus.load(unit), "Service", "MainPID")["MainPID"]
+
+
+def _answers_on(move: Move, run, serving: Serving) -> int | None:
+    pid = _main_pid(move.unit, run)
+    ports = (move.ports[0], move.ports[1])
+    return serving(Repo(move.slug, move.path), pid, ports) if pid else None
+
+
+def _served_now(move: Move, run, serving: Serving) -> int:
+    port = _answers_on(move, run, serving)
+    if port is None:
+        raise _Refused(
+            f"it runs but does not answer on port {move.ports[0]}, so after a failure nobody "
+            "could tell whether it is back. Look at its log, or stop it first"
+        )
+    return port
+
+
+def _start_at_boot(move: Move, runner: Runner, tell: Callable[[str], None]) -> None:
+    command = runner.set_boot(move.slug, True)
+    if command is not None:
+        tell(f"To have it start before anybody logs in, run this once:\n{command}")
 
 
 def _change(run, *words: str) -> None:
@@ -1102,7 +1267,7 @@ def _wait_until_healthy(
     raise _Failed("\n".join([f"{why}. The end of its log:", *log] if log else [f"{why}."]))
 
 
-def _is_done(move: Move, book: RepoBook, runner: Runner, run, healthy) -> bool:
+def _is_done(move: Move, book: RepoBook, runner: Runner, run, healthy, tell) -> bool:
     """Whether nothing but the record was left to do; deletes it then. Goes by
     what is there now, whatever the move was doing when it was cut short."""
     try:
@@ -1115,7 +1280,7 @@ def _is_done(move: Move, book: RepoBook, runner: Runner, run, healthy) -> bool:
             and healthy(move.slug)
         ):
             if move.at_boot:
-                runner.set_boot(move.slug, True)
+                _start_at_boot(move, runner, tell)
             _delete_record()
             return True
     except Exception:
@@ -1126,7 +1291,9 @@ def _is_done(move: Move, book: RepoBook, runner: Runner, run, healthy) -> bool:
 # -- moving back -----------------------------------------------------------
 
 
-def _undo(move: Move, book: RepoBook, runner: Runner, run) -> str | None:
+def _undo(
+    move: Move, book: RepoBook, runner: Runner, run, serving: Serving
+) -> str | None:
     """Put everything back as `move` says it was, each part whatever becomes
     of the others, and delete the record. If a part fails the record stays and
     the answer says what is left to do. Safe to repeat."""
@@ -1158,7 +1325,7 @@ def _undo(move: Move, book: RepoBook, runner: Runner, run) -> str | None:
             _enable_old(move, run)
     if move.was_active:
         with part("start", move.unit):
-            _start_old(move, run)
+            _start_old(move, run, serving)
     old_is_back = len(failed) == parts_of_old
     if not failed:
         with part():
@@ -1179,8 +1346,9 @@ def _undo(move: Move, book: RepoBook, runner: Runner, run) -> str | None:
 
 
 def _stop_new(move: Move, runner: Runner) -> None:
-    # Asked first: systemd refuses to stop a unit it has never seen.
-    if runner.state(move.slug) != "inactive":
+    # Asked first: systemd refuses to stop a unit it has never seen. For one
+    # that is stopping already, this waits.
+    if runner.state(move.slug) not in ("inactive", "failed"):
         runner.stop(move.slug)
         if (state := runner.state(move.slug)) not in ("inactive", "failed"):
             raise _Failed(f"the new service did not stop: it is {state}")
@@ -1204,12 +1372,29 @@ def _enable_old(move: Move, run) -> None:
         raise _Failed(f"{move.unit} is not enabled again: systemd says {now or 'nothing'}")
 
 
-def _start_old(move: Move, run) -> None:
+def _start_old(move: Move, run, serving: Serving) -> None:
+    """Start it, and wait until its own server answers where it did: systemd
+    counts one as running that is about to end."""
     # Also when it runs: a stop that took too long may still be on its way,
     # and this takes its place.
     _change(run, "start", move.unit)
-    if (now := _state(move.unit, run)[0]) not in _UP:
-        raise _Failed(f"{move.unit} does not run: systemd says it is {now}")
+    deadline = time.monotonic() + _BACK_TIME
+    while True:
+        now = "unknown"
+        try:
+            now = _state(move.unit, run)[0]
+            if now in _UP and _answers_on(move, run, serving) in (move.served_on, move.ports[0]):
+                return
+        except RunnerError:
+            pass  # systemd may answer the next time
+        if now in ("inactive", "failed"):
+            raise _Failed(f"{move.unit} does not run: systemd says it is {now}")
+        if time.monotonic() >= deadline:
+            raise _Failed(
+                f"{move.unit} was started and does not answer on port {move.ports[0]}; its log "
+                f"is in `journalctl --user -u {shlex.quote(move.unit)}`"
+            )
+        time.sleep(_POLL)
 
 
 def in_words(exc: Exception) -> str:
@@ -1231,12 +1416,12 @@ def _config_file(folder: str) -> Path:
     return Path(os.path.realpath(Path(folder) / config.DIRNAME / "config.json"))
 
 
-def _read_config(folder: str) -> dict:
+def _read_config(folder: str) -> dict | None:
     path = _config_file(folder)
     try:
         data = json.loads(path.read_bytes())
     except FileNotFoundError:
-        return {}
+        return None
     except ValueError:
         data = None
     if not isinstance(data, dict):
@@ -1262,8 +1447,9 @@ def _write_ports(move: Move, book: RepoBook) -> None:
     def write(current: Book) -> Book:  # inside update() for its lock, as assign_ports
         _check_ports_free(move.ports, move.slug, current)
         if configured_ports(move.path) != tuple(move.ports):
-            data = _read_config(move.path)
+            data = _read_config(move.path) or {}
             _replace_config(move.path, {**data, **dict(zip(_PORT_KEYS, move.ports))})
+        _sync_folder(_config_file(move.path).parent)
         return current
 
     book.update(write)
@@ -1272,9 +1458,16 @@ def _write_ports(move: Move, book: RepoBook) -> None:
 def _restore_ports(move: Move) -> None:
     """Only where the file still has what the move wrote."""
     written = dict(zip(_PORT_KEYS, move.ports))
+    old = move.old_ports or {}
     data = _read_config(move.path)
-    if _ports_in(data) == written != move.old_ports:
-        _replace_config(move.path, {
-            key: move.old_ports.get(key, value) for key, value in data.items()
-            if key not in _PORT_KEYS or key in move.old_ports
-        })
+    if data is not None and _ports_in(data) == written != old:
+        restored = {
+            key: old.get(key, value) for key, value in data.items()
+            if key not in _PORT_KEYS or key in old
+        }
+        if restored or move.old_ports is not None:
+            _replace_config(move.path, restored)
+        else:
+            _config_file(move.path).unlink()
+    # Also when there was nothing to do: a move cut short may have done it.
+    _sync_folder(_config_file(move.path).parent)

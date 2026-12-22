@@ -423,7 +423,7 @@ def test_start_ignores_a_failing_reset(tmp_path):
     ("reloading", "reload", "0", "starting"),
     ("failed", "failed", "4", "failed"),
     ("inactive", "dead", "4", "inactive"),
-    ("deactivating", "stop-sigterm", "4", "inactive"),
+    ("deactivating", "stop-sigterm", "4", "stopping"),
     ("something-new", "x", "0", "inactive"),
 ])
 def test_state(tmp_path, active, sub, restarts, state):

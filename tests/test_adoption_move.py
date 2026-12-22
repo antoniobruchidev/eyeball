@@ -2,11 +2,13 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,13 +18,14 @@ from eyeball.errors import ValidationError
 from eyeball.machine import Machine
 from eyeball.manager_app import create_manager_app
 from eyeball.repobook import MachineSettings, Network, Repo, RepoBook
-from eyeball.runner import DetachedRunner, RunnerError, SystemdRunner
+from eyeball.runner import MARKER, DetachedRunner, RunnerError, SystemdRunner
 from manager_fakes import Server, free_port, set_up
 from test_adoption_plan import EXE, SECRET, Bus, command
 
 OLD = "my-app.service"
 NEW = "eyeball-repo@my-app.service"
 OTHER = "website.service"
+MANAGER = "eyeball-manager.service"
 TLS = Network("0.0.0.0", ("my-box.example.ts.net",), "/certs/box.crt", "/certs/box.key")
 UP = ("active", "activating", "reloading")
 
@@ -41,6 +44,19 @@ class Systemd(Bus):
         self.log = []
         self.fails_at_start = {}  # unit -> the state it ends in
         self.changes = []
+        self.linger = "yes"
+        self.last_pid = 1000
+
+    def runs_manager(self, **changes):
+        """This process as the manager that systemd started."""
+        self.add(MANAGER, EXE, "manager", text=MARKER + "\n", path=self.links() / MANAGER,
+                 **{"MainPID": os.getpid(), **changes})
+
+    def serving(self, repo, pid, ports):
+        """What the manager's own look at a server says."""
+        unit = self.units[OLD if repo.slug == "my-app" else OTHER]
+        ok = unit["ActiveState"] == "active" and unit["MainPID"] == pid != 0
+        return ports[0] if ok and not unit.get("silent") else None
 
     def state(self, name):
         unit = self.units.get(name)
@@ -48,12 +64,32 @@ class Systemd(Bus):
             return False, "disabled"
         return unit["ActiveState"] in UP, unit["UnitFileState"]
 
+    def _links_of(self, name, kind):
+        return [p for p in self.links(kind).glob("**/*") if p.is_symlink() and (
+            p.name == name or ("@" not in name and os.path.realpath(p)
+                               == os.path.realpath(self.units[name]["FragmentPath"])))]
+
+    def _enable(self, name, kind):
+        """What the [Install] section says, and no more."""
+        for line in Path(self.units[name]["FragmentPath"]).read_text().splitlines():
+            if line.startswith("WantedBy="):
+                for target in line.strip()[9:].split():
+                    self.link(f"{target}.wants/{name}", name, kind)
+        self._look_at_links(name)
+
+    def _look_at_links(self, name):
+        states = [k for k in ("enabled", "enabled-runtime") if self._links_of(name, k)]
+        self.units[name]["UnitFileState"] = (states or ["disabled"])[0]
+
     def reboot(self):
-        for unit in self.units.values():
+        shutil.rmtree(self.links("enabled-runtime"), ignore_errors=True)
+        for name, unit in self.units.items():
+            self._look_at_links(name)
             on = unit["UnitFileState"] == "enabled"
             unit["ActiveState"] = "active" if on else "inactive"
-            if unit["UnitFileState"] == "enabled-runtime":
-                unit["UnitFileState"] = "disabled"
+            unit["SubState"] = "x"
+            self.last_pid += 1
+            unit["MainPID"] = self.last_pid if on else 0
 
     def _known(self, name):
         if name not in self.units:
@@ -68,8 +104,10 @@ class Systemd(Bus):
     def __call__(self, argv, **options):
         if argv[0] == "busctl":
             return super().__call__(argv, **options)
+        if argv[0] == "loginctl" and "enable-linger" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "refused")
         if argv[0] == "loginctl":
-            return subprocess.CompletedProcess(argv, 0, "Linger=yes\n", "")
+            return subprocess.CompletedProcess(argv, 0, f"Linger={self.linger}\n", "")
         if argv[0] == "journalctl":
             return subprocess.CompletedProcess(argv, 0, "\n".join(self.log) + "\n", "")
         assert argv[:2] == ["systemctl", "--user"]
@@ -92,7 +130,9 @@ class Systemd(Bus):
         if verb == "show":
             unit = self.units.get(name, {"ActiveState": "inactive"})
             if "MainPID" in words:
-                return f"MainPID={unit.get('pid', 0)}\n"
+                return f"MainPID={unit.get('MainPID', 0)}\n"
+            if "UnitFileState" in words:
+                return f"UnitFileState={unit.get('UnitFileState', '')}\n"
             return (f"ActiveState={unit['ActiveState']}\n"
                     f"SubState={unit.get('SubState', 'x')}\nNRestarts=0\n")
         if verb in ("daemon-reload", "reset-failed"):
@@ -101,21 +141,25 @@ class Systemd(Bus):
         unit = self._known(name)
         if verb == "start":
             if unit["ActiveState"] not in UP:
-                clash = [n for n, u in self.units.items() if n != name and u["ActiveState"] in UP
+                clash = [n for n, u in self.units.items()
+                         if n != name and u["ActiveState"] in (*UP, "deactivating")
                          and {n, name} <= {OLD, NEW}]
                 assert not clash, f"{name} started while {clash} has its ports"
-                unit["ActiveState"] = "active"
+                self.last_pid += 1
+                unit.update(ActiveState="active", SubState="running", MainPID=self.last_pid)
                 unit.update(self.fails_at_start.get(name, {}))
         elif verb == "stop":
             if name == OLD:
                 assert options["timeout"] == 120
-            unit.update(ActiveState="inactive", SubState="dead")
+            unit.update(ActiveState="inactive", SubState="dead", MainPID=0)
         elif verb in ("enable", "disable"):
             kind = "enabled-runtime" if "--runtime" in words else "enabled"
             if verb == "enable":
-                unit["UnitFileState"] = kind
-            elif unit["UnitFileState"] == kind:
-                unit["UnitFileState"] = "disabled"
+                self._enable(name, kind)
+            else:
+                for link in self._links_of(name, kind):
+                    link.unlink()
+                self._look_at_links(name)
         else:
             raise AssertionError(f"systemctl {verb} is not for the manager to call")
         return ""
@@ -137,9 +181,11 @@ def surroundings(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
     monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.64.0.7")
     monkeypatch.setattr(adoption, "eyeball_command", lambda exe: EXE)
-    monkeypatch.setattr(adoption, "_POLL", 0.01, raising=False)
+    monkeypatch.setattr(adoption, "_POLL", 0.01)
+    monkeypatch.setattr(adoption, "_BACK_TIME", 0.3, raising=False)
 
 
 @pytest.fixture
@@ -175,8 +221,10 @@ def old(systemd, folder):
     """`old(*flags, **changes)`: the service to move, and its plan."""
 
     def make(*flags, **changes):
+        up = changes.get("ActiveState", "active") == "active"
         systemd.add(OLD, EXE, "serve", "--no-window", *flags, **{
-            "WorkingDirectory": str(folder), "Environment": [f"API_TOKEN={SECRET}"], **changes})
+            "WorkingDirectory": str(folder), "Environment": [f"API_TOKEN={SECRET}"],
+            "MainPID": 900 if up else 0, **changes})
         return adoption.plan(OLD, systemd, RepoBook().read())
 
     return make
@@ -184,16 +232,18 @@ def old(systemd, folder):
 
 @pytest.fixture
 def adopt(systemd, book):
-    def run(plan, accepted=(), healthy=lambda slug: systemd.state(NEW)[0], timeout=5.0):
+    def run(plan, accepted=(), healthy=lambda slug: systemd.state(NEW)[0], timeout=5.0, **kw):
         return adoption.adopt(plan, set(accepted), book=book, runner=runs(systemd),
-                              run=systemd, healthy=healthy, timeout=timeout)
+                              run=systemd, healthy=healthy, timeout=timeout,
+                              **{"serving": systemd.serving, **kw})
 
     return run
 
 
 def recover(systemd, healthy=None):
     """What a manager started later does."""
-    return adoption.recover(RepoBook(), runs(systemd), systemd, healthy=healthy)
+    return adoption.recover(
+        RepoBook(), runs(systemd), systemd, healthy=healthy, serving=systemd.serving)
 
 
 def record():
@@ -497,6 +547,111 @@ def test_ports_that_were_not_in_the_file_are_not_there_after_a_rollback(
     assert stored(folder) == {"mine": 1}
 
 
+def test_a_new_service_that_is_still_stopping_is_waited_for(
+        systemd, old, adopt, folder, monkeypatch):
+    """The manager ends while a rollback stops the new service."""
+    plan, before = old(), stored(folder)
+
+    def killed():
+        systemd.units[NEW].update(ActiveState="deactivating", SubState="stop-sigterm")
+        raise Crash
+
+    systemd.hooks["stop", NEW] = killed
+    with pytest.raises(Crash):
+        adopt(plan, healthy=lambda slug: False, timeout=0.05)
+    systemd.hooks.clear(), systemd.changes.clear()
+    assert recover(systemd) is None
+    assert systemd.changes.index(("stop", NEW)) < systemd.changes.index(("start", OLD))
+    assert systemd.units[NEW]["ActiveState"] == "inactive"
+    assert_as_before(systemd, folder, before)
+
+
+@pytest.mark.parametrize("how", [
+    {"silent": True}, {"ActiveState": "failed"},
+    {"ActiveState": "activating", "SubState": "auto-restart", "MainPID": 0}])
+def test_an_old_service_that_runs_but_does_not_answer_is_not_back(
+        systemd, old, adopt, folder, how):
+    plan, before = old(), stored(folder)
+    systemd.fails_at_start[OLD] = how
+    why = adopt(plan, healthy=lambda slug: False, timeout=0.05)
+    assert f"systemctl --user start {OLD}" in why and "as before" not in why
+    assert record().exists()
+    systemd.fails_at_start.clear()
+    systemd.units[OLD].update(ActiveState="inactive", silent=False)
+    assert recover(systemd) is None
+    assert_as_before(systemd, folder, before)
+
+
+def test_the_old_service_gets_time_to_answer(systemd, old, adopt, folder):
+    plan, before = old(), stored(folder)
+    asked = []
+
+    def serving(repo, pid, ports):
+        asked.append(pid)
+        return ports[0] if len(asked) not in (2, 3) else None  # the first is before the move
+
+    assert "as before" in adopt(
+        plan, healthy=lambda slug: False, timeout=0.05, serving=serving)
+    assert len(asked) == 4 and asked[0] != asked[-1]
+    assert_as_before(systemd, folder, before)
+
+
+def test_one_that_was_on_a_spare_pair_may_come_back_there(systemd, old, adopt, folder):
+    plan, before = old(), stored(folder)
+    assert "as before" in adopt(plan, healthy=lambda slug: False, timeout=0.05,
+                                serving=lambda repo, pid, ports: 57317)
+    assert_as_before(systemd, folder, before)
+
+
+def test_one_that_does_not_answer_now_is_refused(systemd, old, adopt, folder):
+    """After a failure nobody could tell whether it is back."""
+    before = stored(folder)
+    plan = old(silent=True)
+    assert "does not answer" in adopt(plan)
+    refused(systemd, folder, before)
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_ports_outlast_a_power_cut_before_the_record_goes(
+        systemd, old, adopt, folder, monkeypatch, works):
+    order = []
+    sync, replace_, delete = adoption._sync_folder, os.replace, adoption._delete_record
+
+    def replaced(a, b):
+        replace_(a, b)
+        if str(b).endswith("config.json"):
+            order.append("written")
+
+    monkeypatch.setattr(os, "replace", replaced)
+    monkeypatch.setattr(adoption, "_sync_folder", lambda path: (
+        sync(path), order.append("synced") if path.name == ".eyeball" else None))
+    monkeypatch.setattr(adoption, "_delete_record", lambda: (order.append("done"), delete()))
+    adopt(old("--port", "7411"), healthy=lambda slug: works, timeout=0.05)
+    assert order == ["written", "synced"] * (1 if works else 2) + ["done"]
+
+
+def test_a_config_file_the_move_made_goes_with_it(systemd, old, adopt, folder):
+    file = folder / ".eyeball" / "config.json"
+    file.unlink()
+    adopt(old("--port", "7411"), healthy=lambda slug: False, timeout=0.05)
+    assert not file.exists() and not record().exists()
+
+    def healthy(slug):  # the new server keeps something there
+        file.write_text(json.dumps({**json.loads(file.read_text()), "server_id": "x"}))
+        systemd.units[NEW]["ActiveState"] = "failed"
+        return False
+
+    adopt(old("--port", "7411"), healthy=healthy)
+    assert stored(folder) == {"server_id": "x"}
+
+
+def test_the_command_for_a_start_without_a_login_is_passed_on(systemd, old, adopt):
+    systemd.linger = "no"
+    told = []
+    assert adopt(old(), tell=told.append) is None
+    assert 'loginctl enable-linger "$USER"' in told[0]
+
+
 # -- refusals ----------------------------------------------------------------
 
 
@@ -534,6 +689,17 @@ def test_a_port_of_a_listed_repo_is_refused(systemd, old, adopt, folder, tmp_pat
     assert systemd.changes == [] and not record().exists()
     assert book.read().repos == (listed,)
     assert stored(folder) == before and stored(website)["port"] == shared
+
+
+@pytest.mark.parametrize("port", [[1], {"a": 1}, "7327", None, True])
+def test_a_hand_edited_port_of_another_repo_is_no_obstacle(
+        systemd, old, adopt, tmp_path, book, port):
+    website = tmp_path / "website"
+    website.mkdir()
+    file = set_up(website, 7337) / "config.json"
+    file.write_text(json.dumps({"port": port, "preview_port": 7338}))
+    book.add(website)
+    assert adopt(old()) is None
 
 
 def test_a_repo_listed_since_the_plan_was_made_is_refused(systemd, old, adopt, folder, book):
@@ -660,12 +826,30 @@ def test_healthy_is_the_new_server_on_its_ports(systemd, old, adopt, folder, boo
         server.close()
 
 
+def test_serving_is_the_units_own_server_on_a_whole_pair(folder):
+    pair = (free_port(), free_port())
+    repo = Repo("my-app", str(folder))
+    serving = manager_app._Repos.serving
+    server = Server(folder, ports=pair)
+    try:
+        assert serving(repo, server.process.pid, pair) == pair[0]
+        # A unit may start eyeball through another program, as `uv run` does.
+        assert serving(repo, os.getpid(), pair) == pair[0]
+        assert serving(repo, 1 << 30, pair) is None
+        assert serving(repo, server.process.pid, (pair[0], free_port())) is None
+    finally:
+        server.close()
+    assert serving(repo, server.process.pid, pair) is None
+
+
 # -- the API -----------------------------------------------------------------
 
 
 class Api:
     def __init__(self, systemd, home, runner=None):
         self.systemd = systemd
+        if MANAGER not in systemd.units:
+            systemd.runs_manager()
         self.book = RepoBook(home=home)
         self.app = create_manager_app(
             Machine(), self.book, runner or runs(systemd), keyring=None, gate=None, lock=None,
@@ -703,8 +887,10 @@ def api(systemd, tmp_path, monkeypatch):
     def healthy(self, slug):
         return systemd.state(f"eyeball-repo@{slug}.service")[0]
 
-    monkeypatch.setattr(manager_app._Repos, "healthy", healthy, raising=False)
-    monkeypatch.setattr(manager_app, "_ADOPT_WAIT", 0.3, raising=False)
+    monkeypatch.setattr(manager_app._Repos, "healthy", healthy)
+    monkeypatch.setattr(manager_app._Repos, "serving", staticmethod(systemd.serving),
+                        raising=False)
+    monkeypatch.setattr(manager_app, "_ADOPT_WAIT", 0.3)
     return Api(systemd, tmp_path / "home")
 
 
@@ -716,8 +902,12 @@ def two(systemd, old, tmp_path):
     path = tmp_path / "code" / "website"
     (path / ".git").mkdir(parents=True)
     set_up(path, 7337)
-    systemd.add(OTHER, EXE, "serve", "--no-window", *flags, WorkingDirectory=str(path))
+    systemd.add(OTHER, EXE, "serve", "--no-window", *flags, WorkingDirectory=str(path),
+                MainPID=901)
     return path
+
+
+MOVED = {"moved": True, "message": None}
 
 
 COMMON = {"host": "0.0.0.0", "allowed_hosts": ["my-box.example.ts.net"],
@@ -734,15 +924,17 @@ def test_the_list_of_services_and_a_batch(api, systemd, two, folder):
 
     systemd.fails_at_start[NEW] = {"ActiveState": "failed"}
     results = api.move(OLD, OTHER)
-    assert "as before" in results[OLD] and results[OTHER] is None
+    assert "as before" in results[OLD]["message"] and results[OLD]["moved"] is False
+    assert results[OTHER] == MOVED
     assert [r.slug for r in api.book.read().repos] == ["website"]
     assert api.book.read().settings == MachineSettings()
 
     # What was moved is not offered again, unless its old service is back.
     assert [u["unit"] for u in api.get()["units"]] == [OLD]
     systemd.units[OTHER]["ActiveState"] = "active"
+    systemd.add("nothing.service", "/usr/bin/web")
     results = api.move("nothing.service")
-    assert list(results) == ["nothing.service"] and results["nothing.service"]
+    assert list(results) == ["nothing.service"] and results["nothing.service"]["message"]
     [_, back] = api.get()["units"]
     assert back["unit"] == OTHER and "list" in back["blocked"] and back["was_active"]
 
@@ -750,12 +942,12 @@ def test_the_list_of_services_and_a_batch(api, systemd, two, folder):
 def test_a_drop_must_be_accepted_as_it_is_now(api, systemd, old):
     old(ExecStartPre=[command("/usr/bin/prepare")])
     [drop] = api.get()["units"][0]["drops"]
-    assert drop in api.move(OLD)[OLD]
+    assert drop in api.move(OLD)[OLD]["message"]
     systemd.units[OLD]["Restart"] = "always"
-    assert "Restart=always" in api.move(OLD, accepted_drops={OLD: [drop]})[OLD]
+    assert "Restart=always" in api.move(OLD, accepted_drops={OLD: [drop]})[OLD]["message"]
     assert systemd.changes == []
     systemd.units[OLD]["Restart"] = "on-failure"
-    assert api.move(OLD, accepted_drops={OLD: [drop]}) == {OLD: None}
+    assert api.move(OLD, accepted_drops={OLD: [drop]}) == {OLD: MOVED}
 
 
 def test_open_sessions_need_confirmation(api, systemd, old, folder):
@@ -768,11 +960,11 @@ def test_open_sessions_need_confirmation(api, systemd, old, folder):
         assert systemd.changes == [] and api.get()["results"] == {}
     finally:
         server.close()
-    systemd.units[OLD]["ActiveState"] = "inactive"
+    systemd.units[OLD].update(ActiveState="inactive", MainPID=0)
     api.app.state.adoptions._seen = None
     assert api.get()["units"][0]["sessions"] == 0
     assert api.post(OLD).status_code == 202  # a service that is stopped has none
-    assert api.done()["results"] == {OLD: None}
+    assert api.done()["results"] == {OLD: MOVED}
 
 
 def test_an_unknown_number_of_sessions_needs_confirmation(api, systemd, old):
@@ -787,7 +979,7 @@ def test_sessions_opened_since_the_answer_are_not_ended(api, systemd, old, monke
     counts = iter([0, 1])
     monkeypatch.setattr(manager_app._Repos, "sessions_of", lambda self, plan: next(counts, 1))
     assert api.post(OLD).status_code == 202
-    assert "terminal sessions" in api.done()["results"][OLD]
+    assert "terminal sessions" in api.done()["results"][OLD]["message"]
     assert systemd.changes == []
 
 
@@ -816,17 +1008,17 @@ def test_a_second_request_while_one_runs_is_409(api, systemd, old, folder):
         assert api.client.delete("/api/repos/my-app?confirm=true").status_code == 409
     finally:
         go.set()
-    assert api.done()["results"] == {OLD: None}
+    assert api.done()["results"] == {OLD: MOVED}
 
 
 def test_the_batch_ends_when_a_service_cannot_be_put_back(api, systemd, two, folder):
     systemd.fails_at_start[NEW] = {"ActiveState": "failed"}
     systemd.faults["start", OLD] = "Job failed."
     results = api.move(OLD, OTHER)
-    assert f"systemctl --user start {OLD}" in results[OLD]
-    assert "not moved" in results[OTHER]
+    assert f"systemctl --user start {OLD}" in results[OLD]["message"]
+    assert "not moved" in results[OTHER]["message"]
     assert systemd.state(OTHER) == (True, "enabled")
-    assert api.get()["problem"] == results[OLD]
+    assert api.get()["problem"] == results[OLD]["message"]
     r = api.post(OTHER, confirm=True)
     assert r.status_code == 409 and OLD in r.json()["detail"]
 
@@ -835,7 +1027,7 @@ def test_the_batch_ends_when_a_service_cannot_be_put_back(api, systemd, two, fol
     later = Api(systemd, folder.parent)
     later.app.state.adoptions.recover()
     done = later.done()
-    assert done["problem"] is None and "undone" in done["results"][OLD]
+    assert done["problem"] is None and "undone" in done["results"][OLD]["message"]
     assert systemd.state(OLD) == (True, "enabled") and not record().exists()
 
 
@@ -878,7 +1070,7 @@ def test_use_for_machine_sets_it_and_clears_matching_overrides(api, systemd, two
         path.mkdir()
         api.book.update(lambda b: replace(b, repos=(*b.repos, Repo(name, str(path), network=own))))
     body = {"use_for_machine": True, "common_network": api.get()["common_network"]}
-    assert api.move(OLD, OTHER, **body) == {OLD: None, OTHER: None}
+    assert api.move(OLD, OTHER, **body) == {OLD: MOVED, OTHER: MOVED}
     now = api.book.read()
     assert now.settings == MachineSettings(network=wanted)
     assert {r.slug: r.network for r in now.repos} == {
@@ -913,9 +1105,93 @@ def test_an_address_that_cannot_be_used_refuses_the_batch(api, systemd, two, mon
 def test_machine_settings_stay_when_every_service_went_back(api, systemd, two):
     systemd.fails_at_start[NEW] = {"ActiveState": "failed"}
     results = api.move(OLD, use_for_machine=True, common_network=COMMON)
-    assert "machine's address settings" in results[OLD]
+    assert "machine's address settings" in results[OLD]["message"]
     assert api.book.read().settings.network.host == "0.0.0.0"
     assert api.book.read().repos == ()
+
+
+# -- the manager as a service, and its end --------------------------------------
+
+
+@pytest.mark.parametrize("changes", [
+    {"MainPID": 1}, {"MainPID": 0, "ActiveState": "inactive"}, {"UnitFileState": "disabled"},
+    {"UnitFileState": "enabled-runtime"}, None])
+def test_only_a_manager_that_starts_with_the_machine_moves_services(
+        api, systemd, old, changes):
+    """Else a power cut in the middle leaves nobody to put the service back."""
+    old()
+    if changes is None:
+        (systemd.links() / MANAGER).unlink()
+    else:
+        systemd.runs_manager(**changes)
+    shown = api.get()
+    assert [u["unit"] for u in shown["units"]] == [OLD]
+    service = shown["manager_service"]
+    assert service["ready"] is False and service["command"] == "eyeball manager install"
+    r = api.post(OLD, confirm=True)
+    assert r.status_code == 409 and "eyeball manager install" in r.json()["detail"]
+    assert systemd.changes == [] and not api.get()["busy"]
+
+
+def test_a_manager_that_waits_for_a_login_says_so_and_goes_on(api, systemd, old):
+    old()
+    assert api.get()["manager_service"] == {"ready": True, "message": None, "command": None}
+    systemd.linger = "no"
+    api.app.state.adoptions._seen = None
+    service = api.get()["manager_service"]
+    assert service["ready"] and "logs in" in service["message"]
+    assert service["command"] == 'loginctl enable-linger "$USER"'
+    result = api.move(OLD)[OLD]
+    assert result["moved"] and 'loginctl enable-linger "$USER"' in result["message"]
+
+
+def test_nothing_ends_the_manager_during_a_move(api, systemd, old):
+    old()
+    go, there = threading.Event(), threading.Event()
+    systemd.hooks["disable", OLD] = lambda: (there.set(), go.wait(10))
+    assert not adoption.in_progress()
+    assert api.post(OLD, confirm=True).status_code == 202
+    try:
+        assert there.wait(10)
+        r = api.client.post("/api/restart")
+        assert r.status_code == 409 and "moved" in r.json()["detail"]
+        assert adoption.in_progress()  # what `eyeball manager uninstall` asks
+    finally:
+        go.set()
+    api.done()
+    assert not adoption.in_progress()
+    assert api.client.post("/api/restart").status_code == 202
+    r = api.post(OLD, confirm=True)  # it is on its way out
+    assert r.status_code == 409 and "restart" in r.json()["detail"]
+
+
+def test_polls_get_the_last_list_while_one_is_made(api, systemd, old, monkeypatch):
+    old()
+    adoptions = api.app.state.adoptions
+    first = api.get()
+    look = adoptions._look
+    go, there = threading.Event(), threading.Event()
+
+    def slow():
+        there.set()
+        assert go.wait(10)
+        return look()
+
+    monkeypatch.setattr(adoptions, "_look", slow)
+    monkeypatch.setattr(manager_app, "_PLANS_AGE", 0.0)
+    refresh = threading.Thread(target=api.get)
+    refresh.start()
+    try:
+        assert there.wait(10)
+        assert api.get() == first  # at once
+        adoptions._moved += 1  # one from before a move is no answer
+        waiting = threading.Thread(target=api.get)
+        waiting.start()
+        waiting.join(0.2)
+        assert waiting.is_alive()
+    finally:
+        go.set()
+    refresh.join(10), waiting.join(10)
 
 
 def test_without_systemd_there_is_nothing_to_adopt(systemd, old, tmp_path):
@@ -965,4 +1241,4 @@ def test_a_list_made_while_a_service_moved_is_not_shown_afterwards(api, systemd,
     monkeypatch.setattr(adoptions, "_look", slow)
     api.get()
     now = api.get()
-    assert (now["units"], now["results"]) == ([], {OLD: None})
+    assert (now["units"], now["results"]) == ([], {OLD: MOVED})

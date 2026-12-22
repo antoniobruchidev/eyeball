@@ -86,12 +86,13 @@ class Runner(Protocol):
         run for it to work, or None."""
 
     def state(self, slug: str) -> str:
-        """ "active", "starting", "failing", "failed" or "inactive".
+        """ "active", "starting", "stopping", "failing", "failed" or "inactive".
 
         "failing": it ended and was started again by itself since somebody
         last started it, so being up, or on its way, says little. Whether it
         settled shows elsewhere, in the registry of running servers. "failed"
-        is one that nobody starts again."""
+        is one that nobody starts again. "stopping" still has its process, and
+        perhaps its ports; `stop` waits for the end."""
 
     def pid(self, slug: str) -> int | None:
         """The process this runner started, while it runs."""
@@ -439,14 +440,18 @@ class _Systemd:
         except RunnerError:
             pass  # nothing had failed; if systemd is unwell, what follows says so
 
-    def _linger(self) -> bool:
-        """Have the user's services start without a login; False if refused."""
+    def _lingers(self) -> bool:
+        """Whether the user's services start without a login."""
         try:
             shown = self._ask("loginctl", "show-user", str(os.getuid()), "-p", "Linger")
-            if shown.strip() == "Linger=yes":
-                return True
         except RunnerError:
-            pass  # it does not know a user who is not logged in
+            return False  # it does not know a user who is not logged in
+        return shown.strip() == "Linger=yes"
+
+    def _linger(self) -> bool:
+        """Have the user's services start without a login; False if refused."""
+        if self._lingers():
+            return True
         try:
             # Nobody is at a terminal to answer a password prompt.
             self._ask("loginctl", "--no-ask-password", "enable-linger")
@@ -514,6 +519,8 @@ class SystemdRunner(_Systemd, Runner):
             return "failing"
         if active in ("activating", "reloading"):
             return "starting"
+        if active == "deactivating":
+            return "stopping"
         return active if active in ("active", "failed") else "inactive"
 
     def pid(self, slug: str) -> int | None:
@@ -563,6 +570,14 @@ class SystemdManager(_Systemd):
 
     def pid(self) -> int | None:
         return self._main_pid(MANAGER_UNIT)
+
+    def starts_at_boot(self) -> bool:
+        shown = self._systemctl("show", "-p", "UnitFileState", MANAGER_UNIT, timeout=_QUERY)
+        return shown.strip() == "UnitFileState=enabled"
+
+    def linger_command(self) -> str | None:
+        """What the user must run for it to start before a login, or None."""
+        return None if self._lingers() else _LINGER
 
 
 # -- detached --------------------------------------------------------------

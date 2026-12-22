@@ -1330,3 +1330,15 @@ def test_voice_can_be_turned_on_before_transcribe_is_set_up(m):
     r = m.local.put("/api/settings", json={"voice": True})
     assert (r.status_code, r.json()["voice"], r.json()["voice_service"]) == (
         200, True, "not_set_up")
+
+
+@pytest.mark.parametrize("act", [
+    lambda m, slug: m.local.post(f"/api/repos/{slug}/stop"),
+    lambda m, slug: m.local.delete(f"/api/repos/{slug}"),
+])
+def test_a_repo_on_its_way_down_is_waited_for(m, act):
+    """Its server may have left the registry already."""
+    _, slug = m.repo()
+    m.runner.states[slug] = "stopping"
+    assert act(m, slug).status_code in (202, 204)
+    assert m.runner.calls[0] == ("stop", slug)

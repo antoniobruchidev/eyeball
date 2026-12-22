@@ -62,6 +62,7 @@ def surroundings(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
     monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.64.0.7")
     monkeypatch.setattr(adoption, "eyeball_command", lambda exe: EXE)
 
@@ -82,9 +83,26 @@ class Bus:
         self.environment = ["HOME=" + os.environ["HOME"], "SHELL=/bin/bash", "PATH=/usr/bin"]
         self.calls = []
 
+    @staticmethod
+    def links(kind="enabled"):
+        """Where `systemctl --user enable` makes its links, with --runtime or not."""
+        base = os.environ["XDG_RUNTIME_DIR" if kind == "enabled-runtime" else "XDG_CONFIG_HOME"]
+        return Path(base) / "systemd" / "user"
+
+    def link(self, where, name, kind="enabled"):
+        """A link to a unit: `where` is its place in the user's folder."""
+        path = self.links(kind) / where
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.symlink_to(self.units[name]["FragmentPath"] or "/nowhere")
+        return path
+
     def add(self, name, *argv, text="[Service]\n", path=None, **changes):
         path = path or self.dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        state = changes.get("UnitFileState", "enabled")
+        if state.startswith("enabled") and "[Install]" not in text:
+            text += "[Install]\nWantedBy=default.target\n"
         path.write_text(text)
         self.units[name] = {
             "Id": name, "LoadState": "loaded", "FragmentPath": str(path),
@@ -95,8 +113,13 @@ class Bus:
             "ExecReload": [], "ExecCondition": [], "WorkingDirectory": "!" + os.environ["HOME"],
             "Environment": [], "EnvironmentFiles": [], "PassEnvironment": [],
             "UnsetEnvironment": [], "Type": "simple", "User": "", "Restart": "on-failure",
-            "RestartUSec": 15_000_000, "KillMode": "process", **changes,
+            "RestartUSec": 15_000_000, "KillMode": "process", "MainPID": 0, **changes,
         }
+        for kind in ("enabled", "enabled-runtime"):
+            for old in self.links(kind).glob(f"*.wants/{name}"):
+                old.unlink()
+        if state.startswith("enabled"):
+            self.link(f"default.target.wants/{name}", name, state)
         return self.units[name]
 
     @staticmethod
@@ -875,3 +898,98 @@ def test_validation_errors_are_reasons(simple, monkeypatch):
 
     monkeypatch.setattr(adoption.RepoBook, "check_folder", refuse)
     assert simple().blocked == "you cannot write to it"
+
+
+# -- what disabling it would lose --------------------------------------------
+
+
+def enabled(bus, folder, install, *links, name="my-app.service", file=None, kind="enabled"):
+    """The plan of a unit with this [Install] section and just these links."""
+    bus.add(name, EXE, "serve", "--no-window", WorkingDirectory=str(folder), UnitFileState=kind,
+            text=f"[Service]\n[Install]\n{install}\n", path=bus.dir / (file or name))
+    (bus.links(kind) / "default.target.wants" / name).unlink()
+    for link in links:
+        bus.link(link, name, kind)
+    return adoption.plan(name, bus, BOOK)
+
+
+@pytest.mark.parametrize("install,links", [
+    ("WantedBy=default.target", ["default.target.wants/my-app.service"]),
+    ("WantedBy=a.target\nWantedBy=\nWantedBy=b.target c.target\nRequiredBy=d.target\n"
+     "UpheldBy=e.target\nAlias=web.service",
+     ["b.target.wants/my-app.service", "c.target.wants/my-app.service",
+      "d.target.requires/my-app.service", "e.target.upholds/my-app.service", "web.service"]),
+    ("WantedBy=%N.target %p-%u.target 100%%.target",
+     ["my-app.target.wants/my-app.service", "my-app-me.target.wants/my-app.service",
+      "100%.target.wants/my-app.service"]),
+])
+@pytest.mark.parametrize("kind", ["enabled", "enabled-runtime"])
+def test_a_unit_enabled_as_it_says_is_not_blocked(
+        bus, folder, monkeypatch, install, links, kind):
+    monkeypatch.setattr(adoption.getpass, "getuser", lambda: "me")
+    assert enabled(bus, folder, install, *links, kind=kind).blocked is None
+
+
+def test_a_template_instance_enabled_as_it_says_is_not_blocked(bus, folder):
+    """DefaultInstance only names the instance that enabling the template
+    itself makes; the links of other instances are theirs."""
+    name, file = "eyeball@my-app.service", "eyeball@.service"
+    install = ("WantedBy=default.target %i.target\nAlias=web@.service\n"
+               "DefaultInstance=my-app")
+    bus.add("eyeball@website.service", EXE, "serve", path=bus.dir / file)
+    plan = enabled(
+        bus, folder, install, f"default.target.wants/{name}", f"my-app.target.wants/{name}",
+        "web@my-app.service", name=name, file=file)
+    assert plan.blocked is None
+
+
+@pytest.mark.parametrize("install,links,named", [
+    ("", ["default.target.wants/my-app.service"], "default.target.wants/my-app.service"),
+    ("WantedBy=default.target", [
+        "default.target.wants/my-app.service", "graphical-session.target.wants/my-app.service"],
+     "graphical-session.target.wants/my-app.service"),
+    ("WantedBy=default.target", ["default.target.wants/my-app.service", "web.service"],
+     "web.service"),
+    ("WantedBy=default.target", ["default.target.wants/my-app.service",
+                                 "x.target.requires/web.service"], "x.target.requires"),
+    ("WantedBy=default.target other.target", ["default.target.wants/my-app.service"],
+     "other.target.wants/my-app.service"),
+    ("WantedBy=default.target", [], "default.target.wants/my-app.service"),
+    ("WantedBy=default.target %b.target", ["default.target.wants/my-app.service"], "%b"),
+    ("WantedBy=default.target\nAlso=other.service", ["default.target.wants/my-app.service"],
+     "other.service"),
+])
+def test_links_that_enabling_would_not_make_again_block(bus, folder, install, links, named):
+    blocked = enabled(bus, folder, install, *links).blocked
+    assert blocked is not None and named in blocked
+
+
+def test_a_hand_made_link_to_a_template_instance_blocks(bus, folder):
+    name = "eyeball@my-app.service"
+    plan = enabled(bus, folder, "WantedBy=default.target", f"default.target.wants/{name}",
+                   f"timers.target.wants/{name}", name=name, file="eyeball@.service")
+    assert f"timers.target.wants/{name}" in plan.blocked
+
+
+def test_enabled_both_for_good_and_until_the_restart_blocks(bus, folder):
+    link = "default.target.wants/my-app.service"
+    enabled(bus, folder, "WantedBy=default.target", link)
+    bus.link(link, "my-app.service", "enabled-runtime")
+    assert link in adoption.plan("my-app.service", bus, BOOK).blocked
+
+
+def test_links_of_a_unit_that_is_not_enabled_do_not_matter(bus, folder):
+    enabled(bus, folder, "")
+    bus.units["my-app.service"]["UnitFileState"] = "static"
+    assert adoption.plan("my-app.service", bus, BOOK).blocked is None
+
+
+def test_an_install_section_in_an_extra_file_counts(bus, folder, tmp_path):
+    extra = tmp_path / "my-app.service.d" / "more.conf"
+    extra.parent.mkdir()
+    extra.write_text("[Install]\nWantedBy=more.target\n")
+    enabled(bus, folder, "WantedBy=default.target", "default.target.wants/my-app.service")
+    bus.units["my-app.service"]["DropInPaths"] = [str(extra)]
+    assert "more.target.wants" in adoption.plan("my-app.service", bus, BOOK).blocked
+    bus.link("more.target.wants/my-app.service", "my-app.service")
+    assert adoption.plan("my-app.service", bus, BOOK).blocked is None

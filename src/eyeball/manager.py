@@ -19,7 +19,7 @@ from dataclasses import replace
 import uvicorn
 
 from . import (
-    cli, hostservers, network, pairall, repobook, runner as runner_mod, serving, termlock,
+    adoption, cli, hostservers, network, pairall, repobook, runner as runner_mod, serving, termlock,
 )
 from .api import _local_ipv4_addresses
 from .cli import Listener
@@ -366,9 +366,19 @@ def _announce(
 # -- install, uninstall, reset-network -------------------------------------
 
 
+def _moving_a_service() -> int:
+    """Say so while the manager moves a service, which must not be cut short;
+    the exit code, 0 if it does not."""
+    if not adoption.in_progress():
+        return 0
+    return _fail("a service is being moved to the repo manager; try again in a few minutes")
+
+
 def install(run=subprocess.run) -> int:
     """`eyeball manager install`: run it as a service, or detached where there
     is no user systemd. Safe to repeat."""
+    if _moving_a_service():
+        return 1
     port = _port()
     try:
         settings = RepoBook().read().settings
@@ -485,6 +495,8 @@ def _say_login_link(port: int) -> None:
 
 def uninstall(run=subprocess.run) -> int:
     """`eyeball manager uninstall`: the manager only, never a repo."""
+    if _moving_a_service():
+        return 1
     try:
         if isinstance(runner_mod.detect(run), SystemdRunner):
             found = SystemdManager(run=run).uninstall()

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import access, cli, hostservers, manager, network, runner, termlock
+from eyeball import access, adoption, cli, hostservers, manager, network, runner, termlock
 from eyeball.repobook import MachineSettings, Network, Repo, RepoBook
 from eyeball.runner import DetachedManager, DetachedRunner, RunnerError, SystemdRunner
 from manager_fakes import FakeRunner, free_port, set_up
@@ -748,6 +748,15 @@ def test_uninstall_leaves_repos_and_state(monkeypatch, tmp_path, capsys):
     run.calls.clear()
     assert manager.uninstall(run) == 0 and run.calls == []
     assert "was not installed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", [manager.install, manager.uninstall])
+def test_no_command_ends_the_manager_while_it_moves_a_service(monkeypatch, capsys, command):
+    run = _systemd(monkeypatch)
+    with adoption._alone():
+        assert command(run=run) == 1
+    assert "being moved" in capsys.readouterr().err
+    assert not run.said("systemctl")
 
 
 def test_a_manager_that_does_not_stop_keeps_its_unit(monkeypatch, capsys):

@@ -41,7 +41,7 @@ from .errors import Conflict, NotFound, PermissionDenied, ValidationError
 from .hostservers import Entry
 from .machinegate import MachineGate
 from .repobook import MachineSettings, Network, Repo, RepoBook
-from .runner import Runner, RunnerError
+from .runner import Runner, RunnerError, SystemdManager
 
 logger = logging.getLogger("eyeball")
 
@@ -203,6 +203,17 @@ def _holds_port(pid: int, port: int) -> bool | None:
         return any(_link(fd) in sockets for fd in Path(f"/proc/{pid}/fd").iterdir())
     except (OSError, ValueError, IndexError):
         return False
+
+
+def _is_or_started(pid: int, main: int) -> bool:
+    """Whether `pid` is `main` or was started by it, also through others."""
+    while pid > 1 and pid != main:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+            pid = int(stat.rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return pid == main
 
 
 def _link(path: Path) -> str | None:
@@ -449,6 +460,22 @@ class _Repos:
         )
 
     @staticmethod
+    def serving(repo: Repo, pid: int, ports: tuple[int, int]) -> int | None:
+        """The port on which the server of a unit with this process answers
+        for the repo, or None; see `adoption.Serving`."""
+        found = [(e.pid, e.port) for e in catalogue.find_entries(repo, hostservers.live())]
+        for owner, port in found or [(pid, ports[0])]:  # it may not be on record
+            pair = ports if port == ports[0] else (port, port + 1)
+            if (
+                _is_or_started(owner, pid)
+                # As in `healthy`: with one port taken it ends in a moment.
+                and all(_holds_port(owner, each) is not False for each in pair)
+                and _identify(repo, port) is not None
+            ):
+                return port
+        return None
+
+    @staticmethod
     def sessions_of(plan: adoption.Plan) -> int | None:
         """How many terminal sessions end if this unit stops; None if unknown."""
         if not plan.was_active:
@@ -490,6 +517,12 @@ class _Repos:
 # -- adoption ----------------------------------------------------------------
 
 
+def _result(moved: bool, message: str | None) -> dict:
+    """What became of one service; `message` says why it was not moved, or
+    what is left to do for one that was."""
+    return {"moved": moved, "message": message}
+
+
 class _Adoptions:
     """The services that can be moved to the manager, and moving them: one
     batch at a time, one unit after the other, in the background."""
@@ -502,8 +535,9 @@ class _Adoptions:
         self._seen: tuple | None = None  # what `_look_again` returns, after its time and count
         self._moved = 0  # counts the moves; a list made before the last one is old
         self._running: str | None = None
-        self._results: dict[str, str | None] = {}
+        self._results: dict[str, dict] = {}
         self._problem: str | None = None
+        self._ending = False
 
     # -- what there is -------------------------------------------------------
 
@@ -525,9 +559,15 @@ class _Adoptions:
                 if not plan.listed or plan.was_active or plan.was_enabled
             ]
 
-    def _look_again(self) -> tuple[list[tuple[adoption.Plan, int | None]], str | None]:
-        """`_look`, or what it said a moment ago, and why it has no answer."""
-        with self._looking:
+    def _look_again(self) -> tuple[list[tuple[adoption.Plan, int | None]], str | None, dict]:
+        """`_look`, why it has no answer, and `_service`. Says what it said a
+        moment ago, or while another request looks; never from before a move."""
+        if not self._looking.acquire(blocking=False):
+            seen = self._seen
+            if seen is not None and seen[1] == self._moved:
+                return seen[2:]
+            self._looking.acquire()
+        try:
             seen, moved = self._seen, self._moved
             if seen is None or seen[1] != moved or time.monotonic() - seen[0] > _PLANS_AGE:
                 rows, error = [], None
@@ -536,8 +576,37 @@ class _Adoptions:
                 except RunnerError as exc:
                     error = str(exc)
                 # With the count from before: a move may have ended while this looked.
-                seen = self._seen = (time.monotonic(), moved, rows, error)
+                seen = self._seen = (time.monotonic(), moved, rows, error, self._service())
+        finally:
+            self._looking.release()
         return seen[2:]
+
+    def _service(self) -> dict:
+        """Whether this manager would be there again after a power cut in the
+        middle of a move, to put the service back. `command` is for the owner."""
+        command = "eyeball manager install"
+        if not self._repos.runner.boot_supported:
+            why, command = "moving a service needs systemd, which is not available here", None
+        else:
+            unit = SystemdManager(run=self._run)
+            try:
+                if unit.installed() and unit.starts_at_boot() and unit.pid() == os.getpid():
+                    command = unit.linger_command()
+                    return {
+                        "ready": True,
+                        "message": None if command is None else
+                        "After a restart of this machine, the repo manager and your repos wait "
+                        "until somebody logs in. To have them start at once, run this:",
+                        "command": command,
+                    }
+                why = (
+                    "services can be moved only by a repo manager that starts with the machine: "
+                    "if the power fails in the middle, it puts the service back. If you started "
+                    "this one in a terminal, stop it there; then run this:"
+                )
+            except RunnerError as exc:
+                why, command = str(exc), None
+        return {"ready": False, "message": why, "command": command}
 
     def _left_over(self) -> str | None:
         """What is wrong with a move that could not be brought to an end."""
@@ -556,12 +625,13 @@ class _Adoptions:
             "results": self._results,
             "problem": None if busy else self._left_over(),
         }
-        rows, error = self._look_again()
+        rows, error, service = self._look_again()
         common = adoption.common_network([plan for plan, _ in rows])
         return {
             "units": [{**plan.as_json(), "sessions": sessions} for plan, sessions in rows],
             "units_error": error,
             "common_network": _shown_network(common),
+            "manager_service": service,
             **now,
         }
 
@@ -569,11 +639,14 @@ class _Adoptions:
 
     def start(self, body: AdoptBody) -> None:
         """Begin a batch; everything that refuses all of it does so here."""
-        if not self._repos.runner.boot_supported:
-            raise Conflict("moving a service needs systemd, which is not available here")
         if not self._busy.acquire(blocking=False):
             raise Conflict("services are being moved already; wait until that is done")
         try:
+            if self._ending:
+                raise Conflict("the repo manager is about to restart; try again after that")
+            service = self._service()
+            if not service["ready"]:
+                raise Conflict("\n".join(filter(None, (service["message"], service["command"]))))
             problem = self._left_over()
             if problem is not None:
                 raise Conflict(problem)
@@ -595,6 +668,14 @@ class _Adoptions:
             self._busy.release()
             raise
 
+    def end(self) -> None:
+        """Before the manager restarts itself: Conflict while a service is
+        being moved, and none is moved afterwards."""
+        if not self._busy.acquire(blocking=False):
+            raise Conflict("a service is being moved; restart the repo manager when that is done")
+        self._ending = True
+        self._busy.release()
+
     def _use_for_machine(self, common: Network | None, seen: SeenNetworkBody | None) -> None:
         if common is None or seen is None or _shown_network(common) != {
             **seen.model_dump(), "allowed_hosts": tuple(seen.allowed_hosts)
@@ -608,29 +689,33 @@ class _Adoptions:
         ))
 
     def _move_all(self, units: list[str], body: AdoptBody) -> None:
-        results: dict[str, str | None] = {}
+        results: dict[str, dict] = {}
         try:
             for unit in units:
                 self._running = unit
-                results[unit] = self._move(unit, body)
+                notes: list[str] = []
+                why = self._move(unit, body, notes.append)
+                results[unit] = _result(why is None, why or "\n".join(notes) or None)
                 self._moved += 1
                 self._results = dict(results)
                 if os.path.lexists(adoption.record_path()):
-                    self._problem = results[unit]
+                    self._problem = results[unit]["message"]
                     for other in units[len(results):]:
-                        results[other] = f"not moved, because {unit} could not be put back"
+                        results[other] = _result(
+                            False, f"not moved, because {unit} could not be put back")
                     break
-            if body.use_for_machine and all(results.values()):
-                results = {
-                    unit: f"{why}\nThe machine's address settings were changed as you asked, "
-                    "and stay so." for unit, why in results.items()
-                }
+            if body.use_for_machine and not any(one["moved"] for one in results.values()):
+                for one in results.values():
+                    one["message"] += (
+                        "\nThe machine's address settings were changed as you asked, and stay so.")
             self._results = results
         finally:
             self._running = None
             self._busy.release()
 
-    def _move(self, unit: str, body: AdoptBody) -> str | None:
+    def _move(
+        self, unit: str, body: AdoptBody, tell: Callable[[str], None]
+    ) -> str | None:
         """Move one unit by a plan made now; None, or why it was not moved."""
         repos = self._repos
         try:
@@ -643,7 +728,7 @@ class _Adoptions:
                 return adoption.adopt(
                     plan, set(body.accepted_drops.get(unit, ())), book=repos.book,
                     runner=repos.runner, run=self._run, healthy=repos.healthy,
-                    timeout=_ADOPT_WAIT,
+                    serving=repos.serving, timeout=_ADOPT_WAIT, tell=tell,
                 )
         except Exception as exc:
             return adoption.in_words(exc)
@@ -666,19 +751,22 @@ class _Adoptions:
 
         def undo() -> None:
             repos = self._repos
+            notes: list[str] = []
             self._running = move.unit
             try:
                 with repos.locked(move.slug):
                     locked.set()
                     self._problem = adoption.recover(
-                        repos.book, repos.runner, self._run, healthy=repos.healthy)
+                        repos.book, repos.runner, self._run, healthy=repos.healthy,
+                        serving=repos.serving, tell=notes.append)
                 if self._problem is not None:
                     logger.warning("%s", self._problem)
                 elif not any(repo.slug == move.slug for repo in repos.book.read().repos):
-                    self._results = {move.unit: "The move was cut short and has been undone. "
-                                                "The old service is as before."}
+                    self._results = {move.unit: _result(
+                        False, "The move was cut short and has been undone. "
+                        "The old service is as before.")}
                 else:
-                    self._results = {move.unit: None}
+                    self._results = {move.unit: _result(True, "\n".join(notes) or None)}
             except Exception as exc:
                 self._problem = adoption.in_words(exc)
                 logger.warning("a move could not be undone: %s", self._problem)
@@ -1014,6 +1102,7 @@ def create_manager_app(
 
     @app.post("/api/restart", status_code=202, dependencies=gated)
     def restart_manager(after: BackgroundTasks):
+        adoptions.end()
         after.add_task(on_restart)  # once this answer is out
         return {"ok": True}
 
