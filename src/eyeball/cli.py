@@ -437,14 +437,15 @@ _SIOCGIFADDR = 0x8915  # linux/sockios.h
 TAILNET_WAIT = 180.0  # seconds a start waits for Tailscale
 
 
-def _shown_host(host: str, allowed_hosts: list[str]) -> str:
-    """The host to print in serve's URLs: see the comment at its call."""
+def _shown_host(host: str, allowed_hosts: list[str], tailscale: str | None = None) -> str:
+    """The host to print in serve's URLs: see the comment at its call. For
+    "tailscale", `tailscale` is its address as the caller found it."""
     if host != TAILSCALE and not _is_wildcard(host):
         return host
     if allowed_hosts:
         return allowed_hosts[0]
     if host == TAILSCALE:
-        return tailscale_address() or "127.0.0.1"
+        return tailscale or "127.0.0.1"
     return _tailnet_address() or host
 
 
@@ -1441,10 +1442,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # Looked up once: it can change between two lines that must agree.
     tailscale = tailscale_address() if on_tailscale else None
     here_only = on_tailscale and tailscale is None
-    if on_tailscale and not allowed_hosts:
-        shown_host = tailscale or "127.0.0.1"
-    else:
-        shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts)
+    shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts, tailscale)
 
     for line in _serve_url_lines(
         tls is not None and not here_only, "127.0.0.1" if here_only else shown_host,
@@ -1531,7 +1529,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # created (and about to be scheduled) by the time the app-mode
         # window has a URL to load.
         window_task = None
-        if window is not None:
+        if window is not None and not serving.stop_signalled():
             reason = window.launch(_window_url(args.host, port, tls))
             if reason is None:
                 screener.cdp_endpoint = window.cdp_endpoint

@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -464,8 +465,13 @@ def _printed(argv, cwd, terminal):
             time.sleep(0.05)
         proc.send_signal(signal.SIGTERM)
         said = b""
+        deadline = time.monotonic() + 20
         try:
-            while chunk := os.read(ours, 65536):
+            while True:
+                ready, _, _ = select.select([ours], [], [], max(0, deadline - time.monotonic()))
+                assert ready, f"serve did not end; it said {said!r}"
+                if not (chunk := os.read(ours, 65536)):
+                    break
                 said += chunk
         except OSError:  # how a terminal says that its other end is closed
             pass

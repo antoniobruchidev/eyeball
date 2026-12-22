@@ -47,6 +47,8 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Fixed
 
+- Stopping Eyeball in its first moments, or the repo manager while it restarts,
+  is no longer ignored.
 - Changing a setting in the dashboard no longer deletes a project name you wrote
   in `.eyeball/config.json` by hand.
 - Switching back to a Claude tab no longer replaces what you just copied in

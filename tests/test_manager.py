@@ -19,9 +19,12 @@ from pathlib import Path
 import pytest
 
 from eyeball import access, adoption, cli, hostservers, manager, network, runner, termlock
+from eyeball.machine import Machine
+from eyeball.machinegate import MachineGate
 from eyeball.repobook import MachineSettings, Network, Repo, RepoBook
 from eyeball.runner import DetachedManager, DetachedRunner, RunnerError, SystemdRunner
 from manager_fakes import FakeRunner, free_port, set_up
+from test_cli import _unfinished_request, _wait_until_gone
 from test_cli_tls import _lan_address
 from test_network import NAME, make_certificate
 
@@ -1048,15 +1051,15 @@ def test_real_manager_restarts_in_place(real_manager):
 
 
 @contextmanager
-def _on_tailscale(tmp_path):
+def _on_tailscale(tmp_path, patch="pass"):
     """A real manager on "tailscale", whose address is what the file yielded
-    beside it holds."""
+    beside it holds. `patch` is a statement to run first."""
     _save(network=TAILSCALE)
     found = tmp_path / "address"
     found.write_text("")
     program = ("import sys, pathlib; from eyeball import cli; "
                f"cli.tailscale_address = lambda: pathlib.Path({str(found)!r}).read_text() or None; "
-               "sys.exit(cli.main(sys.argv[1:]))")
+               f"{patch}; sys.exit(cli.main(sys.argv[1:]))")
     process = subprocess.Popen(
         [sys.executable, "-c", program, "manager"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -1122,6 +1125,38 @@ def test_real_manager_on_tailscale_restarts_in_place(tmp_path, no_systemd_in_pat
         _, err = process.communicate(timeout=20)
     assert process.returncode == 0 and "Traceback" not in err, err
     assert "cannot listen" not in err
+
+
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+def test_real_manager_stopped_during_its_restart_does_not_come_back(
+        tmp_path, no_systemd_in_path, stop):
+    """While it waits for a connection on Tailscale, its other server is gone
+    and no server sees the signal."""
+    with _on_tailscale(tmp_path) as (process, found):
+        _until(_answers)
+        found.write_text("127.0.0.2")
+        _until(_status_there)
+        gate = MachineGate(Machine(), None)
+        with _unfinished_request(manager._port(), gate, "PUT", "/api/settings"):
+            assert _get("/api/restart", "POST") == (202, {"ok": True})
+            _wait_until_gone(manager._port())
+            assert process.poll() is None
+            process.send_signal(stop)
+            out, err = process.communicate(timeout=20)
+    # uvicorn logs the request it gave up, with a traceback.
+    assert process.returncode == 0 and "KeyboardInterrupt" not in err, err
+    assert out.count("Eyeball repo manager on") == 1
+
+
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+def test_real_manager_stopped_before_it_listens_for_it_ends(tmp_path, no_systemd_in_path, stop):
+    with _on_tailscale(tmp_path, (
+        "import os; from eyeball import hostservers as h; real = h.register_manager; "
+        f"h.register_manager = lambda *a, **k: (real(*a, **k), os.kill(os.getpid(), {int(stop)}))"
+    )) as (process, _):
+        _, err = process.communicate(timeout=20)
+    assert process.returncode == 0 and "Traceback" not in err and "ERROR" not in err, err
+    assert hostservers.manager() is None and _ports_are_free()
 
 
 def test_real_manager_with_https(tmp_path, no_systemd_in_path, monkeypatch, request):

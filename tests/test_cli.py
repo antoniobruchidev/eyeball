@@ -12,6 +12,7 @@ import sys
 import time
 import urllib.request
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -1598,12 +1599,11 @@ def test_tailscale_waits_for_nothing_and_needs_a_sign_in(tmp_path):
     assert cli._machine_for(cli.TAILSCALE, tmp_path) is not None
 
 
-def test_on_tailscale_the_name_or_the_address_is_shown(monkeypatch):
-    monkeypatch.setattr(cli, "tailscale_address", lambda: "100.64.0.7")
-    assert cli._shown_host(cli.TAILSCALE, []) == "100.64.0.7"
-    assert cli._shown_host(cli.TAILSCALE, ["my-box.example.ts.net"]) == "my-box.example.ts.net"
-    monkeypatch.setattr(cli, "tailscale_address", lambda: None)
-    assert cli._shown_host(cli.TAILSCALE, []) == "127.0.0.1"
+def test_on_tailscale_the_name_or_the_address_is_shown():
+    names = ["my-box.example.ts.net"]
+    assert cli._shown_host(cli.TAILSCALE, [], "100.64.0.7") == "100.64.0.7"
+    assert cli._shown_host(cli.TAILSCALE, names, "100.64.0.7") == names[0]
+    assert cli._shown_host(cli.TAILSCALE, [], None) == "127.0.0.1"
 
 
 @pytest.fixture
@@ -1708,7 +1708,7 @@ def _from_tailscale(port, path, headers=None):
     """A response read as another device would. The source address matters: a
     client on 127.0.0.1 is the owner without a token."""
     conn = http.client.HTTPConnection(
-        "127.0.0.2", port, timeout=10, source_address=("127.0.0.2", 0))
+        "127.0.0.2", port, timeout=10, source_address=("127.0.0.4", 0))
     deadline = time.monotonic() + 10
     while True:
         try:
@@ -1763,6 +1763,74 @@ def test_serve_on_tailscale_answers_there_and_here_and_stops_on_one_ctrl_c(tmp_p
             with socket.socket() as again:
                 again.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 again.bind((host, one))
+
+
+STOPS = [signal.SIGINT, signal.SIGTERM]
+
+
+@pytest.mark.parametrize("sig", STOPS)
+def test_a_stop_before_the_servers_listen_for_it_is_not_lost(tmp_path, sig):
+    """Whoever reads the registry can send one from the moment serve is in it."""
+    proc, ports = _tailscale_serve(tmp_path, None, patch=(
+        "cli.tailscale_address = lambda: None; "
+        "import os; from eyeball import hostservers as h; real = h.register; "
+        f"h.register = lambda *a, **k: (real(*a, **k), os.kill(os.getpid(), {int(sig)}))"))
+    try:
+        out, err = _finish(proc)
+    finally:
+        _put_away(proc)
+    assert proc.returncode == 0 and "Traceback" not in err and "ERROR" not in err, err
+    assert "Eyeball dashboard on" in out and "could not start" not in err
+    for one in ports:
+        with socket.socket() as again:
+            again.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            again.bind(("127.0.0.1", one))
+
+
+@pytest.mark.parametrize("sig", STOPS)
+def test_a_second_stop_while_tailscale_closes_ends_cleanly_too(tmp_path, sig):
+    """Loopback is gone by then, and with it the handlers of its servers."""
+    proc, (port, _) = _tailscale_serve(tmp_path, "127.0.0.2")
+    try:
+        assert _wait_until_listening(port)
+        gate = MachineGate(Machine(), config.db_path(tmp_path / ".eyeball"))
+        with _unfinished_request(port, gate, "POST", "/api/push/tokens"):
+            proc.send_signal(sig)
+            _wait_until_gone(port)
+            assert proc.poll() is None  # else this is not the wait it is about
+            proc.send_signal(sig)
+            _, err = _finish(proc)
+    finally:
+        _put_away(proc)
+    # uvicorn logs the request it gave up, with a traceback.
+    assert proc.returncode == 0 and "KeyboardInterrupt" not in err, err
+
+
+def _wait_until_gone(port, timeout=4.0):
+    """Until the servers on loopback have ended; less than the grace on Tailscale."""
+    deadline = time.monotonic() + timeout
+    while _wait_until_listening(port, timeout=0.01):
+        assert time.monotonic() < deadline, "loopback did not stop"
+        time.sleep(0.02)
+    time.sleep(0.5)  # they stop listening first, and end a moment later
+
+
+@contextmanager
+def _unfinished_request(port, gate, method, path):
+    """From an approved device on the Tailscale side, one whose body never
+    comes: it holds up a server that is told to stop."""
+    cookie = f"{remoteauth.COOKIE}={Machine().token()}"
+    conn, waiting = _from_tailscale(port, "/api/config", {"cookie": cookie})
+    cookie += f"; {remoteauth.DEVICE_COOKIE}={waiting.headers['x-eyeball-device']}"
+    conn.close()
+    gate.allow(gate.list()[0]["id"], "Test phone")
+    with socket.create_connection(
+            ("127.0.0.2", port), timeout=5, source_address=("127.0.0.4", 0)) as sock:
+        sock.sendall(f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.2:{port}\r\nCookie: {cookie}\r\n"
+                     "X-Eyeball-Dashboard: 1\r\nContent-Type: application/json\r\n"
+                     "Content-Length: 100\r\n\r\n{".encode())
+        time.sleep(0.3)  # for the server to begin with it
+        yield
 
 
 def test_serve_on_tailscale_works_here_while_tailscale_is_off(tmp_path):

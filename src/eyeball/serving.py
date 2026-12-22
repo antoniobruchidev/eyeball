@@ -22,6 +22,10 @@ from . import cli, network
 LATE_GRACE = 5
 
 
+class _StoppedBefore(Exception):
+    """The process was told to stop before this server began."""
+
+
 class CascadeServer(uvicorn.Server):
     # uvicorn's handle_exit reads a SIGINT that arrives while
     # should_exit is already set as a second Ctrl+C, and sets
@@ -44,6 +48,21 @@ class CascadeServer(uvicorn.Server):
     # it lands on always belongs to a server the cascade has
     # already reached. Only public Server attributes are touched.
     signalled = False
+
+    async def serve(self, sockets: list[socket.socket] | None = None) -> None:
+        try:
+            await super().serve(sockets)
+        except _StoppedBefore:
+            pass
+
+    @contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        with super().capture_signals():
+            # Only now does a signal reach this server: one that came before
+            # went to _absorb_signal, and nobody else would act on it.
+            if stop_signalled():
+                raise _StoppedBefore
+            yield
 
     def handle_exit(self, sig, frame) -> None:
         first_signal = not self.signalled
@@ -123,11 +142,28 @@ def _absorb_signal(signum, frame) -> None:
     # subprocess. This handler simply needs to exist and return
     # normally to stop that cascade here, once there's nothing left
     # to shut down.
-    pass
+    #
+    # It also gets the signals that come while no server has its handler
+    # in place: before the first one, and after the last one while late
+    # servers still end. So it remembers that there was one. That is a yes
+    # or no, never a count: the re-raise above is not a second Ctrl+C.
+    global _stop_signalled
+    _stop_signalled = True
+
+
+_stop_signalled = False
+
+
+def stop_signalled() -> bool:
+    """Whether a signal to stop got to `_absorb_signal` since it was installed.
+    One that a running server got is there only once that server has ended."""
+    return _stop_signalled
 
 
 def absorb_signals() -> dict:
     """Install `_absorb_signal`, before any server runs; what was there."""
+    global _stop_signalled
+    _stop_signalled = False
     return {
         sig: signal.signal(sig, _absorb_signal) for sig in (signal.SIGINT, signal.SIGTERM)
     }
@@ -166,7 +202,10 @@ async def follow_tailnet(
                     for server, sock in open_on(found)
                 }
         except Exception as exc:  # any: nobody would notice that this has ended
-            why = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+            if isinstance(exc, OSError):
+                why = exc.strerror or str(exc) or type(exc).__name__
+            else:  # its text alone, such as a KeyError's, may say nothing
+                why = ": ".join(filter(None, (type(exc).__name__, str(exc))))
             if (found, why) not in told:
                 told.add((found, why))
                 print(f"cannot listen on {found or 'Tailscale'} yet, will keep trying: {why}",

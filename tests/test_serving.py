@@ -192,7 +192,8 @@ def test_another_kind_of_failure_does_not_end_the_following_either(served, capsy
 
     asyncio.run(run())
     told = capsys.readouterr().err
-    assert told.count("a bug") == 1 and "ValueError" in told  # one without a text has a name
+    assert told.count("a bug") == told.count("RuntimeError: a bug") == 1
+    assert told.count("ValueError") == 1 and "ValueError:" not in told  # it has no text
 
 
 def test_a_different_problem_with_the_same_address_is_told_too(served, capsys):

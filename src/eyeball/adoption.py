@@ -1198,7 +1198,8 @@ def _check_room(plan: Plan, book: Book) -> None:
     ):
         raise _Refused(
             f"it answers only on {listens.host}, and the repo manager looks on 127.0.0.1 to "
-            "see whether a server works. Have it listen on 0.0.0.0 first"
+            "see whether a server works. Give it `--host tailscale` first, for Tailscale and "
+            "this computer only, or 0.0.0.0 for every address of this machine"
         )
 
 

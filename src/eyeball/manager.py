@@ -325,7 +325,8 @@ def _serve(
         hostservers.unregister_manager()
         serving.restore_signals(previous)
     # Whoever told the process to stop meanwhile wins over a restart.
-    return 0, again and not any(server.signalled for server, _ in servers)
+    signalled = serving.stop_signalled() or any(server.signalled for server, _ in servers)
+    return 0, again and not signalled
 
 
 def _ask_systemd_to_restart() -> bool:

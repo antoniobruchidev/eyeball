@@ -755,7 +755,8 @@ def test_a_service_that_cannot_be_checked_from_here_is_refused(systemd, old, ado
     before = stored(folder)
     plan = old("--host", "192.0.2.7")
     assert plan.blocked is None
-    assert "192.0.2.7" in adopt(plan)
+    why = adopt(plan)
+    assert "192.0.2.7" in why and why.index("--host tailscale") < why.index("0.0.0.0")
     refused(systemd, folder, before)
 
 
