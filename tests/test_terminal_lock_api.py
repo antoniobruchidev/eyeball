@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import api, config, remoteauth, store, termlock
+from eyeball import access, api, config, remoteauth, store, termlock
 from eyeball import terminal as terminal_mod
 from eyeball.devices import DeviceGate
 from voice_fakes import FakeTranscribeClient
@@ -450,7 +450,7 @@ def test_unlock_needs_the_dashboard_header(client, gate, admit):
 
 
 def test_the_sweep_survives_a_failure(eyeball_dir, lock, monkeypatch, caplog):
-    monkeypatch.setattr(api, "UNLOCK_SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(access, "UNLOCK_SWEEP_SECONDS", 0.01)
     calls = []
 
     def sweep():
