@@ -2,8 +2,10 @@
 
 import json
 import os
+import sqlite3
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -149,6 +151,77 @@ def test_counts_include_what_a_running_server_has_not_checkpointed(book, runner,
         held.close()
 
 
+def _crashed(folder, *statuses):
+    """Leave `folder` as a server killed with tasks not yet checkpointed does."""
+    from eyeball import store
+
+    eyeball_dir = folder / ".eyeball"
+    held = store.connect(config.db_path(eyeball_dir))
+    try:
+        add_tasks(eyeball_dir, *statuses)
+        left = {p.name: p.read_bytes() for p in eyeball_dir.glob("db.sqlite*")}
+    finally:
+        held.close()
+    for name, data in left.items():
+        (eyeball_dir / name).write_bytes(data)
+    assert set(left) == {"db.sqlite", "db.sqlite-wal", "db.sqlite-shm"}
+    return eyeball_dir
+
+
+def _snapshot(eyeball_dir):
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in eyeball_dir.iterdir()}
+
+
+@pytest.mark.parametrize("shm", [True, False])
+def test_a_crashed_repo_is_counted_and_left_as_it_is(book, runner, tmp_path, shm):
+    folder, _ = _listed(book, tmp_path)
+    eyeball_dir = _crashed(folder, "pending", "pending", "failed")
+    if not shm:
+        (eyeball_dir / "db.sqlite-shm").unlink()
+    before = _snapshot(eyeball_dir)
+    [row] = _view(book, runner)
+    assert (row["to_check"], row["failed"]) == (2, 1)
+    assert _snapshot(eyeball_dir) == before
+
+
+def test_a_crashed_repo_is_copied_once_privately_and_cleaned_up(
+        book, runner, tmp_path, monkeypatch):
+    import tempfile
+
+    folder, _ = _listed(book, tmp_path)
+    _crashed(folder, "pending")
+    spare = tmp_path / "tmp"
+    spare.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(spare))
+    seen, connect = [], sqlite3.connect
+
+    def watched(path, *args, **kw):
+        copy = Path(str(path).removeprefix("file:").partition("?")[0])
+        if copy.is_relative_to(spare):
+            seen.append({oct(p.stat().st_mode & 0o777) for p in copy.parent.iterdir()}
+                        | {oct(copy.parent.stat().st_mode & 0o777)})
+        return connect(path, *args, **kw)
+
+    monkeypatch.setattr(sqlite3, "connect", watched)
+    for _ in range(3):
+        assert _view(book, runner)[0]["to_check"] == 1
+    assert seen == [{"0o600", "0o700"}]
+    assert list(spare.iterdir()) == []
+    _crashed(folder, "pending")
+    assert _view(book, runner)[0]["to_check"] == 2
+    assert len(seen) == 2
+
+
+def test_a_crashed_repo_that_cannot_be_copied_has_no_counts(book, runner, tmp_path, monkeypatch):
+    import tempfile
+
+    folder, _ = _listed(book, tmp_path)
+    before = _snapshot(_crashed(folder, "pending"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "none"))
+    assert _view(book, runner)[0]["to_check"] is None
+    assert _snapshot(folder / ".eyeball") == before
+
+
 @pytest.mark.parametrize("content", [b"not a database", None])
 def test_unreadable_database_gives_none(book, runner, tmp_path, content):
     folder, _ = _listed(book, tmp_path)
@@ -248,6 +321,22 @@ def test_the_log_shows_no_token_and_no_variable(book, runner, tmp_path):
         "remote login:        https://my-box:9400/login?token=[hidden]",
         "could not sign in with [hidden] at line 1",
     ]
+
+
+def test_the_log_hides_each_line_of_a_long_value(book, runner, tmp_path):
+    _, slug = _listed(book, tmp_path)
+    key = "-----BEGIN KEY-----\nMIIEvQIBADANBg\n  kqhkiG9w0BAQEF\nab\n-----END KEY-----\n"
+    _change(book, slug, env={"KEY": key})
+    runner.states[slug] = "failed"
+    runner.logs[slug] = ["bad key:", "MIIEvQIBADANBg", "> kqhkiG9w0BAQEF <", "about it"]
+    assert _view(book, runner)[0]["log"] == ["bad key:", "[hidden]", "> [hidden] <", "about it"]
+
+
+def test_a_slug_used_again_does_not_claim_another_folders_server(book, runner, tmp_path):
+    folder, slug = _listed(book, tmp_path)
+    other = replace(_own(book, folder, slug), path=str(tmp_path / "earlier"))
+    assert _view(book, runner, other)[0]["state"] == "stopped"
+    assert _view(book, runner, replace(other, path=""))[0]["state"] == "running"
 
 
 def test_one_slow_repo_does_not_add_up(book, runner, tmp_path):

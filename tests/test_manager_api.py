@@ -171,16 +171,16 @@ def test_access_matrix(m, route):
         assert r.status_code not in (401, 403), r.text
         if "phone-link" in route[1]:
             assert r.status_code == 200
-        device = m.lock.key(m.gate.list()[0]["id"]) if m.gate.list() else None
-        if device:
-            unlock = m.lock.book.issue(device)
-            for _ in range(termlock.PER_DEVICE_LIMIT):
-                m.lock.ledger.record_failure(device)
-            # (rotating the owner token signs this phone's old cookie out)
-            again = {"cookie": phone["cookie"].replace(
-                owner["cookie"], f"eyeball_remote={m.machine.token()}")}
-            r = _call(m.remote, route, {**again, access.UNLOCK_HEADER: unlock})
-            assert (r.status_code, r.json()["locked_out"]) == (423, True)
+        [row] = m.gate.list()  # no gated call removes the phone that makes it
+        device = m.lock.key(row["id"])
+        unlock = m.lock.book.issue(device)
+        for _ in range(termlock.PER_DEVICE_LIMIT):
+            m.lock.ledger.record_failure(device)
+        # (rotating the owner token signs this phone's old cookie out)
+        again = {"cookie": phone["cookie"].replace(
+            owner["cookie"], f"eyeball_remote={m.machine.token()}")}
+        r = _call(m.remote, route, {**again, access.UNLOCK_HEADER: unlock})
+        assert (r.status_code, r.json()["locked_out"]) == (423, True)
     else:
         assert r.status_code not in (401, 403)
 
@@ -380,8 +380,13 @@ def test_folders_elsewhere(m):
 def test_folders_stop_at_500(m):
     for i in range(505):
         (m.home / f"d{i:03}").mkdir()
-    folders = m.local.get("/api/folders").json()["folders"]
-    assert (len(folders), folders[-1]["name"]) == (500, "d499")
+    body = m.local.get("/api/folders").json()
+    assert (len(body["folders"]), body["folders"][-1]["name"]) == (500, "d499")
+    assert body["truncated"] is True
+    for i in range(500, 505):
+        (m.home / f"d{i:03}").rmdir()
+    body = m.local.get("/api/folders").json()
+    assert (len(body["folders"]), body["truncated"]) == (500, False)
 
 
 # -- adding and setting up -------------------------------------------------
@@ -453,6 +458,24 @@ def test_adding_a_repo_with_a_broken_config_lists_it_and_says_so(m):
     assert any("config.json cannot be read" in w for w in r.json()["warnings"])
 
 
+def test_adding_a_repo_whose_ports_cannot_be_saved_lists_it_and_says_so(m, monkeypatch):
+    port = free_port()
+    m.repo("first", port)
+    folder = m.home / "app"
+    folder.mkdir()
+    set_up(folder, port)
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(config, "save", full)
+    r = m.local.post("/api/repos", json={"path": str(folder)})
+    assert r.status_code == 201
+    assert any("No space left on device" in w for w in r.json()["warnings"])
+    r = m.local.post("/api/repos/app/setup")
+    assert r.status_code == 409 and "No space left on device" in r.json()["detail"]
+
+
 # -- starting and stopping -------------------------------------------------
 
 
@@ -514,6 +537,18 @@ def test_a_runner_error_is_a_502_with_its_message(m):
 SLUG_ACTIONS = [("POST", "stop", "stop"), ("POST", "restart", "restart"), ("DELETE", "", "stop")]
 
 
+class _Closing:
+    """A process that says nothing, as a `Server`."""
+
+    def __init__(self, process):
+        self.process = process
+
+    def close(self):
+        self.process.kill()
+        self.process.wait()
+        self.process.stdout.close()
+
+
 def _act(m, slug, method, action, confirm=False):
     if method == "DELETE":
         return m.local.delete(f"/api/repos/{slug}?confirm={str(confirm).lower()}")
@@ -523,8 +558,7 @@ def _act(m, slug, method, action, confirm=False):
 @pytest.mark.parametrize("method,action,ran", SLUG_ACTIONS)
 def test_stop_asks_when_terminals_are_open(m, server, method, action, ran):
     folder, slug = m.repo()
-    m.runner.states[slug] = "active"
-    server(folder, slug=slug, sessions=2)
+    m.runner.runs(slug, server(folder, slug=slug, sessions=2))
     r = _act(m, slug, method, action)
     assert (r.status_code, r.json()["sessions"]) == (409, 2)
     assert m.runner.calls == [] and m.book.read().repos
@@ -535,16 +569,18 @@ def test_stop_asks_when_terminals_are_open(m, server, method, action, ran):
 @pytest.mark.parametrize("terminal", [True, False])
 def test_stop_does_not_ask_without_sessions(m, server, terminal):
     folder, slug = m.repo()
-    m.runner.states[slug] = "active"
-    server(folder, slug=slug, terminal=terminal)
+    m.runner.runs(slug, server(folder, slug=slug, terminal=terminal))
     assert _act(m, slug, "POST", "stop").status_code == 202
 
 
 @pytest.mark.parametrize("method,action,ran", SLUG_ACTIONS)
-def test_stop_asks_when_the_session_count_is_unknown(m, method, action, ran):
+def test_stop_asks_when_the_session_count_is_unknown(m, request, method, action, ran):
     folder, slug = m.repo()
-    m.runner.states[slug] = "active"
-    hostservers.register("my-app", free_port(), path=str(folder), slug=slug)
+    hung = subprocess.Popen(["sleep", "60"], stdout=subprocess.PIPE)
+    hung.port = free_port()
+    m.runner.runs(slug, _Closing(hung))
+    hostservers.register("my-app", hung.port, pid=hung.pid, path=str(folder), slug=slug)
+    request.addfinalizer(_Closing(hung).close)
     r = _act(m, slug, method, action)
     assert r.status_code == 409 and r.json()["sessions"] is None
     assert m.runner.calls == []
@@ -558,7 +594,9 @@ def test_the_count_reads_a_real_repo_server(m, monkeypatch, terminal):
 
     folder, slug = m.repo()
     m.runner.states[slug] = "active"
+    m.runner.pids[slug] = os.getpid()
     hostservers.register("my-app", 9400, path=str(folder), slug=slug)
+    monkeypatch.setattr(m.runner, "stop", lambda slug: hostservers.unregister(9400))
     app = api.create_app(folder / ".eyeball", terminal=terminal)
     if terminal:
         app.state.terminals.argv = ["/bin/sh"]
@@ -597,6 +635,90 @@ def test_stopping_a_hand_started_repo_ends_it(m, server):
     assert _act(m, slug, "POST", "stop", confirm=True).status_code == 202
     assert not running.alive
     assert m.runner.calls == []
+
+
+STOPS = pytest.mark.parametrize("method,action", [("POST", "stop"), ("DELETE", "")])
+
+
+@STOPS
+@pytest.mark.parametrize("state", ["failed", "failing", "active"])
+def test_a_hand_started_server_beside_a_failing_unit_is_stopped_with_it(
+        m, server, state, method, action):
+    folder, slug = m.repo()
+    running = server(folder, slug=slug)
+    m.runner.states[slug] = state
+    assert m.local.post(f"/api/repos/{slug}/start").status_code == 409
+    assert _act(m, slug, method, action, confirm=True).status_code in (202, 204)
+    assert not running.alive
+    assert m.runner.calls[0] == ("stop", slug)  # else the unit comes back
+
+
+@STOPS
+def test_every_server_of_the_repo_is_counted_and_stopped(m, server, method, action):
+    folder, slug = m.repo()
+    own, by_hand = server(folder, slug=slug, sessions=1), server(folder, sessions=2)
+    m.runner.runs(slug, own)
+    assert _act(m, slug, method, action).json()["sessions"] == 3
+    assert _act(m, slug, method, action, confirm=True).status_code in (202, 204)
+    assert not own.alive and not by_hand.alive
+
+
+@STOPS
+def test_a_server_still_there_after_a_stop_is_not_called_stopped(
+        m, server, monkeypatch, method, action):
+    folder, slug = m.repo()
+    running = server(folder, slug=slug)
+    m.runner.runs(slug, running)
+    monkeypatch.setattr(manager_mod, "_GONE_GRACE", 0.2)
+    monkeypatch.setattr(m.runner, "stop", lambda slug: None)
+    r = _act(m, slug, method, action, confirm=True)
+    assert r.status_code == 409 and "still running" in r.json()["detail"]
+    assert "sessions" not in r.json()
+    assert running.alive and m.book.read().repos
+
+
+@pytest.mark.parametrize("method,action,ran", SLUG_ACTIONS)
+@pytest.mark.parametrize("state", ["active", "failing"])
+def test_a_server_that_could_not_register_is_asked_about_too(
+        m, server, state, method, action, ran):
+    folder, slug = m.repo()
+    m.runner.states[slug] = state
+    r = _act(m, slug, method, action)  # nothing answers on its port
+    assert r.status_code == 409 and r.json()["sessions"] is None
+    unlisted = server(folder, sessions=2)
+    hostservers.unregister(unlisted.port, pid=unlisted.process.pid)
+    config.save(folder / ".eyeball", {"port": unlisted.port})
+    assert _act(m, slug, method, action).json()["sessions"] == 2
+    assert m.runner.calls == []
+    assert _act(m, slug, method, action, confirm=True).status_code in (202, 204)
+    assert m.runner.calls[0] == (ran, slug)
+
+
+def test_a_second_action_on_a_busy_repo_is_refused(m, monkeypatch):
+    _, slug = m.repo()
+    _, other = m.repo("other")
+    monkeypatch.setattr(manager_mod, "_BUSY_WAIT", 0.1)
+    begun, finish = threading.Event(), threading.Event()
+    plain = m.runner.start
+
+    def slow(slug_):
+        if slug_ == slug:
+            begun.set()
+            finish.wait(5)
+        plain(slug_)
+
+    monkeypatch.setattr(m.runner, "start", slow)
+    first = threading.Thread(target=lambda: m.local.post(f"/api/repos/{slug}/start"))
+    first.start()
+    try:
+        assert begun.wait(5)
+        r = m.client(("127.0.0.1", 2)).post(f"/api/repos/{slug}/start")
+        assert r.status_code == 409 and "busy" in r.json()["detail"]
+        assert m.client(("127.0.0.1", 3)).post(f"/api/repos/{other}/start").status_code == 202
+    finally:
+        finish.set()
+        first.join(5)
+    assert m.local.post(f"/api/repos/{slug}/start").status_code == 202
 
 
 def _signals(monkeypatch):
@@ -705,8 +827,7 @@ def test_at_boot_is_refused_or_failing(m):
 
 def test_remove_leaves_the_folder_untouched(m, server):
     folder, slug = m.repo()
-    m.runner.states[slug] = "active"
-    server(folder, slug=slug)
+    m.runner.runs(slug, server(folder, slug=slug))
 
     def files():
         return {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
@@ -731,7 +852,7 @@ def test_a_repo_that_cannot_be_stopped_stays_listed(m, step):
     _, slug = m.repo()
     m.runner.states[slug] = "active"
     m.runner.broken[step] = "no answer from systemd"
-    r = m.local.delete(f"/api/repos/{slug}")
+    r = m.local.delete(f"/api/repos/{slug}?confirm=true")
     assert (r.status_code, r.json()["detail"]) == (502, "no answer from systemd")
     assert m.book.read().repos
 
@@ -774,6 +895,7 @@ def test_the_phone_link_for_an_unlocked_remote_owner(m, monkeypatch, caplog):
     caplog.set_level("DEBUG")
     r = m.remote.get("/api/phone-link/all?host=my-box", headers=_unlocked(m, _phone(m)))
     assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
     body, here = r.json(), m.local.get("/api/phone-link/all?host=my-box").json()
     [server] = body["servers"]
     assert set(body) == set(here) and set(server) == {"repo", "port", "secure", "token", "pair"}
@@ -841,6 +963,28 @@ def test_a_forgotten_phone_is_not_alerted(m, monkeypatch):
     m.remote.get("/api/repos", headers={"cookie": f"eyeball_remote={m.machine.token()}"})
     assert done.wait(5)
     assert sorted(msg["to"] for msg in posted) == [PHONE_A, PHONE_B]
+
+
+def test_an_alert_leaves_a_crashed_repo_as_it_is(m):
+    folder, _ = m.repo()
+    eyeball_dir = folder / ".eyeball"
+    held = store.connect(config.db_path(eyeball_dir))
+    try:
+        _register_phone(folder, PHONE_A)
+        left = {p: p.read_bytes() for p in eyeball_dir.glob("db.sqlite*")}
+    finally:
+        held.close()
+    for path, data in left.items():
+        path.write_bytes(data)
+    (eyeball_dir / "db.sqlite-shm").unlink()
+
+    def snapshot():
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in eyeball_dir.iterdir()}
+
+    before, posted = snapshot(), []
+    push.notify_machine([folder], "device", set(), post=lambda url, msgs: posted.extend(msgs) or {})
+    assert [msg["to"] for msg in posted] == [PHONE_A]
+    assert snapshot() == before
 
 
 def test_an_alert_that_cannot_be_sent_is_one_warning(m, caplog):

@@ -190,14 +190,18 @@ def get_phone_link_all(request: Request, host: str | None = None):
     return pair_all(host)
 
 
-def pair_all(host: str | None) -> dict:
+# On every answer with a phone link: it holds tokens.
+NO_STORE = {"cache-control": "no-store"}
+
+
+def pair_all(host: str | None) -> JSONResponse:
     """One link pairing every eyeball server on this host. It holds their
     owner tokens and a one-time code each that lets a new device in: the
     caller must have decided who may see it. Blocks."""
     result = pairall.collect(hostservers.live(), pairall.loopback_fetch, host or None)
     if result["host"] is not None:
         result["link"] = pairall.link(result)
-    return result
+    return JSONResponse(result, headers=NO_STORE)
 
 
 def _keep_current(app: FastAPI, devices, lock: termlock.TerminalLock | None) -> None:

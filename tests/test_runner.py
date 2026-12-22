@@ -435,6 +435,13 @@ def test_state(tmp_path, active, sub, restarts, state):
                           "-p", "NRestarts", UNIT]]
 
 
+@pytest.mark.parametrize("shown, pid", [("42", 42), ("0", None), ("", None)])
+def test_pid_is_the_units_main_process(tmp_path, shown, pid):
+    repos, run = systemd(tmp_path, show=(0, f"MainPID={shown}\n", ""))
+    assert repos.pid("my-app") == pid
+    assert run.calls == [["systemctl", "--user", "show", "-p", "MainPID", UNIT]]
+
+
 def test_log_tail_reads_the_journal(tmp_path):
     repos, run = systemd(tmp_path, journalctl=(0, "one\ntwo\n", ""))
     assert repos.log_tail("my-app", 7) == ["one", "two"]
@@ -622,6 +629,16 @@ def test_detached_start_outlives_the_caller_and_stops(detached, tmp_path, proces
     assert processes.signals == [(pid, signal.SIGTERM)]
     assert process_signature(pid) is None
     assert repos.state("my-app") == "inactive"
+
+
+def test_detached_pid_is_the_running_process(detached, processes):
+    repos = detached()
+    assert repos.pid("my-app") is None
+    repos.start("my-app")
+    assert repos.pid("my-app") == processes.spawned[0].pid
+    processes.spawned[0].kill()
+    processes.spawned[0].wait()
+    assert repos.pid("my-app") is None
 
 
 def test_detached_files_are_private(detached, tmp_path):

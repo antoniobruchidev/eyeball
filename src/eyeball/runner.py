@@ -92,6 +92,9 @@ class Runner(Protocol):
         settled shows elsewhere, in the registry of running servers. "failed"
         is one that nobody starts again."""
 
+    def pid(self, slug: str) -> int | None:
+        """The process this runner started, while it runs."""
+
     def log_tail(self, slug: str, lines: int = 20) -> list[str]: ...
 
 
@@ -433,6 +436,11 @@ class SystemdRunner(Runner):
             return "starting"
         return active if active in ("active", "failed") else "inactive"
 
+    def pid(self, slug: str) -> int | None:
+        shown = self._systemctl("show", "-p", "MainPID", self._unit(slug), timeout=_QUERY)
+        value = shown.strip().removeprefix("MainPID=")
+        return int(value) if value.isdecimal() and value != "0" else None
+
     def log_tail(self, slug: str, lines: int = 20) -> list[str]:
         unit = self._unit(slug)
         if lines < 1:
@@ -664,6 +672,11 @@ class DetachedRunner(Runner):
                 self._write(slug, replace(record, exit_code=code))
                 _children.pop((record.pid, record.signature), None)
             return "inactive" if code in _CLEAN else "failed"
+
+    @_plain_errors()
+    def pid(self, slug: str) -> int | None:
+        record = self._read(slug)
+        return record.pid if record is not None and _running(record) else None
 
     # -- the log -------------------------------------------------------------
 

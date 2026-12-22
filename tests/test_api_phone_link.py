@@ -20,6 +20,7 @@ def test_loopback_only_server_refuses_with_a_reason(eyeball_dir):
     with TestClient(api.create_app(eyeball_dir), base_url=LOOPBACK_URL) as c:
         r = c.get("/api/phone-link", headers=DASHBOARD)
         assert r.status_code == 409 and "0.0.0.0" in r.json()["detail"]
+        assert r.headers["cache-control"] == "no-store"
 
 
 def test_link_carries_owner_token_and_hosts_in_order(eyeball_dir, unlock_header):
@@ -161,7 +162,9 @@ def test_phone_link_carries_pair_code(eyeball_dir, unlock_header):
 def test_phone_link_has_no_pair_code_without_a_gate(eyeball_dir, unlock_header):
     app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
     with TestClient(app, base_url=LOOPBACK_URL) as c:
-        body = c.get("/api/phone-link", headers={**OWNER, **unlock_header(app)}).json()
+        r = c.get("/api/phone-link", headers={**OWNER, **unlock_header(app)})
+    body = r.json()
+    assert r.headers["cache-control"] == "no-store"
     assert body["token"] == TOKEN and "pair" not in body
 
 
@@ -201,6 +204,7 @@ def test_pair_all_on_loopback_uses_registry(eyeball_dir, monkeypatch):
         r = c.get("/api/phone-link/all", headers=DASHBOARD)
     assert r.status_code == 200
     body = r.json()
+    assert r.headers["cache-control"] == "no-store"
     assert body["host"] == "devbox.ts.net"
     assert [s["repo"] for s in body["servers"]] == ["alpha"]
     assert body["skipped"] == [

@@ -42,7 +42,8 @@ class FakeRunner:
         self.states = {}
         self.logs = {}
         self.broken = {}  # method name -> message
-        self.on_stop = None
+        self.pids = {}
+        self.servers = {}
         self.boot_command = None
 
     def _did(self, name, *args):
@@ -58,8 +59,18 @@ class FakeRunner:
     def stop(self, slug):
         self._did("stop", slug)
         self.states[slug] = "inactive"
-        if self.on_stop:
-            self.on_stop()
+        self.pids.pop(slug, None)
+        if slug in self.servers:
+            self.servers.pop(slug).close()
+
+    def runs(self, slug, server):
+        """Make `server` the one this runner has started."""
+        self.states[slug] = "active"
+        self.pids[slug] = server.process.pid
+        self.servers[slug] = server
+
+    def pid(self, slug):
+        return self.pids.get(slug)
 
     def restart(self, slug):
         self._did("restart", slug)

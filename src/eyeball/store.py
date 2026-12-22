@@ -4,10 +4,14 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import tempfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import quote
 
 from .errors import Conflict, NotFound, PermissionDenied, TransitionError, ValidationError
@@ -15,7 +19,9 @@ from .errors import Conflict, NotFound, PermissionDenied, TransitionError, Valid
 # Re-exported so other modules can annotate a connection parameter without
 # importing sqlite3 themselves — store.py is the only module permitted to.
 Connection = sqlite3.Connection
-DatabaseError = sqlite3.Error  # what a caller of connect_readonly may have to catch
+DatabaseError = sqlite3.Error  # what a caller of `peek` may have to catch
+
+T = TypeVar("T")
 
 PENDING = "pending"
 SCREENED = "screened"
@@ -199,19 +205,63 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def connect_readonly(db_path: Path) -> sqlite3.Connection:
-    """A connection for looking into another repo's database: it writes
-    nothing, creates nothing and does not wait long for a lock."""
+def peek(db_path: Path, read: Callable[[sqlite3.Connection], T], live: bool = False) -> T:
+    """`read(conn)` over another repo's database, leaving its folder exactly
+    as it is. `live` says that a server of that repo is running.
+
+    Raises OSError or DatabaseError when the database cannot be read.
+    """
     path = os.path.abspath(db_path)
-    uri = f"file:{quote(os.fsencode(path))}?mode=ro"
-    if not os.path.exists(f"{path}-wal"):
-        # Nobody has it open. Without this SQLite would create the WAL files,
-        # and a read-only connection cannot remove them again. A server that
-        # opens it this very moment costs us at worst one failed read.
-        uri += "&immutable=1"
-    conn = sqlite3.connect(uri, uri=True, timeout=1.0)
-    conn.row_factory = sqlite3.Row
-    return conn
+    wal = _stamp(f"{path}-wal")
+    if wal is None or wal[0] == 0:
+        # All there is to read is in the one file. Without `immutable` SQLite
+        # would create the WAL files, and a read-only connection cannot remove
+        # them again. A server that opens the database this very moment costs
+        # us at worst one failed read.
+        return _read_uri(path, "?mode=ro&immutable=1", read)
+    if live:
+        return _read_uri(path, "?mode=ro", read)
+    # Left by a crash: it may hold what the database does not, and opening it
+    # in place would write the `-shm` file anew.
+    stamp = (_stamp(path), wal)
+    known = _peeked.get((path, read))
+    if known is None or known[0] != stamp:
+        known = _peeked[path, read] = (stamp, _read_copy(path, stamp, read))
+    return known[1]
+
+
+# What `peek` found in databases a crash left behind, by path and reader, with
+# the state of the files it was read from.
+_peeked: dict[tuple[str, Callable], tuple[tuple, object]] = {}
+
+
+def _stamp(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _read_uri(path: str, options: str, read: Callable[[sqlite3.Connection], T]) -> T:
+    conn = sqlite3.connect(f"file:{quote(os.fsencode(path))}{options}", uri=True, timeout=1.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        return read(conn)
+    finally:
+        conn.close()
+
+
+def _read_copy(path: str, stamp: tuple, read: Callable[[sqlite3.Connection], T]) -> T:
+    with tempfile.TemporaryDirectory(prefix="eyeball-") as private:  # 0700
+        copy = os.path.join(private, "db.sqlite")
+        for suffix in ("", "-wal"):
+            fd = os.open(copy + suffix, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as target, open(path + suffix, "rb") as source:
+                shutil.copyfileobj(source, target)
+        if (_stamp(path), _stamp(f"{path}-wal")) != stamp:
+            raise sqlite3.OperationalError("the database changed while it was copied")
+        return _read_uri(copy, "?mode=rw", read)
 
 
 def init_db(db_path: Path) -> None:

@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import config, store
+from . import config, hostservers, store
 
 logger = logging.getLogger("eyeball")
 
@@ -183,10 +183,13 @@ def notify_machine(
     for its repo's own server to drop. Takes as long as the network does and
     never raises: call it off the request path.
     """
+    live = {entry.path for entry in hostservers.live()}
     waiting: dict[str, dict] = {}
     for folder in repo_dirs:
         try:
-            found = _repo_messages(Path(folder) / config.DIRNAME, kind, owners)
+            found = _repo_messages(
+                Path(folder) / config.DIRNAME, kind, owners, live=str(folder) in live
+            )
         except (OSError, ValueError, store.DatabaseError) as exc:
             logger.warning("could not read the phones of %s: %s", folder, exc)
             continue
@@ -200,18 +203,16 @@ def notify_machine(
         logger.exception("could not send a %s push", kind)
 
 
-def _repo_messages(eyeball_dir: Path, kind: str, owners: set[str]) -> list[dict]:
+def _repo_messages(
+    eyeball_dir: Path, kind: str, owners: set[str], live: bool
+) -> list[dict]:
     db = config.db_path(eyeball_dir)
     if not db.is_file() or not config.load(eyeball_dir)["buzz"]:
         return []
     server_id = config.known_server_id(eyeball_dir)
     if server_id is None:
         return []  # no phone has ever connected to it
-    conn = store.connect_readonly(db)
-    try:
-        claims = store.push_claims(conn)
-    finally:
-        conn.close()
+    claims = store.peek(db, store.push_claims, live)
     tokens = [token for token, device in claims if device is None or device in owners]
     return messages(tokens, kind, config.project_name(eyeball_dir), server_id)
 

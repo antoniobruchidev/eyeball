@@ -1162,6 +1162,7 @@ def create_app(
                     "it with --host 0.0.0.0 so a phone can reach it"
                 },
                 status_code=409,
+                headers=access.NO_STORE,
             )
         # The token this very request signed in with: a repo's own old one
         # must not be traded for the machine's.
@@ -1212,7 +1213,7 @@ def create_app(
             for address in [bound] if specific else _local_ipv4_addresses():
                 add(address)
         port = live_ports[0] if live_ports is not None else config.load(eyeball_dir)["port"]
-        return {
+        body = {
             "hosts": hosts,
             "port": port,
             "secure": request.url.scheme == "https" or tls,
@@ -1221,6 +1222,7 @@ def create_app(
             # a visit to the Devices panel. Only the owner can read this.
             **({"pair": devices.mint_pairing()} if devices is not None else {}),
         }
+        return JSONResponse(body, headers=access.NO_STORE)
 
     @app.get("/api/inbox", dependencies=[Depends(_from_the_dashboard)])
     def get_inbox(request: Request):

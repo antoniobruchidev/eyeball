@@ -42,6 +42,8 @@ logger = logging.getLogger("eyeball")
 
 _FOLDERS_MAX = 500
 _STOP_GRACE = 45.0  # as long as the runners give a server of theirs
+_GONE_GRACE = 5.0  # for a server its runner has stopped to leave the registry
+_BUSY_WAIT = 1.0
 _POLL = 0.1
 _PATH_MAX = 4096
 
@@ -125,6 +127,15 @@ def _link(path: Path) -> str | None:
         return None  # closed meanwhile
 
 
+def _within(seconds: float, done: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL)
+    return True
+
+
 # -- the actions -----------------------------------------------------------
 
 
@@ -145,26 +156,35 @@ class _Repos:
 
     @contextmanager
     def _changing(self, slug: str) -> Iterator[Repo]:
-        """The repo, with every other action on it held off."""
+        """The repo, with every other action on it held off. One that finds
+        it busy is refused: stopping can take a minute, and everybody waiting
+        would hold a thread the other requests need."""
         self._find(slug)
-        with self._locks.setdefault(slug, threading.Lock()):
+        lock = self._locks.setdefault(slug, threading.Lock())
+        if not lock.acquire(timeout=_BUSY_WAIT):
+            raise Conflict(f"{slug} is busy with another action; try again in a moment")
+        try:
             yield self._find(slug)
+        finally:
+            lock.release()
 
-    def _entry(self, repo: Repo) -> Entry | None:
-        return catalogue.find_entry(repo, hostservers.live())
+    @staticmethod
+    def _entries(repo: Repo) -> list[Entry]:
+        return catalogue.find_entries(repo, hostservers.live())
 
-    def _is_elsewhere(self, repo: Repo, entry: Entry | None) -> bool:
-        """Whether the repo's server is not the runner's to stop. That is also
-        so for `serve --managed` typed in a terminal, but not for a record a
+    def _elsewhere(self, repo: Repo, entries: list[Entry]) -> list[Entry]:
+        """The servers of the repo that are not the runner's to stop, with
+        `serve --managed` typed in a terminal among them, but not a record a
         crash left behind, whose pid is another program's by now."""
-        if entry is None:
-            return False
-        if entry.slug != repo.slug:
-            return True
-        return self.runner.state(repo.slug) == "inactive" and (
-            _holds_port(entry.pid, entry.port) is True
-            or _identify(repo, entry.port) is not None
-        )
+        pid = self.runner.pid(repo.slug) if entries else None
+        return [
+            entry for entry in entries
+            if entry.pid != pid and (
+                entry.slug != repo.slug
+                or _holds_port(entry.pid, entry.port) is True
+                or _identify(repo, entry.port) is not None
+            )
+        ]
 
     @staticmethod
     def _need_folder(repo: Repo, set_up: bool = True) -> None:
@@ -194,8 +214,11 @@ class _Repos:
         if catalogue.is_set_up(repo.path):
             try:
                 self.book.assign_ports(repo.slug)
-            except ValidationError as exc:  # it is listed; its owner must fix this
+            # It is listed by now; its owner must fix this.
+            except ValidationError as exc:
                 warnings.append(str(exc))
+            except OSError as exc:
+                warnings.append(f"The repo's ports could not be saved: {exc.strerror}")
         return {"slug": repo.slug, "warnings": warnings}
 
     def set_up(self, slug: str) -> dict:
@@ -205,15 +228,15 @@ class _Repos:
             self._need_folder(repo, set_up=False)
             try:
                 actions = setup.run_init(Path(repo.path))
+                port, preview_port = self.book.assign_ports(slug)
             except OSError as exc:
                 raise Conflict(f"cannot set up {repo.path}: {exc.strerror}") from exc
-            port, preview_port = self.book.assign_ports(slug)
         return {"actions": actions, "port": port, "preview_port": preview_port}
 
     # -- starting and stopping ---------------------------------------------
 
-    def _need_startable(self, repo: Repo, entry: Entry | None) -> None:
-        if self._is_elsewhere(repo, entry):
+    def _need_startable(self, repo: Repo, entries: list[Entry]) -> None:
+        if self._elsewhere(repo, entries):
             raise Conflict(
                 f"{repo.slug} is already running, started outside the repo manager; "
                 "stop it first"
@@ -222,37 +245,48 @@ class _Repos:
 
     def start(self, slug: str) -> None:
         with self._changing(slug) as repo:
-            self._need_startable(repo, self._entry(repo))
+            self._need_startable(repo, self._entries(repo))
             self.runner.start(slug)
 
     def restart(self, slug: str, confirm: bool) -> None:
         with self._changing(slug) as repo:
-            entry = self._entry(repo)
-            self._need_startable(repo, entry)
-            self._need_confirmation(repo, entry, confirm)
+            entries = self._entries(repo)
+            self._need_startable(repo, entries)
+            self._need_confirmation(repo, entries, confirm)
             self.runner.restart(slug)
 
     def stop(self, slug: str, confirm: bool) -> None:
         with self._changing(slug) as repo:
             self._stop(repo, confirm)
 
-    @staticmethod
-    def _need_confirmation(repo: Repo, entry: Entry | None, confirm: bool) -> None:
+    def _need_confirmation(self, repo: Repo, entries: list[Entry], confirm: bool) -> None:
         """Sessions end with their server, and with them any Claude in one."""
-        if confirm or entry is None:
+        if confirm:
             return
-        sessions = _open_sessions(repo, entry.port)
+        ports = [entry.port for entry in entries]
+        if not entries and self.runner.state(repo.slug) in ("active", "failing"):
+            # It may be serving all the same: serve goes on when it cannot
+            # record itself.
+            ports = [catalogue.configured_port(repo)]
+        counts = [None if p is None else _open_sessions(repo, p) for p in ports]
+        sessions = None if None in counts else sum(counts)
         if sessions != 0:
             raise _Unconfirmed(sessions)
 
     def _stop(self, repo: Repo, confirm: bool) -> None:
-        entry = self._entry(repo)
-        self._need_confirmation(repo, entry, confirm)
-        if self._is_elsewhere(repo, entry):
+        """Stop every server of the repo; Conflict if one is still there."""
+        entries = self._entries(repo)
+        self._need_confirmation(repo, entries, confirm)
+        for entry in self._elsewhere(repo, entries):
             self._terminate(repo, entry)
         # Asked first: systemd refuses to stop a unit it has never seen.
         if self.runner.state(repo.slug) != "inactive":
             self.runner.stop(repo.slug)
+        if not _within(_GONE_GRACE, lambda: not self._entries(repo)):
+            raise Conflict(
+                f"{repo.slug} is still running after it was asked to stop; "
+                "look at its terminal or its log"
+            )
 
     def _terminate(self, repo: Repo, entry: Entry) -> None:
         """SIGTERM a server somebody else started, once it is certain which
@@ -262,31 +296,29 @@ class _Repos:
                 f"{repo.slug} was started outside the repo manager and does not answer; "
                 "stop it in its terminal"
             )
-        now = self._entry(repo)
+
+        def recorded() -> bool:
+            return any((e.pid, e.port) == (entry.pid, entry.port) for e in self._entries(repo))
+
         if (
-            now is None
-            or (now.pid, now.port) != (entry.pid, entry.port)
-            or now.pid <= 1
-            or now.pid == os.getpid()
-            or _holds_port(now.pid, now.port) is False
+            not recorded()
+            or entry.pid <= 1
+            or entry.pid == os.getpid()
+            or _holds_port(entry.pid, entry.port) is False
         ):
             raise Conflict(
                 f"cannot tell which process serves {repo.slug}; stop it in its terminal"
             )
         try:
-            os.kill(now.pid, signal.SIGTERM)
+            os.kill(entry.pid, signal.SIGTERM)
         except ProcessLookupError:
             return
         except PermissionError:
             raise Conflict(f"{repo.slug} belongs to another user; stop it there") from None
-        deadline = time.monotonic() + _STOP_GRACE
-        while any((e.pid, e.port) == (now.pid, now.port) for e in hostservers.live()):
-            if time.monotonic() >= deadline:
-                raise Conflict(
-                    f"{repo.slug} was asked to stop and is still running; "
-                    "look at its terminal"
-                )
-            time.sleep(_POLL)
+        if not _within(_STOP_GRACE, lambda: not recorded()):
+            raise Conflict(
+                f"{repo.slug} was asked to stop and is still running; look at its terminal"
+            )
 
     # -- at boot, removing --------------------------------------------------
 
@@ -332,7 +364,10 @@ class _Repos:
                 "set_up": catalogue.is_set_up(target),
             })
         parent = None if path.parent == path else str(path.parent)
-        return {"path": str(path), "parent": parent, "folders": rows}
+        return {
+            "path": str(path), "parent": parent, "folders": rows,
+            "truncated": len(names) > _FOLDERS_MAX,
+        }
 
 
 def _is_folder(entry: os.DirEntry) -> bool:
