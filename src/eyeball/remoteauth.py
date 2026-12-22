@@ -98,7 +98,7 @@ def load_or_create_token(eyeball_dir: Path, filename: str = "remote_token") -> s
     return token
 
 
-def _cookie_values(scope, *names: str) -> list[bytes]:
+def _cookies(scope, *names: str) -> dict[str, bytes]:
     """The raw bytes of each of `names` the request carries, never decoded.
 
     In the order asked for, so a server's own cookie comes before a bare
@@ -116,7 +116,7 @@ def _cookie_values(scope, *names: str) -> list[bytes]:
             for part in value.split(b";"):
                 key, _, val = part.strip().partition(b"=")
                 found.setdefault(key, val)
-    return [found[name.encode()] for name in names if name.encode() in found]
+    return {name: found[name.encode()] for name in names if name.encode() in found}
 
 
 def _header(scope, name: bytes) -> bytes:
@@ -138,13 +138,12 @@ def _set_cookie_headers(name: str, token: str) -> list:
     return [(b"location", b"/"), (b"set-cookie", cookie)]
 
 
-def _device_cookie_headers(name: str, secret: str, secure: bool) -> list:
+def _device_cookie_header(name: str, secret: str, secure: bool) -> tuple:
     cookie = (f"{name}={secret}; HttpOnly; SameSite=Lax; Path=/;"
               f" Max-Age={DEVICE_MAX_AGE}")
     if secure:
         cookie += "; Secure"
-    return [(b"set-cookie", cookie.encode("latin-1")),
-            (DEVICE_HEADER, secret.encode("latin-1"))]
+    return (b"set-cookie", cookie.encode("latin-1"))
 
 
 def _waiting_page(name: str) -> bytes:
@@ -321,7 +320,7 @@ class Keyring:
         # Browsers scope cookies by host, not port, so every dashboard on one
         # host name shares a jar: with one name for all of them, logging in
         # or pairing on one overwrote the cookie of the one before. The bare
-        # names stay readable (see `_cookie_values`) for the phone app, which
+        # names stay readable (see `_cookies`) for the phone app, which
         # writes its cookie header by hand and keeps one per server anyway.
         suffix = f"_{config.server_id(self.eyeball_dir)}" if self.eyeball_dir else ""
         self.cookie = COOKIE + suffix
@@ -404,7 +403,8 @@ class Keyring:
         repo's tester one, a bare one), some of them dead, so the first
         that matches counts. Without, only the first one present does.
         """
-        supplied = _cookie_values(scope, self.cookie_for(OWNER), self.cookie, COOKIE)
+        names = (self.cookie_for(OWNER), self.cookie, COOKIE)
+        supplied = list(_cookies(scope, *names).values())
         if self._machine is None:
             supplied = supplied[:1]
         return next((m for m in map(self._match, supplied) if m), None)
@@ -414,11 +414,24 @@ class Keyring:
         match = self._signed_in(scope)
         return match.kind if match else None
 
-    def device_secret(self, scope, kind: str) -> bytes:
-        """The device secret a request presents as this kind. The repo's own
-        cookie still counts for an owner approved before the machine had one."""
+    def device_secrets(self, scope, kind: str) -> list[tuple[str, bytes]]:
+        """The device secrets a request may present as this kind, each with
+        its cookie's name, in order of preference.
+
+        With a machine there may be several: an owner approved before the
+        machine had a cookie holds this repo's. Without, only the first one
+        present counts."""
         names = (self.device_cookie_for(kind), self.device_cookie, DEVICE_COOKIE)
-        return next(iter(_cookie_values(scope, *names)), b"")
+        found = list(_cookies(scope, *names).items())
+        return found if self._machine is not None else found[:1]
+
+    def outdated_device_cookie(self, name: str, kind: str) -> bool:
+        """Whether a device known by the cookie `name` should be given the
+        machine's instead, so the other servers know it too. Never for the
+        bare name: that is the app, which keeps its own cookies."""
+        return name == self.device_cookie != DEVICE_COOKIE and (
+            name != self.device_cookie_for(kind)
+        )
 
     def login_cookie(self, supplied: bytes) -> tuple[str, str] | None:
         """The login cookie to set, as (name, value), for these credentials.
@@ -506,12 +519,7 @@ class RemoteAuthMiddleware:
         role = self.keyring.identify(scope)
         device_headers: list = []
         if role is not None and self.devices is not None:
-            decision = self._check_device(scope, role)
-            if decision.new_secret is not None:
-                device_headers = _device_cookie_headers(
-                    self.keyring.device_cookie_for(role),
-                    decision.new_secret, scope.get("scheme") in ("https", "wss")
-                )
+            decision, device_headers = self._check_device(scope, role)
             if decision.state != _ALLOWED:
                 await self._refuse_device(scope, send, decision, device_headers)
                 return
@@ -550,12 +558,20 @@ class RemoteAuthMiddleware:
                            b"remote access requires login")
 
     def _check_device(self, scope, role):
+        """The gate's decision, and the headers that give the client its
+        device cookie when it needs a new one."""
         client = scope.get("client")
+        presented = self.keyring.device_secrets(scope, role)
+        best = 0
+        if len(presented) > 1:
+            # A dead or waiting cookie must not hide one the owner let in.
+            best = self.devices.best_known(role, [s for _, s in presented]) or 0
+        name, secret = presented[best] if presented else ("", b"")
         # Synchronous sqlite on the loop: a couple of short local queries,
         # the same trade the rest of the request path already makes.
-        return self.devices.check(
+        decision = self.devices.check(
             role,
-            self.keyring.device_secret(scope, role),
+            secret,
             _header(scope, b"user-agent").decode("latin-1"),
             client[0] if client else "",
             pair=_header(scope, PAIR_HEADER),
@@ -565,6 +581,17 @@ class RemoteAuthMiddleware:
             may_mint=self.may_mint and scope["type"] == "http",
             name_hint=_header(scope, NAME_HEADER).decode("utf-8", "replace"),
         )
+        cookie = self.keyring.device_cookie_for(role)
+        secure = scope.get("scheme") in ("https", "wss")
+        if decision.new_secret is not None:
+            return decision, [
+                _device_cookie_header(cookie, decision.new_secret, secure),
+                (DEVICE_HEADER, decision.new_secret.encode("latin-1")),
+            ]
+        # No new secret but a device: the gate knows the one presented.
+        if decision.device is not None and self.keyring.outdated_device_cookie(name, role):
+            return decision, [_device_cookie_header(cookie, secret.decode("latin-1"), secure)]
+        return decision, []
 
     async def _refuse_device(self, scope, send, decision, extra):
         if scope["type"] == "websocket":

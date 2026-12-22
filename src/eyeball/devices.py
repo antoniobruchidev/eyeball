@@ -188,6 +188,32 @@ class DeviceGate:
                 log.exception("on_waiting failed for a new pending device")
         return decision
 
+    def best_known(self, kind: str, presented: list[bytes]) -> int | None:
+        """Which of several device secrets in one request to `check`: the
+        position of the first allowed one of this kind, else of the first
+        pending or denied one, else None.
+
+        Only looks. It mints nothing, writes nothing and uses up no pairing
+        code, so the caller still has to `check` the one it picks.
+        """
+        known = None
+        conn = store.connect(self._db)
+        try:
+            for i, secret in enumerate(presented):
+                row = conn.execute(
+                    "SELECT state FROM devices WHERE secret_hash = ? AND kind = ?",
+                    (_hash(secret), kind),
+                ).fetchone()
+                if row is None:
+                    continue
+                if row["state"] == ALLOWED:
+                    return i
+                if known is None:
+                    known = i
+        finally:
+            conn.close()
+        return known
+
     def _decide(
         self, conn, kind, secret, user_agent, ip, pair, may_mint, name_hint, now
     ) -> Decision:

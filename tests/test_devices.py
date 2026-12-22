@@ -447,3 +447,31 @@ def test_on_forget_failure_is_logged_not_raised(gate, caplog):
     gate.forget(d.device["id"])
     assert gate.list() == []
     assert "boom" in caplog.text
+
+
+def test_best_known_prefers_allowed_then_known_then_nothing(gate, waiting):
+    def mint(kind, ip):
+        d = gate.check(kind, b"", "ua", ip)
+        return d.device["id"], d.new_secret.encode()
+
+    allowed_id, allowed = mint(OWNER, "1")
+    denied_id, denied = mint(OWNER, "2")
+    _, pending = mint(OWNER, "3")
+    tester_id, tester = mint(TESTER, "4")
+    gate.allow(allowed_id, "Laptop")
+    gate.deny(denied_id)
+    gate.allow(tester_id, "Tablet")
+    code = gate.mint_pairing()
+    before, buzzes = gate.list(), len(waiting)
+
+    assert gate.best_known(OWNER, [b"unknown", denied, pending, allowed]) == 3
+    assert gate.best_known(OWNER, [tester, denied, pending]) == 1
+    assert gate.best_known(OWNER, [tester, pending, denied]) == 1
+    assert gate.best_known(OWNER, [tester, b"unknown", b""]) is None
+    assert gate.best_known(TESTER, [allowed, tester]) == 1
+    assert gate.best_known(OWNER, []) is None
+
+    # It only looked.
+    assert (gate.list(), len(waiting)) == (before, buzzes)
+    paired = gate.check(OWNER, pending, "ua", "3", pair=code.encode())
+    assert paired.state == ALLOWED

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from eyeball import api, config, preview_app, store
 from eyeball.devices import DeviceGate
 from eyeball.machine import Machine
-from eyeball.remoteauth import Keyring
+from eyeball.remoteauth import Keyring, RemoteAuthMiddleware
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 
@@ -327,7 +327,11 @@ def test_an_approved_owner_device_is_known_by_any_of_its_cookie_names(tmp_path, 
                                  (a.previews, "/nothing", 404)):
         r = a.get(path, client, eyeball_remote=machine.token(), **device)
         assert r.status_code == status
-        assert _set_cookies(r) == {}
+        # Only the repo-named one is a browser's from before the machine had
+        # its own; the bare one is the app's, which keeps its own jar.
+        moved = {f"eyeball_device_m{machine.id}": secret} if "sid" in name else {}
+        assert _set_cookies(r) == moved
+        assert "x-eyeball-device" not in r.headers
 
 
 def test_owner_and_tester_devices_live_in_one_jar(tmp_path, machine):
@@ -339,6 +343,105 @@ def test_owner_and_tester_devices_live_in_one_jar(tmp_path, machine):
     jar |= _set_cookies(a.get("/api/tasks", **jar))
     gate.allow(gate.list()[0]["id"], "Tablet")
     assert a.get("/api/tasks", **jar).status_code == 200
+
+
+def _browser_approved_on(server, gate, machine):
+    """A jar as an older version left it: an owner device let in under the
+    repo's cookie name, and since then a sign-in with the machine token."""
+    secret = server.get(eyeball_remote=machine.token()).headers["x-eyeball-device"]
+    gate.allow(gate.list()[0]["id"], "Laptop")
+    return {f"eyeball_device_{server.sid}": secret,
+            f"eyeball_remote_m{machine.id}": machine.token()}
+
+
+def test_a_browser_approved_on_one_repo_is_known_on_the_next(tmp_path, machine):
+    gate = DeviceGate(machine.db)
+    a, c = Server(tmp_path, "a", gate), Server(tmp_path, "c", gate)
+    jar = _browser_approved_on(a, gate, machine)
+    secret = jar[f"eyeball_device_{a.sid}"]
+
+    first = a.get(**jar)
+    assert first.status_code == 200
+    assert _set_cookies(first) == {f"eyeball_device_m{machine.id}": secret}
+    assert "x-eyeball-device" not in first.headers
+    [raw] = first.headers.get_list("set-cookie")
+    assert raw.split("; ", 1)[1] == "HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000"
+    jar |= _set_cookies(first)
+
+    for server in (c, a):
+        r = server.get(**jar)
+        assert r.status_code == 200
+        assert _set_cookies(r) == {}  # moved once, not on every request
+    assert len(gate.list()) == 1
+
+
+def test_a_browser_stuck_behind_a_pending_machine_cookie_recovers(tmp_path, machine):
+    gate = DeviceGate(machine.db)
+    a, c = Server(tmp_path, "a", gate), Server(tmp_path, "c", gate)
+    jar = _browser_approved_on(a, gate, machine)
+    waiting = c.get(**jar)  # C before A: nothing here is known to C yet
+    assert waiting.status_code == 403
+    jar |= _set_cookies(waiting)
+    assert jar[f"eyeball_device_m{machine.id}"] != jar[f"eyeball_device_{a.sid}"]
+
+    for server in (a, c, a):
+        r = server.get(**jar)
+        assert r.status_code == 200
+        jar |= _set_cookies(r)
+    assert jar[f"eyeball_device_m{machine.id}"] == jar[f"eyeball_device_{a.sid}"]
+
+
+@pytest.mark.parametrize("denied_name, other_name", [
+    ("eyeball_device_{sid}", "eyeball_device_m{machine}"),
+    ("eyeball_device", "eyeball_device_{sid}"),
+])
+def test_a_denied_device_gets_no_second_try_from_another_cookie(
+    tmp_path, machine, denied_name, other_name
+):
+    gate = DeviceGate(machine.db)
+    a = Server(tmp_path, "a", gate)
+    secret = a.get(eyeball_remote=machine.token()).headers["x-eyeball-device"]
+    gate.deny(gate.list()[0]["id"])
+    names = {"sid": a.sid, "machine": machine.id}
+    r = a.get(eyeball_remote=machine.token(), **{
+        denied_name.format(**names): secret, other_name.format(**names): "unknown"})
+    assert (r.status_code, r.json()) == (403, {"detail": "device_denied"})
+    assert [d["state"] for d in gate.list()] == ["denied"]
+    assert "x-eyeball-device" not in r.headers
+
+
+def test_a_testers_device_never_opens_the_owners_door(tmp_path, machine):
+    gate = DeviceGate(machine.db)
+    a = Server(tmp_path, "a", gate)
+    tester = a.get("/api/tasks", eyeball_remote=a.tester).headers["x-eyeball-device"]
+    gate.allow(gate.list()[0]["id"], "Tablet")
+    jar = {f"eyeball_device_{a.sid}": tester, "eyeball_device": "unknown"}
+    r = a.get(eyeball_remote=machine.token(), **jar)
+    assert (r.status_code, r.json()) == (403, {"detail": "device_pending"})
+    # A new owner device of its own, not the tester's secret moved over.
+    moved = _set_cookies(r)
+    assert list(moved) == [f"eyeball_device_m{machine.id}"]
+    assert tester not in moved.values()
+
+
+def test_a_server_without_a_repo_does_not_move_the_apps_cookie(machine):
+    """There the server's own cookie name is the bare one, the app's."""
+    gate = DeviceGate(machine.db)
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    client = _client(RemoteAuthMiddleware(
+        inner, keyring=Keyring(None, machine=machine), devices=gate))
+    login = f"eyeball_remote={machine.token()}"
+    r = client.get("/api/x", headers={"cookie": login})
+    gate.allow(gate.list()[0]["id"], "Phone")
+    client.cookies.clear()
+    r = client.get("/api/x", headers={
+        "cookie": f"{login}; eyeball_device={r.headers['x-eyeball-device']}"})
+    assert r.status_code == 200
+    assert _set_cookies(r) == {}
 
 
 # -- building a keyring ----------------------------------------------------
