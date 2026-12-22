@@ -2,7 +2,10 @@ import base64
 import json
 from urllib.parse import parse_qs, urlsplit
 
-from eyeball import pairall
+import pytest
+from fastapi.testclient import TestClient
+
+from eyeball import api, cli, config, pairall, store
 from eyeball.hostservers import Entry
 
 A = Entry("alpha", 7400, 11)
@@ -87,6 +90,30 @@ def test_collect_picks_first_common_name_of_first_server():
         }),
     )
     assert result["host"] == "shared"
+
+
+@pytest.mark.parametrize("address", ["100.64.0.7", None])
+def test_servers_on_tailscale_share_its_name(tmp_path, monkeypatch, address):
+    monkeypatch.setattr(cli, "tailscale_address", lambda: address)
+    clients = {}
+    for entry in (A, B):
+        d = tmp_path / entry.repo / ".eyeball"
+        d.mkdir(parents=True)
+        store.init_db(config.db_path(d))
+        app = api.create_app(
+            d, remote_token="T" * 43, live_ports=(entry.port, entry.port + 1), host_guard=True,
+            bind_host="tailscale", allowed_hosts=["my-box.example.ts.net"])
+        clients[entry.port] = TestClient(
+            app, base_url=f"http://127.0.0.1:{entry.port}", client=("127.0.0.1", 1))
+
+    def fetch(port):
+        answer = clients[port].get("/api/phone-link", headers={api.DASHBOARD_HEADER: "1"})
+        return answer.status_code, {"pair": "P", **answer.json()}
+
+    result = pairall.collect([A, B], fetch)
+    assert result["host"] == "my-box.example.ts.net" and result["skipped"] == []
+    assert [s["port"] for s in result["servers"]] == [7400, 7402]
+    assert pairall.link(result).count("my-box.example.ts.net") == 1
 
 
 def test_collect_explicit_host_wins():

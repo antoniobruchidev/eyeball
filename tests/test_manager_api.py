@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from eyeball import access, api, config, hostservers, push, repobook, runner, store, termlock
+from eyeball import access, api, cli, config, hostservers, push, repobook, runner, store, termlock
 from eyeball import manager_app as manager_mod
 from eyeball.machine import Machine
 from eyeball.machinegate import MachineGate
@@ -34,7 +34,8 @@ def _no_systemd(argv, **options):
 
 
 class Manager:
-    def __init__(self, home: Path, remote: bool = True, on_restart=lambda: None, **kw):
+    def __init__(self, home: Path, remote: bool = True, on_restart=lambda: None,
+                 host: str = "0.0.0.0", **kw):
         self.home = home
         self.machine = Machine()
         self.book = RepoBook(home=home)
@@ -46,7 +47,7 @@ class Manager:
             keyring = Keyring(None, machine=self.machine)
         self.app = create_manager_app(
             self.machine, self.book, self.runner, keyring=keyring, gate=self.gate,
-            lock=self.lock, bind_host="0.0.0.0" if remote else "127.0.0.1",
+            lock=self.lock, bind_host=host if remote else "127.0.0.1",
             allowed_hosts=[], on_restart=on_restart, home=home, run=_no_systemd,
             **{"address": lambda: "https://my-box:7307", **kw})
         self.local = self.client(("127.0.0.1", 1))
@@ -66,6 +67,14 @@ class Manager:
     def state(self, slug):
         return next(r for r in self.local.get("/api/repos").json()["repos"]
                     if r["slug"] == slug)["state"]
+
+
+@pytest.fixture(autouse=True)
+def tailscale(monkeypatch):
+    """This computer's Tailscale address, as a list to change; None at first."""
+    found = [None]
+    monkeypatch.setattr(cli, "tailscale_address", lambda: found[0])
+    return found
 
 
 @pytest.fixture
@@ -291,11 +300,40 @@ def test_the_catalogue(home):
     assert body["machine"] == {
         "id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
         "terminal_lock": "no_password", "network_error": "the certificate has expired",
-        "restart_needed": False, "remote": True,
+        "restart_needed": False, "remote": True, "network_host": "0.0.0.0", "tailscale": None,
     }
     [row] = body["repos"]
     assert (row["slug"], row["state"], row["port"]) == (slug, "stopped", 9400)
     assert m.local.get("/api/repos").json()["machine"]["terminal_lock"] == "none"
+
+
+def test_the_page_can_tell_whether_tailscale_is_connected(home, tailscale):
+    """Now, not when the manager started; and what it was started with stays."""
+    m = Manager(home, host="tailscale")
+
+    def told():
+        machine = m.local.get("/api/repos").json()["machine"]
+        assert m.local.get("/api/settings").json()["tailscale"] == machine["tailscale"]
+        return machine["network_host"], machine["tailscale"]
+
+    assert told() == ("tailscale", None)
+    tailscale[0] = "100.64.0.7"
+    assert told() == ("tailscale", "100.64.0.7")
+    assert m.local.put("/api/settings", json={"network": CLOSED}).status_code == 200
+    assert told() == ("tailscale", "100.64.0.7")
+
+
+def test_a_manager_on_tailscale_answers_to_its_name_and_needs_a_sign_in(home):
+    m = Manager(home, host="tailscale")
+    assert m.remote.get("/api/repos").status_code in (303, 401, 403)
+    assert m.local.get("/api/repos", headers={"host": "tailscale:7307"}).status_code == 421
+
+
+def test_the_login_link_says_when_tailscale_is_what_is_missing(home):
+    m = Manager(home, host="tailscale", address=lambda: None)
+    r = m.local.get("/api/login-link")
+    assert r.status_code == 409 and "Tailscale is not connected" in r.json()["detail"]
+    assert "restart" not in r.json()["detail"]
 
 
 def test_the_machine_says_whether_other_devices_can_reach_it(home):
@@ -1199,7 +1237,7 @@ def test_machine_settings_are_saved_one_by_one(m):
     assert m.local.get("/api/settings").json() == {
         "network": CLOSED, "open_by_themselves": [],
         "terminal": False, "voice": False, "service_path": None, "service_path_problem": None,
-        "voice_service": "not_set_up", "terminal_password": False}
+        "voice_service": "not_set_up", "terminal_password": False, "tailscale": None}
     r = m.local.put("/api/settings", json={"network": OPEN, "service_path": "/my/bin:/usr/bin"})
     assert r.status_code == 200, r.text
     assert (r.json()["network"], r.json()["service_path"]) == (OPEN, "/my/bin:/usr/bin")
@@ -1207,6 +1245,17 @@ def test_machine_settings_are_saved_one_by_one(m):
     m.local.put("/api/settings", json={"terminal": True})
     assert m.local.get("/api/settings").json() == {**r.json(), "terminal": True}
     assert m.book.read().settings.network == Network("0.0.0.0", ("my-box.example.ts.net",))
+
+
+def test_tailscale_can_be_saved_for_the_machine_and_for_a_repo(m):
+    wanted = {**OPEN, "host": "tailscale"}
+    _, slug = m.repo()
+    for path in ("/api/settings", f"/api/repos/{slug}/settings"):
+        r = m.local.put(path, json={"network": wanted})
+        assert (r.status_code, r.json()["network"]) == (200, wanted), r.text
+        assert m.local.put(path, json={"network": {"host": "tail"}}).status_code == 422
+    saved = m.book.read()
+    assert saved.settings.network.host == saved.repos[0].network.host == "tailscale"
 
 
 @pytest.mark.parametrize("remote", [True, False])

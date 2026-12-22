@@ -421,6 +421,9 @@ _NO_PASSWORD_LINE = (
     "set one with `eyeball terminal-password`"
 )
 
+_NOT_CONNECTED_LINE = (
+    "note:                Tailscale is not connected; other devices can reach this once it is"
+)
 _NO_LINKS_LINE = (
     "note:                login links are left out: they need this computer's Tailscale "
     "address, and it has none now; connect Tailscale, then restart to see them"
@@ -1265,7 +1268,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     import uvicorn
 
-    from . import api, browserwin, network, preview_app, serving
+    from . import api, browserwin, preview_app, serving
     from . import screener as screener_mod
 
     allowed_hosts = args.allowed_host or []
@@ -1399,21 +1402,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
         for listener in _listeners(args.host, port, preview_port, tls_address)
     ]
 
-    def open_on_tailnet(address: str) -> list[tuple[serving.LateServer, socket.socket]]:
-        opened = []
-        try:
-            for listener in _tailnet_listeners(address, port, preview_port, tls is not None):
-                options = {**_uvicorn_config_kwargs(listener, tls), "lifespan": "off"}
-                late = uvicorn.Config(apps[listener.app], **options)
-                late.load()  # so that a bad certificate is an OSError here
-                opened.append((serving.LateServer(late),
-                               network.listening_socket(address, listener.port)))
-        except BaseException:
-            for _, sock in opened:
-                sock.close()
-            raise
-        return opened
-
     dashboards = [server for listener, server in servers if listener.app == "dashboard"]
     # What makes Ctrl+C work. `/api/events` is an infinite stream, so an open
     # dashboard holds a connection that never completes — and since Python
@@ -1464,8 +1452,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     ):
         print(line)
     if here_only:
-        print("note:                Tailscale is not connected; other devices can reach this "
-              "once it is")
+        print(_NOT_CONNECTED_LINE)
     elif on_tailscale:
         print(f"note:                listening on this computer and over Tailscale ({shown_host})")
     # What is not a terminal may be a service's log, which keeps what it is
@@ -1535,8 +1522,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
         follower = None
         if on_tailscale:
             # Not among `tasks`, whose first to end brings everything down.
-            follower = asyncio.create_task(
-                serving.follow_tailnet(open_on_tailnet, tailscale_address, stopping))
+            follower = asyncio.create_task(serving.follow_tailnet(
+                serving.tailnet_opener(apps, port, preview_port, tls),
+                tailscale_address, stopping))
 
         # Launched here, not earlier: uvicorn's bind is faster than
         # Chromium's own startup, so the server tasks above are already

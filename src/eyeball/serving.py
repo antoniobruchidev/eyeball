@@ -16,6 +16,8 @@ from contextlib import contextmanager
 
 import uvicorn
 
+from . import cli, network
+
 # Seconds a late server gives its open connections once it is told to stop.
 LATE_GRACE = 5
 
@@ -178,6 +180,32 @@ async def follow_tailnet(
         server.should_exit = True
     if late:
         await asyncio.wait(late)
+
+
+def tailnet_opener(
+    apps: dict, port: int, preview_port: int, tls: tuple[str, str] | None
+) -> Callable[[str], list[tuple[LateServer, socket.socket]]]:
+    """The `open_on` of `follow_tailnet` for `apps`, by their `Listener.app`.
+    Their lifespans are left to the servers on loopback."""
+
+    def open_on(address: str) -> list[tuple[LateServer, socket.socket]]:
+        opened = []
+        try:
+            for listener in cli._tailnet_listeners(address, port, preview_port, tls is not None):
+                if listener.app not in apps:
+                    continue
+                options = {**cli._uvicorn_config_kwargs(listener, tls), "lifespan": "off"}
+                late = uvicorn.Config(apps[listener.app], **options)
+                late.load()  # so that a bad certificate is an OSError here
+                opened.append((LateServer(late),
+                               network.listening_socket(address, listener.port)))
+        except BaseException:
+            for _, sock in opened:
+                sock.close()
+            raise
+        return opened
+
+    return open_on
 
 
 async def _serve_late(server: LateServer, sock: socket.socket) -> None:

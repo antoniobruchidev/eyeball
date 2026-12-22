@@ -88,6 +88,16 @@ def test_managed_args_merge_machine_and_repo(tmp_path):
     assert (args.terminal, args.voice, args.tester, args.probe) == (True, False, True, True)
 
 
+def test_a_repo_follows_the_machine_onto_tailscale(tmp_path, served, waits):
+    _repo(tmp_path, tester=True)
+    _machine(network=Network("tailscale", LAN.allowed_hosts))
+    assert cli.main(["serve", "--managed", "my-app"]) == 0
+    [call] = served
+    assert (call["args"].host, call["args"].allowed_host, call["args"].tester) == (
+        "tailscale", ["my-box.example.ts.net"], True)
+    assert waits == []  # this computer is served at once
+
+
 def test_voice_is_off_where_the_terminal_is(tmp_path):
     """Serve refuses voice without a terminal; a repo that only turned the
     terminal off must still start."""

@@ -759,6 +759,11 @@ def test_a_service_that_cannot_be_checked_from_here_is_refused(systemd, old, ado
     refused(systemd, folder, before)
 
 
+def test_a_service_on_tailscale_answers_here_too_and_moves(old, book, adopt):
+    assert adopt(old("--host", "tailscale", "--allowed-host", "my-box.example.ts.net")) is None
+    assert book.read().repos[0].network == Network("tailscale", ("my-box.example.ts.net",))
+
+
 def test_a_unit_file_that_disabling_would_remove_blocks(systemd, old, tmp_path):
     """`systemctl disable` deletes a link in the unit folder, and with it the
     unit: it could not be enabled again."""

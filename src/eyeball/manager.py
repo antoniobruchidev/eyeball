@@ -112,7 +112,8 @@ def _fallback(problem: str, used: Network) -> str:
     now = (
         "Until this is fixed, the manager answers only on this computer."
         if cli.is_loopback(used.host)
-        else f"The last settings that worked are used instead, on {used.host}."
+        else "The last settings that worked are used instead, on "
+             f"{'Tailscale' if used.host == cli.TAILSCALE else used.host}."
     )
     return f"The saved address settings cannot be used: {problem}. {now}"
 
@@ -131,15 +132,16 @@ def _no_wider(last: Network, saved: Network) -> bool:
 
 
 def _listens_on(n: Network) -> str | None:
-    """The address really listened on, None if it is not known now."""
+    """The address really listened on, None if it is not known now. The choice
+    "tailscale" is none: its address changes, so it is the same only as itself."""
     if n.tls_cert and cli._is_wildcard(n.host):
         return cli._tailnet_address()  # see cli._tls_address
     return n.host
 
 
 def _open(n: Network, port: int) -> list[tuple[Listener, socket.socket]]:
-    """Every socket the manager serves on, listening already. OSError or
-    ValueError if one cannot be had; then none stays open."""
+    """Every socket the manager serves on from the start, listening already.
+    OSError or ValueError if one cannot be had; then none stays open."""
     address = cli._tls_address(n.host) if network.tls_files(n) else None
     listeners = [
         one for one in cli._listeners(n.host, port, port, address) if one.app == "dashboard"
@@ -172,12 +174,22 @@ def _url(n: Network, port: int) -> str:
 
 def _link_address(n: Network, port: int) -> str | None:
     """`_url` for a link to follow, where "every address" is none to go to."""
+    if n.host == cli.TAILSCALE:
+        return _tailscale_url(n, port, None if n.allowed_hosts else cli.tailscale_address())
     if n.tls_cert or not cli._is_wildcard(cli._shown_host(n.host, list(n.allowed_hosts))):
         return _url(n, port)
     if n.host == "0.0.0.0":  # these are IPv4 addresses, which `::` does not serve
         for own in _local_ipv4_addresses():
             return _url(replace(n, host=own), port)
     return None
+
+
+def _tailscale_url(n: Network, port: int, address: str | None) -> str | None:
+    """`_link_address` for "tailscale", whose address is `address` now. A name
+    goes before it, and is right also while there is no address."""
+    if n.allowed_hosts:
+        return _url(n, port)
+    return None if address is None else _url(replace(n, host=address), port)
 
 
 # -- serving ---------------------------------------------------------------
@@ -278,9 +290,11 @@ def _serve(
         network_error=problem,
     )
     tls = network.tls_files(chosen)
+    on_tailscale = chosen.host == cli.TAILSCALE
     servers = []
     for listener, sock in opened:
-        options = cli._uvicorn_config_kwargs(listener, tls)
+        # On "tailscale" no https server is there yet to run the lifespan.
+        options = cli._uvicorn_config_kwargs(listener, None if on_tailscale else tls)
         if servers:  # they all serve the one app, whose lifespan must run once
             options["lifespan"] = "off"
         servers.append((serving.CascadeServer(uvicorn.Config(app, **options)), sock))
@@ -298,7 +312,10 @@ def _serve(
         app.state.adoptions.recover()  # this is the only manager now
         _announce(chosen, port, keyring, lock)
         try:
-            asyncio.run(_serve_all(servers))
+            asyncio.run(_serve_all(
+                servers,
+                serving.tailnet_opener({"dashboard": app}, port, port, tls)
+                if on_tailscale else None))
         except KeyboardInterrupt:  # as in cmd_serve
             return 0, False
         except SystemExit as exc:
@@ -325,17 +342,29 @@ def _ask_systemd_to_restart() -> bool:
         return False
 
 
-async def _serve_all(servers: list[tuple[serving.CascadeServer, socket.socket]]) -> None:
-    """Until one ends, which ends the others."""
+async def _serve_all(
+    servers: list[tuple[serving.CascadeServer, socket.socket]],
+    open_on_tailnet: Callable[[str], list[tuple[serving.LateServer, socket.socket]]] | None = None,
+) -> None:
+    """Until one ends, which ends the others. With `open_on_tailnet`, also on
+    Tailscale whenever it has an address; what happens there ends nothing."""
     tasks = {
         asyncio.create_task(serving.serve_catching_exit(server, [sock])): server
         for server, sock in servers
     }
+    stopping = asyncio.Event()
+    follower = None
+    if open_on_tailnet is not None:
+        follower = asyncio.create_task(
+            serving.follow_tailnet(open_on_tailnet, cli.tailscale_address, stopping))
     _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         tasks[task].should_exit = True
+    stopping.set()
     if pending:
         await asyncio.wait(pending)
+    if follower is not None:
+        await follower  # a restarted manager needs that port too
     for result in [task.result() for task in tasks]:
         if result is not None:
             raise result
@@ -345,10 +374,20 @@ def _announce(
     n: Network, port: int, keyring: Keyring | None, lock: termlock.TerminalLock | None
 ) -> None:
     """What `serve` prints as it starts, for the manager."""
-    url = _url(n, port)
-    print(f"Eyeball repo manager on {url}")
+    here_only = False
+    if n.host == cli.TAILSCALE:
+        tailscale = cli.tailscale_address()  # once: the lines below must agree
+        here_only = tailscale is None
+        url = _tailscale_url(n, port, tailscale)
+    else:
+        url = _url(n, port)
+    print(f"Eyeball repo manager on {f'http://{_HERE}:{port}' if here_only else url}")
+    if here_only:
+        print(cli._NOT_CONNECTED_LINE)
     if keyring is not None:
-        if sys.stdout.isatty():
+        if sys.stdout.isatty() and url is None:
+            print(cli._NO_LINKS_LINE)
+        elif sys.stdout.isatty():
             scheme, _, address = url.partition("://")
             shown = address.rpartition(":")[0]
             for line in cli._login_lines(shown, port, keyring.token(OWNER), None, None, scheme):
@@ -478,8 +517,12 @@ def _say_where(settings: MachineSettings, port: int, log: str) -> None:
     print(f"Open http://{_HERE}:{port} on this computer.")
     running = hostservers.manager()
     if running is not None and not cli.is_loopback(settings.network.host):
-        if running.remote:
-            print(f"From other devices: {_url(settings.network, port)}")
+        n = settings.network
+        url = _link_address(n, port) if n.host == cli.TAILSCALE else _url(n, port)
+        if running.remote and url is None:
+            print("Tailscale is not connected; other devices can reach the manager once it is.")
+        elif running.remote:
+            print(f"From other devices: {url}")
             _say_login_link(running.port)
         else:
             print("For now it answers only on this computer; its page says why.")

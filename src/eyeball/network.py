@@ -38,7 +38,8 @@ def check(n: Network) -> None:
         _check_name(name)
     if n.tls_cert or n.tls_key:
         out_of_date = _check_tls(n)
-    if not (cli.is_loopback(n.host) or cli._is_wildcard(n.host)):
+    # "tailscale" is served from whenever it has an address: none is needed now.
+    if not (n.host == cli.TAILSCALE or cli.is_loopback(n.host) or cli._is_wildcard(n.host)):
         _check_present(n.host)
     if out_of_date is not None:  # last, as it means that the rest is well
         raise OutOfDate(out_of_date)
@@ -74,15 +75,16 @@ def listening_socket(host: str, port: int) -> socket.socket:
 
 
 def _check_host(host: str) -> None:
-    if host == "localhost":
+    if host in ("localhost", cli.TAILSCALE):
         return
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         # A name can mean this computer only, or change, without a word here.
         raise ValidationError(
-            f"{host!r} is not an address to listen on: give an IP address, or "
-            "0.0.0.0 for every address of this machine"
+            f"{host!r} is not an address to listen on: give an IP address, "
+            "tailscale for Tailscale and this computer only, or 0.0.0.0 for every address "
+            "of this machine"
         ) from None
     # Whoever compares hosts compares text.
     if str(address) != host:

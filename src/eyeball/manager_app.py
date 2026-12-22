@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import (
-    access, adoption, catalogue, config, hostservers, machine as machine_mod, network, pairall,
+    access, adoption, catalogue, cli, config, hostservers, machine as machine_mod, network, pairall,
     push as push_mod, remoteauth, repobook, runner as runner_mod, store, termlock,
 )
 from .access import _action_unlock_required, _from_the_dashboard, _touch_unlock
@@ -883,6 +883,7 @@ def _machine_settings(book: repobook.Book) -> dict:
         problem = str(exc)  # the other settings can still be changed
     return {
         "network": _shown_network(settings.network),
+        "tailscale": cli.tailscale_address(),  # now; None while it is not connected
         "open_by_themselves": _open_by_themselves(book.repos),
         "terminal": settings.terminal,
         "voice": settings.voice,
@@ -1106,6 +1107,8 @@ def create_manager_app(
                 "boot_supported": runner.boot_supported,
                 "terminal_lock": access.lock_state(request),
                 "network_error": network_error,
+                "network_host": bind_host,  # as it runs, whatever is saved by now
+                "tailscale": cli.tailscale_address(),
                 # Whether other devices reach this manager: else it has no
                 # devices to list, and /api/devices is a 404.
                 "remote": gate is not None,
@@ -1196,14 +1199,16 @@ def create_manager_app(
         access._owner_only(request, "the login link")
         where = address() if keyring is not None else None
         if where is None:
-            why = (
-                "the repo manager answers only on this computer; turn on "
-                '"Reach from other devices" in Settings, then restart it'
-                if keyring is None else
-                "the repo manager does not know an address of this machine that other "
-                "devices can open; add its name to the allowed host names in Settings, "
-                "then restart it"
-            )
+            if keyring is None:
+                why = ("the repo manager answers only on this computer; turn on "
+                       '"Reach from other devices" in Settings, then restart it')
+            elif bind_host == cli.TAILSCALE:
+                why = ("Tailscale is not connected on this computer, so no other device can "
+                       "open the repo manager; connect it, then try again")
+            else:
+                why = ("the repo manager does not know an address of this machine that other "
+                       "devices can open; add its name to the allowed host names in Settings, "
+                       "then restart it")
             return JSONResponse({"detail": why}, status_code=409, headers=access.NO_STORE)
         # As with a repo's phone link: an old token is not traded for the new.
         token = keyring.owner_token_for(request.scope)

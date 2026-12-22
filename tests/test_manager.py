@@ -1,6 +1,7 @@
 """The repo manager's process: where it listens, and its commands."""
 
 import errno
+import http.client
 import json
 import os
 import signal
@@ -28,6 +29,7 @@ FORBIDDEN = {"systemctl", "loginctl", "journalctl", "busctl", "tailscale"}
 UNIT = "eyeball-manager.service"
 NOWHERE = Network("192.0.2.7")  # TEST-NET-1: nobody has it
 EVERYWHERE = Network("0.0.0.0")
+TAILSCALE = Network("tailscale")
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +51,7 @@ def _no_real_commands(monkeypatch, tmp_path):
     monkeypatch.setattr(manager, "_START_WAIT", 0.0)
     monkeypatch.setattr(cli, "wait_for_tailnet", lambda host=None, **_: False)
     monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
+    monkeypatch.setattr(cli, "tailscale_address", lambda: None)
 
 
 def test_the_guard_stops_a_forgotten_fake():
@@ -250,6 +253,37 @@ def test_the_wait_for_tailscale_comes_before_the_choice(monkeypatch):
     assert chosen == Network() and "Tailscale" in why
 
 
+def test_tailscale_is_used_at_once_without_an_address(monkeypatch):
+    monkeypatch.setattr(cli, "wait_for_tailnet", lambda **_: pytest.fail("it waits"))
+    assert manager.choose_network(MachineSettings(TAILSCALE)) == (TAILSCALE, None)
+
+
+@pytest.mark.parametrize("last,tls", [
+    (EVERYWHERE, False), (Network("0.0.0.0", (NAME,)), True), (Network(LAN, (NAME,)), True),
+    (Network("::"), False), (Network("tailscale", (NAME,)), False),  # the last: without https
+])
+def test_nothing_wider_stands_in_for_tailscale(monkeypatch, tmp_path, last, tls):
+    """Not even https on 0.0.0.0, though its one address may be Tailscale's now."""
+    _tailscale(monkeypatch, TAILNET)
+    monkeypatch.setattr(cli, "tailscale_address", lambda: TAILNET)
+    monkeypatch.setattr(network, "_check_present", lambda host: None)
+    if tls:
+        cert, key = make_certificate(tmp_path)
+        last = replace(last, tls_cert=cert, tls_key=key)
+    saved = Network("tailscale", (NAME,), *BAD_FILES)
+    assert manager.choose_network(MachineSettings(saved, last_good=last))[0] == Network()
+
+
+def test_tailscale_stands_in_for_itself_and_for_no_other_address(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "tailscale_address", lambda: TAILNET)
+    last = Network("tailscale", (NAME,), *make_certificate(tmp_path))
+    chosen, why = manager.choose_network(
+        MachineSettings(Network("tailscale", (NAME,), *BAD_FILES), last_good=last))
+    assert chosen == last and "instead, on Tailscale." in why
+    for saved in (Network(LAN, (NAME,), *BAD_FILES), Network("127.0.0.1", ("*",))):
+        assert manager.choose_network(MachineSettings(saved, last_good=last))[0] == Network()
+
+
 # -- running ---------------------------------------------------------------
 
 
@@ -259,7 +293,7 @@ def served(monkeypatch):
     monkeypatch.setattr(runner, "detect", lambda run=None: FakeRunner())
     seen = []
 
-    async def serve(servers):
+    async def serve(servers, open_on_tailnet=None):
         entry = hostservers.manager()
         seen.append({
             "sockets": [sock.getsockname()[0] for _, sock in servers],
@@ -268,6 +302,7 @@ def served(monkeypatch):
             "app": servers[0][0].config.app,
             "entry": entry,
             "last_good": _saved().last_good,
+            "open_on_tailnet": open_on_tailnet,
         })
 
     monkeypatch.setattr(manager, "_serve_all", serve)
@@ -363,6 +398,51 @@ def test_https_and_this_computer_share_one_lifespan(served, tmp_path, monkeypatc
     assert https["tls"] == [True, False] and http["tls"] == [False, False]
     assert https["lifespans"] == http["lifespans"] == ["auto", "off"]
     assert f"https://{NAME}:{manager._port()}/login?token=" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("tls", [False, True])
+def test_on_tailscale_this_computer_comes_first(served, tmp_path, monkeypatch, tls):
+    pair = make_certificate(tmp_path) if tls else ()
+    saved = Network("tailscale", (NAME,), *pair)
+    _save(network=saved)
+    assert manager.run() == 0
+    [seen] = served
+    assert (seen["sockets"], seen["tls"], seen["lifespans"]) == (["127.0.0.1"], [False], ["auto"])
+    assert seen["last_good"] == saved and seen["entry"].remote is True
+    assert seen["entry"].scheme == ("https" if tls else "http")
+    assert seen["app"].state.terminal_lock is not None
+    [(late, sock)] = seen["open_on_tailnet"]("127.0.0.2")  # and no previews
+    with sock:
+        assert sock.getsockname() == ("127.0.0.2", manager._port())
+    assert late.config.app is seen["app"] and late.config.lifespan == "off"
+    assert bool(late.config.ssl_certfile) is tls
+
+
+def test_only_tailscale_is_followed(served):
+    for one in (Network(), EVERYWHERE):
+        _save(network=one)
+        assert manager.run() == 0
+    assert [seen["open_on_tailnet"] for seen in served] == [None, None]
+
+
+@pytest.mark.parametrize("names,address,shown,link", [
+    ((), "100.64.0.7", "100.64.0.7", "100.64.0.7"),
+    (("my-box.example.ts.net",), "100.64.0.7", "my-box.example.ts.net", "my-box.example.ts.net"),
+    (("my-box.example.ts.net",), None, "127.0.0.1", "my-box.example.ts.net"),
+    ((), None, "127.0.0.1", None),
+])
+def test_the_start_messages_on_tailscale(
+        served, monkeypatch, capsys, names, address, shown, link):
+    monkeypatch.setattr(cli, "tailscale_address", lambda: address)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    _save(network=Network("tailscale", names))
+    assert manager.run() == 0
+    out, port = capsys.readouterr().out, manager._port()
+    assert f"Eyeball repo manager on http://{shown}:{port}\n" in out
+    assert ("Tailscale is not connected" in out) is (address is None)
+    assert ("login links are left out" in out) is (link is None)
+    assert (f"http://{link}:{port}/login?token=" in out) is (link is not None)
+    assert ("/login?" in out) is (link is not None)
 
 
 def _failing(monkeypatch, host, number):
@@ -511,7 +591,7 @@ def _restarting(monkeypatch, found):
         with socket.create_server(("127.0.0.1", manager._port())):  # it has let go
             execs.append((exe, argv))
 
-    async def serve(servers):
+    async def serve(servers, open_on_tailnet=None):
         route = next(r for r in servers[0][0].config.app.routes
                      if getattr(r, "path", "") == "/api/restart")
 
@@ -609,6 +689,18 @@ def test_install_offers_the_address_other_devices_can_really_use(monkeypatch, ca
     assert ("only on this computer" in out) is not remote
 
 
+@pytest.mark.parametrize("address", ["100.64.0.7", None])
+def test_install_says_when_tailscale_is_not_connected(monkeypatch, capsys, address):
+    run = _systemd(monkeypatch)
+    monkeypatch.setattr(cli, "tailscale_address", lambda: address)
+    _save(network=TAILSCALE)
+    with _installed(run, remote=True):
+        assert manager.install(run) == 0
+    out = capsys.readouterr().out
+    assert ("From other devices: http://100.64.0.7:" in out) is (address is not None)
+    assert ("Tailscale is not connected" in out) is (address is None)
+
+
 def test_install_promises_no_address_while_no_manager_answers(monkeypatch, capsys):
     run = _systemd(monkeypatch)
     _save(network=Network("0.0.0.0", ("my-box",)))
@@ -665,6 +757,19 @@ def test_install_goes_on_without_a_login_link(monkeypatch, capsys, answer):
 def test_the_address_for_a_link_is_one_that_can_be_opened(monkeypatch, network, local, url):
     monkeypatch.setattr(manager, "_local_ipv4_addresses", lambda: local)
     assert manager._link_address(network, 7307) == url
+
+
+@pytest.mark.parametrize("names,pair,address,url", [
+    (("my-box", "other"), (), TAILNET, "http://my-box:7307"),
+    (("my-box",), (), None, "http://my-box:7307"),
+    ((NAME,), ("/c", "/k"), None, f"https://{NAME}:7307"),
+    ((), (), TAILNET, f"http://{TAILNET}:7307"),
+    ((), (), None, None),
+])
+def test_a_link_on_tailscale_has_its_name_or_address(monkeypatch, names, pair, address, url):
+    monkeypatch.setattr(cli, "tailscale_address", lambda: address)
+    monkeypatch.setattr(manager, "_local_ipv4_addresses", lambda: ["192.0.2.5"])
+    assert manager._link_address(Network("tailscale", names, *pair), 7307) == url
 
 
 def test_install_says_when_it_replaces_a_path(monkeypatch, capsys):
@@ -940,6 +1045,83 @@ def test_real_manager_restarts_in_place(real_manager):
     real_manager.send_signal(signal.SIGTERM)
     _, err = real_manager.communicate(timeout=20)
     assert real_manager.returncode == 0 and "Traceback" not in err
+
+
+@contextmanager
+def _on_tailscale(tmp_path):
+    """A real manager on "tailscale", whose address is what the file yielded
+    beside it holds."""
+    _save(network=TAILSCALE)
+    found = tmp_path / "address"
+    found.write_text("")
+    program = ("import sys, pathlib; from eyeball import cli; "
+               f"cli.tailscale_address = lambda: pathlib.Path({str(found)!r}).read_text() or None; "
+               "sys.exit(cli.main(sys.argv[1:]))")
+    process = subprocess.Popen(
+        [sys.executable, "-c", program, "manager"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        yield process, found
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.communicate()
+
+
+def _status_there(path="/api/repos"):
+    """What another device gets on the Tailscale side, None if nothing answers.
+    From 127.0.0.4: a client on 127.0.0.1 is the owner without a token, and one
+    on 127.0.0.2 can connect to itself while nothing listens."""
+    conn = http.client.HTTPConnection(
+        "127.0.0.2", manager._port(), timeout=5, source_address=("127.0.0.4", 0))
+    try:
+        conn.request("GET", path)
+        return conn.getresponse().status
+    except ConnectionRefusedError:
+        return None
+    finally:
+        conn.close()
+
+
+def _ports_are_free():
+    for host in ("127.0.0.1", "127.0.0.2"):
+        network.listening_socket(host, manager._port()).close()
+    return True
+
+
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+def test_real_manager_adds_tailscale_when_it_appears(tmp_path, no_systemd_in_path, stop):
+    with _on_tailscale(tmp_path) as (process, found):
+        machine = _until(_answers)["machine"]
+        assert (machine["network_host"], machine["tailscale"]) == ("tailscale", None)
+        assert machine["network_error"] is None and _status_there() is None
+        found.write_text("127.0.0.2")
+        assert _until(_status_there) in (303, 401, 403)
+        assert _answers()["machine"]["tailscale"] == "127.0.0.2"
+        with pytest.raises(ConnectionRefusedError):  # and nothing else answers
+            socket.create_connection(("127.0.0.3", manager._port()), timeout=2)
+        process.send_signal(stop)
+        _, err = process.communicate(timeout=20)
+    assert process.returncode == 0 and "Traceback" not in err and "ERROR" not in err, err
+    assert _ports_are_free()
+
+
+def test_real_manager_on_tailscale_restarts_in_place(tmp_path, no_systemd_in_path):
+    """Its successor finds both ports free, even with a connection left open."""
+    with _on_tailscale(tmp_path) as (process, found):
+        first = _until(_answers)["machine"]["instance"]
+        found.write_text("127.0.0.2")
+        _until(_status_there)
+        with socket.create_connection(("127.0.0.2", manager._port()), timeout=5) as left_open:
+            left_open.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.2\r\n")  # never ends
+            assert _get("/api/restart", "POST") == (202, {"ok": True})
+            _until(lambda: (now := _answers()) and now["machine"]["instance"] != first)
+            assert _until(_status_there) in (303, 401, 403)
+        assert process.poll() is None
+        process.send_signal(signal.SIGTERM)
+        _, err = process.communicate(timeout=20)
+    assert process.returncode == 0 and "Traceback" not in err, err
+    assert "cannot listen" not in err
 
 
 def test_real_manager_with_https(tmp_path, no_systemd_in_path, monkeypatch, request):

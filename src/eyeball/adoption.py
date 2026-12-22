@@ -1194,7 +1194,7 @@ def _check_room(plan: Plan, book: Book) -> None:
     if (
         plan.was_active
         and not _has_tls(listens)
-        and listens.host not in ("127.0.0.1", "localhost", "0.0.0.0")
+        and listens.host not in ("127.0.0.1", "localhost", "0.0.0.0", cli.TAILSCALE)
     ):
         raise _Refused(
             f"it answers only on {listens.host}, and the repo manager looks on 127.0.0.1 to "

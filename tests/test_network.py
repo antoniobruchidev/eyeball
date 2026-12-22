@@ -151,6 +151,27 @@ def test_https_on_every_address_needs_a_tailnet_address(pair, monkeypatch):
     network.check(Network("0.0.0.0", (NAME,)))
 
 
+@pytest.mark.parametrize("address", ["100.64.0.7", None])
+def test_tailscale_passes_whether_or_not_it_is_connected(pair, monkeypatch, address):
+    monkeypatch.setattr(cli, "tailscale_address", lambda: address)
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
+    network.check(Network("tailscale"))
+    network.check(Network("tailscale", (NAME,), *pair))
+
+
+def test_https_on_tailscale_is_checked_like_any_other(pair):
+    with pytest.raises(ValidationError, match="else.example.net"):
+        network.check(Network("tailscale", ("else.example.net",), *pair))
+    with pytest.raises(ValidationError, match="first allowed name"):
+        network.check(Network("tailscale", (), *pair))
+
+
+@pytest.mark.parametrize("host", ["Tailscale", "tail", "tailscale0", " tailscale"])
+def test_what_only_looks_like_tailscale_is_refused(host):
+    with pytest.raises(ValidationError, match="not an address to listen on"):
+        network.check(Network(host))
+
+
 def test_an_own_address_passes():
     from test_cli_tls import _lan_address
 
