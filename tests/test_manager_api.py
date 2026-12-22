@@ -1,0 +1,843 @@
+"""The repo manager's API: who may call it, and what each call does."""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from eyeball import access, config, hostservers, push, store, termlock
+from eyeball import manager_app as manager_mod
+from eyeball.machine import Machine
+from eyeball.machinegate import MachineGate
+from eyeball.manager_app import create_manager_app
+from eyeball.remoteauth import Keyring
+from eyeball.repobook import RepoBook
+from manager_fakes import FakeRunner, Server, free_port, set_up
+
+HOST = "localhost:7307"
+DASHBOARD = {access.DASHBOARD_HEADER: "1"}
+PASSWORD = "correct horse"
+PHONE_A, PHONE_B = "ExponentPushToken[aaa]", "ExponentPushToken[bbb]"
+
+
+class Manager:
+    def __init__(self, home: Path, remote: bool = True, **kw):
+        self.home = home
+        self.machine = Machine()
+        self.book = RepoBook(home=home)
+        self.runner = FakeRunner()
+        self.gate = self.lock = keyring = None
+        if remote:
+            self.gate = MachineGate(self.machine, None)
+            self.lock = termlock.TerminalLock.default(self.machine.id)
+            keyring = Keyring(None, machine=self.machine)
+        self.app = create_manager_app(
+            self.machine, self.book, self.runner, keyring=keyring, gate=self.gate,
+            lock=self.lock, bind_host="0.0.0.0" if remote else "127.0.0.1",
+            allowed_hosts=[], on_restart=lambda: None, home=home, **kw)
+        self.local = self.client(("127.0.0.1", 1))
+        self.remote = self.client(("10.0.0.9", 1))
+
+    def client(self, address):
+        return TestClient(self.app, base_url=f"http://{HOST}", headers=DASHBOARD,
+                          follow_redirects=False, client=address)
+
+    def repo(self, name="my-app", port=None, **settings) -> tuple[Path, str]:
+        """A set-up folder on the list."""
+        folder = self.home / name
+        folder.mkdir()
+        set_up(folder, port, **settings)
+        return folder, self.book.add(folder)[0].slug
+
+    def state(self, slug):
+        return next(r for r in self.local.get("/api/repos").json()["repos"]
+                    if r["slug"] == slug)["state"]
+
+
+@pytest.fixture
+def home(tmp_path):
+    folder = tmp_path / "home"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def m(home):
+    return Manager(home)
+
+
+@pytest.fixture
+def server():
+    """`server(folder, ...)`: a running server, ended with the test."""
+    started = []
+
+    def start(folder, **kw):
+        started.append(Server(folder, **kw))
+        return started[-1]
+
+    yield start
+    for one in started:
+        one.close()
+
+
+# -- who may call it -------------------------------------------------------
+
+GATED = [
+    ("GET", "/api/folders", None),
+    ("GET", "/api/phone-link/all", None),
+    ("POST", "/api/repos", {"path": "nope"}),
+    ("POST", "/api/repos/x/setup", None),
+    ("POST", "/api/repos/x/start", None),
+    ("POST", "/api/repos/x/stop", {"confirm": True}),
+    ("POST", "/api/repos/x/restart", {"confirm": True}),
+    ("PUT", "/api/repos/x/boot", {"on": True}),
+    ("DELETE", "/api/repos/x?confirm=true", None),
+    ("POST", "/api/devices/x/allow", {"name": "New"}),
+    ("POST", "/api/devices/x/clear-lockout", None),
+    ("POST", "/api/tokens/owner/rotate", None),
+]
+UNGATED = [
+    ("GET", "/api/repos", None),
+    ("GET", "/api/devices", None),
+    ("POST", "/api/devices/x/deny", None),
+    ("DELETE", "/api/devices/x", None),
+]
+ALL_ROUTES = GATED + UNGATED
+
+
+def _call(client, route, headers=None):
+    method, path, body = route
+    return client.request(method, path, json=body, headers=headers or {})
+
+
+def _phone(m):
+    """A remote device the owner has let in; its headers."""
+    r = m.remote.get("/api/repos", headers={"cookie": f"eyeball_remote={m.machine.token()}"})
+    secret = r.headers["x-eyeball-device"]
+    m.gate.allow(m.gate.list()[0]["id"], "Phone")
+    return {"cookie": f"eyeball_remote={m.machine.token()}; eyeball_device={secret}"}
+
+
+def _unlocked(m, phone):
+    r = m.remote.post("/api/terminal/unlock", json={"password": PASSWORD}, headers=phone)
+    assert r.status_code == 200, r.text
+    return {**phone, access.UNLOCK_HEADER: r.json()["token"]}
+
+
+@pytest.mark.parametrize("route", ALL_ROUTES, ids=lambda r: f"{r[0]} {r[1]}")
+def test_access_matrix(m, route):
+    refused = 303 if route[0] == "GET" else 401
+    # A repo's tester and probe tokens mean nothing here.
+    m.repo()
+    for name in ("tester_token", "probe_token", "remote_token"):
+        (m.home / "my-app/.eyeball" / name).write_text(f"{name}-value\n")
+        r = _call(m.remote, route, {"cookie": f"eyeball_remote={name}-value"})
+        assert r.status_code == refused
+    assert _call(m.remote, route).status_code == refused
+
+    owner = {"cookie": f"eyeball_remote={m.machine.token()}"}
+    r = _call(m.remote, route, owner)
+    assert (r.status_code, r.json()) == (403, {"detail": "device_pending"})
+
+    phone = _phone(m)
+    r = _call(m.remote, route, phone)
+    if route in GATED:
+        assert (r.status_code, r.json()["no_password"]) == (403, True)
+    else:
+        assert r.status_code not in (401, 403)
+
+    m.lock.password.set(PASSWORD)
+    r = _call(m.remote, route, phone)
+    if route in GATED:
+        assert (r.status_code, r.json()["locked"]) == (403, True)
+        r = _call(m.remote, route, _unlocked(m, phone))
+        if "phone-link" in route[1]:
+            assert r.json() == {"detail": "pair-all is only available on this machine"}
+        else:
+            assert r.status_code not in (401, 403), r.text
+        device = m.lock.key(m.gate.list()[0]["id"]) if m.gate.list() else None
+        if device:
+            unlock = m.lock.book.issue(device)
+            for _ in range(termlock.PER_DEVICE_LIMIT):
+                m.lock.ledger.record_failure(device)
+            # (rotating the owner token signs this phone's old cookie out)
+            again = {"cookie": phone["cookie"].replace(
+                owner["cookie"], f"eyeball_remote={m.machine.token()}")}
+            r = _call(m.remote, route, {**again, access.UNLOCK_HEADER: unlock})
+            assert (r.status_code, r.json()["locked_out"]) == (423, True)
+    else:
+        assert r.status_code not in (401, 403)
+
+    assert _call(m.local, route).status_code not in (401, 403)
+
+
+@pytest.mark.parametrize("route", ALL_ROUTES, ids=lambda r: f"{r[0]} {r[1]}")
+def test_the_dashboard_header_is_needed_even_on_this_machine(m, route):
+    bare = TestClient(m.app, base_url=f"http://{HOST}", client=("127.0.0.1", 1))
+    assert _call(bare, route).status_code == 403
+
+
+def test_the_host_guard_covers_everything(m):
+    for path in ("/api/repos", "/", "/api/folders"):
+        assert m.local.get(path, headers={"host": "evil.example"}).status_code == 421
+
+
+def _asks(dependant, wanted) -> bool:
+    return any(d.call is wanted or _asks(d, wanted) for d in dependant.dependencies)
+
+
+def test_no_route_can_forget_the_gates(m):
+    """Every API route but these goes through the one unlock gate."""
+    free = {
+        ("GET", "/api/repos"), ("GET", "/api/devices"),
+        ("POST", "/api/devices/{device_id}/deny"), ("DELETE", "/api/devices/{device_id}"),
+        ("POST", "/api/terminal/unlock"), ("POST", "/api/terminal/lock"),
+    }
+    seen = set()
+    for route in m.app.routes:
+        if not route.path.startswith("/api"):
+            continue
+        assert _asks(route.dependant, access._from_the_dashboard), route.path
+        for method in route.methods:
+            seen.add((method, route.path))
+            gated = _asks(route.dependant, access._action_unlock_required)
+            assert gated is ((method, route.path) not in free), (method, route.path)
+    assert free <= seen
+    assert ("POST", "/api/repos/{slug}/start") in seen and len(seen) == len(free) + len(GATED)
+
+
+def test_an_open_manager_cannot_be_built(home):
+    """No sign-in on an address others reach, or a sign-in without the lock."""
+    machine, book = Machine(), RepoBook()
+    keyring, gate = Keyring(None, machine=machine), MachineGate(machine, None)
+    lock = termlock.TerminalLock.default(machine.id)
+    for host, parts in [
+        ("0.0.0.0", (None, None, None)), ("", (None, None, None)),
+        ("0.0.0.0", (keyring, None, lock)), ("127.0.0.1", (keyring, gate, None)),
+    ]:
+        with pytest.raises(ValueError):
+            create_manager_app(
+                machine, book, FakeRunner(), keyring=parts[0], gate=parts[1], lock=parts[2],
+                bind_host=host, allowed_hosts=[], on_restart=lambda: None)
+
+
+def test_a_loopback_manager_needs_no_sign_in(home):
+    m = Manager(home, remote=False)
+    body = m.local.get("/api/repos").json()
+    assert body["machine"]["terminal_lock"] == "none"
+    assert m.local.get("/api/folders").status_code == 200
+
+
+def test_a_gated_call_keeps_the_unlock_alive(m):
+    m.lock.password.set(PASSWORD)
+    phone = _unlocked(m, _phone(m))
+    now = [time.monotonic()]
+    m.lock.book._clock = lambda: now[0]
+    for _ in range(3):
+        now[0] += termlock.IDLE_SECONDS * 0.7
+        assert m.remote.get("/api/folders", headers=phone).status_code == 200
+
+
+def test_a_forget_made_elsewhere_ends_the_unlock_here(m):
+    m.lock.password.set(PASSWORD)
+    with m.remote:
+        phone = _unlocked(m, _phone(m))
+        MachineGate(m.machine, None).forget(m.gate.list()[0]["id"])
+        deadline = time.monotonic() + 5
+        while m.lock.book.touch(phone[access.UNLOCK_HEADER]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not m.lock.book.touch(phone[access.UNLOCK_HEADER])
+
+
+# -- the catalogue ---------------------------------------------------------
+
+
+def test_the_catalogue(home):
+    m = Manager(home, network_error="the certificate has expired")
+    _, slug = m.repo(port=9400)
+    body = m.remote.get("/api/repos", headers=_phone(m)).json()
+    assert body["machine"] == {
+        "id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
+        "terminal_lock": "no_password", "network_error": "the certificate has expired",
+        "restart_needed": False,
+    }
+    [row] = body["repos"]
+    assert (row["slug"], row["state"], row["port"]) == (slug, "stopped", 9400)
+    assert m.local.get("/api/repos").json()["machine"]["terminal_lock"] == "none"
+
+
+def test_the_manager_says_when_its_own_settings_changed(m):
+    hostservers.register_manager(7307, "1.0", m.book.fingerprint(None), True)
+    assert m.local.get("/api/repos").json()["machine"]["restart_needed"] is False
+    hostservers.register_manager(7307, "1.0", "something else", True)
+    assert m.local.get("/api/repos").json()["machine"]["restart_needed"] is True
+
+
+def test_the_catalogue_carries_no_tokens(m):
+    folder, slug = m.repo()
+    secrets = {m.machine.token(), "tester-secret", "probe-secret", "legacy-secret", "env-secret"}
+    for name, value in (("tester_token", "tester-secret"), ("probe_token", "probe-secret"),
+                        ("remote_token", "legacy-secret")):
+        (folder / ".eyeball" / name).write_text(value)
+    m.book.update(lambda b: replace(
+        b, repos=(replace(b.repos[0], env={"KEY": "env-secret"}),)))
+    m.runner.states[slug] = "failed"
+    m.runner.logs[slug] = [f"http://my-box/login?token={s}" for s in secrets] + ["env-secret"]
+    text = m.local.get("/api/repos").text
+    assert "[hidden]" in text
+    assert not [s for s in secrets if s in text]
+
+
+def test_the_list_never_waits_for_a_repos_server(m, monkeypatch):
+    folder, slug = m.repo()
+    hostservers.register("my-app", 9400, path=str(folder), slug=slug)
+
+    def never(*a, **kw):
+        raise AssertionError("the list asked a server")
+
+    monkeypatch.setattr(manager_mod.pairall, "loopback_fetch", never)
+    assert m.state(slug) == "running"
+
+
+def test_a_damaged_list_is_said_everywhere(m):
+    m.book.path.write_text("{")
+    for route in ALL_ROUTES:
+        if "/api/repos" in route[1]:
+            body = {"path": str(m.home)} if route[2] == {"path": "nope"} else route[2]
+            if route[1] == "/api/repos" and route[0] == "POST":
+                (m.home / "app").mkdir(exist_ok=True)
+                body = {"path": str(m.home / "app")}
+            r = _call(m.local, (route[0], route[1], body))
+            assert r.status_code == 409, route
+            assert "manager.json is not usable" in r.json()["detail"]
+    assert m.book.path.read_text() == "{"
+
+
+def test_an_unknown_repo_is_a_404(m):
+    for route in GATED:
+        if "/api/repos/" in route[1]:
+            assert _call(m.local, route).status_code == 404, route
+
+
+# -- folders ---------------------------------------------------------------
+
+
+def test_folders_start_at_home_and_show_folders_only(m, tmp_path):
+    for name in ("beta", "Alpha", ".hidden", "locked"):
+        (m.home / name).mkdir()
+    (m.home / "file.txt").write_text("x")
+    (m.home / "Alpha/.git").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (m.home / "link").symlink_to(outside)
+    (m.home / "dead").symlink_to(tmp_path / "nowhere")
+    (m.home / "loop").symlink_to(m.home / "loop")
+    set_up(m.home / "beta")
+    os.mkdir(os.fsencode(m.home) + b"/bad\xff")
+    (m.home / "locked").chmod(0)
+    try:
+        body = m.local.get("/api/folders").json()
+    finally:
+        (m.home / "locked").chmod(0o755)
+    assert (body["path"], body["parent"]) == (str(m.home), str(m.home.parent))
+    assert body["folders"] == [
+        {"name": "Alpha", "path": str(m.home / "Alpha"), "git": True, "set_up": False},
+        {"name": "beta", "path": str(m.home / "beta"), "git": False, "set_up": True},
+        {"name": "link", "path": str(outside), "git": False, "set_up": False},
+        {"name": "locked", "path": str(m.home / "locked"), "git": False, "set_up": False},
+    ]
+
+
+def test_folders_elsewhere(m):
+    (m.home / "a/b").mkdir(parents=True)
+    get = lambda p: m.local.get("/api/folders", params={"path": p})  # noqa: E731
+    assert get("~/a").json()["folders"][0]["path"] == str(m.home / "a/b")
+    assert get(str(m.home / "a/../a")).json()["path"] == str(m.home / "a")
+    assert get("/").json()["parent"] is None
+    (m.home / "file").write_text("secret")
+    for bad in ("relative", str(m.home / "none"), str(m.home / "file"), "/\0", "~nobody-here/x"):
+        r = get(bad)
+        assert r.status_code == 422, bad
+        assert "secret" not in r.text
+
+
+def test_folders_stop_at_500(m):
+    for i in range(505):
+        (m.home / f"d{i:03}").mkdir()
+    folders = m.local.get("/api/folders").json()["folders"]
+    assert (len(folders), folders[-1]["name"]) == (500, "d499")
+
+
+# -- adding and setting up -------------------------------------------------
+
+
+def test_adding_a_folder(m):
+    (m.home / "New Thing").mkdir()
+    r = m.local.post("/api/repos", json={"path": "~/New Thing"})
+    assert r.status_code == 201
+    assert r.json() == {
+        "slug": "new-thing", "warnings": ["There is no git repository in this folder."]}
+    assert not (m.home / "New Thing/.eyeball").exists()
+    assert m.state("new-thing") == "not_set_up"
+
+
+@pytest.mark.parametrize("path", ["", "relative", "~", "~/none", "/", "~nobody-here"])
+def test_a_folder_that_cannot_be_added(m, path):
+    r = m.local.post("/api/repos", json={"path": path})
+    assert r.status_code == 422 and isinstance(r.json()["detail"], str)
+    assert m.book.read().repos == ()
+
+
+def test_setup_runs_init_and_assigns_ports(m):
+    m.repo("first", 7317)
+    folder = m.home / "second"
+    folder.mkdir()
+    (folder / ".mcp.json").write_text("{ broken")
+    slug = m.local.post("/api/repos", json={"path": str(folder)}).json()["slug"]
+    r = m.local.post(f"/api/repos/{slug}/setup")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "wrote .eyeball/config.json" in body["actions"]
+    assert [a for a in body["actions"] if a.startswith("SKIPPED")]
+    assert body["port"] not in (7317, 7307) and body["preview_port"] == body["port"] + 1
+    saved = json.loads((folder / ".eyeball/config.json").read_text())
+    assert (saved["port"], saved["preview_port"]) == (body["port"], body["preview_port"])
+    assert m.state(slug) == "stopped"
+
+
+def test_setup_of_a_missing_folder_is_refused(m):
+    folder = m.home / "app"
+    folder.mkdir()
+    slug = m.book.add(folder)[0].slug
+    folder.rmdir()
+    assert m.local.post(f"/api/repos/{slug}/setup").status_code == 409
+    assert not folder.exists()
+
+
+def test_adding_a_set_up_repo_skips_init_but_fixes_clashing_ports(m):
+    port = free_port()
+    m.repo("first", port)
+    for name, wanted, kept in (("clash", port, False), ("fine", free_port(), True)):
+        folder = m.home / name
+        folder.mkdir()
+        set_up(folder, wanted)
+        before = sorted(p.name for p in folder.iterdir())
+        assert m.local.post("/api/repos", json={"path": str(folder)}).status_code == 201
+        assert sorted(p.name for p in folder.iterdir()) == before  # no init
+        saved = config.load(folder / ".eyeball")["port"]
+        assert (saved == wanted) is kept
+
+
+def test_adding_a_repo_with_a_broken_config_lists_it_and_says_so(m):
+    folder = m.home / "app"
+    folder.mkdir()
+    (set_up(folder) / "config.json").write_text("[]")
+    r = m.local.post("/api/repos", json={"path": str(folder)})
+    assert r.status_code == 201
+    assert any("config.json cannot be read" in w for w in r.json()["warnings"])
+
+
+# -- starting and stopping -------------------------------------------------
+
+
+def test_start(m):
+    _, slug = m.repo()
+    assert m.local.post(f"/api/repos/{slug}/start").status_code == 202
+    assert m.runner.calls == [("start", slug)]
+
+
+def test_start_refuses_when_running_elsewhere(m, server):
+    folder, slug = m.repo()
+    server(folder)
+    for action in ("start", "restart"):
+        r = m.local.post(f"/api/repos/{slug}/{action}", json={"confirm": True})
+        assert r.status_code == 409 and "sessions" not in r.json()
+    assert m.runner.calls == []
+
+
+def test_start_refuses_a_listed_repo_served_by_hand(m, server):
+    """`eyeball serve --managed` in a terminal: the runner does not have it."""
+    folder, slug = m.repo()
+    running = server(folder, slug=slug)
+    assert m.local.post(f"/api/repos/{slug}/start").status_code == 409
+    assert m.runner.calls == []
+    assert m.local.post(f"/api/repos/{slug}/stop", json={"confirm": True}).status_code == 202
+    assert not running.alive
+
+
+def test_start_ignores_the_record_of_a_server_that_crashed(m):
+    """Its pid is some other program's by now, and nothing answers."""
+    folder, slug = m.repo()
+    hostservers.register("my-app", free_port(), path=str(folder), slug=slug)
+    assert m.local.post(f"/api/repos/{slug}/start").status_code == 202
+
+
+def test_start_refuses_what_cannot_be_served(m):
+    folder, slug = m.repo()
+    (folder / ".eyeball").rename(folder / "x")
+    actions = [("POST", f"/api/repos/{slug}/start", None),
+               ("POST", f"/api/repos/{slug}/restart", {"confirm": True}),
+               ("PUT", f"/api/repos/{slug}/boot", {"on": True})]
+    for route in actions:
+        r = _call(m.local, route)
+        assert r.status_code == 409 and "not set up" in r.json()["detail"]
+    folder.rename(m.home / "moved")
+    for route in actions:
+        r = _call(m.local, route)
+        assert r.status_code == 409 and "missing" in r.json()["detail"]
+    assert m.runner.calls == []
+
+
+def test_a_runner_error_is_a_502_with_its_message(m):
+    _, slug = m.repo()
+    m.runner.broken["start"] = "Unit not found"
+    r = m.local.post(f"/api/repos/{slug}/start")
+    assert (r.status_code, r.json()) == (502, {"detail": "Unit not found"})
+
+
+SLUG_ACTIONS = [("POST", "stop", "stop"), ("POST", "restart", "restart"), ("DELETE", "", "stop")]
+
+
+def _act(m, slug, method, action, confirm=False):
+    if method == "DELETE":
+        return m.local.delete(f"/api/repos/{slug}?confirm={str(confirm).lower()}")
+    return m.local.post(f"/api/repos/{slug}/{action}", json={"confirm": confirm})
+
+
+@pytest.mark.parametrize("method,action,ran", SLUG_ACTIONS)
+def test_stop_asks_when_terminals_are_open(m, server, method, action, ran):
+    folder, slug = m.repo()
+    m.runner.states[slug] = "active"
+    server(folder, slug=slug, sessions=2)
+    r = _act(m, slug, method, action)
+    assert (r.status_code, r.json()["sessions"]) == (409, 2)
+    assert m.runner.calls == [] and m.book.read().repos
+    assert _act(m, slug, method, action, confirm=True).status_code in (202, 204)
+    assert m.runner.calls[0] == (ran, slug)
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_stop_does_not_ask_without_sessions(m, server, terminal):
+    folder, slug = m.repo()
+    m.runner.states[slug] = "active"
+    server(folder, slug=slug, terminal=terminal)
+    assert _act(m, slug, "POST", "stop").status_code == 202
+
+
+@pytest.mark.parametrize("method,action,ran", SLUG_ACTIONS)
+def test_stop_asks_when_the_session_count_is_unknown(m, method, action, ran):
+    folder, slug = m.repo()
+    m.runner.states[slug] = "active"
+    hostservers.register("my-app", free_port(), path=str(folder), slug=slug)
+    r = _act(m, slug, method, action)
+    assert r.status_code == 409 and r.json()["sessions"] is None
+    assert m.runner.calls == []
+    assert _act(m, slug, method, action, confirm=True).status_code in (202, 204)
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_the_count_reads_a_real_repo_server(m, monkeypatch, terminal):
+    """What the fake server answers is what `create_app` answers."""
+    from eyeball import api
+
+    folder, slug = m.repo()
+    m.runner.states[slug] = "active"
+    hostservers.register("my-app", 9400, path=str(folder), slug=slug)
+    app = api.create_app(folder / ".eyeball", terminal=terminal)
+    if terminal:
+        app.state.terminals.argv = ["/bin/sh"]
+    with TestClient(app, base_url="http://127.0.0.1:9400", headers=DASHBOARD,
+                    client=("127.0.0.1", 1)) as repo:
+
+        def fetch(port, timeout=5.0, path=""):
+            r = repo.get(path)
+            return r.status_code, r.json()
+
+        monkeypatch.setattr(manager_mod.pairall, "loopback_fetch", fetch)
+        if terminal:
+            assert repo.post("/api/terminal/sessions").status_code == 201
+            r = _act(m, slug, "POST", "stop")
+            assert (r.status_code, r.json()["sessions"]) == (409, 1)
+        else:
+            assert _act(m, slug, "POST", "stop").status_code == 202
+
+
+def test_a_repo_that_is_not_running_needs_no_confirmation(m):
+    _, slug = m.repo()
+    assert _act(m, slug, "POST", "stop").status_code == 202
+    assert m.runner.calls == []
+    m.runner.states[slug] = "starting"
+    assert _act(m, slug, "POST", "stop").status_code == 202
+    assert m.runner.calls == [("stop", slug)]
+    assert _act(m, slug, "POST", "restart").status_code == 202
+
+
+def test_stopping_a_hand_started_repo_ends_it(m, server):
+    folder, slug = m.repo()
+    running = server(folder, sessions=1)
+    r = _act(m, slug, "POST", "stop")
+    assert (r.status_code, r.json()["sessions"]) == (409, 1)
+    assert running.alive
+    assert _act(m, slug, "POST", "stop", confirm=True).status_code == 202
+    assert not running.alive
+    assert m.runner.calls == []
+
+
+def _signals(monkeypatch):
+    """What `os.kill` is asked to send, recorded and not delivered."""
+    sent = []
+    real = os.kill
+
+    def kill(pid, number):
+        if number:
+            sent.append((pid, number))
+        if number in (0, signal.SIGKILL):  # SIGKILL: how the tests clean up
+            real(pid, number)
+
+    monkeypatch.setattr(os, "kill", kill)
+    return sent
+
+
+def test_a_server_that_does_not_answer_is_never_signalled(m, monkeypatch):
+    folder, slug = m.repo()
+    bystander = subprocess.Popen(["sleep", "60"])
+    try:
+        hostservers.register("my-app", free_port(), pid=bystander.pid, path=str(folder))
+        sent = _signals(monkeypatch)
+        r = _act(m, slug, "POST", "stop", confirm=True)
+        assert r.status_code == 409 and "terminal" in r.json()["detail"]
+        assert "sessions" not in r.json()
+        r = _act(m, slug, "DELETE", "", confirm=True)
+        assert r.status_code == 409 and m.book.read().repos
+        assert sent == [] and bystander.poll() is None
+    finally:
+        monkeypatch.undo()
+        bystander.kill()
+        bystander.wait()
+
+
+def test_another_repos_server_on_that_port_is_never_signalled(m, server, monkeypatch):
+    folder, slug = m.repo()
+    config.server_id(folder / ".eyeball")
+    server(folder, server_id="another")
+    sent = _signals(monkeypatch)
+    assert _act(m, slug, "POST", "stop", confirm=True).status_code == 409
+    assert sent == []
+
+
+@pytest.mark.parametrize("pid", ["reused", "own", "changed"])
+def test_a_pid_that_is_not_the_servers_is_never_signalled(m, server, monkeypatch, pid):
+    """The port answers as this repo, but the record names another process."""
+    folder, slug = m.repo()
+    running = server(folder)
+    bystander = subprocess.Popen(["sleep", "60"])
+    try:
+        hostservers.unregister(running.port, pid=running.process.pid)
+        other = os.getpid() if pid == "own" else bystander.pid
+        if pid == "changed":  # between the question and the signal
+            first = hostservers.Entry(
+                "my-app", running.port, running.process.pid, path=str(folder))
+            monkeypatch.setattr(manager_mod, "_holds_port", lambda pid, port: None)  # as on macOS
+            answers = iter([[first]])
+            monkeypatch.setattr(hostservers, "live", lambda: next(
+                answers, [hostservers.Entry("my-app", running.port, other, path=str(folder))]))
+        else:
+            hostservers.register("my-app", running.port, pid=other, path=str(folder))
+        sent = _signals(monkeypatch)
+        assert _act(m, slug, "POST", "stop", confirm=True).status_code == 409
+        assert sent == []
+    finally:
+        monkeypatch.undo()
+        bystander.kill()
+        bystander.wait()
+
+
+def test_a_hand_started_server_that_will_not_stop_is_said(m, server, monkeypatch):
+    folder, slug = m.repo()
+    running = server(folder)
+    monkeypatch.setattr(manager_mod, "_STOP_GRACE", 0.2)
+    sent = _signals(monkeypatch)
+    r = _act(m, slug, "DELETE", "", confirm=True)
+    assert r.status_code == 409 and "still running" in r.json()["detail"]
+    assert sent == [(running.process.pid, signal.SIGTERM)] and m.book.read().repos
+    assert running.alive
+
+
+# -- at boot and removing --------------------------------------------------
+
+
+def test_at_boot(m):
+    _, slug = m.repo()
+    m.runner.boot_command = 'loginctl enable-linger "$USER"'
+    r = m.local.put(f"/api/repos/{slug}/boot", json={"on": True})
+    assert (r.status_code, r.json()) == (200, {"command": 'loginctl enable-linger "$USER"'})
+    assert m.book.read().repos[0].at_boot is True
+    m.runner.boot_command = None
+    r = m.local.put(f"/api/repos/{slug}/boot", json={"on": False})
+    assert r.json() == {"command": None} and m.book.read().repos[0].at_boot is False
+
+
+def test_at_boot_is_refused_or_failing(m):
+    _, slug = m.repo()
+    m.runner.broken["set_boot"] = "systemd said no"
+    assert m.local.put(f"/api/repos/{slug}/boot", json={"on": True}).status_code == 502
+    assert m.book.read().repos[0].at_boot is False
+    m.runner.boot_supported = False
+    r = m.local.put(f"/api/repos/{slug}/boot", json={"on": True})
+    assert r.status_code == 409 and r.json()["detail"]
+
+
+def test_remove_leaves_the_folder_untouched(m, server):
+    folder, slug = m.repo()
+    m.runner.states[slug] = "active"
+    server(folder, slug=slug)
+
+    def files():
+        return {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    before = files()
+    assert folder / ".eyeball/db.sqlite" in before
+    assert m.local.delete(f"/api/repos/{slug}").status_code == 204
+    assert m.runner.calls == [("stop", slug), ("set_boot", slug, False)]
+    assert m.book.read().repos == () and files() == before
+
+
+def test_a_missing_repo_can_be_removed(m):
+    folder, slug = m.repo()
+    m.runner.boot_supported = False
+    folder.rename(m.home / "moved")
+    assert m.local.delete(f"/api/repos/{slug}").status_code == 204
+    assert m.runner.calls == [] and m.book.read().repos == ()
+
+
+@pytest.mark.parametrize("step", ["state", "stop", "set_boot"])
+def test_a_repo_that_cannot_be_stopped_stays_listed(m, step):
+    _, slug = m.repo()
+    m.runner.states[slug] = "active"
+    m.runner.broken[step] = "no answer from systemd"
+    r = m.local.delete(f"/api/repos/{slug}")
+    assert (r.status_code, r.json()["detail"]) == (502, "no answer from systemd")
+    assert m.book.read().repos
+
+
+# -- phones ----------------------------------------------------------------
+
+
+def test_the_phone_link_on_this_machine(m, monkeypatch):
+    folder, _ = m.repo()
+    hostservers.register("my-app", 9400)
+    monkeypatch.setattr(access.pairall, "loopback_fetch", lambda port: (200, {
+        "hosts": ["my-box"], "secure": True, "token": "T", "pair": "P"}))
+    body = m.local.get("/api/phone-link/all").json()
+    assert body["host"] == "my-box" and body["link"].startswith("eyeball://connect?")
+    assert body["servers"][0]["token"] == "T"
+    assert m.local.get("/api/phone-link/all?host=other").json()["host"] == "other"
+
+
+def _register_phone(folder, *tokens):
+    config.server_id(folder / ".eyeball")
+    conn = store.connect(config.db_path(folder / ".eyeball"))
+    try:
+        for token in tokens:
+            store.add_push_token(conn, token)
+    finally:
+        conn.close()
+
+
+def test_a_new_device_alert_goes_once_per_push_token(m):
+    first, _ = m.repo("first")
+    second, _ = m.repo("second")
+    quiet, _ = m.repo("quiet", buzz=False)
+    gone, _ = m.repo("gone")
+    empty, _ = m.repo("empty")
+    _register_phone(first, PHONE_A)
+    _register_phone(second, PHONE_A, PHONE_B)
+    _register_phone(quiet, "ExponentPushToken[quiet]")
+    gone.rename(m.home / "moved")
+    config.db_path(empty / ".eyeball").unlink()
+    posted = []
+    dead = {"status": "error", "details": {"error": "DeviceNotRegistered"}}
+
+    def post(url, payload):
+        posted.append(payload)
+        return {"data": [dead] * len(payload)}
+
+    folders = [Path(r.path) for r in m.book.read().repos]
+    push.notify_machine(folders, "device", post=post)
+    [messages] = posted
+    ids = {f.name: config.server_id(f / ".eyeball") for f in (first, second)}
+    assert [(p["to"], p["title"], p["data"]["server"]) for p in messages] == [
+        (PHONE_A, "Device waiting at first", ids["first"]),
+        (PHONE_B, "Device waiting at second", ids["second"]),
+    ]
+    push.notify_machine(folders, "device", post=post)
+    assert len(posted[1]) == 2  # the repos' databases are theirs to change
+
+
+def test_an_alert_that_cannot_be_sent_is_one_warning(m, caplog):
+    folder, _ = m.repo()
+    _register_phone(folder, PHONE_A)
+
+    def post(url, payload):
+        raise ConnectionError("no route")
+
+    push.notify_machine([folder], "device", post=post)
+    [record] = [r for r in caplog.records if "push" in r.message]
+    assert record.exc_info is None and PHONE_A not in caplog.text
+
+
+def test_a_waiting_device_and_a_lockout_alert_off_the_request(m, monkeypatch):
+    folder, _ = m.repo()
+    release, seen = threading.Event(), []
+
+    def slow(folders, kind):
+        release.wait(5)
+        seen.append((folders, kind, threading.current_thread()))
+
+    monkeypatch.setattr(push, "notify_machine", slow)
+    m.lock.password.set(PASSWORD)
+    phone = _phone(m)  # answered while the alert still waits
+    for _ in range(termlock.PER_DEVICE_LIMIT):
+        r = m.remote.post("/api/terminal/unlock", json={"password": "wrong!!!"}, headers=phone)
+        assert r.status_code == 403
+    assert seen == []
+    release.set()
+    deadline = time.monotonic() + 5
+    while len(seen) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert sorted(k for _, k, _ in seen) == ["device", "lockout"]
+    assert all(f == [folder] for f, _, _ in seen)
+
+
+# -- the page --------------------------------------------------------------
+
+
+def test_without_a_built_page_the_api_still_works(home, monkeypatch, caplog, tmp_path):
+    from eyeball import api
+
+    monkeypatch.setattr(api, "__file__", str(tmp_path / "api.py"))
+    m = Manager(home)
+    assert "no built dashboard" in caplog.text
+    assert m.local.get("/").status_code == 404
+    assert m.local.get("/api/repos").status_code == 200
+
+
+def test_the_start_page_is_the_managers(home, monkeypatch, tmp_path):
+    from eyeball import api
+
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "manager.html").write_text("the manager")
+    (static / "index.html").write_text("a repo")
+    monkeypatch.setattr(api, "__file__", str(tmp_path / "api.py"))
+    m = Manager(home)
+    assert m.local.get("/").text == "the manager"
+    assert m.remote.get("/").status_code == 303

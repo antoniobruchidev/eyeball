@@ -73,6 +73,14 @@ def _stored(eyeball_dir: Path) -> dict:
     return stored if isinstance(stored, dict) else {}
 
 
+def known_server_id(eyeball_dir: Path) -> str | None:
+    """`server_id` if it was minted already; never writes."""
+    try:
+        return (Path(eyeball_dir) / "server_id").read_text().strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def server_id(eyeball_dir: Path) -> str:
     """This server's identity for the phone, minted on first ask and then kept.
 
@@ -81,15 +89,11 @@ def server_id(eyeball_dir: Path) -> str:
     rather than being derived from the address. It is not a secret, but it is
     written 0600 like the other files here so it never widens access.
     """
-    path = Path(eyeball_dir) / "server_id"
-    try:
-        existing = path.read_text().strip()
-    except OSError:
-        existing = ""
-    if existing:
+    existing = known_server_id(eyeball_dir)
+    if existing is not None:
         return existing
     new = secrets.token_hex(8)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(Path(eyeball_dir) / "server_id", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(new)
     return new

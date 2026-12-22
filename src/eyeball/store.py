@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from .errors import Conflict, NotFound, PermissionDenied, TransitionError, ValidationError
 
 # Re-exported so other modules can annotate a connection parameter without
 # importing sqlite3 themselves — store.py is the only module permitted to.
 Connection = sqlite3.Connection
+DatabaseError = sqlite3.Error  # what a caller of connect_readonly may have to catch
 
 PENDING = "pending"
 SCREENED = "screened"
@@ -193,6 +196,21 @@ def connect(db_path: Path) -> sqlite3.Connection:
         # ResourceWarning ("unclosed database") at an arbitrary later point.
         conn.close()
         raise
+    return conn
+
+
+def connect_readonly(db_path: Path) -> sqlite3.Connection:
+    """A connection for looking into another repo's database: it writes
+    nothing, creates nothing and does not wait long for a lock."""
+    path = os.path.abspath(db_path)
+    uri = f"file:{quote(os.fsencode(path))}?mode=ro"
+    if not os.path.exists(f"{path}-wal"):
+        # Nobody has it open. Without this SQLite would create the WAL files,
+        # and a read-only connection cannot remove them again. A server that
+        # opens it this very moment costs us at worst one failed read.
+        uri += "&immutable=1"
+    conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+    conn.row_factory = sqlite3.Row
     return conn
 
 

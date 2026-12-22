@@ -168,6 +168,47 @@ class Pusher:
             conn.close()
 
 
+def notify_machine(repo_dirs: list[Path], kind: str, post=_post_json) -> None:
+    """Buzz every phone registered with any of these repo folders, once each.
+
+    For the repo manager, which has no phones of its own. The message comes
+    from the first repo that knows the phone and has Buzz on, so the app can
+    open it. The databases are only read: a token Expo no longer knows is left
+    for its repo's own server to drop. Takes as long as the network does and
+    never raises: call it off the request path.
+    """
+    waiting: dict[str, dict] = {}
+    for folder in repo_dirs:
+        try:
+            found = _repo_messages(Path(folder) / config.DIRNAME, kind)
+        except (OSError, ValueError, store.DatabaseError) as exc:
+            logger.warning("could not read the phones of %s: %s", folder, exc)
+            continue
+        for msg in found:
+            waiting.setdefault(msg["to"], msg)
+    try:
+        send(list(waiting.values()), post=post)
+    except _NETWORK_ERRORS as exc:
+        logger.warning("could not send a %s push: %s", kind, _reason(exc))
+    except Exception:
+        logger.exception("could not send a %s push", kind)
+
+
+def _repo_messages(eyeball_dir: Path, kind: str) -> list[dict]:
+    db = config.db_path(eyeball_dir)
+    if not db.is_file() or not config.load(eyeball_dir)["buzz"]:
+        return []
+    server_id = config.known_server_id(eyeball_dir)
+    if server_id is None:
+        return []  # no phone has ever connected to it
+    conn = store.connect_readonly(db)
+    try:
+        tokens = store.push_tokens(conn)
+    finally:
+        conn.close()
+    return messages(tokens, kind, config.project_name(eyeball_dir), server_id)
+
+
 def _reason(exc: BaseException) -> str:
     # URLError wraps the socket error; its own str adds "<urlopen error ...>".
     if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):

@@ -1,0 +1,489 @@
+"""The repo manager's API: add, set up, start and stop the listed repos.
+
+The small sibling of `api.create_app`, with the same middlewares and the same
+access routes. It has no repo, so it knows no tester or probe token. From
+another device, all it does but showing the list needs the terminal password.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import socket
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from . import (
+    access, catalogue, config, hostservers, machine as machine_mod, pairall,
+    push as push_mod, remoteauth, repobook, termlock,
+)
+from .access import _action_unlock_required, _from_the_dashboard, _touch_unlock
+from .api import (
+    _answer_errors, _guard_names, _host_name, _HostGuardMiddleware, _is_loopback_name,
+    _mount_static, _NosniffMiddleware,
+)
+from .cli import eyeball_version
+from .errors import Conflict, NotFound, ValidationError
+from .hostservers import Entry
+from .machinegate import MachineGate
+from .repobook import Repo, RepoBook
+from .runner import Runner, RunnerError
+
+logger = logging.getLogger("eyeball")
+
+_FOLDERS_MAX = 500
+_STOP_GRACE = 45.0  # as long as the runners give a server of theirs
+_POLL = 0.1
+_PATH_MAX = 4096
+
+
+class AddBody(BaseModel):
+    path: str = Field(max_length=_PATH_MAX)
+
+
+class ConfirmBody(BaseModel):
+    confirm: bool = False
+
+
+class BootBody(BaseModel):
+    on: bool
+
+
+class _Unconfirmed(Exception):
+    """Stopping would end this many terminal sessions; None: nobody knows."""
+
+    def __init__(self, sessions: int | None):
+        super().__init__(sessions)
+        self.sessions = sessions
+
+
+# -- what a repo's own server says -----------------------------------------
+
+
+def _ask(port: int, path: str) -> dict | None:
+    """What a server answers over loopback, or None for no usable answer."""
+    try:
+        status, body = pairall.loopback_fetch(port, path=path)
+    except Exception:  # refused, timed out, or not speaking http or json
+        return None
+    return body if status == 200 and isinstance(body, dict) else None
+
+
+def _identify(repo: Repo, port: int) -> dict | None:
+    """The config of the server on `port` if it is this repo's, else None."""
+    answer = _ask(port, "/api/config")
+    known = config.known_server_id(Path(repo.path) / config.DIRNAME)
+    if answer is None or known is None or answer.get("server_id") != known:
+        return None
+    return answer
+
+
+def _open_sessions(repo: Repo, port: int) -> int | None:
+    """How many terminal sessions the repo's server holds; None if unknown."""
+    answer = _identify(repo, port)
+    if answer is None:
+        return None
+    if answer.get("terminal") is False:
+        return 0
+    rows = (_ask(port, "/api/terminal/sessions") or {}).get("sessions")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return None
+    return sum(not row.get("exited") for row in rows)
+
+
+def _holds_port(pid: int, port: int) -> bool | None:
+    """Whether this process is the one listening there; None where there is
+    no /proc to ask."""
+    if not Path("/proc").is_dir():
+        return None
+    try:
+        sockets = set()
+        for table in ("tcp", "tcp6"):
+            path = Path(f"/proc/{pid}/net/{table}")
+            for line in path.read_text().splitlines()[1:] if path.exists() else ():
+                _, address, _, state, *rest = line.split()
+                if state == "0A" and int(address.rpartition(":")[2], 16) == port:  # listening
+                    sockets.add(f"socket:[{rest[5]}]")
+        return any(_link(fd) in sockets for fd in Path(f"/proc/{pid}/fd").iterdir())
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def _link(path: Path) -> str | None:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return None  # closed meanwhile
+
+
+# -- the actions -----------------------------------------------------------
+
+
+class _Repos:
+    """The listed repos and what can be done to them. Every method blocks."""
+
+    def __init__(self, book: RepoBook, runner: Runner, home: Path):
+        self.book = book
+        self.runner = runner
+        self.home = home
+        self._locks: dict[str, threading.Lock] = {}
+
+    def _find(self, slug: str) -> Repo:
+        for repo in self.book.read().repos:
+            if repo.slug == slug:
+                return repo
+        raise NotFound(f"no repo {slug!r} in the list")
+
+    @contextmanager
+    def _changing(self, slug: str) -> Iterator[Repo]:
+        """The repo, with every other action on it held off."""
+        self._find(slug)
+        with self._locks.setdefault(slug, threading.Lock()):
+            yield self._find(slug)
+
+    def _entry(self, repo: Repo) -> Entry | None:
+        return catalogue.find_entry(repo, hostservers.live())
+
+    def _is_elsewhere(self, repo: Repo, entry: Entry | None) -> bool:
+        """Whether the repo's server is not the runner's to stop. That is also
+        so for `serve --managed` typed in a terminal, but not for a record a
+        crash left behind, whose pid is another program's by now."""
+        if entry is None:
+            return False
+        if entry.slug != repo.slug:
+            return True
+        return self.runner.state(repo.slug) == "inactive" and (
+            _holds_port(entry.pid, entry.port) is True
+            or _identify(repo, entry.port) is not None
+        )
+
+    @staticmethod
+    def _need_folder(repo: Repo, set_up: bool = True) -> None:
+        state = catalogue.folder_state(repo)
+        if state == "missing":
+            raise Conflict(f"the folder {repo.path} is missing")
+        if set_up and state == "not_set_up":
+            raise Conflict(f"{repo.path} is not set up for eyeball yet")
+
+    # -- adding and setting up ---------------------------------------------
+
+    def resolve(self, typed: str) -> Path:
+        """The typed path with `~` expanded; ValidationError unless absolute."""
+        try:
+            path = Path(typed)
+            if path.parts[:1] == ("~",):
+                path = self.home.joinpath(*path.parts[1:])
+            path = path.expanduser()  # ~someone
+        except (RuntimeError, ValueError) as exc:
+            raise ValidationError(f"cannot use {typed!r}: {exc}") from None
+        if not path.is_absolute():
+            raise ValidationError("type the full path of the folder, starting with / or ~")
+        return path
+
+    def add(self, typed: str) -> dict:
+        repo, warnings = self.book.add(self.resolve(typed))
+        if catalogue.is_set_up(repo.path):
+            try:
+                self.book.assign_ports(repo.slug)
+            except ValidationError as exc:  # it is listed; its owner must fix this
+                warnings.append(str(exc))
+        return {"slug": repo.slug, "warnings": warnings}
+
+    def set_up(self, slug: str) -> dict:
+        from .install import setup
+
+        with self._changing(slug) as repo:
+            self._need_folder(repo, set_up=False)
+            try:
+                actions = setup.run_init(Path(repo.path))
+            except OSError as exc:
+                raise Conflict(f"cannot set up {repo.path}: {exc.strerror}") from exc
+            port, preview_port = self.book.assign_ports(slug)
+        return {"actions": actions, "port": port, "preview_port": preview_port}
+
+    # -- starting and stopping ---------------------------------------------
+
+    def _need_startable(self, repo: Repo, entry: Entry | None) -> None:
+        if self._is_elsewhere(repo, entry):
+            raise Conflict(
+                f"{repo.slug} is already running, started outside the repo manager; "
+                "stop it first"
+            )
+        self._need_folder(repo)
+
+    def start(self, slug: str) -> None:
+        with self._changing(slug) as repo:
+            self._need_startable(repo, self._entry(repo))
+            self.runner.start(slug)
+
+    def restart(self, slug: str, confirm: bool) -> None:
+        with self._changing(slug) as repo:
+            entry = self._entry(repo)
+            self._need_startable(repo, entry)
+            self._need_confirmation(repo, entry, confirm)
+            self.runner.restart(slug)
+
+    def stop(self, slug: str, confirm: bool) -> None:
+        with self._changing(slug) as repo:
+            self._stop(repo, confirm)
+
+    @staticmethod
+    def _need_confirmation(repo: Repo, entry: Entry | None, confirm: bool) -> None:
+        """Sessions end with their server, and with them any Claude in one."""
+        if confirm or entry is None:
+            return
+        sessions = _open_sessions(repo, entry.port)
+        if sessions != 0:
+            raise _Unconfirmed(sessions)
+
+    def _stop(self, repo: Repo, confirm: bool) -> None:
+        entry = self._entry(repo)
+        self._need_confirmation(repo, entry, confirm)
+        if self._is_elsewhere(repo, entry):
+            self._terminate(repo, entry)
+        # Asked first: systemd refuses to stop a unit it has never seen.
+        if self.runner.state(repo.slug) != "inactive":
+            self.runner.stop(repo.slug)
+
+    def _terminate(self, repo: Repo, entry: Entry) -> None:
+        """SIGTERM a server somebody else started, once it is certain which
+        process that is: a recorded pid can be another program's by now."""
+        if _identify(repo, entry.port) is None:
+            raise Conflict(
+                f"{repo.slug} was started outside the repo manager and does not answer; "
+                "stop it in its terminal"
+            )
+        now = self._entry(repo)
+        if (
+            now is None
+            or (now.pid, now.port) != (entry.pid, entry.port)
+            or now.pid <= 1
+            or now.pid == os.getpid()
+            or _holds_port(now.pid, now.port) is False
+        ):
+            raise Conflict(
+                f"cannot tell which process serves {repo.slug}; stop it in its terminal"
+            )
+        try:
+            os.kill(now.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            raise Conflict(f"{repo.slug} belongs to another user; stop it there") from None
+        deadline = time.monotonic() + _STOP_GRACE
+        while any((e.pid, e.port) == (now.pid, now.port) for e in hostservers.live()):
+            if time.monotonic() >= deadline:
+                raise Conflict(
+                    f"{repo.slug} was asked to stop and is still running; "
+                    "look at its terminal"
+                )
+            time.sleep(_POLL)
+
+    # -- at boot, removing --------------------------------------------------
+
+    def set_boot(self, slug: str, on: bool) -> str | None:
+        with self._changing(slug) as repo:
+            if not self.runner.boot_supported:
+                raise Conflict("starting at boot is not available on this system")
+            if on:
+                self._need_folder(repo)  # else it would fail at every boot
+            command = self.runner.set_boot(slug, on)
+            self.book.update(lambda book: replace(book, repos=tuple(
+                replace(r, at_boot=on) if r.slug == slug else r for r in book.repos
+            )))
+        return command
+
+    def remove(self, slug: str, confirm: bool) -> None:
+        with self._changing(slug) as repo:
+            self._stop(repo, confirm)
+            if self.runner.boot_supported:
+                self.runner.set_boot(slug, False)
+            self.book.remove(slug)
+
+    # -- the folder browser ------------------------------------------------
+
+    def folders(self, typed: str | None) -> dict:
+        """The folders in a folder: names only, and never a file's."""
+        path = self.home if typed is None else self.resolve(typed)
+        try:
+            path = path.resolve(strict=True)
+            with os.scandir(path) as found:
+                names = [e.name for e in found if not e.name.startswith(".") and _is_folder(e)]
+        except (OSError, ValueError, RuntimeError) as exc:
+            reason = getattr(exc, "strerror", None) or "not a usable path"
+            raise ValidationError(f"cannot open {typed or path}: {reason}") from None
+        names.sort(key=lambda name: (name.casefold(), name))
+        rows = []
+        for name in names[:_FOLDERS_MAX]:
+            target = os.path.realpath(path / name)
+            rows.append({
+                "name": name,
+                "path": target,
+                "git": os.path.exists(os.path.join(target, ".git")),
+                "set_up": catalogue.is_set_up(target),
+            })
+        parent = None if path.parent == path else str(path.parent)
+        return {"path": str(path), "parent": parent, "folders": rows}
+
+
+def _is_folder(entry: os.DirEntry) -> bool:
+    try:
+        # A name or target that is not valid text cannot be sent, nor sent back.
+        os.path.realpath(entry.path).encode("utf-8")
+        entry.name.encode("utf-8")
+        return entry.is_dir()
+    except (OSError, UnicodeEncodeError):
+        return False
+
+
+# -- the app ---------------------------------------------------------------
+
+
+def create_manager_app(
+    machine: machine_mod.Machine,
+    book: RepoBook,
+    runner: Runner,
+    *,
+    keyring: remoteauth.Keyring | None,
+    gate: MachineGate | None,
+    lock: termlock.TerminalLock | None,
+    bind_host: str,
+    allowed_hosts: list[str],
+    on_restart: Callable[[], None],
+    network_error: str | None = None,
+    home: Path | None = None,
+) -> FastAPI:
+    """The manager's app. `keyring`, `gate` and `lock` are all None for one
+    that only this machine reaches, and all needed otherwise. `on_restart`
+    restarts the manager itself; `network_error` says why it does not listen
+    where its settings say."""
+    access_parts = (keyring, gate, lock)
+    open_to_others = not _is_loopback_name(_host_name(bind_host))
+    if any(p is None for p in access_parts) and (
+        open_to_others or any(p is not None for p in access_parts)
+    ):
+        raise ValueError("a manager other devices reach needs a keyring, a gate and a lock")
+
+    repos = _Repos(book, runner, home if home is not None else Path.home())
+
+    def alert(kind: str) -> None:
+        """Buzz the repos' phones, from a thread: this is called while a
+        request, or the event loop, waits."""
+
+        def run() -> None:
+            try:
+                folders = [Path(repo.path) for repo in book.read().repos]
+            except (repobook.Corrupt, OSError) as exc:
+                logger.warning("could not send a %s push: %s", kind, exc)
+                return
+            push_mod.notify_machine(folders, kind)
+
+        threading.Thread(target=run, daemon=True, name="eyeball-push").start()
+
+    app = FastAPI(title="Eyeball repo manager")
+    # The order create_app has, for the reasons given there: every refusal
+    # still leaves through the hardening stamp.
+    app.add_middleware(
+        _HostGuardMiddleware, allowed=_guard_names(bind_host, allowed_hosts)
+    )
+    if keyring is not None:
+        app.add_middleware(remoteauth.RemoteAuthMiddleware, keyring=keyring, devices=gate)
+    app.add_middleware(_NosniffMiddleware)
+    app.state.on_restart = on_restart
+
+    if gate is not None:
+        gate.set_on_waiting(lambda _device: alert("device"))
+    access.install_access_routes(
+        app, keyring=keyring, devices=gate, lock=lock, on_lockout=lambda: alert("lockout"),
+    )
+
+    _answer_errors(app, invalid=422)
+
+    @app.exception_handler(repobook.Corrupt)
+    async def _corrupt(_: Request, exc: repobook.Corrupt):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(RunnerError)
+    async def _runner_failed(_: Request, exc: RunnerError):
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    @app.exception_handler(_Unconfirmed)
+    async def _unconfirmed(_: Request, exc: _Unconfirmed):
+        return JSONResponse(status_code=409, content={
+            "detail": "open terminal sessions would end; confirm to go on",
+            "sessions": exc.sessions,
+        })
+
+    def acting(request: Request, unlock: str | None = Depends(_action_unlock_required)):
+        _touch_unlock(request, unlock)
+
+    # On every route but the list. Every route here is sync, so its file,
+    # process and network work runs in the threadpool.
+    gated = [Depends(_from_the_dashboard), Depends(acting)]
+
+    @app.get("/api/repos", dependencies=[Depends(_from_the_dashboard)])
+    def list_repos(request: Request):
+        listed = book.read()
+        own = hostservers.manager()
+        return {
+            "machine": {
+                "id": machine.id,
+                "name": socket.gethostname(),
+                "boot_supported": runner.boot_supported,
+                "terminal_lock": access.lock_state(request),
+                "network_error": network_error,
+                "restart_needed": own is not None
+                and own.settings != repobook.fingerprint(listed, None),
+            },
+            "repos": catalogue.view(listed, runner, hostservers.live(), eyeball_version()),
+        }
+
+    @app.get("/api/folders", dependencies=gated)
+    def list_folders(path: str | None = None):
+        return repos.folders(path)
+
+    @app.post("/api/repos", status_code=201, dependencies=gated)
+    def add_repo(body: AddBody):
+        return repos.add(body.path)
+
+    @app.post("/api/repos/{slug}/setup", dependencies=gated)
+    def set_up_repo(slug: str):
+        return repos.set_up(slug)
+
+    @app.post("/api/repos/{slug}/start", status_code=202, dependencies=gated)
+    def start_repo(slug: str):
+        repos.start(slug)
+        return {"ok": True}
+
+    @app.post("/api/repos/{slug}/stop", status_code=202, dependencies=gated)
+    def stop_repo(slug: str, body: ConfirmBody = ConfirmBody()):
+        repos.stop(slug, body.confirm)
+        return {"ok": True}
+
+    @app.post("/api/repos/{slug}/restart", status_code=202, dependencies=gated)
+    def restart_repo(slug: str, body: ConfirmBody = ConfirmBody()):
+        repos.restart(slug, body.confirm)
+        return {"ok": True}
+
+    @app.put("/api/repos/{slug}/boot", dependencies=gated)
+    def set_boot(slug: str, body: BootBody):
+        return {"command": repos.set_boot(slug, body.on)}
+
+    @app.delete("/api/repos/{slug}", status_code=204, dependencies=gated)
+    def remove_repo(slug: str, confirm: bool = False):
+        repos.remove(slug, confirm)
+        return Response(status_code=204)
+
+    app.get("/api/phone-link/all", dependencies=gated)(access.get_phone_link_all)
+
+    _mount_static(app, page="manager.html")
+    return app

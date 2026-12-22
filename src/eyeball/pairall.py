@@ -31,12 +31,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
-def loopback_fetch(port: int, timeout: float = 5.0) -> tuple[int, dict]:
-    """GET a sibling's /api/phone-link over loopback: (status, json body)."""
+def loopback_fetch(
+    port: int, timeout: float = 5.0, path: str = "/api/phone-link"
+) -> tuple[int, dict]:
+    """GET `path` from a sibling over loopback: (status, json body)."""
     from .api import DASHBOARD_HEADER  # api imports this module
 
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/phone-link",
+        f"http://127.0.0.1:{port}{path}",
         headers={DASHBOARD_HEADER: "1"},
     )
     try:
