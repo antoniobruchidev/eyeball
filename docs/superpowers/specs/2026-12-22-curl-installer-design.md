@@ -1,6 +1,6 @@
 # Install Eyeball with one command: design
 
-Date: 2026-12-22. Status: for the owner's approval.
+Date: 2026-12-22. Status: approved by the owner on 2026-12-22.
 
 This is the second of three projects. The first, the
 [repo manager](2026-12-22-repo-manager-design.md), is on `main`. The third
@@ -240,7 +240,7 @@ project gives the repos the same, for the dashboard and the preview port.
   address appears, however late, without a restart. With Tailscale off,
   Eyeball works on the computer itself and the page says why the phone can't
   reach it. Nothing falls back to listening more widely.
-- If the address changes while running, the page asks for a restart.
+- If the address changes while running, the new one is added by itself.
 - Everything that isn't from the computer itself still needs the token, an
   approved device and the terminal password, exactly as now.
 - **Connect phone**, the login link and `eyeball pair-all` give the Tailscale
