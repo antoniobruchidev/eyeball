@@ -332,6 +332,23 @@ def test_the_log_hides_each_line_of_a_long_value(book, runner, tmp_path):
     assert _view(book, runner)[0]["log"] == ["bad key:", "[hidden]", "> [hidden] <", "about it"]
 
 
+@pytest.mark.parametrize("value", ["s3cret-value\n", "s3cret-value\r\n", " s3cret-value ", "s3cr\n"])
+def test_the_log_hides_a_value_that_ends_in_blank_space(book, runner, tmp_path, value):
+    _, slug = _listed(book, tmp_path)
+    _change(book, slug, env={"KEY": value})
+    runner.states[slug] = "failed"
+    runner.logs[slug] = [f"bad key:{value.strip()}."]
+    assert _view(book, runner)[0]["log"][0].startswith("bad key:[hidden]")
+
+
+def test_a_folder_reached_through_a_link_is_the_same_folder(book, runner, tmp_path):
+    folder, slug = _listed(book, tmp_path)
+    (tmp_path / "link").symlink_to(folder)
+    entry = _own(book, folder, slug)  # recorded with links followed
+    _change(book, slug, path=str(tmp_path / "link"))
+    assert _view(book, runner, entry)[0]["state"] == "running"
+
+
 def test_a_slug_used_again_does_not_claim_another_folders_server(book, runner, tmp_path):
     folder, slug = _listed(book, tmp_path)
     other = replace(_own(book, folder, slug), path=str(tmp_path / "earlier"))

@@ -40,10 +40,12 @@ def find_entries(repo: Repo, entries: list[Entry]) -> list[Entry]:
     """The repo's live servers: first those started for the list (their
     `slug` is the repo's), then any other serving the same folder."""
     port = configured_port(repo)
+    # A server records the folder it is in with links followed.
+    folder = os.path.realpath(repo.path)
 
     def serves(entry: Entry) -> bool:
         if entry.path:  # a slug can have been another folder's before
-            return entry.path == repo.path
+            return os.path.realpath(entry.path) == folder
         # An older eyeball recorded only the port and the folder's name.
         return entry.slug == repo.slug or (
             entry.repo == Path(repo.path).name and entry.port == port
@@ -130,11 +132,12 @@ def _runner_state(repo: Repo, runner: Runner) -> tuple[str, list[str]]:
 def _without_secrets(log: list[str], repo: Repo) -> list[str]:
     """`log` without sign-in tokens (serve prints its login links as it
     starts) and without the values of the repo's variables."""
-    values = {v for v in repo.env.values() if len(v) >= _SHORTEST_SECRET}
+    values = set()
     for value in repo.env.values():
-        parts = [part.strip() for part in value.splitlines()]
-        if len(parts) > 1:  # the log has it line by line
-            values.update(part for part in parts if len(part) >= _SHORTEST_LINE)
+        # The log has it without its own trailing line break, or line by line.
+        values.update(v for v in (value, value.strip()) if len(v) >= _SHORTEST_SECRET)
+        parts = (part.strip() for part in value.strip().splitlines())
+        values.update(part for part in parts if len(part) >= _SHORTEST_LINE)
     longest_first = sorted(values, key=len, reverse=True)
     lines = []
     for line in log:
