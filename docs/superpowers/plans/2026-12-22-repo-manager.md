@@ -476,7 +476,7 @@ def test_a_new_device_alert_goes_once_per_push_token(): ...   # same token in tw
 
 **Files:**
 - Create: `src/eyeball/network.py`, `src/eyeball/manager.py`
-- Modify: `src/eyeball/cli.py` (subcommand; move `_CascadeServer` to module level so both use it), `src/eyeball/manager_app.py` (settings routes)
+- Modify: `src/eyeball/voice_setup.py` (its last message names `eyeball@*` units, which the manager's repos are not: say "Restart your repos from the manager page, or restart `eyeball serve`."; update `tests/test_voice_setup.py`), `src/eyeball/cli.py` (subcommand; move `_CascadeServer` to module level so both use it), `src/eyeball/manager_app.py` (settings routes)
 - Test: `tests/test_network.py`, `tests/test_manager.py`
 
 **Interfaces:**
@@ -484,7 +484,7 @@ def test_a_new_device_alert_goes_once_per_push_token(): ...   # same token in tw
 - `manager.choose_network(settings: MachineSettings) -> tuple[Network, str | None]`: the settings, else `last_good`, else loopback, with the reason
 - `manager.run() -> int`, `install(run=subprocess.run) -> int`, `uninstall(...) -> int`, `reset_network() -> int`
 - CLI: `eyeball manager`, `eyeball manager install | uninstall | reset-network`
-- Routes, all unlocked: `GET/PUT /api/settings` (`network`, `terminal`, `voice`, `service_path`); `GET/PUT /api/repos/{slug}/settings` (`tester`, `probe`, `terminal`, `voice`, `network`, and `env_names` on read, `env_set` / `env_remove` on write); `POST /api/restart` 202
+- Routes, all unlocked: `GET/PUT /api/settings` (`network`, `terminal`, `voice`, `service_path`, and read-only `voice_service`: `"ready"`, `"not_set_up"` or `"invalid"`, from the per-user `transcribe.json`); `GET/PUT /api/repos/{slug}/settings` (`tester`, `probe`, `terminal`, `voice`, `network`, and `env_names` on read, `env_set` / `env_remove` on write); `POST /api/restart` 202
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -505,6 +505,8 @@ def test_uninstall_leaves_repos_and_state(): ...
 def test_reset_network_returns_to_loopback(): ...
 def test_env_values_are_never_returned(): ...
 def test_saving_a_setting_marks_restart_needed_and_restarts_nothing(): ...
+def test_voice_service_status_never_carries_the_token(): ...
+def test_voice_can_be_turned_on_before_transcribe_is_set_up(): ...
 def test_real_manager_answers_on_loopback_and_stops_on_sigterm(): ...  # subprocess
 ```
 
@@ -568,6 +570,7 @@ openUrl: loopback, remote https, remote http, IPv6 host
 MachineSettings: "Reach from other devices" sets host 0.0.0.0, off sets 127.0.0.1; shows the terminal-password note when none is set
 MachineSettings: a refused save shows the server's reason and keeps what was typed
 MachineSettings: after saving -> "Restart to apply" and a Restart button; while restarting the page waits and reconnects
+MachineSettings: voice with voice_service "not_set_up" -> "Voice needs the transcribe service. Run `eyeball voice-setup` on this machine."; voice without terminal -> "Voice needs the terminal."
 ManagerApp: network_error shows as a banner
 RepoSettings: environment shows names only; add and remove a variable; "Use this machine's address" clears the override
 Devices: DevicesPanel with owner devices; waiting devices prompt with Allow and Deny

@@ -219,6 +219,9 @@ old-one     folder missing                      Remove
   and say how many will end.
 - **Settings** holds the machine settings. Turning on access from other
   devices explains the terminal password if none is set.
+- **Voice** depends on the separate transcribe service. When it is not set
+  up, the voice setting says so and names `eyeball voice-setup`. The manager
+  does not install it.
 - **Devices** is the existing panel, for owner devices.
 - **Connect phone** shows today's pair-all link until project 3.
 - Repo dashboards gain an "All repos" link for the owner while a manager is
@@ -330,6 +333,20 @@ contract project 3 builds on, so later changes only add fields.
   approved but locked, and loopback.
 - Visual checks are filed as eyeball tasks. `CHANGELOG.md` gets a line per
   user-visible change.
+
+## Noted for the installer project
+
+Owner decision, 2026-12-22: transcribe is a separate product, so the `curl`
+installer asks whether the user wants voice and offers to install it, as
+the TeamAI installer does. To settle in that design:
+
+- Look for a running transcribe first. TeamAI may already have installed it,
+  and the two share one service with a token each.
+- Install from a fixed release tag, then run `transcribe setup` and
+  `eyeball voice-setup`. Transcribe has no release tag yet; the TeamAI
+  installer is waiting for the same one.
+- Say the disk use first. Declining or failing never blocks the install.
+- Voice also needs the terminal turned on, and https on a phone's browser.
 
 ## Left to the builder
 
