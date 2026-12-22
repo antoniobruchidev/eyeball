@@ -203,6 +203,11 @@ def process_signature(pid: int) -> str | None:
         return None
     except OSError:
         return None
+    return _stat_signature(stat)
+
+
+def _stat_signature(stat: str) -> str | None:
+    """The signature in the text of /proc/<pid>/stat; None for a zombie."""
     _, _, rest = stat.rpartition(")")
     fields = rest.split()
     if len(fields) < 20:

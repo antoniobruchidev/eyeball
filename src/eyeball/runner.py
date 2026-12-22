@@ -28,7 +28,7 @@ from typing import BinaryIO, Protocol
 from .envfile import KEY_RE
 from .machine import _file_lock, _temp_beside
 from .repobook import _SLUG
-from .supervisor import _HAS_PROC, process_signature
+from .supervisor import _HAS_PROC, _stat_signature
 from .termlock import config_dir
 
 _QUERY = 10  # seconds a question to systemd may take
@@ -36,6 +36,8 @@ _CHANGE = 75  # the same for a start or stop: longer than TimeoutStopSec
 _STOP_GRACE = 45.0  # a detached server's TimeoutStopSec
 _KILL_GRACE = 5.0
 _POLL = 0.05
+_PS_TIMEOUT = 5
+_PROC = Path("/proc")
 _LOG_MAX = 5_000_000
 _TAIL_BYTES = 256 * 1024
 _MESSAGE_MAX = 500
@@ -227,7 +229,9 @@ def read_service_env() -> dict[str, str]:
 @_plain_errors()
 def write_service_env(path_value: str) -> Path:
     """Set PATH in `service.env` and keep every other line."""
-    if any(c in path_value for c in "\n\r\0"):
+    if "\0" in path_value:
+        raise RunnerError("PATH cannot hold a NUL character")
+    if "\n" in path_value or "\r" in path_value:
         raise RunnerError("PATH cannot hold a line break")
     try:
         path_value.encode("utf-8")
@@ -262,6 +266,17 @@ def _unit_path(path: str) -> str:
     return path.replace("%", "%%")
 
 
+def _env_file_path(path: str) -> str:
+    """`path` for an EnvironmentFile line, which systemd reads as a pattern."""
+    if any(c in path for c in "*?[\\"):
+        # systemd documents no way to escape them, and a file it does not find
+        # is skipped in silence: the servers would run without their PATH.
+        raise RunnerError(
+            f"systemd cannot read {path}: the folder's name holds one of * ? [ \\"
+        )
+    return _unit_path(path)
+
+
 def _exec_path(exe: str) -> str:
     """`exe` as the start of an ExecStart line."""
     path = _unit_path(exe)
@@ -273,6 +288,11 @@ def _exec_path(exe: str) -> str:
             raise RunnerError(f"{exe!r} holds characters systemd cannot start")
         return f"/usr/bin/env {quoted}"
     return quoted if " " in path else path
+
+
+def _failure(done: subprocess.CompletedProcess, what: str) -> str:
+    message = (done.stderr or "").strip()[:_MESSAGE_MAX]
+    return message or f"`{what}` failed with exit code {done.returncode}"
 
 
 class SystemdRunner(Runner):
@@ -300,8 +320,7 @@ class SystemdRunner(Runner):
         except OSError as exc:
             raise RunnerError(f"cannot run {argv[0]}: {exc.strerror}") from exc
         if done.returncode != 0:
-            message = (done.stderr or "").strip()[:_MESSAGE_MAX]
-            raise RunnerError(message or f"`{what}` failed with exit code {done.returncode}")
+            raise RunnerError(_failure(done, what))
         return done.stdout or ""
 
     def _systemctl(self, *words: str, timeout: float = _CHANGE) -> str:
@@ -318,31 +337,31 @@ class SystemdRunner(Runner):
         path = self._unit_dir / _TEMPLATE_NAME
         text = _TEMPLATE.format(
             marker=_MARKER,
-            env_file=_unit_path(str(_service_env())),
+            env_file=_env_file_path(str(_service_env())),
             exe=_exec_path(_command(self._exe)),
         )
-        try:
-            before = path.read_bytes().decode("utf-8", "replace")
-        except FileNotFoundError:
-            before = None
-        if before == text:
-            return False
-        ours = before is not None and before.split("\n", 1)[0] == _MARKER
-        if path.is_symlink() or (before is not None and not ours):
-            raise RunnerError(f"{path} was not written by Eyeball; move it away first")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _replace(path, text)
-        try:
-            self._systemctl("daemon-reload")
-        except RunnerError:
-            # Put back what systemd still has loaded, so the next call sees a
-            # difference and tries again.
-            if before is None:
-                path.unlink(missing_ok=True)
-            else:
-                _replace(path, before)
-            raise
-        return True
+        # There from before a write until systemd has read it, so that a reload
+        # that failed, or never ran, is done by the next call.
+        pending = config_dir() / "unit-reload-pending"
+        _private_dir(pending.parent)
+        # Held through the reload: the next caller may start the unit at once.
+        with _file_lock(pending):
+            try:
+                before = path.read_bytes().decode("utf-8", "replace")
+            except FileNotFoundError:
+                before = None
+            changed = before != text
+            if changed:
+                ours = before is not None and before.split("\n", 1)[0] == _MARKER
+                if path.is_symlink() or (before is not None and not ours):
+                    raise RunnerError(f"{path} was not written by Eyeball; move it away first")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _replace(pending, "")
+                _replace(path, text)
+            if pending.exists():
+                self._systemctl("daemon-reload")
+                pending.unlink(missing_ok=True)
+        return changed
 
     def start(self, slug: str) -> None:
         unit = self._unit(slug)
@@ -364,7 +383,10 @@ class SystemdRunner(Runner):
     def set_boot(self, slug: str, on: bool) -> str | None:
         unit = self._unit(slug)
         if not on:
-            self._systemctl("disable", unit)
+            template = self._unit_dir / _TEMPLATE_NAME
+            link = self._unit_dir / "default.target.wants" / unit
+            if os.path.lexists(template) or os.path.lexists(link):
+                self._systemctl("disable", unit)
             return None
         self.install_template()
         self._systemctl("enable", unit)
@@ -429,17 +451,46 @@ _CLEAN = {0, -signal.SIGHUP, -signal.SIGINT, -signal.SIGTERM, -signal.SIGPIPE}
 
 
 def _signature(pid: int) -> str | None:
-    """`process_signature`, which without /proc also answers for a zombie."""
-    signature = process_signature(pid)
-    if signature is None or _HAS_PROC:
-        return signature
+    """What tells this process from a later one with the same pid; None if
+    it is gone or a zombie.
+
+    RunnerError when that cannot be found out. `process_signature` answers
+    None then too, which here would forget a server that is still running.
+    Without /proc its answer also follows the caller's time zone and language,
+    and this one is compared by processes that may not share them.
+    """
+    if not _HAS_PROC:
+        return _signature_via_ps(pid)
     try:
-        shown = subprocess.run(
-            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2
+        stat = (_PROC / str(pid) / "stat").read_text(errors="replace")
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except OSError as exc:
+        raise _cannot_tell(pid, exc.strerror) from exc
+    return _stat_signature(stat)
+
+
+def _signature_via_ps(pid: int) -> str | None:
+    try:
+        done = subprocess.run(
+            ["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)],
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"}, stdin=subprocess.DEVNULL,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=_PS_TIMEOUT,
         )
-    except (OSError, subprocess.SubprocessError):
-        return signature
-    return None if shown.stdout.strip().startswith("Z") else signature
+    except subprocess.TimeoutExpired:
+        raise _cannot_tell(pid, "ps did not answer in time") from None
+    except OSError as exc:
+        raise _cannot_tell(pid, f"ps: {exc.strerror}") from exc
+    status, _, started = done.stdout.strip().partition(" ")
+    if done.returncode == 0 and started:
+        return None if status.startswith("Z") else started.strip()
+    if done.returncode == 1 and not done.stdout.strip() and not done.stderr.strip():
+        return None  # how ps says there is no such process
+    raise _cannot_tell(pid, _failure(done, "ps"))
+
+
+def _cannot_tell(pid: int, why: str | None) -> RunnerError:
+    return RunnerError(f"cannot tell whether process {pid} is running: {why}")
 
 
 def _exit_code(record: _Started) -> int | None:
@@ -631,19 +682,31 @@ class DetachedRunner(Runner):
         return data.decode("utf-8", "replace").removesuffix("\n").split("\n")[-lines:]
 
 
-def detect(run=subprocess.run) -> Runner:
-    """systemd when the user's own instance answers, else detached processes.
+def detect(run=subprocess.run, booted: Path = Path("/run/systemd/system")) -> Runner:
+    """systemd where it runs this machine, else detached processes.
 
-    RunnerError when it does not answer in time: to guess "detached" on a slow
-    machine would start a second copy of every repo.
+    `booted` is the folder that exists only where it does. RunnerError when it
+    does but the user's own instance does not answer: to guess "detached"
+    would start a second copy of every repo.
     """
+    if not booted.exists():
+        return DetachedRunner()
+    what = "systemctl --user show-environment"
     try:
         done = run(
-            ["systemctl", "--user", "show-environment"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=_QUERY,
+            what.split(), stdin=subprocess.DEVNULL, capture_output=True,
+            encoding="utf-8", errors="replace", timeout=_QUERY,
         )
-    except subprocess.TimeoutExpired:
-        raise RunnerError("systemd did not answer in time; try again") from None
-    except OSError:
+    except FileNotFoundError:
         return DetachedRunner()
-    return SystemdRunner(run=run) if done.returncode == 0 else DetachedRunner()
+    except subprocess.TimeoutExpired:
+        why = f"`{what}` did not finish in {_QUERY} seconds"
+    except OSError as exc:
+        why = f"cannot run systemctl: {exc.strerror}"
+    else:
+        if done.returncode == 0:
+            return SystemdRunner(run=run)
+        why = _failure(done, what)
+    raise RunnerError(
+        f"{why}\nRun this from a normal login session, or check that XDG_RUNTIME_DIR is set."
+    )

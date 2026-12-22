@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import runner
+from eyeball import runner, supervisor
 from eyeball.runner import DetachedRunner, RunnerError, SystemdRunner
+from eyeball.supervisor import process_signature
 from eyeball.termlock import config_dir
 
 UNIT = "eyeball-repo@my-app.service"
@@ -243,17 +244,66 @@ def test_template_is_rewritten_only_when_it_changes(tmp_path):
     assert "/new/eyeball" in template(tmp_path).read_text()
 
 
+class Crash(BaseException):
+    """The process dies here."""
+
+
 @pytest.mark.parametrize("before", [None, "/old/eyeball"])
-def test_a_failed_reload_is_tried_again(tmp_path, before):
+@pytest.mark.parametrize("failure", [(1, "", "no bus"), Crash()])
+def test_a_reload_that_did_not_finish_is_done_by_the_next_call(tmp_path, before, failure):
     if before:
         systemd(tmp_path, exe=before)[0].install_template()
-    old = template(tmp_path).read_text() if before else None
-    broken, _ = systemd(tmp_path, daemon_reload=(1, "", "no bus"))
-    with pytest.raises(RunnerError, match="no bus"):
-        broken.install_template()
-    assert (template(tmp_path).read_text() if before else None) == old
-    assert template(tmp_path).exists() is bool(before)
-    assert systemd(tmp_path)[0].install_template() is True
+
+    def run(argv, **options):
+        if isinstance(failure, Crash):
+            raise failure
+        return subprocess.CompletedProcess(argv, *failure)
+
+    with pytest.raises((RunnerError, Crash)):
+        SystemdRunner(run=run, unit_dir=tmp_path / "units", exe=EXE).install_template()
+    repos, run = systemd(tmp_path)
+    repos.install_template()
+    repos.install_template()
+    assert len(run.said("daemon-reload")) == 1
+    assert EXE in template(tmp_path).read_text()
+
+
+def test_a_second_caller_waits_for_the_reload(tmp_path):
+    reloading, finish, order = threading.Event(), threading.Event(), []
+
+    def slow(argv, **options):
+        if "daemon-reload" in argv:
+            reloading.set()
+            assert finish.wait(5)
+            order.append("reloaded")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def second():
+        systemd(tmp_path)[0].install_template()
+        order.append("second")
+
+    first = threading.Thread(
+        target=SystemdRunner(run=slow, unit_dir=tmp_path / "units", exe=EXE).install_template
+    )
+    other = threading.Thread(target=second)
+    first.start()
+    assert reloading.wait(5)
+    other.start()
+    other.join(0.1)
+    finish.set()
+    first.join()
+    other.join()
+    assert order == ["reloaded", "second"]
+    assert [p.name for p in (tmp_path / "units").iterdir()] == ["eyeball-repo@.service"]
+
+
+@pytest.mark.parametrize("name", ["a[b]", "a*", "a?", "a\\b"])
+def test_template_refuses_a_config_folder_systemd_reads_as_a_pattern(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / name))
+    repos, run = systemd(tmp_path)
+    with pytest.raises(RunnerError, match="service.env"):
+        repos.start("my-app")
+    assert run.calls == [] and not template(tmp_path).exists()
 
 
 @pytest.mark.parametrize("call", [
@@ -310,8 +360,24 @@ def test_boot_without_linger_returns_the_command(tmp_path, refusal):
 
 def test_boot_off_never_changes_linger(tmp_path):
     repos, run = systemd(tmp_path)
+    repos.install_template()
     repos.set_boot("my-app", False)
-    assert not run.said("loginctl")
+    assert run.said("disable", UNIT) and not run.said("loginctl")
+
+
+def test_boot_off_is_already_so_without_a_template(tmp_path):
+    repos, run = systemd(tmp_path, disable=(1, "", "Unit file does not exist"))
+    assert repos.set_boot("my-app", False) is None
+    assert run.calls == []
+
+
+def test_boot_off_clears_a_link_left_without_its_template(tmp_path):
+    wants = tmp_path / "units" / "default.target.wants"
+    wants.mkdir(parents=True)
+    (wants / UNIT).symlink_to(template(tmp_path))
+    repos, run = systemd(tmp_path)
+    repos.set_boot("my-app", False)
+    assert run.calls == [["systemctl", "--user", "disable", UNIT]]
 
 
 def test_systemctl_failure_raises_with_its_message(tmp_path):
@@ -372,17 +438,27 @@ def test_no_journal_yet_is_an_empty_log(tmp_path, out):
     assert systemd(tmp_path, journalctl=(0, out, ""))[0].log_tail("my-app") == []
 
 
-def test_detect():
-    assert isinstance(runner.detect(run=FakeRun()), SystemdRunner)
-    assert isinstance(runner.detect(run=FakeRun(systemctl=(1, "", "no bus"))), DetachedRunner)
+def test_detect(tmp_path):
+    assert isinstance(runner.detect(run=FakeRun(), booted=tmp_path), SystemdRunner)
     missing = FakeRun(systemctl=FileNotFoundError(2, "No such file"))
-    assert isinstance(runner.detect(run=missing), DetachedRunner)
+    assert isinstance(runner.detect(run=missing, booted=tmp_path), DetachedRunner)
+    # systemctl is installed, but systemd does not run this machine.
+    other_init = FakeRun(systemctl=(1, "", "not booted with systemd"))
+    assert isinstance(runner.detect(run=other_init, booted=tmp_path / "no"), DetachedRunner)
 
 
-def test_detect_does_not_guess_when_systemd_is_only_slow():
+@pytest.mark.parametrize("failure, says", [
+    ((1, "SECRET=1", "Failed to connect to bus: No medium found"), "No medium found"),
+    ((1, "", ""), "exit code 1"),
+    (subprocess.TimeoutExpired("systemctl", 10), "10 seconds"),
+    (PermissionError(13, "Permission denied"), "Permission denied"),
+])
+def test_detect_does_not_guess_when_systemd_runs_but_does_not_answer(tmp_path, failure, says):
     # Taking the other runner would start a second copy of every repo.
-    with pytest.raises(RunnerError):
-        runner.detect(run=FakeRun(systemctl=subprocess.TimeoutExpired("systemctl", 10)))
+    with pytest.raises(RunnerError, match=says) as caught:
+        runner.detect(run=FakeRun(systemctl=failure), booted=tmp_path)
+    assert "login session" in str(caught.value) and "XDG_RUNTIME_DIR" in str(caught.value)
+    assert "SECRET" not in str(caught.value)
 
 
 # -- the eyeball command ---------------------------------------------------
@@ -472,6 +548,7 @@ def test_service_env_refuses_what_a_line_cannot_hold(value):
     with pytest.raises(RunnerError) as caught:
         runner.write_service_env(value)
     assert "/a" not in str(caught.value)
+    assert ("line break" in str(caught.value)) == (value[2:3] in ("\n", "\r"))
     assert not (config_dir() / "service.env").exists()
 
 
@@ -533,7 +610,7 @@ def test_detached_start_outlives_the_caller_and_stops(detached, tmp_path, proces
     pid = _pid()
     repos.stop("my-app")
     assert processes.signals == [(pid, signal.SIGTERM)]
-    assert runner.process_signature(pid) is None
+    assert process_signature(pid) is None
     assert repos.state("my-app") == "inactive"
 
 
@@ -608,7 +685,7 @@ def test_detached_stop_spares_what_the_server_started(detached, tmp_path, proces
     processes.others.add(pid)
     repos.stop("my-app")
     try:
-        assert runner.process_signature(pid) is not None
+        assert process_signature(pid) is not None
     finally:
         os.kill(pid, signal.SIGKILL)
 
@@ -742,11 +819,112 @@ def test_a_start_that_cannot_be_recorded_leaves_no_process(detached, monkeypatch
     assert processes.spawned[0].returncode == -signal.SIGKILL
 
 
-def test_a_zombie_is_not_running_where_there_is_no_proc(monkeypatch):
-    monkeypatch.setattr(runner, "process_signature", lambda pid: "Mon Jan  1")
+# -- telling processes apart -------------------------------------------------
+
+
+@pytest.fixture
+def fake_ps(tmp_path, monkeypatch):
+    """No /proc, and a `ps` whose dates, like the real one's, follow the
+    caller's time zone and language. `fake_ps(body)` replaces it."""
+    monkeypatch.setattr(supervisor, "_HAS_PROC", False)
     monkeypatch.setattr(runner, "_HAS_PROC", False)
-    answers = {"stat=": (0, "Z+\n", "")}
-    monkeypatch.setattr(runner.subprocess, "run", lambda argv, **kw: FakeRun(**answers)(argv))
+    monkeypatch.setenv("PATH", str(tmp_path / "ps"), prepend=os.pathsep)
+
+    def write(body):
+        _program(tmp_path / "ps" / "ps", 'for pid; do :; done\n' + body)
+
+    write('kill -0 "$pid" 2>/dev/null || exit 1\necho "Ss   started $pid $TZ $LC_ALL"')
+    return write
+
+
+def test_without_proc_the_time_zone_and_language_do_not_matter(detached, monkeypatch, fake_ps, processes):
+    repos = detached()
+    monkeypatch.setenv("TZ", "UTC")
+    monkeypatch.setenv("LC_ALL", "C")
+    repos.start("my-app")
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.setenv("LC_ALL", "it_IT.UTF-8")
+    assert repos.state("my-app") == "active"
+    repos.start("my-app")
+    assert len(_servers(processes)) == 1
+    repos.stop("my-app")
+    assert repos.state("my-app") == "inactive"
+
+
+def _servers(processes):
+    return [p for p in processes.spawned if p.args[0] != "ps"]
+
+
+@pytest.mark.parametrize("line, signature", [
+    ("Z+   Mon Jan  1 00:00:00 2026", None),
+    ("Ss   Mon Jan  1 00:00:00 2026", "Mon Jan  1 00:00:00 2026"),
+])
+def test_without_proc_a_zombie_is_not_running(fake_ps, line, signature):
+    fake_ps(f"echo '{line}'")
+    assert runner._signature(4242) == signature
+
+
+def test_without_proc_a_pid_that_is_not_there_is_gone(fake_ps):
+    fake_ps("exit 1")
     assert runner._signature(4242) is None
-    answers["stat="] = (0, "Ss\n", "")
-    assert runner._signature(4242) == "Mon Jan  1"
+
+
+@pytest.fixture(params=["ps times out", "ps fails", "ps says nothing", "no ps", "/proc fails"])
+def cannot_ask(request, tmp_path, monkeypatch, fake_ps):
+    """Call it, and nobody can tell any more which processes are running."""
+
+    def broken():
+        if request.param == "/proc fails":
+            monkeypatch.setattr(runner, "_HAS_PROC", True)
+            monkeypatch.setattr(runner, "_PROC", tmp_path / "proc")
+            (tmp_path / "proc" / str(_pid()) / "stat").mkdir(parents=True)
+        elif request.param == "ps times out":
+            monkeypatch.setattr(runner, "_PS_TIMEOUT", 0.05)
+            fake_ps("exec sleep 5")
+        elif request.param == "no ps":
+            monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+        else:
+            fake_ps("exit 0" if request.param == "ps says nothing" else "echo bad >&2; exit 1")
+
+    return broken
+
+
+@pytest.mark.parametrize("call", ["stop", "start", "state", "restart"])
+def test_not_knowing_is_not_the_same_as_gone(detached, processes, cannot_ask, call):
+    repos = detached()
+    repos.start("my-app")
+    before = _record().read_text()
+    cannot_ask()
+    with pytest.raises(RunnerError, match="whether"):
+        getattr(repos, call)("my-app")
+    assert _record().read_text() == before
+    assert len(_servers(processes)) == 1 and _servers(processes)[0].poll() is None
+    assert _pid() not in [pid for pid, _ in processes.signals]  # a stuck ps is killed
+
+
+def test_a_stop_that_loses_sight_of_the_process_keeps_its_record(
+    detached, monkeypatch, processes, fake_ps
+):
+    repos = detached("trap '' TERM\necho ready\nexec sleep 60")
+    repos.start("my-app")
+    until(lambda: repos.log_tail("my-app"))
+    before = _record().read_text()
+    kill = os.kill
+
+    def kill_then_break(pid, number):
+        kill(pid, number)
+        fake_ps("echo bad >&2; exit 1")
+
+    monkeypatch.setattr(os, "kill", kill_then_break)
+    with pytest.raises(RunnerError, match="whether"):
+        repos.stop("my-app")
+    assert processes.signals == [(_pid(), signal.SIGTERM)]
+    assert _record().read_text() == before
+
+
+def test_a_new_process_that_cannot_be_identified_is_stopped(detached, processes, fake_ps):
+    fake_ps("echo bad >&2; exit 1")
+    with pytest.raises(RunnerError):
+        detached().start("my-app")
+    assert _servers(processes)[0].returncode == -signal.SIGKILL
+    assert not _record().exists()
