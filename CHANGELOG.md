@@ -15,6 +15,12 @@ own store version numbers; each release says which app versions it pairs with.
   phone app source-available under PolyForm Noncommercial.
 - The dashboard header shows a "Built on Eyeball by Antonio Bruchi" link.
 
+### Changed
+
+- Claude now opens `sudo`, logins and other commands that need your keyboard in
+  a dashboard terminal tab every time, instead of telling you to type them with
+  `!`. Run `eyeball init` again in a repo to get this.
+
 ### Fixed
 
 - Switching back to a Claude tab no longer replaces what you just copied in

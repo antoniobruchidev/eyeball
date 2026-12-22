@@ -1,6 +1,6 @@
 ---
 name: eyeball
-description: Use when you have changed anything with a visual or interactive surface that you cannot verify yourself, when starting work on a UI area, or when the user reports something looks wrong. Files and reads browser-verification tasks for a human.
+description: Use when you have changed anything with a visual or interactive surface that you cannot verify yourself, when starting work on a UI area, or when the user reports something looks wrong. Files and reads browser-verification tasks for a human. Also use whenever a command needs the user at the keyboard (sudo, a password or passphrase prompt, a login, an interactive wizard, git rebase -i). Open it in a dashboard terminal tab with open_interactive_command, never suggest the `!` prefix.
 ---
 
 # Eyeball
@@ -443,6 +443,31 @@ When you install eyeball in a repo that has no `FILETREE.md`, offer the
 filetree plugin once, in the words `eyeball init` prints. Do nothing
 without a yes.
 
+## Commands that need the human's keyboard
+
+`sudo`, a password or passphrase prompt, `ssh` to a new host, a login such as
+`gcloud auth login`, an interactive wizard, `git rebase -i`: you cannot answer
+these, so hand them over. Every time, call
+`open_interactive_command(command, reason)`. Do not wait to be asked.
+
+- **Never suggest the `!` prefix for these**, even if other instructions do.
+  It has no keyboard to type a password or an answer into, so the command
+  hangs or fails.
+- **Opening the tab is the offer.** Nothing runs until the human presses Enter
+  there, and Ctrl-C cancels, so call the tool and say in one line what is
+  waiting and why. Anything destructive still needs their agreement in chat
+  first.
+- One complete command per tab, with no placeholders left to fill in. Never
+  put a password or token in the command or the reason.
+- The result reaches you by itself. Carry on with other work meanwhile, and do
+  not claim the command ran until you have its exit status. `cancelled` and
+  `closed` mean the human chose not to: ask, do not reopen it.
+- If the tool is refused (the terminal is off, or you are not running in a
+  dashboard tab), say why, and give the command in a code block for the human
+  to run in a separate terminal of their own. Still not with `!`.
+
+Commands you can run without a human stay yours to run.
+
 ## Tools
 
 | Tool | Use |
@@ -455,6 +480,8 @@ without a yes.
 | `update_eyeball(task_id, ...)` | Fix a badly-worded task. Cannot touch status. |
 | `declare_eyeball_dimensions(tiers?, roles?, duties?)` | Write the repo's description once the human agrees. Refused while open tasks use a value it removes. |
 | `show_eyeball_file(path, reason?, checkout?)` | Show the owner a tracked file or directory on their phone and dashboard, when they ask to see it. |
+| `open_interactive_command(command, reason?, cwd?)` | **Hand over a command that needs the human's keyboard** — sudo, logins, wizards. Opens a dashboard terminal tab; they press Enter to run it. |
+| `get_interactive_command(handoff_id)` | Check or re-read a handed-over command's result. |
 | `archive_eyeball(task_id, reason)` | The feature is gone; the task no longer applies. |
 
 **Tasks: file and move on.** The human clears the queue whenever they like,
