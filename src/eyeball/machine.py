@@ -196,9 +196,15 @@ class Machine:
         with self._connected() as conn:
             return _meta(conn, "changes")
 
-    def bump(self, owner_changed: bool = False) -> None:
+    def bump(self, owner_changed: bool = False, conn=None) -> None:
         """Tell the other processes something changed. `owner_changed` marks a
-        Forget, Deny or Rotate: later imports then arrive as pending."""
+        Forget, Deny or Rotate: later imports then arrive as pending.
+
+        Pass the connection of an open write on `db` to make the bump part of
+        it: nobody then sees the change without the count, or the reverse."""
+        if conn is not None:
+            _count_change(conn, owner_changed)
+            return
         with self._connected(write=True) as conn:
             _count_change(conn, owner_changed)
 

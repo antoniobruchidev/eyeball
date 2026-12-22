@@ -228,29 +228,42 @@ class DeviceGate:
             if (
                 kind == OWNER
                 and row["state"] == PENDING
-                and self._consume_pair(pair, now)
+                and self._consume_pair(conn, pair, now)
             ):
                 # A pending owner device that scans a valid code is
-                # approved in place rather than minted a second row.
-                conn.execute(
-                    "UPDATE devices SET state = ?, name = ? WHERE id = ?",
-                    (ALLOWED, (name_hint or "").strip()[:NAME_MAX] or row["name"], row["id"]),
-                )
-                conn.commit()
-                self._version += 1
+                # approved in place rather than minted a second row. Only
+                # if it is still pending: another process may have denied
+                # or forgotten it since the read above.
+                device_id = row["id"]
+                approved = conn.execute(
+                    "UPDATE devices SET state = ?, name = ? WHERE id = ? AND state = ?",
+                    (
+                        ALLOWED, (name_hint or "").strip()[:NAME_MAX] or row["name"],
+                        device_id, PENDING,
+                    ),
+                ).rowcount
+                if approved:
+                    self._changed(conn)
+                    conn.commit()
+                    self._version += 1
+                else:
+                    conn.rollback()
                 row = conn.execute(
-                    "SELECT * FROM devices WHERE id = ?", (row["id"],)
+                    "SELECT * FROM devices WHERE id = ?", (device_id,)
                 ).fetchone()
-            return self._known(conn, row, ip, now)
+            known = None if row is None else self._known(conn, row, ip, now)
+            if known is not None:
+                return known
+            # Forgotten while we looked: an unknown secret like any other.
         if not may_mint:
             return Decision(DENIED, None, None)
         return self._mint(conn, kind, user_agent, ip, pair, name_hint, now)
 
-    def _known(self, conn, row, ip: str, now: float) -> Decision:
+    def _known(self, conn, row, ip: str, now: float) -> Decision | None:
+        """The decision for a known device; None if it was forgotten by
+        another process since `row` was read."""
         device_id = row["id"]
-        previous = self._seen.get(device_id)
-        if previous is None:
-            previous = _epoch(row["last_seen"])
+        previous = self._last_seen(self._seen.get(device_id), row)
         self._seen[device_id] = now
         if (
             row["state"] == ALLOWED
@@ -261,9 +274,7 @@ class DeviceGate:
             )
             del self._returns[:-RETURNS_KEPT]
             self._version += 1
-        written = self._written.get(device_id)
-        if written is None:
-            written = _epoch(row["last_seen"])
+        written = self._last_seen(self._written.get(device_id), row)
         if now - written >= SEEN_WRITE_SECONDS:
             conn.execute(
                 "UPDATE devices SET last_seen = ?, last_ip = ? WHERE id = ?",
@@ -273,10 +284,17 @@ class DeviceGate:
             self._written[device_id] = now
             self._version += 1
             row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+            if row is None:
+                return None
         return Decision(row["state"], self._public(row), None)
 
+    def _last_seen(self, remembered: float | None, row) -> float:
+        """When a device was last seen (or last written as seen): what this
+        process remembers, else what the row says."""
+        return _epoch(row["last_seen"]) if remembered is None else remembered
+
     def _mint(self, conn, kind, user_agent, ip, pair, name_hint, now) -> Decision:
-        paired = kind == OWNER and self._consume_pair(pair, now)
+        paired = kind == OWNER and self._consume_pair(conn, pair, now)
         key = (kind, user_agent or "", ip)
         for old, (_, _, at) in list(self._recent.items()):
             if now - at >= COLLAPSE_SECONDS:
@@ -288,9 +306,14 @@ class DeviceGate:
             # or forgotten it, a secret-less request is a new question.
             if row is not None and row["state"] == PENDING:
                 known = self._known(conn, row, ip, now)
-                return Decision(known.state, known.device, secret)
+                if known is not None:
+                    return Decision(known.state, known.device, secret)
             del self._recent[key]
         if not paired:
+            # Counted and inserted in one write, so processes sharing a
+            # database cannot pass the cap together. (Paired: the write
+            # that used up the code may be open already.)
+            conn.execute("BEGIN IMMEDIATE")
             pending = conn.execute(
                 "SELECT COUNT(*) FROM devices WHERE kind = ? AND state = ?",
                 (kind, PENDING),
@@ -309,17 +332,37 @@ class DeviceGate:
                 _hash(new_secret), (user_agent or "")[:300], ip, ip, stamp, stamp,
             ),
         )
+        device = self._public(
+            conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+        )
+        self._changed(conn)
         conn.commit()
         self._seen[device_id] = self._written[device_id] = now
         self._version += 1
         if not paired:
             self._recent[key] = (device_id, new_secret, now)
-        device = self._public(
-            conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
-        )
         return Decision(state, device, new_secret, minted=True)
 
-    def _consume_pair(self, pair: bytes, now: float) -> bool:
+    # -- what a gate on a shared database does differently -----------------
+
+    def _changed(self, conn, removal: bool = False) -> None:
+        """Called inside the write of every change to the list, before it is
+        committed. `removal` marks a Forget or a Deny."""
+
+    def _targets(self, conn, device_id: str) -> list[str]:
+        """The ids a Deny or Forget of `device_id` acts on; none if unknown.
+        Read inside the write that acts on them."""
+        found = conn.execute("SELECT id FROM devices WHERE id = ?", (device_id,))
+        return [r["id"] for r in found]
+
+    def _drop_push(self, conn, ids: list[str]) -> None:
+        """Delete the push tokens of devices being forgotten."""
+        marks = ",".join("?" * len(ids))
+        conn.execute(f"DELETE FROM push_tokens WHERE device_id IN ({marks})", ids)
+
+    def _consume_pair(self, conn, pair: bytes, now: float) -> bool:
+        """Use up a live pairing code. True may leave a write open on `conn`,
+        for the caller to commit together with the approval."""
         if not pair:
             return False
         for code, expires in list(self._pairs.items()):
@@ -366,26 +409,30 @@ class DeviceGate:
         with self._lock:
             return [dict(r) for r in reversed(self._returns) if r["at"] >= since]
 
-    def _set_state(self, device_id: str, state: str, name: str | None) -> dict:
+    def _set_state(
+        self, device_id: str, state: str, name: str | None = None
+    ) -> tuple[dict, list[str]]:
+        """Returns the device and every id that changed with it."""
         conn = store.connect(self._db)
         try:
             with self._lock:
-                if name is None:
-                    cur = conn.execute(
-                        "UPDATE devices SET state = ? WHERE id = ?", (state, device_id)
-                    )
-                else:
-                    cur = conn.execute(
-                        "UPDATE devices SET state = ?, name = ? WHERE id = ?",
-                        (state, name, device_id),
-                    )
-                if cur.rowcount == 0:
+                conn.execute("BEGIN IMMEDIATE")
+                ids = self._targets(conn, device_id) if state == DENIED else [device_id]
+                changed = 0
+                for target in ids:
+                    changed += conn.execute(
+                        "UPDATE devices SET state = ?, name = COALESCE(?, name) WHERE id = ?",
+                        (state, name, target),
+                    ).rowcount
+                if not changed:
                     raise KeyError(device_id)
-                conn.commit()
-                self._version += 1
-                return self._public(
+                device = self._public(
                     conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
                 )
+                self._changed(conn, removal=state == DENIED)
+                conn.commit()
+                self._version += 1
+                return device, ids
         finally:
             conn.close()
 
@@ -393,11 +440,13 @@ class DeviceGate:
         name = (name or "").strip()
         if not name or len(name) > NAME_MAX:
             raise ValueError(f"name must be 1-{NAME_MAX} characters")
-        return self._set_state(device_id, ALLOWED, name)
+        device, _ = self._set_state(device_id, ALLOWED, name)
+        return device
 
     def deny(self, device_id: str) -> dict:
-        device = self._set_state(device_id, DENIED, None)
-        self.close_streams(device_id)
+        device, ids = self._set_state(device_id, DENIED)
+        for denied in ids:
+            self.close_streams(denied)
         return device
 
     def forget(self, device_id: str) -> None:
@@ -413,31 +462,45 @@ class DeviceGate:
         conn = store.connect(self._db)
         try:
             with self._lock:
-                # Ids are chosen and deleted in one locked section, so the
+                # Ids are chosen and deleted in one locked write, so the
                 # streams closed below are exactly the rows removed.
+                conn.execute("BEGIN IMMEDIATE")
                 if device_id is not None:
-                    found = conn.execute("SELECT id FROM devices WHERE id = ?", (device_id,))
+                    ids = self._targets(conn, device_id)
                 else:
                     found = conn.execute("SELECT id FROM devices WHERE kind = ?", (kind,))
-                ids = [r["id"] for r in found if r["id"] != keep]
-                marks = ",".join("?" * len(ids))
+                    ids = [r["id"] for r in found if r["id"] != keep]
                 removed = 0
                 if ids:
-                    conn.execute(f"DELETE FROM push_tokens WHERE device_id IN ({marks})", ids)
+                    marks = ",".join("?" * len(ids))
+                    self._drop_push(conn, ids)
                     removed = conn.execute(
                         f"DELETE FROM devices WHERE id IN ({marks})", ids
                     ).rowcount
+                # Forgetting a whole kind counts even with none to remove:
+                # it also turns away devices that are yet to be moved here.
+                if ids or kind is not None:
+                    self._changed(conn, removal=True)
                 conn.commit()
-                for device_id in ids:
-                    self._seen.pop(device_id, None)
-                    self._written.pop(device_id, None)
-                gone = set(ids)
-                for key, (device_id, _, _) in list(self._recent.items()):
-                    if device_id in gone:
-                        del self._recent[key]
+                self._drop_memory(ids)
                 self._version += 1
         finally:
             conn.close()
+        self._announce_forgotten(ids)
+        return removed
+
+    def _drop_memory(self, ids: list[str]) -> None:
+        """Forget what this process remembers of devices whose rows are gone.
+        Called with the lock held; their streams are closed after it."""
+        gone = set(ids)
+        for device_id in gone:
+            self._seen.pop(device_id, None)
+            self._written.pop(device_id, None)
+        for key, (device_id, _, _) in list(self._recent.items()):
+            if device_id in gone:
+                del self._recent[key]
+
+    def _announce_forgotten(self, ids: list[str]) -> None:
         for device_id in ids:
             self.close_streams(device_id)
             if self._on_forget is not None:
@@ -445,7 +508,6 @@ class DeviceGate:
                     self._on_forget(device_id)
                 except Exception:
                     log.exception("on_forget failed for device %s", device_id)
-        return removed
 
     def fingerprint(self) -> str:
         """Changes whenever the device list or the returns change (for SSE)."""
