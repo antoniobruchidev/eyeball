@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import * as api from '../lib/api'
 import { relativeTime } from '../lib/devices'
+import { useSettled } from '../lib/useSettled'
 import type { Device } from '../types'
 import { useGatedAction } from './useGatedAction'
 
@@ -11,9 +12,17 @@ interface Props {
   now?: number
   /** After either answer: the list needs refetching. */
   onAnswered: () => void
+  /** Take no click on a prompt that has only just come up, or moved up, under
+   * the pointer. */
+  guardClicks?: boolean
 }
 
-function Prompt({ device, now, onAnswered }: { device: Device; now?: number; onAnswered: () => void }) {
+function Prompt({ device, now, onAnswered, ready }: {
+  device: Device
+  now?: number
+  onAnswered: () => void
+  ready: () => boolean
+}) {
   const [name, setName] = useState(device.name)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -21,6 +30,7 @@ function Prompt({ device, now, onAnswered }: { device: Device; now?: number; onA
   const { run, prompt, reset, gated } = useGatedAction(onAnswered)
 
   function answer(call: () => Promise<unknown>) {
+    if (!ready()) return
     setBusy(true)
     setError(null)
     run(
@@ -59,11 +69,13 @@ function Prompt({ device, now, onAnswered }: { device: Device; now?: number; onA
 /** One prompt per pending device, pinned top-right until answered. A fixed
  * overlay rather than a window: a stranger knocking should not wait for the
  * owner to open a panel. */
-export function DevicePrompts({ devices, now, onAnswered }: Props) {
+export function DevicePrompts({ devices, now, onAnswered, guardClicks = false }: Props) {
+  const settled = useSettled(devices.map(d => d.id).join())
+  const ready = () => !guardClicks || settled()
   if (devices.length === 0) return null
   return (
     <div className="device-prompts">
-      {devices.map(d => <Prompt key={d.id} device={d} now={now} onAnswered={onAnswered} />)}
+      {devices.map(d => <Prompt key={d.id} device={d} now={now} onAnswered={onAnswered} ready={ready} />)}
     </div>
   )
 }

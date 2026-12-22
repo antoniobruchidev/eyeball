@@ -132,5 +132,40 @@ describe('ConnectPhone', () => {
       fireEvent.click(screen.getByLabelText(/All repos on this host/))
       expect(screen.queryByText(/Too many repos/)).toBeNull()
     })
+
+    describe('without a link of its own (the repo manager)', () => {
+      const alone = (over: Partial<PairAllInfo> = {}) =>
+        rtl(<ConnectPhone link={null} all={{ ...all, ...over }} error={null} onClose={noop} />)
+
+      it('renders the QR for every repo, the skipped ones and no choice', () => {
+        alone()
+        expect(qrOf(screen.getByLabelText('QR code'))).toBe(qrFor(pairAllUrl('192.168.1.5', all.servers)))
+        expect(screen.getByText(/c: not reachable/)).toBeTruthy()
+        expect(screen.queryByRole('checkbox')).toBeNull()
+        expect(screen.queryByText('Loading…')).toBeNull()
+        expect(document.body.textContent).not.toContain('t1')
+      })
+
+      it('without a common host name, says where to give one and takes one typed', () => {
+        alone({ host: null })
+        expect(screen.queryByLabelText('QR code')).toBeNull()
+        expect(screen.getByText(/allowed host names in Settings/)).toBeTruthy()
+        fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'box.lan' } })
+        expect(qrOf(screen.getByLabelText('QR code'))).toBe(qrFor(pairAllUrl('box.lan', all.servers)))
+      })
+
+      it('without a repo to connect to, says what one needs', () => {
+        alone({ host: null, servers: [] })
+        expect(screen.queryByLabelText('QR code')).toBeNull()
+        expect(screen.queryByLabelText('Host')).toBeNull()
+        expect(screen.getByText(/Reach from other devices/)).toBeTruthy()
+        expect(screen.getByText(/c: not reachable/)).toBeTruthy()
+      })
+
+      it('too many repos: does not name a switch that is not there', () => {
+        alone({ servers: Array.from({ length: 40 }, (_, i) => ({ repo: `repo${i}`, port: 9000 + i, secure: true, token: 'x'.repeat(40), pair: 'y'.repeat(20) })) })
+        expect(screen.getByText(/Too many repos for one code/).textContent).not.toContain('Turn off')
+      })
+    })
   })
 })

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_PASSWORD_MESSAGE } from '../components/UnlockPrompt'
 import { ManagerApp } from './ManagerApp'
@@ -205,5 +205,82 @@ describe('ManagerApp', () => {
     await pass(33_000)
     expect(button('Restart the manager')).toBeTruthy()
     expect(screen.queryByText(/not connected/)).toBeNull()
+  })
+
+  it.each([
+    [401, { detail: 'x' }, 'not signed in'],
+    [500, { detail: 'something broke' }, 'something broke'],
+  ])('a manager that answers %i after the restart has come back', async (status, body, says) => {
+    let answers = () => list([aRepo()], { restart_needed: true })
+    await open({ 'GET /api/repos': () => answers(), 'POST /api/restart': () => answer(202, { ok: true }) })
+    fireEvent.click(button('Restart the manager'))
+    answers = () => answer(status, body)
+    await pass(0)
+    await pass(40_000)
+    expect(screen.queryByText(/did not come back/)).toBeNull()
+    expect(screen.queryByText(/Restarting the manager/)).toBeNull()
+    expect(screen.getByRole('status').textContent).toContain(says)
+  })
+
+  it('a restart that waits for the password is dropped with its prompt', async () => {
+    let needed = true
+    const calls = await open({
+      'GET /api/repos': () => list([aRepo()], { restart_needed: needed }),
+      'POST /api/restart': () => answer(403, { detail: 'x', locked: true }),
+    })
+    fireEvent.click(button('Restart the manager'))
+    await pass(0)
+    expect(screen.getByLabelText('terminal password')).toBeTruthy()
+    needed = false
+    await pass(3000)
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    needed = true
+    await pass(3000)
+    expect(button('Restart the manager').disabled).toBe(false)
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    expect(calls.filter(c => c.url === '/api/restart')).toHaveLength(1)
+  })
+
+  it('the warning about the address leads to Settings, and can be followed by a restart', async () => {
+    await open({
+      'GET /api/repos': () => list([], { network_error: 'The certificate has expired.' }),
+      'GET /api/settings': () => later<Response>().promise,
+    })
+    expect(button('Restart the manager')).toBeTruthy()
+    fireEvent.click(button('Open Settings'))
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
+    await pass(0)
+  })
+
+  it('one button restarts the manager, whatever the reasons', async () => {
+    await open({ 'GET /api/repos': () => list([], { network_error: 'x', restart_needed: true }) })
+    expect(screen.getAllByRole('button', { name: 'Restart the manager' })).toHaveLength(1)
+  })
+
+  it('a restart from Settings closes it and the page waits', async () => {
+    let instance = 'first'
+    const settings = {
+      network: { host: '127.0.0.1', allowed_hosts: [], tls_cert: null, tls_key: null },
+      terminal: false, voice: false, service_path: null, voice_service: 'ready', terminal_password: true,
+    }
+    await open({
+      'GET /api/repos': () => list([aRepo()], { instance, restart_needed: instance === 'first' }),
+      'GET /api/settings': () => answer(200, settings),
+      'PUT /api/settings': () => answer(200, { ...settings, terminal: true }),
+      'POST /api/restart': () => answer(202, { ok: true }),
+    })
+    fireEvent.click(button('Settings'))
+    await pass(0)
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+    fireEvent.click(screen.getByLabelText('Terminal'))
+    fireEvent.click(button('Save'))
+    await pass(0)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart the manager' }))
+    await pass(0)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText(/Restarting the manager/)).toBeTruthy()
+    instance = 'second'
+    await pass(3000)
+    expect(screen.queryByText(/Restarting the manager/)).toBeNull()
   })
 })

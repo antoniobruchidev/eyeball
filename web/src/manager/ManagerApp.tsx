@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Attribution } from '../components/Attribution'
+import { DevicePrompts } from '../components/DevicePrompts'
+import { waiting } from '../lib/devices'
 import { installHiddenLock } from '../lib/terminalLock'
+import { DevicesDialog, LinkDialog, PhoneDialog } from './AccessDialogs'
 import { AddRepo } from './AddRepo'
-import { AccessError, NoAnswerError, restartManager } from './api'
+import { AccessError, fetchDevices, fetchRepos, NoAnswerError } from './api'
+import { MachineSettings } from './MachineSettings'
 import { RepoRow } from './RepoRow'
-import { useAction } from './useAction'
-import { useRepos } from './useRepos'
+import { RestartManager } from './RestartManager'
+import { usePolled } from './usePolled'
 import '../styles.css'
 
 /** How long a restart may take before the page stops expecting it. */
@@ -25,15 +29,19 @@ function Problem({ problem }: { problem: unknown }) {
   )
 }
 
+type Opened = 'devices' | 'settings' | 'phone' | 'link' | 'add'
+
 export function ManagerApp() {
-  const { list, problem, refresh } = useRepos()
-  const [adding, setAdding] = useState(false)
+  const { value: list, problem, refresh } = usePolled(fetchRepos)
+  // The manager has no stream of changes to follow, so these are polled too.
+  const { value: devices, refresh: refreshDevices } = usePolled(fetchDevices)
+  const [opened, setOpened] = useState<Opened | null>(null)
   // Which manager was told to restart and when, until another one answers.
   const [restarting, setRestarting] = useState<{ instance: string; at: number } | null>(null)
   const [lost, setLost] = useState(false)
-  const { act, doing, pending, shown } = useAction(refresh)
-  const closeAdding = useCallback(() => setAdding(false), [])
+  const close = useCallback(() => setOpened(null), [])
   const machine = list?.machine
+  const pending = devices === null || devices === 'this_machine_only' ? [] : waiting(devices.devices)
 
   // As the dashboard: locked again after being hidden a while.
   useEffect(() => installHiddenLock(), [])
@@ -54,22 +62,50 @@ export function ManagerApp() {
     return () => clearTimeout(timer)
   }, [list, restarting])
 
+  function restartSent() {
+    if (machine) setRestarting({ instance: machine.instance, at: Date.now() })
+    setOpened(null)
+  }
+
+  // Any answer, a refusal too, is a sign of life and says more than these.
+  const silent = problem === null || problem instanceof NoAnswerError
+  const restartButton = <RestartManager onChanged={refresh} onSent={restartSent} />
+  const about = {
+    devices, networkError: machine?.network_error ?? null, onSettings: () => setOpened('settings'), onClose: close,
+  }
+
   return (
     <div className="manager">
       <header className="header">
         <h1>{title}</h1>
-        <button type="button" className="button" onClick={() => setAdding(true)}>Add repo</button>
+        <nav className="manager-nav" aria-label="This machine">
+          <button type="button" className="button" onClick={() => setOpened('devices')}>Devices</button>
+          <button type="button" className="button" onClick={() => setOpened('settings')}>Settings</button>
+          <button type="button" className="button" onClick={() => setOpened('phone')}>Connect phone</button>
+          <button type="button" className="button" onClick={() => setOpened('link')}>Open on another computer</button>
+          <button type="button" className="button" onClick={() => setOpened('add')}>Add repo</button>
+        </nav>
         <Attribution />
       </header>
       <main>
-        {machine?.network_error && <p className="manager-warning" role="alert">{machine.network_error}</p>}
-        {restarting !== null && !lost && (
+        <DevicePrompts guardClicks devices={pending} onAnswered={() => void refreshDevices()} />
+        {machine?.network_error && (
+          <div className="manager-warning">
+            <p role="alert">{machine.network_error}</p>
+            <div className="repo-panel-row">
+              <button type="button" className="button" onClick={() => setOpened('settings')}>Open Settings</button>
+              {/* What was wrong may be put right without a new setting. */}
+              {restarting === null && !machine.restart_needed && restartButton}
+            </div>
+          </div>
+        )}
+        {restarting !== null && silent && !lost && (
           <p className="manager-warning" role="status">
             Restarting the manager. This page goes on by itself once it answers. If you changed its
             address, open it at the new one.
           </p>
         )}
-        {restarting !== null && lost && (
+        {restarting !== null && silent && lost && (
           <p className="manager-warning" role="status">
             not connected. The manager did not come back after the restart. Its address may have
             changed: if so, open this page at the new one. Otherwise, run <code>eyeball manager</code> in
@@ -79,16 +115,10 @@ export function ManagerApp() {
         {restarting === null && machine?.restart_needed && (
           <div className="manager-warning">
             <p>The manager itself needs a restart to use its new settings. Your repos keep running.</p>
-            <button type="button" className="button" disabled={pending} onClick={() => act({
-              doing: 'restarting…', call: restartManager,
-              onDone: () => setRestarting({ instance: machine.instance, at: Date.now() }),
-            })}>
-              {doing ?? 'Restart the manager'}
-            </button>
-            {shown}
+            {restartButton}
           </div>
         )}
-        {problem !== null && !(restarting !== null && problem instanceof NoAnswerError) && <Problem problem={problem} />}
+        {problem !== null && !(restarting !== null && silent) && <Problem problem={problem} />}
 
         {!list && problem === null && <p className="manager-empty">Loading…</p>}
         {list?.repos.length === 0 && (
@@ -105,7 +135,15 @@ export function ManagerApp() {
           </ul>
         )}
       </main>
-      {adding && <AddRepo repos={list?.repos ?? []} onChanged={refresh} onClose={closeAdding} />}
+      {opened === 'devices' && (
+        <DevicesDialog {...about} onChanged={refreshDevices} onConnectPhone={() => setOpened('phone')} />
+      )}
+      {opened === 'settings' && (
+        <MachineSettings list={list} onChanged={refresh} onRestarting={restartSent} onClose={close} />
+      )}
+      {opened === 'phone' && <PhoneDialog {...about} />}
+      {opened === 'link' && <LinkDialog {...about} />}
+      {opened === 'add' && <AddRepo repos={list?.repos ?? []} onChanged={refresh} onClose={close} />}
     </div>
   )
 }

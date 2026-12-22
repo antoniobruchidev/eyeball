@@ -1,20 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchRepos } from './api'
-import type { RepoList } from './types'
 
 export const REFRESH_MS = 3000
 /** A request nobody answers must not hold up the ones after it. */
 const GIVE_UP_MS = 30_000
 
-/** The list, fetched again every few seconds while the page is visible.
+/** What `fetch` answers, null before it did, asked again every few seconds while the page is visible.
  *
  * One request at a time: a tick waits for the one under way, and `refresh`
  * (after an action) replaces it, as that one may have looked before the
  * action was done. Only the last one's answer counts. A failure leaves the
- * list as it was. The promise of `refresh` settles once the list is as new as
+ * value as it was. The promise of `refresh` settles once the value is as new as
  * the call, or could not be fetched; it never rejects. */
-export function useRepos() {
-  const [list, setList] = useState<RepoList | null>(null)
+export function usePolled<T>(fetch: (signal: AbortSignal) => Promise<T>) {
+  const [value, setValue] = useState<T | null>(null)
   const [problem, setProblem] = useState<unknown>(null)
   const running = useRef<AbortController | null>(null)
   const latest = useRef<Promise<void>>(Promise.resolve())
@@ -28,8 +26,8 @@ export function useRepos() {
     async function load() {
       let settle: () => void
       try {
-        const fresh = await fetchRepos(own.signal)
-        settle = () => { setList(fresh); setProblem(null) }
+        const fresh = await fetch(own.signal)
+        settle = () => { setValue(fresh); setProblem(null) }
       } catch (e) {
         settle = () => setProblem(e)
       }
@@ -45,7 +43,7 @@ export function useRepos() {
     const done: Promise<void> = load()
     latest.current = done
     return done
-  }, [])
+  }, [fetch])
 
   useEffect(() => {
     void refresh()
@@ -62,5 +60,5 @@ export function useRepos() {
     }
   }, [refresh])
 
-  return { list, problem, refresh }
+  return { value, problem, refresh }
 }

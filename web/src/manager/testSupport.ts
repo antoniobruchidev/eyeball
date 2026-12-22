@@ -27,7 +27,8 @@ export interface Call { method: string; url: string; body: unknown; headers: Rec
 type Handler = (call: Call) => Response | Promise<Response>
 
 /** Answers `fetch` by "METHOD /path" (the query is left out of the key but
- * not of the call) and records every call but the list's. */
+ * not of the call) and records every call but the two the page repeats. It
+ * is a manager for this machine only, unless the test answers for devices. */
 export function serve(routes: Record<string, Handler>) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -37,8 +38,9 @@ export function serve(routes: Record<string, Handler>) {
       headers: init.headers as Record<string, string>,
     }
     const key = `${call.method} ${url.split('?')[0]}`
-    if (key !== 'GET /api/repos') calls.push(call)
-    const handler = routes[key]
+    if (key !== 'GET /api/repos' && key !== 'GET /api/devices') calls.push(call)
+    const handler = routes[key] ?? (key === 'GET /api/devices'
+      ? () => answer(404, { detail: 'no remote access' }) : undefined)
     if (!handler) throw new Error(`the test has no answer for ${key}`)
     return handler(call)
   }))

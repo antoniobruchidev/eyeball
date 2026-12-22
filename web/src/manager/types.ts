@@ -53,4 +53,41 @@ export interface Folders {
 
 export interface Added { slug: string; warnings: string[] }
 
+/** Where a server listens, and what other devices call it. */
+export interface Network {
+  host: string
+  allowed_hosts: string[]
+  tls_cert: string | null
+  tls_key: string | null
+}
+
+export interface MachineSettings {
+  network: Network
+  terminal: boolean
+  voice: boolean
+  /** null: none saved, or the file that holds it cannot be read. */
+  service_path: string | null
+  voice_service: 'ready' | 'not_set_up' | 'invalid'
+  /** Whether there is one; other devices need it for all but looking. */
+  terminal_password: boolean
+}
+
+/** What to change; the server leaves the rest as it is. */
+export type MachineChanges = Partial<Pick<MachineSettings, 'network' | 'terminal' | 'voice'>>
+  & { service_path?: string }
+
+export interface RepoSettings {
+  tester: boolean
+  probe: boolean
+  /** null: as the machine; so are `voice` and `network`. */
+  terminal: boolean | null
+  voice: boolean | null
+  network: Network | null
+  /** Names only: the server never tells the values. */
+  env_names: string[]
+}
+
+export type RepoChanges = Partial<Omit<RepoSettings, 'env_names'>>
+  & { env_set?: Record<string, string>; env_remove?: string[] }
+
 export interface SetUp { actions: string[]; port: number; preview_port: number }

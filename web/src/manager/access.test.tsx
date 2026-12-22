@@ -1,0 +1,208 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Device, DeviceList } from '../types'
+import { ManagerApp } from './ManagerApp'
+import { aMachine, answer, aRepo, later, serve } from './testSupport'
+import type { Machine } from './types'
+
+/** Devices, phones and the login link, as opened from the page's header. */
+
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); setHidden(false) })
+
+const TOKEN = 'owner-t0ken'
+const LINK = `http://my-box:7307/login?token=${TOKEN}`
+const ALL = {
+  host: 'my-box',
+  servers: [{ repo: 'my-app', port: 7317, secure: false, token: TOKEN, pair: 'pair-c0de' }],
+  skipped: [{ repo: 'website', port: 7327, reason: 'listens on this machine only' }],
+}
+
+const aDevice = (over: Partial<Device> = {}): Device => ({
+  id: 'd1', name: 'Pixel 9', kind: 'owner', state: 'allowed', user_agent: '',
+  first_ip: '192.0.2.9', last_ip: '192.0.2.9', created_at: '2026-12-22T10:00:00Z',
+  last_seen: '2026-12-22T10:00:00Z', ...over,
+})
+const devices = (...rows: Device[]): DeviceList => (
+  { devices: rows, returns: [], tokens: { owner: true, tester: false, probe: false } })
+
+function setHidden(hidden: boolean) {
+  Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+}
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
+async function press(name: string) { fireEvent.click(button(name)); await pass(0) }
+const dialog = (name: string) => screen.getByRole('dialog', { name })
+
+async function open(routes: Parameters<typeof serve>[0] = {}, machine: Partial<Machine> = {}) {
+  const calls = serve({
+    'GET /api/repos': () => answer(200, { machine: aMachine(machine), repos: [aRepo()] }),
+    'GET /api/devices': () => answer(200, devices(aDevice())),
+    ...routes,
+  })
+  render(<ManagerApp />)
+  await pass(0)
+  return calls
+}
+const alone = { 'GET /api/devices': () => answer(404, { detail: 'no remote access' }) }
+
+describe('devices', () => {
+  it('lists them, and offers the owner token only', async () => {
+    await open()
+    await press('Devices')
+    expect(within(dialog('Devices')).getByText('Pixel 9')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^Rotate/ })).toHaveLength(1)
+  })
+
+  it('a waiting device prompts on the page, wherever it comes up', async () => {
+    let rows = devices(aDevice())
+    const calls = await open({
+      'GET /api/devices': () => answer(200, rows),
+      'POST /api/devices/d2/allow': () => { rows = devices(aDevice()); return answer(200, {}) },
+    })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    rows = devices(aDevice(), aDevice({ id: 'd2', name: 'Laptop', state: 'pending' }))
+    await pass(3000)
+    expect(screen.getByRole('alertdialog').textContent).toContain('Laptop')
+    // It has just come up under whatever was about to be pressed.
+    await press('Allow')
+    expect(calls.some(c => c.method === 'POST')).toBe(false)
+    await pass(500)
+    await press('Allow')
+    expect(calls.find(c => c.method === 'POST')).toMatchObject({
+      url: '/api/devices/d2/allow', body: { name: 'Laptop' } })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('denies one', async () => {
+    const calls = await open({
+      'GET /api/devices': () => answer(200, devices(aDevice({ state: 'pending' }))),
+      'POST /api/devices/d1/deny': () => answer(200, {}),
+    })
+    await pass(500)
+    await press('Deny')
+    expect(calls.some(c => c.url === '/api/devices/d1/deny')).toBe(true)
+  })
+
+  it('asks again only while the page is visible', async () => {
+    const asked = vi.fn(() => answer(200, devices()))
+    await open({ 'GET /api/devices': asked })
+    await pass(3000)
+    expect(asked).toHaveBeenCalledTimes(2)
+    setHidden(true)
+    await pass(9000)
+    expect(asked).toHaveBeenCalledTimes(2)
+  })
+
+  it('a manager for this machine only says why there are none, and leads to Settings', async () => {
+    await open({ ...alone, 'GET /api/settings': () => later<Response>().promise })
+    await press('Devices')
+    expect(dialog('Devices').textContent).toContain('answers only on this machine')
+    await press('Open Settings')
+    expect(dialog('Settings')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Devices' })).toBeNull()
+  })
+
+  it('Rotate warns, takes no hurried click, and shows no token afterwards', async () => {
+    const calls = await open({
+      'POST /api/tokens/owner/rotate': () => answer(200, { kind: 'owner', token: TOKEN }),
+      'GET /api/phone-link/all': () => answer(200, ALL),
+    })
+    await press('Devices')
+    await press('Rotate owner token')
+    expect(dialog('Devices').textContent).toContain(
+      'Every phone and browser will need to connect again, for every repo.')
+    await press('Rotate')
+    expect(calls.some(c => c.method === 'POST')).toBe(false)
+    await pass(500)
+    await press('Rotate')
+    expect(calls.some(c => c.url === '/api/tokens/owner/rotate')).toBe(true)
+    expect(dialog('Devices').textContent).toContain('This browser stays signed in')
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+    fireEvent.click(within(dialog('Devices')).getByRole('button', { name: 'Connect phone' }))
+    await pass(0)
+    expect(dialog('Connect phone')).toBeTruthy()
+  })
+})
+
+describe('Connect phone', () => {
+  it('shows one code for every repo and names the skipped ones, until it is closed', async () => {
+    await open({ 'GET /api/phone-link/all': () => answer(200, ALL) })
+    await press('Connect phone')
+    expect(screen.getByLabelText('QR code').querySelector('svg')).toBeTruthy()
+    expect(dialog('Connect phone').textContent).toContain('website: listens on this machine only')
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+    await press('Close')
+    expect(document.querySelector('.phone-qr')).toBeNull()
+  })
+
+  it('an answer after closing shows nothing', async () => {
+    const slow = later<Response>()
+    await open({ 'GET /api/phone-link/all': () => slow.promise })
+    await press('Connect phone')
+    await press('Close')
+    await act(async () => slow.resolve(answer(200, ALL)))
+    expect(document.querySelector('.phone-qr')).toBeNull()
+  })
+
+  it('with nothing to connect to, says what to change and where', async () => {
+    await open({
+      ...alone, 'GET /api/phone-link/all': () => answer(200, { host: null, servers: [], skipped: ALL.skipped }),
+    })
+    await press('Connect phone')
+    const said = dialog('Connect phone').textContent
+    expect(said).toContain('answers only on this machine')
+    expect(said).toContain('website: listens on this machine only')
+    expect(screen.queryByLabelText('QR code')).toBeNull()
+    expect(button('Open Settings')).toBeTruthy()
+  })
+
+  it('shows why there is no code', async () => {
+    await open({ 'GET /api/phone-link/all': () => answer(403, { detail: 'x', no_password: true }) })
+    await press('Connect phone')
+    expect(screen.getByRole('alert').textContent).toContain('eyeball terminal-password')
+  })
+})
+
+describe('Open on another computer', () => {
+  it('fetches and shows the link only when asked, and forgets it on closing', async () => {
+    const written = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { clipboard: { writeText: written } })
+    const calls = await open({ 'GET /api/login-link': () => answer(200, { url: LINK }) })
+    const asked = () => calls.filter(c => c.url === '/api/login-link').length
+    await press('Open on another computer')
+    const said = dialog('Open on another computer').textContent
+    expect(said).toContain('Anyone with the link can ask to be let in')
+    expect(said).toContain('new device still needs your approval')
+    expect(asked()).toBe(0)
+    await press('Show the link')
+    expect(screen.getByText(LINK)).toBeTruthy()
+    await press('Copy')
+    expect(written).toHaveBeenCalledWith(LINK)
+    expect(button('Copied')).toBeTruthy()
+    await press('Close')
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+    await press('Open on another computer')
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+    expect(asked()).toBe(1)
+    expect(window.location.href).not.toContain(TOKEN)
+    expect(localStorage.length + sessionStorage.length).toBe(0)
+  })
+
+  it('shows what the server says instead of a link', async () => {
+    await open({ 'GET /api/login-link': () => answer(409, { detail: 'add its name in Settings' }) })
+    await press('Open on another computer')
+    await press('Show the link')
+    expect(screen.getByRole('alert').textContent).toBe('add its name in Settings')
+  })
+
+  it('on a manager for this machine only there is none to ask for', async () => {
+    await open(alone, { network_error: 'The saved address settings cannot be used: no such file.' })
+    await press('Open on another computer')
+    const said = dialog('Open on another computer').textContent
+    expect(said).toContain('answers only on this machine')
+    expect(said).toContain('no such file')
+    expect(screen.queryByRole('button', { name: 'Show the link' })).toBeNull()
+    expect(within(dialog('Open on another computer')).getByRole('button', { name: 'Open Settings' })).toBeTruthy()
+  })
+})

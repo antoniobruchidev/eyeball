@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import * as api from '../lib/api'
 import { relativeTime } from '../lib/devices'
+import { useSettled } from '../lib/useSettled'
 import type { DeviceList, TokenKind } from '../types'
 import { useGatedAction } from './useGatedAction'
 
@@ -9,6 +10,9 @@ interface Props {
   now?: number
   onChanged: () => void
   onConnectPhone: () => void
+  /** For the repo manager: a rotation there is for every repo, and the new
+   * token is shown only by what hands it out. */
+  machineWide?: boolean
 }
 
 const KINDS: TokenKind[] = ['owner', 'tester', 'probe']
@@ -17,10 +21,11 @@ type Rotation =
   | { step: 'confirm'; kind: TokenKind }
   | { step: 'done'; kind: TokenKind; token: string }
 
-export function DevicesPanel({ list, now, onChanged, onConnectPhone }: Props) {
+export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide = false }: Props) {
   const [rotation, setRotation] = useState<Rotation | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const settled = useSettled(rotation)
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
 
@@ -93,15 +98,32 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone }: Props) {
       {rotation?.step === 'confirm' && (
         <div className="devices-confirm" role="group" aria-label="Confirm rotate">
           <p>
-            Rotate the {rotation.kind} token? Everyone using it is signed out and its devices are forgotten.
-            {rotation.kind === 'owner' && ' Your phone will need the Connect phone QR code again.'}
+            {machineWide ? (
+              'Rotate the owner token? Every phone and browser will need to connect again, for every repo.'
+            ) : (
+              <>
+                Rotate the {rotation.kind} token? Everyone using it is signed out and its devices are forgotten.
+                {rotation.kind === 'owner' && ' Your phone will need the Connect phone QR code again.'}
+              </>
+            )}
           </p>
-          <button type="button" onClick={() => rotate(rotation.kind)}>Rotate</button>
+          <button type="button" onClick={() => { if (!machineWide || settled()) rotate(rotation.kind) }}>Rotate</button>
           <button type="button" onClick={() => setRotation(null)}>Cancel</button>
         </div>
       )}
 
-      {rotation?.step === 'done' && (
+      {rotation?.step === 'done' && machineWide && (
+        <div className="devices-confirm" role="status">
+          <p>
+            There is a new owner token. This browser stays signed in. Connect your phones again with
+            Connect phone, and other computers with a new link.
+          </p>
+          <button type="button" onClick={onConnectPhone}>Connect phone</button>
+          <button type="button" onClick={() => setRotation(null)}>Done</button>
+        </div>
+      )}
+
+      {rotation?.step === 'done' && !machineWide && (
         <div className="devices-confirm" role="status">
           <p>New {rotation.kind} token:</p>
           <p><code>{rotation.token}</code></p>

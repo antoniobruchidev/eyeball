@@ -28,27 +28,27 @@ describe('what a row shows', () => {
     expect(open.getAttribute('href')).toBe('http://127.0.0.1:7317/')
     expect(open.getAttribute('target')).toBe('_blank')
     expect(open.getAttribute('rel')).toBe('noopener')
-    expect(names()).toEqual(['Stop my-app', 'Remove my-app'])
+    expect(names()).toEqual(['Stop my-app', 'Settings my-app', 'Remove my-app'])
     expect(boot().checked).toBe(true)
     expect(screen.getByText('at boot')).toBeTruthy()
   })
 
   it('stopped: Start, and nothing to open', () => {
     show({ state: 'stopped', failed: 0 })
-    expect(names()).toEqual(['Start my-app', 'Remove my-app'])
+    expect(names()).toEqual(['Start my-app', 'Settings my-app', 'Remove my-app'])
     expect(screen.queryByRole('link')).toBeNull()
     expect(screen.queryByText('0 failed')).toBeNull()
   })
 
   it('starting: can still be stopped', () => {
     show({ state: 'starting' })
-    expect(names()).toEqual(['Stop my-app', 'Remove my-app'])
+    expect(names()).toEqual(['Stop my-app', 'Settings my-app', 'Remove my-app'])
   })
 
   it('not set up: Set up, and no counts to miss', () => {
     show({ state: 'not_set_up', to_check: null, failed: null })
     expect(screen.getByText('not set up')).toBeTruthy()
-    expect(names()).toEqual(['Set up my-app', 'Remove my-app'])
+    expect(names()).toEqual(['Set up my-app', 'Settings my-app', 'Remove my-app'])
     expect(screen.queryByText('–')).toBeNull()
     expect(screen.queryByRole('checkbox')).toBeNull()
   })
@@ -63,13 +63,13 @@ describe('what a row shows', () => {
   it('running in a terminal: no Start and no restart, whatever is out of date', () => {
     show({ state: 'running_elsewhere', outdated: true, restart_needed: true })
     expect(screen.getByText('running in a terminal')).toBeTruthy()
-    expect(names()).toEqual(['Stop my-app', 'Remove my-app'])
+    expect(names()).toEqual(['Stop my-app', 'Settings my-app', 'Remove my-app'])
   })
 
   it('failed: the last log lines; it may be tried again, or kept from trying', () => {
     show({ state: 'failed', log: ['one', 'port 7317 is in use'] })
     expect(screen.getByLabelText('Last log lines of my-app').textContent).toBe('one\nport 7317 is in use')
-    expect(names()).toEqual(['Start my-app', 'Stop my-app', 'Remove my-app'])
+    expect(names()).toEqual(['Start my-app', 'Stop my-app', 'Settings my-app', 'Remove my-app'])
   })
 
   it('counts nobody could read show a dash', () => {
@@ -379,4 +379,16 @@ describe('a locked row', () => {
     fireEvent.click(button('Stop my-app'))
     expect((await screen.findByRole('alert')).textContent).toContain('locked out')
   })
+})
+
+it('Settings opens the settings of this repo', async () => {
+  serve({
+    'GET /api/settings': () => later<Response>().promise,
+    'GET /api/repos/my-app/settings': () => later<Response>().promise,
+  })
+  show()
+  fireEvent.click(button('Settings my-app'))
+  expect(screen.getByRole('dialog', { name: 'Settings of my-app' })).toBeTruthy()
+  fireEvent.click(button('Close'))
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

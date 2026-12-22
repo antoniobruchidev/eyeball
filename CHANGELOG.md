@@ -17,6 +17,9 @@ own store version numbers; each release says which app versions it pairs with.
 - `eyeball manager`: one page to add your repos, set them up, start and stop
   them, run them at boot and open each in a new tab. Repo dashboards link back
   to it with "All repos", and `eyeball manager install` keeps it running.
+- From that page you can also choose what other devices can reach, change each
+  repo's options and environment variables, approve devices, and connect a phone
+  or another computer to every repo at once.
 
 ### Changed
 

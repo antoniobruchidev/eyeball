@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UnlockError } from '../lib/terminalLock'
-import { AccessError, fetchRepos, openUrl, removeRepo, SessionsError, startRepo, stopRepo } from './api'
+import { AccessError, fetchDevices, fetchRepos, openUrl, removeRepo, SessionsError, startRepo, stopRepo, TooLongError } from './api'
 import { answer, aRepo, serve } from './testSupport'
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -75,5 +75,37 @@ describe('answers', () => {
     })
     await expect(fetchRepos()).rejects.toThrow('This device is not signed in.')
     await expect(startRepo('my-app')).rejects.toThrow('This device is not signed in.')
+  })
+})
+
+describe('a change nobody answers', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  it.each([
+    ['stop', () => stopRepo('my-app', true)],
+    ['remove', () => removeRepo('my-app', true)],
+  ])('%s is given time to finish, then says that it may still go on', async (_, change) => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(new DOMException('gone', 'AbortError')))
+    })))
+    const failed = vi.fn()
+    const done = change().catch(failed)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await done
+    expect(failed.mock.calls[0][0]).toBeInstanceOf(TooLongError)
+    expect(failed.mock.calls[0][0].message).toContain('may still be going on')
+  })
+})
+
+describe('fetchDevices', () => {
+  it('tells a manager for this machine only from one without devices', async () => {
+    const none = { devices: [], returns: [], tokens: { owner: true, tester: false, probe: false } }
+    serve({ 'GET /api/devices': () => answer(200, none) })
+    expect(await fetchDevices()).toEqual(none)
+    serve({ 'GET /api/devices': () => answer(404, { detail: 'no remote access' }) })
+    expect(await fetchDevices()).toBe('this_machine_only')
   })
 })

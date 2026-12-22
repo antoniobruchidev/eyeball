@@ -1,10 +1,25 @@
 import { DASHBOARD_HEADERS, gatedJson } from '../lib/api'
 import { unlockHeaders, UnlockError } from '../lib/terminalLock'
-import type { Added, Folders, Repo, RepoList, SetUp } from './types'
+import type { PairAllInfo } from '../lib/phoneLink'
+import type { DeviceList } from '../types'
+import type {
+  Added, Folders, MachineChanges, MachineSettings, Repo, RepoChanges, RepoList, RepoSettings, SetUp,
+} from './types'
+
+/** Longer than any change should take: stopping a repo can take 50 seconds. */
+const CHANGE_MS = 120_000
 
 /** Nobody answered: the manager is down, or out of reach. */
 export class NoAnswerError extends Error {
   constructor() { super('The repo manager does not answer.') }
+}
+
+/** A change that was sent and not answered in time. */
+export class TooLongError extends Error {
+  constructor() {
+    super('The repo manager has not answered for two minutes. The change may still be going on: '
+      + 'look at the list before you try again.')
+  }
 }
 
 /** The server does not let this device in (any more). Loading the page again
@@ -27,14 +42,31 @@ const REFUSED: Record<string, string> = {
   device_denied: 'This device is not allowed.',
 }
 
+function sent(url: string, init: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() } })
+}
+
+/** `sent` for a change, which is not waited for without end. */
+async function sentChange(url: string, init: RequestInit): Promise<Response> {
+  const own = new AbortController()
+  const timer = setTimeout(() => own.abort(), CHANGE_MS)
+  try {
+    return await sent(url, { ...init, signal: own.signal })
+  } catch (e) {
+    throw own.signal.aborted ? new TooLongError() : e
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** The answer, with what only the manager says turned into the errors above.
  * The rest is left to the dashboard's `gatedJson`. */
 async function send(url: string, init: RequestInit = {}): Promise<Response> {
   let response: Response
   try {
-    response = await fetch(url, { ...init, headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() } })
-  } catch {
-    throw new NoAnswerError()
+    response = await (init.method ? sentChange : sent)(url, init)
+  } catch (e) {
+    throw e instanceof TooLongError ? e : new NoAnswerError()
   }
   // A signed-out GET is sent on to the login page.
   if (response.redirected || response.status === 401) throw new AccessError(SIGNED_OUT)
@@ -60,6 +92,22 @@ export function fetchRepos(signal?: AbortSignal) {
   return gatedJson<RepoList>(send('/api/repos', { signal }))
 }
 
+/** The owner's devices. A manager that only this machine reaches has none,
+ * nor a way to let one in. */
+export async function fetchDevices(signal?: AbortSignal): Promise<DeviceList | 'this_machine_only'> {
+  const response = await send('/api/devices', { signal })
+  return response.status === 404 ? 'this_machine_only' : gatedJson<DeviceList>(Promise.resolve(response))
+}
+
+/** What pairs a phone with every repo. Holds tokens: not to be kept. */
+export const fetchPhoneLinks = () => gatedJson<PairAllInfo>(send('/api/phone-link/all'))
+
+/** This manager's address with the owner token in it: not to be kept. */
+export const fetchLoginLink = () => gatedJson<{ url: string }>(send('/api/login-link'))
+
+export const fetchSettings = () => gatedJson<MachineSettings>(send('/api/settings'))
+export const fetchRepoSettings = (slug: string) => gatedJson<RepoSettings>(send(`${at(slug)}/settings`))
+
 /** The folders in `path`, or in the home folder. */
 export function fetchFolders(path?: string) {
   const query = path === undefined ? '' : `?path=${encodeURIComponent(path)}`
@@ -71,6 +119,10 @@ export const setUpRepo = (slug: string) => change<SetUp>('POST', `${at(slug)}/se
 export const startRepo = (slug: string) => change('POST', `${at(slug)}/start`)
 export const stopRepo = (slug: string, confirm: boolean) => change('POST', `${at(slug)}/stop`, { confirm })
 export const restartRepo = (slug: string, confirm: boolean) => change('POST', `${at(slug)}/restart`, { confirm })
+export const saveSettings = (changes: MachineChanges) =>
+  change<MachineSettings>('PUT', '/api/settings', changes)
+export const saveRepoSettings = (slug: string, changes: RepoChanges) =>
+  change<RepoSettings>('PUT', `${at(slug)}/settings`, changes)
 export const restartManager = () => change('POST', '/api/restart')
 
 /** The answer's `command` is one the user still has to run on the machine. */
@@ -85,8 +137,9 @@ export async function removeRepo(slug: string, confirm: boolean): Promise<void> 
 
 export type Page = Pick<Location, 'hostname'>
 
-function isLoopback(hostname: string): boolean {
-  return hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d+){3}$/.test(hostname)
+/** Whether an address, or the host of a page's, means this computer only. */
+export function isLoopback(hostname: string): boolean {
+  return hostname === 'localhost' || /^(::1|\[::1\])$/.test(hostname) || /^127(\.\d+){3}$/.test(hostname)
 }
 
 /** Where to open a repo from this page: on the host name the page itself was

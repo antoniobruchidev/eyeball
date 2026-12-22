@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { useSettled } from '../lib/useSettled'
 import * as api from './api'
+import { RepoSettings } from './RepoSettings'
 import { SetUpActions } from './SetUpActions'
 import type { Repo, RepoState } from './types'
 import { useAction } from './useAction'
-import { useSettled } from './useSettled'
+import { useCopy } from './useCopy'
 
 interface Props {
   repo: Repo
@@ -64,6 +66,7 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
   const [question, setQuestion] = useState<Question | null>(null)
   const [setUpDid, setSetUpDid] = useState<string[] | null>(null)
   const [command, setCommand] = useState<string | null>(null)
+  const [inSettings, setInSettings] = useState(false)
 
   // Asked about a repo that is no longer like that.
   useEffect(() => { setQuestion(null) }, [state])
@@ -166,10 +169,21 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
         )}
         {usable && !bootSupported && <span className="repo-note">not available on this system</span>}
       </div>
-      <button type="button" className="link-button repo-remove" disabled={pending} aria-label={`Remove ${name}`}
-        onClick={() => ask({ ending: 'remove' })}>
-        Remove
-      </button>
+      <div className="repo-manage">
+        {state !== 'missing' && (
+          <button type="button" className="link-button" aria-label={`Settings ${name}`}
+            onClick={() => setInSettings(true)}>
+            Settings
+          </button>
+        )}
+        <button type="button" className="link-button" disabled={pending} aria-label={`Remove ${name}`}
+          onClick={() => ask({ ending: 'remove' })}>
+          Remove
+        </button>
+      </div>
+      {inSettings && (
+        <RepoSettings repo={repo} page={page} onChanged={onChanged} onClose={() => setInSettings(false)} />
+      )}
 
       <div className="repo-more">
         {question && (
@@ -238,17 +252,7 @@ function Confirm({ verb, name, text, anyway, onYes, onNo }: {
 }
 
 function BootCommand({ command, onClose }: { command: string; onClose: () => void }) {
-  const [copied, setCopied] = useState<'yes' | 'refused' | null>(null)
-
-  async function copy() {
-    try {
-      // Missing on a page opened over plain http from another device.
-      await navigator.clipboard.writeText(command)
-      setCopied('yes')
-    } catch {
-      setCopied('refused')
-    }
-  }
+  const { copy, label, refused } = useCopy(command, 'command')
 
   return (
     <div className="repo-panel">
@@ -258,12 +262,10 @@ function BootCommand({ command, onClose }: { command: string; onClose: () => voi
       </p>
       <code className="repo-command">{command}</code>
       <div className="repo-panel-row">
-        <button type="button" className="button" onClick={() => void copy()}>
-          {copied === 'yes' ? 'Copied' : 'Copy'}
-        </button>
+        <button type="button" className="button" onClick={copy}>{label}</button>
         <button type="button" className="button" onClick={onClose}>Close</button>
       </div>
-      {copied === 'refused' && <p>This browser does not allow it here. Select the command and copy it.</p>}
+      {refused && <p>{refused}</p>}
     </div>
   )
 }

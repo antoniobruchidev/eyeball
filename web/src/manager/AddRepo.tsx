@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorCopy } from '../components/UnlockPrompt'
 import { useGatedAction } from '../components/useGatedAction'
+import { useSettled } from '../lib/useSettled'
 import * as api from './api'
+import { Dialog } from './Dialog'
 import { SetUpActions } from './SetUpActions'
 import type { Added, Folders, Repo } from './types'
 import { useAction, type Action } from './useAction'
-import { useSettled } from './useSettled'
 
 interface Props {
   /** The current list: whether the added repo still needs setting up. */
@@ -22,47 +23,14 @@ export function AddRepo({ repos, onChanged, onClose }: Props) {
   const action = useAction(onChanged)
   const { sending } = action
   const [added, setAdded] = useState<Added | null>(null)
-  const panel = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null
-    panel.current?.focus()
-    return () => opener?.focus?.()
-  }, [])
-
-  // Not while a request is on its way: its answer may hold a warning.
-  const close = useCallback(() => { if (!sending) onClose() }, [sending, onClose])
-
-  // On the window: the focus is on nothing once a pressed button has gone.
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') { close(); return }
-      if (event.key !== 'Tab' || !panel.current) return
-      // Tab goes round inside the dialog instead of into the page behind it.
-      const items = [...panel.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')]
-      const at = items.indexOf(document.activeElement as HTMLElement)
-      const inside = panel.current !== document.activeElement && panel.current.contains(document.activeElement)
-      if (inside && at !== (event.shiftKey ? 0 : items.length - 1)) return
-      event.preventDefault()
-      items.at(event.shiftKey ? -1 : 0)?.focus()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [close])
 
   return (
-    <div className="modal-backdrop" onClick={close}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Add repo" tabIndex={-1}
-        ref={panel} onClick={event => event.stopPropagation()}>
-        <div className="modal-head add-head">
-          <h2 className="modal-title">Add repo</h2>
-          <button type="button" className="button" disabled={sending} onClick={close}>Close</button>
-        </div>
-        {added === null
-          ? <ChooseFolder action={action} onAdded={next => { setAdded(next); panel.current?.focus() }} />
-          : <AfterAdding added={added} repo={repos.find(r => r.slug === added.slug)} action={action} />}
-      </div>
-    </div>
+    // Not closed while a request is on its way: its answer may hold a warning.
+    <Dialog title="Add repo" busy={sending} step={added} onClose={onClose}>
+      {added === null
+        ? <ChooseFolder action={action} onAdded={setAdded} />
+        : <AfterAdding added={added} repo={repos.find(r => r.slug === added.slug)} action={action} />}
+    </Dialog>
   )
 }
 
