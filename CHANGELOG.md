@@ -27,6 +27,8 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Changed
 
+- **Connect phone** on a server that only the computer itself reaches now
+  suggests `--host tailscale`, which doesn't open it to other networks.
 - One owner token and one device approval now cover every repo on the machine.
   Phones that are already connected keep working until you rotate the token.
 - Forgetting one of your own devices asks first, as it is signed out of every

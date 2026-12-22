@@ -175,6 +175,43 @@ def test_a_failing_lookup_does_not_end_the_following(served, capsys):
     assert capsys.readouterr().err.count("no sockets left") == 1
 
 
+def test_another_kind_of_failure_does_not_end_the_following_either(served, capsys):
+    opens = served.open_on
+    problems = [RuntimeError("a bug"), RuntimeError("a bug"), ValueError()]
+
+    def open_on(address):
+        if problems:
+            raise problems.pop(0)
+        return opens(address)
+
+    served.open_on = open_on
+
+    async def run():
+        async with served.running(TAILNET):
+            await _until_answers(TAILNET, served.port)
+
+    asyncio.run(run())
+    told = capsys.readouterr().err
+    assert told.count("a bug") == 1 and "ValueError" in told  # one without a text has a name
+
+
+def test_a_different_problem_with_the_same_address_is_told_too(served, capsys):
+    problems = ["port taken", "port taken", "bad certificate", "port taken"]
+
+    def open_on(address):
+        raise OSError(problems.pop(0) if len(problems) > 1 else problems[0])
+
+    served.open_on = open_on
+
+    async def run():
+        async with served.running(TAILNET):
+            await served.looked(6)
+
+    asyncio.run(run())
+    told = capsys.readouterr().err
+    assert (told.count("port taken"), told.count("bad certificate")) == (1, 1)
+
+
 def test_stopping_ends_the_late_servers_and_frees_their_ports(served):
     async def run():
         async with served.running(TAILNET, MOVED):

@@ -1804,6 +1804,60 @@ def test_serve_on_tailscale_never_opens_a_carriers_address(tmp_path):
     assert "Tailscale is not connected" in out and "127.0.0.2" not in out + err
 
 
+@pytest.fixture
+def start_messages(tmp_path, monkeypatch, capsys):
+    """What `serve --host tailscale` prints as it starts, on a terminal or not."""
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    monkeypatch.chdir(tmp_path)
+
+    def start(address, *extra, terminal=True):
+        monkeypatch.setattr(cli, "tailscale_address", address)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+        port, preview_port = _two_free_ports()
+        _serve_until_bind_fails(
+            port, "--preview-port", str(preview_port), "--host", "tailscale", *extra)
+        return capsys.readouterr().out
+
+    return start
+
+
+LEFT_OUT = "login links are left out"
+
+
+def test_login_links_left_out_without_tailscale_are_said_to_be(start_messages):
+    out = start_messages(lambda: None, "--tester", "--probe")
+    assert LEFT_OUT in out and "/login?" not in out
+    assert Machine().token() not in out
+
+
+def test_the_left_out_links_are_said_only_where_there_would_be_some(start_messages):
+    # In a log, the owner's link is never written: only the others are left out.
+    out = start_messages(lambda: None, terminal=False)
+    assert LEFT_OUT not in out and "not written to this log" in out
+    out = start_messages(lambda: None, "--tester", terminal=False)
+    assert LEFT_OUT in out and Machine().token() not in out
+
+
+@pytest.mark.parametrize("address,extra", [
+    ("100.64.0.7", ()), (None, ("--allowed-host", "my-box.example.ts.net"))])
+def test_login_links_that_can_be_given_are(start_messages, address, extra):
+    out = start_messages(lambda: address, *extra)
+    assert LEFT_OUT not in out
+    assert f"http://{extra[-1] if extra else address}:" in out and "/login?token=" in out
+
+
+@pytest.mark.parametrize("first,then", [("100.64.0.7", None), (None, "100.64.0.7")])
+def test_the_start_messages_agree_while_tailscale_comes_or_goes(start_messages, first, then):
+    found = [first]
+    out = start_messages(lambda: found.pop() if found else then)
+    assert ("Tailscale is not connected" in out) is (first is None)
+    assert (LEFT_OUT in out) is (first is None)
+    assert ("100.64.0.7" in out) is (first is not None)
+    assert "/login?token=" not in out or "http://100.64.0.7:" in out
+
+
 def test_a_busy_port_is_looked_for_on_loopback_on_tailscale(tmp_path, monkeypatch):
     asked = []
 

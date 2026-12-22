@@ -1165,7 +1165,7 @@ def create_app(
             return JSONResponse(
                 {
                     "detail": "this server only listens on loopback; restart "
-                    "it with --host 0.0.0.0 so a phone can reach it"
+                    "it with --host tailscale so a phone can reach it"
                 },
                 status_code=409,
                 headers=access.NO_STORE,

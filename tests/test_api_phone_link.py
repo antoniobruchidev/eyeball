@@ -19,7 +19,7 @@ def eyeball_dir(tmp_path):
 def test_loopback_only_server_refuses_with_a_reason(eyeball_dir):
     with TestClient(api.create_app(eyeball_dir), base_url=LOOPBACK_URL) as c:
         r = c.get("/api/phone-link", headers=DASHBOARD)
-        assert r.status_code == 409 and "0.0.0.0" in r.json()["detail"]
+        assert r.status_code == 409 and "--host tailscale" in r.json()["detail"]
         assert r.headers["cache-control"] == "no-store"
 
 

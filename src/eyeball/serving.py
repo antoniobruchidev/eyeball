@@ -146,13 +146,14 @@ async def follow_tailnet(
     `stopping` is set; then stop those servers and wait for them.
 
     `address` gives the address now, or None. `open_on` gives the servers for
-    one, with the sockets they are to use, already listening; an OSError from
-    it is told once per address and tried again. An address that is gone keeps
+    one, with the sockets they are to use, already listening. When either
+    fails, each different problem with an address is told once, and it is
+    tried again. An address that is gone keeps
     its servers, as it may come back. Servers that end by themselves end
     nothing else, and are opened again once all of that address have ended.
     """
     running: dict[str, dict[asyncio.Task, LateServer]] = {}
-    told: set[str | None] = set()
+    told: set[tuple[str | None, str]] = set()
     while not stopping.is_set():
         found = None
         try:
@@ -162,11 +163,12 @@ async def follow_tailnet(
                     asyncio.create_task(_serve_late(server, sock)): server
                     for server, sock in open_on(found)
                 }
-        except OSError as exc:
-            if found not in told:
-                told.add(found)
-                print(f"cannot listen on {found or 'Tailscale'} yet, will keep trying: "
-                      f"{exc.strerror or exc}", file=sys.stderr, flush=True)
+        except Exception as exc:  # any: nobody would notice that this has ended
+            why = getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+            if (found, why) not in told:
+                told.add((found, why))
+                print(f"cannot listen on {found or 'Tailscale'} yet, will keep trying: {why}",
+                      file=sys.stderr, flush=True)
         try:
             await asyncio.wait_for(stopping.wait(), interval)
         except TimeoutError:

@@ -421,6 +421,11 @@ _NO_PASSWORD_LINE = (
     "set one with `eyeball terminal-password`"
 )
 
+_NO_LINKS_LINE = (
+    "note:                login links are left out: they need this computer's Tailscale "
+    "address, and it has none now; connect Tailscale, then restart to see them"
+)
+
 
 _TAILSCALE_DNS = "100.100.100.100"
 _SIOCGIFADDR = 0x8915  # linux/sockios.h
@@ -1444,9 +1449,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # With TLS, the first --allowed-host is the certificate's name, and the
     # only one an https client can dial without a certificate error.
     scheme = "https" if tls else "http"
-    shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts)
     on_tailscale = args.host == TAILSCALE
-    here_only = on_tailscale and tailscale_address() is None
+    # Looked up once: it can change between two lines that must agree.
+    tailscale = tailscale_address() if on_tailscale else None
+    here_only = on_tailscale and tailscale is None
+    if on_tailscale and not allowed_hosts:
+        shown_host = tailscale or "127.0.0.1"
+    else:
+        shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts)
 
     for line in _serve_url_lines(
         tls is not None and not here_only, "127.0.0.1" if here_only else shown_host,
@@ -1461,13 +1471,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # What is not a terminal may be a service's log, which keeps what it is
     # given for months. The owner token opens every repo on the machine.
     kept = not sys.stdout.isatty()
-    # A login link is for another device: none can open one to 127.0.0.1.
-    no_link = here_only and not allowed_hosts
-    if (args.managed is None or not kept) and not no_link:
-        for line in _login_lines(
+    if args.managed is None or not kept:
+        links = _login_lines(
             shown_host, port, None if kept else remote_token, tester_token, probe_token,
             scheme=scheme,
-        ):
+        )
+        # A login link is for another device: none can open one to 127.0.0.1.
+        if links and here_only and not allowed_hosts:
+            links = [_NO_LINKS_LINE]
+        for line in links:
             print(line)
     if kept and args.managed is not None and machine is not None:
         print("note:                login links are not written to this log; "
