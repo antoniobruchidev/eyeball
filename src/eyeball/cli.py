@@ -100,6 +100,15 @@ registers the MCP server in .mcp.json, adds the SessionStart digest hook
 and updates .gitignore. Safe to run again: existing files are merged,
 not replaced."""
 
+_MANAGER_DESCRIPTION = """\
+Run the repo manager on http://127.0.0.1:7307: one page for this machine
+that adds repositories, sets them up, starts and stops them, and opens
+their dashboards. The port is fixed; it fails if the port is taken.
+
+It listens on this computer only until its Settings say otherwise. If the
+saved address settings cannot be used, it goes back to the last ones that
+worked, or to this computer only, and says so on the page."""
+
 
 # What a remote device needs the terminal password for (see access.py).
 _PASSWORD_COVERS = (
@@ -349,6 +358,21 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=_RAW,
     )
+    manager = sub.add_parser(
+        "manager",
+        help="run the repo manager: one page to add, start and open your repos",
+        description=_MANAGER_DESCRIPTION,
+        formatter_class=_RAW,
+    )
+    manager.add_argument(
+        "action", nargs="?", choices=["install", "uninstall", "reset-network"],
+        help=(
+            "install: run it as a service that starts with the machine; "
+            "uninstall: stop and remove that service, and nothing else; "
+            "reset-network: go back to listening on this computer only "
+            "(default: run it here until Ctrl+C)"
+        ),
+    )
     # The top-level help lists every command's options too, built from the
     # subparsers themselves so the overview can never drift from them.
     summaries = {a.dest: a.help for a in sub._choices_actions}
@@ -382,6 +406,12 @@ def _command_reference(
 
 # Tailscale's CGNAT range, and the MagicDNS resolver every tailnet node has.
 _TAILNET = ipaddress.ip_network("100.64.0.0/10")
+_NO_PASSWORD_LINE = (
+    f"terminal password:   not set — remote devices cannot {_PASSWORD_COVERS}; "
+    "set one with `eyeball terminal-password`"
+)
+
+
 _TAILSCALE_DNS = "100.100.100.100"
 
 
@@ -1087,12 +1117,21 @@ def _await_tailnet(args: argparse.Namespace, eyeball_dir: Path) -> None:
         tls = _tls_files(args, eyeball_dir)
     except ValueError as exc:
         raise _CannotStart(str(exc)) from None
-    wildcard = _is_wildcard(args.host)
+    problem = await_tailnet_address(args.host, tls is not None)
+    if problem is not None:
+        raise _CannotStart(problem)
+
+
+def await_tailnet_address(host: str, tls: bool) -> str | None:
+    """Wait for the Tailscale address if listening on `host` needs one; why
+    not, if it did not come."""
+    wildcard = _is_wildcard(host)
     # Without TLS a wildcard binds whatever addresses there are.
-    needed = tls is not None if wildcard else _in_tailnet(args.host)
-    if needed and not wait_for_tailnet(host=None if wildcard else args.host):
-        address = "a Tailscale address" if wildcard else f"the Tailscale address {args.host}"
-        raise _CannotStart(f"this machine did not get {address} in time; is Tailscale running?")
+    needed = tls if wildcard else _in_tailnet(host)
+    if not needed or wait_for_tailnet(host=None if wildcard else host):
+        return None
+    address = "a Tailscale address" if wildcard else f"the Tailscale address {host}"
+    return f"this machine did not get {address} in time; is Tailscale running?"
 
 
 def cmd_serve_managed(slug: str, argv: list[str]) -> int:
@@ -1107,11 +1146,10 @@ def cmd_serve_managed(slug: str, argv: list[str]) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     import asyncio
-    import signal
 
     import uvicorn
 
-    from . import api, browserwin, preview_app
+    from . import api, browserwin, preview_app, serving
     from . import screener as screener_mod
 
     allowed_hosts = args.allowed_host or []
@@ -1247,39 +1285,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     )
     apps = {"dashboard": dashboard_app, "previews": preview_asgi}
 
-    class _CascadeServer(uvicorn.Server):
-        # uvicorn's handle_exit reads a SIGINT that arrives while
-        # should_exit is already set as a second Ctrl+C, and sets
-        # force_exit — which skips the lifespan shutdown (the dashboard
-        # app's closes terminals and the voice client) and logs a
-        # CancelledError traceback from it. That reading is right for a
-        # human pressing Ctrl+C twice, but should_exit can also have been
-        # set by run_all below, which asks every survivor to exit as soon
-        # as one server finishes. The one real Ctrl+C then still reaches
-        # the survivors, one at a time, through the capture_signals
-        # cascade described at _absorb_signal — and with several servers
-        # (TLS mode has four) run_all's request routinely gets there
-        # first, so the cascaded copy of that single Ctrl+C was being
-        # escalated to a force exit. Verified against a real subprocess;
-        # with two servers the cascade happened to win the race.
-        #
-        # So escalation is earned per server: only a SIGINT to a server
-        # that has already had a signal of its own may force it. A
-        # second Ctrl+C from the human still forces, because the handler
-        # it lands on always belongs to a server the cascade has
-        # already reached. Only public Server attributes are touched.
-        signalled = False
-
-        def handle_exit(self, sig, frame) -> None:
-            first_signal = not self.signalled
-            self.signalled = True
-            was_forced = self.force_exit
-            super().handle_exit(sig, frame)
-            if first_signal:
-                self.force_exit = was_forced
-
     servers = [
-        (listener, _CascadeServer(uvicorn.Config(
+        (listener, serving.CascadeServer(uvicorn.Config(
             apps[listener.app], **_uvicorn_config_kwargs(listener, tls))))
         for listener in _listeners(args.host, port, preview_port, tls_address)
     ]
@@ -1343,8 +1350,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 print("terminal password:   set")
     if not _is_loopback(args.host) and not password_set:
         # Whether or not the terminal is on: the password covers more.
-        print(f"terminal password:   not set — remote devices cannot {_PASSWORD_COVERS}; "
-              "set one with `eyeball terminal-password`")
+        print(_NO_PASSWORD_LINE)
     if not _is_loopback(args.host) and not allowed_hosts:
         print("note:                DNS names other than localhost and --host need --allowed-host "
               "(IP addresses always work)")
@@ -1362,31 +1368,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if not args.no_window:
         window = browserwin.BrowserWindow(eyeball_dir / "browser-profile")
 
-    async def _serve_catching_exit(server: uvicorn.Server) -> SystemExit | None:
-        # uvicorn.Server.startup() calls sys.exit() on a bind failure, i.e.
-        # raises SystemExit from inside this coroutine. asyncio.Task treats
-        # SystemExit/KeyboardInterrupt specially: if one escapes a task's
-        # coroutine uncaught, Task.__step re-raises it into the running
-        # event loop instead of just recording it as the task's result —
-        # verified empirically, this crashes asyncio.run() immediately,
-        # *before* asyncio.gather/wait ever gets a chance to run and tell
-        # the sibling server to shut down. The other server's listening
-        # socket is then torn down by asyncio.run()'s implicit task
-        # cancellation, which skips uvicorn's Server.shutdown() (no
-        # try/finally around it in uvicorn's main_loop) and leaks the
-        # socket — a real "unclosed socket" ResourceWarning was observed
-        # this way. Catching SystemExit here, inside the coroutine, keeps
-        # it from ever reaching Task.__step as an uncaught exception, so it
-        # becomes ordinary task *data* we can act on below instead.
-        try:
-            await server.serve()
-        except SystemExit as exc:
-            return exc
-        return None
-
     async def run_all() -> None:
         server_tasks = {
-            asyncio.create_task(_serve_catching_exit(server)): server
+            asyncio.create_task(serving.serve_catching_exit(server)): server
             for _, server in servers
         }
         tasks = set(server_tasks)
@@ -1467,38 +1451,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             # loop `asyncio.run()` drives it on) is gone.
             await screener.aclose()
 
-    def _absorb_signal(signum, frame) -> None:
-        # Each uvicorn Server wraps its own serve() in capture_signals(),
-        # which does `signal.signal(sig, self.handle_exit)` and restores
-        # whatever handler was previously registered when it's done. With
-        # several servers, that nests the same way, one level per server:
-        # the second server's "previous handler" is the first server's
-        # handle_exit, and the first server's "previous handler" is
-        # whatever was registered before either of them touched
-        # signal.signal() — this function. On a real SIGINT
-        # or SIGTERM, only ONE server's handle_exit is actually invoked by
-        # the OS (whichever registered last); when it finishes shutting
-        # down and its context manager exits, it calls
-        # signal.raise_signal() to hand the signal to the handler it
-        # restored, cascading the same signal synchronously through the
-        # other server's handle_exit, and finally landing here once both
-        # have shut down cleanly (confirmed by checking that both ports
-        # are rebindable immediately afterward). Without this handler
-        # installed first, that final re-raise would hit Python's true
-        # default disposition instead: signal.default_int_handler for
-        # SIGINT, which raises an uncaught KeyboardInterrupt out of
-        # asyncio.run(), or SIG_DFL for SIGTERM, which kills the process
-        # outright before any of our code — including the except blocks
-        # below — gets a chance to run. Both were verified against a real
-        # subprocess. This handler simply needs to exist and return
-        # normally to stop that cascade here, once there's nothing left
-        # to shut down.
-        pass
-
-    handled_signals = (signal.SIGINT, signal.SIGTERM)
-    previous_handlers = {
-        sig: signal.signal(sig, _absorb_signal) for sig in handled_signals
-    }
+    previous_handlers = serving.absorb_signals()
     # The ports are final here; sibling servers on this host find us by this.
     try:
         hostservers.register(
@@ -1520,7 +1473,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         try:
             asyncio.run(run_all())
         except KeyboardInterrupt:
-            # Defense in depth: _absorb_signal above should make this
+            # Defense in depth: _absorb_signal in serving should make this
             # unreachable for a single Ctrl+C, but asyncio.Runner raises
             # KeyboardInterrupt directly on a second SIGINT while a
             # cancellation from the first is still in flight, which is a
@@ -1551,8 +1504,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             return 1
     finally:
         hostservers.unregister(port)
-        for sig, handler in previous_handlers.items():
-            signal.signal(sig, handler)
+        serving.restore_signals(previous_handlers)
         # The backstop for every path that never reaches the ASGI
         # lifespan: a second Ctrl+C (caught above, which returns before
         # uvicorn's shutdown finishes), a bind failure, a crash in
@@ -1774,6 +1726,18 @@ def cmd_voice_setup(_: argparse.Namespace) -> int:
     )
 
 
+def cmd_manager(args: argparse.Namespace) -> int:
+    from . import manager
+
+    if args.action == "install":
+        return manager.install()
+    if args.action == "uninstall":
+        return manager.uninstall()
+    if args.action == "reset-network":
+        return manager.reset_network()
+    return manager.run()
+
+
 def cmd_init(_: argparse.Namespace) -> int:
     from .install import setup
 
@@ -1806,6 +1770,7 @@ def main(argv: list[str] | None = None) -> int:
         "terminal-password": cmd_terminal_password,
         "pair-all": cmd_pair_all,
         "voice-setup": cmd_voice_setup,
+        "manager": cmd_manager,
     }
     handler = handlers.get(args.command)
     if handler is None:

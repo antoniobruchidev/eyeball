@@ -207,6 +207,11 @@ def load_voice(eyeball_dir: Path) -> VoiceSettings | None:
         return VoiceSettings(url.rstrip("/"), token)
     if "url" in repo:
         _url(repo["url"], '"voice.url"')  # a wrong shape is an error even unused
+    return load_voice_user()
+
+
+def load_voice_user() -> VoiceSettings | None:
+    """What the per-user `transcribe.json` says, or None without a token."""
     path = user_config_dir() / "transcribe.json"
     try:
         text = path.read_text()

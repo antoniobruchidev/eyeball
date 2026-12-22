@@ -353,8 +353,20 @@ def fingerprint(book: Book, slug: str | None) -> str:
             key: applied[key]
             for key in ("network", "terminal", "voice", "tester", "probe", "env")
         }
+        if "PATH" not in applied["env"]:
+            settings["service_path"] = _service_path()
     canonical = json.dumps(settings, sort_keys=True)
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+
+
+def _service_path() -> str | None:
+    """The PATH every managed server starts with, unless its repo sets one."""
+    from .runner import RunnerError, read_service_env  # it imports this module
+
+    try:
+        return read_service_env().get("PATH")
+    except RunnerError:
+        return None
 
 
 def _find(book: Book, slug: str) -> Repo:

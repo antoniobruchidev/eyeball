@@ -14,6 +14,9 @@ own store version numbers; each release says which app versions it pairs with.
 - Eyeball is open source: the server and dashboard under the AGPL 3.0, the
   phone app source-available under PolyForm Noncommercial.
 - The dashboard header shows a "Built on Eyeball by Antonio Bruchi" link.
+- `eyeball manager`: one page to add your repos, set them up, start and stop
+  them, run them at boot and open each one. `eyeball manager install` keeps it
+  running, and each repo's dashboard links to it with "All repos".
 
 ### Changed
 
@@ -23,6 +26,8 @@ own store version numbers; each release says which app versions it pairs with.
   connect a phone or control services, even when the terminal is off.
 - `eyeball serve` says when no terminal password is set on any dashboard other
   devices can reach, not only with `--terminal`.
+- `eyeball voice-setup` ends by pointing to the manager page for restarting your
+  repos.
 
 ### Fixed
 

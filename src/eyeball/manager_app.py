@@ -15,16 +15,17 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import (
-    access, catalogue, config, hostservers, machine as machine_mod, pairall,
-    push as push_mod, remoteauth, repobook, store, termlock,
+    access, catalogue, config, hostservers, machine as machine_mod, network, pairall,
+    push as push_mod, remoteauth, repobook, runner as runner_mod, store, termlock,
 )
 from .access import _action_unlock_required, _from_the_dashboard, _touch_unlock
 from .api import (
@@ -32,10 +33,11 @@ from .api import (
     _mount_static, _NosniffMiddleware,
 )
 from .cli import eyeball_version
+from .envfile import KEY_RE
 from .errors import Conflict, NotFound, ValidationError
 from .hostservers import Entry
 from .machinegate import MachineGate
-from .repobook import Repo, RepoBook
+from .repobook import MachineSettings, Network, Repo, RepoBook
 from .runner import Runner, RunnerError
 
 logger = logging.getLogger("eyeball")
@@ -58,6 +60,56 @@ class ConfirmBody(BaseModel):
 
 class BootBody(BaseModel):
     on: bool
+
+
+class _Settings(BaseModel):
+    """What to change; a field left out stays as it is. Strict, because a
+    misspelt or half-understood setting must not be taken for a saved one."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    def given(self) -> dict:
+        return {name: getattr(self, name) for name in self.model_fields_set}
+
+
+class NetworkBody(BaseModel):
+    """A whole set of address settings: these are replaced together."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    host: str
+    allowed_hosts: list[str] = []
+    tls_cert: str | None = None
+    tls_key: str | None = None
+
+    def checked(self) -> Network:
+        """The settings to save; ValidationError if a server could not use them."""
+        value = Network(
+            self.host.strip(),
+            tuple(name.strip() for name in self.allowed_hosts),
+            (self.tls_cert or "").strip() or None,
+            (self.tls_key or "").strip() or None,
+        )
+        network.check(value)
+        return value
+
+
+# Where None is no choice, it is only the unused default, not a valid value.
+class MachineSettingsBody(_Settings):
+    network: NetworkBody = None
+    terminal: bool = None
+    voice: bool = None
+    service_path: str = None
+
+
+class RepoSettingsBody(_Settings):
+    tester: bool = None
+    probe: bool = None
+    terminal: bool | None = None  # None: as the machine
+    voice: bool | None = None
+    network: NetworkBody | None = None
+    env_set: dict[str, str] = Field(default={}, repr=False)
+    env_remove: list[str] = []
 
 
 class _Unconfirmed(Exception):
@@ -149,10 +201,7 @@ class _Repos:
         self._locks: dict[str, threading.Lock] = {}
 
     def _find(self, slug: str) -> Repo:
-        for repo in self.book.read().repos:
-            if repo.slug == slug:
-                return repo
-        raise NotFound(f"no repo {slug!r} in the list")
+        return _listed(self.book.read(), slug)
 
     @contextmanager
     def _changing(self, slug: str) -> Iterator[Repo]:
@@ -370,6 +419,118 @@ class _Repos:
         }
 
 
+# -- the settings ------------------------------------------------------------
+
+# Where the machine's own files are follows from them: a repo with another
+# value would not be seen by the manager, nor see the machine's sign-in.
+_NOT_FOR_REPOS = ("HOME", "XDG_CONFIG_HOME")
+
+
+def _shown_network(value: Network | None) -> dict | None:
+    return None if value is None else asdict(value)
+
+
+def _voice_service() -> str:
+    """Whether the transcribe service is set up for this user. No more than
+    that: what the file says, and what is wrong with it, can hold its token."""
+    try:
+        return "not_set_up" if config.load_voice_user() is None else "ready"
+    except (ValidationError, OSError, ValueError):
+        return "invalid"
+
+
+def _machine_settings(settings: MachineSettings) -> dict:
+    try:
+        path = runner_mod.read_service_env().get("PATH")
+    except RunnerError:
+        path = None  # the other settings can still be changed; saving a PATH says why
+    return {
+        "network": _shown_network(settings.network),
+        "terminal": settings.terminal,
+        "voice": settings.voice,
+        "service_path": path,
+        "voice_service": _voice_service(),
+    }
+
+
+def _save_machine_settings(book: RepoBook, body: MachineSettingsBody) -> MachineSettings:
+    changes = body.given()
+    if "network" in changes:
+        changes["network"] = body.network.checked()
+    path = changes.pop("service_path", None)
+    if path is not None:
+        if not path.strip():
+            raise ValidationError("PATH cannot be empty: no program would be found")
+        try:
+            runner_mod.check_service_path(path)
+        except RunnerError as exc:
+            raise ValidationError(str(exc)) from None
+        book.read()  # a list that cannot be read refuses the whole change
+        runner_mod.write_service_env(path)
+    return book.update(
+        lambda old: replace(old, settings=replace(old.settings, **changes))
+    ).settings
+
+
+def _repo_settings(repo: Repo) -> dict:
+    """Never a variable's value: they are secrets."""
+    return {
+        "tester": repo.tester,
+        "probe": repo.probe,
+        "terminal": repo.terminal,
+        "voice": repo.voice,
+        "network": _shown_network(repo.network),
+        "env_names": sorted(repo.env),
+    }
+
+
+def _check_variables(values: dict[str, str]) -> None:
+    """ValidationError naming a variable no server could start with. A line
+    break is fine: `serve --managed` sets them itself, no unit file does."""
+    for name, value in values.items():
+        if not KEY_RE.match(name):
+            raise ValidationError(
+                f"{name!r} is not a variable name: use letters, digits and _, "
+                "not starting with a digit"
+            )
+        if name in _NOT_FOR_REPOS:
+            raise ValidationError(
+                f"{name} cannot be set for a repo: it would hide the repo from the repo manager"
+            )
+        if "\0" in value:
+            raise ValidationError(f"the value of {name} holds a NUL character")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValidationError(f"the value of {name} is not valid text") from None
+
+
+def _save_repo_settings(book: RepoBook, slug: str, body: RepoSettingsBody) -> Repo:
+    changes = body.given()
+    if body.network is not None:
+        changes["network"] = body.network.checked()
+    added, removed = changes.pop("env_set", {}), changes.pop("env_remove", [])
+    _check_variables(added)
+
+    def change(repo: Repo) -> Repo:
+        kept = {k: v for k, v in repo.env.items() if k not in removed}
+        return replace(repo, env={**kept, **added}, **changes)
+
+    def save(old: repobook.Book) -> repobook.Book:
+        _listed(old, slug)
+        return replace(
+            old, repos=tuple(change(r) if r.slug == slug else r for r in old.repos))
+
+    return _listed(book.update(save), slug)
+
+
+def _listed(book: repobook.Book, slug: str) -> Repo:
+    for repo in book.repos:
+        if repo.slug == slug:
+            return repo
+    raise NotFound(f"no repo {slug!r} in the list")
+
+
 def _is_folder(entry: os.DirEntry) -> bool:
     try:
         # A name or target that is not valid text cannot be sent, nor sent back.
@@ -434,7 +595,6 @@ def create_manager_app(
     if keyring is not None:
         app.add_middleware(remoteauth.RemoteAuthMiddleware, keyring=keyring, devices=gate)
     app.add_middleware(_NosniffMiddleware)
-    app.state.on_restart = on_restart
 
     if gate is not None:
         gate.set_on_waiting(lambda _device: alert("device"))
@@ -443,6 +603,16 @@ def create_manager_app(
     )
 
     _answer_errors(app, invalid=422)
+
+    @app.exception_handler(RequestValidationError)
+    async def _malformed(_: Request, exc: RequestValidationError):
+        # Not FastAPI's own answer: it repeats the input, and that may be a
+        # password or the value of a repo's variable.
+        said = [
+            f"{'.'.join(str(part) for part in error['loc'][1:]) or 'the request'}: {error['msg']}"
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": "; ".join(said)})
 
     @app.exception_handler(repobook.Corrupt)
     async def _corrupt(_: Request, exc: repobook.Corrupt):
@@ -518,6 +688,27 @@ def create_manager_app(
     def remove_repo(slug: str, confirm: bool = False):
         repos.remove(slug, confirm)
         return Response(status_code=204)
+
+    @app.get("/api/settings", dependencies=gated)
+    def get_settings():
+        return _machine_settings(book.read().settings)
+
+    @app.put("/api/settings", dependencies=gated)
+    def put_settings(body: MachineSettingsBody):
+        return _machine_settings(_save_machine_settings(book, body))
+
+    @app.get("/api/repos/{slug}/settings", dependencies=gated)
+    def get_repo_settings(slug: str):
+        return _repo_settings(_listed(book.read(), slug))
+
+    @app.put("/api/repos/{slug}/settings", dependencies=gated)
+    def put_repo_settings(slug: str, body: RepoSettingsBody):
+        return _repo_settings(_save_repo_settings(book, slug, body))
+
+    @app.post("/api/restart", status_code=202, dependencies=gated)
+    def restart_manager(after: BackgroundTasks):
+        after.add_task(on_restart)  # once this answer is out
+        return {"ok": True}
 
     @app.get("/api/phone-link/all", dependencies=gated)
     def get_phone_link_all(request: Request, host: str | None = None):

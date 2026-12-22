@@ -156,7 +156,8 @@ def test_restart_hint_printed_not_run(tdir):
     set_up(tdir)
     f = Fake()
     assert f.go() == 0
-    assert "systemctl --user restart 'eyeball@*'" in "\n".join(f.said)
+    assert f.said[-1] == "Restart your repos from the manager page, or restart `eyeball serve`."
+    assert "systemctl --user restart" not in "\n".join(f.said)
     assert all(c[0] == "transcribe" for c in f.ran + f.captured)
 
 

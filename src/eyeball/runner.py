@@ -1,4 +1,5 @@
-"""Starting and stopping the listed repos, each as `eyeball serve --managed <slug>`.
+"""Starting and stopping the listed repos, each as `eyeball serve --managed <slug>`,
+and the repo manager itself.
 
 Two ways, one interface: a systemd user template, or a detached process where
 user systemd is missing. Both give the server the variables in `service.env`,
@@ -44,11 +45,12 @@ _MESSAGE_MAX = 500
 
 _LINGER = 'loginctl enable-linger "$USER"'
 _TEMPLATE_NAME = "eyeball-repo@.service"
+MANAGER_UNIT = "eyeball-manager.service"
 _MARKER = "# Written by Eyeball, which replaces any change made here."
-_TEMPLATE = """\
+_UNIT = """\
 {marker}
 [Unit]
-Description=Eyeball dashboard for %i
+Description={description}
 After=network-online.target
 StartLimitIntervalSec=0
 
@@ -56,9 +58,8 @@ StartLimitIntervalSec=0
 WorkingDirectory=%h
 Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=-{env_file}
-ExecStart={exe} serve --managed %i
-KillMode=process
-TimeoutStopSec=45
+ExecStart={command}
+{extra}TimeoutStopSec=45
 Restart=on-failure
 RestartSec=15
 
@@ -234,9 +235,8 @@ def read_service_env() -> dict[str, str]:
     return {name: value for name, value, _, _ in found if KEY_RE.match(name)}
 
 
-@_plain_errors()
-def write_service_env(path_value: str) -> Path:
-    """Set PATH in `service.env` and keep every other line."""
+def check_service_path(path_value: str) -> None:
+    """RunnerError, without the value, for a PATH `service.env` cannot hold."""
     if "\0" in path_value:
         raise RunnerError("PATH cannot hold a NUL character")
     if "\n" in path_value or "\r" in path_value:
@@ -245,6 +245,12 @@ def write_service_env(path_value: str) -> Path:
         path_value.encode("utf-8")
     except UnicodeEncodeError:
         raise RunnerError("PATH holds a name that is not valid text") from None
+
+
+@_plain_errors()
+def write_service_env(path_value: str) -> Path:
+    """Set PATH in `service.env` and keep every other line."""
+    check_service_path(path_value)
     line = 'PATH="' + re.sub(r'(["\\`$])', r"\\\1", path_value) + '"\n'
     path = _service_env()
     _private_dir(path.parent)
@@ -303,10 +309,8 @@ def _failure(done: subprocess.CompletedProcess, what: str) -> str:
     return message or f"`{what}` failed with exit code {done.returncode}"
 
 
-class SystemdRunner(Runner):
-    """Each repo an instance of the user unit `eyeball-repo@.service`."""
-
-    boot_supported = True
+class _Systemd:
+    """The user's systemd, and writing unit files for it."""
 
     def __init__(self, run=subprocess.run, unit_dir: Path | None = None, exe: str | None = None):
         self._run = run
@@ -334,48 +338,80 @@ class SystemdRunner(Runner):
     def _systemctl(self, *words: str, timeout: float = _CHANGE) -> str:
         return self._ask("systemctl", "--user", *words, timeout=timeout)
 
-    @staticmethod
-    def _unit(slug: str) -> str:
-        _check(slug)
-        return f"eyeball-repo@{slug}.service"
+    # -- unit files ----------------------------------------------------------
 
-    @_plain_errors()
-    def install_template(self) -> bool:
-        """Write the unit template if it is missing or different; whether it did."""
-        path = self._unit_dir / _TEMPLATE_NAME
-        text = _TEMPLATE.format(
-            marker=_MARKER,
-            env_file=_env_file_path(str(_service_env())),
-            exe=_exec_path(_command(self._exe)),
-        )
-        # There from before a write until systemd has read it, so that a reload
-        # that failed, or never ran, is done by the next call.
+    @contextmanager
+    def _unit_files(self) -> Iterator[Path]:
+        """Held while unit files change and until systemd has read them: the
+        next caller may start the unit at once.
+
+        Yields the marker to write before a change. It stays until systemd has
+        reloaded, so that a reload that failed, or never ran, is done by the
+        next call."""
         pending = config_dir() / "unit-reload-pending"
         _private_dir(pending.parent)
-        # Held through the reload: the next caller may start the unit at once.
         with _file_lock(pending):
-            try:
-                before = path.read_bytes().decode("utf-8", "replace")
-            except FileNotFoundError:
-                before = None
-            changed = before != text
-            if changed:
-                ours = before is not None and before.split("\n", 1)[0] == _MARKER
-                if path.is_symlink() or (before is not None and not ours):
-                    raise RunnerError(f"{path} was not written by Eyeball; move it away first")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                _replace(pending, "")
-                _replace(path, text)
+            yield pending
             if pending.exists():
                 self._systemctl("daemon-reload")
                 pending.unlink(missing_ok=True)
+
+    @staticmethod
+    def _unit_text(path: Path) -> str | None:
+        try:
+            return path.read_bytes().decode("utf-8", "replace")
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def _need_own(path: Path, text: str | None) -> None:
+        """RunnerError if somebody else put the unit file, holding `text`, there."""
+        if path.is_symlink() or (text is not None and text.split("\n", 1)[0] != _MARKER):
+            raise RunnerError(f"{path} was not written by Eyeball; move it away first")
+
+    @_plain_errors()
+    def _write_unit(self, name: str, description: str, arguments: str, extra: str = "") -> bool:
+        """Write a unit that runs `eyeball <arguments>`, if it is missing or
+        different; whether it did."""
+        path = self._unit_dir / name
+        text = _UNIT.format(
+            marker=_MARKER,
+            description=description,
+            env_file=_env_file_path(str(_service_env())),
+            command=f"{_exec_path(_command(self._exe))} {arguments}",
+            extra=extra,
+        )
+        with self._unit_files() as pending:
+            before = self._unit_text(path)
+            changed = before != text
+            if changed:
+                self._need_own(path, before)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _replace(pending, "")
+                _replace(path, text)
         return changed
 
-    def start(self, slug: str) -> None:
-        unit = self._unit(slug)
-        self.install_template()
-        self._forget_failures(unit)
-        self._systemctl("start", unit)
+    @_plain_errors()
+    def _remove_unit(self, name: str) -> bool:
+        """Stop and disable a unit of ours and delete its file; False if there
+        is none."""
+        path = self._unit_dir / name
+        with self._unit_files() as pending:
+            text = self._unit_text(path)
+            self._need_own(path, text)
+            found = text is not None
+            if found:
+                self._systemctl("disable", "--now", name)
+                _replace(pending, "")
+                path.unlink()
+        return found
+
+    # -- units ---------------------------------------------------------------
+
+    def _main_pid(self, unit: str) -> int | None:
+        shown = self._systemctl("show", "-p", "MainPID", unit, timeout=_QUERY)
+        value = shown.strip().removeprefix("MainPID=")
+        return int(value) if value.isdecimal() and value != "0" else None
 
     def _forget_failures(self, unit: str) -> None:
         """Clear the "failed" state and the count of restarts `state` reads."""
@@ -383,6 +419,46 @@ class SystemdRunner(Runner):
             self._systemctl("reset-failed", unit, timeout=_QUERY)
         except RunnerError:
             pass  # nothing had failed; if systemd is unwell, what follows says so
+
+    def _linger(self) -> bool:
+        """Have the user's services start without a login; False if refused."""
+        try:
+            shown = self._ask("loginctl", "show-user", str(os.getuid()), "-p", "Linger")
+            if shown.strip() == "Linger=yes":
+                return True
+        except RunnerError:
+            pass  # it does not know a user who is not logged in
+        try:
+            # Nobody is at a terminal to answer a password prompt.
+            self._ask("loginctl", "--no-ask-password", "enable-linger")
+        except RunnerError:
+            return False
+        return True
+
+
+class SystemdRunner(_Systemd, Runner):
+    """Each repo an instance of the user unit `eyeball-repo@.service`."""
+
+    boot_supported = True
+
+    @staticmethod
+    def _unit(slug: str) -> str:
+        _check(slug)
+        return f"eyeball-repo@{slug}.service"
+
+    def install_template(self) -> bool:
+        """Write the unit template if it is missing or different; whether it did."""
+        # A terminal session outlives its server's restart.
+        return self._write_unit(
+            _TEMPLATE_NAME, "Eyeball dashboard for %i", "serve --managed %i",
+            extra="KillMode=process\n",
+        )
+
+    def start(self, slug: str) -> None:
+        unit = self._unit(slug)
+        self.install_template()
+        self._forget_failures(unit)
+        self._systemctl("start", unit)
 
     def stop(self, slug: str) -> None:
         self._systemctl("stop", self._unit(slug))
@@ -405,21 +481,6 @@ class SystemdRunner(Runner):
         self._systemctl("enable", unit)
         return None if self._linger() else _LINGER
 
-    def _linger(self) -> bool:
-        """Have the user's services start without a login; False if refused."""
-        try:
-            shown = self._ask("loginctl", "show-user", str(os.getuid()), "-p", "Linger")
-            if shown.strip() == "Linger=yes":
-                return True
-        except RunnerError:
-            pass  # it does not know a user who is not logged in
-        try:
-            # Nobody is at a terminal to answer a password prompt.
-            self._ask("loginctl", "--no-ask-password", "enable-linger")
-        except RunnerError:
-            return False
-        return True
-
     def state(self, slug: str) -> str:
         shown = self._systemctl(
             "show", "-p", "ActiveState", "-p", "SubState", "-p", "NRestarts",
@@ -437,9 +498,7 @@ class SystemdRunner(Runner):
         return active if active in ("active", "failed") else "inactive"
 
     def pid(self, slug: str) -> int | None:
-        shown = self._systemctl("show", "-p", "MainPID", self._unit(slug), timeout=_QUERY)
-        value = shown.strip().removeprefix("MainPID=")
-        return int(value) if value.isdecimal() and value != "0" else None
+        return self._main_pid(self._unit(slug))
 
     def log_tail(self, slug: str, lines: int = 20) -> list[str]:
         unit = self._unit(slug)
@@ -450,6 +509,41 @@ class SystemdRunner(Runner):
         )
         found = shown.removesuffix("\n").split("\n")
         return [] if found in ([""], ["-- No entries --"]) else found
+
+
+class SystemdManager(_Systemd):
+    """The repo manager as a user unit of its own, started with the machine."""
+
+    def install(self) -> bool:
+        """Write the unit file if it is missing or different; whether it did."""
+        return self._write_unit(MANAGER_UNIT, "Eyeball manager", "manager")
+
+    def start(self, again: bool) -> str | None:
+        """Start it, now and at boot, or with `again` restart it; as `set_boot`,
+        a command the user must run, or None."""
+        self._forget_failures(MANAGER_UNIT)
+        self._systemctl("enable", MANAGER_UNIT)
+        self._systemctl("restart" if again else "start", MANAGER_UNIT)
+        return None if self._linger() else _LINGER
+
+    def request_restart(self) -> None:
+        """Ask for a restart without waiting: the caller is what it ends."""
+        self._systemctl("restart", "--no-block", MANAGER_UNIT, timeout=_QUERY)
+
+    def uninstall(self) -> bool:
+        """Stop it for good and delete its unit file; False if there is none."""
+        return self._remove_unit(MANAGER_UNIT)
+
+    def installed(self) -> bool:
+        """Whether our unit file is there; RunnerError if somebody else's is."""
+        with _plain_errors():
+            path = self._unit_dir / MANAGER_UNIT
+            text = self._unit_text(path)
+            self._need_own(path, text)
+            return text is not None
+
+    def pid(self) -> int | None:
+        return self._main_pid(MANAGER_UNIT)
 
 
 # -- detached --------------------------------------------------------------
@@ -542,6 +636,11 @@ class DetachedRunner(Runner):
     """Each repo a process of its own that outlives whoever started it."""
 
     boot_supported = False
+    _check = staticmethod(_check)
+
+    @staticmethod
+    def _arguments(slug: str) -> list[str]:
+        return ["serve", "--managed", slug]
 
     def __init__(self, exe: str | None = None, log_dir: Path | None = None):
         self._exe = exe
@@ -552,9 +651,8 @@ class DetachedRunner(Runner):
 
     # -- the record of what was started --------------------------------------
 
-    @staticmethod
-    def _path(slug: str) -> Path:
-        _check(slug)
+    def _path(self, slug: str) -> Path:
+        self._check(slug)
         return config_dir() / f"detached-{slug}.json"
 
     @contextmanager
@@ -591,7 +689,7 @@ class DetachedRunner(Runner):
 
     @_plain_errors()
     def start(self, slug: str) -> None:
-        _check(slug)
+        self._check(slug)
         exe = _command(self._exe)
         env = {**os.environ, "PYTHONUNBUFFERED": "1", **read_service_env()}
         with self._lock(slug):
@@ -602,7 +700,7 @@ class DetachedRunner(Runner):
                 self._forget(slug, old)
             with self._open_log(slug) as log:
                 child = subprocess.Popen(
-                    [exe, "serve", "--managed", slug],
+                    [exe, *self._arguments(slug)],
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     cwd=Path.home(), env=env, start_new_session=True,
                 )
@@ -645,7 +743,7 @@ class DetachedRunner(Runner):
         self.start(slug)
 
     def set_boot(self, slug: str, on: bool) -> str | None:
-        _check(slug)
+        self._check(slug)
         raise RunnerError("starting with the machine needs systemd, which is not available here")
 
     @_plain_errors()
@@ -681,7 +779,7 @@ class DetachedRunner(Runner):
     # -- the log -------------------------------------------------------------
 
     def _log_path(self, slug: str) -> Path:
-        _check(slug)
+        self._check(slug)
         return self._log_dir / f"{slug}.log"
 
     def _open_log(self, slug: str) -> BinaryIO:
@@ -710,6 +808,24 @@ class DetachedRunner(Runner):
         if not data:
             return []
         return data.decode("utf-8", "replace").removesuffix("\n").split("\n")[-lines:]
+
+
+class DetachedManager(DetachedRunner):
+    """The repo manager as such a process, under the one name there is."""
+
+    NAME = "_manager"  # no repo's: a slug starts with a letter or digit
+
+    @staticmethod
+    def _check(name: str) -> None:
+        if name != DetachedManager.NAME:
+            raise RunnerError(f"{name!r} is not the repo manager")
+
+    @staticmethod
+    def _arguments(name: str) -> list[str]:
+        return ["manager"]
+
+    def log_path(self) -> Path:
+        return self._log_path(self.NAME)
 
 
 def detect(run=subprocess.run, booted: Path = Path("/run/systemd/system")) -> Runner:

@@ -13,13 +13,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from eyeball import access, config, hostservers, push, store, termlock
+from eyeball import access, config, hostservers, push, runner, store, termlock
 from eyeball import manager_app as manager_mod
 from eyeball.machine import Machine
 from eyeball.machinegate import MachineGate
 from eyeball.manager_app import create_manager_app
 from eyeball.remoteauth import Keyring
-from eyeball.repobook import RepoBook
+from eyeball.repobook import Network, RepoBook
 from manager_fakes import FakeRunner, Server, free_port, set_up
 
 HOST = "localhost:7307"
@@ -29,7 +29,7 @@ PHONE_A, PHONE_B = "ExponentPushToken[aaa]", "ExponentPushToken[bbb]"
 
 
 class Manager:
-    def __init__(self, home: Path, remote: bool = True, **kw):
+    def __init__(self, home: Path, remote: bool = True, on_restart=lambda: None, **kw):
         self.home = home
         self.machine = Machine()
         self.book = RepoBook(home=home)
@@ -42,7 +42,7 @@ class Manager:
         self.app = create_manager_app(
             self.machine, self.book, self.runner, keyring=keyring, gate=self.gate,
             lock=self.lock, bind_host="0.0.0.0" if remote else "127.0.0.1",
-            allowed_hosts=[], on_restart=lambda: None, home=home, **kw)
+            allowed_hosts=[], on_restart=on_restart, home=home, **kw)
         self.local = self.client(("127.0.0.1", 1))
         self.remote = self.client(("10.0.0.9", 1))
 
@@ -109,6 +109,11 @@ GATED = [
     ("POST", "/api/repos/x/restart", {"confirm": True}),
     ("PUT", "/api/repos/x/boot", {"on": True}),
     ("DELETE", "/api/repos/x?confirm=true", None),
+    ("GET", "/api/settings", None),
+    ("PUT", "/api/settings", {"terminal": True}),
+    ("GET", "/api/repos/x/settings", None),
+    ("PUT", "/api/repos/x/settings", {"tester": True}),
+    ("POST", "/api/restart", None),
     ("POST", "/api/devices/x/allow", {"name": "New"}),
     ("POST", "/api/devices/x/clear-lockout", None),
     ("POST", "/api/tokens/owner/rotate", None),
@@ -1046,3 +1051,166 @@ def test_the_start_page_is_the_managers(home, monkeypatch, tmp_path):
     m = Manager(home)
     assert m.local.get("/").text == "the manager"
     assert m.remote.get("/").status_code == 303
+
+
+# -- settings --------------------------------------------------------------
+
+SECRET = "s3cret-value"
+OPEN = {"host": "0.0.0.0", "allowed_hosts": ["my-box.example.ts.net"],
+        "tls_cert": None, "tls_key": None}
+CLOSED = {"host": "127.0.0.1", "allowed_hosts": [], "tls_cert": None, "tls_key": None}
+
+
+def test_machine_settings_are_saved_one_by_one(m):
+    assert m.local.get("/api/settings").json() == {
+        "network": CLOSED, "terminal": False, "voice": False, "service_path": None,
+        "voice_service": "not_set_up"}
+    r = m.local.put("/api/settings", json={"network": OPEN, "service_path": "/my/bin:/usr/bin"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["network"], r.json()["service_path"]) == (OPEN, "/my/bin:/usr/bin")
+    assert runner.read_service_env() == {"PATH": "/my/bin:/usr/bin"}
+    m.local.put("/api/settings", json={"terminal": True})
+    assert m.local.get("/api/settings").json() == {**r.json(), "terminal": True}
+    assert m.book.read().settings.network == Network("0.0.0.0", ("my-box.example.ts.net",))
+
+
+@pytest.mark.parametrize("body,says", [
+    ({"network": {"host": "192.0.2.7"}}, "192.0.2.7"),
+    ({"network": {"host": "0.0.0.0", "tls_cert": "/nowhere.crt"}}, "both"),
+    ({"network": {"host": "0.0.0.0", "tls_certificate": "/x.crt"}}, "tls_certificate"),
+    ({"network": {}}, "host"),
+    ({"network": None}, "network"),
+    ({"terminal": "yes"}, "terminal"),
+    ({"terminal": None}, "terminal"),
+    ({"voice_service": "ready"}, "voice_service"),
+    ({"service_path": "/a\n/b"}, "line break"),
+    ({"service_path": " "}, "empty"),
+])
+def test_a_refused_setting_changes_nothing(m, body, says):
+    r = m.local.put("/api/settings", json={"voice": True, "service_path": "/x", **body})
+    assert r.status_code == 422 and says in r.json()["detail"], r.text
+    assert not m.book.path.exists() and runner.read_service_env() == {}
+
+
+def test_a_damaged_service_env_does_not_lock_the_settings(m):
+    m.book.dir.joinpath("service.env").write_bytes(b"\xff\0")
+    assert m.local.get("/api/settings").json()["service_path"] is None
+    assert m.local.put("/api/settings", json={"terminal": True}).status_code == 200
+    r = m.local.put("/api/settings", json={"service_path": "/x"})
+    assert r.status_code == 502 and "service.env" in r.json()["detail"]
+
+
+def test_repo_settings_are_saved_and_can_follow_the_machine_again(m):
+    _, slug = m.repo()
+    url = f"/api/repos/{slug}/settings"
+    assert m.local.get(url).json() == {
+        "tester": False, "probe": False, "terminal": None, "voice": None,
+        "network": None, "env_names": []}
+    changes = {"tester": True, "probe": True, "terminal": False, "voice": True, "network": OPEN}
+    r = m.local.put(url, json=changes)
+    assert r.status_code == 200 and r.json() == {**changes, "env_names": []}
+    r = m.local.put(url, json={"network": None, "terminal": None})
+    assert r.json() == {**changes, "network": None, "terminal": None, "env_names": []}
+    assert m.book.read().repos[0].network is None
+    r = m.local.put(url, json={"tester": False, "network": {"host": "192.0.2.7"}})
+    assert r.status_code == 422 and "192.0.2.7" in r.json()["detail"]
+    assert m.book.read().repos[0].tester is True
+    assert m.local.put("/api/repos/none/settings", json={"tester": True}).status_code == 404
+
+
+def test_env_values_are_never_returned(m, caplog):
+    _, slug = m.repo()
+    url = f"/api/repos/{slug}/settings"
+    said = [m.local.put(url, json={"env_set": {"API_KEY": SECRET, "PEM": f"{SECRET}\nb\n"}})]
+    assert said[0].json()["env_names"] == ["API_KEY", "PEM"]
+    said += [m.local.get(url), m.local.get("/api/repos")]
+    for bad in (
+        {"env_set": {"HOME": SECRET}}, {"env_set": {"XDG_CONFIG_HOME": SECRET}},
+        {"env_set": {"1X": SECRET}}, {"env_set": {"A=B": SECRET}}, {"env_set": {"": SECRET}},
+        {"env_set": {"A": f"{SECRET}\0"}}, {"env_set": {"A": [SECRET]}},
+        {"env_set": SECRET}, {"env_set": [SECRET]}, {"env_set": {"A": SECRET}, "tester": SECRET},
+        {"env_set": {"A": SECRET}, "network": {"host": "192.0.2.7"}},
+    ):
+        said.append(m.local.put(url, json=bad))
+        assert said[-1].status_code == 422, bad
+    broken = '{"env_set": {"A": "%s", "B": }}' % SECRET
+    said.append(m.local.put(url, content=broken, headers={"content-type": "application/json"}))
+    surrogate = '{"env_set": {"A": "%s\\ud800"}}' % SECRET
+    said.append(m.local.put(url, content=surrogate, headers={"content-type": "application/json"}))
+    assert [r.status_code for r in said[-2:]] == [422, 422]
+    assert all(SECRET not in r.text for r in said) and SECRET not in caplog.text
+    assert "XDG_CONFIG_HOME" in said[4].json()["detail"]
+    assert m.book.read().repos[0].env == {"API_KEY": SECRET, "PEM": f"{SECRET}\nb\n"}
+    m.local.put(url, json={"env_set": {"B": "2"}, "env_remove": ["PEM", "NONE"]})
+    assert m.book.read().repos[0].env == {"API_KEY": SECRET, "B": "2"}
+
+
+def test_a_wrong_unlock_body_does_not_repeat_the_password(m):
+    m.lock.password.set(PASSWORD)
+    r = m.remote.post("/api/terminal/unlock", json={"password": [PASSWORD]}, headers=_phone(m))
+    assert r.status_code == 422 and PASSWORD not in r.text
+
+
+@pytest.mark.parametrize("body,manager_too", [
+    ({"network": OPEN}, True), ({"terminal": True}, False), ({"service_path": "/new"}, False)])
+def test_saving_a_setting_marks_restart_needed_and_restarts_nothing(home, body, manager_too):
+    restarts = []
+    m = Manager(home, on_restart=lambda: restarts.append(1))
+    folder, slug = m.repo()
+    hostservers.register("my-app", 9400, path=str(folder), slug=slug,
+                         settings=m.book.fingerprint(slug))
+    hostservers.register_manager(7307, "1", m.book.fingerprint(None), remote=True)
+
+    def needed():
+        shown = m.local.get("/api/repos").json()
+        return shown["machine"]["restart_needed"], shown["repos"][0]["restart_needed"]
+
+    assert needed() == (False, False)
+    assert m.local.put("/api/settings", json=body).status_code == 200
+    assert needed() == (manager_too, True)
+    assert restarts == [] and m.runner.calls == []
+
+
+def test_a_repo_with_its_own_path_does_not_follow_the_machines(m):
+    _, slug = m.repo()
+    m.local.put(f"/api/repos/{slug}/settings", json={"env_set": {"PATH": "/own"}})
+    before = m.book.fingerprint(slug)
+    m.local.put("/api/settings", json={"service_path": "/new"})
+    assert m.book.fingerprint(slug) == before
+
+
+def test_restart_answers_before_it_happens(home):
+    order = []
+    m = Manager(home, on_restart=lambda: order.append("restart"))
+    async def watched(scope, receive, send):
+        async def sent(message):
+            order.append(message["type"])
+            await send(message)
+        await m.app(scope, receive, sent)
+
+    client = TestClient(watched, base_url=f"http://{HOST}", headers=DASHBOARD,
+                        client=("127.0.0.1", 1))
+    r = client.post("/api/restart")
+    assert (r.status_code, r.json()) == (202, {"ok": True})
+    assert order[-1] == "restart" and "http.response.body" in order
+
+
+@pytest.mark.parametrize("content,status", [
+    (None, "not_set_up"),
+    ('{"token": "tok-secret"}', "ready"),
+    ('{"token": "tok-secret", "url": "ftp://tok-secret"}', "invalid"),
+    ('{"token": ["tok-secret"]}', "invalid"),
+    ('{"token": "tok-secret"', "invalid"),
+    ('{"token_file": "/nowhere/tok-secret"}', "invalid"),
+])
+def test_voice_service_status_never_carries_the_token(m, content, status):
+    if content is not None:
+        (termlock.config_dir() / "transcribe.json").write_text(content)
+    r = m.local.get("/api/settings")
+    assert r.json()["voice_service"] == status and "tok-secret" not in r.text
+
+
+def test_voice_can_be_turned_on_before_transcribe_is_set_up(m):
+    r = m.local.put("/api/settings", json={"voice": True})
+    assert (r.status_code, r.json()["voice"], r.json()["voice_service"]) == (
+        200, True, "not_set_up")

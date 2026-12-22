@@ -131,7 +131,6 @@ def run_voice_setup(
             "`systemctl --user enable --now transcribe`; the settings are saved."
         )
     say(
-        "Restart eyeball servers to pick this up, for example "
-        "`systemctl --user restart 'eyeball@*'` if they run as units."
+        "Restart your repos from the manager page, or restart `eyeball serve`."
     )
     return 0
