@@ -13,6 +13,8 @@ interface Props {
   /** For the repo manager: a rotation there is for every repo, and the new
    * token is shown only by what hands it out. */
   machineWide?: boolean
+  /** What is said above the panel, which moves as that comes and goes. */
+  above?: string | null
 }
 
 const KINDS: TokenKind[] = ['owner', 'tester', 'probe']
@@ -25,14 +27,14 @@ type Rotation =
  * the entry its own id changes when the same device adds another. */
 const standsFor = (device: Device, id: string) => device.id === id || !!device.ids?.includes(id)
 
-export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide = false }: Props) {
+export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide = false, above }: Props) {
   const [rotation, setRotation] = useState<Rotation | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [asked, setAsked] = useState<string | null>(null)
   const forgetting = asked === null ? undefined : list.devices.find(d => standsFor(d, asked))
   // A row more or less moves the buttons below the table, too.
-  const settled = useSettled([rotation?.step, forgetting && asked, ...list.devices.map(d => d.id)].join())
+  const settled = useSettled([above, rotation?.step, forgetting && asked, ...list.devices.map(d => d.id)].join())
 
   // Its device has gone: the question must not come back with it.
   const gone = asked !== null && !forgetting

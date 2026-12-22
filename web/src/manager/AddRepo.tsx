@@ -23,20 +23,23 @@ export function AddRepo({ repos, onChanged, onClose }: Props) {
   const action = useAction(onChanged)
   const { sending } = action
   const [added, setAdded] = useState<Added | null>(null)
+  const [byHand, setByHand] = useState(false)
 
   return (
     // Not closed while a request is on its way: its answer may hold a warning.
-    <Dialog title="Add repo" busy={sending} step={added} onClose={onClose}>
+    <Dialog title="Add repo" busy={sending} unsaved={byHand && added === null} step={added} onClose={onClose}>
       {added === null
-        ? <ChooseFolder action={action} onAdded={setAdded} />
+        ? <ChooseFolder action={action} onAdded={setAdded} onByHand={setByHand} />
         : <AfterAdding added={added} repo={repos.find(r => r.slug === added.slug)} action={action} />}
     </Dialog>
   )
 }
 
-function ChooseFolder({ action, onAdded }: {
+function ChooseFolder({ action, onAdded, onByHand }: {
   action: Action
   onAdded: (added: Added) => void
+  /** Whether the path was typed, and not put there by the browser. */
+  onByHand: (byHand: boolean) => void
 }) {
   const [typed, setTyped] = useState('')
   const [listing, setListing] = useState<Folders | null>(null)
@@ -86,9 +89,15 @@ function ChooseFolder({ action, onAdded }: {
     if (!settled()) return
     picked.current = path
     setTyped(path)
+    onByHand(false)
     browse(path)
     // The button pressed is about to go.
     list.current?.focus()
+  }
+
+  function type(text: string) {
+    setTyped(text)
+    onByHand(text.trim() !== '' && text !== picked.current)
   }
 
   function add() {
@@ -102,7 +111,7 @@ function ChooseFolder({ action, onAdded }: {
       <form className="add-form" onSubmit={event => { event.preventDefault(); add() }}>
         <label className="add-path">
           Folder
-          <input value={typed} onChange={event => setTyped(event.target.value)} placeholder="~/code/my-app"
+          <input value={typed} onChange={event => type(event.target.value)} placeholder="~/code/my-app"
             autoCapitalize="none" autoComplete="off" autoCorrect="off" spellCheck={false} />
         </label>
         <button type="submit" className="button" disabled={pending || gated || typed.trim() === ''}>

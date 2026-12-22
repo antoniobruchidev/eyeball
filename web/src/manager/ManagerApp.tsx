@@ -6,7 +6,7 @@ import { waiting } from '../lib/devices'
 import { lock, onceHidden } from '../lib/terminalLock'
 import { DevicesDialog, LinkDialog, PhoneDialog } from './AccessDialogs'
 import { AddRepo } from './AddRepo'
-import { AccessError, fetchDevices, fetchRepos, NoAnswerError } from './api'
+import { AccessError, fetchDevices, fetchRepos, NoAnswerError, NoDevicesError } from './api'
 import { MachineSettings } from './MachineSettings'
 import { RepoRow } from './RepoRow'
 import { RestartManager } from './RestartManager'
@@ -35,8 +35,12 @@ type Opened = 'devices' | 'settings' | 'phone' | 'link' | 'add'
 export function ManagerApp() {
   const { value: list, problem, refresh } = usePolled(fetchRepos)
   // The manager has no stream of changes to follow, so these are polled too.
-  const { value: devices, problem: devicesProblem, refresh: refreshDevices }
-    = usePolled(fetchDevices, list?.machine.remote ?? false)
+  // The list says whether there are any devices. If it cannot be had, they are
+  // asked for anyway: one may be waiting to be let in.
+  const { value: devices, problem: devicesFailure, refresh: refreshDevices }
+    = usePolled(fetchDevices, list ? list.machine.remote : problem !== null)
+  const alone = list ? !list.machine.remote : devicesFailure instanceof NoDevicesError
+  const devicesProblem = alone ? null : devicesFailure
   const [opened, setOpened] = useState<Opened | null>(null)
   // Which manager was told to restart and when, until another one answers.
   const [restarting, setRestarting] = useState<{ instance: string; at: number } | null>(null)
@@ -79,7 +83,8 @@ export function ManagerApp() {
   const unheard = problem instanceof NoAnswerError || problem instanceof AccessError
   const restartButton = <RestartManager onChanged={refresh} onSent={restartSent} />
   const about = {
-    alone: machine?.remote === false, networkError: machine?.network_error ?? null, onSettings: () => setOpened('settings'), onClose: close,
+    alone, networkError: machine?.network_error ?? null,
+    onSettings: () => setOpened('settings'), onClose: close,
   }
 
   return (

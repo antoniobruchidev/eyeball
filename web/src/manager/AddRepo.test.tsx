@@ -143,6 +143,38 @@ describe('AddRepo', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   })
 
+  it('neither Escape nor a click beside it drops a path typed by hand', async () => {
+    const { onClose } = show()
+    const code = await screen.findByRole('button', { name: 'code' })
+    const leave = () => {
+      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.click(document.querySelector('.modal-backdrop')!)
+    }
+    type('/home/me/co')
+    leave()
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    // One picked in the browser is found again with a click.
+    letSettle()
+    fireEvent.click(code)
+    leave()
+    expect(onClose).toHaveBeenCalledTimes(3)
+    type('')
+    leave()
+    expect(onClose).toHaveBeenCalledTimes(5)
+  })
+
+  it('once it is added, Escape closes again', async () => {
+    const { onClose } = show({ 'POST /api/repos': () => answer(201, { slug: 'my-app', warnings: [] }) })
+    await screen.findByRole('button', { name: 'code' })
+    type('/home/me/code/my-app')
+    fireEvent.click(add())
+    await screen.findByText(/is in the list/)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
   it('a double click on a folder does not open the first one inside it', async () => {
     const { calls } = show()
     const code = await screen.findByRole('button', { name: 'code' })

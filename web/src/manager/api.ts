@@ -26,6 +26,9 @@ export class TooLongError extends Error {
  * shows what to do about it: the login form, or the wait for the owner. */
 export class AccessError extends Error {}
 
+/** Other devices do not reach this manager, so it has none to list. */
+export class NoDevicesError extends Error {}
+
 /** Stopping would end this many terminal sessions; null: nobody could count
  * them. Sending the same again with `confirm` goes ahead. */
 export class SessionsError extends Error {
@@ -93,7 +96,11 @@ export function fetchRepos(signal?: AbortSignal) {
 }
 
 /** The owner's devices; only for a manager that other devices reach. */
-export const fetchDevices = (signal?: AbortSignal) => gatedJson<DeviceList>(send('/api/devices', { signal }))
+export async function fetchDevices(signal?: AbortSignal) {
+  const response = await send('/api/devices', { signal })
+  if (response.status === 404) throw new NoDevicesError('This manager has no list of devices.')
+  return gatedJson<DeviceList>(Promise.resolve(response))
+}
 
 /** What pairs a phone with every repo. Holds tokens: not to be kept. */
 export const fetchPhoneLinks = () => gatedJson<PairAllInfo>(send('/api/phone-link/all'))

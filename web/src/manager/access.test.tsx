@@ -117,6 +117,53 @@ describe('devices', () => {
     expect(said).toContain('the database is damaged')
   })
 
+  describe('with a list that fails from the start', () => {
+    const damaged = () => answer(409, { detail: 'manager.json is damaged' })
+
+    it('a waiting device is still let in', async () => {
+      const calls = await open({
+        'GET /api/repos': damaged,
+        'GET /api/devices': () => answer(200, devices(aDevice({ name: 'Laptop', state: 'pending' }))),
+        'POST /api/devices/d1/allow': () => answer(200, {}),
+      })
+      expect(screen.getByRole('alertdialog').textContent).toContain('Laptop')
+      await pass(500)
+      await press('Allow')
+      expect(calls.some(c => c.url === '/api/devices/d1/allow')).toBe(true)
+      await press('Devices')
+      expect(within(dialog('Devices')).getByText('Laptop')).toBeTruthy()
+    })
+
+    it('a manager without devices is no fault', async () => {
+      const asked = vi.fn(() => answer(404, { detail: 'no remote access' }))
+      let list = damaged
+      await open({ 'GET /api/repos': () => list(), 'GET /api/devices': asked })
+      expect(asked).toHaveBeenCalled()
+      expect(screen.getAllByRole('status')).toHaveLength(1)
+      await press('Devices')
+      expect(dialog('Devices').textContent).toContain('answers only on this machine')
+      expect(dialog('Devices').textContent).not.toMatch(/Loading|cannot be shown/)
+      // Once the list says so itself, they are no longer asked for.
+      list = () => answer(200, { machine: aMachine(alone), repos: [] })
+      await pass(3000)
+      const before = asked.mock.calls.length
+      await pass(9000)
+      expect(asked).toHaveBeenCalledTimes(before)
+      expect(dialog('Devices').textContent).toContain('answers only on this machine')
+    })
+
+    it('another fault of the devices is said', async () => {
+      await open({ 'GET /api/repos': damaged, 'GET /api/devices': () => answer(500, { detail: 'broken' }) })
+      expect(screen.getByText(/New devices that ask to be let in cannot be shown/)).toBeTruthy()
+    })
+  })
+
+  it('a 404 from a manager that has devices is a fault', async () => {
+    await open({ 'GET /api/devices': () => answer(404) })
+    expect(screen.getByText(/New devices that ask to be let in cannot be shown/).textContent)
+      .toContain('has no list of devices')
+  })
+
   it('says so beside another fault of the list, too', async () => {
     const broken = () => answer(500, { detail: 'the database is damaged' })
     let list = () => answer(200, { machine: aMachine({ remote: true }), repos: [] })
@@ -150,6 +197,29 @@ describe('devices', () => {
     await pass(3000)
     await press('Rotate')
     expect(calls.some(c => c.method === 'POST')).toBe(false)
+  })
+
+  it.each([
+    ['Rotate owner token', 'Rotate'], ['Forget', 'Forget Pixel 9'],
+  ])('%s waits again when the note about an old list comes or goes', async (ask, confirm) => {
+    let broken = false
+    const calls = await open({
+      'GET /api/devices': () => broken ? answer(500, { detail: 'broken' }) : answer(200, devices(aDevice())),
+      'POST /api/tokens/owner/rotate': () => answer(200, { kind: 'owner', token: TOKEN }),
+      'DELETE /api/devices/d1': () => answer(204),
+    })
+    const sent = () => calls.filter(c => c.method !== 'GET').length
+    await press('Devices')
+    await press(ask)
+    for (broken of [true, false]) {
+      await pass(3000)
+      expect(/may be out of date/.test(dialog('Devices').textContent!)).toBe(broken)
+      await press(confirm)
+      expect(sent()).toBe(0)
+    }
+    await pass(500)
+    await press(confirm)
+    expect(sent()).toBe(1)
   })
 
   it('a manager for this machine only says why there are none, and leads to Settings', async () => {

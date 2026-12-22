@@ -37,18 +37,16 @@ export function DevicesDialog({ alone, devices, problem, onChanged, onConnectPho
   onChanged: () => Promise<unknown>
   onConnectPhone: () => void
 }) {
+  const note = alone || problem === null ? null
+    : `${devices === null ? 'The devices cannot be shown.' : 'This list may be out of date.'} ${errorCopy(problem)} Trying again.`
   return (
     <Dialog title="Devices" onClose={onClose}>
       {alone && <ThisMachineOnly {...closed} so="there are no devices to let in" />}
-      {!alone && problem !== null && (
-        <p className="settings-note" role="status">
-          {devices === null ? 'The devices cannot be shown.' : 'This list may be out of date.'} {errorCopy(problem)}
-          {' '}Trying again.
-        </p>
-      )}
-      {!alone && problem === null && devices === null && <p className="modal-note">Loading…</p>}
+      {note !== null && <p className="settings-note" role="status">{note}</p>}
+      {!alone && note === null && devices === null && <p className="modal-note">Loading…</p>}
       {devices !== null && (
-        <DevicesPanel machineWide list={devices} onChanged={() => void onChanged()} onConnectPhone={onConnectPhone} />
+        <DevicesPanel machineWide above={note} list={devices} onChanged={() => void onChanged()}
+          onConnectPhone={onConnectPhone} />
       )}
     </Dialog>
   )
