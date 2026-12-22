@@ -112,7 +112,7 @@ Eyeball is here already:
 | Older release | Shows both versions, asks to upgrade |
 | Same release | Skips to `eyeball setup` |
 | Newer | Stops; nothing changes |
-| Installed from a folder (a developer's clone) | Names the folder, asks whether to replace it with the release; default no |
+| Installed from a folder or from git (the only way until now) | Names the source, asks whether to replace it with the release, and says that checks, history and settings stay; default no |
 
 Answering no to an upgrade or a replacement leaves everything as it is and
 stops.
@@ -128,7 +128,8 @@ stops.
   download, not a break-in at GitHub.
 - Installs with `uv tool install`, with the constraints, so that a stranger
   gets the library versions that were tested. uv gets Python itself when the
-  computer has none that fits.
+  computer has none that fits. That download can take a few minutes, so it
+  says so and shows uv's progress.
 - Checks that the installed `eyeball` runs, by its full path, and adds uv's
   folder to the shell's `PATH` with `uv tool update-shell`.
 - Hands over to `eyeball setup`.
@@ -212,7 +213,11 @@ opened to other devices.
   restarts the manager and the first project by itself. If repos were running
   before, it lists them and asks first, saying that their open terminals end.
 - Opens the manager page. With no desktop, prints the login link when remote
-  access is on, otherwise the `ssh -L` command that reaches the page.
+  access is on. The person opens it on another computer, where it waits for
+  approval; `setup` shows the waiting device by name and asks whether to let it
+  in, as nobody else can there. **Connect phone** then works on that computer,
+  with the terminal password. With remote access off, it prints an `ssh -L`
+  command that forwards the manager's port and those of the first project.
 - With the phone set up and a project running, tells the person to click
   **Connect phone** and scan. With no project, says to add one first: the phone
   app connects to repos, not to the manager.
@@ -229,9 +234,10 @@ page's job.
 manager restarts. Repos keep running the old version until they restart, so it
 asks about them as in step 8; otherwise the page offers **Restart to update**.
 If the new version's manager doesn't answer, it says so, shows where the log
-is, and gives the command that installs the previous version **(my call)**: the
-data formats must stay readable by the version before, or the release notes
-say so.
+is, and gives the command that installs what was there before **(my call)**:
+the earlier release, or the folder or git address it came from. If that folder
+has moved on since, it installs what the folder holds now, and it says so. Data
+formats must stay readable by the version before, or the release notes say so.
 
 **Inside an Eyeball terminal**, a restart would end the setup itself. It
 notices, does everything else, and gives the restart as the last thing to do
@@ -246,15 +252,22 @@ from a separate terminal.
 - **Takes Eyeball out of each repo in the manager's list**: its hooks, its
   entry in `.mcp.json`, and the skill. Otherwise Claude Code would call a
   command that is gone. It removes only what `init` wrote, and skips loudly any
-  file it can't read, as `init` does. A skill file the person edited is kept
-  and named. The `.gitignore` line goes only when `.eyeball/` is deleted too:
+  file it can't read, as `init` does. A skill file that differs from this
+  version's (edited, or from an older one) is moved into `.eyeball/`, so
+  nothing the person wrote is lost and Claude Code no longer sees it. The `.gitignore` line goes only when `.eyeball/` is deleted too:
   otherwise the history could be committed by accident.
 - **Keeps** every `.eyeball/` folder with its checks and history, and
   `~/.config/eyeball`. A later install finds them.
 - **Deletes those** only after a second question where the person types
   `delete`, with the folders listed.
-- **Leaves alone** uv, Claude Code, Tailscale, transcribe and services the
-  person wrote, and says so. It takes back Eyeball's transcribe token.
+- **Leaves alone** uv, Claude Code, Tailscale, transcribe, and says
+  so. It takes back Eyeball's transcribe token.
+- **Stops before changing anything** when services the person wrote run
+  Eyeball: they would fail at every start. It names them and gives the commands
+  that stop and disable them.
+- Says that repos set up with `eyeball init` but never added to the manager
+  can't be found, and that adding them on the page first lets uninstall clean
+  them too.
 - Refuses while a service is being moved to the manager, and inside an Eyeball
   terminal.
 
