@@ -177,6 +177,46 @@ def test_managed_cannot_be_mixed_with_other_serve_flags(tmp_path, served, capsys
     assert served == []
 
 
+@pytest.mark.parametrize("typed,named", [
+    (["--host", "127.0.0.1"], ["--host"]),  # "this computer only"
+    (["--host=127.0.0.1"], ["--host"]),
+    (["--ho", "127.0.0.1"], ["--host"]),  # argparse takes abbreviations
+    (["--allowed-host", "a", "--allowed-host", "b"], ["--allowed-host"]),
+    (["--no-window", "--voice"], ["--no-window", "--voice"]),
+])
+def test_a_flag_beside_managed_is_refused_whatever_its_value(
+    tmp_path, served, capsys, typed, named
+):
+    _repo(tmp_path)
+    _machine(network=LAN)
+    for argv in (["--managed", "my-app", *typed], [*typed, "--managed", "my-app"]):
+        assert cli.main(["serve", *argv]) == 1
+        assert capsys.readouterr().err.rstrip().endswith("drop " + ", ".join(named))
+    assert served == []
+
+
+def test_every_serve_flag_is_refused_beside_managed(tmp_path, served, capsys):
+    """Read from the parser, so a flag added later is covered; each is given
+    its own default where it takes a value."""
+    _repo(tmp_path)
+    serve = cli._build_parser()._subparsers._group_actions[0].choices["serve"]
+    for action in serve._actions:
+        flag = action.option_strings[0]
+        if action.dest in ("help", "managed"):
+            continue
+        value = [] if action.nargs == 0 else [str(action.default or 0)]
+        assert flag in _refused(capsys, "my-app", flag, *value)
+    assert served == []
+
+
+def test_the_flags_come_from_the_real_command_line(tmp_path, served, capsys, monkeypatch):
+    _repo(tmp_path)
+    monkeypatch.setattr(
+        sys, "argv", ["eyeball", "serve", "--managed", "my-app", "--host", "127.0.0.1"])
+    assert cli.main() == 1
+    assert "--host" in capsys.readouterr().err
+
+
 def test_managed_is_not_in_the_help(capsys):
     cli.main(["serve", "--help"])
     cli.main(["--help"])
@@ -229,16 +269,18 @@ def test_a_certificate_is_ignored_on_a_loopback_repo(tmp_path, served, tls, caps
     assert "https" in line and "only on this computer" in line
 
 
-def test_a_repo_cannot_move_the_machines_state(tmp_path, served, capsys, monkeypatch):
-    home = os.environ["XDG_CONFIG_HOME"]
+@pytest.mark.parametrize("name", ["XDG_CONFIG_HOME", "HOME"])
+def test_a_repo_cannot_move_the_machines_state(tmp_path, served, capsys, monkeypatch, name):
+    before = os.environ[name]
+    monkeypatch.setenv(name, before)  # put back if it does get changed
     monkeypatch.setenv("EYEBALL_X", "")
-    _repo(tmp_path, env={"XDG_CONFIG_HOME": "/s3cret", "EYEBALL_X": "kept"})
+    _repo(tmp_path, env={name: "/s3cret", "EYEBALL_X": "kept"})
     assert cli.main(["serve", "--managed", "my-app"]) == 0
     env = served[0]["env"]
-    assert (env["XDG_CONFIG_HOME"], env["EYEBALL_X"]) == (home, "kept")
+    assert (env[name], env["EYEBALL_X"]) == (before, "kept")
     out = capsys.readouterr()
     [line] = out.out.splitlines()
-    assert "XDG_CONFIG_HOME" in line and "s3cret" not in out.out + out.err
+    assert f" {name} " in line and "s3cret" not in out.out + out.err
 
 
 # -- waiting for the tailnet -----------------------------------------------
@@ -284,6 +326,22 @@ def test_no_tailnet_in_time_exits_1(tmp_path, served, monkeypatch, capsys):
     monkeypatch.setattr(cli, "wait_for_tailnet", lambda **_: False)
     assert "Tailscale" in _refused(capsys, "my-app")
     assert served == []
+
+
+def test_a_wait_is_announced_once_and_at_once(monkeypatch):
+    printed = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append((a[0], k)))
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: TAILNET_IP)
+    assert cli.wait_for_tailnet(sleep=lambda _: None) is True
+    assert printed == []  # already there
+
+    answers = iter([None, None, TAILNET_IP])
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: next(answers))
+    seen_at_first_nap = []
+    assert cli.wait_for_tailnet(sleep=lambda _: seen_at_first_nap.append(len(printed))) is True
+    assert seen_at_first_nap == [1, 1]
+    [(line, options)] = printed
+    assert "Tailscale" in line and options == {"flush": True}
 
 
 def test_wait_for_tailnet_returns_once_the_address_appears(monkeypatch):

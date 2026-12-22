@@ -303,8 +303,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="set the password remote devices need for the terminal and other owner actions",
         description=(
             "Prompts twice for a password (at least 8 characters) that remote "
-            "devices must enter before they can use the terminal, approve "
-            "devices, connect a phone, rotate tokens or control services, even "
+            f"devices must enter before they can {_PASSWORD_COVERS}, even "
             "on a server without --terminal. It is stored "
             "hashed in ~/.config/eyeball/terminal_password (or under "
             "$XDG_CONFIG_HOME), shared by every repo's server. Devices on this "
@@ -427,6 +426,9 @@ def wait_for_tailnet(
     while not (_ports_free(host, 0) if host else _tailnet_address()):
         if waited >= timeout:
             return False
+        if not waited:
+            print(f"waiting up to {timeout:.0f} seconds for this machine's Tailscale address",
+                  flush=True)
         sleep(interval)
         waited += interval
     return True
@@ -1002,12 +1004,17 @@ def managed_args(book: RepoBook, slug: str) -> argparse.Namespace:
     return _managed(book.read(), slug)[1]
 
 
-def _flags_beside_managed(args: argparse.Namespace) -> list[str]:
-    defaults = vars(_build_parser().parse_args(["serve"]))
+def _flags_beside_managed(argv: list[str]) -> list[str]:
+    """The other serve flags typed, even one given its default value."""
+    parser = _build_parser()
+    serve = parser._subparsers._group_actions[0].choices["serve"]
+    for action in serve._actions:
+        action.default = argparse.SUPPRESS  # so only what was typed is set
+    typed = vars(parser.parse_args(argv))
     return [
-        "--" + name.replace("_", "-")
-        for name, value in vars(args).items()
-        if name != "managed" and value != defaults[name]
+        action.option_strings[0]
+        for action in serve._actions
+        if action.dest in typed and action.dest != "managed"
     ]
 
 
@@ -1015,12 +1022,11 @@ class _CannotStart(Exception):
     """Why a listed repo cannot be served, in words for its owner."""
 
 
-def _enter_managed(args: argparse.Namespace) -> argparse.Namespace:
+def _enter_managed(slug: str, argv: list[str]) -> argparse.Namespace:
     """Take on the listed repo's folder and environment; its arguments."""
     from . import repobook
 
-    slug = args.managed
-    flags = _flags_beside_managed(args)
+    flags = _flags_beside_managed(argv)
     if flags:
         raise _CannotStart(
             f"--managed takes every setting from the repo list; drop {', '.join(flags)}"
@@ -1038,9 +1044,10 @@ def _enter_managed(args: argparse.Namespace) -> argparse.Namespace:
     # Before anything reads them: the terminal's shell, where to find claude,
     # node and docker, eyeball's own variables.
     for name, value in repo.env.items():
-        if name == "XDG_CONFIG_HOME":
-            # The machine's sign-in and the list of running servers live
-            # there: this repo would have its own, unseen by the manager.
+        if name in ("XDG_CONFIG_HOME", "HOME"):
+            # They say where termlock.config_dir() is. The machine's sign-in
+            # and the list of running servers live there: this repo would
+            # have its own, unseen by the manager.
             print(f"note:                {name} from this repo's variables is ignored: "
                   "it would hide the repo from the repo manager")
             continue
@@ -1088,10 +1095,10 @@ def _await_tailnet(args: argparse.Namespace, eyeball_dir: Path) -> None:
         raise _CannotStart(f"this machine did not get {address} in time; is Tailscale running?")
 
 
-def cmd_serve_managed(args: argparse.Namespace) -> int:
+def cmd_serve_managed(slug: str, argv: list[str]) -> int:
     """`serve --managed <slug>`: serve a listed repo with its saved settings."""
     try:
-        args = _enter_managed(args)
+        args = _enter_managed(slug, argv)
     except _CannotStart as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -1805,7 +1812,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"command not implemented: {args.command}", file=sys.stderr)
         return 1
     if handler is cmd_serve and args.managed is not None:
-        handler = cmd_serve_managed
+        return cmd_serve_managed(args.managed, sys.argv[1:] if argv is None else argv)
     return handler(args)
 
 

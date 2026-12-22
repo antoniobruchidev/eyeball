@@ -104,5 +104,6 @@ def test_clear_help_and_message_name_more_than_the_terminal(capsys):
     assert cli.main(["terminal-password", "--clear"]) == 0
     assert "approve devices" in capsys.readouterr().out
     assert cli.main(["terminal-password", "--help"]) == 0
-    clear_help = capsys.readouterr().out.split("--clear")[-1]
+    description, clear_help = capsys.readouterr().out.rsplit("--clear", 1)
+    assert "open environment files" in " ".join(description.split())
     assert "approve devices" in " ".join(clear_help.split())
