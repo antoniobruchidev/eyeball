@@ -1,6 +1,7 @@
 # Repo manager: one place to add, run and open every repo on a machine
 
-Date: 2026-12-22. Status: design, awaiting owner approval.
+Date: 2026-12-22. Status: approved by the owner 2026-12-22;
+group Allow removed while planning (see "One phone, several records").
 
 "Owner decision" marks what the owner said. "Call" marks a choice made
 while writing, open to correction.
@@ -161,10 +162,12 @@ pending instead of allowed.
 
 **One phone, several records.** The current app keeps a separate secret per
 repo, so one phone has a record for each until project 3. The Devices panel
-groups owner records with the same name and user agent into one entry with a
-count, and Allow, Deny and Forget act on the whole group. Two identical
-phones with the same name would be removed together, which errs on the safe
-side. (Call.)
+groups *allowed* owner records with the same name and user agent into one
+entry with a count, and Deny and Forget act on the whole group. Two
+identical phones with the same name would be removed together, which errs on
+the safe side. Waiting records are never grouped and Allow acts on one
+record only: name and user agent are chosen by the device, so a group Allow
+could let a stranger in alongside the owner's phone. (Call.)
 
 **Phone alerts for a new device.** The manager has no push tokens of its
 own. When a device asks for access there, it reads the registered tokens
