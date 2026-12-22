@@ -165,7 +165,7 @@ without a setting of its own:
 
 | Setting | What it does |
 |---|---|
-| **Reach from other devices** | Off: only this computer can open the manager and the repos that use the machine's address. A repo with a [custom address](#for-one-repo) stays reachable. |
+| **Reach from other devices** | Off: only this computer can open the manager and the repos that use the machine's address. A repo with a [custom address](#for-one-repo) can stay reachable; the page names those that do. |
 | **Address to listen on** | `0.0.0.0` is every address of this machine. |
 | **Allowed host names** | The [names](remote-access.md#allowed-host-names) other devices use for this machine, one per line. |
 | **Certificate file**, **Key file** | For [https](tls.md). Give full paths. |
@@ -183,8 +183,10 @@ To close everything to other devices:
    tick **Use this machine's address**. Repos you
    [moved here](#moving-services-you-set-up-yourself) have a custom address
    unless you ticked **Use these for the whole machine**.
-3. Restart the manager and every repo marked **Restart to apply**. Until
-   then, each stays reachable as before.
+3. Restart every repo marked **Restart to apply**, then the manager. Until
+   then, each stays reachable as before. If you do this from another device,
+   keep to that order: after its restart, the manager doesn't answer there any
+   more, and what is left has to be restarted on the machine itself.
 
 Servers you run outside the manager are not covered: stop those yourself.
 
@@ -309,7 +311,9 @@ The page says how many it found, with a **Review** button.
 ### Move them
 
 1. Click **Review**. Each service is shown with its ports, options, the names
-   of its variables and its unit file. One that can't be moved says why.
+   of its variables and its unit file. One that can't be moved says why. If its
+   repo is in the list already and the service still starts with the machine,
+   the page shows the command that switches it off.
 2. Tick each line under **What gets lost**: things the old service did that
    the manager's does not. A wait for Tailscale is a common one, and you can
    accept it: the manager waits by itself.
@@ -331,8 +335,8 @@ stop still ends.
 
 The old unit file stays where it was, switched off. Changing it, or its
 environment file, has no effect any more: use the repo's **Settings**. The
-repo's log no longer holds login links; use
-[Open on another computer](#open-it-on-another-computer) instead.
+repo's log no longer holds the login links for testers and probes; see
+[Sharing with testers](sharing.md) for how to give one out.
 
 ### If a move fails
 

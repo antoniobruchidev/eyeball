@@ -265,6 +265,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `access.py` — Access routes and gates shared by repo dashboards and the manager: devices, token rotation, and the terminal lock's unlock and lock. <!--hash:21478ad2-->
 - `adoption.py` — Reads user units that run eyeball serve, plans how the repo manager would run the same repo, and moves it there or back. <!--hash:20f162e8-->
 - `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints, handoff routes and wake-up loop, remote access checks and static assets; voice clips go to transcribe and /api/config reports voice_status, voice_help and, for an error, voice_reason. <!--hash:3377850a-->
+- `atomic.py` — Replaces a file in one step, synced to disk, and holds the lock files that writers take turns with. <!--hash:ef9f0d81-->
 - `browserwin.py` — Launches and owns the dedicated Chromium window whose lifetime follows the eyeball server, exposing a loopback debugging port. <!--hash:8d483d13-->
 - `catalogue.py` — Builds what the repo manager shows about each listed repo, from files and the server registry only, without asking any server. <!--hash:9ded0998-->
 - `cli.py` — The eyeball command-line interface: argument parsing and subcommands such as init, serve, voice-setup, task management, the handoffs hook and handoff-run; serve --voice probes transcribe, prints the voice status and notes old Whisper keys. <!--hash:ac73ee21-->
@@ -511,6 +512,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## web/src/lib/
 
+- `access.ts` — Words and an error for the answers a device gets when the server does not let it in. <!--hash:5dab5773-->
 - `api.test.ts` — Tests the dashboard API client: verdict and screening requests, the dashboard header, and error message shapes. <!--hash:97239599-->
 - `api.ts` — Dashboard HTTP client; wraps server calls, marks requests with the dashboard header, and normalises error messages. <!--hash:dd8fd98f-->
 - `config.test.ts` — Tests the base-URL edit check that stops blur and focus refreshes from overwriting newer values. <!--hash:fa507144-->
@@ -589,6 +591,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ManagerApp.test.tsx` — Tests the repo manager's page: the list, locked actions and password prompts. <!--hash:ceed7c5a-->
 - `ManagerApp.tsx` — Root component of the repo manager's page: the repo list, its dialogs, notices and restart state. <!--hash:fb902ca6-->
 - `NetworkFields.tsx` — Form fields for address settings, shared by the machine's and a repo's settings dialogs. <!--hash:984b0c42-->
+- `PortsChanged.tsx` — Says that a repo got other ports, and what still names the old ones. <!--hash:4f0ee601-->
 - `RepoRow.test.tsx` — Tests what a repo's row shows and does in each state. <!--hash:0e2471dc-->
 - `RepoRow.tsx` — One repo in the manager's list: state, counts, Open, Start, Stop, at boot, Settings and Remove. <!--hash:b1fc6326-->
 - `RepoSettings.test.tsx` — Tests the settings dialog of one repo. <!--hash:88ba15f2-->

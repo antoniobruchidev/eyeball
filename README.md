@@ -216,6 +216,7 @@ Then restart what runs:
 of your devices. Phones that are connected stay connected. Until you rotate
 the token, each repo also accepts its old one; see
 [The old token of each repo](docs/remote-access.md#the-old-token-of-each-repo).
+Read it also before you go back to 0.1.0.
 Other devices now need the
 [terminal password](docs/terminal.md#what-is-gated) for more than the
 terminal, so set one if you have not.
