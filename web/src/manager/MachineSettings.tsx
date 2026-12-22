@@ -107,6 +107,7 @@ function SettingsForm({ list, onChanged, onRestarting, onServices, onClose, load
         <p className="settings-intro">For this page and for every repo without a setting of its own.</p>
         <fieldset disabled={pending}>
           <NetworkFields value={form.network} saved={saved.network} password={saved.terminal_password}
+            tailscale={saved.tailscale}
             what={saved.open_by_themselves.length > 0
               ? 'this page and the repos without an address of their own' : 'this page and your repos'}
             onChange={next => set({ network: next })} />

@@ -14,7 +14,7 @@ const OPEN = { host: '0.0.0.0', allowed_hosts: ['my-box'], tls_cert: null, tls_k
 
 const settings = (over: Partial<Settings> = {}): Settings => ({
   network: CLOSED, open_by_themselves: [], terminal: false, voice: false, service_path: '/usr/bin', service_path_problem: null,
-  voice_service: 'ready', terminal_password: true, ...over,
+  voice_service: 'ready', terminal_password: true, tailscale: '100.64.0.7', ...over,
 })
 
 interface Setup {
@@ -56,15 +56,95 @@ const type = (name: string, value: string) => fireEvent.change(field(name), { ta
 const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
 const save = () => act(async () => { fireEvent.click(saveButton()) })
 const text = () => screen.getByRole('dialog').textContent
+const choice = (name: string) => screen.getByRole<HTMLInputElement>('radio', { name })
+const choices = () => [...screen.getByRole('group', { name: 'Reachable from' }).querySelectorAll('label')]
+  .map(label => label.textContent)
+const TAILSCALE = 'Tailscale only'
+const EVERY = 'Every network this computer is on'
+const ONE = 'One address'
+const NOT_ENCRYPTED = 'Anyone on the same Wi-Fi, or on the internet if this computer has a public address, '
+  + 'can see the login page, and the connection is not encrypted.'
+const NOT_CONNECTED = 'Tailscale is not connected, so other devices cannot reach this computer yet.'
 
 describe('reach from other devices', () => {
-  it('on listens on every address, and only that is sent', async () => {
+  it('on starts from Tailscale only, and only that is sent', async () => {
     const { sent } = await open()
     expect(reach().checked).toBe(false)
     expect(saveButton().disabled).toBe(true)
+    expect(screen.queryByRole('group', { name: 'Reachable from' })).toBeNull()
     fireEvent.click(reach())
+    expect(choice(TAILSCALE).checked).toBe(true)
+    expect(choices()).toEqual([TAILSCALE, EVERY])
+    expect(screen.queryByLabelText('Address to listen on')).toBeNull()
+    expect(text()).not.toContain('not encrypted')
     await save()
-    expect(sent()).toEqual([{ network: { ...CLOSED, host: '0.0.0.0' } }])
+    expect(sent()).toEqual([{ network: { ...CLOSED, host: 'tailscale' } }])
+  })
+
+  it('a saved Tailscale only is shown as such', async () => {
+    await open({ over: { network: { ...OPEN, host: 'tailscale' } } })
+    expect(reach().checked).toBe(true)
+    expect(choice(TAILSCALE).checked).toBe(true)
+    expect(saveButton().disabled).toBe(true)
+    expect(text()).not.toContain('not encrypted')
+  })
+
+  it('a saved 0.0.0.0 stays every network, also when something else is saved', async () => {
+    const { sent } = await open({ over: { network: OPEN } })
+    expect(choice(EVERY).checked).toBe(true)
+    expect(choices()).toEqual([TAILSCALE, EVERY])
+    expect(saveButton().disabled).toBe(true)
+    type('Allowed host names', 'other')
+    await save()
+    expect(sent()).toEqual([{ network: { ...OPEN, allowed_hosts: ['other'] } }])
+  })
+
+  it('a saved other address is One address, with its field', async () => {
+    const own = { ...OPEN, host: '100.64.0.7' }
+    const { sent } = await open({ over: { network: own } })
+    expect(choices()).toEqual([TAILSCALE, EVERY, ONE])
+    expect(choice(ONE).checked).toBe(true)
+    expect(field('Address to listen on').value).toBe('100.64.0.7')
+    fireEvent.click(choice(TAILSCALE))
+    expect(screen.queryByLabelText('Address to listen on')).toBeNull()
+    fireEvent.click(choice(ONE))
+    expect(field('Address to listen on').value).toBe('100.64.0.7')
+    expect(saveButton().disabled).toBe(true)
+    fireEvent.click(choice(EVERY))
+    await save()
+    expect(sent()).toEqual([{ network: { ...own, host: '0.0.0.0' } }])
+  })
+
+  it('the field does not leave while an address that has a choice of its own is typed', async () => {
+    await open({ over: { network: { ...OPEN, host: '100.64.0.7' } } })
+    type('Address to listen on', '0.0.0.0')
+    expect(field('Address to listen on').value).toBe('0.0.0.0')
+    expect(choice(ONE).checked).toBe(true)
+  })
+
+  it('on every network without a certificate, says who can see the login page', async () => {
+    await open({ over: { network: OPEN } })
+    expect(text()).toContain(NOT_ENCRYPTED)
+    type('Certificate file', '/c.crt')
+    type('Key file', '/c.key')
+    expect(text()).not.toContain('not encrypted')
+    type('Key file', '')
+    fireEvent.click(choice(TAILSCALE))
+    expect(text()).not.toContain('not encrypted')
+  })
+
+  it('on Tailscale only, says when Tailscale is not connected', async () => {
+    await open({ over: { tailscale: null } })
+    expect(text()).not.toContain(NOT_CONNECTED)
+    fireEvent.click(reach())
+    expect(text()).toContain(NOT_CONNECTED)
+    fireEvent.click(choice(EVERY))
+    expect(text()).not.toContain(NOT_CONNECTED)
+  })
+
+  it('with Tailscale connected, says nothing of the kind', async () => {
+    await open({ over: { network: { ...OPEN, host: 'tailscale' } } })
+    expect(text()).not.toContain(NOT_CONNECTED)
   })
 
   it('off listens on this computer only, and says that https goes with it', async () => {
@@ -110,8 +190,8 @@ describe('reach from other devices', () => {
     expect(text()).not.toContain('eyeball terminal-password')
   })
 
-  it('without a certificate, says that the connection is not encrypted', async () => {
-    await open({ over: { network: OPEN } })
+  it('on one address without a certificate, says that the connection is not encrypted', async () => {
+    await open({ over: { network: { ...OPEN, host: '192.0.2.7' } } })
     expect(text()).toContain('not encrypted by Eyeball itself')
     expect(text()).toContain('Tailscale')
     type('Certificate file', '/c.crt')
@@ -141,7 +221,7 @@ describe('reach from other devices', () => {
   })
 
   it.each(['127.0.0.2', '::1', '127.0.0.1'])('the field stays while %s is typed, and says what that means', async host => {
-    await open({ over: { network: OPEN } })
+    await open({ over: { network: { ...OPEN, host: '192.0.2.7' } } })
     type('Address to listen on', host)
     expect(field('Address to listen on').value).toBe(host)
     expect(reach().checked).toBe(true)

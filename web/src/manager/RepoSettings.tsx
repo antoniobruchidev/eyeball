@@ -123,7 +123,8 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
           {form.own && (
             <div className="settings-own">
               <NetworkFields value={form.network} saved={saved.network ?? machine.network}
-                password={machine.terminal_password} what="this repo" onChange={next => set({ network: next })} />
+                password={machine.terminal_password} tailscale={machine.tailscale} what="this repo"
+                onChange={next => set({ network: next })} />
             </div>
           )}
 

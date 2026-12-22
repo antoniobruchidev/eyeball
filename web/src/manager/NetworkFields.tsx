@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { EXACT } from './fields'
-import { isOpen, type TypedNetwork } from './network'
+import { isOneAddress, isOpen, type TypedNetwork } from './network'
 import type { Network } from './types'
 
 interface Props {
@@ -10,6 +10,8 @@ interface Props {
   saved: Network
   /** Whether a terminal password is set on the machine. */
   password: boolean
+  /** This computer's Tailscale address now; null while it is not connected. */
+  tailscale: string | null
   /** What the switch opens and closes: "this page and your repos". */
   what: string
 }
@@ -51,13 +53,34 @@ export function Switch({ label, hint, checked, onChange, role }: {
   )
 }
 
-export function NetworkFields({ value, onChange, saved, password, what }: Props) {
+function Choice({ label, checked, onChoose }: { label: string; checked: boolean; onChoose: () => void }) {
+  return (
+    <label>
+      <input type="radio" name="reachable-from" checked={checked} onChange={onChoose} />
+      {label}
+    </label>
+  )
+}
+
+export function NetworkFields({ value, onChange, saved, password, tailscale, what }: Props) {
   const { open } = value
   const set = (part: Partial<TypedNetwork>) => onChange({ ...value, ...part })
 
-  // Back to the address it had, which may be neither of these two.
-  const turn = (on: boolean) =>
-    set({ open: on, host: isOpen(saved) === on ? saved.host : on ? '0.0.0.0' : '127.0.0.1' })
+  // Back to the address it had; a new choice starts from the narrower one.
+  const turn = (on: boolean) => {
+    const host = isOpen(saved) === on ? saved.host : on ? 'tailscale' : '127.0.0.1'
+    set({ open: on, host, one: isOneAddress({ host }) })
+  }
+  const choose = (host: string) => set({ host, one: isOneAddress({ host }) })
+
+  const encrypted = !!(value.cert.trim() && value.key.trim())
+  // What there is to know about the choice made.
+  const warning = value.host === 'tailscale' && !value.one
+    ? tailscale === null && 'Tailscale is not connected, so other devices cannot reach this computer yet.'
+    : !encrypted && (value.one
+      ? 'The connection is not encrypted by Eyeball itself, so use it only over a private network such as Tailscale.'
+      : 'Anyone on the same Wi-Fi, or on the internet if this computer has a public address, can see the '
+        + 'login page, and the connection is not encrypted.')
 
   return (
     <>
@@ -71,19 +94,26 @@ export function NetworkFields({ value, onChange, saved, password, what }: Props)
           devices, or start or stop anything. Run <code>eyeball terminal-password</code> on this machine.
         </p>
       )}
-      {open && !(value.cert.trim() && value.key.trim()) && (
-        <p className="settings-note">
-          The connection is not encrypted by Eyeball itself, so use it only over a private network
-          such as Tailscale.
-        </p>
+      {open && (
+        <fieldset className="reachable" aria-describedby={warning ? 'reachable-from-note' : undefined}>
+          <legend>Reachable from</legend>
+          <Choice label="Tailscale only" checked={!value.one && value.host === 'tailscale'}
+            onChoose={() => choose('tailscale')} />
+          <Choice label="Every network this computer is on" checked={!value.one && value.host === '0.0.0.0'}
+            onChoose={() => choose('0.0.0.0')} />
+          {isOneAddress(saved) && (
+            <Choice label="One address" checked={value.one} onChoose={() => choose(saved.host)} />
+          )}
+        </fieldset>
       )}
+      {open && warning && <p className="settings-note" id="reachable-from-note">{warning}</p>}
       {!open && (value.cert.trim() || value.key.trim()) && (
         <p className="settings-note">
           Saving this also removes the certificate and key: https is only for other devices.
         </p>
       )}
-      {open && (
-        <Field label="Address to listen on" hint="0.0.0.0 is every address of this machine.">
+      {open && value.one && (
+        <Field label="Address to listen on" hint="An IP address of this machine.">
           {props => <input {...props} {...EXACT} value={value.host} onChange={e => set({ host: e.target.value })} />}
         </Field>
       )}

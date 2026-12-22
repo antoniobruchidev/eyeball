@@ -15,7 +15,8 @@ export function aRepo(over: Partial<Repo> = {}): Repo {
 export function aMachine(over: Partial<Machine> = {}): Machine {
   return {
     id: 'm1', name: 'my-box', boot_supported: true, terminal_lock: 'none',
-    network_error: null, restart_needed: false, instance: 'first', remote: false, ...over,
+    network_error: null, restart_needed: false, instance: 'first', remote: false,
+    network_host: '127.0.0.1', tailscale: '100.64.0.7', ...over,
   }
 }
 

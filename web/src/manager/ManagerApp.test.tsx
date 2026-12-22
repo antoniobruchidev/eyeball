@@ -34,6 +34,22 @@ describe('ManagerApp', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  const NOT_CONNECTED = 'Tailscale is not connected, so other devices cannot reach this computer yet.'
+
+  it('says at the top that Tailscale is not connected, where the manager waits for it', async () => {
+    await open({ 'GET /api/repos': () => list([aRepo()], { network_host: 'tailscale', tailscale: null }) })
+    expect(screen.getByText(NOT_CONNECTED).getAttribute('role')).toBe('status')
+  })
+
+  it.each([
+    { network_host: 'tailscale', tailscale: '100.64.0.7' },
+    { network_host: '127.0.0.1', tailscale: null },
+    { network_host: '0.0.0.0', tailscale: null },
+  ])('says nothing about Tailscale with %o', async machine => {
+    await open({ 'GET /api/repos': () => list([aRepo()], machine) })
+    expect(screen.queryByText(NOT_CONNECTED)).toBeNull()
+  })
+
   it('an empty list says so and offers Add repo', async () => {
     await open({ 'GET /api/repos': () => list([]), 'GET /api/folders': () => answer(422, { detail: 'x' }) })
     expect(screen.getByText('No repos yet')).toBeTruthy()

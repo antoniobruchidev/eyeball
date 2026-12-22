@@ -28,7 +28,7 @@ async function open({ over, machine, repo, refuse, page = new URL('http://127.0.
   const calls = serve({
     'GET /api/settings': () => answer(200, {
       network: CLOSED, open_by_themselves: [], terminal: true, voice: false, service_path: null, service_path_problem: null,
-      voice_service: 'ready', terminal_password: true, ...machine,
+      voice_service: 'ready', terminal_password: true, tailscale: '100.64.0.7', ...machine,
     } satisfies MachineSettings),
     'GET /api/repos/my-app/settings': () => answer(200, now),
     'PUT /api/repos/my-app/settings': ({ body }) => {
@@ -91,7 +91,7 @@ describe('tester and probe', () => {
     fireEvent.click(field('Reach from other devices'))
     expect(text()).not.toContain('no effect')
     await save()
-    expect(sent()).toEqual([{ tester: true, network: { ...CLOSED, host: '0.0.0.0' } }])
+    expect(sent()).toEqual([{ tester: true, network: { ...CLOSED, host: 'tailscale' } }])
   })
 
   it('have one where the machine can be reached', async () => {
@@ -118,6 +118,16 @@ describe('address', () => {
     expect(field('Allowed host names').value).toBe('my-box')
     await save()
     expect(sent()).toEqual([{ network: OPEN }])
+  })
+
+  it('of its own, turned on, starts from Tailscale only and says when that is not connected', async () => {
+    const { sent } = await open({ machine: { tailscale: null } })
+    fireEvent.click(field("Use this machine's address"))
+    fireEvent.click(field('Reach from other devices'))
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Tailscale only' }).checked).toBe(true)
+    expect(text()).toContain('Tailscale is not connected, so other devices cannot reach this computer yet.')
+    await save()
+    expect(sent()).toEqual([{ network: { ...CLOSED, host: 'tailscale' } }])
   })
 
   it('from another device, warns that the repo may be lost to it', async () => {

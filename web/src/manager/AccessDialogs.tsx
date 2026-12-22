@@ -53,14 +53,14 @@ export function DevicesDialog({ alone, devices, problem, onChanged, onConnectPho
 }
 
 /** The code is in this component only, so closing it forgets the tokens. */
-export function PhoneDialog({ alone, onClose, ...closed }: Props) {
+export function PhoneDialog({ alone, tailscaleOff, onClose, ...closed }: Props & { tailscaleOff: boolean }) {
   const { value, waiting } = useLoaded(api.fetchPhoneLinks)
   return (
     <Dialog title="Connect phone" onClose={onClose}>
       {alone && (
         <ThisMachineOnly {...closed} so="a phone can connect only to repos with an address of their own" />
       )}
-      {value === null ? waiting : <PhoneCode link={null} error={null} all={value} />}
+      {value === null ? waiting : <PhoneCode link={null} error={null} all={value} tailscaleOff={tailscaleOff} />}
     </Dialog>
   )
 }

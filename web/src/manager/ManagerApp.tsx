@@ -54,6 +54,8 @@ export function ManagerApp() {
   const heading = useRef<HTMLHeadingElement>(null)
   const machine = list?.machine
   const pending = devices === null ? [] : waiting(devices.devices)
+  // The manager waits for an address that is not there.
+  const tailscaleOff = machine?.network_host === 'tailscale' && machine.tailscale === null
 
   // As the dashboard: locked again after being hidden a while. What holds a
   // token goes, too; anything else may hold something typed.
@@ -125,6 +127,11 @@ export function ManagerApp() {
             </div>
           </div>
         )}
+        {tailscaleOff && (
+          <p className="manager-warning" role="status">
+            Tailscale is not connected, so other devices cannot reach this computer yet.
+          </p>
+        )}
         {restarting !== null && silent && !lost && (
           <p className="manager-warning" role="status">
             Restarting the manager. This page goes on by itself once it answers. If you changed its
@@ -179,7 +186,7 @@ export function ManagerApp() {
           onServices={adoption.nothing ? undefined : reviewServices} onClose={close} />
       )}
       {opened === 'services' && <AdoptionDialog adoption={adoption} onClose={close} />}
-      {opened === 'phone' && <PhoneDialog {...about} />}
+      {opened === 'phone' && <PhoneDialog {...about} tailscaleOff={tailscaleOff} />}
       {opened === 'link' && <LinkDialog {...about} />}
       {opened === 'add' && <AddRepo repos={list?.repos ?? []} onChanged={refresh} onClose={close} />}
     </div>

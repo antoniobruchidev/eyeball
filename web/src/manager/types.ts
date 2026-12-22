@@ -36,6 +36,10 @@ export interface Machine {
   /** Why the manager does not listen where its settings say. */
   network_error: string | null
   restart_needed: boolean
+  /** The host the running manager listens on, 127.0.0.1 after a fallback. */
+  network_host: string
+  /** This computer's Tailscale address now; null while it is not connected. */
+  tailscale: string | null
   /** Whether other devices reach the manager; only then has it any to list. */
   remote: boolean
   /** Another one after every start of the manager. */
@@ -78,6 +82,8 @@ export interface MachineSettings {
   voice_service: 'ready' | 'not_set_up' | 'invalid'
   /** Whether there is one; other devices need it for all but looking. */
   terminal_password: boolean
+  /** As in `Machine`. */
+  tailscale: string | null
 }
 
 /** What to change; the server leaves the rest as it is. */

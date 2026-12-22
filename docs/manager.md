@@ -166,7 +166,7 @@ without a setting of its own:
 | Setting | What it does |
 |---|---|
 | **Reach from other devices** | Off: only this computer can open the manager and the repos that use the machine's address. A repo with a [custom address](#for-one-repo) can stay reachable; the page names those that do. |
-| **Address to listen on** | `0.0.0.0` is every address of this machine. |
+| **Reachable from** | **Tailscale only**: this computer and your Tailscale devices. It is the first choice. **Every network this computer is on**: also the same Wi-Fi, and the internet if the computer has a public address. **One address** is there when the saved setting is another address. |
 | **Allowed host names** | The [names](remote-access.md#allowed-host-names) other devices use for this machine, one per line. |
 | **Certificate file**, **Key file** | For [https](tls.md). Give full paths. |
 | **Terminal**, **Voice** | Turn on the [terminal](terminal.md) and [voice input](voice-input.md) in your repos. |
@@ -222,14 +222,17 @@ for the manager. Restarting the manager doesn't touch the repos.
    ```bash
    eyeball terminal-password
    ```
-2. In **Settings**, turn on **Reach from other devices**. If you use a DNS
-   name for this machine, such as `my-box.example.ts.net`, add it to
-   **Allowed host names**.
+2. In **Settings**, turn on **Reach from other devices** and leave
+   **Tailscale only** chosen. If you use a DNS name for this machine, such as
+   `my-box.example.ts.net`, add it to **Allowed host names**.
 3. Save, then restart the manager and your repos with the buttons on the
    page.
 
-Do this on a private network such as Tailscale. Without a
-[certificate](tls.md), Eyeball itself doesn't encrypt anything. Read
+Tailscale encrypts what goes through it. If you choose **Every network this
+computer is on**, use it only on a network you trust: without a
+[certificate](tls.md), Eyeball itself doesn't encrypt anything. While
+Tailscale is off, **Tailscale only** works on this computer, and the page says
+that other devices can't reach it. Read
 [Before you expose it](remote-access.md#before-you-expose-it) first. If your
 network has rules per port, allow 7307 and both ports of each repo.
 

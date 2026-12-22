@@ -60,6 +60,37 @@ describe('ConnectPhone', () => {
     expect(html).not.toContain('Loading')
   })
 
+  describe('with no address a phone could use (Tailscale not connected)', () => {
+    const NOT_CONNECTED = 'Tailscale is not connected, so a phone cannot reach this computer yet.'
+    const nowhere = { ...link, hosts: [] }
+
+    it('says so instead of showing a code with no host', () => {
+      rtl(<ConnectPhone link={nowhere} error={null} onClose={noop} />)
+      expect(screen.getByText(NOT_CONNECTED)).toBeTruthy()
+      expect(screen.queryByLabelText('QR code')).toBeNull()
+      expect(document.body.textContent).not.toContain('Scan with')
+    })
+
+    it('takes a host typed by hand, and shows no code once it is cleared', () => {
+      rtl(<ConnectPhone link={nowhere} error={null} onClose={noop} />)
+      fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'my-box' } })
+      expect(qrOf(screen.getByLabelText('QR code'))).toBe(expectedQr('my-box'))
+      expect(screen.queryByText(NOT_CONNECTED)).toBeNull()
+      fireEvent.change(screen.getByLabelText('Host'), { target: { value: '' } })
+      expect(screen.queryByLabelText('QR code')).toBeNull()
+      expect(screen.getByText(NOT_CONNECTED)).toBeTruthy()
+    })
+
+    it('says it for all repos too, when they agree on no host', () => {
+      const all = { host: null, servers: [{ repo: 'a', port: 8001, secure: false, token: 't1', pair: 'p1' }], skipped: [] }
+      rtl(<ConnectPhone link={nowhere} all={all} error={null} onClose={noop} />)
+      fireEvent.click(screen.getByLabelText(/All repos on this host/))
+      expect(screen.getByText(NOT_CONNECTED)).toBeTruthy()
+      expect(screen.queryByText(/Type a host every repo accepts/)).toBeNull()
+      expect(screen.queryByLabelText('QR code')).toBeNull()
+    })
+  })
+
   describe('all repos on this host', () => {
     const all: PairAllInfo = {
       host: '192.168.1.5',

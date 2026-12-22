@@ -17,6 +17,8 @@ interface Props {
   prompt?: ReactNode
   /** Every repo on this host; absent when the server refused (remote viewer). */
   all?: PairAllInfo | null
+  /** The repo manager waits for Tailscale; it has no link that could tell. */
+  tailscaleOff?: boolean
   onClose: () => void
 }
 
@@ -51,7 +53,7 @@ export function ConnectPhone({ onClose, ...code }: Props) {
 
 /** What is in the dialog. The repo manager has no link of its own, only the
  * one to every repo. */
-export function PhoneCode({ link, error, prompt, all }: Omit<Props, 'onClose'>) {
+export function PhoneCode({ link, error, prompt, all, tailscaleOff }: Omit<Props, 'onClose'>) {
   // The default is derived, not initial state: the dialog mounts before the
   // link arrives, and an edit must win over it once it has.
   const [edited, setEdited] = useState<string | null>(null)
@@ -61,13 +63,16 @@ export function PhoneCode({ link, error, prompt, all }: Omit<Props, 'onClose'>) 
   // Pair-all defaults to the one name every sibling accepts, which the server
   // worked out; this server's first address may be one only it allows.
   const host = edited ?? (pairAll ? pairAll.host ?? '' : link?.hosts[0] ?? '')
-  const needHost = pairAll !== null && edited === null && pairAll.host === null
+  // No address a phone could dial: the server lists none while it waits for
+  // Tailscale, unless a name for this computer is set.
+  const nowhere = !host && (link?.hosts.length === 0 || !!tailscaleOff)
+  const needHost = !nowhere && pairAll !== null && edited === null && pairAll.host === null
   const nothing = onlyAll && all.servers.length === 0
   // qrcode-generator throws when the data exceeds the largest QR; a host with
   // many repos can. Catch it here so render never throws, and say why.
   let qr = ''
   let tooMany = false
-  if ((link || onlyAll) && !needHost && !nothing) {
+  if ((link || onlyAll) && host && !nothing) {
     try {
       qr = qrSvg(pairAll ? pairAllUrl(host, pairAll.servers) : phoneLinkUrl({ ...link!, host }))
     } catch {
@@ -88,11 +93,15 @@ export function PhoneCode({ link, error, prompt, all }: Omit<Props, 'onClose'>) 
       )}
       {(link || onlyAll) && !nothing && (
         <>
-          <p className="modal-note">
-            {onlyAll && 'One code for every running repo that other devices can reach. '}
-            Scan with the phone's camera. Anyone who sees this code can use your token.
-          </p>
-          {(link || qr) && (
+          {nowhere ? (
+            <p className="modal-note">Tailscale is not connected, so a phone cannot reach this computer yet.</p>
+          ) : (
+            <p className="modal-note">
+              {onlyAll && 'One code for every running repo that other devices can reach. '}
+              Scan with the phone's camera. Anyone who sees this code can use your token.
+            </p>
+          )}
+          {qr && (
             <div
               className="phone-qr"
               aria-label="QR code"

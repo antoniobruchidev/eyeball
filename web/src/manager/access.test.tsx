@@ -288,6 +288,20 @@ describe('Connect phone', () => {
     expect(button('Open Settings')).toBeTruthy()
   })
 
+  it('with Tailscale not connected, says that instead of showing a code', async () => {
+    await open({
+      'GET /api/repos': () => answer(200, {
+        machine: aMachine({ remote: true, network_host: 'tailscale', tailscale: null }), repos: [aRepo()],
+      }),
+      'GET /api/phone-link/all': () => answer(200, { ...ALL, host: null }),
+    })
+    await press('Connect phone')
+    const said = dialog('Connect phone').textContent
+    expect(said).toContain('Tailscale is not connected, so a phone cannot reach this computer yet.')
+    expect(said).not.toContain('accept no common host name')
+    expect(screen.queryByLabelText('QR code')).toBeNull()
+  })
+
   it('shows why there is no code', async () => {
     await open({ 'GET /api/phone-link/all': () => answer(403, { detail: 'x', no_password: true }) })
     await press('Connect phone')
