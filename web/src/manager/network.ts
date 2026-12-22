@@ -2,10 +2,18 @@ import { isLoopback } from './api'
 import type { Network } from './types'
 
 /** The address settings as they are typed. */
-export interface TypedNetwork { host: string; names: string; cert: string; key: string }
+export interface TypedNetwork {
+  /** The switch, which a half-typed address does not turn. */
+  open: boolean
+  host: string
+  names: string
+  cert: string
+  key: string
+}
 
 export function typed(network: Network): TypedNetwork {
   return {
+    open: isOpen(network),
     host: network.host,
     names: network.allowed_hosts.join('\n'),
     cert: network.tls_cert ?? '',
@@ -19,7 +27,7 @@ export const isOpen = (network: { host: string }) => !isLoopback(network.host.tr
 /** What to save. https is for other devices, so an address for this computer
  * only takes no certificate. */
 export function asNetwork(value: TypedNetwork): Network {
-  const file = (path: string) => (isOpen(value) && path.trim()) || null
+  const file = (path: string) => (value.open && path.trim()) || null
   return {
     host: value.host.trim(),
     allowed_hosts: value.names.split(/[\n,]/).map(name => name.trim()).filter(Boolean),

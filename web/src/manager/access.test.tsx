@@ -36,7 +36,7 @@ const dialog = (name: string) => screen.getByRole('dialog', { name })
 
 async function open(routes: Parameters<typeof serve>[0] = {}, machine: Partial<Machine> = {}) {
   const calls = serve({
-    'GET /api/repos': () => answer(200, { machine: aMachine(machine), repos: [aRepo()] }),
+    'GET /api/repos': () => answer(200, { machine: aMachine({ remote: true, ...machine }), repos: [aRepo()] }),
     'GET /api/devices': () => answer(200, devices(aDevice())),
     ...routes,
   })
@@ -44,7 +44,7 @@ async function open(routes: Parameters<typeof serve>[0] = {}, machine: Partial<M
   await pass(0)
   return calls
 }
-const alone = { 'GET /api/devices': () => answer(404, { detail: 'no remote access' }) }
+const alone = { remote: false }
 
 describe('devices', () => {
   it('lists them, and offers the owner token only', async () => {
@@ -94,10 +94,71 @@ describe('devices', () => {
     expect(asked).toHaveBeenCalledTimes(2)
   })
 
+  it('says so, on the page and in the dialog, when they cannot be fetched', async () => {
+    let broken = true
+    await open({
+      'GET /api/devices': () => broken
+        ? answer(500, { detail: 'the database is damaged' })
+        : answer(200, devices(aDevice())),
+    })
+    expect(screen.getByText(/New devices that ask to be let in cannot be shown/).textContent)
+      .toContain('the database is damaged')
+    await press('Devices')
+    expect(dialog('Devices').textContent).toContain('the database is damaged')
+    expect(dialog('Devices').textContent).not.toContain('Loading')
+    broken = false
+    await pass(3000)
+    expect(screen.queryByText(/the database is damaged/)).toBeNull()
+    broken = true
+    await pass(3000)
+    const said = dialog('Devices').textContent
+    expect(said).toContain('Pixel 9')
+    expect(said).toContain('may be out of date')
+    expect(said).toContain('the database is damaged')
+  })
+
+  it('says so beside another fault of the list, too', async () => {
+    const broken = () => answer(500, { detail: 'the database is damaged' })
+    let list = () => answer(200, { machine: aMachine({ remote: true }), repos: [] })
+    await open({ 'GET /api/repos': () => list(), 'GET /api/devices': broken })
+    list = broken
+    await pass(3000)
+    expect(screen.getByText(/The list could not be refreshed/)).toBeTruthy()
+    expect(screen.getByText(/New devices that ask to be let in cannot be shown/)).toBeTruthy()
+  })
+
+  it('a manager nobody hears from is said once', async () => {
+    let up = true
+    await open({
+      'GET /api/repos': () => {
+        if (!up) throw new TypeError('Failed to fetch')
+        return answer(200, { machine: aMachine({ remote: true }), repos: [] })
+      },
+      'GET /api/devices': () => { if (!up) throw new TypeError('Failed to fetch'); return answer(200, devices()) },
+    })
+    up = false
+    await pass(3000)
+    expect(screen.getAllByRole('status')).toHaveLength(1)
+  })
+
+  it('a question in the dialog waits again when a new device moves it', async () => {
+    let rows = devices(aDevice())
+    const calls = await open({ 'GET /api/devices': () => answer(200, rows) })
+    await press('Devices')
+    await press('Rotate owner token')
+    rows = devices(aDevice({ id: 'd2', name: 'Laptop', state: 'pending' }), aDevice())
+    await pass(3000)
+    await press('Rotate')
+    expect(calls.some(c => c.method === 'POST')).toBe(false)
+  })
+
   it('a manager for this machine only says why there are none, and leads to Settings', async () => {
-    await open({ ...alone, 'GET /api/settings': () => later<Response>().promise })
+    const asked = vi.fn(() => answer(404))
+    await open({ 'GET /api/devices': asked, 'GET /api/settings': () => later<Response>().promise }, alone)
     await press('Devices')
     expect(dialog('Devices').textContent).toContain('answers only on this machine')
+    await pass(9000)
+    expect(asked).not.toHaveBeenCalled()
     await press('Open Settings')
     expect(dialog('Settings')).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: 'Devices' })).toBeNull()
@@ -147,8 +208,8 @@ describe('Connect phone', () => {
 
   it('with nothing to connect to, says what to change and where', async () => {
     await open({
-      ...alone, 'GET /api/phone-link/all': () => answer(200, { host: null, servers: [], skipped: ALL.skipped }),
-    })
+      'GET /api/phone-link/all': () => answer(200, { host: null, servers: [], skipped: ALL.skipped }),
+    }, alone)
     await press('Connect phone')
     const said = dialog('Connect phone').textContent
     expect(said).toContain('answers only on this machine')
@@ -197,12 +258,43 @@ describe('Open on another computer', () => {
   })
 
   it('on a manager for this machine only there is none to ask for', async () => {
-    await open(alone, { network_error: 'The saved address settings cannot be used: no such file.' })
+    await open({}, { ...alone, network_error: 'The saved address settings cannot be used: no such file.' })
     await press('Open on another computer')
     const said = dialog('Open on another computer').textContent
     expect(said).toContain('answers only on this machine')
     expect(said).toContain('no such file')
     expect(screen.queryByRole('button', { name: 'Show the link' })).toBeNull()
     expect(within(dialog('Open on another computer')).getByRole('button', { name: 'Open Settings' })).toBeTruthy()
+  })
+})
+
+describe('left hidden for a while', () => {
+  it.each([
+    ['Open on another computer', async () => press('Show the link')],
+    ['Connect phone', async () => {}],
+  ])('%s is closed with what it shows, as the page locks', async (name, show) => {
+    await open({
+      'GET /api/login-link': () => answer(200, { url: LINK }),
+      'GET /api/phone-link/all': () => answer(200, ALL),
+    })
+    await press(name)
+    await show()
+    setHidden(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(29_000)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    await pass(1000)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.querySelector('.phone-qr')).toBeNull()
+    expect(document.body.innerHTML).not.toContain(TOKEN)
+  })
+
+  it('a dialog with something typed stays', async () => {
+    await open({ 'GET /api/settings': () => later<Response>().promise })
+    await press('Settings')
+    setHidden(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await pass(30_000)
+    expect(dialog('Settings')).toBeTruthy()
   })
 })

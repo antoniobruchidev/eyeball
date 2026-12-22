@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UnlockError } from '../lib/terminalLock'
-import { AccessError, fetchDevices, fetchRepos, openUrl, removeRepo, SessionsError, startRepo, stopRepo, TooLongError } from './api'
+import { AccessError, fetchRepos, openUrl, removeRepo, SessionsError, startRepo, stopRepo, TooLongError } from './api'
 import { answer, aRepo, serve } from './testSupport'
 
 afterEach(() => { vi.unstubAllGlobals() })
@@ -97,15 +97,5 @@ describe('a change nobody answers', () => {
     await done
     expect(failed.mock.calls[0][0]).toBeInstanceOf(TooLongError)
     expect(failed.mock.calls[0][0].message).toContain('may still be going on')
-  })
-})
-
-describe('fetchDevices', () => {
-  it('tells a manager for this machine only from one without devices', async () => {
-    const none = { devices: [], returns: [], tokens: { owner: true, tester: false, probe: false } }
-    serve({ 'GET /api/devices': () => answer(200, none) })
-    expect(await fetchDevices()).toEqual(none)
-    serve({ 'GET /api/devices': () => answer(404, { detail: 'no remote access' }) })
-    expect(await fetchDevices()).toBe('this_machine_only')
   })
 })

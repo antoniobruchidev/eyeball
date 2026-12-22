@@ -8,6 +8,7 @@ import { RestartManager } from './RestartManager'
 import type { MachineChanges, MachineSettings as Settings, RepoList } from './types'
 import { useAction } from './useAction'
 import { useLoaded } from './useLoaded'
+import { useSaved } from './useSaved'
 import { VoiceNotes } from './VoiceNotes'
 
 interface Props {
@@ -39,9 +40,9 @@ function SettingsForm({ list, onChanged, onRestarting, onClose, loaded, page = w
 }) {
   const [saved, setSaved] = useState(loaded)
   const [form, setForm] = useState(() => asTyped(loaded))
-  const [done, setDone] = useState(false)
+  const { done, stale, mark, clear } = useSaved(list)
   const { act, doing, sending, pending, shown } = useAction(onChanged)
-  const set = (part: Partial<typeof form>) => { setDone(false); setForm({ ...form, ...part }) }
+  const set = (part: Partial<typeof form>) => { clear(); setForm({ ...form, ...part }) }
 
   // Only what was changed here: somebody else may have changed the rest.
   const network = asNetwork(form.network)
@@ -58,7 +59,7 @@ function SettingsForm({ list, onChanged, onRestarting, onClose, loaded, page = w
     act({
       doing: 'Saving…',
       call: () => api.saveSettings(changes),
-      onDone: now => { setSaved(now); setForm(asTyped(now)); setDone(true) },
+      onDone: now => { setSaved(now); setForm(asTyped(now)); mark() },
     })
   }
 
@@ -76,12 +77,21 @@ function SettingsForm({ list, onChanged, onRestarting, onClose, loaded, page = w
           <VoiceNotes service={saved.voice_service} voice={form.voice} terminal={form.terminal} />
           <details>
             <summary>Advanced</summary>
-            <Field label="PATH" hint="Where your repos look for programs such as node, docker and claude.">
-              {props => (
-                <textarea {...props} {...EXACT} rows={3} value={form.path}
-                  onChange={event => set({ path: event.target.value })} />
-              )}
-            </Field>
+            {saved.service_path_problem !== null ? (
+              <p className="settings-note">
+                The PATH your repos start with cannot be read, so it cannot be changed here: {saved.service_path_problem}
+              </p>
+            ) : (
+              <Field label="PATH" hint={<>
+                Where your repos look for programs such as node, docker and claude.
+                {saved.service_path === null && ' None is saved: type one only if a repo does not find its programs.'}
+              </>}>
+                {props => (
+                  <textarea {...props} {...EXACT} rows={3} value={form.path}
+                    onChange={event => set({ path: event.target.value })} />
+                )}
+              </Field>
+            )}
           </details>
         </fieldset>
         {changes.network && !api.isLoopback(page.hostname) && (
@@ -89,15 +99,25 @@ function SettingsForm({ list, onChanged, onRestarting, onClose, loaded, page = w
             After the restart, this page may no longer be reachable from this device.
           </p>
         )}
-        {shown}
         <button type="submit" className="button" disabled={pending || !changed}>{doing ?? 'Save'}</button>
       </form>
-      {done && !pending && <Saved list={list} onChanged={onChanged} onRestarting={onRestarting} />}
+      {/* Outside the form: the password prompt is one itself. */}
+      {shown}
+      {done && !pending && <Saved stale={stale} list={list} onChanged={onChanged} onRestarting={onRestarting} />}
     </Dialog>
   )
 }
 
-function Saved({ list, onChanged, onRestarting }: Pick<Props, 'list' | 'onChanged' | 'onRestarting'>) {
+function Saved({ stale, list, onChanged, onRestarting }: Pick<Props, 'list' | 'onChanged' | 'onRestarting'> & {
+  stale: boolean
+}) {
+  if (stale) {
+    return (
+      <p className="settings-saved" role="status">
+        Saved. Which servers need a restart could not be checked. This page keeps trying.
+      </p>
+    )
+  }
   const manager = list?.machine.restart_needed
   const repos = list?.repos.filter(repo => repo.restart_needed) ?? []
   if (!manager && repos.length === 0) {

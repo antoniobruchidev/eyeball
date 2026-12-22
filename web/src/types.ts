@@ -260,6 +260,10 @@ export interface Device {
   last_seen: string
   /** How many records this entry stands for: one phone holds one per repo. */
   count?: number
+  /** The ids of those records, `id` first. */
+  ids?: string[]
+  /** On owner entries: the browser that asks is one of them. */
+  this_device?: boolean
   /** Too many wrong terminal passwords: this device cannot unlock until cleared. */
   locked_out?: boolean
 }

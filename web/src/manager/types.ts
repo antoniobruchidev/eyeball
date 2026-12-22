@@ -36,6 +36,8 @@ export interface Machine {
   /** Why the manager does not listen where its settings say. */
   network_error: string | null
   restart_needed: boolean
+  /** Whether other devices reach the manager; only then has it any to list. */
+  remote: boolean
   /** Another one after every start of the manager. */
   instance: string
 }
@@ -65,8 +67,9 @@ export interface MachineSettings {
   network: Network
   terminal: boolean
   voice: boolean
-  /** null: none saved, or the file that holds it cannot be read. */
+  /** null: none saved, or, with a `service_path_problem`, not known. */
   service_path: string | null
+  service_path_problem: string | null
   voice_service: 'ready' | 'not_set_up' | 'invalid'
   /** Whether there is one; other devices need it for all but looking. */
   terminal_password: boolean

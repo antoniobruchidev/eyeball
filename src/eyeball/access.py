@@ -274,10 +274,13 @@ def install_access_routes(
         _owner_only(request, "the device list")
         gate = _gate()
         rows = gate.list()
+        caller = remoteauth.device_of(request.scope)
         for row in rows:
             row["locked_out"] = lock is not None and any(
                 lock.ledger.is_locked_out(lock.key(i)) for i in _record_ids(row)
             )
+            if row["kind"] == remoteauth.OWNER:  # only an owner asks
+                row["this_device"] = caller is not None and caller["id"] in _record_ids(row)
         return {
             "devices": rows,
             "returns": gate.returns(time.time() - devices_mod.RETURN_AFTER_SECONDS),

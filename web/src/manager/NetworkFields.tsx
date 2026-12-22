@@ -52,12 +52,12 @@ export function Switch({ label, hint, checked, onChange, role }: {
 }
 
 export function NetworkFields({ value, onChange, saved, password, what }: Props) {
-  const open = isOpen(value)
+  const { open } = value
   const set = (part: Partial<TypedNetwork>) => onChange({ ...value, ...part })
 
   // Back to the address it had, which may be neither of these two.
   const turn = (on: boolean) =>
-    set({ host: isOpen(saved) === on ? saved.host : on ? '0.0.0.0' : '127.0.0.1' })
+    set({ open: on, host: isOpen(saved) === on ? saved.host : on ? '0.0.0.0' : '127.0.0.1' })
 
   return (
     <>
@@ -86,6 +86,11 @@ export function NetworkFields({ value, onChange, saved, password, what }: Props)
         <Field label="Address to listen on" hint="0.0.0.0 is every address of this machine.">
           {props => <input {...props} {...EXACT} value={value.host} onChange={e => set({ host: e.target.value })} />}
         </Field>
+      )}
+      {open && !isOpen(value) && (
+        <p className="settings-note">
+          This is an address of this computer only: other devices cannot reach it.
+        </p>
       )}
       <Field label="Allowed host names"
         hint="The names other devices use for this machine, one per line. IP addresses always work. With a certificate, put its name first.">

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../lib/api'
 import { DevicesPanel } from './DevicesPanel'
 import type { Device, DeviceList } from '../types'
@@ -56,6 +56,82 @@ describe('DevicesPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Forget' }))
     await waitFor(() => expect(api.forgetDevice).toHaveBeenCalledWith('d1'))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  describe('Forget on an allowed owner device', () => {
+    const owner = (over: Partial<Device> = {}): Device => ({ ...phone, kind: 'owner', ...over })
+    const panel = (...devices: Device[]) => (
+      <DevicesPanel list={{ ...list, devices }} now={now} onChanged={() => {}} onConnectPhone={() => {}} />)
+    const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+    let clock = 0
+    beforeEach(() => { clock = 1000; vi.spyOn(performance, 'now').mockImplementation(() => clock) })
+    afterEach(() => { vi.restoreAllMocks() })
+    const settle = () => { clock += 500 }
+
+    it('asks first, by name, and takes no hurried click', async () => {
+      vi.mocked(api.forgetDevice).mockResolvedValue()
+      render(panel(owner()))
+      press('Forget')
+      const question = screen.getByRole('group', { name: 'Forget Pixel 9?' })
+      expect(question.textContent).toContain('every repo on this machine')
+      expect(question.textContent).not.toContain('this browser')
+      expect(document.activeElement).toBe(question)
+      press('Forget Pixel 9')
+      expect(api.forgetDevice).not.toHaveBeenCalled()
+      settle()
+      press('Forget Pixel 9')
+      expect(api.forgetDevice).toHaveBeenCalledWith('d1')
+      await waitFor(() => expect(screen.queryByRole('group', { name: /^Forget/ })).toBeNull())
+    })
+
+    it('can be cancelled', () => {
+      render(panel(owner()))
+      press('Forget')
+      press('Cancel')
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(api.forgetDevice).not.toHaveBeenCalled()
+    })
+
+    it('marks the device in use and says that it signs this browser out', () => {
+      render(panel(owner({ this_device: true }), owner({ id: 'd2', name: 'Tablet', this_device: false })))
+      expect(screen.getByText('Pixel 9').closest('td')!.textContent).toBe('Pixel 9 this device')
+      expect(screen.getByText('Tablet').closest('td')!.textContent).toBe('Tablet')
+      fireEvent.click(screen.getAllByRole('button', { name: 'Forget' })[0])
+      const said = screen.getByRole('group').textContent
+      expect(said).toContain('signs this browser out')
+      expect(said).toContain('approved again')
+    })
+
+    it('stays with its device when the rows move, and waits again', () => {
+      vi.mocked(api.forgetDevice).mockResolvedValue()
+      const { rerender } = render(panel(owner()))
+      press('Forget')
+      settle()
+      // A newer record of the same phone now stands for both.
+      rerender(panel(owner({ id: 'd8', name: 'Laptop' }), owner({ id: 'd9', ids: ['d9', 'd1'], count: 2 })))
+      expect(screen.getByRole('group', { name: 'Forget Pixel 9?' })).toBeTruthy()
+      press('Forget Pixel 9')
+      expect(api.forgetDevice).not.toHaveBeenCalled()
+      settle()
+      press('Forget Pixel 9')
+      expect(api.forgetDevice).toHaveBeenCalledWith('d1')
+    })
+
+    it('goes away with its device', () => {
+      const { rerender } = render(panel(owner()))
+      press('Forget')
+      rerender(panel(owner({ id: 'd2', name: 'Laptop' })))
+      expect(screen.queryByRole('group')).toBeNull()
+      rerender(panel(owner()))
+      expect(screen.queryByRole('group')).toBeNull()
+    })
+
+    it.each(['pending', 'denied'] as const)('is not asked about a %s one', state => {
+      vi.mocked(api.forgetDevice).mockResolvedValue()
+      render(panel(owner({ state })))
+      press('Forget')
+      expect(api.forgetDevice).toHaveBeenCalledWith('d1')
+    })
   })
 
   it('offers a rotate button per enabled kind only', () => {

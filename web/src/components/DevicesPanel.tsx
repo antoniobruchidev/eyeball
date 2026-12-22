@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as api from '../lib/api'
 import { relativeTime } from '../lib/devices'
 import { useSettled } from '../lib/useSettled'
-import type { DeviceList, TokenKind } from '../types'
+import type { Device, DeviceList, TokenKind } from '../types'
 import { useGatedAction } from './useGatedAction'
 
 interface Props {
@@ -21,11 +21,22 @@ type Rotation =
   | { step: 'confirm'; kind: TokenKind }
   | { step: 'done'; kind: TokenKind; token: string }
 
+/** Whether `id` is one of the records an entry stands for. Which of them gives
+ * the entry its own id changes when the same device adds another. */
+const standsFor = (device: Device, id: string) => device.id === id || !!device.ids?.includes(id)
+
 export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide = false }: Props) {
   const [rotation, setRotation] = useState<Rotation | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
-  const settled = useSettled(rotation)
+  const [asked, setAsked] = useState<string | null>(null)
+  const forgetting = asked === null ? undefined : list.devices.find(d => standsFor(d, asked))
+  // A row more or less moves the buttons below the table, too.
+  const settled = useSettled([rotation?.step, forgetting && asked, ...list.devices.map(d => d.id)].join())
+
+  // Its device has gone: the question must not come back with it.
+  const gone = asked !== null && !forgetting
+  useEffect(() => { if (gone) setAsked(null) }, [gone])
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
 
@@ -48,7 +59,16 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide
 
   function forget(id: string) {
     setError(null)
+    setAsked(null)
     api.forgetDevice(id).then(onChanged, fail)
+  }
+
+  /** An owner device is signed out of every repo, so that is asked first. */
+  function askToForget(device: Device) {
+    if (device.kind !== 'owner' || device.state !== 'allowed') { forget(device.id); return }
+    setError(null)
+    setRotation(null)
+    setAsked(device.id)
   }
 
   const loginLink = (token: string) => `${window.location.origin}/login?token=${token}`
@@ -68,7 +88,8 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide
           <tbody>
             {list.devices.map(d => (
               <tr key={d.id}>
-                <td>{d.name}{(d.count ?? 1) > 1 && <span className="devices-count"> {d.count} repos</span>}</td>
+                <td>{d.name}{(d.count ?? 1) > 1 && <span className="devices-count"> {d.count} repos</span>}
+                  {d.this_device && <span className="devices-count"> this device</span>}</td>
                 <td>{d.kind}</td>
                 <td>{d.state}{d.locked_out && ' · Locked out'}</td>
                 <td>{relativeTime(d.last_seen, now)}</td>
@@ -78,7 +99,7 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide
                   {d.locked_out && (
                     <button type="button" onClick={() => clearLockout(d.id)}>Clear lockout</button>
                   )}
-                  <button type="button" onClick={() => forget(d.id)}>Forget</button>
+                  <button type="button" onClick={() => askToForget(d)}>Forget</button>
                 </td>
               </tr>
             ))}
@@ -86,10 +107,15 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide
         </table>
       )}
 
+      {forgetting && asked !== null && (
+        <ForgetQuestion key={asked} device={forgetting} settled={settled}
+          onYes={() => forget(asked)} onNo={() => setAsked(null)} />
+      )}
+
       <div className="devices-rotate">
         {KINDS.filter(k => list.tokens[k]).map(k => (
           <button key={k} type="button"
-            onClick={() => { setError(null); setCopied(false); setRotation({ step: 'confirm', kind: k }) }}>
+            onClick={() => { setError(null); setCopied(false); setAsked(null); setRotation({ step: 'confirm', kind: k }) }}>
             Rotate {k} token
           </button>
         ))}
@@ -141,6 +167,35 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone, machineWide
 
       {prompt}
       {error && <p className="modal-error">{error}</p>}
+    </div>
+  )
+}
+
+/** The focus goes to the question, never to its answer. */
+function ForgetQuestion({ device, settled, onYes, onNo }: {
+  device: Device
+  settled: () => boolean
+  onYes: () => void
+  onNo: () => void
+}) {
+  const panel = useRef<HTMLDivElement>(null)
+  useEffect(() => { panel.current?.focus() }, [])
+  return (
+    <div className="devices-confirm devices-forget" role="group" aria-label={`Forget ${device.name}?`}
+      tabIndex={-1} ref={panel}>
+      <p>
+        Forget {device.name}? {device.this_device
+          ? 'This is the device you are using: it signs this browser out of every repo on this machine. '
+          : 'It is signed out of every repo on this machine. '}
+        To come back it must be approved again.
+      </p>
+      <button type="button" aria-label={`Forget ${device.name}`}
+        onClick={() => { if (settled()) onYes() }}
+        // Enter held down is a click for every repeat.
+        onKeyDown={event => { if (event.repeat) event.preventDefault() }}>
+        Forget
+      </button>
+      <button type="button" onClick={onNo}>Cancel</button>
     </div>
   )
 }

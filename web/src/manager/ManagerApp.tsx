@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Attribution } from '../components/Attribution'
 import { DevicePrompts } from '../components/DevicePrompts'
+import { errorCopy } from '../components/UnlockPrompt'
 import { waiting } from '../lib/devices'
-import { installHiddenLock } from '../lib/terminalLock'
+import { lock, onceHidden } from '../lib/terminalLock'
 import { DevicesDialog, LinkDialog, PhoneDialog } from './AccessDialogs'
 import { AddRepo } from './AddRepo'
 import { AccessError, fetchDevices, fetchRepos, NoAnswerError } from './api'
@@ -34,17 +35,22 @@ type Opened = 'devices' | 'settings' | 'phone' | 'link' | 'add'
 export function ManagerApp() {
   const { value: list, problem, refresh } = usePolled(fetchRepos)
   // The manager has no stream of changes to follow, so these are polled too.
-  const { value: devices, refresh: refreshDevices } = usePolled(fetchDevices)
+  const { value: devices, problem: devicesProblem, refresh: refreshDevices }
+    = usePolled(fetchDevices, list?.machine.remote ?? false)
   const [opened, setOpened] = useState<Opened | null>(null)
   // Which manager was told to restart and when, until another one answers.
   const [restarting, setRestarting] = useState<{ instance: string; at: number } | null>(null)
   const [lost, setLost] = useState(false)
   const close = useCallback(() => setOpened(null), [])
   const machine = list?.machine
-  const pending = devices === null || devices === 'this_machine_only' ? [] : waiting(devices.devices)
+  const pending = devices === null ? [] : waiting(devices.devices)
 
-  // As the dashboard: locked again after being hidden a while.
-  useEffect(() => installHiddenLock(), [])
+  // As the dashboard: locked again after being hidden a while. What holds a
+  // token goes, too; anything else may hold something typed.
+  useEffect(() => onceHidden(() => {
+    lock()
+    setOpened(now => now === 'link' || now === 'phone' ? null : now)
+  }), [])
 
   const title = machine ? `Eyeball on ${machine.name}` : 'Eyeball'
   useEffect(() => { document.title = title }, [title])
@@ -69,9 +75,11 @@ export function ManagerApp() {
 
   // Any answer, a refusal too, is a sign of life and says more than these.
   const silent = problem === null || problem instanceof NoAnswerError
+  // Then the devices cannot be asked for either, and the list says why.
+  const unheard = problem instanceof NoAnswerError || problem instanceof AccessError
   const restartButton = <RestartManager onChanged={refresh} onSent={restartSent} />
   const about = {
-    devices, networkError: machine?.network_error ?? null, onSettings: () => setOpened('settings'), onClose: close,
+    alone: machine?.remote === false, networkError: machine?.network_error ?? null, onSettings: () => setOpened('settings'), onClose: close,
   }
 
   return (
@@ -120,6 +128,12 @@ export function ManagerApp() {
         )}
         {problem !== null && !(restarting !== null && silent) && <Problem problem={problem} />}
 
+        {devicesProblem !== null && !unheard && restarting === null && (
+          <p className="manager-problem" role="status">
+            New devices that ask to be let in cannot be shown for now. {errorCopy(devicesProblem)} Trying again.
+          </p>
+        )}
+
         {!list && problem === null && <p className="manager-empty">Loading…</p>}
         {list?.repos.length === 0 && (
           <div className="manager-empty">
@@ -136,7 +150,7 @@ export function ManagerApp() {
         )}
       </main>
       {opened === 'devices' && (
-        <DevicesDialog {...about} onChanged={refreshDevices} onConnectPhone={() => setOpened('phone')} />
+        <DevicesDialog {...about} devices={devices} problem={devicesProblem} onChanged={refreshDevices} onConnectPhone={() => setOpened('phone')} />
       )}
       {opened === 'settings' && (
         <MachineSettings list={list} onChanged={refresh} onRestarting={restartSent} onClose={close} />

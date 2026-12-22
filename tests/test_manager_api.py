@@ -284,11 +284,39 @@ def test_the_catalogue(home):
     assert body["machine"] == {
         "id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
         "terminal_lock": "no_password", "network_error": "the certificate has expired",
-        "restart_needed": False,
+        "restart_needed": False, "remote": True,
     }
     [row] = body["repos"]
     assert (row["slug"], row["state"], row["port"]) == (slug, "stopped", 9400)
     assert m.local.get("/api/repos").json()["machine"]["terminal_lock"] == "none"
+
+
+def test_the_machine_says_whether_other_devices_can_reach_it(home):
+    """Without that there is no device list to ask for."""
+    m = Manager(home, remote=False)
+    assert m.local.get("/api/repos").json()["machine"]["remote"] is False
+    assert m.local.get("/api/devices").status_code == 404
+
+
+def test_the_device_list_marks_the_callers_own_entry(m):
+    phone = _phone(m)
+    m.remote.get("/api/repos", headers={
+        "cookie": f"eyeball_remote={m.machine.token()}", "user-agent": "Another"})
+
+    def marks(client, headers=None):
+        rows = client.get("/api/devices", headers=headers or {}).json()["devices"]
+        return {row["name"]: row["this_device"] for row in rows}
+
+    seen = marks(m.remote, phone)
+    assert seen.pop("Phone") is True and list(seen.values()) == [False]
+    assert set(marks(m.local).values()) == {False}
+
+
+def test_an_entry_of_several_records_is_marked_by_any_of_them(m):
+    phones = [_phone(m), _phone(m)]  # the same name and user agent
+    for phone in phones:
+        [row] = m.remote.get("/api/devices", headers=phone).json()["devices"]
+        assert row["count"] == 2 and row["this_device"] is True
 
 
 def test_every_start_of_the_manager_is_another_instance(home):
@@ -1107,6 +1135,7 @@ CLOSED = {"host": "127.0.0.1", "allowed_hosts": [], "tls_cert": None, "tls_key":
 def test_machine_settings_are_saved_one_by_one(m):
     assert m.local.get("/api/settings").json() == {
         "network": CLOSED, "terminal": False, "voice": False, "service_path": None,
+        "service_path_problem": None,
         "voice_service": "not_set_up", "terminal_password": False}
     r = m.local.put("/api/settings", json={"network": OPEN, "service_path": "/my/bin:/usr/bin"})
     assert r.status_code == 200, r.text
@@ -1174,7 +1203,8 @@ def test_a_service_env_that_cannot_be_written_saves_nothing_else(m):
 
 def test_a_damaged_service_env_does_not_lock_the_settings(m):
     m.book.dir.joinpath("service.env").write_bytes(b"\xff\0")
-    assert m.local.get("/api/settings").json()["service_path"] is None
+    shown = m.local.get("/api/settings").json()
+    assert shown["service_path"] is None and "service.env" in shown["service_path_problem"]
     assert m.local.put("/api/settings", json={"terminal": True}).status_code == 200
     r = m.local.put("/api/settings", json={"service_path": "/x"})
     assert r.status_code == 502 and "service.env" in r.json()["detail"]

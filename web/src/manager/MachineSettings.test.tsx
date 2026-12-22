@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MachineSettings } from './MachineSettings'
 import { aMachine, answer, aRepo, later, serve } from './testSupport'
@@ -12,32 +13,42 @@ const CLOSED = { host: '127.0.0.1', allowed_hosts: [], tls_cert: null, tls_key: 
 const OPEN = { host: '0.0.0.0', allowed_hosts: ['my-box'], tls_cert: null, tls_key: null }
 
 const settings = (over: Partial<Settings> = {}): Settings => ({
-  network: CLOSED, terminal: false, voice: false, service_path: '/usr/bin',
+  network: CLOSED, terminal: false, voice: false, service_path: '/usr/bin', service_path_problem: null,
   voice_service: 'ready', terminal_password: true, ...over,
 })
 
 interface Setup {
   over?: Partial<Settings>
+  unlock?: () => Response
   save?: Parameters<typeof serve>[0][string]
   machine?: Partial<Machine>
   repos?: Repo[]
   page?: URL
+  /** The list cannot be fetched again. */
+  unreachable?: boolean
 }
 
-async function open({ over, save, machine, repos = [], page = HERE }: Setup = {}) {
+async function open({ over, save, unlock, machine, repos = [], page = HERE, unreachable }: Setup = {}) {
   const now = settings(over)
   const calls = serve({
     'GET /api/settings': () => answer(200, now),
     'PUT /api/settings': save ?? (({ body }) => answer(200, { ...now, ...(body as object) })),
     'POST /api/restart': () => answer(202, { ok: true }),
+    ...(unlock && { 'POST /api/terminal/unlock': unlock }),
   })
+  const list = () => ({ machine: aMachine(machine), repos })
+  let refresh!: () => void
   const props = {
-    list: { machine: aMachine(machine), repos }, page,
-    onChanged: vi.fn(async () => {}), onRestarting: vi.fn(), onClose: vi.fn(),
+    page, onChanged: vi.fn(async () => { if (!unreachable) refresh() }), onRestarting: vi.fn(), onClose: vi.fn(),
   }
-  render(<MachineSettings {...props} />)
+  function Page() {
+    const [now, setNow] = useState(list)
+    refresh = () => setNow(list())
+    return <MachineSettings {...props} list={now} />
+  }
+  render(<Page />)
   await screen.findByRole('switch')
-  return { ...props, sent: () => calls.filter(c => c.method !== 'GET').map(c => c.body) }
+  return { ...props, refresh, sent: () => calls.filter(c => c.method !== 'GET').map(c => c.body) }
 }
 const reach = () => screen.getByRole<HTMLInputElement>('switch', { name: 'Reach from other devices' })
 const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name)
@@ -110,6 +121,16 @@ describe('reach from other devices', () => {
       { network: { ...CLOSED, allowed_hosts: ['my-box', 'my-box.example.ts.net'] } }])
   })
 
+  it.each(['127.0.0.2', '::1', '127.0.0.1'])('the field stays while %s is typed, and says what that means', async host => {
+    await open({ over: { network: OPEN } })
+    type('Address to listen on', host)
+    expect(field('Address to listen on').value).toBe(host)
+    expect(reach().checked).toBe(true)
+    expect(text()).toContain('an address of this computer only')
+    type('Address to listen on', '::1234')
+    expect(text()).not.toContain('an address of this computer only')
+  })
+
   it('from another device, warns before saving that this page may be lost', async () => {
     await open({ over: { network: OPEN }, page: ELSEWHERE })
     expect(text()).not.toContain('no longer be reachable')
@@ -134,6 +155,19 @@ describe('terminal, voice and PATH', () => {
     type('PATH', '/my/bin:/usr/bin\n')
     await save()
     expect(sent()).toEqual([{ terminal: true }, { service_path: '/my/bin:/usr/bin' }])
+  })
+
+  it('without a saved PATH, says so instead of showing an empty one', async () => {
+    await open({ over: { service_path: null } })
+    expect(text()).toContain('None is saved')
+    expect(field('PATH').value).toBe('')
+  })
+
+  it('a PATH that cannot be read is not offered as an empty one', async () => {
+    await open({ over: { service_path: null, service_path_problem: 'cannot read service.env' } })
+    expect(text()).toContain('cannot read service.env')
+    expect(text()).not.toContain('None is saved')
+    expect(screen.queryByLabelText('PATH')).toBeNull()
   })
 
   it('says what voice still needs', async () => {
@@ -190,15 +224,46 @@ describe('saving', () => {
     expect(text()).not.toContain('Restart to apply')
   })
 
-  it('cannot be closed under way, and a click beside it does not drop what was typed', async () => {
+  it('does not take an old list for an answer about restarts', async () => {
+    const { refresh } = await open({ unreachable: true })
+    fireEvent.click(screen.getByLabelText('Terminal'))
+    await save()
+    expect(text()).toContain('Saved')
+    expect(text()).toContain('could not be checked')
+    act(refresh)
+    expect(text()).not.toContain('could not be checked')
+  })
+
+  it('that meets the lock asks for the password once and is sent again once', async () => {
+    const complaints = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let unlocked = false
+    const saves = vi.fn(() => unlocked
+      ? answer(200, settings({ terminal: true })) : answer(403, { detail: 'x', locked: true }))
+    await open({ save: saves, unlock: () => { unlocked = true; return answer(200, { token: null }) } })
+    fireEvent.click(screen.getByLabelText('Terminal'))
+    await save()
+    const password = screen.getAllByLabelText('terminal password')
+    expect(password).toHaveLength(1)
+    expect(password[0].closest('.settings')).toBeNull()
+    fireEvent.change(password[0], { target: { value: 'pw' } })
+    await act(async () => { fireEvent.submit(password[0].closest('form')!) })
+    expect(saves).toHaveBeenCalledTimes(2)
+    expect(text()).toContain('Saved')
+    expect(complaints.mock.calls).toEqual([])
+    complaints.mockRestore()
+  })
+
+  it('cannot be closed under way, and neither Escape nor a click beside it drops what was typed', async () => {
     const slow = later<Response>()
     const { onClose } = await open({ save: () => slow.promise })
     const beside = () => fireEvent.click(screen.getByRole('dialog').parentElement!)
+    const escape = () => fireEvent.keyDown(window, { key: 'Escape' })
     fireEvent.click(screen.getByLabelText('Terminal'))
     beside()
+    escape()
     expect(onClose).not.toHaveBeenCalled()
     await save()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    escape()
     expect(onClose).not.toHaveBeenCalled()
     await act(async () => slow.resolve(answer(200, settings({ terminal: true }))))
     beside()

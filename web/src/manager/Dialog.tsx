@@ -5,7 +5,7 @@ interface Props {
   onClose: () => void
   /** Something is on its way whose answer must be seen: no closing now. */
   busy?: boolean
-  /** Something typed is not saved: a click beside the dialog does not drop it. */
+  /** Something typed is not saved: only the Close button drops it. */
   unsaved?: boolean
   /** The focus goes to the top of the dialog whenever this changes. */
   step?: unknown
@@ -25,11 +25,12 @@ export function Dialog({ title, onClose, busy = false, unsaved = false, step, ch
   useEffect(() => { panel.current?.focus() }, [step])
 
   const close = useCallback(() => { if (!busy) onClose() }, [busy, onClose])
+  const leave = useCallback(() => { if (!unsaved) close() }, [unsaved, close])
 
   // On the window: the focus is on nothing once a pressed button has gone.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') { close(); return }
+      if (event.key === 'Escape') { leave(); return }
       if (event.key !== 'Tab' || !panel.current) return
       // Tab goes round inside the dialog instead of into the page behind it.
       const items = [...panel.current.querySelectorAll<HTMLElement>(FIELDS)]
@@ -42,10 +43,10 @@ export function Dialog({ title, onClose, busy = false, unsaved = false, step, ch
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [close])
+  }, [leave])
 
   return (
-    <div className="modal-backdrop" onClick={() => { if (!unsaved) close() }}>
+    <div className="modal-backdrop" onClick={leave}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
         ref={panel} onClick={event => event.stopPropagation()}>
         <div className="modal-head dialog-head">

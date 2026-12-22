@@ -1,4 +1,5 @@
 import { act, createEvent, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RepoSettings } from './RepoSettings'
 import { answer, aRepo, serve } from './testSupport'
@@ -16,19 +17,22 @@ interface Setup {
   repo?: Partial<Repo>
   refuse?: string
   page?: URL
+  unreachable?: boolean
+  locked?: boolean
 }
 
-async function open({ over, machine, repo, refuse, page = new URL('http://127.0.0.1/') }: Setup = {}) {
+async function open({ over, machine, repo, refuse, page = new URL('http://127.0.0.1/'), unreachable, locked }: Setup = {}) {
   let now: Settings = {
     tester: false, probe: false, terminal: null, voice: null, network: null, env_names: [], ...over,
   }
   const calls = serve({
     'GET /api/settings': () => answer(200, {
-      network: CLOSED, terminal: true, voice: false, service_path: null,
+      network: CLOSED, terminal: true, voice: false, service_path: null, service_path_problem: null,
       voice_service: 'ready', terminal_password: true, ...machine,
     } satisfies MachineSettings),
     'GET /api/repos/my-app/settings': () => answer(200, now),
     'PUT /api/repos/my-app/settings': ({ body }) => {
+      if (locked) return answer(403, { detail: 'x', locked: true })
       if (refuse) return answer(422, { detail: refuse })
       const { env_set = {}, env_remove = [], ...rest } = body as
         Partial<Settings> & { env_set?: object; env_remove?: string[] }
@@ -36,9 +40,16 @@ async function open({ over, machine, repo, refuse, page = new URL('http://127.0.
       now = { ...now, ...rest, env_names: [...new Set([...kept, ...Object.keys(env_set)])] }
       return answer(200, now)
     },
+    'POST /api/terminal/unlock': () => { locked = false; return answer(200, { token: null }) },
   })
-  const onChanged = vi.fn(async () => {})
-  render(<RepoSettings repo={aRepo(repo)} onChanged={onChanged} onClose={() => {}} page={page} />)
+  let refresh!: () => void
+  const onChanged = vi.fn(async () => { if (!unreachable) refresh() })
+  function Page() {
+    const [row, setRow] = useState(() => aRepo(repo))
+    refresh = () => setRow(aRepo(repo))
+    return <RepoSettings repo={row} onChanged={onChanged} onClose={() => {}} page={page} />
+  }
+  render(<Page />)
   await screen.findByLabelText('Terminal')
   return { calls, onChanged, sent: () => calls.filter(c => c.method === 'PUT').map(c => c.body) }
 }
@@ -167,6 +178,24 @@ describe('environment', () => {
     expect(sent()).toEqual([{ env_set: { API_KEY: SECRET } }])
   })
 
+  it('Change on another one keeps what is half typed', async () => {
+    const { sent } = await open({ over: { env_names: ['API_KEY', 'PEM'] } })
+    press('Change API_KEY')
+    press('Change PEM') // nothing typed yet
+    expect(field('Name').value).toBe('PEM')
+    type('Value', SECRET)
+    press('Change API_KEY')
+    expect([field('Name').value, field('Value').value]).toEqual(['PEM', SECRET])
+    expect(screen.getByRole('alert').textContent).toBe('Save or clear PEM first.')
+    press('Change PEM')
+    expect(field('Value').value).toBe(SECRET)
+    type('Name', 'NEW_ONE')
+    type('Value', '')
+    press('Change API_KEY')
+    expect(field('Name').value).toBe('NEW_ONE')
+    expect(sent()).toEqual([])
+  })
+
   it('a value without a name is not sent', async () => {
     const { sent } = await open()
     type('Value', SECRET)
@@ -205,5 +234,28 @@ describe('after saving', () => {
     await save()
     expect(text()).toContain('Saved')
     expect(text()).toContain(says)
+  })
+
+  it('does not take an old row for an answer about the restart', async () => {
+    await open({ unreachable: true })
+    fireEvent.click(field('Testers'))
+    await save()
+    expect(text()).toContain('could not be checked')
+  })
+
+  it('one password prompt, outside the form, and one more try', async () => {
+    const complaints = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { sent } = await open({ locked: true })
+    type('Name', 'API_KEY')
+    type('Value', SECRET)
+    await save()
+    const password = screen.getByLabelText('terminal password')
+    expect(password.closest('.settings')).toBeNull()
+    fireEvent.change(password, { target: { value: 'pw' } })
+    await act(async () => { fireEvent.submit(password.closest('form')!) })
+    expect(sent()).toEqual([{ env_set: { API_KEY: SECRET } }, { env_set: { API_KEY: SECRET } }])
+    expect(text()).toContain('Saved')
+    expect(complaints.mock.calls).toEqual([])
+    complaints.mockRestore()
   })
 })

@@ -94,6 +94,12 @@ export function lock(): void {
 /** Lock once the page has been hidden for `graceMs`; coming back first
  * cancels it. Returns the uninstall function. */
 export function installHiddenLock(doc: Document = document, graceMs = HIDDEN_GRACE_MS): () => void {
+  return onceHidden(lock, doc, graceMs)
+}
+
+/** `act` whenever the page has been hidden for `graceMs`; returns the
+ * uninstall function. */
+export function onceHidden(act: () => void, doc: Document = document, graceMs = HIDDEN_GRACE_MS): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined
   const clear = () => {
     if (timer !== undefined) clearTimeout(timer)
@@ -101,7 +107,7 @@ export function installHiddenLock(doc: Document = document, graceMs = HIDDEN_GRA
   }
   const onChange = () => {
     clear()
-    if (doc.hidden) timer = setTimeout(() => { timer = undefined; lock() }, graceMs)
+    if (doc.hidden) timer = setTimeout(() => { timer = undefined; act() }, graceMs)
   }
   doc.addEventListener('visibilitychange', onChange)
   return () => {

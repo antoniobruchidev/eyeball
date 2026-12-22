@@ -441,15 +441,17 @@ def _voice_service() -> str:
 
 
 def _machine_settings(settings: MachineSettings) -> dict:
+    path = problem = None
     try:
         path = runner_mod.read_service_env().get("PATH")
-    except RunnerError:
-        path = None  # the other settings can still be changed; saving a PATH says why
+    except RunnerError as exc:
+        problem = str(exc)  # the other settings can still be changed
     return {
         "network": _shown_network(settings.network),
         "terminal": settings.terminal,
         "voice": settings.voice,
         "service_path": path,
+        "service_path_problem": problem,  # why it is not known; None is also "none saved"
         "voice_service": _voice_service(),
         # Without it, other devices can look but not act. The file is asked, as
         # a manager for this computer only has no lock.
@@ -665,6 +667,9 @@ def create_manager_app(
                 "boot_supported": runner.boot_supported,
                 "terminal_lock": access.lock_state(request),
                 "network_error": network_error,
+                # Whether other devices reach this manager: else it has no
+                # devices to list, and /api/devices is a 404.
+                "remote": gate is not None,
                 "restart_needed": own is not None
                 and own.settings != repobook.fingerprint(listed, None),
             },

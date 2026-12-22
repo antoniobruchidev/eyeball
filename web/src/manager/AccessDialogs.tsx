@@ -1,17 +1,17 @@
 import { useState } from 'react'
 import { PhoneCode } from '../components/ConnectPhone'
 import { DevicesPanel } from '../components/DevicesPanel'
+import { errorCopy } from '../components/UnlockPrompt'
 import * as api from './api'
 import { Dialog } from './Dialog'
+import type { DeviceList } from '../types'
 import { useAction } from './useAction'
 import { useCopy } from './useCopy'
 import { useLoaded } from './useLoaded'
 
-/** What the page knows about other devices; null before it does. */
-export type Devices = Awaited<ReturnType<typeof api.fetchDevices>>
-
 interface Props {
-  devices: Devices | null
+  /** Whether other devices do not reach the manager. */
+  alone: boolean
   /** Why the manager does not listen where its settings say. */
   networkError: string | null
   onSettings: () => void
@@ -29,15 +29,25 @@ function ThisMachineOnly({ so, networkError, onSettings }: Pick<Props, 'networkE
   )
 }
 
-export function DevicesDialog({ devices, onChanged, onConnectPhone, onClose, ...closed }: Props & {
+export function DevicesDialog({ alone, devices, problem, onChanged, onConnectPhone, onClose, ...closed }: Props & {
+  /** null while there is no answer yet, or none that could be used. */
+  devices: DeviceList | null
+  /** Why the last try to fetch them failed. */
+  problem: unknown
   onChanged: () => Promise<unknown>
   onConnectPhone: () => void
 }) {
   return (
     <Dialog title="Devices" onClose={onClose}>
-      {devices === null && <p className="modal-note">Loading…</p>}
-      {devices === 'this_machine_only' && <ThisMachineOnly {...closed} so="there are no devices to let in" />}
-      {devices !== null && devices !== 'this_machine_only' && (
+      {alone && <ThisMachineOnly {...closed} so="there are no devices to let in" />}
+      {!alone && problem !== null && (
+        <p className="settings-note" role="status">
+          {devices === null ? 'The devices cannot be shown.' : 'This list may be out of date.'} {errorCopy(problem)}
+          {' '}Trying again.
+        </p>
+      )}
+      {!alone && problem === null && devices === null && <p className="modal-note">Loading…</p>}
+      {devices !== null && (
         <DevicesPanel machineWide list={devices} onChanged={() => void onChanged()} onConnectPhone={onConnectPhone} />
       )}
     </Dialog>
@@ -45,11 +55,11 @@ export function DevicesDialog({ devices, onChanged, onConnectPhone, onClose, ...
 }
 
 /** The code is in this component only, so closing it forgets the tokens. */
-export function PhoneDialog({ devices, onClose, ...closed }: Props) {
+export function PhoneDialog({ alone, onClose, ...closed }: Props) {
   const { value, waiting } = useLoaded(api.fetchPhoneLinks)
   return (
     <Dialog title="Connect phone" onClose={onClose}>
-      {devices === 'this_machine_only' && (
+      {alone && (
         <ThisMachineOnly {...closed} so="a phone can connect only to repos with an address of their own" />
       )}
       {value === null ? waiting : <PhoneCode link={null} error={null} all={value} />}
@@ -59,12 +69,12 @@ export function PhoneDialog({ devices, onClose, ...closed }: Props) {
 
 const nothingToRefresh = async () => {}
 
-export function LinkDialog({ devices, onClose, ...closed }: Props) {
+export function LinkDialog({ alone, onClose, ...closed }: Props) {
   const [url, setUrl] = useState<string | null>(null)
   const { act, doing, pending, shown } = useAction(nothingToRefresh)
   return (
     <Dialog title="Open on another computer" onClose={onClose}>
-      {devices === 'this_machine_only' ? <ThisMachineOnly {...closed} so="there is no link for another computer" /> : (
+      {alone ? <ThisMachineOnly {...closed} so="there is no link for another computer" /> : (
         <div className="login-link">
           <p>
             Open the link in the browser of the other computer. Anyone with the link can ask to be let

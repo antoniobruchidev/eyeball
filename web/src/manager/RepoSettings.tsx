@@ -7,6 +7,7 @@ import { Field, NetworkFields, Switch } from './NetworkFields'
 import type { MachineSettings, Repo, RepoChanges, RepoSettings as Settings } from './types'
 import { useAction } from './useAction'
 import { useLoaded } from './useLoaded'
+import { useSaved } from './useSaved'
 import { VoiceNotes } from './VoiceNotes'
 
 interface Props {
@@ -43,13 +44,13 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
   const { name } = repo
   const [saved, setSaved] = useState(loaded)
   const [form, setForm] = useState(() => asTyped(loaded, machine))
-  const [done, setDone] = useState(false)
+  const { done, stale, mark, clear } = useSaved(repo)
   const [mistake, setMistake] = useState<string | null>(null)
   const { act, doing, sending, pending, clearError, shown } = useAction(onChanged)
   const valueField = useRef<HTMLInputElement>(null)
 
   function set(part: Partial<typeof form>) {
-    setDone(false)
+    clear()
     setMistake(null)
     setForm({ ...form, ...part })
   }
@@ -79,8 +80,16 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
       doing: 'Saving…',
       call: () => api.saveRepoSettings(repo.slug, changes),
       // The typed value goes with the rest of the old form.
-      onDone: now => { setSaved(now); setForm(asTyped(now, machine)); setDone(true) },
+      onDone: now => { setSaved(now); setForm(asTyped(now, machine)); mark() },
     })
+  }
+
+  function changeVariable(env: string) {
+    const typedName = form.variable.name.trim()
+    const halfTyped = form.variable.value !== '' || (typedName !== '' && !saved.env_names.includes(typedName))
+    if (typedName !== env && halfTyped) setMistake(`Save or clear ${typedName || 'the value'} first.`)
+    else if (typedName !== env) set({ variable: { name: env, value: '' } })
+    valueField.current?.focus()
   }
 
   return (
@@ -132,7 +141,7 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
                     {removed && <span className="repo-note">Removed when you save</span>}
                     {!removed && (
                       <button type="button" className="link-button" aria-label={`Change ${env}`}
-                        onClick={() => { set({ variable: { name: env, value: '' } }); valueField.current?.focus() }}>
+                        onClick={() => changeVariable(env)}>
                         Change
                       </button>
                     )}
@@ -172,11 +181,18 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
             After the restart, {name} may no longer be reachable from this device.
           </p>
         )}
-        {shown}
-        {mistake && <p className="repo-error" role="alert">{mistake}</p>}
         <button type="submit" className="button" disabled={pending || !changed}>{doing ?? 'Save'}</button>
       </form>
-      {done && !pending && <p className="settings-saved" role="status">Saved. {whenItCounts(repo)}</p>}
+      {/* Outside the form: the password prompt is one itself. */}
+      {shown}
+      {mistake && <p className="repo-error" role="alert">{mistake}</p>}
+      {done && !pending && (
+        <p className="settings-saved" role="status">
+          Saved. {stale
+            ? `Whether ${name} needs a restart could not be checked. This page keeps trying.`
+            : whenItCounts(repo)}
+        </p>
+      )}
     </Dialog>
   )
 }

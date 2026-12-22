@@ -10,8 +10,9 @@ const GIVE_UP_MS = 30_000
  * (after an action) replaces it, as that one may have looked before the
  * action was done. Only the last one's answer counts. A failure leaves the
  * value as it was. The promise of `refresh` settles once the value is as new as
- * the call, or could not be fetched; it never rejects. */
-export function usePolled<T>(fetch: (signal: AbortSignal) => Promise<T>) {
+ * the call, or could not be fetched; it never rejects. While it is not
+ * `wanted` there is no value and nothing is asked. */
+export function usePolled<T>(fetch: (signal: AbortSignal) => Promise<T>, wanted = true) {
   const [value, setValue] = useState<T | null>(null)
   const [problem, setProblem] = useState<unknown>(null)
   const running = useRef<AbortController | null>(null)
@@ -46,6 +47,7 @@ export function usePolled<T>(fetch: (signal: AbortSignal) => Promise<T>) {
   }, [fetch])
 
   useEffect(() => {
+    if (!wanted) return
     void refresh()
     const tick = setInterval(() => {
       if (!document.hidden && running.current === null) void refresh()
@@ -57,8 +59,10 @@ export function usePolled<T>(fetch: (signal: AbortSignal) => Promise<T>) {
       document.removeEventListener('visibilitychange', onVisible)
       running.current?.abort()
       running.current = null
+      setValue(null)
+      setProblem(null)
     }
-  }, [refresh])
+  }, [refresh, wanted])
 
   return { value, problem, refresh }
 }

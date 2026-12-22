@@ -25,6 +25,8 @@ own store version numbers; each release says which app versions it pairs with.
 
 - One owner token and one device approval now cover every repo on the machine.
   Phones that are already connected keep working until you rotate the token.
+- Forgetting one of your own devices asks first, as it is signed out of every
+  repo. The device list marks the one you are using.
 - Remote devices need the terminal password to approve devices, rotate tokens,
   connect a phone or control services, even when the terminal is off.
 - `eyeball serve` says when no terminal password is set on any dashboard other

@@ -15,7 +15,7 @@ export function aRepo(over: Partial<Repo> = {}): Repo {
 export function aMachine(over: Partial<Machine> = {}): Machine {
   return {
     id: 'm1', name: 'my-box', boot_supported: true, terminal_lock: 'none',
-    network_error: null, restart_needed: false, instance: 'first', ...over,
+    network_error: null, restart_needed: false, instance: 'first', remote: false, ...over,
   }
 }
 
@@ -27,8 +27,7 @@ export interface Call { method: string; url: string; body: unknown; headers: Rec
 type Handler = (call: Call) => Response | Promise<Response>
 
 /** Answers `fetch` by "METHOD /path" (the query is left out of the key but
- * not of the call) and records every call but the two the page repeats. It
- * is a manager for this machine only, unless the test answers for devices. */
+ * not of the call) and records every call but the two the page repeats. */
 export function serve(routes: Record<string, Handler>) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -39,8 +38,7 @@ export function serve(routes: Record<string, Handler>) {
     }
     const key = `${call.method} ${url.split('?')[0]}`
     if (key !== 'GET /api/repos' && key !== 'GET /api/devices') calls.push(call)
-    const handler = routes[key] ?? (key === 'GET /api/devices'
-      ? () => answer(404, { detail: 'no remote access' }) : undefined)
+    const handler = routes[key]
     if (!handler) throw new Error(`the test has no answer for ${key}`)
     return handler(call)
   }))

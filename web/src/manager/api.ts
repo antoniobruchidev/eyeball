@@ -92,12 +92,8 @@ export function fetchRepos(signal?: AbortSignal) {
   return gatedJson<RepoList>(send('/api/repos', { signal }))
 }
 
-/** The owner's devices. A manager that only this machine reaches has none,
- * nor a way to let one in. */
-export async function fetchDevices(signal?: AbortSignal): Promise<DeviceList | 'this_machine_only'> {
-  const response = await send('/api/devices', { signal })
-  return response.status === 404 ? 'this_machine_only' : gatedJson<DeviceList>(Promise.resolve(response))
-}
+/** The owner's devices; only for a manager that other devices reach. */
+export const fetchDevices = (signal?: AbortSignal) => gatedJson<DeviceList>(send('/api/devices', { signal }))
 
 /** What pairs a phone with every repo. Holds tokens: not to be kept. */
 export const fetchPhoneLinks = () => gatedJson<PairAllInfo>(send('/api/phone-link/all'))
