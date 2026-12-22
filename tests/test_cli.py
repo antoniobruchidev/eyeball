@@ -265,7 +265,7 @@ def test_serve_accepts_a_preview_port_override(tmp_path, monkeypatch):
     store.init_db(config.db_path(d))
     config.save(d, {"preview_port": 7999})
     monkeypatch.chdir(tmp_path)
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     args = parser.parse_args(["serve", "--preview-port", "8123"])
     assert args.preview_port == 8123
 
@@ -716,7 +716,7 @@ def test_help_lists_every_command(capsys):
     for command in ("init", "serve", "mcp", "digest"):
         assert f"eyeball {command} — " in out
     # Every option of every command, not only the command names.
-    for name, command in cli._build_parser()._subparsers._group_actions[0].choices.items():
+    for name, command in cli.build_parser()._subparsers._group_actions[0].choices.items():
         for action in command._actions:
             if action.help == argparse.SUPPRESS:  # internal, hidden on purpose
                 continue
@@ -726,13 +726,13 @@ def test_help_lists_every_command(capsys):
 
 
 def test_serve_accepts_no_window():
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     args = parser.parse_args(["serve", "--no-window"])
     assert args.no_window is True
 
 
 def test_serve_defaults_window_on():
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     args = parser.parse_args(["serve"])
     assert args.no_window is False
 
@@ -844,17 +844,17 @@ def test_cmd_mcp_without_screener_still_uses_the_plain_server(
 
 
 def test_mcp_accepts_dashboard_port():
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     args = parser.parse_args(["mcp", "--screener", "4", "--dashboard-port", "7317"])
     assert args.dashboard_port == 7317
 
 
 def test_is_loopback_host():
-    assert cli._is_loopback("127.0.0.1")
-    assert cli._is_loopback("localhost")
-    assert cli._is_loopback("::1")
-    assert not cli._is_loopback("0.0.0.0")
-    assert not cli._is_loopback("100.64.0.7")
+    assert cli.is_loopback("127.0.0.1")
+    assert cli.is_loopback("localhost")
+    assert cli.is_loopback("::1")
+    assert not cli.is_loopback("0.0.0.0")
+    assert not cli.is_loopback("100.64.0.7")
 
 
 def test_machine_for_loopback_is_none_and_creates_nothing(tmp_path):
@@ -879,7 +879,7 @@ def test_machine_for_non_loopback_gives_every_repo_one_token(tmp_path):
 
 def test_terminal_flag_defaults_off():
     """The parser test: flag parses on and off."""
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     assert parser.parse_args(["serve"]).terminal is False
     assert parser.parse_args(["serve", "--terminal"]).terminal is True
 
@@ -942,7 +942,7 @@ def test_terminal_flag_is_wired_to_create_app(tmp_path, monkeypatch):
 def test_allowed_host_flag_is_repeatable_and_defaults_to_none():
     """The parser test: repeatable, and absent means no extra hosts —
     `cmd_serve` turns that None into `[]` before it reaches `create_app`."""
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     assert parser.parse_args(["serve"]).allowed_host is None
     assert parser.parse_args(
         ["serve", "--allowed-host", "a.example", "--allowed-host", "b.example"]
@@ -1111,7 +1111,7 @@ def test_a_wildcard_bind_without_allowed_host_says_names_need_it(
 
 
 def test_tester_flag_defaults_off():
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     assert parser.parse_args(["serve"]).tester is False
     assert parser.parse_args(["serve", "--tester"]).tester is True
 
@@ -1196,7 +1196,7 @@ def test_login_lines_print_both_tokens():
 
 
 def test_probe_flag_defaults_off():
-    parser = cli._build_parser()
+    parser = cli.build_parser()
     assert parser.parse_args(["serve"]).probe is False
     assert parser.parse_args(["serve", "--probe"]).probe is True
 

@@ -66,7 +66,7 @@ def waits(monkeypatch):
 def test_managed_args_have_every_serve_flag_at_its_default(tmp_path):
     _repo(tmp_path)
     args = vars(cli.managed_args(RepoBook(), "my-app"))
-    plain = vars(cli._build_parser().parse_args(["serve"]))
+    plain = vars(cli.build_parser().parse_args(["serve"]))
     assert args == {**plain, "no_window": True, "managed": "my-app",
                     "managed_settings": RepoBook().fingerprint("my-app")}
 
@@ -199,7 +199,7 @@ def test_every_serve_flag_is_refused_beside_managed(tmp_path, served, capsys):
     """Read from the parser, so a flag added later is covered; each is given
     its own default where it takes a value."""
     _repo(tmp_path)
-    serve = cli._build_parser()._subparsers._group_actions[0].choices["serve"]
+    serve = cli.build_parser()._subparsers._group_actions[0].choices["serve"]
     for action in serve._actions:
         flag = action.option_strings[0]
         if action.dest in ("help", "managed"):
@@ -489,3 +489,36 @@ def test_a_serve_by_hand_shows_its_login_link_to_a_pipe_too(tmp_path):
     out = _printed(["--no-window", "--host", "0.0.0.0", "--port", str(port),
                     "--preview-port", str(preview)], folder, False)
     assert "remote login:" in out and "/login?token=" in out
+
+
+@pytest.mark.parametrize("busy", ["port", "preview_port"])
+def test_a_managed_serve_never_moves_to_a_spare_pair(tmp_path, busy):
+    """Phones and firewall rules name the pair the manager assigned."""
+    folder = _repo(tmp_path)
+    port, preview = _free_pair()
+    ports = {"port": port, "preview_port": preview}
+    config.save(folder / ".eyeball", ports)
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", ports[busy]))
+        holder.listen()
+        done = subprocess.run(
+            [sys.executable, "-m", "eyeball.cli", "serve", "--managed", "my-app"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1
+    assert f"could not start the servers on ports {port} (dashboard) and {preview}" in done.stderr
+    assert "this instance is on" not in done.stdout
+    assert hostservers.live() == []
+
+
+def test_a_listed_repo_served_by_hand_may_still_move(tmp_path, monkeypatch):
+    class Stop(Exception):
+        pass
+
+    def choose(host, dashboard, preview, explicit):
+        assert explicit is False
+        raise Stop
+
+    monkeypatch.chdir(_repo(tmp_path))
+    monkeypatch.setattr(cli, "_choose_ports", choose)
+    with pytest.raises(Stop):
+        cli.main(["serve", "--no-window"])

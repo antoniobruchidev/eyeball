@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import config, repobook, store
-from .cli import _is_loopback
+from .cli import is_loopback
 from .errors import ValidationError
 from .hostservers import Entry
 from .repobook import Book, Network, Repo
@@ -91,7 +91,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         remote, secure = entry.remote, entry.secure
     else:
         network = repobook.effective(book, repo.slug).network
-        remote = not _is_loopback(network.host)
+        remote = not is_loopback(network.host)
         secure = remote and _has_certificate(eyeball_dir, network)
     to_check, failed = _counts(eyeball_dir, live=entry is not None)
     return {
@@ -158,9 +158,9 @@ def _counts(eyeball_dir: Path, live: bool) -> tuple[int | None, int | None]:
 
 
 def _ports(path: str) -> tuple[int | None, int | None]:
-    found = repobook._configured_ports(path) or (None, None)
+    found = repobook.configured_ports(path) or (None, None)
     # Hand-edited values come through unchecked.
-    return tuple(p if repobook._usable(p) else None for p in found)
+    return tuple(p if repobook.usable_port(p) else None for p in found)
 
 
 def _name(eyeball_dir: Path) -> str:

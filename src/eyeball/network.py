@@ -38,7 +38,7 @@ def check(n: Network) -> None:
         _check_name(name)
     if n.tls_cert or n.tls_key:
         out_of_date = _check_tls(n)
-    if not (cli._is_loopback(n.host) or cli._is_wildcard(n.host)):
+    if not (cli.is_loopback(n.host) or cli._is_wildcard(n.host)):
         _check_present(n.host)
     if out_of_date is not None:  # last, as it means that the rest is well
         raise OutOfDate(out_of_date)
@@ -87,7 +87,7 @@ def _check_host(host: str) -> None:
     # Whoever compares hosts compares text.
     if str(address) != host:
         raise ValidationError(f"write the address {host} as {address}")
-    if address.is_loopback and not cli._is_loopback(host):
+    if address.is_loopback and not cli.is_loopback(host):
         raise ValidationError("use 127.0.0.1 to listen on this computer only")
     if address.is_multicast or host == "255.255.255.255":
         raise ValidationError(f"{host} is not the address of one machine")
@@ -120,7 +120,7 @@ def _check_tls(n: Network) -> str | None:
     for anything else."""
     if not (n.tls_cert and n.tls_key):
         raise ValidationError("https needs both a certificate file and a key file")
-    if cli._is_loopback(n.host):
+    if cli.is_loopback(n.host):
         raise ValidationError(
             "https is for other devices: this address is reached from this computer only"
         )

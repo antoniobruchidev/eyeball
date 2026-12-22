@@ -110,7 +110,7 @@ def _works(n: Network) -> bool:
 def _fallback(problem: str, used: Network) -> str:
     now = (
         "Until this is fixed, the manager answers only on this computer."
-        if cli._is_loopback(used.host)
+        if cli.is_loopback(used.host)
         else f"The last settings that worked are used instead, on {used.host}."
     )
     return f"The saved address settings cannot be used: {problem}. {now}"
@@ -119,7 +119,7 @@ def _fallback(problem: str, used: Network) -> str:
 def _no_wider(last: Network, saved: Network) -> bool:
     """Whether `last` may stand in for `saved`: this computer only, or the
     same address without giving up https."""
-    if cli._is_loopback(last.host):
+    if cli.is_loopback(last.host):
         return True
     if saved.tls_cert and not last.tls_cert:
         return False
@@ -254,7 +254,7 @@ def _serve(
 ) -> tuple[int, bool]:
     """Serve on the opened sockets; the exit code, and whether to start again."""
     machine = Machine()
-    remote = not cli._is_loopback(chosen.host)
+    remote = not cli.is_loopback(chosen.host)
     keyring = gate = lock = None
     if remote:
         keyring = Keyring(None, machine=machine)
@@ -458,7 +458,7 @@ def _wait_for_manager(seconds: float, alive=lambda: True) -> None:
 def _say_where(settings: MachineSettings, port: int, log: str) -> None:
     print(f"Open http://{_HERE}:{port} on this computer.")
     running = hostservers.manager()
-    if running is not None and not cli._is_loopback(settings.network.host):
+    if running is not None and not cli.is_loopback(settings.network.host):
         if running.remote:
             print(f"From other devices: {_url(settings.network, port)}")
             _say_login_link(running.port)

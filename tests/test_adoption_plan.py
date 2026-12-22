@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import adoption, cli, network, runner
+from eyeball import adoption, cli, network, runner, userunits
 from eyeball.errors import ValidationError
 from eyeball.repobook import Book, MachineSettings, Network, Repo
 from manager_fakes import set_up
@@ -63,7 +63,7 @@ def surroundings(monkeypatch, tmp_path):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.64.0.7")
-    monkeypatch.setattr(adoption, "_command", lambda exe: EXE)
+    monkeypatch.setattr(adoption, "eyeball_command", lambda exe: EXE)
 
 
 def command(*argv, flags=()):
@@ -212,7 +212,7 @@ def test_finds_units_running_eyeball_serve_and_not_our_own(bus, folder):
     bus.unloaded.add("installed.service")
     bus.add("other.service", "/usr/bin/web", "serve", "/srv/eyeball/serve")
     bus.add("manager-like.service", EXE, "manager")
-    ours = runner._MARKER + "\n[Unit]\n"
+    ours = runner.MARKER + "\n[Unit]\n"
     bus.add("eyeball-repo@website.service", EXE, "serve", "--managed", "website",
             text=ours, path=bus.dir / "eyeball-repo@.service")
     bus.add("eyeball-manager.service", EXE, "manager", text=ours)
@@ -296,7 +296,9 @@ def test_exec_start_pre_is_a_drop(bus, folder):
 
 def test_a_plain_unit_has_nothing_to_drop(simple, folder):
     plan = simple()
-    assert plan.blocked is None and plan.drops == () and plan.notes == ()
+    assert plan.blocked is None and plan.drops == ()
+    (note,) = plan.notes
+    assert "spare" in note
     assert plan.repo == Repo("my-app", str(folder), at_boot=True, terminal=False, voice=False)
 
 
@@ -334,21 +336,21 @@ def test_managed_blocks(simple):
 
 
 def test_every_serve_flag_has_a_place_or_is_known():
-    serve = cli._build_parser()._subparsers._group_actions[0].choices["serve"]
+    serve = cli.serve_parser(cli.build_parser())
     known = adoption._PLACED | adoption._HARMLESS | {"managed"}
     assert {action.dest for action in serve._actions} == known
 
 
 def test_a_serve_flag_added_later_blocks(simple, monkeypatch):
-    build = cli._build_parser
+    build = cli.build_parser
 
     def newer():
         parser = build()
-        serve = parser._subparsers._group_actions[0].choices["serve"]
+        serve = cli.serve_parser(parser)
         serve.add_argument("--read-only", action="store_true")
         return parser
 
-    monkeypatch.setattr(cli, "_build_parser", newer)
+    monkeypatch.setattr(cli, "build_parser", newer)
     assert "--read-only" in simple("--read-only").blocked
     assert simple().blocked is None
 
@@ -371,6 +373,34 @@ def test_port_flags_become_the_repos_ports(simple):
     ["--port", "0"], ["--port", "70000"], ["--port", "7328"], ["--port", "7307"]])
 def test_unusable_ports_block(simple, flags):
     assert "port" in simple(*flags).blocked
+
+
+def noted(plan, *words):
+    assert plan.blocked is None
+    return [note for note in plan.notes if all(word in note for word in words)]
+
+
+def test_ports_that_could_move_until_now_are_noted(simple):
+    shared = ("--host", "0.0.0.0")
+    assert len(noted(simple(), "spare")) == 1
+    assert len(noted(simple(*shared), "spare")) == 1
+    fixed = [
+        ("--port", "7327"), ("--preview-port", "7328"), (*shared, "--tester"),
+        (*shared, "--probe"),
+        (*shared, "--tls-cert", "/a", "--tls-key", "/b", "--allowed-host", "x"),
+    ]
+    for flags in fixed:
+        assert not noted(simple(*flags), "spare"), flags
+
+
+def test_typed_ports_that_will_be_written_are_noted(simple):
+    assert len(noted(simple("--port", "8001"), "8001", "7328", "config.json")) == 1
+    assert not noted(simple("--port", "7327"), "config.json")
+
+
+def test_login_links_leaving_the_journal_are_noted(simple):
+    assert len(noted(simple("--host", "0.0.0.0"), "Open on another computer", "journal")) == 1
+    assert not noted(simple(), "journal")
 
 
 def test_unusable_configured_ports_block(simple, folder):
@@ -418,6 +448,16 @@ def test_env_assignments_are_carried_over(simple):
     plan = simple(start=("/usr/bin/env", "TOKEN=" + SECRET, "eyeball", "serve", "--no-window"),
                   Environment=["TOKEN=old"])
     assert plan.repo.env == {"TOKEN": SECRET}
+
+
+@pytest.mark.parametrize("start", [
+    ("/usr/bin/uv", "run", f"--env-file={SECRET}", "eyeball", "serve"),
+    ("/usr/bin/uv", "--directory", SECRET, "run", "eyeball", "serve"),
+    ("/usr/bin/env", "A=1", "uv", "run", "--frozen", "eyeball", "serve"),
+])
+def test_uv_options_are_the_reason(simple, start):
+    plan = simple(start=start)
+    assert "uv's own options" in plan.blocked and SECRET not in plan.blocked
 
 
 @pytest.mark.parametrize("start", [
@@ -480,7 +520,7 @@ def test_variables_expand_as_systemd_does():
     env = {"ONE": "'one'", "TWO": "'two two' too", "E": "", "B": r"a\ b x\"y"}
 
     def expand(*args):
-        return adoption._expand(list(args), env)
+        return userunits.expand(list(args), env)
 
     # systemd.service(5), "Command lines"
     assert expand("${ONE}", "${TWO}", "${E}") == ["'one'", "'two two' too", ""]
@@ -501,6 +541,26 @@ def test_variables_of_the_user_manager_are_known(simple, bus):
     plan = simple("--host", "${WHERE}")
     assert plan.repo.network == Network("0.0.0.0")
     assert "WHERE" not in plan.env_names
+
+
+@pytest.mark.parametrize("name", ["CREDENTIALS_DIRECTORY", "RUNTIME_DIRECTORY",
+                                  "STATE_DIRECTORY", "INVOCATION_ID"])
+def test_variables_systemd_sets_at_the_start_block(simple, bus, name):
+    lan = ("--host", "0.0.0.0", "--tls-cert")
+    assert name in simple(*lan, f"${{{name}}}/box.crt").blocked
+    assert name in simple(f"${name}").blocked
+    assert name in simple(Environment=[f"WHERE=${{{name}}}/x"]).blocked
+    bus.environment.append(f"{name}=/of/the/user/manager")
+    assert name in simple(*lan, f"${{{name}}}/box.crt").blocked
+    # The unit's own value wins over systemd's, and a doubled dollar is text.
+    assert simple(*lan, f"${{{name}}}/box.crt", Environment=[f"{name}=/srv"]).blocked is None
+    assert simple(*lan, f"/srv/$${name}.crt").blocked is None
+
+
+def test_a_credentials_folder_systemd_filled_in_blocks(simple):
+    path = "/run/user/1000/credentials/my-app.service/key"  # from %d
+    assert "CREDENTIALS_DIRECTORY" in simple(Environment=[f"KEY_FILE={path}"]).blocked
+    assert "CREDENTIALS_DIRECTORY" in simple("--host", "0.0.0.0", "--tls-key", path).blocked
 
 
 # -- the environment --------------------------------------------------------
@@ -557,7 +617,7 @@ def test_another_home_or_config_folder_blocks(simple, tmp_path):
         plan = simple(Environment=[f"{name}={tmp_path / 'elsewhere'}"])
         assert name in plan.blocked
         plan = simple(Environment=[f"{name}={os.environ[name]}"])
-        assert plan.blocked is None and plan.env_names == () and plan.notes == ()
+        assert plan.blocked is None and plan.env_names == () and len(plan.notes) == 1
 
 
 def test_unsetting_the_config_folder_blocks(simple, bus):
@@ -646,7 +706,70 @@ def test_a_network_that_is_refused_today_is_a_note(simple, monkeypatch):
     assert any("expired on 2026-01-01" in note for note in plan.notes)
 
 
+def test_https_on_loopback_blocks(simple, folder):
+    assert "https" in simple("--tls-cert", "/a", "--tls-key", "/b").blocked
+    stored = folder / ".eyeball" / "config.json"
+    stored.write_text(json.dumps({"tls_cert": "/a", "tls_key": "/b"}))
+    assert "https" in simple().blocked
+
+
 # -- what the manager's unit does not have ----------------------------------
+
+
+@pytest.mark.parametrize("wait, said", [
+    (("/bin/sh", "-c", WAIT), True),
+    (("/bin/sh", "-c", "until /usr/bin/tailscale ip -4; do sleep 1; done"), True),
+    (("/usr/bin/tailscale", "wait"), True),
+    (("/usr/bin/tailscale", "serve", "--bg", "7327"), False),
+    (("/bin/sh", "-c", "while ! tailscale ip; do sleep 1; done; tailscale serve 80"), False),
+    (("/bin/sh", "-c", "tailscale ip -4 > /srv/address"), False),
+])
+def test_only_a_wait_for_the_address_is_called_one(bus, folder, wait, said):
+    documented(bus, folder, ExecStartPre=[command(*wait)])
+    plan = adoption.plan(UNIT, bus, BOOK)
+    assert len(plan.drops) == 1
+    assert bool(noted(plan, "waits for Tailscale")) is said
+
+
+def test_no_wait_is_promised_where_there_is_none(simple):
+    wait = {"ExecStartPre": [command("/bin/sh", "-c", WAIT)]}
+    assert not noted(simple(**wait), "waits for Tailscale")
+    assert not noted(simple("--host", "0.0.0.0", **wait), "waits for Tailscale")
+    assert noted(simple("--host", "100.64.0.7", **wait), "waits for Tailscale")
+
+
+def test_a_link_made_by_hand_that_starts_it_at_boot_is_noted(simple):
+    plan = simple(UnitFileState="static")
+    assert plan.repo.at_boot is False
+    assert noted(plan, "start with the machine")
+    assert not noted(simple(UnitFileState="static", WantedBy=[]), "start with the machine")
+    assert not noted(simple(), "start with the machine")
+
+
+def test_settings_count_by_their_final_value(simple, tmp_path):
+    more = tmp_path / "my-app.service.d" / "more.conf"
+    more.parent.mkdir()
+    more.write_text("[Service]\nTimeoutStopSec=45\nUMask=0077\nIPAddressDeny=10.0.0.0/8\n")
+    plan = simple(DropInPaths=[str(more)], text="""\
+[Unit]
+StartLimitIntervalSec=30
+StartLimitInterval=0
+StartLimitBurst=3
+[Service]
+TimeoutStopSec=90
+UMask=0022
+IPAddressDeny=192.0.2.0/24
+PrivateTmp=yes
+PrivateTmp=no
+""")
+    assert [line.partition(": ")[0] for line in plan.drops] == [
+        str(more), "UMask=0077", "IPAddressDeny=192.0.2.0/24", "IPAddressDeny=10.0.0.0/8"]
+
+
+def test_an_old_spelling_counts_as_the_new_one(simple):
+    assert simple(text="[Service]\nStartLimitInterval=0\n").drops == ()
+    (line,) = simple(text="[Unit]\nStartLimitInterval=30\n").drops
+    assert line.startswith("StartLimitIntervalSec=30:")
 
 
 @pytest.mark.parametrize("key", ["ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload",
@@ -750,5 +873,5 @@ def test_validation_errors_are_reasons(simple, monkeypatch):
     def refuse(self, path):
         raise ValidationError("you cannot write to it")
 
-    monkeypatch.setattr(adoption.RepoBook, "_check_folder", refuse)
+    monkeypatch.setattr(adoption.RepoBook, "check_folder", refuse)
     assert simple().blocked == "you cannot write to it"

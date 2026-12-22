@@ -14,7 +14,6 @@ never quoted either.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import stat
@@ -27,18 +26,16 @@ from . import cli, config, network
 from .envfile import KEY_RE
 from .errors import ValidationError
 from .repobook import (
-    MANAGER_PORT, Book, Network, Repo, RepoBook, _configured_ports, _slug, _usable,
+    MANAGER_PORT, Book, Network, Repo, RepoBook, configured_ports, free_slug, usable_port,
 )
 from .runner import (
-    _MARKER, MANAGER_UNIT, RunnerError, _assignments, _command, _read_text, _Systemd,
+    MANAGER_UNIT, MARKER, RunnerError, assignments, eyeball_command, read_env_text,
     read_service_env,
 )
 from .termlock import config_dir
+from .userunits import Bus, expand, file_text, is_service, pairs, settings_in
 
-_DEST = "org.freedesktop.systemd1"
-_ROOT = "/org/freedesktop/systemd1"
 _FIND_TIME = 60.0  # seconds to look at every unit; it takes about one
-_UNIT_NAME = re.compile(r"[A-Za-z0-9:_.\\@][A-Za-z0-9:_.\\@-]*\.service")
 _OWN_NAME = re.compile(r"eyeball-repo@.*\.service|" + re.escape(MANAGER_UNIT))
 
 # The serve flags, by argparse's name for them. A flag in none of these blocks.
@@ -74,9 +71,15 @@ _READ = frozenset({
     "TimeoutStartSec",  # a simple service has started at once
 })
 _SAME = {  # what the manager's unit says, or systemd without being told
-    "StartLimitIntervalSec": {"0"}, "TimeoutStopSec": {"45", "45s"},
+    "StartLimitIntervalSec": {"0", "0s"}, "TimeoutStopSec": {"45", "45s"},
     "StandardOutput": {"journal"}, "StandardError": {"journal", "inherit"},
 }
+_OTHER_NAMES = {"StartLimitInterval": "StartLimitIntervalSec", "TimeoutSec": "TimeoutStopSec"}
+_OFF = frozenset({"no", "false", "off", "0"})
+_OFF_BY_DEFAULT = re.compile(
+    r"(Private|Protect)\w+|Restrict(Realtime|SUIDSGID|Namespaces)|NoNewPrivileges|DynamicUser"
+    r"|RemainAfterExit|SendSIGHUP|LockPersonality|MemoryDenyWriteExecute"
+)
 _DEPENDENCIES = frozenset({
     "After", "Before", "Wants", "Requires", "Requisite", "BindsTo", "PartOf", "Upholds",
     "Conflicts", "OnFailure", "OnSuccess",
@@ -100,6 +103,22 @@ _SHOWN_VALUE = re.compile(
     r"|Timeout|Runtime(Max|Randomized)|Watchdog|SendSIG).*"
     r"|Nice|UMask|Slice|KillSignal|NoNewPrivileges|RemainAfterExit|SuccessExitStatus|Also"
 )
+
+# Of these a later line adds to the earlier ones; of others the last one counts.
+_ADDS_UP = re.compile(
+    r"Also|IPAddress\w+|SuccessExitStatus|CPUAffinity|IO(Device|Read|Write)\w+"
+    r"|Restrict(AddressFamilies|NetworkInterfaces|FileSystems|Namespaces)"
+)
+
+# What systemd gives a service only when it starts it, over anything it has.
+_AT_START = re.compile(
+    r"\$\{?((?:CREDENTIALS|RUNTIME|STATE|CACHE|LOGS|CONFIGURATION)_DIRECTORY|INVOCATION_ID"
+    r"|JOURNAL_STREAM|MAINPID|SYSTEMD_EXEC_PID|PIDFILE|NOTIFY_SOCKET|WATCHDOG_(?:PID|USEC)"
+    r"|LISTEN_(?:PID|FDS|FDNAMES|PIDFDID)|MEMORY_PRESSURE_(?:WATCH|WRITE)|TRIGGER_[A-Z_]+"
+    r"|REMOTE_(?:ADDR|PORT))(?![A-Za-z0-9_])"
+)
+_TAILSCALE = re.compile(r"\btailscale\s+(?:-\S+\s+)*([a-z]+)")
+_LOOP = re.compile(r"\b(for|while|until)\b")
 
 _NOT_CARRIED = frozenset({"PYTHONUNBUFFERED", "EYEBALL_EXTRA", "HOME", "XDG_CONFIG_HOME"})
 # Variables with which `uv run` takes a folder or an environment from elsewhere.
@@ -146,59 +165,6 @@ class _Blocked(Exception):
     """Why a unit cannot be adopted, in words for its owner."""
 
 
-# -- the bus ---------------------------------------------------------------
-
-
-class _Bus:
-    """The user's systemd, asked over D-Bus: `systemctl show` loses the quoting
-    of arguments."""
-
-    def __init__(self, run):
-        self._ask = _Systemd(run=run)._ask
-
-    def _read(self, *words: str) -> list:
-        out = self._ask("busctl", "--user", "--json=short", *words)
-        try:
-            # Not splitlines(): a value may hold what that takes for a line's end.
-            return [json.loads(line)["data"] for line in out.split("\n") if line]
-        except (ValueError, KeyError, TypeError):
-            raise RunnerError("systemd gave an answer that cannot be read") from None
-
-    def _call(self, method: str, *arguments: str):
-        words = ("call", _DEST, _ROOT, f"{_DEST}.Manager", method, *arguments)
-        return self._read(*words)[0][0]
-
-    def load(self, unit: str) -> str:
-        """The object of a unit, which systemd reads from disk if it has to."""
-        return self._call("LoadUnit", "s", unit)
-
-    def units(self) -> dict[str, str]:
-        """The object of each service in systemd's memory."""
-        return {row[0]: row[6] for row in self._call("ListUnits") if _is_service(row[0])}
-
-    def unit_files(self) -> list[str]:
-        return [row[0] for row in self._call("ListUnitFiles")]
-
-    def get(self, path: str, interface: str, *names: str) -> dict:
-        values = self._read("get-property", _DEST, path, f"{_DEST}.{interface}", *names)
-        if len(values) != len(names):
-            raise RunnerError("systemd gave an answer that cannot be read")
-        return dict(zip(names, values))
-
-    def environment(self) -> dict[str, str]:
-        """What systemd gives every service of this user."""
-        return _pairs(self.get(_ROOT, "Manager", "Environment")["Environment"])
-
-
-def _pairs(lines: Iterable[str]) -> dict[str, str]:
-    return dict(line.partition("=")[::2] for line in lines)
-
-
-def _is_service(name: str) -> bool:
-    """Whether this names one service: not a bare template."""
-    return bool(_UNIT_NAME.fullmatch(name)) and not name.endswith("@.service")
-
-
 # -- finding ---------------------------------------------------------------
 
 
@@ -208,10 +174,10 @@ def find_units(run) -> list[str]:
     Also one that cannot be read but seems to be about eyeball: `plan` says
     what is wrong with it. RunnerError if systemd does not answer at all.
     """
-    bus = _Bus(run)
+    bus = Bus(run)
     loaded, base = bus.units(), bus.environment()
     files = {os.path.basename(path): path for path in bus.unit_files()}
-    names = {*loaded, *filter(_is_service, files), *_enabled_instances(files.values())}
+    names = {*loaded, *filter(is_service, files), *_enabled_instances(files.values())}
     deadline = time.monotonic() + _FIND_TIME
     found, seen = set(), set()
     for name in sorted(names):
@@ -240,7 +206,7 @@ def _enabled_instances(paths: Iterable[str]) -> set[str]:
     for folder in folders:
         for kind in ("wants", "requires"):
             links.update(path.name for path in folder.glob(f"*.{kind}/*@*.service"))
-    return {name for name in links if _is_service(name)}
+    return {name for name in links if is_service(name)}
 
 
 def _file_of(name: str, files: dict[str, str]) -> str:
@@ -257,7 +223,7 @@ def _mentions(name: str, files: dict[str, str]) -> bool:
         return False
 
 
-def _runs_serve(bus: _Bus, path: str, base: dict[str, str], mentioned: bool) -> bool:
+def _runs_serve(bus: Bus, path: str, base: dict[str, str], mentioned: bool) -> bool:
     commands = bus.get(path, "Service", "ExecStart")["ExecStart"]
     if not commands and mentioned:  # what systemd understood of a faulty file
         return bus.get(path, "Unit", "LoadState")["LoadState"] in ("bad-setting", "error")
@@ -267,7 +233,7 @@ def _runs_serve(bus: _Bus, path: str, base: dict[str, str], mentioned: bool) -> 
     own, _ = _environment(service, strict=False)
     env = _without({**base, **own}, service["UnsetEnvironment"])
     for program, argv, *_ in commands:
-        arguments = _expand(argv[1:], env)
+        arguments = expand(argv[1:], env)
         if _start(program, arguments) or _MENTION.search(" ".join([program, *arguments])):
             return True
     return False
@@ -279,56 +245,12 @@ def _is_own(name: str, fragment: str) -> bool:
     if not _OWN_NAME.fullmatch(name):
         return False
     try:
-        return _file_text(fragment).split("\n", 1)[0] == _MARKER
+        return file_text(fragment).split("\n", 1)[0] == MARKER
     except OSError:
         return True
 
 
-def _file_text(path: str) -> str:
-    return Path(path).read_bytes().decode("utf-8", "replace")
-
-
 # -- the command line ------------------------------------------------------
-
-
-def _expand(arguments: list[str], env: dict[str, str]) -> list[str]:
-    """Variables put in as systemd does it: `$NAME` alone becomes the words of
-    its value, `${NAME}` is replaced in place, and `$$` is a dollar sign."""
-    out: list[str] = []
-    for word in arguments:
-        if word[:1] == "$" and word[1:2] not in ("$", "{"):
-            out.extend(_words(env.get(word[1:], "")))
-        else:
-            out.append(re.sub(
-                r"\$(?:\$|\{([^}]*)\})",
-                lambda m: "$" if m[1] is None else env.get(m[1], ""), word))
-    return out
-
-
-def _words(text: str) -> list[str]:
-    """Words split at blank space, without their quotes; unlike `shlex`, a
-    backslash also works inside single quotes and a missing quote is fine."""
-    words: list[str] = []
-    word: str | None = None
-    quote = ""
-    letters = iter(text)
-    for c in letters:
-        if c == "\\":
-            word = (word or "") + next(letters, "")
-        elif quote:
-            if c == quote:
-                quote = ""
-            else:
-                word = (word or "") + c
-        elif c in " \t\n\r":
-            if word is not None:
-                words.append(word)
-            word = None
-        elif c in "'\"":
-            quote, word = c, word or ""
-        else:
-            word = (word or "") + c
-    return words if word is None else [*words, word]
 
 
 @dataclass(frozen=True)
@@ -345,7 +267,7 @@ def _start(program: str, arguments: list[str]) -> _Start | None:
     if name == "env":
         through, rest = name, list(arguments)
         while rest and KEY_RE.match(rest[0].partition("=")[0]) and "=" in rest[0]:
-            env.update(_pairs([rest.pop(0)]))
+            env.update(pairs([rest.pop(0)]))
         if not rest:
             return None
         name, arguments = os.path.basename(rest[0]), rest[1:]
@@ -361,11 +283,49 @@ def _start(program: str, arguments: list[str]) -> _Start | None:
     return None
 
 
+def _has_uv_options(words: list[str]) -> bool:
+    """Whether a command gives `uv` or `uv run` an option."""
+    for at, word in enumerate(words):
+        if os.path.basename(word) == "uv":
+            rest = words[at + 1 :]
+            return any(w.startswith("-") for w in (rest[1:2] if rest[:1] == ["run"] else rest[:1]))
+    return False
+
+
+def _check_start_variables(unit: str, service: dict, own: dict[str, str]) -> None:
+    """_Blocked if the command or a variable needs what systemd sets at the
+    start of this unit: the manager's service gets other values or none."""
+    words = [
+        word.replace("$$", "")  # that is a dollar sign, not a variable
+        for _, argv, prefixes, *_ in service["ExecStart"]
+        if "no-env-expand" not in prefixes
+        for word in argv[1:]
+    ]
+    names = {name for text in (*words, *own.values()) for name in _AT_START.findall(text)}
+    names -= own.keys()
+    # systemd itself writes the folder in the place of a %d.
+    every = [word for command in service["ExecStart"] for word in command[1]]
+    if any(f"/credentials/{unit}" in text for text in (*every, *own.values())):
+        names.add("CREDENTIALS_DIRECTORY")
+    if names:
+        raise _Blocked(f"it uses {', '.join(sorted(names))}, which systemd sets for this unit only")
+
+
+def _waits_for_tailscale(command: list) -> bool:
+    """Whether this looks like a wait for the machine's address, and nothing
+    else is asked of tailscale."""
+    text = " ".join([command[0], *command[1][1:]])
+    asked = set(_TAILSCALE.findall(text))
+    return asked == {"wait"} or (
+        bool(asked) and asked <= {"ip", "status", "wait"} and bool(_LOOP.search(text))
+    )
+
+
 def _flags(arguments: list[str]) -> tuple[argparse.Namespace, set[str]]:
     """The serve settings these arguments give, and the names of those typed.
     _Blocked for anything a listed repo has no place for."""
-    parser = cli._build_parser()
-    serve = parser._subparsers._group_actions[0].choices["serve"]
+    parser = cli.build_parser()
+    serve = cli.serve_parser(parser)
 
     def refuse(message: str) -> None:
         # Of argparse's message only the flag: the rest quotes the value.
@@ -399,7 +359,7 @@ def _check_combination(args: argparse.Namespace) -> None:
     """_Blocked for flags `cmd_serve` refuses together: the manager would leave
     them out and start, which is not what the unit does."""
     for name in ("tester", "probe"):
-        if getattr(args, name) and cli._is_loopback(args.host):
+        if getattr(args, name) and cli.is_loopback(args.host):
             raise _Blocked(f"`eyeball serve` refuses --{name} without a --host for other devices")
     if args.voice and not args.terminal:
         raise _Blocked("`eyeball serve` refuses --voice without --terminal")
@@ -412,7 +372,7 @@ def _environment(service: dict, strict: bool = True) -> tuple[dict[str, str], li
     """The variables a unit sets, and notes. Its files win over its own lines
     and a later file over an earlier one. Unless `strict`, what cannot be read
     is left out instead of _Blocked."""
-    own, notes = _pairs(service["Environment"]), []
+    own, notes = pairs(service["Environment"]), []
     for path, optional in service["EnvironmentFiles"]:
         try:
             values, note = _read_environment_file(path, optional)
@@ -431,7 +391,7 @@ def _read_environment_file(path: str, optional: bool) -> tuple[dict[str, str], l
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             raise _Blocked(f"its environment file {path} is not a plain file")
-        text = _read_text(Path(path))
+        text = read_env_text(Path(path))
     except FileNotFoundError:
         if optional:
             return {}, []
@@ -442,7 +402,7 @@ def _read_environment_file(path: str, optional: bool) -> tuple[dict[str, str], l
         raise _Blocked(f"its environment file {path} cannot be read: {exc.strerror}") from None
     except RunnerError as exc:
         raise _Blocked(str(exc)) from None
-    return {name: value for name, value, *_ in _assignments(text) if KEY_RE.match(name)}, []
+    return {name: value for name, value, *_ in assignments(text) if KEY_RE.match(name)}, []
 
 
 def _without(env: dict[str, str], unset: list[str]) -> dict[str, str]:
@@ -523,32 +483,44 @@ def _repo_of(folder: str, book: Book) -> tuple[Path, list[str]]:
     eyeball_dir = config.find_dir(Path(folder))
     if eyeball_dir is None:
         raise _Blocked(f"its folder {folder} is not set up for eyeball")
-    root, warnings = RepoBook()._check_folder(eyeball_dir.parent)
+    root, warnings = RepoBook().check_folder(eyeball_dir.parent)
     if any(os.path.realpath(repo.path) == str(root) for repo in book.repos):
         raise _Blocked(f"{root} is already in the repo manager's list")
     return root, warnings
 
 
-def _ports(args: argparse.Namespace, root: Path, book: Book) -> tuple[tuple[int, int], list[str]]:
+def _ports(
+    args: argparse.Namespace, listens: Network, root: Path, book: Book
+) -> tuple[tuple[int, int], list[str]]:
     """The pair it serves on, chosen as `cmd_serve` does, and notes."""
-    stored = _configured_ports(str(root))
+    stored = configured_ports(str(root))
     if stored is None:
         raise _Blocked(f"{root / config.DIRNAME / 'config.json'} cannot be read")
     pair = tuple(
         mine if flag is None else flag
         for flag, mine in zip((args.port, args.preview_port), stored)
     )
-    if not all(map(_usable, pair)) or pair[0] == pair[1]:
+    if not all(map(usable_port, pair)) or pair[0] == pair[1]:
         raise _Blocked("its two ports are not two different numbers from 1 to 65535")
     if MANAGER_PORT in pair:
         raise _Blocked(f"it uses port {MANAGER_PORT}, which is the repo manager's")
     notes = []
+    if pair != stored:
+        notes.append(f"Its ports, {pair[0]} and {pair[1]}, will be written to the repo's "
+                     "config.json.")
+    if not cli.ports_are_fixed(args, _has_tls(listens)):
+        notes.append(f"If port {pair[0]} or {pair[1]} is busy, it will not start. Until now it "
+                     "moved to a spare pair.")
     for repo in book.repos:
-        for port in _configured_ports(repo.path) or ():
+        for port in configured_ports(repo.path) or ():
             if port in pair:
                 notes.append(f"Port {port} is also the one of {repo.slug}, which is in the "
                              "list: one of the two has to move.")
     return pair, notes
+
+
+def _has_tls(n: Network) -> bool:
+    return bool(n.tls_cert and n.tls_key)
 
 
 def _network(args: argparse.Namespace, folder: str, eyeball_dir: Path) -> Network:
@@ -585,24 +557,6 @@ def common_network(plans: list[Plan]) -> Network | None:
 # -- what would be lost ----------------------------------------------------
 
 
-def _settings_in(text: str) -> Iterable[tuple[str, str, str]]:
-    """Each line of a unit file as (section, name, value)."""
-    section, before = "", ""
-    for line in text.split("\n"):
-        line = line.strip()
-        if line[:1] in ("#", ";"):  # even between the lines of one value
-            continue
-        if line.endswith("\\"):
-            before += line[:-1] + " "
-            continue
-        line, before = (before + line).strip(), ""
-        if line.startswith("[") and line.endswith("]"):
-            section = line[1:-1]
-        elif "=" in line:
-            name, _, value = line.partition("=")
-            yield section, name.strip(), value.strip()
-
-
 def _file_settings(paths: list[str]) -> dict[str, list[str]]:
     """The settings in a unit's files that the bus was not asked about. Read
     from the files so that none is missed: systemd has hundreds, and says of
@@ -610,10 +564,11 @@ def _file_settings(paths: list[str]) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for path in paths:
         try:
-            text = _file_text(path)
+            text = file_text(path)
         except OSError:
             raise _Blocked(f"its unit file {path or ''} cannot be read") from None
-        for section, name, value in _settings_in(text):
+        for section, name, value in settings_in(text):
+            name = _OTHER_NAMES.get(name, name)
             if name in _READ or name.startswith("X-") or section.startswith("X-"):
                 continue
             if section == "Install" and name != "Also":
@@ -622,15 +577,21 @@ def _file_settings(paths: list[str]) -> dict[str, list[str]]:
                 value = " ".join(w for w in value.split() if w not in _USUAL_TARGETS)
             elif not value:
                 found.pop(name, None)  # an empty value takes back the earlier ones
-            if value and value not in _SAME.get(name, ()):
+            if value:
                 found.setdefault(name, []).append(value)
-    return found
+    if found.get("StartLimitIntervalSec", [""])[-1] in _SAME["StartLimitIntervalSec"]:
+        found.pop("StartLimitBurst", None)  # without the interval it limits nothing
+    return {
+        name: values if name in _DEPENDENCIES or _ADDS_UP.fullmatch(name) else values[-1:]
+        for name, values in found.items()
+        if values[-1] not in _SAME.get(name, ())
+        and not (_OFF_BY_DEFAULT.fullmatch(name) and values[-1].lower() in _OFF)
+    }
 
 
 def _file_drops(paths: list[str]) -> Iterable[str]:
     for name, values in _file_settings(paths).items():
-        off = values[-1].lower() in ("no", "false", "off", "0")
-        if name in _CHANGES_MEANING and not off:
+        if name in _CHANGES_MEANING:
             raise _Blocked(f"{_CHANGES_MEANING[name]} ({name})")
         for value in values:
             if name in _DEPENDENCIES:
@@ -705,7 +666,7 @@ def plan(unit: str, run, book: Book) -> Plan:
     for a strange unit: the plan says why it is blocked."""
     draft = _Draft(unit)
     try:
-        _fill(draft, _Bus(run), book)
+        _fill(draft, Bus(run), book)
     except (_Blocked, RunnerError, ValidationError) as exc:
         return draft.done(str(exc))
     except Exception as exc:  # its text could quote a value
@@ -713,8 +674,8 @@ def plan(unit: str, run, book: Book) -> Plan:
     return draft.done(None)
 
 
-def _fill(draft: _Draft, bus: _Bus, book: Book) -> None:
-    if not _is_service(draft.unit):
+def _fill(draft: _Draft, bus: Bus, book: Book) -> None:
+    if not is_service(draft.unit):
         raise _Blocked("this is not the name of one service")
     path = bus.load(draft.unit)
     unit = bus.get(path, "Unit", *_UNIT_KEYS)
@@ -734,12 +695,15 @@ def _fill(draft: _Draft, bus: _Bus, book: Book) -> None:
     # The Ex form has the prefixes of the line, such as the `:` of ExecStart=:
     service["ExecStart"] = service.pop("ExecStartEx")
     draft.drops.extend(_drops(unit, service))
-    if any("tailscale" in word for c in service["ExecStartPre"] for word in c[1]):
-        draft.notes.append("The repo manager waits for Tailscale by itself.")
     if unit["UnitFileState"] == "enabled-runtime":
         draft.notes.append(
             "It is enabled only until the machine restarts, so the repo will not be set "
             "to start with the machine."
+        )
+    elif not draft.was_enabled and "default.target" in (*unit["WantedBy"], *unit["RequiredBy"]):
+        draft.notes.append(
+            "Something other than its own setting, such as a link made by hand, starts it at "
+            "boot. The repo will not start with the machine unless you switch that on."
         )
 
     base = bus.environment()
@@ -748,6 +712,7 @@ def _fill(draft: _Draft, bus: _Bus, book: Book) -> None:
     draft.notes.extend(notes)
     own = _without(own, unset)
     now = _without({**base, **own}, unset)
+    _check_start_variables(draft.unit, service, own)
     start = _command_of(service, now)
     own.update(start.env)
     now.update(start.env)
@@ -766,19 +731,32 @@ def _fill(draft: _Draft, bus: _Bus, book: Book) -> None:
     env, notes = _carried(own, base, unset)
     draft.notes.extend(notes)
     draft.repo = Repo(
-        _slug(root.name, {repo.slug for repo in book.repos}), str(root),
+        free_slug(root.name, {repo.slug for repo in book.repos}), str(root),
         at_boot=unit["UnitFileState"] == "enabled", tester=args.tester, probe=args.probe,
         env=env, terminal=args.terminal, voice=args.voice,
     )
-    draft.ports, notes = _ports(args, root, book)
-    draft.notes.extend(notes)
     listens = _network(args, folder, root / config.DIRNAME)
+    if cli.is_loopback(args.host) and (listens.tls_cert or listens.tls_key):
+        raise _Blocked("`eyeball serve` refuses https without a --host for other devices")
+    draft.ports, notes = _ports(args, listens, root, book)
+    draft.notes.extend(notes)
+    draft.notes.extend(_network_notes(service, listens))
     if not _is_machines(listens, book.settings.network):
         draft.repo = replace(draft.repo, network=listens)
+
+
+def _network_notes(service: dict, listens: Network) -> Iterable[str]:
+    if cli.needs_tailnet(listens.host, _has_tls(listens)) and any(
+        map(_waits_for_tailscale, service["ExecStartPre"])
+    ):
+        yield "The repo manager waits for Tailscale by itself."
+    if not cli.is_loopback(listens.host):
+        yield ("Login links are no longer written to the journal: use Connect phone or Open on "
+               "another computer on the repo manager's page.")
     try:
         network.check(listens)
     except ValidationError as exc:
-        draft.notes.append(f"Its address settings are kept, but there is a problem: {exc}.")
+        yield f"Its address settings are kept, but there is a problem: {exc}."
 
 
 def _command_of(service: dict, env: dict[str, str]) -> _Start:
@@ -795,9 +773,14 @@ def _command_of(service: dict, env: dict[str, str]) -> _Start:
     odd = set(prefixes) - {"ignore-failure", "no-env-expand", "privileged", "no-setuid", "ambient"}
     if odd:
         raise _Blocked(f"a prefix of ExecStart changes how it runs ({', '.join(sorted(odd))})")
-    arguments = argv[1:] if "no-env-expand" in prefixes else _expand(argv[1:], env)
+    arguments = argv[1:] if "no-env-expand" in prefixes else expand(argv[1:], env)
     start = _start(program, arguments)
     if start is None:
+        if _has_uv_options([program, *arguments]):
+            raise _Blocked(
+                f"it runs {program} with uv's own options, which can change the folder and "
+                "the variables that Eyeball gets"
+            )
         raise _Blocked(
             f"it runs {program}, and whether that is `eyeball serve` and nothing else "
             "cannot be told"
@@ -814,7 +797,7 @@ def _start_drops(start: _Start) -> Iterable[str]:
 
 
 def _start_notes(start: _Start, program: str) -> Iterable[str]:
-    ours = _command(None)
+    ours = eyeball_command(None)
     if start.through or os.path.realpath(program) != os.path.realpath(ours):
         how = f"through {start.through}" if start.through else f"from {program}"
         yield (f"It runs Eyeball {how}, which may be another installation than the "

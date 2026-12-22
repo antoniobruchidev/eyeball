@@ -46,7 +46,7 @@ _MESSAGE_MAX = 500
 _LINGER = 'loginctl enable-linger "$USER"'
 _TEMPLATE_NAME = "eyeball-repo@.service"
 MANAGER_UNIT = "eyeball-manager.service"
-_MARKER = "# Written by Eyeball, which replaces any change made here."
+MARKER = "# Written by Eyeball, which replaces any change made here."
 _UNIT = """\
 {marker}
 [Unit]
@@ -115,7 +115,7 @@ def _plain_errors() -> Iterator[None]:
         raise RunnerError(f"{where}{reason}") from exc
 
 
-def _command(exe: str | None) -> str:
+def eyeball_command(exe: str | None) -> str:
     """The absolute path of the `eyeball` command, by default the one of the
     installation that is running."""
     if exe is None:
@@ -191,7 +191,7 @@ def _value(text: str, at: int) -> tuple[str, int]:
     return "".join(out[:kept]), at
 
 
-def _assignments(text: str) -> list[tuple[str, str, int, int]]:
+def assignments(text: str) -> list[tuple[str, str, int, int]]:
     """Each assignment as (name, value, start, end).
 
     Follows systemd's own reader of an EnvironmentFile, where a value can
@@ -216,7 +216,7 @@ def _assignments(text: str) -> list[tuple[str, str, int, int]]:
     return found
 
 
-def _read_text(path: Path) -> str:
+def read_env_text(path: Path) -> str:
     try:
         text = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
@@ -231,7 +231,7 @@ def _read_text(path: Path) -> str:
 @_plain_errors()
 def read_service_env() -> dict[str, str]:
     """The variables every managed repo starts with."""
-    found = _assignments(_read_text(_service_env()))
+    found = assignments(read_env_text(_service_env()))
     return {name: value for name, value, _, _ in found if KEY_RE.match(name)}
 
 
@@ -262,9 +262,9 @@ def changed_service_env(path_value: str) -> Iterator[Path]:
     path = _service_env()
     _private_dir(path.parent)
     with _file_lock(path):
-        existed, text = path.exists(), _read_text(path)
+        existed, text = path.exists(), read_env_text(path)
         before = text
-        spans = [(start, end) for name, _, start, end in _assignments(text) if name == "PATH"]
+        spans = [(start, end) for name, _, start, end in assignments(text) if name == "PATH"]
         for start, end in reversed(spans):
             text = text[:start] + text[end:]
         # A new line goes first: a file that ends inside a quoted value, or
@@ -324,6 +324,23 @@ def _failure(done: subprocess.CompletedProcess, what: str) -> str:
     return message or f"`{what}` failed with exit code {done.returncode}"
 
 
+def ask(run, *argv: str, timeout: float = _QUERY) -> str:
+    """Run a command and return what it printed; RunnerError if it fails."""
+    what = " ".join(argv[:3])
+    try:
+        done = run(
+            list(argv), stdin=subprocess.DEVNULL, capture_output=True,
+            encoding="utf-8", errors="replace", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise RunnerError(f"`{what}` did not finish in {timeout} seconds") from None
+    except OSError as exc:
+        raise RunnerError(f"cannot run {argv[0]}: {exc.strerror}") from exc
+    if done.returncode != 0:
+        raise RunnerError(_failure(done, what))
+    return done.stdout or ""
+
+
 class _Systemd:
     """The user's systemd, and writing unit files for it."""
 
@@ -335,20 +352,7 @@ class _Systemd:
         self._exe = exe
 
     def _ask(self, *argv: str, timeout: float = _QUERY) -> str:
-        """Run a command and return what it printed; RunnerError if it fails."""
-        what = " ".join(argv[:3])
-        try:
-            done = self._run(
-                list(argv), stdin=subprocess.DEVNULL, capture_output=True,
-                encoding="utf-8", errors="replace", timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            raise RunnerError(f"`{what}` did not finish in {timeout} seconds") from None
-        except OSError as exc:
-            raise RunnerError(f"cannot run {argv[0]}: {exc.strerror}") from exc
-        if done.returncode != 0:
-            raise RunnerError(_failure(done, what))
-        return done.stdout or ""
+        return ask(self._run, *argv, timeout=timeout)
 
     def _systemctl(self, *words: str, timeout: float = _CHANGE) -> str:
         return self._ask("systemctl", "--user", *words, timeout=timeout)
@@ -381,7 +385,7 @@ class _Systemd:
     @staticmethod
     def _need_own(path: Path, text: str | None) -> None:
         """RunnerError if somebody else put the unit file, holding `text`, there."""
-        if path.is_symlink() or (text is not None and text.split("\n", 1)[0] != _MARKER):
+        if path.is_symlink() or (text is not None and text.split("\n", 1)[0] != MARKER):
             raise RunnerError(f"{path} was not written by Eyeball; move it away first")
 
     @_plain_errors()
@@ -390,10 +394,10 @@ class _Systemd:
         different; whether it did."""
         path = self._unit_dir / name
         text = _UNIT.format(
-            marker=_MARKER,
+            marker=MARKER,
             description=description,
             env_file=_env_file_path(str(_service_env())),
-            command=f"{_exec_path(_command(self._exe))} {arguments}",
+            command=f"{_exec_path(eyeball_command(self._exe))} {arguments}",
             extra=extra,
         )
         with self._unit_files() as pending:
@@ -710,7 +714,7 @@ class DetachedRunner(Runner):
     @_plain_errors()
     def start(self, slug: str) -> None:
         self._check(slug)
-        exe = _command(self._exe)
+        exe = eyeball_command(self._exe)
         env = {**os.environ, "PYTHONUNBUFFERED": "1", **read_service_env()}
         with self._lock(slug):
             old = self._read(slug)

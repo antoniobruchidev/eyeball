@@ -171,7 +171,7 @@ def _merged(raw: dict, book: Book) -> dict:
 # -- slugs and ports -------------------------------------------------------
 
 
-def _slug(name: str, taken: set[str]) -> str:
+def free_slug(name: str, taken: set[str]) -> str:
     """A name safe as a systemd instance and a path part, not in `taken`."""
     plain = "".join(
         c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)
@@ -198,7 +198,7 @@ def _is_set_up(eyeball_dir: Path) -> bool:
     ).is_file()
 
 
-def _configured_ports(path: str) -> tuple[int, int] | None:
+def configured_ports(path: str) -> tuple[int, int] | None:
     """The pair a set-up repo serves on, or None when there is nothing to read.
 
     None also for a config.json that is not a JSON object: config.load would
@@ -217,7 +217,7 @@ def _configured_ports(path: str) -> tuple[int, int] | None:
     return values["port"], values["preview_port"]
 
 
-def _usable(port: object) -> bool:
+def usable_port(port: object) -> bool:
     return type(port) is int and 0 < port < 65536
 
 
@@ -267,20 +267,20 @@ class RepoBook:
 
     def add(self, path: Path) -> tuple[Repo, list[str]]:
         """List the folder at `path`; the new entry and any warnings about it."""
-        resolved, warnings = self._check_folder(path)
+        resolved, warnings = self.check_folder(path)
         added: list[Repo] = []
 
         def append(book: Book) -> Book:
             if any(r.path == str(resolved) for r in book.repos):
                 raise ValidationError(f"{resolved} is already in the list")
-            slug = _slug(resolved.name, {r.slug for r in book.repos})
+            slug = free_slug(resolved.name, {r.slug for r in book.repos})
             added.append(Repo(slug, str(resolved)))
             return replace(book, repos=(*book.repos, added[0]))
 
         self.update(append)
         return added[0], warnings
 
-    def _check_folder(self, path: Path) -> tuple[Path, list[str]]:
+    def check_folder(self, path: Path) -> tuple[Path, list[str]]:
         try:
             resolved = Path(path).resolve(strict=True)
             if not resolved.is_dir():
@@ -380,16 +380,16 @@ def _assign(book: Book, repo: Repo) -> tuple[int, int]:
     eyeball_dir = Path(repo.path) / config.DIRNAME
     if not _is_set_up(eyeball_dir):
         raise ValidationError(f"{repo.path} is not set up for eyeball yet")
-    current = _configured_ports(repo.path)
+    current = configured_ports(repo.path)
     if current is None:
         raise ValidationError(f"{eyeball_dir / 'config.json'} cannot be read")
     taken = {MANAGER_PORT}  # a repo on it would stop the manager from starting
     for other in book.repos:
         if other.slug != repo.slug:
             # Hand-edited values come through unchecked, hashable or not.
-            taken.update(p for p in _configured_ports(other.path) or () if _usable(p))
+            taken.update(p for p in configured_ports(other.path) or () if usable_port(p))
     port, preview = current
-    if _usable(port) and _usable(preview) and port != preview:
+    if usable_port(port) and usable_port(preview) and port != preview:
         if not taken & {port, preview}:
             return port, preview
     for port in range(_FIRST_PORT, _LAST_PORT, _PORT_STEP):

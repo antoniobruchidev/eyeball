@@ -84,7 +84,7 @@ _HANDOFF_RUN_DESCRIPTION = """\
 Internal. Started in a dashboard terminal tab for a command Claude handed
 over: shows the command, waits for Enter, then replaces itself with it."""
 
-# Commands left out of the help overview (see _build_parser).
+# Commands left out of the help overview (see build_parser).
 _INTERNAL_COMMANDS = frozenset({"handoff-run"})
 
 _DIGEST_DESCRIPTION = """\
@@ -117,7 +117,7 @@ _PASSWORD_COVERS = (
 )
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="eyeball",
         description=_TOP_DESCRIPTION,
@@ -478,7 +478,7 @@ def _is_wildcard(host: str) -> bool:
     return host in ("0.0.0.0", "::", "[::]")
 
 
-def _is_loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
@@ -515,7 +515,7 @@ def _machine_for(host: str, eyeball_dir: Path) -> Machine | None:
     out to be unit-tested directly rather than only exercised end-to-end
     through `cmd_serve`.
     """
-    if _is_loopback(host):
+    if is_loopback(host):
         return None
     from .machine import Machine
     machine = Machine()
@@ -537,7 +537,7 @@ def _tester_token_for(
     """
     if not enabled:
         return None
-    if _is_loopback(host):
+    if is_loopback(host):
         raise ValueError("--tester needs a non-loopback --host; loopback has no remote login")
     from . import remoteauth
     token = remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
@@ -560,7 +560,7 @@ def _probe_token_for(
     """
     if not enabled:
         return None
-    if _is_loopback(host):
+    if is_loopback(host):
         raise ValueError("--probe needs a non-loopback --host; loopback has no remote login")
     from . import remoteauth
     token = remoteauth.load_or_create_token(eyeball_dir, remoteauth.PROBE_TOKEN_FILE)
@@ -675,7 +675,7 @@ def _tls_files(args: argparse.Namespace, eyeball_dir: Path) -> tuple[str, str] |
     key = args.tls_key or server["tls_key"]
     if not cert and not key:
         return None
-    if args.managed is not None and _is_loopback(args.host):
+    if args.managed is not None and is_loopback(args.host):
         # Loopback is plain http anyway, and a listed repo must start whatever
         # combination of settings was saved.
         print("note:                https is off: this repo listens only on this computer")
@@ -689,7 +689,7 @@ def _tls_files(args: argparse.Namespace, eyeball_dir: Path) -> tuple[str, str] |
     for label, path in (("certificate", cert), ("key", key)):
         if not (os.path.isfile(path) and os.access(path, os.R_OK)):
             raise ValueError(f"cannot read the TLS {label} {path}")
-    if _is_loopback(args.host):
+    if is_loopback(args.host):
         raise ValueError(
             "TLS needs a non-loopback --host: loopback stays plain http, "
             "and a phone cannot reach it"
@@ -982,6 +982,24 @@ def _choose_ports(
     return dashboard, preview
 
 
+def ports_are_fixed(args: argparse.Namespace, tls: bool) -> bool:
+    """Whether a busy port ends serve instead of moving it to a spare pair:
+    somebody chose the pair, or depends on it."""
+    return (
+        args.port is not None
+        or args.preview_port is not None
+        # A tester or prober reaches this server through an ACL that names
+        # one port pair; wandering to a spare pair would lock them out with
+        # nothing on their side to explain it. Fail where the owner sees it.
+        or args.tester
+        or args.probe
+        # the phone and the tailnet ACL name exact ports
+        or tls
+        # the repo manager gave the repo its pair
+        or args.managed is not None
+    )
+
+
 def _still_running_notice(names: list[str]) -> str | None:
     """What to say on the way out.
 
@@ -1013,7 +1031,7 @@ def _managed(book: Book, slug: str) -> tuple[Repo, argparse.Namespace]:
 
     repo = repobook.effective(book, slug)
     # The parser's own defaults, so a flag added later is never missing.
-    args = _build_parser().parse_args(["serve"])
+    args = build_parser().parse_args(["serve"])
     args.managed = slug
     args.managed_settings = repobook.fingerprint(book, slug)
     args.no_window = True
@@ -1026,7 +1044,7 @@ def _managed(book: Book, slug: str) -> tuple[Repo, argparse.Namespace]:
     # that only turned its terminal off must still start.
     args.voice = repo.voice and repo.terminal
     # Loopback has no login to share, and serve refuses these flags there.
-    shared = not _is_loopback(args.host)
+    shared = not is_loopback(args.host)
     args.tester = repo.tester and shared
     args.probe = repo.probe and shared
     return repo, args
@@ -1037,10 +1055,15 @@ def managed_args(book: RepoBook, slug: str) -> argparse.Namespace:
     return _managed(book.read(), slug)[1]
 
 
+def serve_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """The part of `build_parser()`'s parser that reads the serve flags."""
+    return parser._subparsers._group_actions[0].choices["serve"]
+
+
 def _flags_beside_managed(argv: list[str]) -> list[str]:
     """The other serve flags typed, even one given its default value."""
-    parser = _build_parser()
-    serve = parser._subparsers._group_actions[0].choices["serve"]
+    parser = build_parser()
+    serve = serve_parser(parser)
     for action in serve._actions:
         action.default = argparse.SUPPRESS  # so only what was typed is set
     typed = vars(parser.parse_args(argv))
@@ -1114,7 +1137,7 @@ def _enter_managed(slug: str, argv: list[str]) -> argparse.Namespace:
 
 def _await_tailnet(args: argparse.Namespace, eyeball_dir: Path) -> None:
     """Wait for the Tailscale address when the arguments need one to bind."""
-    if _is_loopback(args.host):
+    if is_loopback(args.host):
         return
     try:
         tls = _tls_files(args, eyeball_dir)
@@ -1125,13 +1148,17 @@ def _await_tailnet(args: argparse.Namespace, eyeball_dir: Path) -> None:
         raise _CannotStart(problem)
 
 
+def needs_tailnet(host: str, tls: bool) -> bool:
+    """Whether listening on `host` has to wait for the Tailscale address."""
+    # Without TLS a wildcard binds whatever addresses there are.
+    return tls if _is_wildcard(host) else _in_tailnet(host)
+
+
 def await_tailnet_address(host: str, tls: bool, timeout: float = TAILNET_WAIT) -> str | None:
     """Wait for the Tailscale address if listening on `host` needs one; why
     not, if it did not come."""
     wildcard = _is_wildcard(host)
-    # Without TLS a wildcard binds whatever addresses there are.
-    needed = tls if wildcard else _in_tailnet(host)
-    if not needed or wait_for_tailnet(timeout=timeout, host=None if wildcard else host):
+    if not needs_tailnet(host, tls) or wait_for_tailnet(timeout=timeout, host=None if wildcard else host):
         return None
     address = "a Tailscale address" if wildcard else f"the Tailscale address {host}"
     return f"this machine did not get {address} in time; is Tailscale running?"
@@ -1160,13 +1187,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if problem is not None:
         print(problem, file=sys.stderr)
         return 1
-    if args.tester and _is_loopback(args.host):
+    if args.tester and is_loopback(args.host):
         print(
             "--tester needs a non-loopback --host; loopback has no remote login",
             file=sys.stderr,
         )
         return 1
-    if args.probe and _is_loopback(args.host):
+    if args.probe and is_loopback(args.host):
         print(
             "--probe needs a non-loopback --host; loopback has no remote login",
             file=sys.stderr,
@@ -1196,17 +1223,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     wanted_port, wanted_preview = port, preview_port
     port, preview_port = _choose_ports(
         args.host, port, preview_port,
-        # A tester or prober reaches this server through an ACL that names
-        # one port pair; wandering to a spare pair would lock them out with
-        # nothing on their side to explain it. Fail where the owner sees it.
-        explicit=(
-            args.port is not None
-            or args.preview_port is not None
-            or args.tester
-            or args.probe
-            # the phone and the tailnet ACL name exact ports
-            or tls is not None
-        ),
+        explicit=ports_are_fixed(args, tls is not None),
     )
     if (port, preview_port) != (wanted_port, wanted_preview):
         print(
@@ -1342,7 +1359,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print(f"note:                https on {tls_address}, plain http on 127.0.0.1 only — "
               "nothing listens on other addresses")
     password_set = False
-    if not _is_loopback(args.host):
+    if not is_loopback(args.host):
         from . import termlock
 
         password_set = termlock.PasswordFile(termlock.config_dir() / "terminal_password").is_set()
@@ -1352,14 +1369,14 @@ def cmd_serve(args: argparse.Namespace) -> int:
                   "password can run commands on this machine")
         else:
             print("warning:             anyone who can open the dashboard can run commands on this machine")
-        if not _is_loopback(args.host):
+        if not is_loopback(args.host):
             print("warning:             this includes every device that can reach this host; restrict via tailnet ACL")
             if password_set:
                 print("terminal password:   set")
-    if not _is_loopback(args.host) and not password_set:
+    if not is_loopback(args.host) and not password_set:
         # Whether or not the terminal is on: the password covers more.
         print(_NO_PASSWORD_LINE)
-    if not _is_loopback(args.host) and not allowed_hosts:
+    if not is_loopback(args.host) and not allowed_hosts:
         print("note:                DNS names other than localhost and --host need --allowed-host "
               "(IP addresses always work)")
     if args.voice:
@@ -1469,7 +1486,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             slug=args.managed or "",
             version=eyeball_version(),
             settings=args.managed_settings,
-            remote=not _is_loopback(args.host),
+            remote=not is_loopback(args.host),
             secure=tls is not None,
         )
     except OSError as exc:
@@ -1759,7 +1776,7 @@ def cmd_init(_: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = _build_parser()
+    parser = build_parser()
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
