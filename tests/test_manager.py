@@ -286,6 +286,16 @@ def test_a_successful_start_records_last_good(served, capsys):
     assert not (termlock.config_dir() / "remote_token").exists()
 
 
+def test_a_move_cut_short_is_dealt_with_before_the_manager_answers(served, capsys):
+    record = termlock.config_dir() / "adoption.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{")
+    assert manager.run() == 0  # it starts all the same
+    [seen] = served
+    assert str(record) in seen["app"].state.adoptions._problem
+    assert record.exists()
+
+
 def test_last_good_is_written_only_when_it_changes(served):
     _save(network=Network(), last_good=Network())
     before = RepoBook().path.stat().st_mtime_ns

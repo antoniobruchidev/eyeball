@@ -293,6 +293,7 @@ def _serve(
             return _already_running() or _fail(exc), False
         except OSError as exc:
             print(f"the repos' dashboards will not link to the manager: {exc}", file=sys.stderr)
+        app.state.adoptions.recover()  # this is the only manager now
         _announce(chosen, port, keyring, lock)
         try:
             asyncio.run(_serve_all(servers))

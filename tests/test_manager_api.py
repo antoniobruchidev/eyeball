@@ -28,6 +28,10 @@ PASSWORD = "correct horse"
 PHONE_A, PHONE_B = "ExponentPushToken[aaa]", "ExponentPushToken[bbb]"
 
 
+def _no_systemd(argv, **options):
+    raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+
 class Manager:
     def __init__(self, home: Path, remote: bool = True, on_restart=lambda: None, **kw):
         self.home = home
@@ -42,7 +46,7 @@ class Manager:
         self.app = create_manager_app(
             self.machine, self.book, self.runner, keyring=keyring, gate=self.gate,
             lock=self.lock, bind_host="0.0.0.0" if remote else "127.0.0.1",
-            allowed_hosts=[], on_restart=on_restart, home=home,
+            allowed_hosts=[], on_restart=on_restart, home=home, run=_no_systemd,
             **{"address": lambda: "https://my-box:7307", **kw})
         self.local = self.client(("127.0.0.1", 1))
         self.remote = self.client(("10.0.0.9", 1))
@@ -115,6 +119,8 @@ GATED = [
     ("PUT", "/api/settings", {"terminal": True}),
     ("GET", "/api/repos/x/settings", None),
     ("PUT", "/api/repos/x/settings", {"tester": True}),
+    ("GET", "/api/adoption", None),
+    ("POST", "/api/adoption", {"units": ["my-app.service"]}),
     ("POST", "/api/restart", None),
     ("POST", "/api/devices/x/allow", {"name": "New"}),
     ("POST", "/api/devices/x/clear-lockout", None),

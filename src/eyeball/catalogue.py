@@ -111,7 +111,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         "restart_needed": state == "running"
         and entry.settings != repobook.fingerprint(book, repo.slug),
         "custom_address": repo.network is not None,
-        "log": _without_secrets(log, repo),
+        "log": without_secrets(log, repo),
     }
 
 
@@ -129,7 +129,7 @@ def _runner_state(repo: Repo, runner: Runner) -> tuple[str, list[str]]:
     return "stopped", []
 
 
-def _without_secrets(log: list[str], repo: Repo) -> list[str]:
+def without_secrets(log: list[str], repo: Repo) -> list[str]:
     """`log` without sign-in tokens (serve prints its login links as it
     starts) and without the values of the repo's variables."""
     values = set()

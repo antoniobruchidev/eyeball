@@ -13,8 +13,9 @@ from eyeball.runner import RunnerError
 # Answers what the manager asks a repo's server, from a process of its own:
 # the manager may signal it.
 _SERVER = """
-import http.server, json, sys
+import http.server, json, socket, sys
 answers = json.loads(sys.argv[1])
+port, preview = json.loads(sys.argv[2])
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = answers.get(self.path)
@@ -22,7 +23,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
     def log_message(self, *args): pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+server = http.server.HTTPServer(("127.0.0.1", port), Handler)
+previews = socket.create_server(("127.0.0.1", preview)) if preview else None
 print(server.server_port, flush=True)
 server.serve_forever()
 """
@@ -110,9 +112,11 @@ def add_tasks(eyeball_dir: Path, *statuses: str) -> None:
 
 
 class Server:
-    """A repo's server as the manager sees it: a process and its registration."""
+    """A repo's server as the manager sees it: a process and its registration.
+    It takes any free port, and none for previews, unless `ports` says which."""
 
-    def __init__(self, folder: Path, *, terminal=True, sessions=0, server_id=None, **entry):
+    def __init__(self, folder: Path, *, terminal=True, sessions=0, server_id=None,
+                 ports=(0, 0), **entry):
         eyeball_dir = folder / config.DIRNAME
         answers = {
             "/api/config": {
@@ -123,7 +127,7 @@ class Server:
                 "sessions": [{"id": str(i), "exited": False} for i in range(sessions)]
                 + [{"id": "old", "exited": True}]}
         self.process = subprocess.Popen(
-            [sys.executable, "-c", _SERVER, json.dumps(answers)],
+            [sys.executable, "-c", _SERVER, json.dumps(answers), json.dumps(ports)],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.port = int(self.process.stdout.readline())
         # Until it is collected, an ended child still looks alive to the registry.

@@ -505,7 +505,10 @@ def test_a_managed_serve_never_moves_to_a_spare_pair(tmp_path, busy):
             [sys.executable, "-m", "eyeball.cli", "serve", "--managed", "my-app"],
             cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1
-    assert f"could not start the servers on ports {port} (dashboard) and {preview}" in done.stderr
+    assert f"port {ports[busy]} is in use" in done.stderr
+    assert str(ports["port" if busy == "preview_port" else "preview_port"]) not in done.stderr
+    assert str(folder / ".eyeball" / "config.json") in done.stderr
+    assert "--port" not in done.stderr and "--preview-port" not in done.stderr
     assert "this instance is on" not in done.stdout
     assert hostservers.live() == []
 

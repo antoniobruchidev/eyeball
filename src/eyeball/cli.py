@@ -1055,6 +1055,26 @@ def managed_args(book: RepoBook, slug: str) -> argparse.Namespace:
     return _managed(book.read(), slug)[1]
 
 
+def _managed_ports_problem(listeners: list[Listener], stored: Path) -> str:
+    """Why a listed repo's server could not listen, for its log: it takes no
+    port flags, so where its ports are is all there is to say."""
+    from . import network
+
+    taken = []
+    for one in listeners:
+        host = "127.0.0.1" if one.host == "localhost" else one.host
+        try:
+            network.listening_socket(host, one.port).close()
+        except OSError:
+            taken.append(one.port)
+    ports = sorted(set(taken))
+    if not ports:
+        return f"could not start the servers. This repo's ports are in {stored}"
+    which = f"port {ports[0]} is" if len(ports) == 1 else f"ports {ports[0]} and {ports[1]} are"
+    return (f"could not start the servers: {which} in use by another program. "
+            f"This repo's ports are in {stored}")
+
+
 def serve_parser(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """The part of `build_parser()`'s parser that reads the serve flags."""
     return parser._subparsers._group_actions[0].choices["serve"]
@@ -1511,6 +1531,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
             # up.
             if exc.code in (0, None):
                 return 0
+            if args.managed is not None:
+                print(_managed_ports_problem(
+                    _listeners(args.host, port, preview_port, tls_address),
+                    eyeball_dir / "config.json"), file=sys.stderr)
+                return 1
             print(
                 f"could not start the servers on ports {port} (dashboard) "
                 f"and {preview_port} (previews); one may already be in "
