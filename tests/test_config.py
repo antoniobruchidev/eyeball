@@ -448,3 +448,24 @@ def test_bad_transcribe_urls_raise_validation_error(tmp_path, user_dir, url):
 @pytest.mark.parametrize("url", ["http://127.0.0.1:7390", "https://host.example", "http://[::1]:7390/"])
 def test_good_transcribe_urls_are_accepted(tmp_path, user_dir, url):
     assert config.load_voice(_repo(tmp_path, {"voice": {"url": url, "token": "t"}})).url == url.rstrip("/")
+
+
+def test_save_keeps_hand_written_keys_but_does_not_hand_them_out(tmp_path):
+    hand = {"project": "My label", "custom": {"a": [1]}, "tls_cert": "/c", "voice": {"token": "t"}}
+    (tmp_path / "config.json").write_text(json.dumps(hand))
+
+    returned = config.save(tmp_path, {"port": 9000})
+
+    stored = json.loads((tmp_path / "config.json").read_text())
+    assert {k: stored[k] for k in hand} == hand
+    assert stored["port"] == 9000
+    assert set(returned) == set(config.DEFAULTS)
+    assert set(config.load(tmp_path)) == set(config.DEFAULTS)
+
+
+@pytest.mark.parametrize("key", ["project", "custom"])
+def test_a_hand_written_key_cannot_be_written_by_a_caller(tmp_path, key):
+    (tmp_path / "config.json").write_text(json.dumps({key: "mine"}))
+    with pytest.raises(ValidationError):
+        config.save(tmp_path, {key: "theirs"})
+    assert json.loads((tmp_path / "config.json").read_text()) == {key: "mine"}

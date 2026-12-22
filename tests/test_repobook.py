@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import socket
 import stat
 import threading
 from dataclasses import replace
@@ -12,6 +13,7 @@ from eyeball.errors import ValidationError
 from eyeball.repobook import Book, Corrupt, MachineSettings, Network, Repo, RepoBook
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_REAL_BINDABLE = repobook._bindable  # before the fixture below replaces it
 
 
 @pytest.fixture(autouse=True)
@@ -452,3 +454,46 @@ def test_the_managers_fingerprint_covers_only_the_network(book, tmp_path):
 def test_fingerprint_of_an_unknown_slug(book):
     with pytest.raises(KeyError):
         book.fingerprint("nope")
+
+
+@pytest.mark.parametrize("bad", [[1], {"a": 1}, "7317", None, True, 70000])
+def test_another_repos_unusable_ports_do_not_stop_assignment(book, tmp_path, bad):
+    other = _set_up(tmp_path, "one")
+    (other / ".eyeball" / "config.json").write_text(
+        json.dumps({"port": bad, "preview_port": 9001})
+    )
+    book.add(other)
+    book.add(_set_up(tmp_path, "two", port=9000, preview_port=9001))
+    assert book.assign_ports("two") == (7317, 7318)  # its usable half still counts
+
+
+@pytest.mark.parametrize("bad", [[1], {"a": 1}, "7317", None, True, 0, 70000])
+def test_a_repos_own_unusable_ports_are_replaced(book, tmp_path, bad):
+    path = _set_up(tmp_path, "app")
+    (path / ".eyeball" / "config.json").write_text(
+        json.dumps({"port": bad, "preview_port": 9001})
+    )
+    book.add(path)
+    assert book.assign_ports("app") == (7317, 7318)
+    assert _ports(path) == (7317, 7318)
+
+
+@pytest.mark.parametrize("pair", [(7307, 7308), (7306, 7307)])
+def test_a_pair_on_the_managers_port_is_replaced(book, tmp_path, pair):
+    book.add(_set_up(tmp_path, "app", port=pair[0], preview_port=pair[1]))
+    assert book.assign_ports("app") == (7317, 7318)
+
+
+def test_env_values_stay_out_of_repr():
+    repo = Repo("a", "/a", env={"TOKEN": "hunter2-secret"})
+    assert "hunter2-secret" not in repr(repo)
+    assert "hunter2-secret" not in repr(Book(MachineSettings(), (repo,)))
+
+
+def test_the_real_bind_check_sees_a_held_port():
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+        assert not _REAL_BINDABLE(port, 0)
+        assert not _REAL_BINDABLE(0, port)
+    assert _REAL_BINDABLE(0, 0)

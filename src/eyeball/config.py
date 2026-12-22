@@ -399,12 +399,11 @@ def save(eyeball_dir: Path, values: dict) -> dict:
         raise ValidationError("declare roles or duties, not both")
     if "base_url" in merged:
         merged["base_url"] = str(merged["base_url"]).rstrip("/")
-    # load() never returns the server-only keys, so without this a dashboard
-    # save would silently erase a hand-written voice or TLS block.
-    for key in SERVER_KEYS:
-        if key in on_disk:
-            merged[key] = on_disk[key]
+    # load() returns only the DEFAULTS keys, so without this a save would
+    # silently erase whatever else was written by hand: the server-only keys,
+    # a project name, anything.
+    merged.update({k: v for k, v in on_disk.items() if k not in DEFAULTS})
     path = _config_path(eyeball_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(merged, indent=2) + "\n")
-    return {k: v for k, v in merged.items() if k not in SERVER_KEYS}
+    return {k: v for k, v in merged.items() if k in DEFAULTS}

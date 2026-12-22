@@ -54,7 +54,7 @@ class Repo:
     at_boot: bool = False
     tester: bool = False
     probe: bool = False
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)  # secrets
     network: Network | None = None  # None: the machine's
     terminal: bool | None = None
     voice: bool | None = None
@@ -361,10 +361,11 @@ def _assign(book: Book, repo: Repo) -> tuple[int, int]:
     current = _configured_ports(repo.path)
     if current is None:
         raise ValidationError(f"{eyeball_dir / 'config.json'} cannot be read")
-    taken: set[int] = set()
+    taken = {MANAGER_PORT}  # a repo on it would stop the manager from starting
     for other in book.repos:
         if other.slug != repo.slug:
-            taken.update(_configured_ports(other.path) or ())
+            # Hand-edited values come through unchecked, hashable or not.
+            taken.update(p for p in _configured_ports(other.path) or () if _usable(p))
     port, preview = current
     if _usable(port) and _usable(preview) and port != preview:
         if not taken & {port, preview}:
