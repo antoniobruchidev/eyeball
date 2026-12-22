@@ -166,7 +166,7 @@ without a setting of its own:
 | Setting | What it does |
 |---|---|
 | **Reach from other devices** | Off: only this computer can open the manager and the repos that use the machine's address. A repo with a [custom address](#for-one-repo) can stay reachable; the page names those that do. |
-| **Reachable from** | **Tailscale only**: this computer and your Tailscale devices. It is the first choice. **Every network this computer is on**: also the same Wi-Fi, and the internet if the computer has a public address. **One address** is there when the saved setting is another address. |
+| **Reachable from** | **Tailscale only**: this computer and your Tailscale devices. It is the first choice. **Every network this computer is on**: also the same Wi-Fi, and the internet if the computer has a public address. With a certificate it is Tailscale only too, because [https](tls.md#listeners) doesn't listen on every address. **One address**: only the address of this computer that you type. |
 | **Allowed host names** | The [names](remote-access.md#allowed-host-names) other devices use for this machine, one per line. |
 | **Certificate file**, **Key file** | For [https](tls.md). Give full paths. |
 | **Terminal**, **Voice** | Turn on the [terminal](terminal.md) and [voice input](voice-input.md) in your repos. |
@@ -270,9 +270,9 @@ is ever asked.
 
 ### Waiting for Tailscale
 
-With https on `0.0.0.0`, or with a Tailscale address as the address to listen
-on, the manager and the repos wait at startup until this machine has its
-Tailscale address, for up to three minutes. **Until then they don't answer on
+With https and **Every network this computer is on**, or with a Tailscale
+address typed under **One address**, the manager and the repos wait at startup
+until this machine has its Tailscale address, for up to three minutes. **Until then they don't answer on
 this computer either.**
 
 If the address doesn't come:

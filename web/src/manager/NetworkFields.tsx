@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { EXACT } from './fields'
-import { isOneAddress, isOpen, type TypedNetwork } from './network'
+import { isOneAddress, isOpen, isWildcard, lacksAddress, type TypedNetwork } from './network'
 import type { Network } from './types'
 
 interface Props {
@@ -71,16 +71,22 @@ export function NetworkFields({ value, onChange, saved, password, tailscale, wha
     const host = isOpen(saved) === on ? saved.host : on ? 'tailscale' : '127.0.0.1'
     set({ open: on, host, one: isOneAddress({ host }) })
   }
-  const choose = (host: string) => set({ host, one: isOneAddress({ host }) })
+  // A saved `::` is every network too, and stays as it was written.
+  const every = isWildcard(saved.host) ? saved.host : '0.0.0.0'
 
+  const wildcard = isWildcard(value.host.trim())
   const encrypted = !!(value.cert.trim() && value.key.trim())
   // What there is to know about the choice made.
   const warning = value.host === 'tailscale' && !value.one
     ? tailscale === null && 'Tailscale is not connected, so other devices cannot reach this computer yet.'
-    : !encrypted && (value.one
-      ? 'The connection is not encrypted by Eyeball itself, so use it only over a private network such as Tailscale.'
-      : 'Anyone on the same Wi-Fi, or on the internet if this computer has a public address, can see the '
-        + 'login page, and the connection is not encrypted.')
+    : encrypted
+      // https never listens on every address: see docs/tls.md.
+      ? wildcard && 'With a certificate, other devices reach this computer over Tailscale only.'
+      : wildcard
+        ? 'Anyone on the same Wi-Fi, or on the internet if this computer has a public address, can see the '
+          + 'login page, and the connection is not encrypted.'
+        : value.one && 'The connection is not encrypted by Eyeball itself, so use it only over a private '
+          + 'network such as Tailscale.'
 
   return (
     <>
@@ -98,12 +104,11 @@ export function NetworkFields({ value, onChange, saved, password, tailscale, wha
         <fieldset className="reachable" aria-describedby={warning ? 'reachable-from-note' : undefined}>
           <legend>Reachable from</legend>
           <Choice label="Tailscale only" checked={!value.one && value.host === 'tailscale'}
-            onChoose={() => choose('tailscale')} />
-          <Choice label="Every network this computer is on" checked={!value.one && value.host === '0.0.0.0'}
-            onChoose={() => choose('0.0.0.0')} />
-          {isOneAddress(saved) && (
-            <Choice label="One address" checked={value.one} onChoose={() => choose(saved.host)} />
-          )}
+            onChoose={() => set({ host: 'tailscale', one: false })} />
+          <Choice label="Every network this computer is on" checked={!value.one && wildcard}
+            onChoose={() => set({ host: every, one: false })} />
+          <Choice label="One address" checked={value.one}
+            onChoose={() => set({ host: isOneAddress(saved) ? saved.host : '', one: true })} />
         </fieldset>
       )}
       {open && warning && <p className="settings-note" id="reachable-from-note">{warning}</p>}
@@ -113,7 +118,8 @@ export function NetworkFields({ value, onChange, saved, password, tailscale, wha
         </p>
       )}
       {open && value.one && (
-        <Field label="Address to listen on" hint="An IP address of this machine.">
+        <Field label="Address to listen on"
+          hint={lacksAddress(value) ? 'Type the address to listen on.' : 'An IP address of this machine.'}>
           {props => <input {...props} {...EXACT} value={value.host} onChange={e => set({ host: e.target.value })} />}
         </Field>
       )}

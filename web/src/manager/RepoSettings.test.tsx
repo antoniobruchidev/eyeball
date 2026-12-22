@@ -19,9 +19,10 @@ interface Setup {
   page?: URL
   unreachable?: boolean
   locked?: boolean
+  tailscale?: string | null
 }
 
-async function open({ over, machine, repo, refuse, page = new URL('http://127.0.0.1/'), unreachable, locked }: Setup = {}) {
+async function open({ over, machine, repo, refuse, page = new URL('http://127.0.0.1/'), unreachable, locked, tailscale }: Setup = {}) {
   let now: Settings = {
     tester: false, probe: false, terminal: null, voice: null, network: null, env_names: [], ...over,
   }
@@ -47,7 +48,7 @@ async function open({ over, machine, repo, refuse, page = new URL('http://127.0.
   function Page() {
     const [row, setRow] = useState(() => aRepo(repo))
     refresh = () => setRow(aRepo(repo))
-    return <RepoSettings repo={row} onChanged={onChanged} onClose={() => {}} page={page} />
+    return <RepoSettings repo={row} tailscale={tailscale} onChanged={onChanged} onClose={() => {}} page={page} />
   }
   render(<Page />)
   await screen.findByLabelText('Terminal')
@@ -128,6 +129,24 @@ describe('address', () => {
     expect(text()).toContain('Tailscale is not connected, so other devices cannot reach this computer yet.')
     await save()
     expect(sent()).toEqual([{ network: { ...CLOSED, host: 'tailscale' } }])
+  })
+
+  it('cannot save one address without one', async () => {
+    const { sent } = await open()
+    fireEvent.click(field("Use this machine's address"))
+    fireEvent.click(field('Reach from other devices'))
+    fireEvent.click(screen.getByRole('radio', { name: 'One address' }))
+    expect(text()).toContain('Type the address to listen on.')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+    fireEvent.click(field("Use this machine's address"))
+    expect(text()).not.toContain('Type the address to listen on.')
+    await save()
+    expect(sent()).toEqual([])
+  })
+
+  it('takes what it knows about Tailscale from the page, which keeps asking', async () => {
+    await open({ over: { network: { ...OPEN, host: 'tailscale' } }, tailscale: null })
+    expect(text()).toContain('Tailscale is not connected, so other devices cannot reach this computer yet.')
   })
 
   it('from another device, warns that the repo may be lost to it', async () => {

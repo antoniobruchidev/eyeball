@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import * as api from './api'
 import { Dialog } from './Dialog'
 import { EXACT } from './fields'
-import { asNetwork, isOpen, sameNetwork, typed } from './network'
+import { asNetwork, isOpen, lacksAddress, sameNetwork, typed } from './network'
 import { Field, NetworkFields, Switch } from './NetworkFields'
 import type { MachineSettings, Repo, RepoChanges, RepoSettings as Settings } from './types'
 import { useAction } from './useAction'
@@ -12,6 +12,8 @@ import { VoiceNotes } from './VoiceNotes'
 
 interface Props {
   repo: Repo
+  /** As the list has it now; without it, as when the dialog was opened. */
+  tailscale?: string | null
   onChanged: () => Promise<unknown>
   onClose: () => void
   page?: api.Page
@@ -37,7 +39,7 @@ const asTyped = (settings: Settings, machine: MachineSettings) => ({
   variable: NO_VARIABLE,
 })
 
-function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.location }: Props & {
+function RepoForm({ repo, tailscale, onChanged, onClose, machine, loaded, page = window.location }: Props & {
   machine: MachineSettings
   loaded: Settings
 }) {
@@ -70,9 +72,10 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
   }
   const changed = Object.keys(changes).length > 0
   const reachable = isOpen(network ?? machine.network)
+  const incomplete = form.own && lacksAddress(form.network)
 
   function save() {
-    if (!changed) return
+    if (!changed || incomplete) return
     clearError()
     if (changes.env_set && !variable) { setMistake('Type the name of the variable.'); return }
     if (changes.env_set && !form.variable.value) { setMistake(`Type a value for ${variable}.`); return }
@@ -123,7 +126,7 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
           {form.own && (
             <div className="settings-own">
               <NetworkFields value={form.network} saved={saved.network ?? machine.network}
-                password={machine.terminal_password} tailscale={machine.tailscale} what="this repo"
+                password={machine.terminal_password} tailscale={tailscale === undefined ? machine.tailscale : tailscale} what="this repo"
                 onChange={next => set({ network: next })} />
             </div>
           )}
@@ -182,7 +185,7 @@ function RepoForm({ repo, onChanged, onClose, machine, loaded, page = window.loc
             After the restart, {name} may no longer be reachable from this device.
           </p>
         )}
-        <button type="submit" className="button" disabled={pending || !changed}>{doing ?? 'Save'}</button>
+        <button type="submit" className="button" disabled={pending || !changed || incomplete}>{doing ?? 'Save'}</button>
       </form>
       {/* Outside the form: the password prompt is one itself. */}
       {shown}

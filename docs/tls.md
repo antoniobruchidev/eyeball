@@ -42,7 +42,7 @@ from then on `tailscale cert <machine>.<tailnet>.ts.net` works without
 ### With the repo manager
 
 In **Settings** on the manager's page, turn on **Reach from other devices**
-and leave the address at `0.0.0.0`. Put the certificate's name first under
+and leave **Tailscale only** chosen. Put the certificate's name first under
 **Allowed host names**, and give the full paths of the certificate and the
 key. Save, then restart the manager and your repos with the buttons on the
 page.

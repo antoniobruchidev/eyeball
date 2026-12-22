@@ -27,10 +27,16 @@ export function typed(network: Network): TypedNetwork {
 /** Whether other devices reach a server that listens there. */
 export const isOpen = (network: { host: string }) => !isLoopback(network.host.trim())
 
+/** Whether it means every address, IPv4's or IPv6's. */
+export const isWildcard = (host: string) => host === '0.0.0.0' || host === '::'
+
 /** Whether other devices reach it at an address that is not one of the two
  * choices. */
 export const isOneAddress = (network: { host: string }) =>
-  isOpen(network) && network.host !== 'tailscale' && network.host !== '0.0.0.0'
+  isOpen(network) && network.host !== 'tailscale' && !isWildcard(network.host)
+
+/** "One address" is chosen and none is typed: nothing to save yet. */
+export const lacksAddress = (value: TypedNetwork) => value.open && value.one && !value.host.trim()
 
 /** What to save. https is for other devices, so an address for this computer
  * only takes no certificate. */

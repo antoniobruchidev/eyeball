@@ -91,6 +91,28 @@ describe('ConnectPhone', () => {
     })
   })
 
+  describe('without a host to put in the code', () => {
+    const ASK = 'Type a host to get a code.'
+
+    it('asks for one instead of telling to scan', () => {
+      rtl(<ConnectPhone link={link} error={null} onClose={noop} />)
+      expect(screen.queryByText(ASK)).toBeNull()
+      fireEvent.change(screen.getByLabelText('Host'), { target: { value: '' } })
+      expect(screen.getByText(ASK)).toBeTruthy()
+      expect(document.body.textContent).not.toContain('Scan with')
+    })
+
+    it.each(['my-box', null])('and so for all repos (common host: %s)', host => {
+      const all = { host, servers: [{ repo: 'a', port: 8001, secure: false, token: 't1', pair: 'p1' }], skipped: [] }
+      rtl(<ConnectPhone link={null} all={all} error={null} onClose={noop} />)
+      fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'x' } })
+      fireEvent.change(screen.getByLabelText('Host'), { target: { value: '' } })
+      expect(screen.getByText(ASK)).toBeTruthy()
+      expect(document.body.textContent).not.toContain('Scan with')
+      expect(screen.queryByLabelText('QR code')).toBeNull()
+    })
+  })
+
   describe('all repos on this host', () => {
     const all: PairAllInfo = {
       host: '192.168.1.5',

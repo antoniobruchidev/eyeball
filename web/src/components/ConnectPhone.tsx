@@ -93,14 +93,16 @@ export function PhoneCode({ link, error, prompt, all, tailscaleOff }: Omit<Props
       )}
       {(link || onlyAll) && !nothing && (
         <>
-          {nowhere ? (
+          {(nowhere || tailscaleOff) && (
             <p className="modal-note">Tailscale is not connected, so a phone cannot reach this computer yet.</p>
-          ) : (
+          )}
+          {qr && (
             <p className="modal-note">
               {onlyAll && 'One code for every running repo that other devices can reach. '}
               Scan with the phone's camera. Anyone who sees this code can use your token.
             </p>
           )}
+          {!host && !nowhere && !needHost && <p className="modal-note">Type a host to get a code.</p>}
           {qr && (
             <div
               className="phone-qr"

@@ -30,13 +30,15 @@ interface Setup {
 
 async function open({ over, save, unlock, machine, repos = [], page = HERE, unreachable }: Setup = {}) {
   const now = settings(over)
+  // The list knows about Tailscale as the settings did, unless told otherwise.
+  const state = { machine: { tailscale: now.tailscale, ...machine } }
   const calls = serve({
     'GET /api/settings': () => answer(200, now),
     'PUT /api/settings': save ?? (({ body }) => answer(200, { ...now, ...(body as object) })),
     'POST /api/restart': () => answer(202, { ok: true }),
     ...(unlock && { 'POST /api/terminal/unlock': unlock }),
   })
-  const list = () => ({ machine: aMachine(machine), repos })
+  const list = () => ({ machine: aMachine(state.machine), repos })
   let refresh!: () => void
   const props = {
     page, onChanged: vi.fn(async () => { if (!unreachable) refresh() }), onRestarting: vi.fn(), onClose: vi.fn(),
@@ -48,7 +50,7 @@ async function open({ over, save, unlock, machine, repos = [], page = HERE, unre
   }
   render(<Page />)
   await screen.findByRole('switch')
-  return { ...props, refresh, sent: () => calls.filter(c => c.method !== 'GET').map(c => c.body) }
+  return { ...props, refresh, state, sent: () => calls.filter(c => c.method !== 'GET').map(c => c.body) }
 }
 const reach = () => screen.getByRole<HTMLInputElement>('switch', { name: 'Reach from other devices' })
 const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name)
@@ -74,7 +76,7 @@ describe('reach from other devices', () => {
     expect(screen.queryByRole('group', { name: 'Reachable from' })).toBeNull()
     fireEvent.click(reach())
     expect(choice(TAILSCALE).checked).toBe(true)
-    expect(choices()).toEqual([TAILSCALE, EVERY])
+    expect(choices()).toEqual([TAILSCALE, EVERY, ONE])
     expect(screen.queryByLabelText('Address to listen on')).toBeNull()
     expect(text()).not.toContain('not encrypted')
     await save()
@@ -92,7 +94,7 @@ describe('reach from other devices', () => {
   it('a saved 0.0.0.0 stays every network, also when something else is saved', async () => {
     const { sent } = await open({ over: { network: OPEN } })
     expect(choice(EVERY).checked).toBe(true)
-    expect(choices()).toEqual([TAILSCALE, EVERY])
+    expect(choices()).toEqual([TAILSCALE, EVERY, ONE])
     expect(saveButton().disabled).toBe(true)
     type('Allowed host names', 'other')
     await save()
@@ -140,6 +142,75 @@ describe('reach from other devices', () => {
     expect(text()).toContain(NOT_CONNECTED)
     fireEvent.click(choice(EVERY))
     expect(text()).not.toContain(NOT_CONNECTED)
+  })
+
+  it('one address can be typed where none was saved, and not saved empty', async () => {
+    const { sent } = await open()
+    fireEvent.click(reach())
+    fireEvent.click(choice(ONE))
+    expect(field('Address to listen on').value).toBe('')
+    expect(text()).toContain('Type the address to listen on.')
+    expect(saveButton().disabled).toBe(true)
+    await act(async () => { fireEvent.submit(saveButton().closest('form')!) })
+    expect(sent()).toEqual([])
+    type('Address to listen on', '  ')
+    expect(saveButton().disabled).toBe(true)
+    type('Address to listen on', '192.0.2.7')
+    expect(text()).not.toContain('Type the address to listen on.')
+    await save()
+    expect(sent()).toEqual([{ network: { ...CLOSED, host: '192.0.2.7' } }])
+  })
+
+  it('an empty address does not outlive the choice that needed it', async () => {
+    await open()
+    fireEvent.click(reach())
+    fireEvent.click(choice(ONE))
+    fireEvent.click(reach())
+    expect(text()).not.toContain('Type the address to listen on.')
+    expect(saveButton().disabled).toBe(true)
+  })
+
+  it('with a certificate, every network means Tailscale only, and says so', async () => {
+    const WITH_CERT = 'With a certificate, other devices reach this computer over Tailscale only.'
+    await open({ over: { network: OPEN } })
+    expect(text()).not.toContain(WITH_CERT)
+    type('Certificate file', '/c.crt')
+    expect(text()).not.toContain(WITH_CERT)
+    type('Key file', '/c.key')
+    expect(text()).toContain(WITH_CERT)
+    fireEvent.click(choice(TAILSCALE))
+    expect(text()).not.toContain(WITH_CERT)
+  })
+
+  it('a saved :: is every network, keeps its value and warns as much', async () => {
+    const wild = { ...OPEN, host: '::' }
+    const { sent } = await open({ over: { network: wild } })
+    expect(choice(EVERY).checked).toBe(true)
+    expect(screen.queryByLabelText('Address to listen on')).toBeNull()
+    expect(text()).toContain(NOT_ENCRYPTED)
+    fireEvent.click(choice(TAILSCALE))
+    fireEvent.click(choice(EVERY))
+    expect(saveButton().disabled).toBe(true)
+    type('Allowed host names', 'other')
+    await save()
+    expect(sent()).toEqual([{ network: { ...wild, allowed_hosts: ['other'] } }])
+  })
+
+  it.each(['0.0.0.0', '::'])('%s typed as one address is warned about as every network', async host => {
+    await open({ over: { network: { ...OPEN, host: '192.0.2.7' } } })
+    type('Address to listen on', host)
+    expect(text()).toContain(NOT_ENCRYPTED)
+  })
+
+  it('follows Tailscale while the dialog is open', async () => {
+    const { refresh, state } = await open({ over: { network: { ...OPEN, host: 'tailscale' }, tailscale: null } })
+    expect(text()).toContain(NOT_CONNECTED)
+    state.machine.tailscale = '100.64.0.7'
+    act(refresh)
+    expect(text()).not.toContain(NOT_CONNECTED)
+    state.machine.tailscale = null
+    act(refresh)
+    expect(text()).toContain(NOT_CONNECTED)
   })
 
   it('with Tailscale connected, says nothing of the kind', async () => {

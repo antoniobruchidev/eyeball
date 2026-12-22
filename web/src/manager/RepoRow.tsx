@@ -11,6 +11,8 @@ import { useAction } from './useAction'
 
 interface Props {
   repo: Repo
+  /** This computer's Tailscale address now, for the settings. */
+  tailscale?: string | null
   bootSupported: boolean
   /** Fetch the list again; settles once it is shown. */
   onChanged: () => Promise<unknown>
@@ -56,7 +58,7 @@ function restartLabel(repo: Repo): string | null {
   return reasons.length ? `Restart to ${reasons.join(' and ')}` : null
 }
 
-export function RepoRow({ repo, bootSupported, onChanged, page = window.location }: Props) {
+export function RepoRow({ repo, bootSupported, tailscale, onChanged, page = window.location }: Props) {
   const { slug, name, state } = repo
   const { act, doing, pending, clearError, shown } = useAction(onChanged)
   const [question, setQuestion] = useState<Question | null>(null)
@@ -180,7 +182,7 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
         </button>
       </div>
       {inSettings && (
-        <RepoSettings repo={repo} page={page} onChanged={onChanged} onClose={() => setInSettings(false)} />
+        <RepoSettings repo={repo} tailscale={tailscale} page={page} onChanged={onChanged} onClose={() => setInSettings(false)} />
       )}
 
       <div className="repo-more">

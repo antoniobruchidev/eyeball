@@ -173,7 +173,8 @@ export function ManagerApp() {
         {list && list.repos.length > 0 && (
           <ul className="repos">
             {list.repos.map(repo => (
-              <RepoRow key={repo.slug} repo={repo} bootSupported={list.machine.boot_supported} onChanged={refresh} />
+              <RepoRow key={repo.slug} repo={repo} bootSupported={list.machine.boot_supported}
+                tailscale={list.machine.tailscale} onChanged={refresh} />
             ))}
           </ul>
         )}

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import * as api from './api'
 import { Dialog } from './Dialog'
 import { EXACT } from './fields'
-import { asNetwork, sameNetwork, typed } from './network'
+import { asNetwork, lacksAddress, sameNetwork, typed } from './network'
 import { Field, NetworkFields, Switch } from './NetworkFields'
 import { RestartManager } from './RestartManager'
 import type { MachineChanges, MachineSettings as Settings, RepoList } from './types'
@@ -91,9 +91,10 @@ function SettingsForm({ list, onChanged, onRestarting, onServices, onClose, load
     ...(form.path.trim() !== (saved.service_path ?? '') && { service_path: form.path.trim() }),
   }
   const changed = Object.keys(changes).length > 0
+  const incomplete = lacksAddress(form.network)
 
   function save() {
-    if (!changed) return
+    if (!changed || incomplete) return
     act({
       doing: 'Saving…',
       call: () => api.saveSettings(changes),
@@ -107,7 +108,7 @@ function SettingsForm({ list, onChanged, onRestarting, onServices, onClose, load
         <p className="settings-intro">For this page and for every repo without a setting of its own.</p>
         <fieldset disabled={pending}>
           <NetworkFields value={form.network} saved={saved.network} password={saved.terminal_password}
-            tailscale={saved.tailscale}
+            tailscale={list ? list.machine.tailscale : saved.tailscale}
             what={saved.open_by_themselves.length > 0
               ? 'this page and the repos without an address of their own' : 'this page and your repos'}
             onChange={next => set({ network: next })} />
@@ -141,7 +142,7 @@ function SettingsForm({ list, onChanged, onRestarting, onServices, onClose, load
             After the restart, this page may no longer be reachable from this device.
           </p>
         )}
-        <button type="submit" className="button" disabled={pending || !changed}>{doing ?? 'Save'}</button>
+        <button type="submit" className="button" disabled={pending || !changed || incomplete}>{doing ?? 'Save'}</button>
       </form>
       {/* Outside the form: the password prompt is one itself. */}
       {shown}

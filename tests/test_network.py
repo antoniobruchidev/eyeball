@@ -146,7 +146,7 @@ def test_a_name_no_browser_would_send_is_refused(name):
 
 def test_https_on_every_address_needs_a_tailnet_address(pair, monkeypatch):
     monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
-    with pytest.raises(ValidationError, match="Tailscale"):
+    with pytest.raises(ValidationError, match=r'choose "Tailscale only", or "One address"'):
         network.check(Network("0.0.0.0", (NAME,), *pair))
     network.check(Network("0.0.0.0", (NAME,)))
 

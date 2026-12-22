@@ -130,8 +130,8 @@ def _check_tls(n: Network) -> str | None:
         raise ValidationError("https needs the name on the certificate as the first allowed name")
     if cli._is_wildcard(n.host) and cli._tailnet_address() is None:
         raise ValidationError(
-            "https needs one address to listen on: this machine has no Tailscale "
-            "address now, so give the address itself"
+            "https needs one address to listen on, and this computer has no Tailscale "
+            'address now: choose "Tailscale only", or "One address" and give the address'
         )
     cert, key = tls_files(n)
     for what, path in (("certificate", cert), ("key", key)):
