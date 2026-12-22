@@ -87,9 +87,10 @@ def test_a_remote_serve_without_the_terminal_says_when_no_password_is_set(
         blocker.bind(("0.0.0.0", 0))
         blocker.listen(1)
         port = str(blocker.getsockname()[1])
-        cli.main(_serve_args("--host", "0.0.0.0", "--port", port))
+        ports = ("--port", port, "--preview-port", port)  # neither can bind
+        cli.main(_serve_args("--host", "0.0.0.0", *ports))
         remote = capsys.readouterr().out
-        cli.main(_serve_args("--port", port))
+        cli.main(_serve_args(*ports))
         local = capsys.readouterr().out
     assert ("terminal password:   not set" in remote) is not is_set
     if not is_set:

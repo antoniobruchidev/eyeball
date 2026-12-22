@@ -640,6 +640,11 @@ def _tls_files(args: argparse.Namespace, eyeball_dir: Path) -> tuple[str, str] |
     key = args.tls_key or server["tls_key"]
     if not cert and not key:
         return None
+    if args.managed is not None and _is_loopback(args.host):
+        # Loopback is plain http anyway, and a listed repo must start whatever
+        # combination of settings was saved.
+        print("note:                https is off: this repo listens only on this computer")
+        return None
     if not (cert and key):
         raise ValueError(
             "TLS needs both --tls-cert and --tls-key "
@@ -985,8 +990,10 @@ def _managed(book: Book, slug: str) -> tuple[Repo, argparse.Namespace]:
     # Voice types into the terminal, and serve refuses it without one. A repo
     # that only turned its terminal off must still start.
     args.voice = repo.voice and repo.terminal
-    args.tester = repo.tester
-    args.probe = repo.probe
+    # Loopback has no login to share, and serve refuses these flags there.
+    shared = not _is_loopback(args.host)
+    args.tester = repo.tester and shared
+    args.probe = repo.probe and shared
     return repo, args
 
 
@@ -1031,6 +1038,12 @@ def _enter_managed(args: argparse.Namespace) -> argparse.Namespace:
     # Before anything reads them: the terminal's shell, where to find claude,
     # node and docker, eyeball's own variables.
     for name, value in repo.env.items():
+        if name == "XDG_CONFIG_HOME":
+            # The machine's sign-in and the list of running servers live
+            # there: this repo would have its own, unseen by the manager.
+            print(f"note:                {name} from this repo's variables is ignored: "
+                  "it would hide the repo from the repo manager")
+            continue
         try:
             os.environ[name] = value
         except (ValueError, OSError):  # never the exception's text: it may quote the value
@@ -1050,12 +1063,19 @@ def _enter_managed(args: argparse.Namespace) -> argparse.Namespace:
             f"{repo.path} is not set up for eyeball: use Set up in the repo "
             "manager, or run `eyeball init` there"
         )
+    if (repo.tester, repo.probe) != (args.tester, args.probe):
+        print("note:                tester and probe access is off: "
+              "this repo listens only on this computer")
+    if repo.voice and not args.voice:
+        print("note:                voice is off: it needs the terminal, which is off for this repo")
     _await_tailnet(args, found)
     return args
 
 
 def _await_tailnet(args: argparse.Namespace, eyeball_dir: Path) -> None:
     """Wait for the Tailscale address when the arguments need one to bind."""
+    if _is_loopback(args.host):
+        return
     try:
         tls = _tls_files(args, eyeball_dir)
     except ValueError as exc:

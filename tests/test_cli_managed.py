@@ -183,6 +183,64 @@ def test_managed_is_not_in_the_help(capsys):
     assert "--managed" not in capsys.readouterr().out
 
 
+# -- settings that do not go together --------------------------------------
+
+
+def test_tester_and_probe_are_off_on_a_loopback_repo(tmp_path, served, capsys):
+    """What `manager reset-network` leaves: the repo must still start."""
+    _repo(tmp_path, tester=True, probe=True)
+    _machine(network=LAN)
+    args = cli.managed_args(RepoBook(), "my-app")
+    assert (args.tester, args.probe) == (True, True)
+
+    _machine(network=Network())
+    assert cli.main(["serve", "--managed", "my-app"]) == 0
+    assert (served[0]["args"].tester, served[0]["args"].probe) == (False, False)
+    [line] = capsys.readouterr().out.splitlines()
+    assert "tester" in line and "probe" in line and "only on this computer" in line
+
+
+def test_a_dropped_voice_setting_is_said(tmp_path, served, capsys):
+    _repo(tmp_path, terminal=False)
+    _machine(terminal=True, voice=True)
+    assert cli.main(["serve", "--managed", "my-app"]) == 0
+    [line] = capsys.readouterr().out.splitlines()
+    assert "voice" in line and "terminal" in line
+
+
+def test_settings_that_go_together_say_nothing(tmp_path, served, capsys):
+    _repo(tmp_path, tester=True)
+    _machine(network=LAN, terminal=True, voice=True)
+    assert cli.main(["serve", "--managed", "my-app"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("where", ["machine", "repo config"])
+def test_a_certificate_is_ignored_on_a_loopback_repo(tmp_path, served, tls, capsys, where):
+    folder = _repo(tmp_path)
+    if where == "machine":
+        _machine(network=Network(**tls))
+    else:
+        (folder / ".eyeball" / "config.json").write_text(json.dumps(tls))
+    assert cli.main(["serve", "--managed", "my-app"]) == 0
+    # The real serve asks again, with these arguments.
+    assert cli._tls_files(served[0]["args"], folder / ".eyeball") is None
+    [line] = capsys.readouterr().out.splitlines()
+    assert "https" in line and "only on this computer" in line
+
+
+def test_a_repo_cannot_move_the_machines_state(tmp_path, served, capsys, monkeypatch):
+    home = os.environ["XDG_CONFIG_HOME"]
+    monkeypatch.setenv("EYEBALL_X", "")
+    _repo(tmp_path, env={"XDG_CONFIG_HOME": "/s3cret", "EYEBALL_X": "kept"})
+    assert cli.main(["serve", "--managed", "my-app"]) == 0
+    env = served[0]["env"]
+    assert (env["XDG_CONFIG_HOME"], env["EYEBALL_X"]) == (home, "kept")
+    out = capsys.readouterr()
+    [line] = out.out.splitlines()
+    assert "XDG_CONFIG_HOME" in line and "s3cret" not in out.out + out.err
+
+
 # -- waiting for the tailnet -----------------------------------------------
 
 
@@ -288,7 +346,11 @@ def _entry_of(argv, cwd):
     finally:
         if proc.poll() is None:
             proc.kill()
-            proc.communicate()
+        # Also when it died by itself: a pipe left open is reported as the
+        # failure of whichever test runs when it is collected.
+        proc.stdout.close()
+        proc.stderr.close()
+        proc.wait()
     assert proc.returncode == 0, err
     assert hostservers.live() == []
     return found[0]

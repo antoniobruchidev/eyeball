@@ -18,7 +18,8 @@ from eyeball.machinegate import MachineGate
 
 
 def _args(**overrides):
-    values = dict(host="0.0.0.0", tls_cert=None, tls_key=None, allowed_host=["box.tail.ts.net"])
+    values = dict(host="0.0.0.0", tls_cert=None, tls_key=None, allowed_host=["box.tail.ts.net"],
+                  managed=None)
     values.update(overrides)
     return argparse.Namespace(**values)
 
