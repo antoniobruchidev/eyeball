@@ -313,27 +313,43 @@ class _Repos:
 
     def add(self, typed: str) -> dict:
         repo, warnings = self.book.add(self.resolve(typed))
+        moved = None
         if catalogue.is_set_up(repo.path):
             try:
-                self.book.assign_ports(repo.slug)
+                _, moved = self._assign_ports(repo, repobook.configured_ports(repo.path))
             # It is listed by now; its owner must fix this.
             except ValidationError as exc:
                 warnings.append(str(exc))
             except OSError as exc:
                 warnings.append(f"The repo's ports could not be saved: {exc.strerror}")
-        return {"slug": repo.slug, "warnings": warnings}
+        return {"slug": repo.slug, "warnings": warnings, "ports_changed": moved}
+
+    def _assign_ports(
+        self, repo: Repo, before: tuple[int, int] | None
+    ) -> tuple[tuple[int, int], dict | None]:
+        """The repo's ports, and what to tell its owner if they are not those
+        it had `before`: phones and firewall rules name the old ones. None for
+        a repo that had none."""
+        now = self.book.assign_ports(repo.slug)
+        if before is None or before == now:
+            return now, None
+        # Hand-edited values come through unchecked.
+        return now, {"old": list(filter(repobook.usable_port, before)), "new": list(now)}
 
     def set_up(self, slug: str) -> dict:
         from .install import setup
 
         with self._changing(slug) as repo:
             self._need_folder(repo, set_up=False)
+            before = repobook.configured_ports(repo.path)
             try:
                 actions = setup.run_init(Path(repo.path))
-                port, preview_port = self.book.assign_ports(slug)
+                (port, preview_port), moved = self._assign_ports(repo, before)
             except OSError as exc:
                 raise Conflict(f"cannot set up {repo.path}: {exc.strerror}") from exc
-        return {"actions": actions, "port": port, "preview_port": preview_port}
+        return {
+            "actions": actions, "port": port, "preview_port": preview_port, "ports_changed": moved,
+        }
 
     # -- starting and stopping ---------------------------------------------
 

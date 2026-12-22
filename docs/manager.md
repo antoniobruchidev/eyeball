@@ -129,12 +129,16 @@ for stopped repos too.
 
 Each repo has a pair of ports, in its `.eyeball/config.json`. A new repo
 gets 7317 and 7318, or the next free pair (7327 and 7328, and so on) if they
-are taken.
+are taken. Ports are taken when another repo in the list has them, or when
+another program, such as an Eyeball server that is not in the list, uses them
+at that moment.
 
 This also applies to a repo that is already set up: if its ports are taken
-when you add it, it gets another pair, and the page doesn't tell you. Look at
-the address its **Open** link leads to. If the ports changed, connect your
-phones again and update firewall rules and bookmarks that name the old ones.
+when you add it, it gets another pair, and the page shows the old and the new
+ports. Connect your phones to that repo again, and update firewall rules and
+bookmarks that name the old ones. A repo whose own server is running keeps its
+ports, and so does a service you
+[move here](#moving-services-you-set-up-yourself).
 
 Starting a repo never changes its ports. If one is busy, the start fails and
 the row says which. This can happen with a server you still run in another way.

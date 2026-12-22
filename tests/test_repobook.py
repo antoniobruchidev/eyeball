@@ -9,18 +9,12 @@ from dataclasses import replace
 
 import pytest
 
-from eyeball import config, repobook
+from eyeball import config, hostservers, repobook
 from eyeball.errors import ValidationError
 from eyeball.repobook import Book, Corrupt, MachineSettings, Network, Repo, RepoBook
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9_-]*")
-_REAL_BINDABLE = repobook._bindable  # before the fixture below replaces it
-
-
-@pytest.fixture(autouse=True)
-def _every_port_binds(monkeypatch):
-    """Live servers own ports on a developer's machine; no test depends on them."""
-    monkeypatch.setattr(repobook, "_bindable", lambda *ports: True)
+_REAL_BINDABLE = repobook._bindable  # before conftest's fixture replaces it
 
 
 @pytest.fixture
@@ -293,14 +287,43 @@ def test_assign_ports_needs_a_set_up_repo(book, tmp_path):
     assert not (path / ".eyeball").exists()
 
 
-def test_existing_ports_are_kept(book, tmp_path, monkeypatch):
+@pytest.mark.parametrize("runs", [True, False])
+def test_existing_ports_are_kept(book, tmp_path, monkeypatch, runs):
     path = _set_up(tmp_path, "app", port=9000, preview_port=8000)
     book.add(path)
-    # In use is no reason to move: it may be the repo itself running.
-    monkeypatch.setattr(repobook, "_bindable", lambda *ports: False)
+    if runs:  # then they are in use, by the repo itself
+        monkeypatch.setattr(repobook, "_bindable", lambda *ports: False)
+        hostservers.register("app", 9000, path=str(path))
     before = (path / ".eyeball" / "config.json").read_bytes()
     assert book.assign_ports("app") == (9000, 8000)
     assert (path / ".eyeball" / "config.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("busy", [7317, 7318])
+def test_ports_that_something_else_uses_are_replaced(book, tmp_path, monkeypatch, busy):
+    path = _set_up(tmp_path, "app")
+    book.add(path)
+    monkeypatch.setattr(repobook, "_bindable", lambda *ports: busy not in ports)
+    assert book.assign_ports("app") == (7327, 7328) == _ports(path)
+
+
+def test_the_pair_of_another_repos_running_server_is_taken(book, tmp_path):
+    """Also of one that is not listed, and that a bind on this computer's own
+    address does not find, as it listens on another."""
+    other, spare = (_set_up(tmp_path, name) for name in ("other", "spare"))
+    hostservers.register("other", 7317, path=str(other))
+    hostservers.register("spare", 7327, path=str(spare))  # not its own port
+    hostservers.register("old", 7337)  # by an older eyeball, which says no path
+    book.add(_set_up(tmp_path, "app"))
+    assert book.assign_ports("app") == (7347, 7348)
+
+
+def test_a_repo_whose_server_moved_aside_gets_a_pair_that_is_free(book, tmp_path, monkeypatch):
+    path = _set_up(tmp_path, "app")
+    book.add(path)
+    hostservers.register("app", 57317, path=str(path))
+    monkeypatch.setattr(repobook, "_bindable", lambda *ports: 7317 not in ports)
+    assert book.assign_ports("app") == (7327, 7328)
 
 
 def test_clashing_ports_are_replaced(book, tmp_path):
@@ -489,10 +512,26 @@ def test_env_values_stay_out_of_repr():
     assert "hunter2-secret" not in repr(Book(MachineSettings(), (repo,)))
 
 
-def test_the_real_bind_check_sees_a_held_port():
-    with socket.socket() as held:
-        held.bind(("127.0.0.1", 0))
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0", "127.0.0.2"])
+def test_the_real_bind_check_sees_a_held_port(host):
+    try:
+        held = socket.create_server((host, 0))
+    except OSError:
+        pytest.skip(f"this system has no {host}")
+    with held:
         port = held.getsockname()[1]
         assert not _REAL_BINDABLE(port, 0)
         assert not _REAL_BINDABLE(0, port)
+    assert _REAL_BINDABLE(port, 0)
+
+
+def test_a_server_that_has_just_stopped_does_not_hold_its_port():
+    """Its closed connections linger for a minute."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)):
+            server.accept()[0].close()  # the side that closes first lingers
+    with socket.socket() as plain, pytest.raises(OSError):
+        plain.bind(("127.0.0.1", port))
+    assert _REAL_BINDABLE(port, 0)
     assert _REAL_BINDABLE(0, 0)

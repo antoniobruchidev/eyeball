@@ -9,10 +9,12 @@ know are written back as found.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
+import socket
 import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
@@ -187,9 +189,20 @@ def free_slug(name: str, taken: set[str]) -> str:
 
 
 def _bindable(port: int, preview: int) -> bool:
-    from .cli import _ports_free  # cli will import this module
-
-    return _ports_free("127.0.0.1", port, preview)
+    """Whether nothing listens on either port now, on any address."""
+    for number in (port, preview):
+        # Both: not every system sees one of the two when it tries the other.
+        for host in ("127.0.0.1", "0.0.0.0"):
+            with socket.socket() as sock:
+                # As a server binds. Without it, the closed connections of a
+                # server that has just stopped count as in use for a minute.
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    sock.bind((host, number))
+                except OSError as exc:
+                    if exc.errno == errno.EADDRINUSE:
+                        return False
+    return True
 
 
 def _is_set_up(eyeball_dir: Path) -> bool:
@@ -316,7 +329,8 @@ class RepoBook:
         self.update(drop)
 
     def assign_ports(self, slug: str) -> tuple[int, int]:
-        """The repo's port pair, moved and saved if another listed repo has it."""
+        """The repo's port pair, moved and saved if it is taken: another listed
+        repo has it, or something that is not the repo's own server uses it."""
         chosen: list[tuple[int, int]] = []
 
         # Inside update() for its lock: two repos must not pick the same pair.
@@ -376,6 +390,22 @@ def _find(book: Book, slug: str) -> Repo:
     raise KeyError(slug)
 
 
+def _live_ports(repo: Repo) -> tuple[set[int], set[int]]:
+    """The dashboard ports of the repo's own running servers, and every port
+    of the servers of other repos, listed or not."""
+    from . import catalogue, hostservers  # catalogue imports this module
+
+    live = hostservers.live()
+    mine = catalogue.find_entries(repo, live)
+    others: set[int] = set()
+    for entry in live:
+        if entry not in mine:
+            pair = configured_ports(entry.path) if entry.path else None
+            # On another port than its own, it took a spare pair.
+            others.update(pair if pair and pair[0] == entry.port else (entry.port, entry.port + 1))
+    return {entry.port for entry in mine}, {port for port in others if usable_port(port)}
+
+
 def _assign(book: Book, repo: Repo) -> tuple[int, int]:
     eyeball_dir = Path(repo.path) / config.DIRNAME
     if not _is_set_up(eyeball_dir):
@@ -388,9 +418,11 @@ def _assign(book: Book, repo: Repo) -> tuple[int, int]:
         if other.slug != repo.slug:
             # Hand-edited values come through unchecked, hashable or not.
             taken.update(p for p in configured_ports(other.path) or () if usable_port(p))
+    own, others = _live_ports(repo)
+    taken |= others
     port, preview = current
     if usable_port(port) and usable_port(preview) and port != preview:
-        if not taken & {port, preview}:
+        if not taken & {port, preview} and (port in own or _bindable(port, preview)):
             return port, preview
     for port in range(_FIRST_PORT, _LAST_PORT, _PORT_STEP):
         preview = port + 1

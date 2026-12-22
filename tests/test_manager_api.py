@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from eyeball import access, config, hostservers, push, runner, store, termlock
+from eyeball import access, config, hostservers, push, repobook, runner, store, termlock
 from eyeball import manager_app as manager_mod
 from eyeball.machine import Machine
 from eyeball.machinegate import MachineGate
@@ -449,7 +449,8 @@ def test_adding_a_folder(m):
     r = m.local.post("/api/repos", json={"path": "~/New Thing"})
     assert r.status_code == 201
     assert r.json() == {
-        "slug": "new-thing", "warnings": ["There is no git repository in this folder."]}
+        "slug": "new-thing", "warnings": ["There is no git repository in this folder."],
+        "ports_changed": None}
     assert not (m.home / "New Thing/.eyeball").exists()
     assert m.state("new-thing") == "not_set_up"
 
@@ -473,6 +474,7 @@ def test_setup_runs_init_and_assigns_ports(m):
     assert "wrote .eyeball/config.json" in body["actions"]
     assert [a for a in body["actions"] if a.startswith("SKIPPED")]
     assert body["port"] not in (7317, 7307) and body["preview_port"] == body["port"] + 1
+    assert body["ports_changed"] is None  # it had none before
     saved = json.loads((folder / ".eyeball/config.json").read_text())
     assert (saved["port"], saved["preview_port"]) == (body["port"], body["preview_port"])
     assert m.state(slug) == "stopped"
@@ -499,6 +501,41 @@ def test_adding_a_set_up_repo_skips_init_but_fixes_clashing_ports(m):
         assert sorted(p.name for p in folder.iterdir()) == before  # no init
         saved = config.load(folder / ".eyeball")["port"]
         assert (saved == wanted) is kept
+
+
+@pytest.mark.parametrize("by", ["add", "setup"])
+def test_the_owner_is_told_when_a_repo_loses_its_ports(m, monkeypatch, by):
+    folder = m.home / "app"
+    folder.mkdir()
+    set_up(folder, 7317)
+    monkeypatch.setattr(repobook, "_bindable", lambda *ports: by == "setup" or 7317 not in ports)
+    r = m.local.post("/api/repos", json={"path": str(folder)})
+    if by == "setup":
+        assert r.json()["ports_changed"] is None
+        monkeypatch.setattr(repobook, "_bindable", lambda *ports: 7317 not in ports)
+        r = m.local.post("/api/repos/app/setup")
+    assert r.json()["ports_changed"] == {"old": [7317, 7318], "new": [7327, 7328]}
+    assert config.load(folder / ".eyeball")["port"] == 7327
+
+
+def test_adding_a_repo_that_runs_keeps_its_ports(m, server, monkeypatch):
+    """The owner adds it instead of adopting its service."""
+    folder = m.home / "app"
+    folder.mkdir()
+    set_up(folder)
+    running = server(folder)
+    config.save(folder / ".eyeball", {"port": running.port})
+    monkeypatch.setattr(repobook, "_bindable", lambda *ports: False)
+    r = m.local.post("/api/repos", json={"path": str(folder)})
+    assert (r.status_code, r.json()["ports_changed"]) == (201, None)
+    assert config.load(folder / ".eyeball")["port"] == running.port
+
+
+def test_a_start_never_changes_ports(m, monkeypatch):
+    folder, slug = m.repo("app", 7317)
+    monkeypatch.setattr(repobook, "_bindable", lambda *ports: False)
+    assert m.local.post(f"/api/repos/{slug}/start").status_code == 202
+    assert config.load(folder / ".eyeball")["port"] == 7317
 
 
 def test_adding_a_repo_with_a_broken_config_lists_it_and_says_so(m):

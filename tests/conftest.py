@@ -11,6 +11,15 @@ def _isolated_config_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg")))
 
 
+@pytest.fixture(autouse=True)
+def _every_port_binds(monkeypatch):
+    """Live servers own ports on a developer's machine; which pair a repo gets
+    must not depend on them. A test that is about busy ports says which are."""
+    from eyeball import repobook
+
+    monkeypatch.setattr(repobook, "_bindable", lambda *ports: True)
+
+
 @pytest.fixture
 def db_path(tmp_path):
     return tmp_path / "db.sqlite"
