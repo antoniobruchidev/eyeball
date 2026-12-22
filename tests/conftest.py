@@ -1,8 +1,15 @@
+import os
 import subprocess
 
 import pytest
+from startup import sitecustomize
 
 from eyeball import store
+
+# `cli.tailscale_address` finds nothing unless a test gives it a stand-in: in
+# this process since the import above, and in every Python that a test starts.
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    filter(None, [os.path.dirname(sitecustomize.__file__), os.environ.get("PYTHONPATH")]))
 
 
 @pytest.fixture(autouse=True)

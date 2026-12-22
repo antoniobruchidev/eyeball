@@ -1661,6 +1661,18 @@ def test_interfaces_that_cannot_be_read_are_no_error(interfaces, monkeypatch):
     assert cli.tailscale_address() is None
 
 
+def test_no_test_can_find_this_computers_own_address():
+    """Neither in this process nor in one that a test starts and gives no
+    stand-in: a server would really listen there."""
+    assert cli.tailscale_address() is None
+    # The names too: a computer without Tailscale would hide a missing guard.
+    assert socket.if_nameindex.__name__ == "without_tailscale"
+    started = subprocess.run(
+        [sys.executable, "-c", "import socket; print(socket.if_nameindex.__name__)"],
+        check=True, capture_output=True, text=True)
+    assert started.stdout.strip() == "without_tailscale"
+
+
 def test_other_systems_have_no_check_for_the_interface_yet(interfaces, monkeypatch):
     interfaces[0]["tailscale0"] = "100.64.0.7"
     monkeypatch.setattr(sys, "platform", "darwin")
