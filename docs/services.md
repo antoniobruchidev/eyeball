@@ -85,8 +85,13 @@ service with neither a held process nor anything to probe is started.
  "url": "http://localhost:8082"}
 ```
 
-To run `serve` itself at boot, see
-[Running at startup](serving.md#running-at-startup).
+To run `serve` itself at boot, use [the repo manager](manager.md#at-boot), or
+see [Running at startup](serving.md#running-at-startup).
+
+A repo that the manager runs finds programs such as node and docker on the
+`PATH` in the manager's [Settings](manager.md#for-the-machine). If a step
+fails there with "command not found" but works in your terminal, look at that
+first.
 
 ## The services strip
 
@@ -96,6 +101,10 @@ The strip under the dashboard header gives each service a start/stop
 button, a status, its live log and an **Edit .env** button. The panel shows
 the exact command next to the button, so you can read it before you press
 it (see [Security model](security.md#starting-a-service-is-your-click)).
+
+From another device, Start, Stop and **Edit .env** need the
+[terminal password](terminal.md#what-is-gated), also when the terminal is
+off. The status and the log don't.
 
 Status comes from an HTTP probe of `health_beat`, or of `url` when the
 service declares no health beat. Any answer counts as up, including a 500,

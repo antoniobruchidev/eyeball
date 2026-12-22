@@ -15,8 +15,11 @@ claim. Back to the [README](../README.md).
 - [The terminal lock](#the-terminal-lock)
   - [What it protects against](#what-it-protects-against)
   - [What it does not](#what-it-does-not)
-  - [Pair all repos is a loopback action](#pair-all-repos-is-a-loopback-action)
+  - [Pairing all repos at once](#pairing-all-repos-at-once)
   - [Voice goes only to Claude](#voice-goes-only-to-claude)
+- [The repo manager](#the-repo-manager)
+  - [What reaches it can run commands](#what-reaches-it-can-run-commands)
+  - [One token for every repo](#one-token-for-every-repo)
 - [The screener](#the-screener)
   - [The screener tops out at screened](#the-screener-tops-out-at-screened)
   - [Its browser can reach the dashboard](#its-browser-can-reach-the-dashboard)
@@ -62,8 +65,8 @@ the panel shows the exact command next to the button instead of hiding it
 behind a label. Read it before you press it, the way you would read a PR
 that touches CI.
 
-From a remote device on a server started with `--terminal`, Start, Stop and
-the env file (reading, writing and deleting a key) also need the
+From a remote device, Start, Stop and the env file (reading, writing and
+deleting a key) also need the
 [terminal unlock](terminal.md#what-is-gated). The env file can hold secrets,
 so reading it is gated too. The service list and logs stay open.
 
@@ -78,8 +81,8 @@ service indirectly, by dispatching a screening that needs it.
 
 The [terminal lock](terminal.md#the-remote-lock) is a second password for
 remote devices. It protects against a lost or stolen approved device, and
-against a stolen login cookie or token. Either one alone no longer opens
-the terminal.
+against a stolen login cookie or token. Either one alone doesn't open the
+terminal, let another device in, or start and stop anything.
 
 ### What it does not
 
@@ -89,22 +92,19 @@ the terminal.
   localhost makes every visitor loopback, so it bypasses both the token and
   the terminal lock. Use a tunnel that connects from its own address.
 - It does not lock the rest of the remote dashboard, such as Files.
-  Services are locked only on a server started with `--terminal`.
 
-### Pair all repos is a loopback action
+### Pairing all repos at once
 
 [`eyeball pair-all`](remote-access.md#pairing-every-repo-on-this-host) and
-the "All repos on this host" box in Connect phone produce one link that
-carries every repo's owner token and a fresh pair code for each. The route
-behind it refuses every remote caller, so a paired phone can't mint
-another.
+**Connect phone** with all repos produce one link that carries the owner token
+and a fresh pair code for each repo. A repo's dashboard gives it out on this
+machine only. The manager's page also gives it to an approved device of yours
+that has entered the terminal password. That device could let another one in
+anyway.
 
 The same limit applies as above: a tunnel that forwards to `127.0.0.1`
-counts as this machine. Anyone coming through such a tunnel can produce a
-pair-all link, and with it every repo's owner token. That is the same
-trust model as before (a loopback caller already has each repo's token
-file), but pair-all makes it one request instead of many. Use a tunnel that
-connects from its own address, as above.
+counts as this machine, and anyone coming through one can produce the link.
+Use a tunnel that connects from its own address.
 
 ### Voice goes only to Claude
 
@@ -113,6 +113,38 @@ refused unless Claude is the program in front in that session. A suspended
 Claude, a shell prompt or a handoff command tab would otherwise receive
 the words as shell input. The check runs before the clip is read and again
 after it is transcribed, since the foreground can change in between.
+
+## The repo manager
+
+### What reaches it can run commands
+
+A server on loopback without `--terminal` can't be used to open a shell. The
+[repo manager](manager.md) can turn the terminal on for a repo and start it,
+so anything that reaches the manager over loopback can in effect run commands
+as you. A local agent with a shell could do that already. Web pages can't: the
+same [Host check](remote-access.md#the-host-check) and
+[guard header](remote-access.md#the-guard-header) protect the manager.
+
+A reverse proxy or tunnel on the same machine is different. It connects from
+localhost, so every visitor counts as you, without a token, an approval or a
+password. Never put one in front of the manager or of a repo.
+
+From another device, the manager needs the owner token and an approved device
+to show the list, and the terminal password for [everything that changes
+something](manager.md#what-needs-the-terminal-password), except to deny or
+forget a device. It doesn't accept tester and probe tokens.
+
+### One token for every repo
+
+One owner token opens every repo on the machine, so a leaked one concerns all
+of them. It isn't enough by itself: a new device still needs your approval,
+and then the terminal password for what [that
+guards](terminal.md#what-is-gated). If it leaks, [rotate
+it](remote-access.md#rotating-the-token).
+
+An approval counts for every repo too, and so does taking it back. Changes to
+your devices reach the other servers at once for new requests, and within
+about two seconds for connections that are open.
 
 ## The screener
 

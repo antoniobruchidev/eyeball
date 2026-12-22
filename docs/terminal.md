@@ -2,7 +2,9 @@
 
 `eyeball serve --terminal` puts a shell in a Terminal window, opened from
 the dock at the bottom of the dashboard. It is off by default and owner
-only. Back to the [README](../README.md).
+only. For a repo that [the repo manager](manager.md#settings) runs, turn on
+**Terminal** in its Settings instead of using the flag. Back to the
+[README](../README.md).
 
 ## Contents
 
@@ -129,6 +131,9 @@ how to handle), then SIGKILLs whatever is left five seconds later. All
 sessions close at once, so four stubborn shells cost one five-second wait,
 not twenty seconds.
 
+The repo manager's page counts the open sessions and asks before it stops or
+restarts a repo.
+
 This covers the whole terminal session, not just the shell. `sleep 60 &`
 and anything else you put in the background goes with it, because a shell
 puts each background job in its own process group.
@@ -145,12 +150,14 @@ puts each background job in its own process group.
 
 ## The remote lock
 
-A device that reaches the dashboard over the network starts with the
-terminal locked. It opens only after the terminal password, a second
-secret on top of the login token and the Allow. Requests from this machine
-never ask. The phone side is in [Mobile app](mobile-app.md#unlocking-the-terminal),
-which also covers [shells on the phone](mobile-app.md#shells).
-The threat model is in [Security](security.md#the-terminal-lock).
+A device that reaches the dashboard over the network starts with the terminal
+locked. It opens only after the terminal password, a second secret on top of
+the login token and the Allow. The password also guards other actions, on
+every server that other devices can reach, with or without a terminal.
+Requests from this machine never ask. The phone side is in [Mobile
+app](mobile-app.md#unlocking-the-terminal), which also covers [shells on the
+phone](mobile-app.md#shells). The threat model is in
+[Security](security.md#the-terminal-lock).
 
 ### Setting the password
 
@@ -161,15 +168,17 @@ eyeball terminal-password --clear  # removes it
 
 - It is set from the command line only. No dashboard route can set,
   change, clear or read it.
-- There is one password per user, shared by every repo's server. The hash
+- There is one password per user, shared by every repo's server and the repo
+  manager. The hash
   (scrypt, never the password) is in `terminal_password` in
   `$XDG_CONFIG_HOME/eyeball`, which is `~/.config/eyeball` by default,
   mode 0600.
 - It must be at least 8 characters.
 - A change or a clear takes effect without a restart and ends every unlock.
-- With no password set, remote devices are refused the terminal. They are
-  not let in.
-- `serve` prints a startup line saying whether a password is set.
+- With no password set, remote devices are refused everything it guards.
+  They are not let in.
+- `serve` warns at startup when other devices can reach it and no password is
+  set.
 
 ### What is gated
 
@@ -181,34 +190,39 @@ For a remote device, these need an unlock:
 - [Services](services.md): Start, Stop, and reading, writing or deleting a
   key in the env file
 
-Connect phone, Allow, Rotate and the service actions are gated only on
-servers started with `--terminal`; the first three would otherwise let a
-locked-out device pair a new device for more tries. Without `--terminal`
-nothing changes for services. A
-locked device gets 403, and a locked-out one 423.
+- on the [repo manager's page](manager.md#what-needs-the-terminal-password),
+  everything but looking at the list, Deny and Forget
 
-These are not gated: the session list, the service list and logs, spoken
-replies, Forget and Deny. Forget and Deny only remove access.
+This holds with the terminal off too: letting a device in counts for every
+repo on the machine, so one repo without the password would open all of them.
+A locked device gets 403, and a locked-out one 423.
+
+These are not gated: opening a repo and its queue, the session list, the
+service list and logs, spoken replies, Forget and Deny. Forget and Deny only
+remove access.
 
 ### How long an unlock lasts
 
-An unlock ends after:
+An unlock counts for one server: the manager and each repo ask once. The
+phone app does this for you, with one unlock for all servers on a host. An
+unlock ends after:
 
 - 10 minutes without terminal activity
 - a page reload, or the page hidden for 30 seconds, in the browser
 - the app going to the background, on the phone
 - Forget or Rotate of that device
 - a password change or clear
-- a `serve` restart
+- a restart of that server
 
 A session whose unlock ends keeps running. Its window shows Locked and the
 unlock prompt, not "session ended".
 
 ### Wrong passwords
 
-- 5 wrong passwords lock a device out. The lockout is cleared from this
-  machine, or from another device that is unlocked. A device cannot clear
-  its own.
+- 5 wrong passwords lock a device out, of every repo on the machine and the
+  manager together. Clear it with **Clear lockout** in the Devices panel, on
+  this machine or on another device that is unlocked. A device cannot clear
+  its own. The phone app counts as one device per repo.
 - More than 20 wrong passwords in an hour, across the whole host, refuse
   every remote unlock, and stay refused while more than 20 wrong
   passwords fall within the last hour (a rolling window).
@@ -231,7 +245,8 @@ logging keystrokes would capture what you type at prompts that don't echo.
 
 The terminal is a flag and not a `config.json` key on purpose. Config is
 writable over HTTP, so a key would let a request switch on the ability to
-spawn shells. Only whoever starts `serve` decides. See
+spawn shells. Only whoever starts `serve` decides, or for a repo in the
+[repo manager](manager.md#settings), its owner on the manager's page. See
 [Why some settings are flags only](serving.md#why-some-settings-are-flags-only).
 
 ### The startup warning

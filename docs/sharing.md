@@ -1,13 +1,15 @@
 # Sharing with testers
 
 Besides your owner token, eyeball can hand out two restricted tokens: one
-for testers and one for probe tasks. Both need a non-loopback `--host` (see
+for testers and one for probe tasks. Unlike the owner token, they belong to
+one repo. Both need a non-loopback `--host` (see
 [Remote access](remote-access.md)). Back to the [README](../README.md).
 
 ## Contents
 
 - [The tester token](#the-tester-token)
   - [Turning it on](#turning-it-on)
+  - [With the repo manager](#with-the-repo-manager)
   - [What a tester can do](#what-a-tester-can-do)
   - [What a tester can read](#what-a-tester-can-read)
   - [Tester verdicts](#tester-verdicts)
@@ -35,9 +37,19 @@ eyeball serve --host 0.0.0.0 --tester
 
 `serve` also prints a **tester login** line. The token lives in
 `.eyeball/tester_token` (mode 0600). Delete the file and restart `serve` to
-rotate it, or use **Rotate** in the
-[Devices panel](remote-access.md#forget-and-rotate). A tester's device is
-approved like any other ([Approving devices](remote-access.md#approving-devices)).
+rotate it, or use **Rotate** in the [Devices
+panel](remote-access.md#forget-and-rotate). A tester's device is approved like
+any other ([Approving devices](remote-access.md#approving-devices)), for this
+repo only.
+
+### With the repo manager
+
+For a repo that [the manager](manager.md#for-one-repo) runs, tick **Testers**
+or **Probe** in the repo's Settings on the manager's page, then restart the
+repo. Other devices must be able to reach it. Its log doesn't show the login
+link, so send the tester the repo's address and the token from
+`.eyeball/tester_token` (or `.eyeball/probe_token`). They open the address and
+paste the token.
 
 ### What a tester can do
 

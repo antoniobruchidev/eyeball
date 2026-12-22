@@ -28,7 +28,7 @@ next session.
 - [Documentation](#documentation)
   - [Reviewing work](#reviewing-work)
   - [Running the app under review](#running-the-app-under-review)
-  - [Reaching eyeball from elsewhere](#reaching-eyeball-from-elsewhere)
+  - [Running and reaching eyeball](#running-and-reaching-eyeball)
   - [The terminal](#the-terminal)
   - [The phone app](#the-phone-app)
   - [Reference](#reference)
@@ -117,6 +117,11 @@ eyeball serve
 Open <http://localhost:7317>. If that port is busy, `serve` moves to a
 spare one and prints the address it chose.
 
+With more than one repo, or to have them start at boot, use
+[the repo manager](docs/manager.md) instead: `eyeball manager install`, then
+add, set up and start each repo from one page. A repo it runs always keeps
+its ports.
+
 Then start Claude Code in the same repo. It picks up the eyeball skill and
 the MCP server, and files a check whenever it changes something it can't see.
 
@@ -139,20 +144,25 @@ hook.
 
 ### Run at startup
 
-On Linux, a systemd user service can run a repo's dashboard at every boot,
-even before you log in. Save the template from
-[A systemd user unit](docs/serving.md#a-systemd-user-unit) as
-`~/.config/systemd/user/eyeball@.service` (it expects repos under `~/code`;
-change `WorkingDirectory` if yours live elsewhere), then, per repo:
+On Linux with systemd, install the repo manager once:
 
 ```bash
-loginctl enable-linger "$USER"                 # start user services at boot
-systemctl --user enable --now eyeball@my-app   # for ~/code/my-app
-journalctl --user -u eyeball@my-app            # its log and login links
+eyeball manager install
 ```
 
-Don't also run `eyeball serve` by hand in that repo: the two fight over the
-port.
+It prints the address of its page, <http://127.0.0.1:7307>. Add your repos
+there, start them, and tick **at boot** for the ones that should start with
+the machine. If it prints a `loginctl` command, run that once, so that they
+start before anybody logs in. See [The repo manager](docs/manager.md), also
+for macOS and Linux without systemd, where nothing starts at boot.
+
+If you already run repos in systemd services of your own, the manager can
+[take them over](docs/manager.md#moving-services-you-set-up-yourself). You
+can also keep them, or write one by hand: see
+[A systemd user unit](docs/serving.md#a-systemd-user-unit).
+
+Don't also run `eyeball serve` by hand in a repo that runs as a service: the
+two fight over the port.
 
 ### Install the phone app
 
@@ -175,6 +185,10 @@ eyeball serve --host 0.0.0.0
 1. In the dashboard, click **Connect phone**.
 2. Scan the QR code with the phone's camera and confirm in the app.
 
+With the repo manager, turn on **Reach from other devices** in its Settings
+instead, restart what it asks you to, and click **Connect phone** there: one
+code connects every running repo.
+
 With the phone on the same network as the computer, that's all. To reach
 the dashboard from anywhere, put both on Tailscale. The app talks plain
 HTTP unless you set up [TLS](docs/tls.md), so stay on a network you trust
@@ -190,6 +204,21 @@ From your clone, after pulling:
 uv tool install . --force
 ```
 
+Then restart what runs:
+
+- the repo manager: `systemctl --user restart eyeball-manager`
+- its repos: from [its page](docs/manager.md#after-an-upgrade)
+- anything else, such as services of your own or an `eyeball serve` in a
+  terminal: the way you started it
+
+**From 0.1.0.** All repos on a machine now share one login token and one list
+of your devices. Phones that are connected stay connected. Until you rotate
+the token, each repo also accepts its old one; see
+[The old token of each repo](docs/remote-access.md#the-old-token-of-each-repo).
+Other devices now need the
+[terminal password](docs/terminal.md#what-is-gated) for more than the
+terminal, so set one if you have not.
+
 ## Usage
 
 ### Commands you run
@@ -198,6 +227,11 @@ uv tool install . --force
 |---|---|
 | `eyeball init` | Sets up the repo in the current directory. Safe to re-run. |
 | `eyeball serve` | Starts the dashboard and the preview server, and opens the [owned browser window](docs/serving.md#the-owned-browser-window). See [Serving the dashboard](docs/serving.md). |
+| `eyeball manager` | Runs the [repo manager](docs/manager.md), one page for all your repos, in this terminal. |
+| `eyeball manager install` | Runs the manager as a service. `uninstall` removes only that service; your repos, settings and history stay. |
+| `eyeball manager reset-network` | Sets the machine's address back to this computer only, if its settings [locked you out](docs/manager.md#locked-out-by-the-address-settings). |
+| `eyeball terminal-password` | Sets, or with `--clear` removes, the [terminal password](docs/terminal.md#the-remote-lock) other devices need. |
+| `eyeball voice-setup` | Connects eyeball to the transcribe service, for [voice input](docs/voice-input.md#setting-it-up). |
 | `eyeball pair-all [--host NAME]` | Prints one link that pairs the phone app with every eyeball server on this host. See [Remote access](docs/remote-access.md#pairing-every-repo-on-this-host). |
 | `eyeball digest` | Prints the failed, pending and screened checks. Always exits 0. |
 | `eyeball <command> --help` | Shows a command's full description and examples. |
@@ -213,7 +247,6 @@ You don't run these yourself. Your agent or its hooks call them.
 | `eyeball reply` | The Stop hook, for [spoken replies](docs/phone-and-claude.md#spoken-replies) |
 | `eyeball notify` | The Notification hook, for [permission buzzes](docs/phone-and-claude.md#phone-buzzes) |
 | `eyeball handoffs` | The hook that delivers [interactive command](docs/interactive-commands.md) results |
-| `eyeball terminal-password` | Sets or clears the [terminal password](docs/terminal.md#the-remote-lock) remote devices need |
 | `eyeball command-done` | Old PostToolUse hooks. It does nothing. |
 
 ### Common serve invocations
@@ -250,8 +283,10 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 - [Services](docs/services.md): start and stop buttons, live logs and the
   `.env` editor
 
-### Reaching eyeball from elsewhere
+### Running and reaching eyeball
 
+- [The repo manager](docs/manager.md): one page to add, set up, start and
+  open every repo on a machine
 - [Serving the dashboard](docs/serving.md): ports, the owned window and
   every `serve` flag
 - [Remote access](docs/remote-access.md): the login token, allowed hosts and

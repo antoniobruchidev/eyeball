@@ -5,6 +5,10 @@ of this page applies. Binding `--host 0.0.0.0` turns on a login token,
 because a dashboard that can clear your queue is now reachable from more
 than the machine it runs on. Back to the [README](../README.md).
 
+One token and one approval per device cover every repo on the machine. With
+[the repo manager](manager.md#from-other-devices) you turn this on once, in
+its Settings, for all of them; everything below holds there too.
+
 ## Contents
 
 - [Binding](#binding)
@@ -14,6 +18,7 @@ than the machine it runs on. Back to the [README](../README.md).
   - [The printed URLs](#the-printed-urls)
   - [Logging in](#logging-in)
   - [Rotating the token](#rotating-the-token)
+  - [The old token of each repo](#the-old-token-of-each-repo)
 - [Allowed host names](#allowed-host-names)
   - [The Host check](#the-host-check)
   - [Adding a name](#adding-a-name)
@@ -65,9 +70,11 @@ three keep working. The supported way to get a specific bind is
 
 ### The printed URLs
 
-On a non-loopback bind, `serve` loads or creates `.eyeball/remote_token`
-(written `0600` from the first byte, reused across restarts) and prints a
-login URL next to the dashboard and preview URLs:
+There is one owner token per machine, in `~/.config/eyeball/remote_token` (or
+under `$XDG_CONFIG_HOME`), shared by every repo and the repo manager. On a
+non-loopback bind, `serve` loads or creates it (written `0600` from the first
+byte, reused across restarts) and prints a login URL next to the dashboard
+and preview URLs:
 
 ```
 Eyeball dashboard on http://0.0.0.0:7317
@@ -80,6 +87,10 @@ can dial. Use the tailnet or tunnel address instead. When the machine is on
 Tailscale, `serve` prints its `100.x.y.z` address in place of `0.0.0.0` for
 you, and with [`--allowed-host`](#adding-a-name) it prints that name.
 
+A repo that the manager runs doesn't write login links to its log. Use
+[Open on another computer](manager.md#open-it-on-another-computer) on the
+manager's page.
+
 Mind the scheme: eyeball speaks plain **http** unless [TLS](tls.md) is on.
 A browser that quietly upgrades to `https` reaches nothing, and the serve
 log shows `Invalid HTTP request received`, not a refusal from eyeball.
@@ -87,24 +98,46 @@ log shows `Invalid HTTP request received`, not a refusal from eyeball.
 ### Logging in
 
 Opening the login URL, or pasting the token into the form at `/login`, sets
-one cookie that covers both the dashboard and the preview port. Cookies
-aren't port-scoped, and the two ports already share a browser tab.
+one cookie. Cookies aren't port-scoped, so on that host name it covers the
+dashboard, the preview port, every other repo on the machine and the manager.
+Under another host name for the same machine you sign in again.
 
-Each server names its cookies after its own server id
-(`eyeball_remote_<id>`, and `eyeball_device_<id>` for the
-[device approval](#approving-devices)). Several dashboards on one host
-name share the browser's cookies, so with shared names, logging in or
-pairing on one would sign you out of the others.
+The owner's cookies are named after the machine (`eyeball_remote_m<id>`, and
+`eyeball_device_m<id>` for the [device approval](#approving-devices)).
+[Tester and probe](sharing.md) cookies are named after the repo's own server
+id, because those tokens stay per repo.
 
 A request with neither the cookie nor a `token=` is sent to `/login` on GET
 and refused on anything else. Loopback clients skip all of this.
 
 ### Rotating the token
 
-Delete `.eyeball/remote_token` and restart `serve`. The next non-loopback
-bind writes a fresh token, and every cookie issued against the old one
-stops working. To rotate from the dashboard instead, see
-[Forget and rotate](#forget-and-rotate).
+Open **Devices**, on the manager's page or in any repo's dashboard, and click
+**Rotate owner token**. This works for the whole machine:
+
+- The old token stops working everywhere, at once.
+- Every other browser and phone of yours is signed out of every repo and has
+  to sign in and be approved again. If you rotate from another device, that
+  device stays signed in.
+- The phone app has to be connected again, with
+  [Connect phone](mobile-app.md#scan-the-qr-code).
+- Tester and probe tokens, and their devices, are not touched.
+
+Don't delete the token file instead: the approved devices would stay
+approved, and the old tokens below would still work.
+
+### The old token of each repo
+
+Up to version 0.1.0 each repo had an owner token of its own, in
+`.eyeball/remote_token`. Eyeball no longer creates that file. If a repo still
+has one, it is accepted for that repo only, so that connected phones keep
+working, **until you rotate the owner token for the first time**. That turns
+off the old tokens of all repos for good, and you can then delete the files.
+
+The devices you had approved move over when a repo first starts with the new
+version. If you have removed or denied a device of yours, or rotated the
+token, before a repo's first start, the devices of that repo have to be
+approved again.
 
 ## Allowed host names
 
@@ -157,9 +190,12 @@ must also be approved. The first time a device shows a good token, it waits
 on a "Waiting for the owner" page, and the Devices panel on the dashboard
 lists it as pending (with a push to your phone if
 [Buzz](phone-and-claude.md#turning-buzzes-off) is on). Name it and choose
-**Allow**, or **Deny** to keep it out. On a server started with
-`--terminal`, Allow from a remote device needs the
-[terminal unlock](terminal.md#what-is-gated). Deny does not.
+**Allow**, or **Deny** to keep it out. From a remote device, Allow needs the
+[terminal password](terminal.md#what-is-gated). Deny does not.
+
+You approve a device of yours once, on the manager's page or in any repo, and
+it may then open every repo on the machine. A tester's or prober's device is
+approved for one repo.
 
 A device that returns after ten minutes of silence is mentioned in the
 panel.
@@ -168,9 +204,16 @@ panel.
 
 - **Forget** removes a device and cuts any stream it has open. It must be
   approved again to return. It also ends that device's terminal unlock.
+- **Forget** and **Deny** of a device of yours count for every repo on the
+  machine and for the manager. For a tester's or prober's device they count
+  for that repo.
 - **Rotate** makes a new token of one kind (owner, tester or probe), shows
   it once, and forgets that kind's other devices. Everyone else on the old
-  token is signed out. The device you rotated from stays signed in.
+  token is signed out. The device you rotated from stays signed in. See
+  [Rotating the token](#rotating-the-token).
+
+The phone app keeps a record per repo. The panel shows those of one phone as
+one entry with the number of repos, and Forget removes them all.
 
 ### Who never needs approval
 
@@ -184,8 +227,10 @@ panel.
 
 ## Pairing every repo on this host
 
-Each repo runs its own server on its own port, so each would need its own
-QR code. On this machine, one link can pair them all:
+Each repo runs its own server on its own port, and the phone app connects to
+each of them. One code can pair them all: use **Connect phone** on
+[the repo manager's page](manager.md#connect-a-phone), or run this on the
+machine:
 
 ```bash
 eyeball pair-all                  # every eyeball server running on this host
@@ -195,7 +240,8 @@ eyeball pair-all --host my-box    # name the host the phone should dial
 It prints the repos it included, the ones it skipped and why, and the
 link. There is no terminal QR; the dashboard's **Connect phone** shows one
 when you tick **All repos on this host**. That box appears only on this
-machine, and it lists skipped repos too. When too many repos would
+machine, and it lists skipped repos too. The manager's page shows the code on
+other devices as well, after the terminal password. When too many repos would
 overflow a QR, it says "Too many repos for one code" and you use the CLI
 link instead.
 
@@ -212,16 +258,16 @@ A repo is skipped, with a reason, when it:
 
 Pair codes are one-time and last ten minutes, as for a single repo.
 
-The route behind this is refused to any remote caller. A tunnel that
+A repo's dashboard refuses this link to any remote caller. A tunnel that
 forwards to `127.0.0.1` counts as this machine, so anyone coming through
-one can produce this link, and it carries every repo's owner token. See
-[Security](security.md#pair-all-repos-is-a-loopback-action).
+one can produce the link, and it carries the owner token. See
+[Security](security.md#pairing-all-repos-at-once).
 
 ## Before you expose it
 
 ### The token file
 
-The token file sits in the repo, readable by any local agent. That grants
+The token file is in your home folder, readable by any local agent. That grants
 nothing new: a local agent can already `curl` loopback with the same guard
 header the dashboard's mutating endpoints require. The token protects
 against the network, not the machine.
@@ -252,10 +298,11 @@ not just a review queue. Two things follow:
 
 ### The terminal password
 
-With `--terminal` on, a remote device also needs the
-[terminal password](terminal.md#the-remote-lock) before it can use the
-shell, voice, Connect phone, Allow or Rotate, and before it can start or
-stop a [service](services.md) or read or change its env file. Without one
-set, those are refused to every remote device. Set it with
-`eyeball terminal-password`.
-Loopback is never asked.
+On every server that other devices can reach, with or without `--terminal`, a
+remote device also needs the [terminal password](terminal.md#the-remote-lock)
+for the shell and voice, Connect phone, Allow and Rotate, and to start or stop
+a [service](services.md) or read or change its env file. On the manager's page
+it needs it for [nearly
+everything](manager.md#what-needs-the-terminal-password). Without a password
+set, those are refused to every remote device. Set it with `eyeball
+terminal-password`. Loopback is never asked.

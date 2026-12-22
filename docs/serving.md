@@ -4,6 +4,10 @@
 current directory: the dashboard and the preview host. Back to the
 [README](../README.md).
 
+To run several repos, or to have them start at boot, use
+[the repo manager](manager.md). It runs `serve` for you, and its Settings
+take the place of the flags on this page.
+
 ## Contents
 
 - [Ports](#ports)
@@ -18,6 +22,7 @@ current directory: the dashboard and the preview host. Back to the
   - [Remote flags](#remote-flags)
   - [Why some settings are flags only](#why-some-settings-are-flags-only)
 - [Running at startup](#running-at-startup)
+  - [With the repo manager](#with-the-repo-manager)
   - [A systemd user unit](#a-systemd-user-unit)
   - [Managing the units](#managing-the-units)
 
@@ -31,12 +36,14 @@ preview host serves [hosted previews](hosted-previews.md) and the
 [docs strip](docs-strip.md) on an origin separate from the dashboard's.
 
 Give each repository its own pair (say 7327/7328), so two dashboards never
-collide. `--port` and `--preview-port` override the config for one run.
+collide. The repo manager [does this for you](manager.md#ports). `--port` and
+`--preview-port` override the config for one run.
 
 ### When a port is busy
 
 If the configured pair is busy, `serve` moves to a spare pair (57317/57318,
-57327/57328, …) and says so.
+57327/57328, …) and says so. This is only for `eyeball serve` run by hand or
+from your own service.
 
 It fails instead of moving when any of these is true, because then someone
 depends on that exact port (a tester's firewall, a phone, a tailnet rule):
@@ -44,6 +51,7 @@ depends on that exact port (a tester's firewall, a phone, a tailnet rule):
 - the ports came from `--port` or `--preview-port`
 - `--tester` or `--probe` is on
 - [TLS](tls.md) is on
+- the [repo manager](manager.md#ports) runs the repo
 
 ## The owned browser window
 
@@ -95,7 +103,9 @@ The window and `serve` stop together, in both directions:
 
 The dashboard can write `.eyeball/config.json` over HTTP. So anything that
 grants a capability, such as spawning shells with `--terminal`, is a flag
-and not a config key: only whoever starts `serve` decides.
+and not a config key: only whoever starts `serve` decides. For a repo that
+the manager runs, that is its owner, on the manager's page. A repo's own
+dashboard can't change those settings.
 
 The `voice`, `tls_cert` and `tls_key` keys can live in the config file, but
 they are server-only. A settings save from the dashboard neither returns
@@ -103,10 +113,26 @@ nor erases them, and no HTTP request can change them.
 
 ## Running at startup
 
+### With the repo manager
+
+```bash
+eyeball manager install
+```
+
+Then add the repo on the manager's page and tick **at boot**. This is the
+simplest way, and it writes the systemd unit for you. See
+[The repo manager](manager.md).
+
 ### A systemd user unit
 
-On Linux, one template unit can run a dashboard per repo at boot, without
-anyone logging in. Save it as `~/.config/systemd/user/eyeball@.service`,
+You can also write the service yourself. One template unit can run a
+dashboard per repo at boot, without anyone logging in. If you have such
+services already, the manager can
+[take them over](manager.md#moving-services-you-set-up-yourself), or you can
+keep them. Don't use the names `eyeball-manager.service` and
+`eyeball-repo@.service`: the manager writes those itself.
+
+Save it as `~/.config/systemd/user/eyeball@.service`,
 with `%i` standing for a repo directory under `~/code`:
 
 ```ini

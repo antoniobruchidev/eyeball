@@ -109,7 +109,9 @@ separately; see [How long items stay](#how-long-items-stay).
   prompt for about 6 seconds or more (Claude Code's own delay)
 - `File from <repo>` when Claude [sends you a file](files.md#files-claude-sends-you)
 - `Message from <project>` when a tester posts in the [room](sharing.md#the-room)
-- a new device waiting for [approval](remote-access.md#a-new-device)
+- a new device waiting for [approval](remote-access.md#a-new-device). One
+  that asks at the [repo manager](manager.md) buzzes each phone once, however
+  many repos it is connected to
 
 Only Claude sessions started in the dashboard's terminal report replies and
 permission prompts, because they are the ones given the reply environment

@@ -61,12 +61,12 @@ eyeball voice-setup
 ```
 
 This checks that transcribe is installed and set up, asks it for a token for
-eyeball, and saves the address and token for you. It never overwrites a
-token that still works, and it asks before replacing one. Then restart any
-running `eyeball serve`. Once transcribe is up you don't need to restart
-eyeball again: the dashboard turns the microphone back on the next time you
-switch back to its window or reload it, and the phone the next time you open
-a server's shells screen.
+eyeball, and saves the address and token for you. It never overwrites a token
+that still works, and it asks before replacing one. Then restart your repos,
+on [the repo manager's page](manager.md) or each `eyeball serve`. Once
+transcribe is up you don't need to restart eyeball again: the dashboard turns
+the microphone back on the next time you switch back to its window or reload
+it, and the phone the next time you open a server's shells screen.
 
 ### Settings
 

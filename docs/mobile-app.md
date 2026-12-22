@@ -21,6 +21,7 @@ For voice messages to Claude, spoken replies and push notifications, see
   - [Scan the QR code](#scan-the-qr-code)
   - [One code for every repo on the host](#one-code-for-every-repo-on-the-host)
   - [Enter it by hand](#enter-it-by-hand)
+  - [After rotating the token](#after-rotating-the-token)
   - [Addresses and encryption](#addresses-and-encryption)
   - [https servers](#https-servers)
 - [Using the app](#using-the-app)
@@ -47,6 +48,10 @@ Start `serve` on a non-loopback host, which turns on the token (see
 eyeball serve --host 0.0.0.0
 ```
 
+With [the repo manager](manager.md#turn-it-on), turn on **Reach from other
+devices** in its Settings instead. The app connects to each repo, not to the
+manager.
+
 ### Scan the QR code
 
 The dashboard's **Connect phone** button shows a QR code. Open it with the
@@ -56,8 +61,10 @@ The button needs a non-loopback `--host`; otherwise it says so.
 
 ### One code for every repo on the host
 
-On the dev box, tick **All repos on this host** in Connect phone, or run
-`eyeball pair-all`, to add every running server in one scan. The link looks
+To add every running server in one scan, click **Connect phone** on
+[the repo manager's page](manager.md#connect-a-phone). Without the manager, on
+the dev box, tick **All repos on this host** in a dashboard's Connect phone, or
+run `eyeball pair-all`. A repo you add later needs a new scan. The link looks
 like this:
 
 ```
@@ -77,7 +84,16 @@ catch with tunnels.
 
 In the app, tap **+ Add server** on Home and enter the dev box's address, the port (7317 unless
 `serve` [moved to another one](serving.md#when-a-port-is-busy)), and the
-token from `.eyeball/remote_token`.
+owner token from `~/.config/eyeball/remote_token` on the dev box. The same
+token is good for every repo there. A server added this way waits until you
+[allow the phone](remote-access.md#a-new-device), for each repo you add.
+
+### After rotating the token
+
+[Rotating the owner token](remote-access.md#rotating-the-token) disconnects
+the app from every repo on that machine. Scan the code from Connect phone
+again. Upgrading Eyeball on the dev box does not: the app keeps the token it
+has until you rotate.
 
 ### Addresses and encryption
 
@@ -143,8 +159,9 @@ it is open.
 ### Shells
 
 The Shells tab is a terminal on the dev box, a real shell session as in the
-dashboard's [terminal](terminal.md), and it needs `eyeball serve
---terminal`. It sits behind the [terminal unlock](#unlocking-the-terminal).
+dashboard's [terminal](terminal.md), and it needs `eyeball serve --terminal`,
+or **Terminal** turned on in the repo manager's Settings. It sits behind the
+[terminal unlock](#unlocking-the-terminal).
 
 - **Carousel.** One shell fills the screen. **Prev** and **Next** move
   between shells (on the last one, **+** opens a new one) and **×** closes the one in front
