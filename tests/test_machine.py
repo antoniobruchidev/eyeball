@@ -1,6 +1,7 @@
 """Machine-wide state shared by every eyeball process (eyeball.machine)."""
 
 import hashlib
+import multiprocessing
 import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -90,6 +91,38 @@ def test_an_emptied_file_is_replaced_not_accepted(name):
     b = Machine()
     assert b.token() and b.id
     assert (b.dir / name).read_text().strip()
+
+
+def _first_reads(dirs, barrier, results):
+    """One process of the race: read every machine's id and token."""
+    seen = []
+    for d in dirs:
+        barrier.wait(timeout=30)
+        m = Machine(d)
+        seen.append((m.id, m.token()))
+    results.put(seen)
+
+
+def test_processes_repairing_emptied_files_agree_on_one_value(tmp_path):
+    dirs = [tmp_path / f"machine{i}" for i in range(20)]
+    for d in dirs:
+        Machine(d).token()
+        (d / "machine_id").write_text("")
+        (d / "remote_token").write_text("")
+    ctx = multiprocessing.get_context("spawn")
+    barrier, results = ctx.Barrier(8), ctx.Queue()
+    workers = [ctx.Process(target=_first_reads, args=(dirs, barrier, results)) for _ in range(8)]
+    for w in workers:
+        w.start()
+    try:
+        seen = [results.get(timeout=60) for _ in workers]
+    finally:
+        for w in workers:
+            w.join(timeout=10)
+            w.kill()
+    split_ids = [i for i in range(len(dirs)) if len({s[i][0] for s in seen}) != 1]
+    split_tokens = [i for i in range(len(dirs)) if len({s[i][1] for s in seen}) != 1]
+    assert (split_ids, split_tokens) == ([], [])
 
 
 def test_rotation_is_seen_by_the_other_instance():

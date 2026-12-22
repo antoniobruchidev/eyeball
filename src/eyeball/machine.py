@@ -3,12 +3,15 @@
 A library every eyeball process uses directly, not a service: `serve` works
 with no manager running. All of it lives under `termlock.config_dir()`,
 directory 0700 and files 0600. Many processes start and write at once, so
-every file is put in place whole and every read-then-write holds the
-database's write lock.
+every file is put in place whole and every read-then-write holds a lock:
+the database's write lock, or for a value file a flock on its `.lock`
+sibling. Where both are needed the file lock is taken first, always, so
+they cannot deadlock.
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
 import secrets
 import tempfile
@@ -42,6 +45,8 @@ def _temp_beside(path: Path, text: str) -> Iterator[Path]:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())  # a power cut must not leave an empty value
         yield tmp
     finally:
         tmp.unlink(missing_ok=True)
@@ -55,18 +60,36 @@ def _link_new(tmp: Path, path: Path) -> None:
         pass
 
 
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """Held by whoever replaces `path`."""
+    fd = os.open(path.with_name(path.name + ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8").strip()
+
+
 def _read_or_create(path: Path, make: Callable[[], str]) -> str:
     """The value in `path`, made on first use. Racing callers all get one value."""
     try:
-        value = path.read_text(encoding="utf-8").strip()
+        value = _read(path)
     except FileNotFoundError:
         with _temp_beside(path, make() + "\n") as tmp:
             _link_new(tmp, path)
-        value = path.read_text(encoding="utf-8").strip()
+        value = _read(path)
     if not value:  # never hand out an empty secret
-        with _temp_beside(path, make() + "\n") as tmp:
-            os.replace(tmp, path)
-        value = path.read_text(encoding="utf-8").strip()
+        with _file_lock(path):
+            value = _read(path)  # someone else may have repaired it by now
+            if not value:
+                with _temp_beside(path, make() + "\n") as tmp:
+                    os.replace(tmp, path)
+                value = _read(path)
     return value
 
 
@@ -150,10 +173,12 @@ class Machine:
         """Replace the owner token and turn off every old per-repo token.
 
         The counter and the file change under one write lock, so whoever sees
-        the new count also finds the new token.
+        the new count also finds the new token. The token's file lock, taken
+        first (see the module docstring), keeps a repair of an empty file
+        from overwriting the rotation.
         """
         new = _new_token()
-        with self._connected(write=True) as conn:
+        with _file_lock(self._token_path), self._connected(write=True) as conn:
             _set_meta(conn, "legacy_off", 1)
             _count_change(conn, owner_changed=True)
             with _temp_beside(self._token_path, new + "\n") as tmp:
