@@ -101,7 +101,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         "failed": failed,
         "at_boot": repo.at_boot,
         "outdated": entry is not None and (not entry.version or entry.version != version),
-        "restart_needed": entry is not None
+        "restart_needed": state == "running"
         and entry.settings != repobook.fingerprint(book, repo.slug),
         "custom_address": repo.network is not None,
         "log": _without_secrets(log, repo),
@@ -115,7 +115,7 @@ def _runner_state(repo: Repo, runner: Runner) -> tuple[str, list[str]]:
         state = runner.state(repo.slug)
         if state in ("active", "starting"):
             return "starting", []
-        if state == "failed":
+        if state in ("failing", "failed"):
             return "failed", runner.log_tail(repo.slug)
     except RunnerError as exc:
         return "failed", str(exc).splitlines()

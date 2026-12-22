@@ -73,8 +73,8 @@ def test_each_state(book, runner, tmp_path, state):
     assert set(row) == FIELDS
     assert row["state"] == state
     assert row["log"] == (["cannot bind"] if state == "failed" else [])
-    if state != "running_elsewhere":
-        assert (row["outdated"], row["restart_needed"]) == (False, False)
+    # A hand-started server has no fingerprint, and Restart is not for it.
+    assert (row["outdated"], row["restart_needed"]) == (False, False)
     json.dumps(row)
 
 
@@ -82,6 +82,16 @@ def test_a_unit_that_is_being_started_is_starting(book, runner, tmp_path):
     _, slug = _listed(book, tmp_path)
     runner.states[slug] = "starting"
     assert _view(book, runner)[0]["state"] == "starting"
+
+
+def test_a_crash_loop_is_failed_with_its_log_until_the_server_is_up(book, runner, tmp_path):
+    folder, slug = _listed(book, tmp_path)
+    runner.states[slug] = "failing"
+    runner.logs[slug] = ["this machine did not get a Tailscale address in time"]
+    [row] = _view(book, runner)
+    assert (row["state"], row["log"]) == ("failed", runner.logs[slug])
+    [row] = _view(book, runner, _own(book, folder, slug))
+    assert (row["state"], row["log"]) == ("running", [])
 
 
 def test_a_running_server_counts_even_when_its_folder_is_gone(book, runner, tmp_path):

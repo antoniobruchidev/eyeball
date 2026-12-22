@@ -168,8 +168,14 @@ class Pusher:
             conn.close()
 
 
-def notify_machine(repo_dirs: list[Path], kind: str, post=_post_json) -> None:
+def notify_machine(
+    repo_dirs: list[Path], kind: str, owners: set[str], post=_post_json
+) -> None:
     """Buzz every phone registered with any of these repo folders, once each.
+
+    `owners` are the ids of the machine's owner devices. A repo that has not
+    run since a phone was forgotten still holds its push token: that phone is
+    skipped. A token from before devices existed names none, and is kept.
 
     For the repo manager, which has no phones of its own. The message comes
     from the first repo that knows the phone and has Buzz on, so the app can
@@ -180,7 +186,7 @@ def notify_machine(repo_dirs: list[Path], kind: str, post=_post_json) -> None:
     waiting: dict[str, dict] = {}
     for folder in repo_dirs:
         try:
-            found = _repo_messages(Path(folder) / config.DIRNAME, kind)
+            found = _repo_messages(Path(folder) / config.DIRNAME, kind, owners)
         except (OSError, ValueError, store.DatabaseError) as exc:
             logger.warning("could not read the phones of %s: %s", folder, exc)
             continue
@@ -194,7 +200,7 @@ def notify_machine(repo_dirs: list[Path], kind: str, post=_post_json) -> None:
         logger.exception("could not send a %s push", kind)
 
 
-def _repo_messages(eyeball_dir: Path, kind: str) -> list[dict]:
+def _repo_messages(eyeball_dir: Path, kind: str, owners: set[str]) -> list[dict]:
     db = config.db_path(eyeball_dir)
     if not db.is_file() or not config.load(eyeball_dir)["buzz"]:
         return []
@@ -203,9 +209,10 @@ def _repo_messages(eyeball_dir: Path, kind: str) -> list[dict]:
         return []  # no phone has ever connected to it
     conn = store.connect_readonly(db)
     try:
-        tokens = store.push_tokens(conn)
+        claims = store.push_claims(conn)
     finally:
         conn.close()
+    tokens = [token for token, device in claims if device is None or device in owners]
     return messages(tokens, kind, config.project_name(eyeball_dir), server_id)
 
 

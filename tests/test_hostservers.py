@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from eyeball import hostservers, termlock
+from eyeball import hostservers, supervisor, termlock
 from eyeball.hostservers import Entry
 
 
@@ -80,6 +80,71 @@ def test_register_replaces_a_dead_or_own_entry():
     hostservers.register("us", 7400)
     hostservers.register("us-again", 7400)
     assert hostservers.live() == [Entry("us-again", 7400, os.getpid())]
+
+
+# -- a pid that came to mean another process -------------------------------
+
+
+def _edit(path, **changes):
+    path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
+
+
+@pytest.fixture
+def stranger():
+    """A live process that is not ours."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    yield proc.pid
+    proc.kill()
+    proc.wait()
+
+
+needs_proc = pytest.mark.skipif(not os.path.isdir("/proc"), reason="no /proc to tell pids apart")
+
+
+@needs_proc
+def test_a_reused_pid_is_a_dead_server(stranger):
+    path = hostservers.register("before", 7400, pid=stranger)
+    assert [e.repo for e in hostservers.live()] == ["before"]
+    _edit(path, signature="an-earlier-boot:1")
+    assert hostservers.live() == []
+    hostservers.register("after", 7400)  # no PortTaken
+    assert [e.repo for e in hostservers.live()] == ["after"]
+
+
+@needs_proc
+def test_a_reused_pid_is_not_the_manager(stranger):
+    path = hostservers.register_manager(7400, "1", "a", remote=False)
+    _edit(path, pid=stranger)
+    assert hostservers.manager() is None
+    hostservers.register_manager(7401, "1", "a", remote=False)
+    assert hostservers.manager().port == 7401
+
+
+@needs_proc
+def test_the_signature_tells_boots_apart(stranger, monkeypatch, tmp_path):
+    hostservers.register("a", 7400, pid=stranger)
+    boot = tmp_path / "boot_id"
+    boot.write_text("another-boot\n")
+    monkeypatch.setattr(hostservers, "_BOOT_ID", boot)
+    assert hostservers.live() == []
+
+
+def test_an_unreadable_signature_counts_as_alive(stranger, monkeypatch, tmp_path):
+    hostservers.register("a", 7400, pid=stranger)
+    with monkeypatch.context() as patch:
+        patch.setattr(supervisor, "process_signature", lambda pid: None)
+        assert [e.repo for e in hostservers.live()] == ["a"]
+        with pytest.raises(hostservers.PortTaken):
+            hostservers.register("b", 7400)
+    monkeypatch.setattr(hostservers, "_BOOT_ID", tmp_path / "none")
+    assert [e.repo for e in hostservers.live()] == ["a"]
+
+
+def test_without_proc_entries_have_no_signature(stranger, monkeypatch):
+    monkeypatch.setattr(supervisor, "_HAS_PROC", False)
+    path = hostservers.register("a", 7400, pid=stranger)
+    assert json.loads(path.read_text())["signature"] == ""
+    assert [e.repo for e in hostservers.live()] == ["a"]
 
 
 # -- what an entry says about its server -----------------------------------

@@ -1476,5 +1476,10 @@ def remove_push_token(conn: sqlite3.Connection, token: str) -> None:
 
 
 def push_tokens(conn: sqlite3.Connection) -> list[str]:
-    rows = conn.execute("SELECT token FROM push_tokens ORDER BY created_at, rowid").fetchall()
-    return [r["token"] for r in rows]
+    return [token for token, _ in push_claims(conn)]
+
+
+def push_claims(conn: sqlite3.Connection) -> list[tuple[str, str | None]]:
+    """Each push token with the id of the device that registered it."""
+    rows = conn.execute("SELECT token, device_id FROM push_tokens ORDER BY created_at, rowid")
+    return [(r["token"], r["device_id"]) for r in rows]

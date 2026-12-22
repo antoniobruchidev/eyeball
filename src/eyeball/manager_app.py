@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 
 from . import (
     access, catalogue, config, hostservers, machine as machine_mod, pairall,
-    push as push_mod, remoteauth, repobook, termlock,
+    push as push_mod, remoteauth, repobook, store, termlock,
 )
 from .access import _action_unlock_required, _from_the_dashboard, _touch_unlock
 from .api import (
@@ -382,10 +382,11 @@ def create_manager_app(
         def run() -> None:
             try:
                 folders = [Path(repo.path) for repo in book.read().repos]
-            except (repobook.Corrupt, OSError) as exc:
+                owners = gate.owner_ids()
+            except (repobook.Corrupt, store.DatabaseError, OSError) as exc:
                 logger.warning("could not send a %s push: %s", kind, exc)
                 return
-            push_mod.notify_machine(folders, kind)
+            push_mod.notify_machine(folders, kind, owners)
 
         threading.Thread(target=run, daemon=True, name="eyeball-push").start()
 
@@ -483,7 +484,12 @@ def create_manager_app(
         repos.remove(slug, confirm)
         return Response(status_code=204)
 
-    app.get("/api/phone-link/all", dependencies=gated)(access.get_phone_link_all)
+    @app.get("/api/phone-link/all", dependencies=gated)
+    def get_phone_link_all(request: Request, host: str | None = None):
+        # Unlike a repo's server, also for an unlocked owner elsewhere: the
+        # same power as Allow, which that caller has too.
+        access._owner_only(request, "the phone link")
+        return access.pair_all(host)
 
     _mount_static(app, page="manager.html")
     return app

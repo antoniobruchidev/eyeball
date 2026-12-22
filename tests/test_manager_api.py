@@ -69,6 +69,15 @@ def home(tmp_path):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def _no_real_push(monkeypatch):
+    """An alert thread may outlive the fake a test gave it."""
+    def refuse(*args, **kwargs):
+        raise ConnectionError("tests send nothing")
+
+    monkeypatch.setattr(push.urllib.request, "urlopen", refuse)
+
+
 @pytest.fixture
 def m(home):
     return Manager(home)
@@ -159,10 +168,9 @@ def test_access_matrix(m, route):
     if route in GATED:
         assert (r.status_code, r.json()["locked"]) == (403, True)
         r = _call(m.remote, route, _unlocked(m, phone))
+        assert r.status_code not in (401, 403), r.text
         if "phone-link" in route[1]:
-            assert r.json() == {"detail": "pair-all is only available on this machine"}
-        else:
-            assert r.status_code not in (401, 403), r.text
+            assert r.status_code == 200
         device = m.lock.key(m.gate.list()[0]["id"]) if m.gate.list() else None
         if device:
             unlock = m.lock.book.issue(device)
@@ -742,12 +750,44 @@ def test_the_phone_link_on_this_machine(m, monkeypatch):
     assert m.local.get("/api/phone-link/all?host=other").json()["host"] == "other"
 
 
-def _register_phone(folder, *tokens):
+def test_the_phone_link_for_an_unlocked_remote_owner(m, monkeypatch, caplog):
+    """The same body as on this machine, asked of the repos over loopback."""
+    from eyeball import api
+
+    folder, _ = m.repo()
+    eyeball_dir = folder / ".eyeball"
+    (eyeball_dir / "remote_token").write_text("the-repos-old-token\n")
+    repo = TestClient(
+        api.create_app(
+            eyeball_dir, keyring=Keyring(eyeball_dir, machine=m.machine),
+            devices=MachineGate(m.machine, config.db_path(eyeball_dir)), machine=m.machine,
+            allowed_hosts=["my-box"], live_ports=(9400, 9401)),
+        base_url="http://127.0.0.1:9400", headers=DASHBOARD, client=("127.0.0.1", 1))
+    hostservers.register("my-app", 9400)
+
+    def fetch(port):
+        r = repo.get("/api/phone-link")
+        return r.status_code, r.json()
+
+    monkeypatch.setattr(access.pairall, "loopback_fetch", fetch)
+    m.lock.password.set(PASSWORD)
+    caplog.set_level("DEBUG")
+    r = m.remote.get("/api/phone-link/all?host=my-box", headers=_unlocked(m, _phone(m)))
+    assert r.status_code == 200
+    body, here = r.json(), m.local.get("/api/phone-link/all?host=my-box").json()
+    [server] = body["servers"]
+    assert set(body) == set(here) and set(server) == {"repo", "port", "secure", "token", "pair"}
+    assert server["token"] == m.machine.token()  # the one this caller signed in with
+    assert "the-repos-old-token" not in r.text
+    assert server["token"] not in caplog.text and server["pair"] not in caplog.text
+
+
+def _register_phone(folder, *tokens, device_id=None):
     config.server_id(folder / ".eyeball")
     conn = store.connect(config.db_path(folder / ".eyeball"))
     try:
         for token in tokens:
-            store.add_push_token(conn, token)
+            store.add_push_token(conn, token, device_id)
     finally:
         conn.close()
 
@@ -771,15 +811,36 @@ def test_a_new_device_alert_goes_once_per_push_token(m):
         return {"data": [dead] * len(payload)}
 
     folders = [Path(r.path) for r in m.book.read().repos]
-    push.notify_machine(folders, "device", post=post)
+    push.notify_machine(folders, "device", set(), post=post)
     [messages] = posted
     ids = {f.name: config.server_id(f / ".eyeball") for f in (first, second)}
     assert [(p["to"], p["title"], p["data"]["server"]) for p in messages] == [
         (PHONE_A, "Device waiting at first", ids["first"]),
         (PHONE_B, "Device waiting at second", ids["second"]),
     ]
-    push.notify_machine(folders, "device", post=post)
+    push.notify_machine(folders, "device", set(), post=post)
     assert len(posted[1]) == 2  # the repos' databases are theirs to change
+
+
+def test_a_forgotten_phone_is_not_alerted(m, monkeypatch):
+    """A repo that is not running still holds its push token."""
+    folder, _ = m.repo()
+    posted, done = [], threading.Event()
+    real = push.notify_machine
+
+    def notify(folders, kind, owners):
+        real(folders, kind, owners, post=lambda url, msgs: posted.extend(msgs) or {})
+        done.set()
+
+    _phone(m)
+    kept = m.gate.list()[0]["id"]
+    _register_phone(folder, "ExponentPushToken[forgotten]", device_id="no-longer-there")
+    _register_phone(folder, PHONE_A, device_id=kept)
+    _register_phone(folder, PHONE_B)  # from before devices existed
+    monkeypatch.setattr(push, "notify_machine", notify)
+    m.remote.get("/api/repos", headers={"cookie": f"eyeball_remote={m.machine.token()}"})
+    assert done.wait(5)
+    assert sorted(msg["to"] for msg in posted) == [PHONE_A, PHONE_B]
 
 
 def test_an_alert_that_cannot_be_sent_is_one_warning(m, caplog):
@@ -789,7 +850,7 @@ def test_an_alert_that_cannot_be_sent_is_one_warning(m, caplog):
     def post(url, payload):
         raise ConnectionError("no route")
 
-    push.notify_machine([folder], "device", post=post)
+    push.notify_machine([folder], "device", set(), post=post)
     [record] = [r for r in caplog.records if "push" in r.message]
     assert record.exc_info is None and PHONE_A not in caplog.text
 
@@ -798,7 +859,7 @@ def test_a_waiting_device_and_a_lockout_alert_off_the_request(m, monkeypatch):
     folder, _ = m.repo()
     release, seen = threading.Event(), []
 
-    def slow(folders, kind):
+    def slow(folders, kind, owners):
         release.wait(5)
         seen.append((folders, kind, threading.current_thread()))
 

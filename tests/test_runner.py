@@ -132,6 +132,7 @@ def test_start_stop_and_boot_map_to_systemctl(tmp_path):
         ["systemctl", "--user", "reset-failed", UNIT],
         ["systemctl", "--user", "start", UNIT],
         ["systemctl", "--user", "stop", UNIT],
+        ["systemctl", "--user", "reset-failed", UNIT],
         ["systemctl", "--user", "restart", UNIT],
         ["systemctl", "--user", "enable", UNIT],
         ["loginctl", "show-user", str(os.getuid()), "-p", "Linger"],
@@ -407,22 +408,31 @@ def test_start_ignores_a_failing_reset(tmp_path):
     repos, run = systemd(tmp_path, reset_failed=(1, "", "Unit not loaded."))
     repos.start("my-app")
     assert run.calls[-1] == ["systemctl", "--user", "start", UNIT]
+    repos.restart("my-app")
+    assert run.calls[-1] == ["systemctl", "--user", "restart", UNIT]
 
 
-@pytest.mark.parametrize("active, sub, state", [
-    ("active", "running", "active"),
-    ("activating", "start", "starting"),
-    ("activating", "auto-restart", "starting"),
-    ("reloading", "reload", "starting"),
-    ("failed", "failed", "failed"),
-    ("inactive", "dead", "inactive"),
-    ("deactivating", "stop-sigterm", "inactive"),
-    ("something-new", "x", "inactive"),
+@pytest.mark.parametrize("active, sub, restarts, state", [
+    ("active", "running", "0", "active"),
+    ("active", "running", None, "active"),  # not told
+    ("active", "running", "1", "failing"),
+    ("activating", "start", "0", "starting"),
+    ("activating", "start", "3", "failing"),
+    ("activating", "auto-restart", "0", "failing"),  # it counts once it is back
+    ("activating", "auto-restart-queued", "0", "failing"),
+    ("reloading", "reload", "0", "starting"),
+    ("failed", "failed", "4", "failed"),
+    ("inactive", "dead", "4", "inactive"),
+    ("deactivating", "stop-sigterm", "4", "inactive"),
+    ("something-new", "x", "0", "inactive"),
 ])
-def test_state(tmp_path, active, sub, state):
-    repos, run = systemd(tmp_path, show=(0, f"ActiveState={active}\nSubState={sub}\n", ""))
+def test_state(tmp_path, active, sub, restarts, state):
+    shown = f"NRestarts={restarts}\n" if restarts is not None else ""
+    shown += f"ActiveState={active}\nSubState={sub}\n"
+    repos, run = systemd(tmp_path, show=(0, shown, ""))
     assert repos.state("my-app") == state
-    assert run.calls == [["systemctl", "--user", "show", "-p", "ActiveState", "-p", "SubState", UNIT]]
+    assert run.calls == [["systemctl", "--user", "show", "-p", "ActiveState", "-p", "SubState",
+                          "-p", "NRestarts", UNIT]]
 
 
 def test_log_tail_reads_the_journal(tmp_path):

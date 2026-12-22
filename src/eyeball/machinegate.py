@@ -248,6 +248,10 @@ class MachineGate:
             ]
         return sorted(rows, key=lambda r: _epoch(r["created_at"]), reverse=True)
 
+    def owner_ids(self) -> set[str]:
+        """The id of every owner device record, whatever its state."""
+        return self._owner.ids()
+
     def returns(self, since: float) -> list[dict]:
         """Devices that came back to this process, newest first."""
         found = [r for gate in self._gates for r in gate.returns(since)]

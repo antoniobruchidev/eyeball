@@ -182,14 +182,18 @@ def lock_state(request: Request) -> str:
 
 
 def get_phone_link_all(request: Request, host: str | None = None):
-    """One link pairing every eyeball server on this host.
-
-    Host only: the answer carries every sibling's owner token, so no
-    remote caller gets it, owner or not. Sync, so the loopback fetches
-    to the siblings run in the threadpool.
-    """
+    """`pair_all` as a repo's server offers it: on this machine only, as the
+    answer carries every sibling's owner token. Sync, so the loopback fetches
+    to the siblings run in the threadpool."""
     if remoteauth.is_remote(request.scope):
         raise PermissionDenied("pair-all is only available on this machine")
+    return pair_all(host)
+
+
+def pair_all(host: str | None) -> dict:
+    """One link pairing every eyeball server on this host. It holds their
+    owner tokens and a one-time code each that lets a new device in: the
+    caller must have decided who may see it. Blocks."""
     result = pairall.collect(hostservers.live(), pairall.loopback_fetch, host or None)
     if result["host"] is not None:
         result["link"] = pairall.link(result)

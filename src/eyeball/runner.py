@@ -85,7 +85,12 @@ class Runner(Protocol):
         run for it to work, or None."""
 
     def state(self, slug: str) -> str:
-        """ "active", "starting", "failed" or "inactive"."""
+        """ "active", "starting", "failing", "failed" or "inactive".
+
+        "failing": it ended and was started again by itself since somebody
+        last started it, so being up, or on its way, says little. Whether it
+        settled shows elsewhere, in the registry of running servers. "failed"
+        is one that nobody starts again."""
 
     def log_tail(self, slug: str, lines: int = 20) -> list[str]: ...
 
@@ -366,11 +371,15 @@ class SystemdRunner(Runner):
     def start(self, slug: str) -> None:
         unit = self._unit(slug)
         self.install_template()
+        self._forget_failures(unit)
+        self._systemctl("start", unit)
+
+    def _forget_failures(self, unit: str) -> None:
+        """Clear the "failed" state and the count of restarts `state` reads."""
         try:
             self._systemctl("reset-failed", unit, timeout=_QUERY)
         except RunnerError:
-            pass  # nothing had failed; if systemd is unwell, `start` says so
-        self._systemctl("start", unit)
+            pass  # nothing had failed; if systemd is unwell, what follows says so
 
     def stop(self, slug: str) -> None:
         self._systemctl("stop", self._unit(slug))
@@ -378,6 +387,7 @@ class SystemdRunner(Runner):
     def restart(self, slug: str) -> None:
         unit = self._unit(slug)
         self.install_template()
+        self._forget_failures(unit)
         self._systemctl("restart", unit)
 
     def set_boot(self, slug: str, on: bool) -> str | None:
@@ -409,11 +419,17 @@ class SystemdRunner(Runner):
 
     def state(self, slug: str) -> str:
         shown = self._systemctl(
-            "show", "-p", "ActiveState", "-p", "SubState", self._unit(slug), timeout=_QUERY
+            "show", "-p", "ActiveState", "-p", "SubState", "-p", "NRestarts",
+            self._unit(slug), timeout=_QUERY,
         )
         values = dict(line.partition("=")[::2] for line in shown.splitlines())
         active = values.get("ActiveState")
-        if active in ("activating", "reloading") or values.get("SubState") == "auto-restart":
+        # Waiting to be started again, it has not been counted yet.
+        waiting = values.get("SubState", "").startswith("auto-restart")
+        restarted = values.get("NRestarts", "0") != "0"
+        if waiting or (restarted and active in ("activating", "active")):
+            return "failing"
+        if active in ("activating", "reloading"):
             return "starting"
         return active if active in ("active", "failed") else "inactive"
 
@@ -626,7 +642,8 @@ class DetachedRunner(Runner):
 
     @_plain_errors()
     def state(self, slug: str) -> str:
-        """ "failed" only when the exit code is known. Only the parent can see
+        """Never "failing": nothing starts it again. "failed" only when the exit
+        code is known. Only the parent can see
         it, and saves it when asked; a server that ended after its parent did
         is "inactive", with its reason in the log."""
         record = self._read(slug)
