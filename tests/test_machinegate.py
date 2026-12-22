@@ -178,6 +178,7 @@ def test_list_shows_both_kinds_newest_first(a, clock):
     third, _ = knock(a, ip="10.0.0.3")
     assert [d["id"] for d in a.list()] == [third, second, first]
     assert {d["count"] for d in a.list()} == {1}
+    assert all(d["ids"] == [d["id"]] for d in a.list())
     assert all("secret_hash" not in d for d in a.list())
 
 
@@ -549,6 +550,8 @@ def test_allowed_rows_of_one_phone_are_one_entry_and_forget_removes_all(a, b, cl
     a.check(OWNER, old_secret, UA, "10.0.0.77")
     groups = {d["id"]: d for d in b.list()}
     assert {k: d["count"] for k, d in groups.items()} == {new: 2, other_name: 1, other_ua: 1}
+    assert {k: d["ids"] for k, d in groups.items()} == {
+        new: [new, old], other_name: [other_name], other_ua: [other_ua]}
     assert groups[new]["last_seen"] > groups[other_name]["last_seen"]
     assert groups[new]["last_ip"] == "10.0.0.77"
 

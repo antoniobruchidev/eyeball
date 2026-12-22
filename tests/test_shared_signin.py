@@ -5,15 +5,28 @@ Tester and probe tokens stay per repo, and so does a repo's own old
 in with it never reveals the machine's token.
 """
 
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
-from eyeball import api, config, preview_app, store
+from eyeball import api, config, preview_app, remoteauth, store
 from eyeball.devices import DeviceGate
 from eyeball.machine import Machine
 from eyeball.remoteauth import Keyring, RemoteAuthMiddleware
+from test_cli_tls import _free_port, _lan_address
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
+PASSWORD = "correct horse"
 
 
 class Server:
@@ -41,10 +54,25 @@ class Server:
         """A request carrying exactly these cookies, as `name=value`."""
         return self.send("GET", path, client, **cookies)
 
-    def send(self, method, path, client=None, **cookies):
+    def send(self, method, path, client=None, unlock=None, **cookies):
         client = client or self.client
         client.cookies.clear()
-        return client.request(method, path, headers={"cookie": _header(cookies)})
+        headers = {"cookie": _header(cookies)}
+        if unlock is not None:
+            headers[api.UNLOCK_HEADER] = unlock
+        return client.request(method, path, headers=headers)
+
+    def unlock(self, **cookies):
+        """Type the terminal password with these cookies; the unlock token."""
+        self.app.state.terminal_lock.password.set(PASSWORD)
+        self.client.cookies.clear()
+        r = self.client.post("/api/terminal/unlock", json={"password": PASSWORD},
+                             headers={"cookie": _header(cookies)})
+        assert r.status_code == 200, r.text
+        return r.json()["token"]
+
+    def send_unlocked(self, method, path, **cookies):
+        return self.send(method, path, unlock=self.unlock(**cookies), **cookies)
 
     def login(self, token, client=None):
         client = client or self.client
@@ -72,7 +100,7 @@ def _everything(response):
 def _role(server, **cookies):
     """The role these cookies get: an owner-only route answers a tester 403
     and sends a stranger to the login page."""
-    r = server.get("/api/phone-link", **cookies)
+    r = server.get("/api/inbox", **cookies)
     return {200: "owner", 403: "tester", 303: None}[r.status_code]
 
 
@@ -171,13 +199,13 @@ def test_legacy_login_does_not_hand_out_the_machine_token(machine, a):
 
 
 def test_the_phone_link_gives_a_legacy_login_only_what_it_already_has(machine, a):
-    r = a.get("/api/phone-link", eyeball_remote=a.legacy)
+    r = a.send_unlocked("GET", "/api/phone-link", eyeball_remote=a.legacy)
     assert r.json()["token"] == a.legacy
     assert machine.token() not in _everything(r)
 
 
 def test_the_phone_link_gives_the_owner_the_machine_token(machine, a):
-    r = a.get("/api/phone-link", eyeball_remote=machine.token())
+    r = a.send_unlocked("GET", "/api/phone-link", eyeball_remote=machine.token())
     assert r.json()["token"] == machine.token()
     # Loopback is the owner whatever stale cookie the browser holds.
     local = TestClient(a.app, headers=DASHBOARD, client=("127.0.0.1", 5000))
@@ -186,7 +214,7 @@ def test_the_phone_link_gives_the_owner_the_machine_token(machine, a):
 
 
 def test_a_legacy_login_still_rotates_its_own_testers(a):
-    r = a.send("POST", "/api/tokens/tester/rotate", eyeball_remote=a.legacy)
+    r = a.send_unlocked("POST", "/api/tokens/tester/rotate", eyeball_remote=a.legacy)
     assert r.status_code == 200
     assert (a.dir / "tester_token").read_text().strip() == r.json()["token"]
 
@@ -241,7 +269,7 @@ def test_rotating_from_the_browser_refreshes_the_machine_cookie(tmp_path, machin
     gate.allow(gate.list()[0]["id"], "Laptop")
     old = machine.token()
 
-    r = a.send("POST", "/api/tokens/owner/rotate", **jar)
+    r = a.send_unlocked("POST", "/api/tokens/owner/rotate", **jar)
 
     assert r.status_code == 200
     assert _set_cookies(r) == {f"eyeball_remote_m{machine.id}": machine.token()}
@@ -260,8 +288,8 @@ def test_the_app_can_rotate_from_a_legacy_token(tmp_path, machine):
     gate.allow(gate.list()[0]["id"], "Phone")
     before = machine.token()
 
-    r = a.send("POST", "/api/tokens/owner/rotate",
-               eyeball_remote=a.legacy, eyeball_device=secret)
+    r = a.send_unlocked("POST", "/api/tokens/owner/rotate",
+                        eyeball_remote=a.legacy, eyeball_device=secret)
 
     assert r.status_code == 200
     new = r.json()["token"]
@@ -280,7 +308,7 @@ def test_a_legacy_browser_that_rotates_gets_the_machine_cookie(tmp_path, machine
     jar |= _set_cookies(a.get(**jar))
     gate.allow(gate.list()[0]["id"], "Laptop")
 
-    r = a.send("POST", "/api/tokens/owner/rotate", **jar)
+    r = a.send_unlocked("POST", "/api/tokens/owner/rotate", **jar)
 
     assert r.status_code == 200
     assert _set_cookies(r) == {f"eyeball_remote_m{machine.id}": machine.token()}
@@ -298,9 +326,11 @@ def test_a_rotation_during_a_request_does_not_leak_the_new_token(machine, a):
         machine.rotate_token()
         return role
 
+    unlock = a.unlock(eyeball_remote=old.decode())
     a.keyring.identify = identify_then_rotate
-    r = a.get("/api/phone-link", eyeball_remote=old.decode())
+    r = a.send("GET", "/api/phone-link", unlock=unlock, eyeball_remote=old.decode())
     assert r.status_code == 403
+    assert r.json() == {"detail": "the owner token was just rotated; sign in again"}
     assert machine.token() not in _everything(r)
 
 
@@ -497,3 +527,120 @@ def test_without_a_machine_only_the_first_cookie_present_counts(tmp_path):
     ring = Keyring(d, "tok")
     jar = f"{ring.cookie}=stale; eyeball_remote=tok".encode()
     assert ring.identify({"headers": [(b"cookie", jar)]}) is None
+
+
+# -- real servers ----------------------------------------------------------
+
+@contextmanager
+def _serving(repo):
+    """A real `eyeball serve` on every interface; yields its port.
+
+    Loopback is then the owner at the machine, any other address a remote.
+    The subprocess inherits the test's own $XDG_CONFIG_HOME."""
+    (repo / ".eyeball").mkdir(parents=True, exist_ok=True)
+    store.init_db(config.db_path(repo / ".eyeball"))
+    port, preview_port = _free_port("0.0.0.0"), _free_port("0.0.0.0")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "eyeball.cli", "serve", "--no-window", "--host", "0.0.0.0",
+         "--port", str(port), "--preview-port", str(preview_port)],
+        cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=1).close()
+                break
+            except OSError:
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    raise AssertionError(proc.stderr.read() if proc.poll() is not None else "timeout")
+                time.sleep(0.05)
+        yield port
+    finally:
+        proc.terminate()
+        try:
+            proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise
+
+
+@pytest.fixture
+def address():
+    found = _lan_address()
+    if found is None:
+        pytest.skip("no non-loopback IPv4 address")
+    return found
+
+
+def _call(host, port, path, method="GET", body=None, **cookies):
+    """(status, headers, json body) of one request to a real server."""
+    request = urllib.request.Request(
+        f"http://{host}:{port}{path}", method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={**DASHBOARD, "content-type": "application/json", "cookie": _header(cookies)},
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=5)
+    except urllib.error.HTTPError as exc:
+        response = exc
+    with response:
+        raw = response.read()
+        return response.status, response.headers, json.loads(raw) if raw else None
+
+
+def _machine_token_file():
+    return Path(os.environ["XDG_CONFIG_HOME"]) / "eyeball" / "remote_token"
+
+
+def test_two_real_servers_share_signin_and_forget(tmp_path, address):
+    with _serving(tmp_path / "a") as a, _serving(tmp_path / "b") as b:
+        # Both read the one token in the test's own config directory.
+        token = _machine_token_file().read_text().strip()
+        assert not (tmp_path / "a" / ".eyeball" / "remote_token").exists()
+
+        status, headers, body = _call(address, a, "/api/tasks", eyeball_remote=token)
+        assert (status, body) == (403, {"detail": "device_pending"})
+        phone = {"eyeball_remote": token, "eyeball_device": headers["x-eyeball-device"]}
+        assert _call(address, b, "/api/tasks", **phone)[0] == 403
+        [waiting] = _call("127.0.0.1", a, "/api/devices")[2]["devices"]
+        device = f"/api/devices/{waiting['id']}"
+        assert _call("127.0.0.1", a, f"{device}/allow", "POST", {"name": "Phone"})[0] == 200
+        assert _call(address, b, "/api/tasks", **phone)[0] == 200
+
+        stream = urllib.request.urlopen(urllib.request.Request(
+            f"http://{address}:{b}/api/events", headers={"cookie": _header(phone)}), timeout=10)
+        opened, ended = threading.Event(), threading.Event()
+
+        def read():
+            try:
+                while stream.readline():
+                    opened.set()
+            except (OSError, ValueError):
+                pass  # cut mid-chunk
+            ended.set()
+
+        threading.Thread(target=read, daemon=True).start()
+        assert opened.wait(5)
+        assert not ended.is_set()
+        assert _call("127.0.0.1", a, device, "DELETE")[0] == 204
+        assert ended.wait(3)
+        assert _call(address, b, "/api/tasks", **phone)[2] == {"detail": "device_pending"}
+
+
+def test_a_repo_from_0_1_0_keeps_its_phone(tmp_path, address):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    db = config.db_path(d)
+    store.init_db(db)
+    (d / "remote_token").write_text("old-token\n")
+    before = DeviceGate(db)
+    known = before.check(remoteauth.OWNER, b"", "phone", "10.0.0.9")
+    before.allow(known.device["id"], "Phone")
+    with _serving(tmp_path) as port:
+        status, _, _ = _call(address, port, "/api/devices",
+                             eyeball_remote="old-token", eyeball_device=known.new_secret)
+        assert status == 200
+        assert _machine_token_file().read_text().strip() != "old-token"
+    assert (d / "remote_token").read_text() == "old-token\n"

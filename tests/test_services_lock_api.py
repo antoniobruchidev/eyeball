@@ -124,12 +124,18 @@ def test_services_loopback_untouched(app, lock, action):
 
 
 @action_names
-def test_services_ungated_without_terminal(eyeball_dir, gate, admit, stub, env_file, action):
+def test_services_gated_without_terminal(eyeball_dir, gate, lock, admit, stub, env_file, action):
+    """A repo without `--terminal` is no way around the password."""
     app = api.create_app(eyeball_dir, remote_token=OWNER_TOK, tester_token=TESTER_TOK,
-                         devices=gate, push_sender=FakePusher(), supervisor=stub)
+                         devices=gate, push_sender=FakePusher(), supervisor=stub,
+                         terminal_lock=lock)
     with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD) as c:
         owner, _ = admit(c, gate, OWNER_TOK)
         r = ACTIONS[action](c, owner)
+        assert r.status_code == 403 and r.json() == LOCKED
+        assert stub.started == [] and stub.stopped == []
+        assert env_file.read_bytes() == ENV_TEXT
+        r = ACTIONS[action](c, _unlocked(c, owner))
         assert r.status_code == EXPECTED_OK[action], r.text
 
 

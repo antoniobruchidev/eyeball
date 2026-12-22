@@ -15,6 +15,13 @@ own store version numbers; each release says which app versions it pairs with.
   phone app source-available under PolyForm Noncommercial.
 - The dashboard header shows a "Built on Eyeball by Antonio Bruchi" link.
 
+### Changed
+
+- One owner token and one device approval now cover every repo on the machine.
+  Phones that are already connected keep working until you rotate the token.
+- Remote devices need the terminal password to approve devices, rotate tokens,
+  connect a phone or control services, even when the terminal is off.
+
 ### Fixed
 
 - Switching back to a Claude tab no longer replaces what you just copied in

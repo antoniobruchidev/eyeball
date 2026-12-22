@@ -1,5 +1,4 @@
 import asyncio
-import os
 import stat
 
 import pytest
@@ -18,17 +17,18 @@ def eyeball_dir(tmp_path):
 
 
 def test_token_created_0600_and_reused(eyeball_dir):
-    token = remoteauth.load_or_create_token(eyeball_dir)
+    token = remoteauth.load_or_create_token(eyeball_dir, "tester_token")
     assert len(token) >= 32
-    path = eyeball_dir / "remote_token"
+    path = eyeball_dir / "tester_token"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert remoteauth.load_or_create_token(eyeball_dir) == token
+    assert remoteauth.load_or_create_token(eyeball_dir, "tester_token") == token
+    assert not (eyeball_dir / "remote_token").exists()  # the owner's is the machine's
 
 
 def test_deleting_the_file_rotates(eyeball_dir):
-    first = remoteauth.load_or_create_token(eyeball_dir)
-    (eyeball_dir / "remote_token").unlink()
-    assert remoteauth.load_or_create_token(eyeball_dir) != first
+    first = remoteauth.load_or_create_token(eyeball_dir, "tester_token")
+    (eyeball_dir / "tester_token").unlink()
+    assert remoteauth.load_or_create_token(eyeball_dir, "tester_token") != first
 
 
 def _app(token="sekret"):
@@ -449,15 +449,6 @@ def _as(cookie, **kw):
     return client, seen
 
 
-def test_tester_token_file_is_separate_and_0600(eyeball_dir):
-    owner = remoteauth.load_or_create_token(eyeball_dir)
-    tester = remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
-    assert owner != tester
-    path = eyeball_dir / "tester_token"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert remoteauth.load_or_create_token(eyeball_dir, "tester_token") == tester
-
-
 def test_middleware_refuses_a_tester_token_equal_to_the_owner_token():
     with pytest.raises(ValueError):
         remoteauth.RemoteAuthMiddleware(FastAPI(), token="same", tester_token="same")
@@ -648,11 +639,12 @@ def test_login_with_the_probe_token_sets_the_probe_cookie():
     assert "eyeball_remote=probe-tok" in r.headers["set-cookie"]
 
 
-def test_probe_token_file_is_separate_and_0600(eyeball_dir):
-    owner = remoteauth.load_or_create_token(eyeball_dir)
+def test_tester_and_probe_token_files_are_separate_and_0600(eyeball_dir):
+    tester = remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
     probe = remoteauth.load_or_create_token(eyeball_dir, remoteauth.PROBE_TOKEN_FILE)
-    assert owner != probe
-    assert ((eyeball_dir / "probe_token").stat().st_mode & 0o777) == 0o600
+    assert tester != probe
+    for name in ("tester_token", "probe_token"):
+        assert stat.S_IMODE((eyeball_dir / name).stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("probe", ["owner-tok", "tester-tok", ""])

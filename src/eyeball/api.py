@@ -70,6 +70,7 @@ from .errors import (
     TransitionError,
     ValidationError,
 )
+from .machine import Machine
 
 logger = logging.getLogger("eyeball")
 
@@ -671,6 +672,7 @@ def create_app(
     devices=None,
     autostart: bool = False,
     terminal_lock: termlock.TerminalLock | None = None,
+    machine: Machine | None = None,
 ) -> FastAPI:
     eyeball_dir = Path(eyeball_dir)
     db = config.db_path(eyeball_dir)
@@ -761,6 +763,9 @@ def create_app(
                 or logger.error("the handoff wake-up loop failed", exc_info=t.exception())
             )
         autostarting = asyncio.create_task(_autostart()) if autostart else None
+        # A gate shared with other processes keeps up with their changes.
+        watch = getattr(devices, "watch", None)
+        devices_watch = asyncio.create_task(watch()) if watch is not None else None
         unlock_lock = getattr(built.state, "terminal_lock", None)
         unlock_sweep = (
             asyncio.create_task(_sweep_unlocks(unlock_lock)) if unlock_lock is not None else None
@@ -768,10 +773,12 @@ def create_app(
         yield
         if autostarting is not None and not autostarting.done():
             autostarting.cancel()
-        if unlock_sweep is not None:
-            unlock_sweep.cancel()
+        for task in (devices_watch, unlock_sweep):
+            if task is None:
+                continue
+            task.cancel()
             try:
-                await unlock_sweep
+                await task
             except asyncio.CancelledError:
                 pass
         sends_watch.cancel()
@@ -875,11 +882,16 @@ def create_app(
         else None
     )
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
-    app.state.terminal_lock = (
-        (terminal_lock or termlock.TerminalLock.default(config.server_id(eyeball_dir)))
-        if terminal
-        else None
-    )
+    # Every remote server has the lock, terminal or not: it also guards the
+    # device, token and service actions. With a machine, wrong passwords
+    # count per device for all its repos together.
+    if not terminal and keyring is None:
+        terminal_lock = None
+    elif terminal_lock is None:
+        terminal_lock = termlock.TerminalLock.default(
+            machine.id if machine is not None else config.server_id(eyeball_dir)
+        )
+    app.state.terminal_lock = terminal_lock
     # Voice types into a terminal session, so it exists only alongside one.
     # `voice` is `serve --voice`; the client is absent when transcribe is not
     # set up (or its settings are invalid), and the route then says so.
@@ -1134,7 +1146,8 @@ def create_app(
         # Response-only, like `role`: identity and label for the phone.
         values["server_id"] = config.server_id(eyeball_dir)
         values["project"] = config.project_name(eyeball_dir)
-        # Response-only: whether this caller must unlock the terminal first.
+        # Response-only: whether this caller must type the terminal password
+        # for what the lock guards, which is more than the terminal.
         lock = app.state.terminal_lock
         if lock is None or not remoteauth.is_remote(request.scope) or is_restricted(request):
             values["terminal_lock"] = "none"

@@ -256,6 +256,8 @@ export interface Device {
   last_ip: string
   created_at: string
   last_seen: string
+  /** How many records this entry stands for: one phone holds one per repo. */
+  count?: number
   /** Too many wrong terminal passwords: this device cannot unlock until cleared. */
   locked_out?: boolean
 }

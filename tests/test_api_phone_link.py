@@ -22,24 +22,24 @@ def test_loopback_only_server_refuses_with_a_reason(eyeball_dir):
         assert r.status_code == 409 and "0.0.0.0" in r.json()["detail"]
 
 
-def test_link_carries_owner_token_and_hosts_in_order(eyeball_dir):
+def test_link_carries_owner_token_and_hosts_in_order(eyeball_dir, unlock_header):
     (eyeball_dir / "config.json").write_text(
         '{"tls_cert": "/x/devbox.tail1.ts.net.crt", "tls_key": "/x/k"}'
     )
     app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
     with TestClient(app, base_url="https://192.168.1.5:7400") as c:
         body = c.get(
-            "/api/phone-link", headers={**DASHBOARD, "cookie": "eyeball_remote=" + TOKEN}
+            "/api/phone-link", headers={**OWNER, **unlock_header(app)}
         ).json()
     assert body["token"] == TOKEN and body["port"] == 7400 and body["secure"] is True
     assert body["hosts"][:2] == ["192.168.1.5", "devbox.tail1.ts.net"]
 
 
-def test_loopback_host_name_is_not_offered(eyeball_dir):
+def test_loopback_host_name_is_not_offered(eyeball_dir, unlock_header):
     app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
     with TestClient(app, base_url="http://localhost:7400") as c:
         body = c.get(
-            "/api/phone-link", headers={**DASHBOARD, "cookie": "eyeball_remote=" + TOKEN}
+            "/api/phone-link", headers={**OWNER, **unlock_header(app)}
         ).json()
     assert "localhost" not in body["hosts"] and body["secure"] is False
 
@@ -114,21 +114,21 @@ def test_terminal_app_keeps_an_allowed_request_host_first(eyeball_dir, local_ips
     assert "devbox" not in body["hosts"]
 
 
-def test_wildcard_address_is_never_offered(eyeball_dir, local_ips):
+def test_wildcard_address_is_never_offered(eyeball_dir, local_ips, unlock_header):
     app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
     with TestClient(app, base_url="http://0.0.0.0:7400") as c:
-        body = c.get("/api/phone-link", headers=OWNER).json()
+        body = c.get("/api/phone-link", headers={**OWNER, **unlock_header(app)}).json()
     assert "0.0.0.0" not in body["hosts"] and "::" not in body["hosts"]
     # without a guard, today's behaviour: the machine name is still offered
     assert "devbox" in body["hosts"] and "192.168.1.5" in body["hosts"]
 
 
-def test_cert_name_without_crt_suffix_is_skipped(eyeball_dir, local_ips):
+def test_cert_name_without_crt_suffix_is_skipped(eyeball_dir, local_ips, unlock_header):
     app = api.create_app(
         eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401), tls_cert="/x/server.pem"
     )
     with TestClient(app, base_url=LOOPBACK_URL) as c:
-        body = c.get("/api/phone-link", headers=OWNER).json()
+        body = c.get("/api/phone-link", headers={**OWNER, **unlock_header(app)}).json()
     assert "server.pem" not in body["hosts"]
 
 
@@ -138,7 +138,7 @@ def test_local_ipv4_addresses_skip_loopback_and_link_local():
         assert ip.version == 4 and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)
 
 
-def test_phone_link_carries_pair_code(eyeball_dir):
+def test_phone_link_carries_pair_code(eyeball_dir, unlock_header):
     from eyeball.devices import DeviceGate
 
     gate = DeviceGate(config.db_path(eyeball_dir))
@@ -146,8 +146,10 @@ def test_phone_link_carries_pair_code(eyeball_dir):
     with TestClient(app, base_url=LOOPBACK_URL) as c:
         # the dashboard's own device must be let in before it can ask
         secret = c.get("/api/tasks", headers=OWNER).headers["x-eyeball-device"]
-        gate.allow(gate.list()[0]["id"], "Dashboard")
-        mine = {**OWNER, "cookie": OWNER["cookie"] + "; eyeball_device=" + secret}
+        device_id = gate.list()[0]["id"]
+        gate.allow(device_id, "Dashboard")
+        mine = {**DASHBOARD, "cookie": OWNER["cookie"] + "; eyeball_device=" + secret,
+                **unlock_header(app, device_id)}
         code = c.get("/api/phone-link", headers=mine).json()["pair"]
         assert code
         # the code lets a new owner device in on its first request, no waiting
@@ -156,10 +158,11 @@ def test_phone_link_carries_pair_code(eyeball_dir):
         assert sorted(d["state"] for d in gate.list()) == ["allowed", "allowed"]
 
 
-def test_phone_link_has_no_pair_code_without_a_gate(eyeball_dir):
+def test_phone_link_has_no_pair_code_without_a_gate(eyeball_dir, unlock_header):
     app = api.create_app(eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401))
     with TestClient(app, base_url=LOOPBACK_URL) as c:
-        assert "pair" not in c.get("/api/phone-link", headers=OWNER).json()
+        body = c.get("/api/phone-link", headers={**OWNER, **unlock_header(app)}).json()
+    assert body["token"] == TOKEN and "pair" not in body
 
 
 def test_pair_all_refused_to_remote_owner(eyeball_dir, monkeypatch):

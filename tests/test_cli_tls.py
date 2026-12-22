@@ -12,8 +12,9 @@ import urllib.request
 
 import pytest
 
-from eyeball import api, cli, config, remoteauth, store
-from eyeball.devices import DeviceGate
+from eyeball import api, cli, config, remoteauth, store, termlock
+from eyeball.machine import Machine
+from eyeball.machinegate import MachineGate
 
 
 def _args(**overrides):
@@ -194,7 +195,7 @@ def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
         # An unclosed TLS connection holds serve's shutdown for asyncio's
         # 30 s SSL close_notify wait, past the communicate() timeout below.
         refused.value.close()
-        token = (d / "remote_token").read_text().strip()
+        token = (termlock.config_dir() / "remote_token").read_text().strip()
         # The token alone is not enough: serve always gates devices, so the
         # first visit waits and is handed a device secret.
         request = urllib.request.Request(https, headers={"cookie": f"{remoteauth.COOKIE}={token}"})
@@ -204,7 +205,7 @@ def test_tls_serves_https_with_the_token_and_loopback_http_as_owner(tmp_path):
         secret = waiting.value.headers["x-eyeball-device"]
         assert "Secure" in waiting.value.headers["set-cookie"]
         waiting.value.close()
-        gate = DeviceGate(config.db_path(d))
+        gate = MachineGate(Machine(), config.db_path(d))
         gate.allow(gate.list()[0]["id"], "Test laptop")
         both = {"cookie": f"{remoteauth.COOKIE}={token}; {remoteauth.DEVICE_COOKIE}={secret}"}
         request = urllib.request.Request(https, headers=both)

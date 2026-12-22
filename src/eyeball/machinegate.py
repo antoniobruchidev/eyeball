@@ -103,11 +103,13 @@ class _OwnerGate(DeviceGate):
         groups: dict[tuple[str, str], dict] = {}
         for row in super().list():  # newest first
             row["count"] = 1
+            row["ids"] = [row["id"]]
             if row["state"] == ALLOWED:
                 key = (row["name"], row["user_agent"])
                 entry = groups.setdefault(key, row)
                 if entry is not row:
                     entry["count"] += 1
+                    entry["ids"].append(row["id"])
                     if _epoch(row["last_seen"]) > _epoch(entry["last_seen"]):
                         entry["last_seen"] = row["last_seen"]
                         entry["last_ip"] = row["last_ip"]
@@ -236,10 +238,14 @@ class MachineGate:
     # -- records -----------------------------------------------------------
 
     def list(self) -> list[dict]:
-        """Newest first. `count` is how many records an entry stands for."""
+        """Newest first. `ids` are the records an entry stands for, its own
+        `id` first, and `count` is how many."""
         rows = self._owner.list()
         if self._repo is not None:
-            rows += [{**r, "count": 1} for r in self._repo.list() if r["kind"] != OWNER]
+            rows += [
+                {**r, "count": 1, "ids": [r["id"]]}
+                for r in self._repo.list() if r["kind"] != OWNER
+            ]
         return sorted(rows, key=lambda r: _epoch(r["created_at"]), reverse=True)
 
     def returns(self, since: float) -> list[dict]:

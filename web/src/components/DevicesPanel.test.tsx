@@ -35,6 +35,20 @@ describe('DevicesPanel', () => {
     expect(row.textContent).toContain('10.0.0.10')
   })
 
+  it('says how many repos one entry stands for, when more than one', () => {
+    const mountWith = (count?: number) => render(
+      <DevicesPanel list={{ ...list, devices: [{ ...phone, count }] }} now={now}
+        onChanged={() => {}} onConnectPhone={() => {}} />)
+    const nameCell = () => screen.getByText('Pixel 9').closest('td')!.textContent
+    mountWith(10)
+    expect(nameCell()).toBe('Pixel 9 10 repos')
+    for (const count of [1, undefined]) {
+      cleanup()
+      mountWith(count)
+      expect(nameCell()).toBe('Pixel 9')
+    }
+  })
+
   it('forgets a device', async () => {
     vi.mocked(api.forgetDevice).mockResolvedValue()
     const onChanged = vi.fn()

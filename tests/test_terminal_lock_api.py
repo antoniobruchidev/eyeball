@@ -423,8 +423,7 @@ def test_config_reports_terminal_lock(client, gate, lock, admit, eyeball_dir):
     assert client.get("/api/config", headers=owner).json()["terminal_lock"] == "required"
     lock.password.clear()
     assert client.get("/api/config", headers=owner).json()["terminal_lock"] == "no_password"
-    with TestClient(api.create_app(eyeball_dir, remote_token=OWNER_TOK)) as plain:
-        plain.cookies.set(remoteauth.COOKIE, OWNER_TOK)
+    with TestClient(api.create_app(eyeball_dir)) as plain:  # a loopback serve
         assert plain.get("/api/config").json()["terminal_lock"] == "none"
 
 
@@ -627,19 +626,3 @@ def test_device_list_shows_locked_out(client, gate, lock, admit):
     rows = {d["id"]: d for d in client.get("/api/devices", headers=b).json()["devices"]}
     assert rows[a_id]["locked_out"] is True
     assert rows[b_id]["locked_out"] is False
-
-
-def test_without_the_terminal_device_actions_are_ungated(eyeball_dir, gate, admit):
-    app = api.create_app(eyeball_dir, remote_token=OWNER_TOK, tester_token=TESTER_TOK,
-                         devices=gate, push_sender=FakePusher())
-    with TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD) as c:
-        owner, device_id = admit(c, gate, OWNER_TOK)
-        assert c.get("/api/phone-link", headers=owner).status_code == 200
-        pending = _pending_id(c, gate)
-        r = c.post(f"/api/devices/{pending}/allow", json={"name": "New"}, headers=owner)
-        assert r.status_code == 200
-        assert c.post("/api/tokens/tester/rotate", headers=owner).status_code == 200
-        rows = c.get("/api/devices", headers=owner).json()["devices"]
-        assert rows and all(d["locked_out"] is False for d in rows)
-        r = c.post(f"/api/devices/{device_id}/clear-lockout", headers=owner)
-        assert r.status_code == 404

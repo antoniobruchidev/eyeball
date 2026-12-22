@@ -80,7 +80,8 @@ input{font:inherit;padding:6px 10px}</style></head>
 """
 
 
-def load_or_create_token(eyeball_dir: Path, filename: str = "remote_token") -> str:
+def load_or_create_token(eyeball_dir: Path, filename: str) -> str:
+    """A repo's own tester or probe token. The owner's is the machine's."""
     path = Path(eyeball_dir) / filename
     try:
         token = path.read_text(encoding="utf-8").strip()

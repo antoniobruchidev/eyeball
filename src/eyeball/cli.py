@@ -10,9 +10,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import config, digest as digest_mod, hostservers, store
 from .errors import ValidationError
+
+if TYPE_CHECKING:
+    from .machine import Machine
 
 
 _RAW = argparse.RawDescriptionHelpFormatter
@@ -63,8 +67,10 @@ examples:
   eyeball serve --host 0.0.0.0 --terminal --allowed-host box.tailnet.ts.net
       adds a shell window; restrict the port with a tailnet ACL
 
-tokens live in .eyeball/remote_token, tester_token and probe_token
-(mode 0600). Delete one and restart serve to rotate it."""
+the owner token lives in ~/.config/eyeball/remote_token (or under
+$XDG_CONFIG_HOME) and is shared by every repository; rotate it from the
+Devices panel. tester_token and probe_token stay in this repository's
+.eyeball/ (all mode 0600)."""
 
 _MCP_DESCRIPTION = """\
 Run the MCP server on stdin/stdout. You do not normally start this by
@@ -283,7 +289,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="set the password remote devices need to use the terminal",
         description=(
             "Prompts twice for a password (at least 8 characters) that remote "
-            "devices must enter before they can use the terminal. It is stored "
+            "devices must enter before they can use the terminal, approve "
+            "devices, connect a phone, rotate tokens or control services, even "
+            "on a server without --terminal. It is stored "
             "hashed in ~/.config/eyeball/terminal_password (or under "
             "$XDG_CONFIG_HOME), shared by every repo's server. Devices on this "
             "machine are never asked. Changing or clearing it locks every "
@@ -401,7 +409,7 @@ def _bad_allowed_host(values: list[str]) -> str | None:
     `*.ts.net` would silently narrow to matching literally the string
     `*.ts.net`, not the wildcard behaviour the syntax suggests. Both are
     refused here rather than admitted as something weaker than what was
-    asked for. Factored out, like `_remote_token_for`, so the rule is
+    asked for. Factored out, like `_machine_for`, so the rule is
     unit-testable without going through the whole of `cmd_serve`.
     """
     for value in values:
@@ -412,25 +420,31 @@ def _bad_allowed_host(values: list[str]) -> str | None:
     return None
 
 
-def _remote_token_for(host: str, eyeball_dir: Path) -> str | None:
-    """The token that arms the lock, or None when there is nothing to arm.
+def _machine_for(host: str, eyeball_dir: Path) -> Machine | None:
+    """The machine-wide sign-in that arms the lock, or None when there is
+    nothing to arm.
 
-    A loopback bind stays token-free — `None` means "construct the apps
-    with no `RemoteAuthMiddleware` at all", not "construct it with an
-    empty token" (the middleware itself refuses that). Any other host
-    loads (or creates, 0600, on first non-loopback serve) the token file
-    and returns its contents, unconditionally: this is the one line that
-    decides whether a whole serve invocation ships open or locked, so it
-    is factored out to be unit-tested directly rather than only exercised
-    end-to-end through `cmd_serve`.
+    A loopback bind stays token-free: `None` means "construct the apps with
+    no `RemoteAuthMiddleware` at all", and nothing is created on disk. Any
+    other host gets the machine's state, with this repo's owner devices
+    moved into it, unconditionally: this is the one line that decides
+    whether a whole serve invocation ships open or locked, so it is factored
+    out to be unit-tested directly rather than only exercised end-to-end
+    through `cmd_serve`.
     """
     if _is_loopback(host):
         return None
-    from . import remoteauth
-    return remoteauth.load_or_create_token(eyeball_dir)
+    from .machine import Machine
+    machine = Machine()
+    # Before the gate is built: it drops the push tokens of devices that
+    # exist nowhere.
+    machine.import_repo(eyeball_dir)
+    return machine
 
 
-def _tester_token_for(host: str, eyeball_dir: Path, enabled: bool) -> str | None:
+def _tester_token_for(
+    host: str, eyeball_dir: Path, enabled: bool, owner_token: str | None
+) -> str | None:
     """The tester token, or None when the flag is off.
 
     Off means the file is never read: a leftover tester_token from an
@@ -444,16 +458,17 @@ def _tester_token_for(host: str, eyeball_dir: Path, enabled: bool) -> str | None
         raise ValueError("--tester needs a non-loopback --host; loopback has no remote login")
     from . import remoteauth
     token = remoteauth.load_or_create_token(eyeball_dir, remoteauth.TESTER_TOKEN_FILE)
-    if token == remoteauth.load_or_create_token(eyeball_dir):
+    if token == owner_token:
         raise ValueError(
-            "the tester token must differ from the remote token; "
+            "the tester token must differ from the owner token; "
             "delete .eyeball/tester_token and restart"
         )
     return token
 
 
 def _probe_token_for(
-    host: str, eyeball_dir: Path, enabled: bool, tester_token: str | None = None
+    host: str, eyeball_dir: Path, enabled: bool, owner_token: str | None,
+    tester_token: str | None = None,
 ) -> str | None:
     """The probe token, or None when the flag is off.
 
@@ -466,9 +481,9 @@ def _probe_token_for(
         raise ValueError("--probe needs a non-loopback --host; loopback has no remote login")
     from . import remoteauth
     token = remoteauth.load_or_create_token(eyeball_dir, remoteauth.PROBE_TOKEN_FILE)
-    if token == remoteauth.load_or_create_token(eyeball_dir) or token == tester_token:
+    if token in (owner_token, tester_token):
         raise ValueError(
-            "the probe token must differ from the remote and tester tokens; "
+            "the probe token must differ from the owner and tester tokens; "
             "delete .eyeball/probe_token and restart"
         )
     return token
@@ -975,25 +990,33 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # previous crash has to happen here instead.
     screener.recover()
 
-    remote_token = _remote_token_for(args.host, eyeball_dir)
-    try:
-        tester_token = _tester_token_for(args.host, eyeball_dir, args.tester)
-        probe_token = _probe_token_for(
-            args.host, eyeball_dir, args.probe, tester_token=tester_token
-        )
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
+    machine = _machine_for(args.host, eyeball_dir)
+    remote_token = machine.token() if machine is not None else None
     # One keyring and one gate for both apps: a rotation or an approval
     # made through the dashboard holds on the preview origin too. Built
     # whenever there is a token, so a remote bind is always device-gated.
     keyring = devices = None
-    if remote_token is not None:
-        from . import devices as devices_mod
-        from . import remoteauth
+    try:
+        tester_token = _tester_token_for(
+            args.host, eyeball_dir, args.tester, owner_token=remote_token
+        )
+        probe_token = _probe_token_for(
+            args.host, eyeball_dir, args.probe, owner_token=remote_token,
+            tester_token=tester_token,
+        )
+        if machine is not None:
+            from . import remoteauth
 
-        keyring = remoteauth.Keyring(eyeball_dir, remote_token, tester_token, probe_token)
-        devices = devices_mod.DeviceGate(config.db_path(eyeball_dir))
+            keyring = remoteauth.Keyring(
+                eyeball_dir, tester=tester_token, probe=probe_token, machine=machine
+            )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if machine is not None:
+        from .machinegate import MachineGate
+
+        devices = MachineGate(machine, config.db_path(eyeball_dir))
 
     voice_client = None
     if voice_settings is not None:
@@ -1004,9 +1027,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
         eyeball_dir,
         live_ports=(port, preview_port),
         screener=screener,
-        remote_token=remote_token,
-        tester_token=tester_token,
-        probe_token=probe_token,
         terminal=args.terminal,
         voice=args.voice,
         voice_client=voice_client,
@@ -1021,14 +1041,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
         tls_cert=tls[0] if tls else None,
         keyring=keyring,
         devices=devices,
+        machine=machine,
         autostart=True,
     )
     preview_asgi = preview_app.create_preview_app(
         eyeball_dir,
         dashboard_port=port,
-        remote_token=remote_token,
-        tester_token=tester_token,
-        probe_token=probe_token,
         keyring=keyring,
         devices=devices,
     )

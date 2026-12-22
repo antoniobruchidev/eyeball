@@ -63,7 +63,7 @@ export function DevicesPanel({ list, now, onChanged, onConnectPhone }: Props) {
           <tbody>
             {list.devices.map(d => (
               <tr key={d.id}>
-                <td>{d.name}</td>
+                <td>{d.name}{(d.count ?? 1) > 1 && <span className="devices-count"> {d.count} repos</span>}</td>
                 <td>{d.kind}</td>
                 <td>{d.state}{d.locked_out && ' · Locked out'}</td>
                 <td>{relativeTime(d.last_seen, now)}</td>

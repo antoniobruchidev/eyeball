@@ -548,6 +548,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .devices-table th { text-align: left; color: var(--muted); font-weight: 500;
   font-size: 12px; padding: 4px 8px; }
 .devices-table td { padding: 5px 8px; border-top: 1px solid var(--line); }
+.devices-count { color: var(--muted); font-size: 12px; }
 .devices-rotate { display: flex; gap: 8px; flex-wrap: wrap; }
 .devices-confirm { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line);
   border-radius: 6px; background: var(--bg-rail); }

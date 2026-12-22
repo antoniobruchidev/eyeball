@@ -60,9 +60,10 @@ def test_list_shows_a_pending_device_after_a_remote_request(app, gate, admit):
     assert body["tokens"] == {"owner": True, "tester": True, "probe": False}
 
 
-def test_allow_deny_and_forget_change_the_list(app, gate, admit):
+def test_allow_deny_and_forget_change_the_list(app, gate, admit, unlock_header):
     with _client(app) as c:
-        owner, _ = admit(c, gate, OWNER_TOK)
+        owner, own_id = admit(c, gate, OWNER_TOK)
+        owner |= unlock_header(app, own_id)
         c.get("/api/tasks", headers=_cookies(TESTER_TOK))
         pending = next(d for d in gate.list() if d["state"] == "pending")
         url = f"/api/devices/{pending['id']}"
@@ -76,18 +77,20 @@ def test_allow_deny_and_forget_change_the_list(app, gate, admit):
     assert pending["id"] not in ids
 
 
-def test_allow_unknown_is_404_and_blank_name_is_400(app, gate, admit):
+def test_allow_unknown_is_404_and_blank_name_is_400(app, gate, admit, unlock_header):
     with _client(app) as c:
         owner, own_id = admit(c, gate, OWNER_TOK)
+        owner |= unlock_header(app, own_id)
         assert c.post("/api/devices/nope/allow", json={"name": "x"}, headers=owner).status_code == 404
         assert c.post("/api/devices/nope/deny", headers=owner).status_code == 404
         assert c.post(f"/api/devices/{own_id}/allow", json={"name": "  "}, headers=owner).status_code == 400
         assert c.post(f"/api/devices/{own_id}/allow", json={"name": "x" * 500}, headers=owner).status_code == 400
 
 
-def test_rotate_gives_a_working_token_and_cuts_the_old_one(app, gate, admit):
+def test_rotate_gives_a_working_token_and_cuts_the_old_one(app, gate, admit, unlock_header):
     with _client(app) as c:
-        owner, _ = admit(c, gate, OWNER_TOK)
+        owner, own_id = admit(c, gate, OWNER_TOK)
+        owner |= unlock_header(app, own_id)
         tester, _ = admit(c, gate, TESTER_TOK)
         r = c.post("/api/tokens/tester/rotate", headers=owner)
         assert r.status_code == 200
@@ -104,9 +107,10 @@ def test_rotate_gives_a_working_token_and_cuts_the_old_one(app, gate, admit):
         assert [d for d in gate.list() if d["kind"] == "tester" and d["state"] == "allowed"] == []
 
 
-def test_rotating_the_owner_token_keeps_the_caller_and_forgets_the_rest(app, gate, eyeball_dir, admit):
+def test_rotating_the_owner_token_keeps_the_caller_and_forgets_the_rest(app, gate, eyeball_dir, admit, unlock_header):
     with _client(app) as c:
         owner, own_id = admit(c, gate, OWNER_TOK)
+        owner |= unlock_header(app, own_id)
         other, other_id = admit(c, gate, OWNER_TOK)
         closed = []
         gate.track(other_id, lambda: closed.append("other"))
@@ -126,12 +130,13 @@ def test_rotating_the_owner_token_keeps_the_caller_and_forgets_the_rest(app, gat
     assert closed == ["other"]
 
 
-def test_a_failing_forget_is_a_500(app, gate, monkeypatch, admit):
+def test_a_failing_forget_is_a_500(app, gate, monkeypatch, admit, unlock_header):
     def boom(kind, keep=None):
         raise RuntimeError("database is locked")
 
     with _client(app) as c:
-        owner, _ = admit(c, gate, OWNER_TOK)
+        owner, own_id = admit(c, gate, OWNER_TOK)
+        owner |= unlock_header(app, own_id)
         monkeypatch.setattr(gate, "forget_kind", boom)
         c2 = TestClient(app, headers=DASHBOARD, follow_redirects=False,
                         raise_server_exceptions=False)
@@ -152,9 +157,10 @@ def test_push_token_remembers_the_callers_device(app, gate, eyeball_dir, admit):
     assert row["device_id"] == own_id
 
 
-def test_rotate_a_disabled_kind_is_409_and_unknown_is_400(app, gate, admit):
+def test_rotate_a_disabled_kind_is_409_and_unknown_is_400(app, gate, admit, unlock_header):
     with _client(app) as c:
-        owner, _ = admit(c, gate, OWNER_TOK)
+        owner, own_id = admit(c, gate, OWNER_TOK)
+        owner |= unlock_header(app, own_id)
         r = c.post("/api/tokens/probe/rotate", headers=owner)
         assert r.status_code == 409 and r.json() == {"detail": "that token is not on"}
         assert c.post("/api/tokens/bogus/rotate", headers=owner).status_code == 400

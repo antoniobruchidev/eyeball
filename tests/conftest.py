@@ -91,3 +91,19 @@ def admit():
     """`admit(client, gate, token)`: a remote device let in through the
     device gate, as `(cookie headers, device id)`."""
     return _admit
+
+
+def _unlock_header(app, device_id="_remote"):
+    from eyeball import api
+
+    lock = app.state.terminal_lock
+    if not lock.password.is_set():
+        lock.password.set("correct horse")
+    return {api.UNLOCK_HEADER: lock.book.issue(lock.key(device_id))}
+
+
+@pytest.fixture
+def unlock_header():
+    """`unlock_header(app, device_id)`: the header of a device that has typed
+    the terminal password; without an id, of a remote on an ungated app."""
+    return _unlock_header

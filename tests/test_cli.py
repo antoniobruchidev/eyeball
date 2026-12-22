@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import cli, config, store
+from eyeball import cli, config, store, termlock
 from eyeball import supervisor as sup
+from eyeball.machine import Machine
 
 
 def _serve_args(*extra: str) -> list[str]:
@@ -853,25 +854,24 @@ def test_is_loopback_host():
     assert not cli._is_loopback("100.64.0.7")
 
 
-def test_remote_token_for_loopback_is_none_and_creates_nothing(tmp_path):
-    """The line that arms the lock: a loopback bind must not construct a
-    token, and — since a token's mere existence on disk is not itself a
-    problem, but writing one unnecessarily on every loopback serve would
-    be a needless side effect — must not create the token file either."""
+def test_machine_for_loopback_is_none_and_creates_nothing(tmp_path):
+    """The line that arms the lock: a loopback bind must not construct the
+    machine-wide state, nor leave any of it on disk."""
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
-    assert cli._remote_token_for("127.0.0.1", eyeball_dir) is None
-    assert not (eyeball_dir / "remote_token").exists()
+    assert cli._machine_for("127.0.0.1", eyeball_dir) is None
+    assert not termlock.config_dir().exists()
 
 
-def test_remote_token_for_non_loopback_creates_and_reuses(tmp_path):
-    eyeball_dir = tmp_path / ".eyeball"
-    eyeball_dir.mkdir()
-    token = cli._remote_token_for("0.0.0.0", eyeball_dir)
-    assert token
-    path = eyeball_dir / "remote_token"
-    assert path.exists()
-    assert cli._remote_token_for("0.0.0.0", eyeball_dir) == token
+def test_machine_for_non_loopback_gives_every_repo_one_token(tmp_path):
+    tokens = set()
+    for name in ("a", "b"):
+        eyeball_dir = tmp_path / name / ".eyeball"
+        eyeball_dir.mkdir(parents=True)
+        tokens.add(cli._machine_for("0.0.0.0", eyeball_dir).token())
+        assert not (eyeball_dir / "remote_token").exists()
+    [token] = tokens
+    assert token == (termlock.config_dir() / "remote_token").read_text().strip()
 
 
 def test_terminal_flag_defaults_off():
@@ -948,7 +948,7 @@ def test_allowed_host_flag_is_repeatable_and_defaults_to_none():
 
 def test_bad_allowed_host_values_are_rejected():
     """The rule `cmd_serve` enforces at startup, unit-tested directly the
-    same way `_remote_token_for` is: empty and wildcard-looking values do
+    same way `_machine_for` is: empty and wildcard-looking values do
     not mean what `--allowed-host` promises, so they are refused rather
     than silently admitted as something weaker."""
     assert cli._bad_allowed_host([]) is None
@@ -1117,44 +1117,57 @@ def test_tester_token_for_disabled_reads_nothing(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
     (eyeball_dir / "tester_token").write_text("leftover\n")
-    assert cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=False) is None
+    assert cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=False, owner_token="own") is None
 
 
 def test_tester_token_for_loopback_is_refused(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
     with pytest.raises(ValueError, match="--tester"):
-        cli._tester_token_for("127.0.0.1", eyeball_dir, enabled=True)
+        cli._tester_token_for("127.0.0.1", eyeball_dir, enabled=True, owner_token=None)
     assert not (eyeball_dir / "tester_token").exists()
 
 
 def test_tester_token_for_remote_creates_and_reuses(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
-    token = cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True)
+    token = cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True, owner_token="own")
     assert token
-    assert cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True) == token
-    assert token != cli._remote_token_for("0.0.0.0", eyeball_dir)
+    assert cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True, owner_token="own") == token
+    assert not (eyeball_dir / "remote_token").exists()
 
 
 def test_tester_token_equal_to_the_remote_token_is_refused(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
-    owner = cli._remote_token_for("0.0.0.0", eyeball_dir)
-    (eyeball_dir / "tester_token").write_text(owner + "\n")
-    with pytest.raises(ValueError, match="must differ from the remote token"):
-        cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True)
+    (eyeball_dir / "tester_token").write_text("own\n")
+    with pytest.raises(ValueError, match="must differ from the owner token"):
+        cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True, owner_token="own")
 
 
 def test_serve_exits_1_when_tester_token_equals_remote_token(tmp_path, monkeypatch, capsys):
     d = tmp_path / ".eyeball"
     d.mkdir()
     (d / "config.json").write_text("{}")
-    owner = cli._remote_token_for("0.0.0.0", d)
+    owner = Machine().token()
     (d / "tester_token").write_text(owner + "\n")
     monkeypatch.chdir(tmp_path)
     assert cli.main(_serve_args("--host", "0.0.0.0", "--tester")) == 1
-    assert "must differ from the remote token" in capsys.readouterr().err
+    assert "must differ from the owner token" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["tester", "probe"])
+def test_serve_exits_1_when_a_token_equals_the_repos_old_owner_token(
+    tmp_path, monkeypatch, capsys, kind
+):
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    (d / "config.json").write_text("{}")
+    (d / "remote_token").write_text("old-owner\n")
+    (d / f"{kind}_token").write_text("old-owner\n")
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(_serve_args("--host", "0.0.0.0", f"--{kind}")) == 1
+    assert f"the {kind} token must" in capsys.readouterr().err
 
 
 def test_serve_tester_on_loopback_exits_1_and_writes_nothing(tmp_path, monkeypatch, capsys):
@@ -1187,36 +1200,38 @@ def test_probe_token_for_disabled_reads_nothing(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
     (eyeball_dir / "probe_token").write_text("leftover\n")
-    assert cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=False) is None
+    assert cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=False, owner_token="own") is None
 
 
 def test_probe_token_for_loopback_is_refused(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
     with pytest.raises(ValueError, match="--probe"):
-        cli._probe_token_for("127.0.0.1", eyeball_dir, enabled=True)
+        cli._probe_token_for("127.0.0.1", eyeball_dir, enabled=True, owner_token=None)
     assert not (eyeball_dir / "probe_token").exists()
 
 
 def test_probe_token_for_remote_creates_and_reuses(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
-    token = cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True)
-    assert token and token != cli._remote_token_for("0.0.0.0", eyeball_dir)
-    assert cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True) == token
+    token = cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True, owner_token="own")
+    assert token
+    assert cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True, owner_token="own") == token
+    assert not (eyeball_dir / "remote_token").exists()
 
 
 def test_probe_token_equal_to_the_remote_or_tester_token_is_refused(tmp_path):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir()
-    owner = cli._remote_token_for("0.0.0.0", eyeball_dir)
-    (eyeball_dir / "probe_token").write_text(owner + "\n")
+    (eyeball_dir / "probe_token").write_text("own\n")
     with pytest.raises(ValueError, match=r"\.eyeball/probe_token"):
-        cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True)
-    tester = cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True)
+        cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True, owner_token="own")
+    tester = cli._tester_token_for("0.0.0.0", eyeball_dir, enabled=True, owner_token="own")
     (eyeball_dir / "probe_token").write_text(tester + "\n")
     with pytest.raises(ValueError, match=r"\.eyeball/probe_token"):
-        cli._probe_token_for("0.0.0.0", eyeball_dir, enabled=True, tester_token=tester)
+        cli._probe_token_for(
+            "0.0.0.0", eyeball_dir, enabled=True, owner_token="own", tester_token=tester
+        )
 
 
 def test_serve_probe_on_loopback_exits_1_and_writes_nothing(tmp_path, monkeypatch, capsys):
@@ -1236,7 +1251,7 @@ def test_serve_exits_1_when_probe_token_equals_remote_token(tmp_path, monkeypatc
     d = tmp_path / ".eyeball"
     d.mkdir()
     (d / "config.json").write_text("{}")
-    owner = cli._remote_token_for("0.0.0.0", d)
+    owner = Machine().token()
     (d / "probe_token").write_text(owner + "\n")
     monkeypatch.chdir(tmp_path)
     assert cli.main(_serve_args("--host", "0.0.0.0", "--probe")) == 1
@@ -1415,19 +1430,47 @@ def test_serve_starts_with_a_bad_transcribe_port(tmp_path, monkeypatch):
 
 
 def test_serve_passes_device_gate(tmp_path, monkeypatch):
-    from eyeball import devices as devices_mod
     from eyeball import remoteauth
+    from eyeball.machinegate import MachineGate
 
     seen = _serve_captured(tmp_path, monkeypatch, "--host", "0.0.0.0")
     gate = seen["dashboard"]["devices"]
     keyring = seen["dashboard"]["keyring"]
-    assert isinstance(gate, devices_mod.DeviceGate)
+    machine = seen["dashboard"]["machine"]
+    assert isinstance(gate, MachineGate)
     assert isinstance(keyring, remoteauth.Keyring)
     # One gate and one keyring, shared: an approval or a rotation made
     # through the dashboard holds on the preview origin too.
     assert seen["previews"]["devices"] is gate
     assert seen["previews"]["keyring"] is keyring
-    assert keyring.token(remoteauth.OWNER) == seen["dashboard"]["remote_token"]
+    assert keyring.token(remoteauth.OWNER) == machine.token() == Machine().token()
+    assert seen["app"].state.terminal_lock.server_id == machine.id
+    assert not (tmp_path / ".eyeball" / "remote_token").exists()
+
+
+def test_serve_moves_the_repos_owner_devices_and_keeps_their_push_tokens(tmp_path, monkeypatch):
+    """The import runs before the gate is built: the gate drops the push
+    tokens of devices it cannot find."""
+    from eyeball.devices import DeviceGate
+
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    db = config.db_path(d)
+    store.init_db(db)
+    device = DeviceGate(db).check("owner", b"", "phone", "10.0.0.9").device["id"]
+    conn = store.connect(db)
+    try:
+        store.add_push_token(conn, "ExponentPushToken[a]", device_id=device)
+        conn.commit()
+    finally:
+        conn.close()
+    seen = _serve_captured(tmp_path, monkeypatch, "--host", "0.0.0.0")
+    assert [r["id"] for r in seen["dashboard"]["devices"].list()] == [device]
+    conn = store.connect(db)
+    try:
+        assert conn.execute("SELECT device_id FROM push_tokens").fetchone()["device_id"] == device
+    finally:
+        conn.close()
 
 
 def test_serve_on_loopback_has_no_device_gate(tmp_path, monkeypatch):
@@ -1435,6 +1478,16 @@ def test_serve_on_loopback_has_no_device_gate(tmp_path, monkeypatch):
     assert seen["dashboard"].get("devices") is None
     assert seen["previews"].get("devices") is None
     assert seen["dashboard"].get("keyring") is None
+    assert seen["dashboard"].get("machine") is None
+    assert seen["app"].state.terminal_lock is None
+    assert not (termlock.config_dir() / "host.sqlite").exists()
+
+
+def test_the_serve_help_says_where_the_tokens_live(capsys):
+    cli.main(["serve", "--help"])
+    out = capsys.readouterr().out
+    assert "~/.config/eyeball/remote_token" in out
+    assert ".eyeball/remote_token" not in out
 
 
 def test_init_prints_offer(tmp_path, monkeypatch, capsys):

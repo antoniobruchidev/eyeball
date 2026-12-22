@@ -104,7 +104,7 @@ def _unlock_required(
     """Refuse a remote caller without a current terminal unlock.
 
     Returns the unlock token the caller proved (None when no lock applies:
-    loopback, or an app without the terminal). Sync on purpose: it reads
+    a loopback caller, or a loopback-only app). Sync on purpose: it reads
     the password file, so it runs on the threadpool.
     """
     lock = request.app.state.terminal_lock
@@ -121,7 +121,8 @@ def _device_action_unlock_required(request: Request, unlock: str | None) -> str 
     """Refuse a remote caller a device-creating action (Connect phone,
     Allow, Rotate) without a current unlock, or from a locked-out device
     whatever token it holds: pairing a fresh device would otherwise buy a
-    locked-out one five more guesses. No-op without the terminal.
+    locked-out one five more guesses. A server without a terminal asks too:
+    what these do holds for the whole machine.
 
     Returns the unlock token the caller proved, None when no lock applies.
     """
@@ -143,8 +144,7 @@ def _services_unlock_required(
     commands or read its env (often secrets) without the terminal
     password, so these follow the device actions' rule exactly: remote
     callers need a current unlock and a locked-out device is refused
-    whatever it holds. Loopback, and a serve without the terminal, are
-    untouched. Returns the proven token for `_touch_unlock`.
+    whatever it holds. Loopback is untouched. Returns the proven token for `_touch_unlock`.
     """
     return _device_action_unlock_required(request, x_eyeball_terminal_unlock)
 
@@ -169,6 +169,11 @@ async def _sweep_unlocks(lock: termlock.TerminalLock) -> None:
 def _owner_only(request: Request, what: str) -> None:
     if remoteauth.role_of(request.scope) != remoteauth.OWNER:
         raise PermissionDenied(f"{what} is for the owner only")
+
+
+def _record_ids(row: dict) -> list[str]:
+    """The ids of every device record a list entry stands for."""
+    return row.get("ids") or [row["id"]]
 
 
 def install_access_routes(
@@ -203,8 +208,8 @@ def install_access_routes(
         gate = _gate()
         rows = gate.list()
         for row in rows:
-            row["locked_out"] = lock is not None and lock.ledger.is_locked_out(
-                lock.key(row["id"])
+            row["locked_out"] = lock is not None and any(
+                lock.ledger.is_locked_out(lock.key(i)) for i in _record_ids(row)
             )
         return {
             "devices": rows,
@@ -259,18 +264,25 @@ def install_access_routes(
     ):
         """Let a locked-out device try passwords again. From loopback, or
         from a *different* remote device that is unlocked right now: a
-        locked-out device can never clear itself."""
+        locked-out device can never clear itself. Acts on every record of
+        the list entry `device_id` belongs to, as the list shows one state
+        for all of them."""
         _owner_only(request, "the device list")
         if lock is None:
             raise NotFound("no terminal lock")
+        ids = [device_id]
+        if devices is not None:
+            entries = map(_record_ids, devices.list())
+            ids = next((entry for entry in entries if device_id in entry), ids)
         if remoteauth.is_remote(request.scope):
             # Like the other device actions: a locked-out caller is refused
             # whatever token it holds, before the unlock check.
             _device_action_unlock_required(request, x_eyeball_terminal_unlock)
             caller = remoteauth.device_of(request.scope)
-            if caller is None or caller["id"] == device_id:
+            if caller is None or caller["id"] in ids:
                 raise PermissionDenied("a device cannot clear its own lockout")
-        lock.ledger.clear(lock.key(device_id))
+        for i in ids:
+            lock.ledger.clear(lock.key(i))
         return Response(status_code=204)
 
     @app.post("/api/tokens/{kind}/rotate", dependencies=[Depends(_from_the_dashboard)])
