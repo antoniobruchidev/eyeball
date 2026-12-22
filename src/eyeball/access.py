@@ -14,12 +14,13 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import devices as devices_mod, remoteauth, termlock
+from . import devices as devices_mod, hostservers, pairall, remoteauth, termlock
 from .errors import Conflict, NotFound, PermissionDenied, TerminalLocked, ValidationError
 
 logger = logging.getLogger("eyeball")
@@ -119,36 +120,29 @@ def _unlock_required(
     return x_eyeball_terminal_unlock
 
 
-def _device_action_unlock_required(request: Request, unlock: str | None) -> str | None:
-    """Refuse a remote caller a device-creating action (Connect phone,
-    Allow, Rotate) without a current unlock, or from a locked-out device
-    whatever token it holds: pairing a fresh device would otherwise buy a
-    locked-out one five more guesses. A server without a terminal asks too:
-    what these do holds for the whole machine.
+def _action_unlock_required(
+    request: Request,
+    x_eyeball_terminal_unlock: str | None = Header(default=None),
+) -> str | None:
+    """The gate on everything a remote owner needs the password for outside
+    the terminal itself, as a dependency: Connect phone, Allow, Rotate,
+    services, env files and the repo manager's actions.
 
-    Returns the unlock token the caller proved, None when no lock applies.
+    A lost phone holding only the owner token must not run a service's
+    commands, read its env (often secrets) or let another device in. A
+    locked-out device is refused whatever token it holds: pairing a fresh
+    device would otherwise buy it five more guesses. A server without a
+    terminal asks too: what these do holds for the whole machine. Loopback
+    is untouched.
+
+    Returns the proven token for `_touch_unlock`, None when no lock applies.
     """
     lock = request.app.state.terminal_lock
     if lock is None or not remoteauth.is_remote(request.scope):
         return None
     if lock.ledger.is_locked_out(_unlock_key(lock, request.scope)):
         raise TerminalLocked("locked_out")
-    return _unlock_required(request, unlock)
-
-
-def _services_unlock_required(
-    request: Request,
-    x_eyeball_terminal_unlock: str | None = Header(default=None),
-) -> str | None:
-    """The gate on services start/stop and the env file, as a dependency.
-
-    A lost phone holding only the owner token must not run a service's
-    commands or read its env (often secrets) without the terminal
-    password, so these follow the device actions' rule exactly: remote
-    callers need a current unlock and a locked-out device is refused
-    whatever it holds. Loopback is untouched. Returns the proven token for `_touch_unlock`.
-    """
-    return _device_action_unlock_required(request, x_eyeball_terminal_unlock)
+    return _unlock_required(request, x_eyeball_terminal_unlock)
 
 
 def _touch_unlock(request: Request, unlock: str | None) -> None:
@@ -173,6 +167,60 @@ def _owner_only(request: Request, what: str) -> None:
         raise PermissionDenied(f"{what} is for the owner only")
 
 
+def lock_state(request: Request) -> str:
+    """Whether this caller must type the terminal password for what the lock
+    guards, which is more than the terminal: "none", "required", or
+    "no_password" when the host has none to type."""
+    lock = request.app.state.terminal_lock
+    if (
+        lock is None
+        or not remoteauth.is_remote(request.scope)
+        or remoteauth.role_of(request.scope) in remoteauth.RESTRICTED
+    ):
+        return "none"
+    return "required" if lock.password.is_set() else "no_password"
+
+
+def get_phone_link_all(request: Request, host: str | None = None):
+    """One link pairing every eyeball server on this host.
+
+    Host only: the answer carries every sibling's owner token, so no
+    remote caller gets it, owner or not. Sync, so the loopback fetches
+    to the siblings run in the threadpool.
+    """
+    if remoteauth.is_remote(request.scope):
+        raise PermissionDenied("pair-all is only available on this machine")
+    result = pairall.collect(hostservers.live(), pairall.loopback_fetch, host or None)
+    if result["host"] is not None:
+        result["link"] = pairall.link(result)
+    return result
+
+
+def _keep_current(app: FastAPI, devices, lock: termlock.TerminalLock | None) -> None:
+    """While `app` runs, end idle unlocks and follow what other processes
+    change about the devices they share."""
+    inner = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(built):
+        async with inner(built) as state:
+            # A gate shared with other processes has a `watch`; one repo's own
+            # does not.
+            watch = getattr(devices, "watch", None)
+            jobs = [asyncio.create_task(watch())] if watch is not None else []
+            if lock is not None:
+                jobs.append(asyncio.create_task(_sweep_unlocks(lock)))
+            yield state
+            for job in jobs:
+                job.cancel()
+                try:
+                    await job
+                except asyncio.CancelledError:
+                    pass
+
+    app.router.lifespan_context = lifespan
+
+
 def _record_ids(row: dict) -> list[str]:
     """The ids of every device record a list entry stands for."""
     return row.get("ids") or [row["id"]]
@@ -186,13 +234,22 @@ def install_access_routes(
     lock: termlock.TerminalLock | None,
     on_lockout: Callable[[], None],
 ) -> None:
-    """Add the device, token and unlock routes to `app`.
+    """Add the device, token and unlock routes to `app`, and what they rely on:
+    `app.state.terminal_lock`, which every gate here reads, a forgotten
+    device's unlocks ending with it, and the jobs of `_keep_current`.
 
-    `devices` is a device gate, or None for no remote access. `lock` is the
-    app's `app.state.terminal_lock`; None leaves the unlock routes out.
-    `on_lockout` is called when a wrong password locks a device out. The app
-    itself answers the other `errors` exceptions these routes raise.
+    `devices` is a device gate, or None for no remote access. `lock` is None
+    for a server only this machine reaches, which leaves the unlock routes
+    out. `on_lockout` is called when a wrong password locks a device out. The
+    app itself answers the other `errors` exceptions these routes raise.
     """
+    app.state.terminal_lock = lock
+    if devices is not None and lock is not None:
+        # Forget, and Rotate's forget_kind.
+        devices.set_on_forget(
+            lambda device_id: lock.book.revoke_device(lock.key(device_id))
+        )
+    _keep_current(app, devices, lock)
 
     @app.exception_handler(TerminalLocked)
     async def _terminal_locked(_: Request, exc: TerminalLocked):
@@ -222,15 +279,11 @@ def install_access_routes(
             },
         }
 
-    @app.post("/api/devices/{device_id}/allow", dependencies=[Depends(_from_the_dashboard)])
-    def allow_device(
-        device_id: str,
-        body: AllowDeviceBody,
-        request: Request,
-        x_eyeball_terminal_unlock: str | None = Header(default=None),
-    ):
+    locked = [Depends(_from_the_dashboard), Depends(_action_unlock_required)]
+
+    @app.post("/api/devices/{device_id}/allow", dependencies=locked)
+    def allow_device(device_id: str, body: AllowDeviceBody, request: Request):
         _owner_only(request, "the device list")
-        _device_action_unlock_required(request, x_eyeball_terminal_unlock)
         gate = _gate()
         try:
             return gate.allow(device_id, body.name)
@@ -257,13 +310,9 @@ def install_access_routes(
     @app.post(
         "/api/devices/{device_id}/clear-lockout",
         status_code=204,
-        dependencies=[Depends(_from_the_dashboard)],
+        dependencies=locked,
     )
-    def clear_lockout(
-        device_id: str,
-        request: Request,
-        x_eyeball_terminal_unlock: str | None = Header(default=None),
-    ):
+    def clear_lockout(device_id: str, request: Request):
         """Let a locked-out device try passwords again. From loopback, or
         from a *different* remote device that is unlocked right now: a
         locked-out device can never clear itself. Acts on every record of
@@ -277,9 +326,6 @@ def install_access_routes(
             entries = map(_record_ids, devices.list())
             ids = next((entry for entry in entries if device_id in entry), ids)
         if remoteauth.is_remote(request.scope):
-            # Like the other device actions: a locked-out caller is refused
-            # whatever token it holds, before the unlock check.
-            _device_action_unlock_required(request, x_eyeball_terminal_unlock)
             caller = remoteauth.device_of(request.scope)
             if caller is None or caller["id"] in ids:
                 raise PermissionDenied("a device cannot clear its own lockout")
@@ -287,14 +333,9 @@ def install_access_routes(
             lock.ledger.clear(lock.key(i))
         return Response(status_code=204)
 
-    @app.post("/api/tokens/{kind}/rotate", dependencies=[Depends(_from_the_dashboard)])
-    def rotate_token(
-        kind: str,
-        request: Request,
-        x_eyeball_terminal_unlock: str | None = Header(default=None),
-    ):
+    @app.post("/api/tokens/{kind}/rotate", dependencies=locked)
+    def rotate_token(kind: str, request: Request):
         _owner_only(request, "token rotation")
-        _device_action_unlock_required(request, x_eyeball_terminal_unlock)
         if kind not in (remoteauth.OWNER, remoteauth.TESTER, remoteauth.PROBE):
             raise ValidationError(f"unknown token kind {kind!r}")
         if keyring is None or not keyring.enabled(kind):

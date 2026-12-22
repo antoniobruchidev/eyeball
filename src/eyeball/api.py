@@ -38,7 +38,6 @@ from . import (
     files as files_mod,
     hostservers,
     manifest as manifest_mod,
-    pairall,
     push as push_mod,
     remoteauth,
     room as room_mod,
@@ -53,11 +52,9 @@ from . import (
 from .access import (
     DASHBOARD_HEADER,  # noqa: F401 - imported from here by pairall and the tests
     UNLOCK_HEADER,  # noqa: F401 - likewise
-    _device_action_unlock_required,
+    _action_unlock_required,
     _from_the_dashboard,
     _owner_only,
-    _services_unlock_required,
-    _sweep_unlocks,
     _touch_unlock,
     _unlock_key,
     _unlock_required,
@@ -650,6 +647,35 @@ def _commit_paths(checkout: Path, sha: str | None) -> list[str]:
     return [p.decode("utf-8", "replace") for p in out.split(b"\0") if p]
 
 
+def _guard_names(bind_host: str | None, allowed_hosts) -> frozenset[str]:
+    """The names a server answers to: loopback's, the bound host's and those
+    given with `--allowed-host`, all without a port. The caller has refused
+    wildcards and empty names among the last."""
+    names = {_host_name(h) for h in (bind_host or "", *(allowed_hosts or ()))}
+    return LOOPBACK_HOST_NAMES | (names - {""})
+
+
+def _answer_errors(app: FastAPI, invalid: int = 400) -> None:
+    """Turn the `errors` exceptions into answers; `invalid` is the status of
+    a ValidationError."""
+
+    def answer(status: int):
+        async def handler(_: Request, exc: Exception):
+            detail = exc.args[0] if exc.args else str(exc)
+            return JSONResponse(status_code=status, content={"detail": detail})
+
+        return handler
+
+    for kind, status in (
+        (NotFound, 404),
+        (ValidationError, invalid),
+        (TransitionError, 400),
+        (PermissionDenied, 403),
+        (Conflict, 409),
+    ):
+        app.add_exception_handler(kind, answer(status))
+
+
 def create_app(
     eyeball_dir: Path,
     supervisor=None,
@@ -763,24 +789,9 @@ def create_app(
                 or logger.error("the handoff wake-up loop failed", exc_info=t.exception())
             )
         autostarting = asyncio.create_task(_autostart()) if autostart else None
-        # A gate shared with other processes keeps up with their changes.
-        watch = getattr(devices, "watch", None)
-        devices_watch = asyncio.create_task(watch()) if watch is not None else None
-        unlock_lock = getattr(built.state, "terminal_lock", None)
-        unlock_sweep = (
-            asyncio.create_task(_sweep_unlocks(unlock_lock)) if unlock_lock is not None else None
-        )
         yield
         if autostarting is not None and not autostarting.done():
             autostarting.cancel()
-        for task in (devices_watch, unlock_sweep):
-            if task is None:
-                continue
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
         sends_watch.cancel()
         try:
             await sends_watch
@@ -820,16 +831,7 @@ def create_app(
         # Added first, so it ends up innermost and its refusals still exit
         # through _NosniffMiddleware. See RemoteAuthMiddleware below for
         # the same reasoning at length.
-        guard_allowed = (
-            LOOPBACK_HOST_NAMES
-            | ({_host_name(bind_host or "")} - {""})
-            # Same normalisation as `bind_host` above, run through the
-            # same helper — a name here matches with or without a port
-            # suffix for the same reason the bound host already does.
-            # Validated at the CLI layer (`cmd_serve`): no wildcards, no
-            # empty strings reach here.
-            | {_host_name(h) for h in (allowed_hosts or ())}
-        )
+        guard_allowed = _guard_names(bind_host, allowed_hosts)
         app.add_middleware(_HostGuardMiddleware, allowed=guard_allowed)
     if keyring is None and remote_token is not None:
         keyring = remoteauth.Keyring(
@@ -891,7 +893,6 @@ def create_app(
         terminal_lock = termlock.TerminalLock.default(
             machine.id if machine is not None else config.server_id(eyeball_dir)
         )
-    app.state.terminal_lock = terminal_lock
     # Voice types into a terminal session, so it exists only alongside one.
     # `voice` is `serve --voice`; the client is absent when transcribe is not
     # set up (or its settings are invalid), and the route then says so.
@@ -921,12 +922,6 @@ def create_app(
                 buzz("device")
 
         devices.set_on_waiting(device_waiting)
-    if devices is not None and app.state.terminal_lock is not None:
-        forget_lock = app.state.terminal_lock
-        # A forgotten device's unlocks end with it (Forget, and Rotate's forget_kind).
-        devices.set_on_forget(
-            lambda device_id: forget_lock.book.revoke_device(forget_lock.key(device_id))
-        )
     app.state.devices = devices
 
     def is_restricted(request: Request) -> bool:
@@ -963,26 +958,7 @@ def create_app(
             conn.close()
         return _tester_screener_batch(batch, hidden)
 
-    @app.exception_handler(NotFound)
-    async def _not_found(_: Request, exc: NotFound):
-        return JSONResponse(status_code=404, content={"detail": str(exc)})
-
-    @app.exception_handler(ValidationError)
-    async def _invalid(_: Request, exc: ValidationError):
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
-
-    @app.exception_handler(TransitionError)
-    async def _transition(_: Request, exc: TransitionError):
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
-
-    @app.exception_handler(PermissionDenied)
-    async def _denied(_: Request, exc: PermissionDenied):
-        return JSONResponse(status_code=403, content={"detail": str(exc)})
-
-    @app.exception_handler(Conflict)
-    async def _conflict(_: Request, exc: Conflict):
-        detail = exc.args[0] if exc.args else str(exc)
-        return JSONResponse(status_code=409, content={"detail": detail})
+    _answer_errors(app)
 
     @app.get("/api/tasks")
     def list_tasks(
@@ -1146,15 +1122,7 @@ def create_app(
         # Response-only, like `role`: identity and label for the phone.
         values["server_id"] = config.server_id(eyeball_dir)
         values["project"] = config.project_name(eyeball_dir)
-        # Response-only: whether this caller must type the terminal password
-        # for what the lock guards, which is more than the terminal.
-        lock = app.state.terminal_lock
-        if lock is None or not remoteauth.is_remote(request.scope) or is_restricted(request):
-            values["terminal_lock"] = "none"
-        elif not lock.password.is_set():
-            values["terminal_lock"] = "no_password"
-        else:
-            values["terminal_lock"] = "required"
+        values["terminal_lock"] = access.lock_state(request)  # response-only
         if not is_restricted(request):
             # Read each time: a manager comes and goes without this server.
             # A remote caller is not offered one that listens on loopback only.
@@ -1170,20 +1138,9 @@ def create_app(
             values["voice"] = False
         return values
 
-    @app.get("/api/phone-link/all", dependencies=[Depends(_from_the_dashboard)])
-    def get_phone_link_all(request: Request, host: str | None = None):
-        """One link pairing every eyeball server on this host.
-
-        Host only: the answer carries every sibling's owner token, so no
-        remote caller gets it, owner or not. Sync, so the loopback fetches
-        to the siblings run in the threadpool.
-        """
-        if remoteauth.is_remote(request.scope):
-            raise PermissionDenied("pair-all is only available on this machine")
-        result = pairall.collect(hostservers.live(), pairall.loopback_fetch, host or None)
-        if result["host"] is not None:
-            result["link"] = pairall.link(result)
-        return result
+    app.get("/api/phone-link/all", dependencies=[Depends(_from_the_dashboard)])(
+        access.get_phone_link_all
+    )
 
     @app.get("/api/phone-link")
     def get_phone_link(
@@ -1197,7 +1154,7 @@ def create_app(
         """
         if remoteauth.role_of(request.scope) != remoteauth.OWNER:
             raise PermissionDenied("the phone link is for the owner only")
-        _device_action_unlock_required(request, x_eyeball_terminal_unlock)
+        _action_unlock_required(request, x_eyeball_terminal_unlock)
         if keyring is None:
             return JSONResponse(
                 {
@@ -1397,7 +1354,7 @@ def create_app(
             buzz("lockout")
 
     access.install_access_routes(
-        app, keyring=keyring, devices=devices, lock=app.state.terminal_lock,
+        app, keyring=keyring, devices=devices, lock=terminal_lock,
         on_lockout=lockout_buzz,
     )
 
@@ -1556,7 +1513,7 @@ def create_app(
     async def start_service(
         request: Request,
         name: str,
-        unlock: str | None = Depends(_services_unlock_required),
+        unlock: str | None = Depends(_action_unlock_required),
     ):
         """Launch a service's start sequence and return at once.
 
@@ -1582,7 +1539,7 @@ def create_app(
     async def stop_service(
         request: Request,
         name: str,
-        unlock: str | None = Depends(_services_unlock_required),
+        unlock: str | None = Depends(_action_unlock_required),
     ):
         """Stop a service: run its declared stop steps, then escalate.
 
@@ -1698,7 +1655,7 @@ def create_app(
     def read_env(
         request: Request,
         name: str,
-        unlock: str | None = Depends(_services_unlock_required),
+        unlock: str | None = Depends(_action_unlock_required),
     ):
         """The service's env file, listed.
 
@@ -1742,7 +1699,7 @@ def create_app(
         request: Request,
         name: str,
         body: EnvWriteBody,
-        unlock: str | None = Depends(_services_unlock_required),
+        unlock: str | None = Depends(_action_unlock_required),
     ):
         """Set one key.
 
@@ -1774,7 +1731,7 @@ def create_app(
         name: str,
         key: str,
         revision: str,
-        unlock: str | None = Depends(_services_unlock_required),
+        unlock: str | None = Depends(_action_unlock_required),
     ):
         """Remove one key. The path still comes from disk, not from the caller."""
         path = _env_file(name)
@@ -2674,21 +2631,27 @@ class _HttpOnly:
         await self.app(scope, receive, send)
 
 
-def _mount_static(app: FastAPI) -> None:
-    """Serve the built dashboard if it exists. Absent during backend-only dev."""
+def _mount_static(app: FastAPI, page: str = "index.html") -> None:
+    """Serve the built web files, with `page` at `/`, if they exist. Absent
+    during backend-only dev."""
     from fastapi.staticfiles import StaticFiles
 
     static_dir = Path(__file__).parent / "static"
-    if not (static_dir / "index.html").exists():
+    if not (static_dir / page).exists():
         # Without this the server starts, prints its URL, and 404s at / with
         # no clue why — the symptom of a wheel built before the dashboard.
         logger.warning(
             "no built dashboard at %s: the API works but / will 404. "
             "Build it with `npm run build` in web/, or reinstall a wheel "
             "built with the dashboard included.",
-            static_dir,
+            static_dir / page,
         )
         return
+    if page != "index.html":  # what StaticFiles itself answers `/` with
+        app.add_api_route(
+            "/", lambda: FileResponse(static_dir / page),
+            methods=["GET", "HEAD"], include_in_schema=False,
+        )
     app.mount(
         "/",
         _HttpOnly(StaticFiles(directory=str(static_dir), html=True)),
