@@ -137,6 +137,7 @@ def test_serve_reports_a_real_port_conflict(tmp_path, monkeypatch, capsys):
     """
     d = tmp_path / ".eyeball"
     d.mkdir()
+    (d / "config.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
 
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -320,6 +321,7 @@ def test_a_failing_adopt_at_exit_does_not_crash_or_change_the_return_code(
 
     d = tmp_path / ".eyeball"
     d.mkdir()
+    (d / "config.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
 
     real_create_app = api_mod.create_app
@@ -689,6 +691,7 @@ def test_sharing_pins_the_configured_ports(tmp_path, monkeypatch, flags, pinned)
     """A tester's ACL names one port pair: with --tester or --probe on, a
     busy configured pair must fail rather than wander to a spare one."""
     (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball" / "config.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
     seen = {}
 
@@ -776,6 +779,7 @@ def test_cmd_mcp_screener_dispatches_to_the_scoped_report_server(
 
     d = tmp_path / ".eyeball"
     d.mkdir()
+    (d / "config.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
 
     captured = {}
@@ -811,6 +815,7 @@ def test_cmd_mcp_without_screener_still_uses_the_plain_server(
 
     d = tmp_path / ".eyeball"
     d.mkdir()
+    (d / "config.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
 
     captured = {}
@@ -1144,6 +1149,7 @@ def test_tester_token_equal_to_the_remote_token_is_refused(tmp_path):
 def test_serve_exits_1_when_tester_token_equals_remote_token(tmp_path, monkeypatch, capsys):
     d = tmp_path / ".eyeball"
     d.mkdir()
+    (d / "config.json").write_text("{}")
     owner = cli._remote_token_for("0.0.0.0", d)
     (d / "tester_token").write_text(owner + "\n")
     monkeypatch.chdir(tmp_path)
@@ -1229,6 +1235,7 @@ def test_serve_probe_on_loopback_exits_1_and_writes_nothing(tmp_path, monkeypatc
 def test_serve_exits_1_when_probe_token_equals_remote_token(tmp_path, monkeypatch, capsys):
     d = tmp_path / ".eyeball"
     d.mkdir()
+    (d / "config.json").write_text("{}")
     owner = cli._remote_token_for("0.0.0.0", d)
     (d / "probe_token").write_text(owner + "\n")
     monkeypatch.chdir(tmp_path)

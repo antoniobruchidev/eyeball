@@ -52,6 +52,7 @@ def test_serve_warning_says_whether_password_is_set(tmp_path, monkeypatch, capsy
     if is_set:
         _password_file().set("longenough")
     (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball" / "config.json").write_text("{}")
     monkeypatch.chdir(tmp_path)
     # Hold the port so serve prints its banner and then fails to bind.
     blocker = socket.socket()

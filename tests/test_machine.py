@@ -1,0 +1,197 @@
+"""Machine-wide state shared by every eyeball process (eyeball.machine)."""
+
+import hashlib
+import sqlite3
+import stat
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from eyeball import config, store
+from eyeball.machine import Machine
+from eyeball.termlock import PER_DEVICE_LIMIT, TerminalLock
+
+
+def _add_device(conn, device_id, name, kind, state):
+    conn.execute(
+        "INSERT INTO devices (id, name, kind, state, secret_hash, user_agent,"
+        " first_ip, last_ip, created_at, last_seen) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (device_id, name, kind, state, hashlib.sha256(device_id.encode()).hexdigest(),
+         "UA " + name, "10.0.0.5", "10.0.0.6", "2026-01-01T00:00:00+00:00",
+         "2026-01-02T00:00:00+00:00"),
+    )
+
+
+def _make_repo(root):
+    d = root / ".eyeball"
+    d.mkdir(parents=True)
+    store.init_db(config.db_path(d))
+    conn = store.connect(config.db_path(d))
+    _add_device(conn, "aaa", "Phone", "owner", "allowed")
+    _add_device(conn, "bbb", "Old laptop", "owner", "denied")
+    _add_device(conn, "ccc", "Tester tablet", "tester", "allowed")
+    conn.commit()
+    conn.close()
+    return d
+
+
+@pytest.fixture
+def repo_with_devices(tmp_path):
+    return _make_repo(tmp_path / "repo")
+
+
+def rows(path):
+    conn = store.connect(path)
+    try:
+        return [dict(r) for r in conn.execute("SELECT * FROM devices ORDER BY id")]
+    finally:
+        conn.close()
+
+
+def states(m):
+    return {r["name"]: r["state"] for r in rows(m.db)}
+
+
+def _mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_two_instances_share_one_token_and_id():
+    a, b = Machine(), Machine()
+    assert a.token() == b.token() and a.id == b.id
+    assert _mode(a.dir / "remote_token") == 0o600
+    assert _mode(a.dir / "machine_id") == 0o600
+    assert _mode(a.db) == 0o600
+
+
+def test_the_directory_is_private_even_if_it_already_existed(tmp_path):
+    d = tmp_path / "shared"
+    d.mkdir(mode=0o755)
+    Machine(d).token()
+    assert _mode(d) == 0o700
+    assert not list(d.glob("*.tmp"))
+
+
+def test_parallel_first_use_agrees_on_one_token():
+    with ThreadPoolExecutor(16) as pool:
+        assert len(set(pool.map(lambda _: Machine().token(), range(16)))) == 1
+
+
+def test_parallel_first_use_agrees_on_one_id():
+    with ThreadPoolExecutor(16) as pool:
+        assert len(set(pool.map(lambda _: Machine().id, range(16)))) == 1
+
+
+@pytest.mark.parametrize("name", ["remote_token", "machine_id"])
+def test_an_emptied_file_is_replaced_not_accepted(name):
+    a = Machine()
+    a.token()
+    (a.dir / name).write_text("")
+    b = Machine()
+    assert b.token() and b.id
+    assert (b.dir / name).read_text().strip()
+
+
+def test_rotation_is_seen_by_the_other_instance():
+    a, b = Machine(), Machine()
+    old = b.token()
+    before = b.changes()
+    assert b.legacy_allowed()
+    new = a.rotate_token()
+    assert new != old and b.token() == new
+    assert b.changes() > before and not b.legacy_allowed()
+    assert _mode(a.dir / "remote_token") == 0o600
+
+
+def test_bump_counts_and_leaves_legacy_tokens_alone():
+    a, b = Machine(), Machine()
+    a.bump()
+    a.bump(owner_changed=True)
+    assert b.changes() == 2 and b.legacy_allowed()
+
+
+def test_import_copies_owner_rows_once(repo_with_devices):
+    m = Machine()
+    assert m.import_repo(repo_with_devices) == 2
+    assert m.import_repo(repo_with_devices) == 0
+    assert states(m) == {"Phone": "allowed", "Old laptop": "denied"}
+    source = rows(config.db_path(repo_with_devices))
+    assert rows(m.db) == [r for r in source if r["kind"] == "owner"]
+    assert len(source) == 3   # the repo keeps its rows
+
+
+def test_a_removed_device_is_not_brought_back_by_a_second_import(repo_with_devices):
+    m = Machine()
+    m.import_repo(repo_with_devices)
+    conn = store.connect(m.db)
+    conn.execute("DELETE FROM devices")
+    conn.commit()
+    conn.close()
+    assert Machine().import_repo(repo_with_devices) == 0
+    assert states(m) == {}
+
+
+def test_parallel_imports_copy_once(repo_with_devices):
+    Machine()
+    with ThreadPoolExecutor(8) as pool:
+        copied = list(pool.map(lambda _: Machine().import_repo(repo_with_devices), range(8)))
+    assert sorted(copied) == [0] * 7 + [2]
+
+
+def test_import_after_an_owner_change_arrives_pending(repo_with_devices):
+    m = Machine()
+    m.bump(owner_changed=True)
+    m.import_repo(repo_with_devices)
+    assert states(m) == {"Phone": "pending", "Old laptop": "denied"}
+
+
+def test_import_after_a_rotation_arrives_pending(repo_with_devices):
+    m = Machine()
+    m.rotate_token()
+    m.import_repo(repo_with_devices)
+    assert states(m) == {"Phone": "pending", "Old laptop": "denied"}
+
+
+def test_an_import_that_copies_rows_bumps_the_counter(repo_with_devices):
+    m = Machine()
+    m.import_repo(repo_with_devices)
+    assert m.changes() == 1
+
+
+def test_import_carries_a_lockout(repo_with_devices):
+    m = Machine()
+    old = TerminalLock(m.dir, config.server_id(repo_with_devices))
+    for _ in range(PER_DEVICE_LIMIT):
+        old.ledger.record_failure(old.key("aaa"))
+    m.import_repo(repo_with_devices)
+    new = TerminalLock(m.dir, m.id)
+    assert new.ledger.is_locked_out(new.key("aaa"))
+    assert not new.ledger.is_locked_out(new.key("bbb"))
+
+
+def test_import_never_lowers_a_machine_count(repo_with_devices):
+    m = Machine()
+    lock = TerminalLock(m.dir, m.id)
+    for _ in range(PER_DEVICE_LIMIT):
+        lock.ledger.record_failure(lock.key("aaa"))
+    old = TerminalLock(m.dir, config.server_id(repo_with_devices))
+    old.ledger.record_failure(old.key("aaa"))
+    m.import_repo(repo_with_devices)
+    assert lock.ledger.is_locked_out(lock.key("aaa"))
+
+
+def test_a_missing_database_imports_nothing_and_is_tried_again(tmp_path):
+    m = Machine()
+    d = tmp_path / "late" / ".eyeball"
+    d.mkdir(parents=True)
+    assert m.import_repo(d) == 0
+    assert not config.db_path(d).exists()
+    d.rmdir()
+    assert m.import_repo(_make_repo(tmp_path / "late")) == 2
+
+
+def test_a_database_without_a_devices_table_imports_nothing(tmp_path):
+    d = tmp_path / "old" / ".eyeball"
+    d.mkdir(parents=True)
+    sqlite3.connect(config.db_path(d)).close()
+    assert Machine().import_repo(d) == 0

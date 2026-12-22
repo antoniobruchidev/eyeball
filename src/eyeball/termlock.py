@@ -217,6 +217,16 @@ class FailureLedger:
     def clear(self, key: str) -> None:
         self._mutate(lambda data: data["counts"].pop(key, None))
 
+    def carry(self, source: str, target: str) -> None:
+        """Give `target` the failure count of `source`, never lowering it."""
+
+        def apply(data: dict) -> None:
+            count = max(data["counts"].get(source, 0), data["counts"].get(target, 0))
+            if count:
+                data["counts"][target] = count
+
+        self._mutate(apply)
+
     def is_locked_out(self, key: str) -> bool:
         data = self._read()
         return data is None or data["counts"].get(key, 0) >= PER_DEVICE_LIMIT

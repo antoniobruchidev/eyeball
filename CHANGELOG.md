@@ -19,6 +19,8 @@ own store version numbers; each release says which app versions it pairs with.
 
 - Switching back to a Claude tab no longer replaces what you just copied in
   another shell with an old selection from Claude.
+- A stray `.eyeball` folder in your home directory no longer makes every folder
+  under it look like an Eyeball repo.
 
 ## [0.1.0] - 2026-12-06
 

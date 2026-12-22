@@ -8,6 +8,7 @@ from eyeball.errors import NotFound, ValidationError
 
 def test_find_dir_walks_up(tmp_path):
     (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball" / "config.json").write_text("{}")
     nested = tmp_path / "src" / "deep"
     nested.mkdir(parents=True)
     assert config.find_dir(nested) == tmp_path / ".eyeball"
@@ -15,6 +16,26 @@ def test_find_dir_walks_up(tmp_path):
 
 def test_find_dir_returns_none_when_absent(tmp_path):
     assert config.find_dir(tmp_path) is None
+
+
+def test_find_dir_ignores_a_folder_that_is_not_a_repo(tmp_path):
+    (tmp_path / ".eyeball" / "commands").mkdir(parents=True)
+    (tmp_path / "proj").mkdir()
+    assert config.find_dir(tmp_path / "proj") is None
+
+
+def test_find_dir_walks_past_a_folder_it_rejects(tmp_path):
+    (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball" / "db.sqlite").touch()
+    (tmp_path / "proj" / ".eyeball").mkdir(parents=True)
+    assert config.find_dir(tmp_path / "proj") == tmp_path / ".eyeball"
+
+
+@pytest.mark.parametrize("marker", ["config.json", "db.sqlite"])
+def test_find_dir_accepts_either_marker(tmp_path, marker):
+    (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball" / marker).touch()
+    assert config.find_dir(tmp_path) == tmp_path / ".eyeball"
 
 
 def test_require_dir_error_names_the_fix(tmp_path):

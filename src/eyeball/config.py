@@ -35,10 +35,13 @@ SERVER_KEYS = ("voice", "tls_cert", "tls_key")
 
 
 def find_dir(start: Path) -> Path | None:
+    """The nearest `.eyeball/` at or above `start` that belongs to a repo."""
     current = Path(start).resolve()
     for candidate in [current, *current.parents]:
         found = candidate / DIRNAME
-        if found.is_dir():
+        # A folder holding neither file is somebody's leftover, not a repo:
+        # one in the home directory would otherwise claim everything below it.
+        if (found / "config.json").is_file() or (found / "db.sqlite").is_file():
             return found
     return None
 
