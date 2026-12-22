@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { hasToken, LockedError, subscribe, UnlockError } from '../lib/terminalLock'
 import { fetchAdoption } from './api'
+import type { Adoption } from './types'
 import { REFRESH_MS, usePolled } from './usePolled'
 
 const MOVING_MS = 1000
@@ -26,6 +27,12 @@ export function useAdoption(looking: boolean, onResult: () => Promise<unknown>) 
   const [accepted, setAccepted] = useState<ReadonlySet<string>>(new Set())
   const [forMachine, setForMachine] = useState<string | null>(null)
 
+  // A batch was accepted, and this is still the answer from before it.
+  const latest = useRef(value)
+  useEffect(() => { latest.current = value })
+  const [before, setBefore] = useState<Adoption | null>(null)
+  const markStarted = useCallback(() => setBefore(latest.current), [])
+
   // An unlock anywhere on the page opens this as well.
   useEffect(() => subscribe(() => { if (hasToken()) void refresh() }), [refresh])
   useEffect(() => { if (looking) void refresh() }, [looking, refresh])
@@ -40,7 +47,9 @@ export function useAdoption(looking: boolean, onResult: () => Promise<unknown>) 
   }, [refresh])
 
   return {
-    value, problem, locked, refresh, load, accepted, setAccepted, forMachine, setForMachine,
+    value, problem, locked, refresh, load, accepted, setAccepted, forMachine, setForMachine, markStarted,
+    /** By the last that is known. */
+    moving: value !== null && (value.busy || value === before),
     /** Known to have nothing to show. */
     nothing: value !== null && !value.busy && value.units.length === 0 && value.units_error === null
       && value.problem === null && Object.keys(value.results).length === 0,

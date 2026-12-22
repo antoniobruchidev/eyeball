@@ -134,7 +134,9 @@ class AdoptBody(BaseModel):
 
     units: list[str] = Field(min_length=1)
     accepted_drops: dict[str, list[str]] = {}
-    confirm: bool = False
+    # How many open sessions of each unit the owner agreed to end; None: they
+    # were told that nobody knows. One that is not named has none to end.
+    sessions: dict[str, int | None] = {}
     use_for_machine: bool = False
     common_network: SeenNetworkBody | None = None  # needed with use_for_machine
 
@@ -142,9 +144,10 @@ class AdoptBody(BaseModel):
 class _Unconfirmed(Exception):
     """Stopping would end this many terminal sessions; None: nobody knows."""
 
-    def __init__(self, sessions: int | None):
+    def __init__(self, sessions: int | None, units: dict[str, int | None] | None = None):
         super().__init__(sessions)
         self.sessions = sessions
+        self.units = units  # the same for each of the services to move
 
 
 # -- what a repo's own server says -----------------------------------------
@@ -517,10 +520,20 @@ class _Repos:
 # -- adoption ----------------------------------------------------------------
 
 
-def _result(moved: bool, message: str | None) -> dict:
+def _result(name: str, moved: bool, message: str | None) -> dict:
     """What became of one service; `message` says why it was not moved, or
-    what is left to do for one that was."""
-    return {"moved": moved, "message": message}
+    what is left to do for one that was. `at` tells it from an earlier one."""
+    return {"name": name, "moved": moved, "message": message, "at": time.time()}
+
+
+def _name(plan: adoption.Plan) -> str:
+    return plan.repo.slug or plan.unit
+
+
+def _agreed(sessions: int | None, unit: str, told: dict[str, int | None]) -> bool:
+    """Whether the owner agreed to end that many sessions of this unit."""
+    agreed = told.get(unit, 0)
+    return agreed is None or (sessions is not None and sessions <= agreed)
 
 
 class _Adoptions:
@@ -536,7 +549,8 @@ class _Adoptions:
         self._moved = 0  # counts the moves; a list made before the last one is old
         self._running: str | None = None
         self._waiting: list[str] = []  # the rest of the batch
-        self._results: dict[str, dict] = {}
+        self._batch: dict[str, str] = {}  # the names of all of it, by unit; empty between two
+        self._results: dict[str, dict] = {}  # by unit, until it is moved again
         self._problem: str | None = None
         self._ending = False
 
@@ -625,6 +639,7 @@ class _Adoptions:
             # Before "running", so that the next one is never in neither.
             "waiting": self._waiting,
             "running": self._running,
+            "batch": self._batch,
             "results": self._results,
             "problem": None if busy else self._left_over(),
         }
@@ -655,15 +670,20 @@ class _Adoptions:
                 raise Conflict(problem)
             rows = self._look()
             units = list(dict.fromkeys(body.units))
-            if not body.confirm:
-                sessions = _total(
-                    count for plan, count in rows if plan.unit in units and plan.blocked is None)
-                if sessions != 0:
-                    raise _Unconfirmed(sessions)
+            counts = {
+                plan.unit: count for plan, count in rows
+                if plan.unit in units and plan.blocked is None
+            }
+            if not all(_agreed(count, unit, body.sessions) for unit, count in counts.items()):
+                raise _Unconfirmed(_total(counts.values()), counts)
             if body.use_for_machine:
                 self._use_for_machine(
                     adoption.common_network([plan for plan, _ in rows]), body.common_network)
-            self._results, self._waiting = {}, units
+            names = {plan.unit: _name(plan) for plan, _ in rows}
+            self._batch = {unit: names.get(unit, unit) for unit in units}
+            self._waiting = units
+            self._results = {
+                unit: result for unit, result in self._results.items() if unit not in units}
             threading.Thread(
                 target=self._move_all, args=(units, body), daemon=True, name="eyeball-adopt",
             ).start()
@@ -692,6 +712,7 @@ class _Adoptions:
         ))
 
     def _move_all(self, units: list[str], body: AdoptBody) -> None:
+        earlier, names = self._results, self._batch
         results: dict[str, dict] = {}
         try:
             for at, unit in enumerate(units, start=1):
@@ -699,22 +720,24 @@ class _Adoptions:
                 self._waiting = units[at:]
                 notes: list[str] = []
                 why = self._move(unit, body, notes.append)
-                results[unit] = _result(why is None, why or "\n".join(notes) or None)
+                results[unit] = _result(
+                    names[unit], why is None, why or "\n".join(notes) or None)
                 self._moved += 1
-                self._results = dict(results)
+                self._results = {**earlier, **results}
                 if os.path.lexists(adoption.record_path()):
                     self._problem = results[unit]["message"]
                     for other in units[len(results):]:
                         results[other] = _result(
-                            False, f"not moved, because {unit} could not be put back")
+                            names[other], False,
+                            f"not moved, because {names[unit]} could not be put back")
                     break
             if body.use_for_machine and not any(one["moved"] for one in results.values()):
                 for one in results.values():
                     one["message"] += (
                         "\nThe machine's address settings were changed as you asked, and stay so.")
-            self._results = results
+            self._results = {**earlier, **results}
         finally:
-            self._running, self._waiting = None, []
+            self._running, self._waiting, self._batch = None, [], {}
             self._busy.release()
 
     def _move(
@@ -726,8 +749,12 @@ class _Adoptions:
             plan = adoption.plan(unit, self._run, repos.book.read())
             if plan.blocked is not None:
                 return plan.blocked
-            if not body.confirm and repos.sessions_of(plan) != 0:
-                return "terminal sessions were opened there meanwhile, and would end; confirm it"
+            sessions = repos.sessions_of(plan)
+            if not _agreed(sessions, unit, body.sessions):
+                why = (
+                    "whether terminal sessions are open there cannot be told any more"
+                    if sessions is None else "a terminal session was opened there meanwhile")
+                return f"{why}; adopt it again to go on"
             with repos.locked(plan.repo.slug):
                 return adoption.adopt(
                     plan, set(body.accepted_drops.get(unit, ())), book=repos.book,
@@ -756,7 +783,7 @@ class _Adoptions:
         def undo() -> None:
             repos = self._repos
             notes: list[str] = []
-            self._running = move.unit
+            self._running, self._batch = move.unit, {move.unit: move.slug}
             try:
                 with repos.locked(move.slug):
                     locked.set()
@@ -767,16 +794,17 @@ class _Adoptions:
                     logger.warning("%s", self._problem)
                 elif not any(repo.slug == move.slug for repo in repos.book.read().repos):
                     self._results = {move.unit: _result(
-                        False, "The move was cut short and has been undone. "
+                        move.slug, False, "The move was cut short and has been undone. "
                         "The old service is as before.")}
                 else:
-                    self._results = {move.unit: _result(True, "\n".join(notes) or None)}
+                    self._results = {
+                        move.unit: _result(move.slug, True, "\n".join(notes) or None)}
             except Exception as exc:
                 self._problem = adoption.in_words(exc)
                 logger.warning("a move could not be undone: %s", self._problem)
             finally:
                 self._moved += 1
-                self._running = None
+                self._running, self._batch = None, {}
                 self._busy.release()
                 locked.set()
 
@@ -1013,6 +1041,7 @@ def create_manager_app(
         return JSONResponse(status_code=409, content={
             "detail": "open terminal sessions would end; confirm to go on",
             "sessions": exc.sessions,
+            **({} if exc.units is None else {"units": exc.units}),
         })
 
     def acting(request: Request, unlock: str | None = Depends(_action_unlock_required)):

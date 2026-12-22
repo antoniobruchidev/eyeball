@@ -34,9 +34,12 @@ export class NoDevicesError extends Error {}
  * them. Sending the same again with `confirm` goes ahead. */
 export class SessionsError extends Error {
   readonly sessions: number | null
-  constructor(sessions: number | null) {
+  /** The same for each service, where several were to be stopped. */
+  readonly units: Record<string, number | null>
+  constructor(sessions: number | null, units: Record<string, number | null> = {}) {
     super('open terminal sessions would end')
     this.sessions = sessions
+    this.units = units
   }
 }
 
@@ -77,7 +80,10 @@ async function send(url: string, init: RequestInit = {}): Promise<Response> {
   if (response.ok) return response
   const body = await response.clone().json().catch(() => ({})) as Record<string, unknown>
   if (response.status === 409 && 'sessions' in body) {
-    throw new SessionsError(typeof body.sessions === 'number' ? body.sessions : null)
+    throw new SessionsError(
+      typeof body.sessions === 'number' ? body.sessions : null,
+      body.units as Record<string, number | null> | undefined,
+    )
   }
   if (body.no_password === true) throw new UnlockError('no_password', String(body.detail))
   if (typeof body.detail === 'string' && Object.hasOwn(REFUSED, body.detail)) {

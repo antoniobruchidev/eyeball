@@ -3,11 +3,13 @@ import { useSettled } from '../lib/useSettled'
 
 /** A question to answer before something ends. The focus goes to the
  * question, never to its answer. */
-export function Confirm({ title, yes, yesLabel, onYes, onNo, children }: {
+export function Confirm({ title, yes, yesLabel, disabled, onYes, onNo, children }: {
   title: string
   yes: string
   /** The name of the button, where `yes` alone does not say enough. */
   yesLabel?: string
+  /** While the question is not complete. */
+  disabled?: boolean
   onYes: () => void
   onNo: () => void
   children: ReactNode
@@ -23,7 +25,7 @@ export function Confirm({ title, yes, yesLabel, onYes, onNo, children }: {
     <div className="repo-panel" role="group" aria-label={title} tabIndex={-1} ref={panel}>
       {children}
       <div className="repo-panel-row">
-        <button type="button" className="button button--fail"
+        <button type="button" className="button button--fail" disabled={disabled}
           onClick={() => { if (settled()) onYes() }}
           // Enter held down is a click for every repeat.
           onKeyDown={event => { if (event.repeat) event.preventDefault() }}

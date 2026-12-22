@@ -844,8 +844,9 @@ button.tf-row:hover { background: var(--bg-rail); }
 /* Services the owner set up by hand, and their move to the manager. */
 .as-written { white-space: pre-line; overflow-wrap: anywhere; }
 .adopt-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.adopt-banner > p { flex: 1 1 200px; margin: 0; }
-.manager-problem > p { margin: 0; }
+.adopt-banner > [role="alert"] { flex-basis: 100%; margin: 0; }
+.adopt-says:not(:empty) { flex: 1 1 200px; }
+.adopt-says p { margin: 0; }
 .adopt { font-size: 14px; overflow-wrap: anywhere; }
 .adopt p { margin: 0 0 10px; }
 .adopt h3 { font-size: 14px; font-weight: 600; margin: 18px 0 8px; }
@@ -858,6 +859,9 @@ button.tf-row:hover { background: var(--bg-rail); }
 .adopt-notes li { margin: 0 0 8px; }
 .adopt-who { display: block; color: var(--muted); font-size: 13px; }
 .adopt-all { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0; }
+/* In sight below a long question; the dialog's own padding is under it. */
+.adopt .repo-panel > .repo-panel-row { position: sticky; bottom: -20px; margin: 0 -12px -10px; padding: 10px 12px;
+  background: var(--bg-rail); border-top: 1px solid var(--line); border-radius: 0 0 6px 6px; }
 .adopt .repo-panel ul { margin: 0 0 10px; padding-left: 18px; }
 .adopt-facts { margin: 6px 0 10px; font-size: 13px; }
 .adopt-facts > div { display: flex; gap: 10px; }

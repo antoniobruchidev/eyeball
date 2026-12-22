@@ -123,6 +123,16 @@ export interface OldService {
   sessions: number | null
 }
 
+export interface MoveResult {
+  /** The name of its repo, or the unit where that is not known. */
+  name: string
+  moved: boolean
+  /** Not moved: why. Moved: what is left to do. */
+  message: string | null
+  /** When, which tells it from an earlier result of the same unit. */
+  at: number
+}
+
 export interface Adoption {
   units: OldService[]
   /** Why there is no list of them. */
@@ -135,8 +145,10 @@ export interface Adoption {
   /** The unit that is being moved or put back, and those still to come. */
   running: string | null
   waiting: string[]
-  /** By unit. Not moved: the message says why. Moved: what is left to do. */
-  results: Record<string, { moved: boolean; message: string | null }>
+  /** The name of the repo of every unit in this batch; empty while not busy. */
+  batch: Record<string, string>
+  /** What became of each unit when it was last moved. */
+  results: Record<string, MoveResult>
   /** A move that could not be brought to an end. */
   problem: string | null
 }
@@ -144,7 +156,8 @@ export interface Adoption {
 export interface AdoptRequest {
   units: string[]
   accepted_drops: Record<string, string[]>
-  confirm: boolean
+  /** How many open sessions of each the owner agreed to end, as shown to them. */
+  sessions: Record<string, number | null>
   use_for_machine?: true
   common_network?: Network
 }

@@ -151,7 +151,8 @@ export function ManagerApp() {
           </p>
         )}
 
-        <AdoptionNotice adoption={adoption} onReview={reviewServices} onDismissed={() => heading.current?.focus()}
+        <AdoptionNotice adoption={adoption} reviewing={opened === 'services'} onReview={reviewServices}
+          onDismissed={() => heading.current?.focus()}
           restart={restarting === null && !machine?.restart_needed && restartButton} />
 
         {!list && problem === null && <p className="manager-empty">Loading…</p>}

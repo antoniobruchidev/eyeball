@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lock } from '../lib/terminalLock'
 import { ManagerApp } from './ManagerApp'
-import { aMachine, anAdoption, answer, aRepo, aService, later, serve } from './testSupport'
+import { aMachine, anAdoption, answer, aRepo, aResult, aService, later, serve } from './testSupport'
 import type { Adoption, Network, OldService } from './types'
 
 beforeEach(() => { vi.useFakeTimers(); localStorage.clear() })
@@ -15,6 +15,8 @@ const OPEN: Network = {
 }
 const CLOSED: Network = { host: '127.0.0.1', allowed_hosts: [], tls_cert: null, tls_key: null }
 
+/** The names of `eyeball@<name>.service`, by unit. */
+const batchOf = (units: string[]) => Object.fromEntries(units.map(unit => [unit, unit.slice(8, -8)]))
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 /** Long enough for a question to have been read. */
 const settle = () => pass(500)
@@ -42,8 +44,9 @@ async function open(first: Partial<Adoption>, routes: Parameters<typeof serve>[0
     'GET /api/adoption': () => answer(200, server.now),
     'GET /api/settings': () => answer(200, { network: CLOSED }),
     'POST /api/adoption': ({ body }) => {
-      const [running, ...waiting] = (body as { units: string[] }).units
-      server.now = { ...server.now, busy: true, running, waiting, results: {} }
+      const { units } = body as { units: string[] }
+      const [running, ...waiting] = units
+      server.now = { ...server.now, busy: true, running, waiting, batch: batchOf(units) }
       return answer(202, { ok: true })
     },
     ...routes,
@@ -169,7 +172,7 @@ describe('what is lost', () => {
     await settle()
     await click('Adopt')
     expect(sent()).toEqual([{
-      units: units.map(u => u.unit), confirm: false,
+      units: units.map(u => u.unit), sessions: Object.fromEntries(units.map(u => [u.unit, 0])),
       accepted_drops: Object.fromEntries(units.map(u => [u.unit, u.drops])),
     }])
   })
@@ -199,44 +202,54 @@ describe('the question', () => {
     expect(asks.textContent).toContain('my-app: 2 open terminal sessions')
     expect(asks.textContent).toContain('dashboard is gone for a moment and comes back on the same address')
     expect(asks.textContent).not.toContain('one repo first')
+    expect(asks.textContent).toContain('checked again')
     fireEvent.click(within(asks).getByRole('button', { name: 'Adopt' }))
     await pass(0)
     expect(sent()).toEqual([]) // the second half of a double click
     await settle()
     await click('Adopt')
-    expect(sent()).toMatchObject([{ units: ['eyeball@my-app.service'], confirm: true }])
+    expect(sent()).toMatchObject([{ units: ['eyeball@my-app.service'], sessions: { 'eyeball@my-app.service': 2 } }])
   })
 
   it('for several: each with its sessions, and to try one first until one was moved', async () => {
     const units = [aService('my-app', { sessions: 1 }), aService('website', { sessions: null }), aService('blog')]
-    const { change } = await review({ units })
+    const { change, sent } = await review({ units })
     await click('Adopt all 3')
     const said = question()!.textContent
     expect(said).toContain('my-app: 1 open terminal session')
     expect(said).toContain('website: open terminal sessions cannot be told')
     expect(said).toContain('blog: no open terminal sessions')
     expect(said).toContain('one repo first')
+    expect(said).toContain('Each repo is checked again when its turn comes')
     await click('Cancel')
     expect(question()).toBeNull()
     expect(document.activeElement).toBe(button('Adopt all 3'))
-    change({ units: units.slice(1), results: { 'eyeball@my-app.service': { moved: true, message: null } } })
+    // One that was moved, though the last one was not.
+    change({ units: units.slice(1), results: {
+      'eyeball@my-app.service': aResult(), 'eyeball@blog.service': aResult('blog', { moved: false, message: 'x' }),
+    } })
     await pass(3000)
     await click('Adopt all 2')
     expect(question()!.textContent).not.toContain('one repo first')
+    await settle()
+    await click('Adopt')
+    expect(sent()).toMatchObject([{ sessions: { 'eyeball@website.service': null, 'eyeball@blog.service': 0 } }])
   })
 
   it('sessions the page did not know of are asked about, then confirmed', async () => {
-    const { sent } = await review({ units: [aService()] }, {
-      'POST /api/adoption': ({ body }) => (body as { confirm: boolean }).confirm
-        ? answer(202, { ok: true }) : answer(409, { detail: 'x', sessions: 3 }),
+    const [A, B] = ['eyeball@my-app.service', 'eyeball@website.service']
+    const { sent } = await review({ units: [aService('my-app', { sessions: 1 }), aService('website')] }, {
+      'POST /api/adoption': ({ body }) => (body as { sessions: Record<string, number> }).sessions[B] === 2
+        ? answer(202, { ok: true }) : answer(409, { detail: 'x', sessions: 3, units: { [A]: 1, [B]: 2 } }),
     })
-    await click('Adopt my-app')
+    await click('Adopt all 2')
     await settle()
     await click('Adopt')
     expect(question()!.textContent).toContain('3 open terminal sessions will end, including any Claude session.')
+    expect(question()!.textContent).toContain('website: 2 open terminal sessions')
     await settle()
     await click('Adopt anyway')
-    expect(sent()).toMatchObject([{ confirm: false }, { confirm: true }])
+    expect(sent()).toMatchObject([{ sessions: { [A]: 1, [B]: 0 } }, { sessions: { [A]: 1, [B]: 2 } }])
     expect(question()).toBeNull()
   })
 
@@ -295,15 +308,59 @@ describe('the settings they have in common', () => {
     expect(sent()[0]).not.toHaveProperty('common_network')
   })
 
-  it('say so when they replace others, or may', async () => {
-    const now = { ...OPEN, host: '192.0.2.7' }
-    const { unmount } = await review({ units, common_network: OPEN }, {
-      'GET /api/settings': () => answer(200, { network: now }),
+  it('cannot be chosen before it is known what they replace', async () => {
+    const slow = later<Response>()
+    let answers = () => slow.promise
+    await review({ units, common_network: OPEN }, { 'GET /api/settings': () => answers() })
+    expect(choice().disabled).toBe(true)
+    await act(async () => slow.resolve(answer(500, { detail: 'x' })))
+    expect(choice().disabled).toBe(true)
+    expect(text()).toContain('could not be read')
+    answers = async () => answer(200, { network: CLOSED })
+    await click('Try again')
+    expect(choice().disabled).toBe(false)
+    expect(text()).not.toContain('could not be read')
+  })
+
+  it('what they replace is looked at again for the question', async () => {
+    let now: Network = CLOSED
+    let gate: Promise<unknown> = Promise.resolve()
+    const { sent } = await review({ units, common_network: OPEN }, {
+      'GET /api/settings': async () => { await gate; return now && answer(200, { network: now }) },
     })
+    fireEvent.click(choice())
+    now = { ...OPEN, host: '192.0.2.7' }
+    const slow = later<void>()
+    gate = slow.promise
+    await click('Adopt my-app')
+    await settle()
+    expect(button('Adopt').disabled).toBe(true)
+    await act(async () => slow.resolve())
+    expect(question()!.textContent).toContain('192.0.2.7')
+    await click('Adopt') // not read yet
+    expect(sent()).toEqual([])
+    await settle()
+    await click('Adopt')
+    expect(sent()).toMatchObject([{ use_for_machine: true }])
+  })
+
+  it('a question about them closes when what they replace cannot be read', async () => {
+    let up = true
+    await review({ units, common_network: OPEN }, {
+      'GET /api/settings': () => up ? answer(200, { network: CLOSED }) : answer(500, { detail: 'x' }),
+    })
+    fireEvent.click(choice())
+    up = false
+    await click('Adopt my-app')
+    expect(question()).toBeNull()
+    expect(text()).toContain('has changed')
+    expect(choice().checked).toBe(false)
+  })
+
+  it('say so when they replace others', async () => {
+    const now = { ...OPEN, host: '192.0.2.7' }
+    await review({ units, common_network: OPEN }, { 'GET /api/settings': () => answer(200, { network: now }) })
     expect(text()).toContain('192.0.2.7')
-    expect(text()).toContain('will be replaced')
-    unmount()
-    await review({ units, common_network: OPEN }, { 'GET /api/settings': () => answer(500, { detail: 'x' }) })
     expect(text()).toContain('will be replaced')
   })
 
@@ -351,6 +408,7 @@ describe('a move', () => {
     await settle()
     await click('Adopt')
     const live = screen.getByText(/1 of 3/).closest('[aria-live="polite"]')!
+    expect(live.textContent).toContain('Moving my-app')
     expect(live.textContent).toContain(A)
     expect(dialog().contains(document.activeElement)).toBe(true)
     expect(document.activeElement).toBe(live)
@@ -362,20 +420,21 @@ describe('a move', () => {
     const lists = asked('/api/repos')
     change({
       units: units.slice(1), running: B, waiting: [C],
-      results: { [A]: { moved: true, message: 'One thing is left:\nloginctl enable-linger' } },
+      results: { [A]: aResult('my-app', { message: 'One thing is left:\nloginctl enable-linger' }) },
     })
     await pass(1000)
     expect(asked()).toBe(before + 1)
     expect(asked('/api/repos')).toBeGreaterThan(lists)
     expect(live.textContent).toContain('2 of 3')
-    expect(within(results()).getByRole('listitem').textContent).toContain('Moved')
+    // The name first, as everywhere else.
+    expect(within(results()).getByRole('listitem').textContent).toMatch(/^my-app Moved[^]*eyeball@my-app\.service$/)
     expect(within(results()).getByText(/One thing is left:\nloginctl enable-linger/, { normalizer: s => s })).toBeTruthy()
 
     change({
-      units: [units[1]], busy: false, running: null, waiting: [],
+      units: [units[1]], busy: false, running: null, waiting: [], batch: {},
       results: {
-        ...results_({ [A]: null, [C]: null }),
-        [B]: { moved: false, message: 'port 7327 is in use\nThe old service is as before.' },
+        [A]: aResult(), [C]: aResult('blog'),
+        [B]: aResult('website', { moved: false, message: 'port 7327 is in use\nThe old service is as before.' }),
       },
     })
     await pass(1000)
@@ -388,11 +447,12 @@ describe('a move', () => {
     expect(asked()).toBe(idle)
   })
 
-  const results_ = (all: Record<string, string | null>) =>
-    Object.fromEntries(Object.entries(all).map(([unit, message]) => [unit, { moved: true, message }]))
-
   it('goes on with the dialog closed, and a page opened in the middle shows the same', async () => {
-    await open({ units: units.slice(1), busy: true, running: B, waiting: [C], results: results_({ [A]: null }) })
+    await open({
+      units: units.slice(1), busy: true, running: B, waiting: [C], batch: batchOf([A, B, C]),
+      // One of an earlier batch does not count.
+      results: { [A]: aResult(), 'other.service': aResult('other') },
+    })
     expect(screen.getByText(/Moving Eyeball services: 1 of 3 done/)).toBeTruthy()
     await click('Show')
     expect(text()).toContain('2 of 3')
@@ -404,7 +464,7 @@ describe('a move', () => {
 
   it('a manager that does not answer is not a move that failed', async () => {
     let up = true
-    const busy = anAdoption({ units, busy: true, running: A, waiting: [B, C] })
+    const busy = anAdoption({ units, busy: true, running: A, waiting: [B, C], batch: batchOf([A, B, C]) })
     await open({}, { 'GET /api/adoption': () => { if (!up) throw new TypeError('x'); return answer(200, busy) } })
     await click('Show')
     up = false
@@ -420,7 +480,7 @@ describe('a move', () => {
   it('one that could not be undone stays on the page until it is gone', async () => {
     const problem = 'eyeball@my-app.service could not be put back.\nRun this in a terminal:\nsystemctl --user start x'
     const { change } = await open({
-      units: units.slice(1), problem, results: { [A]: { moved: false, message: problem } },
+      units: units.slice(1), problem, results: { [A]: aResult('my-app', { moved: false, message: problem }) },
     })
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toBe(problem)
@@ -444,7 +504,7 @@ describe('a move', () => {
 
   it('all moved, with something left to do: the page still leads to it', async () => {
     const message = 'run this once:\nloginctl enable-linger'
-    await open({ results: { [A]: { moved: true, message } } })
+    await open({ results: { [A]: aResult('my-app', { message }) } })
     expect(screen.getByText(/something left to do/)).toBeTruthy()
     await click('Review')
     expect(text()).toContain('loginctl enable-linger')
@@ -453,9 +513,55 @@ describe('a move', () => {
     noButton('Review')
   })
 
+  it('a failed batch is reported on the page, also if the services were dismissed', async () => {
+    const { change } = await open({ units })
+    await click('Not now')
+    const kept = aResult('blog', { moved: false, message: 'x' })
+    change({ units: [units[2]], results: { [A]: aResult(), [B]: aResult('website'), [C]: kept } })
+    await pass(30_000)
+    expect(screen.getByText('2 moved, 1 kept its old service')).toBeTruthy()
+    await click('Not now')
+    noButton('Review')
+    // The same service, dismissed, fails once more.
+    change({ results: { [C]: { ...kept, at: 2 } } })
+    await pass(30_000)
+    expect(screen.getByText('1 not moved: the old service was kept')).toBeTruthy()
+    expect(button('Review')).toBeTruthy()
+  })
+
+  it('a batch that went well says so once, and what is still there', async () => {
+    const { change, unmount } = await open({ units, results: { [A]: aResult() } })
+    change({ units: units.slice(1) })
+    await pass(30_000)
+    expect(screen.getByText('1 service moved. 2 more existing Eyeball services found')).toBeTruthy()
+    await click('Not now')
+    noButton('Review')
+    unmount()
+    await open({ units: units.slice(1), results: { [A]: aResult() } })
+    noButton('Review')
+  })
+
+  it('on the page, the progress is read out when it changes and not with every poll', async () => {
+    const { change } = await open({ units })
+    const live = screen.getByText('3 existing Eyeball services found').closest('[aria-live="polite"]')!
+    change({ busy: true, running: A, waiting: [B, C], batch: batchOf([A, B, C]) })
+    await pass(30_000)
+    expect(live.textContent).toContain('0 of 3 done')
+    const changes = vi.fn()
+    const watch = new MutationObserver(changes)
+    watch.observe(live, { childList: true, characterData: true, subtree: true })
+    await pass(5000)
+    expect(changes).not.toHaveBeenCalled()
+    change({ running: B, waiting: [C] })
+    await pass(1000)
+    expect(changes).toHaveBeenCalled()
+    expect(live.textContent).toContain('1 of 3 done')
+    watch.disconnect()
+  })
+
   it('after the last one, closing leaves the focus on the page', async () => {
     const { change } = await review({ units: [units[0]] })
-    change({ units: [], results: results_({ [A]: null }) })
+    change({ units: [] }) // taken away by hand
     await pass(3000)
     noButton('Review')
     await click('Close')
@@ -528,6 +634,69 @@ describe('behind the terminal lock', () => {
     await typePassword()
     expect(sent()).toHaveLength(2)
     expect(service('my-app')).toBeTruthy()
+  })
+})
+
+describe('an unlock that ends during a move', () => {
+  const A = 'eyeball@my-app.service'
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  }
+  afterEach(() => { Object.defineProperty(document, 'hidden', { value: false, configurable: true }) })
+
+  it.each([['dismissed', [aService()]], ['none left', []]])(
+    'is said, with a way back to the real outcome (%s)', async (_, units) => {
+      let open_ = true
+      let now = anAdoption({ units: [aService()] })
+      await open({}, {
+        'GET /api/adoption': () => open_ ? answer(200, now) : answer(403, { detail: 'x', locked: true }),
+        'POST /api/terminal/unlock': () => { open_ = true; return answer(200, { token: 't' }) },
+        'POST /api/terminal/lock': () => answer(200, {}),
+      })
+      await click('Not now')
+      now = anAdoption({ units, busy: true, running: A, batch: batchOf([A]) })
+      await pass(30_000)
+      setHidden(true)
+      await pass(31_000)
+      open_ = false
+      now = anAdoption({ units: [aService()], results: { [A]: aResult('my-app', { moved: false, message: 'port taken' }) } })
+      setHidden(false)
+      await pass(0)
+      expect(screen.getByText('Eyeball services were being moved. Unlock to see how it went.')).toBeTruthy()
+      expect(document.body.textContent).not.toContain('Moving Eyeball')
+      noButton('Not now')
+      await click('Unlock')
+      fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+      fireEvent.submit(screen.getByLabelText('terminal password'))
+      await pass(0)
+      expect(text()).toContain('Kept the old service:')
+      await click('Close')
+      expect(screen.getByText('1 not moved: the old service was kept')).toBeTruthy()
+    })
+
+  it('also when it ends right after the move was asked for', async () => {
+    let open_ = true
+    await review({ units: [aService()] }, {
+      'GET /api/adoption': () => open_
+        ? answer(200, anAdoption({ units: [aService()] })) : answer(403, { detail: 'x', locked: true }),
+      'POST /api/adoption': () => { open_ = false; return answer(202, { ok: true }) },
+    })
+    await click('Adopt my-app')
+    await settle()
+    await click('Adopt')
+    await click('Close')
+    expect(screen.getByText(/were being moved. Unlock/)).toBeTruthy()
+  })
+
+  it('a move that needs a person stays on the page', async () => {
+    let open_ = true
+    const problem = 'it could not be put back.\nRun this:'
+    await open({}, { 'GET /api/adoption': () => open_
+      ? answer(200, anAdoption({ problem })) : answer(403, { detail: 'x', locked: true }) })
+    open_ = false
+    await pass(3000)
+    expect(screen.getByRole('alert').textContent).toBe(problem)
   })
 })
 

@@ -863,9 +863,15 @@ class Api:
         r = self.client.get("/api/adoption")
         assert r.status_code == 200, r.text
         assert SECRET not in r.text
-        return r.json()
+        now = r.json()
+        for result in now["results"].values():
+            assert result.pop("at") > 0  # another one for every move
+        return now
 
-    def post(self, *units, **body):
+    def post(self, *units, agree=False, **body):
+        """`agree`: to end every session, though nobody could count them."""
+        if agree:
+            body["sessions"] = dict.fromkeys(units)
         return self.client.post("/api/adoption", json={"units": list(units), **body})
 
     def done(self):
@@ -877,7 +883,7 @@ class Api:
         return now
 
     def move(self, *units, **body):
-        r = self.post(*units, **{"confirm": True, **body})
+        r = self.post(*units, agree=True, **body)
         assert (r.status_code, r.json()) == (202, {"ok": True})
         return self.done()["results"]
 
@@ -907,7 +913,8 @@ def two(systemd, old, tmp_path):
     return path
 
 
-MOVED = {"moved": True, "message": None}
+MOVED = {"name": "my-app", "moved": True, "message": None}
+OTHER_MOVED = {**MOVED, "name": "website"}
 
 
 COMMON = {"host": "0.0.0.0", "allowed_hosts": ["my-box.example.ts.net"],
@@ -925,7 +932,7 @@ def test_the_list_of_services_and_a_batch(api, systemd, two, folder):
     systemd.fails_at_start[NEW] = {"ActiveState": "failed"}
     results = api.move(OLD, OTHER)
     assert "as before" in results[OLD]["message"] and results[OLD]["moved"] is False
-    assert results[OTHER] == MOVED
+    assert results[OTHER] == OTHER_MOVED
     assert [r.slug for r in api.book.read().repos] == ["website"]
     assert api.book.read().settings == MachineSettings()
 
@@ -934,7 +941,9 @@ def test_the_list_of_services_and_a_batch(api, systemd, two, folder):
     systemd.units[OTHER]["ActiveState"] = "active"
     systemd.add("nothing.service", "/usr/bin/web")
     results = api.move("nothing.service")
-    assert list(results) == ["nothing.service"] and results["nothing.service"]["message"]
+    # Named by its unit, as its repo is not known; the earlier results stay.
+    assert results["nothing.service"]["name"] == "nothing.service"
+    assert results["nothing.service"]["message"] and results[OTHER] == OTHER_MOVED
     [_, back] = api.get()["units"]
     assert back["unit"] == OTHER and "list" in back["blocked"] and back["was_active"]
 
@@ -974,13 +983,59 @@ def test_an_unknown_number_of_sessions_needs_confirmation(api, systemd, old):
     assert systemd.changes == []
 
 
-def test_sessions_opened_since_the_answer_are_not_ended(api, systemd, old, monkeypatch):
+@pytest.mark.parametrize("now, agreed, goes_on", [
+    (0, {}, True), (2, {OLD: 2}, True), (1, {OLD: 2}, True), (None, {OLD: None}, True),
+    (3, {OLD: None}, True),
+    (3, {OLD: 2}, False), (1, {OLD: 0}, False), (None, {OLD: 2}, False), (None, {OLD: 0}, False),
+    (1, {}, False), (None, {}, False), (1, {OTHER: 5}, False),
+])
+def test_only_the_sessions_the_owner_was_told_of_are_ended(
+        api, systemd, old, monkeypatch, now, agreed, goes_on):
     old()
-    counts = iter([0, 1])
-    monkeypatch.setattr(manager_app._Repos, "sessions_of", lambda self, plan: next(counts, 1))
-    assert api.post(OLD).status_code == 202
-    assert "terminal sessions" in api.done()["results"][OLD]["message"]
+    monkeypatch.setattr(manager_app._Repos, "sessions_of", lambda self, plan: now)
+    r = api.post(OLD, sessions=agreed)
+    if goes_on:
+        assert r.status_code == 202 and api.done()["results"] == {OLD: MOVED}
+    else:
+        assert r.status_code == 409
+        assert (r.json()["sessions"], r.json()["units"]) == (now, {OLD: now})
+        assert systemd.changes == [] and api.get()["results"] == {}
+
+
+def test_one_repo_with_sessions_nobody_was_told_of_refuses_the_batch(
+        api, systemd, two, monkeypatch):
+    counts = {OLD: 1, OTHER: 2}
+    monkeypatch.setattr(
+        manager_app._Repos, "sessions_of", lambda self, plan: counts[plan.unit])
+    r = api.post(OLD, OTHER, sessions={OLD: 1, OTHER: 0})
+    assert (r.status_code, r.json()["sessions"], r.json()["units"]) == (409, 3, counts)
     assert systemd.changes == []
+
+
+def test_a_session_opened_during_the_batch_keeps_only_that_service(
+        api, systemd, two, monkeypatch):
+    counts = {OLD: iter([1, 2]), OTHER: iter([1, 1])}
+    monkeypatch.setattr(
+        manager_app._Repos, "sessions_of", lambda self, plan: next(counts[plan.unit], 1))
+    assert api.post(OLD, OTHER, sessions={OLD: 1, OTHER: 1}).status_code == 202
+    results = api.done()["results"]
+    assert results[OLD]["moved"] is False
+    assert "a terminal session was opened there meanwhile" in results[OLD]["message"]
+    assert results[OTHER] == OTHER_MOVED
+    assert systemd.state(OLD) == (True, "enabled")
+
+
+def test_a_result_stays_until_its_service_is_moved_again(api, systemd, two):
+    systemd.fails_at_start[NEW] = {"ActiveState": "failed"}
+    kept = api.move(OLD)[OLD]
+    assert not kept["moved"]
+    assert api.move(OTHER) == {OLD: kept, OTHER: OTHER_MOVED}
+    del systemd.fails_at_start[NEW]
+    seen = []
+    systemd.hooks["disable", OLD] = lambda: seen.append(api.get())
+    assert api.move(OLD) == {OLD: MOVED, OTHER: OTHER_MOVED}
+    assert (seen[0]["batch"], seen[0]["results"]) == ({OLD: "my-app"}, {OTHER: OTHER_MOVED})
+    assert api.get()["batch"] == {}
 
 
 def test_a_second_request_while_one_runs_is_409(api, systemd, old, folder):
@@ -992,12 +1047,12 @@ def test_a_second_request_while_one_runs_is_409(api, systemd, old, folder):
         assert go.wait(10)
 
     systemd.hooks["disable", OLD] = hold
-    assert api.post(OLD, confirm=True).status_code == 202
+    assert api.post(OLD, agree=True).status_code == 202
     assert there.wait(10)
     try:
         now = api.get()
         assert (now["running"], now["results"], now["problem"]) == (OLD, {}, None)
-        assert api.post(OLD, confirm=True).status_code == 409
+        assert api.post(OLD, agree=True).status_code == 409
         # Nothing else may be done to the repo meanwhile.
         for method, path, body in (
             ("POST", "start", None), ("POST", "stop", {"confirm": True}),
@@ -1017,6 +1072,7 @@ def test_a_batch_says_which_services_wait(api, systemd, two):
         systemd.hooks["disable", unit] = lambda: seen.append(api.get())
     api.move(OLD, OTHER)
     assert [(now["running"], now["waiting"]) for now in seen] == [(OLD, [OTHER]), (OTHER, [])]
+    assert seen[1]["batch"] == {OLD: "my-app", OTHER: "website"}
     assert api.get()["waiting"] == []
 
 
@@ -1028,7 +1084,7 @@ def test_the_batch_ends_when_a_service_cannot_be_put_back(api, systemd, two, fol
     assert "not moved" in results[OTHER]["message"]
     assert systemd.state(OTHER) == (True, "enabled")
     assert api.get()["problem"] == results[OLD]["message"]
-    r = api.post(OTHER, confirm=True)
+    r = api.post(OTHER, agree=True)
     assert r.status_code == 409 and OLD in r.json()["detail"]
 
     # The next manager tries again, before anybody can do anything to the repo.
@@ -1052,7 +1108,7 @@ def test_recovery_does_not_hold_up_the_manager(api, systemd, old, adopt, monkeyp
         assert api.get()["busy"]
         assert api.client.get("/api/repos").status_code == 200
         assert api.client.post("/api/repos/my-app/start").status_code in (404, 409)
-        assert api.post(OLD, confirm=True).status_code == 409
+        assert api.post(OLD, agree=True).status_code == 409
     finally:
         go.set()
     api.done()
@@ -1065,7 +1121,7 @@ def test_a_damaged_record_is_reported_and_blocks(api, systemd, old):
     record().write_text("{")
     api.app.state.adoptions.recover()
     assert str(record()) in api.get()["problem"]
-    r = api.post(OLD, confirm=True)
+    r = api.post(OLD, agree=True)
     assert r.status_code == 409 and str(record()) in r.json()["detail"]
     assert record().read_text() == "{" and systemd.changes == []
     record().unlink()
@@ -1079,7 +1135,7 @@ def test_use_for_machine_sets_it_and_clears_matching_overrides(api, systemd, two
         path.mkdir()
         api.book.update(lambda b: replace(b, repos=(*b.repos, Repo(name, str(path), network=own))))
     body = {"use_for_machine": True, "common_network": api.get()["common_network"]}
-    assert api.move(OLD, OTHER, **body) == {OLD: MOVED, OTHER: MOVED}
+    assert api.move(OLD, OTHER, **body) == {OLD: MOVED, OTHER: OTHER_MOVED}
     now = api.book.read()
     assert now.settings == MachineSettings(network=wanted)
     assert {r.slug: r.network for r in now.repos} == {
@@ -1088,7 +1144,7 @@ def test_use_for_machine_sets_it_and_clears_matching_overrides(api, systemd, two
 
 @pytest.mark.parametrize("sent", [None, {**COMMON, "allowed_hosts": []}])
 def test_use_for_machine_needs_the_address_the_page_showed(api, systemd, two, sent):
-    r = api.post(OLD, confirm=True, use_for_machine=True, common_network=sent)
+    r = api.post(OLD, agree=True, use_for_machine=True, common_network=sent)
     assert r.status_code == 409
     assert systemd.changes == [] and api.book.read().settings == MachineSettings()
     assert not api.get()["busy"]
@@ -1096,7 +1152,7 @@ def test_use_for_machine_needs_the_address_the_page_showed(api, systemd, two, se
 
 def test_use_for_machine_is_refused_when_the_services_no_longer_agree(api, systemd, two):
     systemd.units[OTHER]["ExecStart"] = [command(EXE, "serve", "--no-window")]
-    r = api.post(OLD, confirm=True, use_for_machine=True, common_network=COMMON)
+    r = api.post(OLD, agree=True, use_for_machine=True, common_network=COMMON)
     assert r.status_code == 409
     assert systemd.changes == [] and api.book.read().settings == MachineSettings()
 
@@ -1106,7 +1162,7 @@ def test_an_address_that_cannot_be_used_refuses_the_batch(api, systemd, two, mon
         raise ValidationError("the certificate is not usable")
 
     monkeypatch.setattr(network, "check", check)
-    r = api.post(OLD, confirm=True, use_for_machine=True, common_network=COMMON)
+    r = api.post(OLD, agree=True, use_for_machine=True, common_network=COMMON)
     assert r.status_code == 422 and "certificate" in r.json()["detail"]
     assert systemd.changes == [] and api.book.read().settings == MachineSettings()
 
@@ -1137,7 +1193,7 @@ def test_only_a_manager_that_starts_with_the_machine_moves_services(
     assert [u["unit"] for u in shown["units"]] == [OLD]
     service = shown["manager_service"]
     assert service["ready"] is False and service["command"] == "eyeball manager install"
-    r = api.post(OLD, confirm=True)
+    r = api.post(OLD, agree=True)
     assert r.status_code == 409 and "eyeball manager install" in r.json()["detail"]
     assert systemd.changes == [] and not api.get()["busy"]
 
@@ -1159,7 +1215,7 @@ def test_nothing_ends_the_manager_during_a_move(api, systemd, old):
     go, there = threading.Event(), threading.Event()
     systemd.hooks["disable", OLD] = lambda: (there.set(), go.wait(10))
     assert not adoption.in_progress()
-    assert api.post(OLD, confirm=True).status_code == 202
+    assert api.post(OLD, agree=True).status_code == 202
     try:
         assert there.wait(10)
         r = api.client.post("/api/restart")
@@ -1170,7 +1226,7 @@ def test_nothing_ends_the_manager_during_a_move(api, systemd, old):
     api.done()
     assert not adoption.in_progress()
     assert api.client.post("/api/restart").status_code == 202
-    r = api.post(OLD, confirm=True)  # it is on its way out
+    r = api.post(OLD, agree=True)  # it is on its way out
     assert r.status_code == 409 and "restart" in r.json()["detail"]
 
 
@@ -1208,7 +1264,7 @@ def test_without_systemd_there_is_nothing_to_adopt(systemd, old, tmp_path):
     systemd.calls.clear()
     api = Api(systemd, tmp_path / "home", runner=DetachedRunner(exe=EXE))
     assert api.get()["units"] == []
-    r = api.post(OLD, confirm=True)
+    r = api.post(OLD, agree=True)
     assert r.status_code == 409 and "systemd" in r.json()["detail"]
     assert systemd.calls == [] and systemd.changes == []
 
@@ -1240,7 +1296,7 @@ def test_a_list_made_while_a_service_moved_is_not_shown_afterwards(api, systemd,
         if not late:
             return look()
         found = late.pop()
-        assert api.post(OLD, confirm=True).status_code == 202
+        assert api.post(OLD, agree=True).status_code == 202
         until = time.monotonic() + 10
         while adoptions._busy.locked():
             assert time.monotonic() < until

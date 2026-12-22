@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { Adoption, Machine, OldService, Repo } from './types'
+import type { Adoption, Machine, MoveResult, OldService, Repo } from './types'
 
 /** What the tests of the manager page share: rows, and a server to answer. */
 
@@ -31,11 +31,15 @@ export function aService(slug = 'my-app', over: Partial<OldService> = {}): OldSe
   }
 }
 
+export function aResult(name = 'my-app', over: Partial<MoveResult> = {}): MoveResult {
+  return { name, moved: true, message: null, at: 1, ...over }
+}
+
 export function anAdoption(over: Partial<Adoption> = {}): Adoption {
   return {
     units: [], units_error: null, common_network: null,
     manager_service: { ready: true, message: null, command: null },
-    busy: false, running: null, waiting: [], results: {}, problem: null, ...over,
+    busy: false, running: null, waiting: [], batch: {}, results: {}, problem: null, ...over,
   }
 }
 
