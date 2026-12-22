@@ -1319,6 +1319,11 @@ def create_app(
                 },
                 status_code=409,
             )
+        # The token this very request signed in with: a repo's own old one
+        # must not be traded for the machine's.
+        token = keyring.owner_token_for(request.scope)
+        if token is None:
+            raise PermissionDenied("the owner token was just rotated; sign in again")
         # TLS is a property of how serve is bound, not of this request: in
         # TLS mode the owned window reads us over plain http on 127.0.0.1
         # while every host handed to the phone only speaks https. cmd_serve
@@ -1367,7 +1372,7 @@ def create_app(
             "hosts": hosts,
             "port": port,
             "secure": request.url.scheme == "https" or tls,
-            "token": keyring.token(remoteauth.OWNER),
+            "token": token,
             # One-time, 10 minutes: scanning the QR lets the phone in without
             # a visit to the Devices panel. Only the owner can read this.
             **({"pair": devices.mint_pairing()} if devices is not None else {}),
@@ -1599,6 +1604,10 @@ def create_app(
             raise ValidationError(f"unknown token kind {kind!r}")
         if keyring is None or not keyring.enabled(kind):
             raise Conflict("that token is not on")
+        if not keyring.may_rotate(request.scope, kind):
+            raise PermissionDenied(
+                "sign in with this machine's owner token to rotate it"
+            )
         token = keyring.rotate(kind)
         # Everyone else on the old token is forgotten (their streams cut)
         # inline, so a failure is a 500 the owner sees. The caller's own
@@ -1613,7 +1622,7 @@ def create_app(
             # login cookie).
             response.headers.append(
                 "set-cookie",
-                f"{keyring.cookie}={token}; HttpOnly; SameSite=Lax; Path=/",
+                f"{keyring.cookie_for(kind)}={token}; HttpOnly; SameSite=Lax; Path=/",
             )
         return response
 

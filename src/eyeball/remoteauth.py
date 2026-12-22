@@ -11,6 +11,8 @@ stream and the nosniff middleware already documents that lesson.
 The token file lives in the repo, readable by any local agent — which
 grants it nothing new; a local agent can already curl loopback with the
 header. The token's threat model is the network, not the machine.
+A server given a `machine.Machine` takes its owner token from there
+instead, one for every server this user runs; see `Keyring`.
 
 A second, optional tester token resolves to a restricted role; see
 `tester_may`. A third, optional probe token is a second restricted role
@@ -26,9 +28,13 @@ import os
 import re
 import secrets
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import parse_qs
 
 from . import config
+
+if TYPE_CHECKING:  # machine imports this module
+    from .machine import Machine
 
 COOKIE = "eyeball_remote"
 LOGIN_PATH = "/login"
@@ -92,11 +98,11 @@ def load_or_create_token(eyeball_dir: Path, filename: str = "remote_token") -> s
     return token
 
 
-def _cookie_value(scope, *names: str) -> bytes:
-    """The raw bytes of the first of `names` the request carries, never decoded.
+def _cookie_values(scope, *names: str) -> list[bytes]:
+    """The raw bytes of each of `names` the request carries, never decoded.
 
-    Names are tried in order, so a server's own cookie wins over a bare one
-    another server on the same host left in the jar.
+    In the order asked for, so a server's own cookie comes before a bare
+    one another server on the same host left in the jar.
 
     Cookie values are compared byte-for-byte against the token, so this
     stays in bytes end-to-end — no `latin-1`/`utf-8` decode of the value
@@ -110,10 +116,7 @@ def _cookie_value(scope, *names: str) -> bytes:
             for part in value.split(b";"):
                 key, _, val = part.strip().partition(b"=")
                 found.setdefault(key, val)
-    for name in names:
-        if name.encode() in found:
-            return found[name.encode()]
-    return b""
+    return [found[name.encode()] for name in names if name.encode() in found]
 
 
 def _header(scope, name: bytes) -> bytes:
@@ -269,70 +272,189 @@ def tester_may(method: str | None, path: str) -> bool:
 TOKEN_FILES = {OWNER: "remote_token", TESTER: TESTER_TOKEN_FILE, PROBE: PROBE_TOKEN_FILE}
 
 
+class _Match(NamedTuple):
+    """The live token some supplied bytes turned out to equal."""
+
+    kind: str
+    token: str
+    legacy: bool = False  # a repo's own old owner token, not the machine's
+
+
 class Keyring:
     """The live tokens, one per role, and the only place their bytes live.
 
     The middleware asks this on every request instead of caching, so a
     rotation takes effect on the very next request: the old token and every
     cookie carrying it stop matching, with no restart.
+
+    With a `machine` the owner token is the one every server on it shares,
+    and any of them may rotate it. The repo's own old `remote_token`, if it
+    has one, still opens this repo until then. Whoever signed in with that
+    one must never be sent the machine's: code answering a remote request
+    uses `login_cookie` or `owner_token_for`, not `token(OWNER)`.
     """
 
     def __init__(
         self,
         eyeball_dir: Path | None,
-        owner: str,
+        owner: str | None = None,
         tester: str | None = None,
         probe: str | None = None,
+        machine: Machine | None = None,
     ):
-        if not owner:
+        if machine is None and not owner:
             raise ValueError("RemoteAuthMiddleware requires a non-empty token")
-        if tester is not None and (not tester or tester == owner):
+        if machine is not None and owner is not None:
+            raise ValueError("the owner token comes from the machine or the caller, not both")
+        self.eyeball_dir = Path(eyeball_dir) if eyeball_dir is not None else None
+        self._machine = machine
+        owners = {owner} if machine is None else {machine.token(), self._legacy_token()}
+        if tester is not None and (not tester or tester in owners):
             # Equal tokens would make every owner a tester or the reverse,
             # depending on which comparison ran first.
             raise ValueError("the tester token must be non-empty and differ from the owner token")
-        if probe is not None and (not probe or probe == owner or probe == tester):
+        if probe is not None and (not probe or probe in owners or probe == tester):
             raise ValueError(
                 "the probe token must be non-empty and differ from the owner and tester tokens"
             )
-        self.eyeball_dir = Path(eyeball_dir) if eyeball_dir is not None else None
         # Browsers scope cookies by host, not port, so every dashboard on one
         # host name shares a jar: with one name for all of them, logging in
         # or pairing on one overwrote the cookie of the one before. The bare
-        # names stay readable (see `_cookie_value`) for the phone app, which
+        # names stay readable (see `_cookie_values`) for the phone app, which
         # writes its cookie header by hand and keeps one per server anyway.
         suffix = f"_{config.server_id(self.eyeball_dir)}" if self.eyeball_dir else ""
         self.cookie = COOKIE + suffix
         self.device_cookie = DEVICE_COOKIE + suffix
+        # The tokens held here; with a machine the owner's is asked for each
+        # time, since another process may have rotated it.
         self._tokens: dict[str, str | None] = {OWNER: owner, TESTER: tester, PROBE: probe}
-        # Every comparison against supplied credentials (cookie, login
-        # query, login form) happens in bytes, never str —
-        # `secrets.compare_digest` raises TypeError on a str argument that
-        # is not pure ASCII, and a remote client controls all three of
-        # those inputs. Kept in step with `_tokens` by `_install`.
-        self._bytes: dict[str, bytes | None] = {
-            kind: token.encode() if token else None for kind, token in self._tokens.items()
-        }
+
+    def _legacy_token(self) -> str | None:
+        """This repo's own old owner token, while it is still accepted."""
+        if self._machine is None or self.eyeball_dir is None:
+            return None
+        try:
+            token = (self.eyeball_dir / TOKEN_FILES[OWNER]).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return None  # missing, or unusable: it opens nothing
+        return token if token and self._machine.legacy_allowed() else None
 
     def token(self, kind: str) -> str | None:
+        if kind == OWNER and self._machine is not None:
+            return self._machine.token()
         return self._tokens.get(kind)
 
     def enabled(self, kind: str) -> bool:
-        return self._tokens.get(kind) is not None
+        return self.token(kind) is not None
+
+    def _match(self, supplied: bytes) -> _Match | None:
+        """The token these credential bytes equal, or None. The owner wins.
+
+        Every comparison against supplied credentials (cookie, login query,
+        login form) happens in bytes, never str: `secrets.compare_digest`
+        raises TypeError on a str argument that is not pure ASCII, and a
+        remote client controls all three of those inputs.
+        """
+        if not supplied:
+            return None
+
+        def equals(token: str | None) -> bool:
+            return token is not None and secrets.compare_digest(supplied, token.encode())
+
+        # The token compared is the token returned, never one read again
+        # later: a rotation in between would hand the new one to whoever
+        # proved the old one.
+        owner = self.token(OWNER)
+        if equals(owner):
+            return _Match(OWNER, owner)
+        legacy = self._legacy_token()
+        if equals(legacy):
+            return _Match(OWNER, legacy, legacy=True)
+        for kind in (TESTER, PROBE):
+            token = self._tokens[kind]
+            if equals(token):
+                return _Match(kind, token)
+        return None
 
     def role_for(self, supplied: bytes) -> str | None:
         """The role these credential bytes carry, or None. The owner wins."""
-        if not supplied:
-            return None
-        for kind in (OWNER, TESTER, PROBE):
-            expected = self._bytes[kind]
-            if expected is not None and secrets.compare_digest(supplied, expected):
-                return kind
+        match = self._match(supplied)
+        return match.kind if match else None
+
+    # -- cookies -----------------------------------------------------------
+
+    def cookie_for(self, kind: str) -> str:
+        """The login cookie's name: the machine's for its owner, so one login
+        covers every server there, and this server's own otherwise."""
+        return self._machine_name(COOKIE, kind) or self.cookie
+
+    def device_cookie_for(self, kind: str) -> str:
+        return self._machine_name(DEVICE_COOKIE, kind) or self.device_cookie
+
+    def _machine_name(self, bare: str, kind: str) -> str | None:
+        if kind == OWNER and self._machine is not None:
+            return f"{bare}_m{self._machine.id}"
         return None
+
+    def _signed_in(self, scope) -> _Match | None:
+        """What a request's login cookies prove.
+
+        With a machine, one jar may hold several (the machine's, this
+        repo's tester one, a bare one), some of them dead, so the first
+        that matches counts. Without, only the first one present does.
+        """
+        supplied = _cookie_values(scope, self.cookie_for(OWNER), self.cookie, COOKIE)
+        if self._machine is None:
+            supplied = supplied[:1]
+        return next((m for m in map(self._match, supplied) if m), None)
+
+    def identify(self, scope) -> str | None:
+        """The role a request's cookies carry, or None."""
+        match = self._signed_in(scope)
+        return match.kind if match else None
+
+    def device_secret(self, scope, kind: str) -> bytes:
+        """The device secret a request presents as this kind. The repo's own
+        cookie still counts for an owner approved before the machine had one."""
+        names = (self.device_cookie_for(kind), self.device_cookie, DEVICE_COOKIE)
+        return next(iter(_cookie_values(scope, *names)), b"")
+
+    def login_cookie(self, supplied: bytes) -> tuple[str, str] | None:
+        """The login cookie to set, as (name, value), for these credentials.
+
+        Its value is always the token supplied. An old per-repo token goes
+        under the repo's name: it is no use to the other servers."""
+        match = self._match(supplied)
+        if match is None:
+            return None
+        return (self.cookie if match.legacy else self.cookie_for(match.kind)), match.token
+
+    # -- what an owner request may see and do ------------------------------
+
+    def owner_token_for(self, scope) -> str | None:
+        """The owner token to show an owner request: the one it signed in
+        with, or None if that has been rotated away since. Loopback is
+        trusted with the current one."""
+        if self._machine is None or not is_remote(scope):
+            return self.token(OWNER)
+        match = self._signed_in(scope)
+        return match.token if match and match.kind == OWNER else None
+
+    def may_rotate(self, scope, kind: str) -> bool:
+        """Whether an owner request may rotate this token. The answer to a
+        rotation is the new token, so replacing the machine's takes a
+        sign-in with the machine's."""
+        if kind != OWNER or self._machine is None or not is_remote(scope):
+            return True
+        match = self._signed_in(scope)
+        return match is not None and match.kind == OWNER and not match.legacy
 
     def rotate(self, kind: str) -> str:
         """Mint a fresh token for an enabled kind, persist it, swap it in."""
         if not self.enabled(kind):
             raise ValueError(f"no {kind} token to rotate")
+        if kind == OWNER and self._machine is not None:
+            return self._machine.rotate_token()
         if self.eyeball_dir is None:
             raise ValueError("no eyeball directory to persist a rotated token in")
         token = secrets.token_urlsafe(32)
@@ -345,7 +467,6 @@ class Keyring:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(token + "\n")
         self._tokens[kind] = token
-        self._bytes[kind] = token.encode()
         return token
 
 
@@ -369,9 +490,6 @@ class RemoteAuthMiddleware:
         self.devices = devices
         self.may_mint = may_mint
 
-    def _role_for(self, supplied: bytes) -> str | None:
-        return self.keyring.role_for(supplied)
-
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
@@ -393,13 +511,13 @@ class RemoteAuthMiddleware:
         if scope["type"] == "http" and scope.get("path") == LOGIN_PATH:
             await self._login(scope, receive, send)
             return
-        role = self._role_for(_cookie_value(scope, self.keyring.cookie, COOKIE))
+        role = self.keyring.identify(scope)
         device_headers: list = []
         if role is not None and self.devices is not None:
             decision = self._check_device(scope, role)
             if decision.new_secret is not None:
                 device_headers = _device_cookie_headers(
-                    self.keyring.device_cookie,
+                    self.keyring.device_cookie_for(role),
                     decision.new_secret, scope.get("scheme") in ("https", "wss")
                 )
             if decision.state != _ALLOWED:
@@ -445,7 +563,7 @@ class RemoteAuthMiddleware:
         # the same trade the rest of the request path already makes.
         return self.devices.check(
             role,
-            _cookie_value(scope, self.keyring.device_cookie, DEVICE_COOKIE),
+            self.keyring.device_secret(scope, role),
             _header(scope, b"user-agent").decode("latin-1"),
             client[0] if client else "",
             pair=_header(scope, PAIR_HEADER),
@@ -591,9 +709,9 @@ class RemoteAuthMiddleware:
                     break
             form = parse_qs(body)
             supplied = (form.get(b"token") or [b""])[0]
-        role = self._role_for(supplied)
-        if role is not None:
-            await _respond(send, 303, _set_cookie_headers(self.keyring.cookie, self.keyring.token(role)))
+        cookie = self.keyring.login_cookie(supplied)
+        if cookie is not None:
+            await _respond(send, 303, _set_cookie_headers(*cookie))
         else:
             await _respond(send, 403,
                            [(b"content-type", b"text/plain; charset=utf-8")],
