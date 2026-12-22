@@ -23,6 +23,8 @@ downloads), and a beginner is never left stuck.
 - It asks about voice and offers to install the separate
   [transcribe](https://github.com/antoniobruchidev/transcribe) service.
 - It is a short script followed by a guided `eyeball setup` command.
+- New installs listen only on Tailscale and on the computer itself, never on
+  the Wi-Fi or the internet.
 - Linux only in this version. macOS, started by launchd, is the next step.
 
 Everything marked **(my call)** was not decided by the owner. The owner
@@ -51,6 +53,8 @@ approves it by approving this document.
 
 ## Anti-goals (a failure even if it works)
 
+- The login page being visible to the local network or the internet after an
+  install.
 - Running the installer as root, or a `sudo` command that wasn't shown.
 - Undoing or blocking the install because the phone or voice step failed.
 - Ending open terminals without asking.
@@ -176,12 +180,11 @@ computer without a desktop it adds that this is the way to see the page.
 2. **Terminal password.** Says what it protects; asks again when refused. An
    existing one is kept. Without one, remote access isn't turned on
    **(my call)**: most of the manager would refuse the person anyway.
-3. **Remote access.** Turns on the machine's **Reach from other devices** with
-   the address `0.0.0.0`, and adds the computer's Tailscale name to the
-   allowed names. It first says plainly that devices on the same Wi-Fi can
-   then also reach the login page, that they still need the token and your
-   approval, and that this traffic isn't encrypted outside Tailscale. Existing
-   network settings that already reach other devices are kept as they are.
+3. **Remote access.** Turns on **Reach from other devices** for Tailscale only
+   (see [Listening on Tailscale only](#listening-on-tailscale-only)) and adds
+   the computer's Tailscale name to the allowed names. Says that the phone then
+   needs Tailscale on, at home too. Network settings that already reach other
+   devices are kept as they are.
 4. **Terminal.** Asks whether to turn on the terminal in the repos, which is
    what talks to Claude from the phone. Off stays off.
 5. Lists the phone's part: install Tailscale and sign in to the same account;
@@ -223,6 +226,31 @@ opened to other devices.
   app connects to repos, not to the manager.
 - Prints a summary: what works, what was skipped and that `eyeball setup` adds
   it, how to upgrade, how to uninstall.
+
+## Listening on Tailscale only
+
+Today a repo reached over plain http has to listen on every address
+(`0.0.0.0`): listening on the Tailscale address alone would drop `127.0.0.1`,
+which previews and services need. The manager already listens on both. This
+project gives the repos the same, for the dashboard and the preview port.
+
+- The machine's setting is the choice "Tailscale", not today's address, so a
+  changed address needs no new setting **(my call)**. It is looked up at start.
+- `127.0.0.1` answers at once, always. The Tailscale side is added when the
+  address appears, however late, without a restart. With Tailscale off,
+  Eyeball works on the computer itself and the page says why the phone can't
+  reach it. Nothing falls back to listening more widely.
+- If the address changes while running, the page asks for a restart.
+- Everything that isn't from the computer itself still needs the token, an
+  approved device and the terminal password, exactly as now.
+- **Connect phone**, the login link and `eyeball pair-all` give the Tailscale
+  name.
+- On the manager page, **Reach from other devices** offers "Tailscale only" and
+  "Every network this computer is on". The first is preselected when it is
+  turned on; the second warns that the traffic isn't encrypted and the login
+  page is visible there **(my call)**.
+- Saved settings, including `0.0.0.0` and the https setup, keep working
+  unchanged. `eyeball serve --host` keeps its meaning.
 
 ## Running it again
 
@@ -316,6 +344,9 @@ Its "no preview build for iOS" line becomes the TestFlight wording.
   `systemctl` and transcribe, in a temporary home. None changes the computer or
   needs the network. Both the script and `eyeball setup` are covered, including
   no at every question, Ctrl-C at every step, and a second run after each.
+- Listening: loopback before Tailscale is up, Tailscale appearing late, going
+  away and changing, a refused connection on every other address, and previews
+  and services in each case.
 - On clean virtual machines of Ubuntu 24.04, Ubuntu 26.04, Debian 12 and
   Debian 13: install, reboot, interrupted install, upgrade, uninstall,
   reinstall over kept data. Another project's virtual machine test is a model to follow.
@@ -329,5 +360,7 @@ Its "no preview build for iOS" line becomes the TestFlight wording.
 - Module layout, and how much of another project's installer to follow. Copy ideas, not
   a dependency.
 - How `setup` reuses the manager's code: in process or through its local API.
+- How the choice "Tailscale" is stored, as long as the version before can still
+  read the file and doesn't listen more widely because of it.
 - How it notices that it runs inside an Eyeball terminal.
 - Exact wording, within one plain sentence per question.
