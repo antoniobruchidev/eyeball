@@ -1,0 +1,649 @@
+"""Starting and stopping the listed repos, each as `eyeball serve --managed <slug>`.
+
+Two ways, one interface: a systemd user template, or a detached process where
+user systemd is missing. Both give the server the variables in `service.env`,
+in the machine's config directory: a service does not get the user's PATH.
+
+Terminal sessions live inside a server's process group and must survive a
+restart, so stopping signals the eyeball process and never its group.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import BinaryIO, Protocol
+
+from .envfile import KEY_RE
+from .machine import _file_lock, _temp_beside
+from .repobook import _SLUG
+from .supervisor import _HAS_PROC, process_signature
+from .termlock import config_dir
+
+_QUERY = 10  # seconds a question to systemd may take
+_CHANGE = 75  # the same for a start or stop: longer than TimeoutStopSec
+_STOP_GRACE = 45.0  # a detached server's TimeoutStopSec
+_KILL_GRACE = 5.0
+_POLL = 0.05
+_LOG_MAX = 5_000_000
+_TAIL_BYTES = 256 * 1024
+_MESSAGE_MAX = 500
+
+_LINGER = 'loginctl enable-linger "$USER"'
+_TEMPLATE_NAME = "eyeball-repo@.service"
+_MARKER = "# Written by Eyeball, which replaces any change made here."
+_TEMPLATE = """\
+{marker}
+[Unit]
+Description=Eyeball dashboard for %i
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=%h
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-{env_file}
+ExecStart={exe} serve --managed %i
+KillMode=process
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
+"""
+
+
+class RunnerError(Exception):
+    """Why a repo could not be started, stopped or asked about, for its owner."""
+
+
+class Runner(Protocol):
+    boot_supported: bool
+
+    def start(self, slug: str) -> None: ...
+
+    def stop(self, slug: str) -> None: ...
+
+    def restart(self, slug: str) -> None: ...
+
+    def set_boot(self, slug: str, on: bool) -> str | None:
+        """Start the repo with the machine, or not; a command the user must
+        run for it to work, or None."""
+
+    def state(self, slug: str) -> str:
+        """ "active", "starting", "failed" or "inactive"."""
+
+    def log_tail(self, slug: str, lines: int = 20) -> list[str]: ...
+
+
+def _check(slug: str) -> None:
+    if not isinstance(slug, str) or not _SLUG.fullmatch(slug):
+        raise RunnerError(f"{slug!r} is not the name of a listed repo")
+
+
+@contextmanager
+def _plain_errors() -> Iterator[None]:
+    """A failing file or process call, said in one line."""
+    try:
+        yield
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        where = "" if exc.filename is None else f"{os.fsdecode(exc.filename)}: "
+        raise RunnerError(f"{where}{reason}") from exc
+
+
+def _command(exe: str | None) -> str:
+    """The absolute path of the `eyeball` command, by default the one of the
+    installation that is running."""
+    if exe is None:
+        beside = Path(sys.executable or "python").with_name("eyeball")
+        found = beside if os.access(beside, os.X_OK) else shutil.which("eyeball")
+        if found is None:
+            raise RunnerError("cannot find the eyeball command; is Eyeball installed?")
+        exe = os.path.abspath(found)
+    if not os.path.isabs(exe):
+        raise RunnerError(f"the eyeball command needs a full path, not {exe!r}")
+    return exe
+
+
+def _replace(path: Path, text: str) -> None:
+    with _temp_beside(path, text) as tmp:
+        os.replace(tmp, path)
+
+
+def _private_dir(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+# -- service.env -----------------------------------------------------------
+
+_NEWLINE = "\n\r"
+_BLANK = " \t" + _NEWLINE
+
+
+def _service_env() -> Path:
+    return config_dir() / "service.env"
+
+
+def _value(text: str, at: int) -> tuple[str, int]:
+    """The value starting at `at`, and where the next line starts."""
+    out: list[str] = []
+    kept = 0  # characters up to the last one that is not trailing blank space
+    state = "before"  # before | plain | ' | "
+    while at < len(text):
+        c = text[at]
+        after = text[at + 1 : at + 2]
+        at += 1
+        if state == "'" or state == '"':
+            if c == state:
+                state = "before"
+            elif c == "\\" and state == '"':
+                at += 1
+                if after in '"\\`$':  # or nothing, at the end of the file
+                    out.append(after)
+                elif after != "\n":
+                    out.append(c + after)
+            else:
+                out.append(c)
+            kept = len(out)
+        elif c in _NEWLINE:
+            if c + text[at : at + 1] == "\r\n":
+                at += 1
+            break
+        elif c == "\\":
+            state = "plain"
+            at += 1
+            if after and after not in _NEWLINE:
+                out.append(after)
+            kept = len(out)
+        elif state == "before" and c in "'\"":
+            state = c
+        elif state == "plain" or c not in _BLANK:
+            state = "plain"
+            out.append(c)
+            if c not in _BLANK:
+                kept = len(out)
+    return "".join(out[:kept]), at
+
+
+def _assignments(text: str) -> list[tuple[str, str, int, int]]:
+    """Each assignment as (name, value, start, end).
+
+    Follows systemd's own reader of an EnvironmentFile, where a value can
+    span lines and `export` is not known. `envfile` reads what a shell and
+    dotenv read, which is not the same.
+    """
+    found = []
+    at = 0
+    while at < len(text):
+        if text[at] in _BLANK:
+            at += 1
+            continue
+        start = at
+        comment = text[at] in "#;"
+        at += 1
+        while at < len(text) and text[at] not in _NEWLINE and (comment or text[at] != "="):
+            at += 1
+        if text[at : at + 1] == "=":
+            name = text[start:at].rstrip()
+            value, at = _value(text, at + 1)
+            found.append((name, value, start, at))
+    return found
+
+
+def _read_text(path: Path) -> str:
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return ""
+    except UnicodeDecodeError:
+        text = "\0"
+    if "\0" in text:  # `from None`: the error would hold the file's contents
+        raise RunnerError(f"{path} is not a text file") from None
+    return text
+
+
+@_plain_errors()
+def read_service_env() -> dict[str, str]:
+    """The variables every managed repo starts with."""
+    found = _assignments(_read_text(_service_env()))
+    return {name: value for name, value, _, _ in found if KEY_RE.match(name)}
+
+
+@_plain_errors()
+def write_service_env(path_value: str) -> Path:
+    """Set PATH in `service.env` and keep every other line."""
+    if any(c in path_value for c in "\n\r\0"):
+        raise RunnerError("PATH cannot hold a line break")
+    try:
+        path_value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RunnerError("PATH holds a name that is not valid text") from None
+    line = 'PATH="' + re.sub(r'(["\\`$])', r"\\\1", path_value) + '"\n'
+    path = _service_env()
+    _private_dir(path.parent)
+    with _file_lock(path):
+        text = _read_text(path)
+        spans = [(start, end) for name, _, start, end in _assignments(text) if name == "PATH"]
+        for start, end in reversed(spans):
+            text = text[:start] + text[end:]
+        # A new line goes first: a file that ends inside a quoted value, or
+        # with a backslash, would swallow one added at its end.
+        at = spans[0][0] if spans else 0
+        _replace(path, text[:at] + line + text[at:])
+    return path
+
+
+# -- systemd ---------------------------------------------------------------
+
+
+def _unit_path(path: str) -> str:
+    """`path` as a unit file takes it to the end of a line."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RunnerError(f"{path!r} is not valid text; systemd cannot use it") from None
+    if any(c < " " or c == "\x7f" for c in path):
+        raise RunnerError(f"{path!r} holds a line break or another control character")
+    return path.replace("%", "%%")
+
+
+def _exec_path(exe: str) -> str:
+    """`exe` as the start of an ExecStart line."""
+    path = _unit_path(exe)
+    quoted = '"' + path.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$") + '"'
+    if any(c in path for c in "\"'\\$"):
+        # systemd refuses quotes and backslashes in the program's own path,
+        # and does not turn `$$` into `$` there. In an argument it does both.
+        if "=" in path:
+            raise RunnerError(f"{exe!r} holds characters systemd cannot start")
+        return f"/usr/bin/env {quoted}"
+    return quoted if " " in path else path
+
+
+class SystemdRunner(Runner):
+    """Each repo an instance of the user unit `eyeball-repo@.service`."""
+
+    boot_supported = True
+
+    def __init__(self, run=subprocess.run, unit_dir: Path | None = None, exe: str | None = None):
+        self._run = run
+        self._unit_dir = (
+            Path(unit_dir) if unit_dir is not None else config_dir().parent / "systemd" / "user"
+        )
+        self._exe = exe
+
+    def _ask(self, *argv: str, timeout: float = _QUERY) -> str:
+        """Run a command and return what it printed; RunnerError if it fails."""
+        what = " ".join(argv[:3])
+        try:
+            done = self._run(
+                list(argv), stdin=subprocess.DEVNULL, capture_output=True,
+                encoding="utf-8", errors="replace", timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise RunnerError(f"`{what}` did not finish in {timeout} seconds") from None
+        except OSError as exc:
+            raise RunnerError(f"cannot run {argv[0]}: {exc.strerror}") from exc
+        if done.returncode != 0:
+            message = (done.stderr or "").strip()[:_MESSAGE_MAX]
+            raise RunnerError(message or f"`{what}` failed with exit code {done.returncode}")
+        return done.stdout or ""
+
+    def _systemctl(self, *words: str, timeout: float = _CHANGE) -> str:
+        return self._ask("systemctl", "--user", *words, timeout=timeout)
+
+    @staticmethod
+    def _unit(slug: str) -> str:
+        _check(slug)
+        return f"eyeball-repo@{slug}.service"
+
+    @_plain_errors()
+    def install_template(self) -> bool:
+        """Write the unit template if it is missing or different; whether it did."""
+        path = self._unit_dir / _TEMPLATE_NAME
+        text = _TEMPLATE.format(
+            marker=_MARKER,
+            env_file=_unit_path(str(_service_env())),
+            exe=_exec_path(_command(self._exe)),
+        )
+        try:
+            before = path.read_bytes().decode("utf-8", "replace")
+        except FileNotFoundError:
+            before = None
+        if before == text:
+            return False
+        ours = before is not None and before.split("\n", 1)[0] == _MARKER
+        if path.is_symlink() or (before is not None and not ours):
+            raise RunnerError(f"{path} was not written by Eyeball; move it away first")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _replace(path, text)
+        try:
+            self._systemctl("daemon-reload")
+        except RunnerError:
+            # Put back what systemd still has loaded, so the next call sees a
+            # difference and tries again.
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                _replace(path, before)
+            raise
+        return True
+
+    def start(self, slug: str) -> None:
+        unit = self._unit(slug)
+        self.install_template()
+        try:
+            self._systemctl("reset-failed", unit, timeout=_QUERY)
+        except RunnerError:
+            pass  # nothing had failed; if systemd is unwell, `start` says so
+        self._systemctl("start", unit)
+
+    def stop(self, slug: str) -> None:
+        self._systemctl("stop", self._unit(slug))
+
+    def restart(self, slug: str) -> None:
+        unit = self._unit(slug)
+        self.install_template()
+        self._systemctl("restart", unit)
+
+    def set_boot(self, slug: str, on: bool) -> str | None:
+        unit = self._unit(slug)
+        if not on:
+            self._systemctl("disable", unit)
+            return None
+        self.install_template()
+        self._systemctl("enable", unit)
+        return None if self._linger() else _LINGER
+
+    def _linger(self) -> bool:
+        """Have the user's services start without a login; False if refused."""
+        try:
+            shown = self._ask("loginctl", "show-user", str(os.getuid()), "-p", "Linger")
+            if shown.strip() == "Linger=yes":
+                return True
+        except RunnerError:
+            pass  # it does not know a user who is not logged in
+        try:
+            # Nobody is at a terminal to answer a password prompt.
+            self._ask("loginctl", "--no-ask-password", "enable-linger")
+        except RunnerError:
+            return False
+        return True
+
+    def state(self, slug: str) -> str:
+        shown = self._systemctl(
+            "show", "-p", "ActiveState", "-p", "SubState", self._unit(slug), timeout=_QUERY
+        )
+        values = dict(line.partition("=")[::2] for line in shown.splitlines())
+        active = values.get("ActiveState")
+        if active in ("activating", "reloading") or values.get("SubState") == "auto-restart":
+            return "starting"
+        return active if active in ("active", "failed") else "inactive"
+
+    def log_tail(self, slug: str, lines: int = 20) -> list[str]:
+        unit = self._unit(slug)
+        if lines < 1:
+            return []
+        shown = self._ask(
+            "journalctl", "--user", "-u", unit, "-n", str(lines), "-o", "cat", "--no-pager"
+        )
+        found = shown.removesuffix("\n").split("\n")
+        return [] if found in ([""], ["-- No entries --"]) else found
+
+
+# -- detached --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Started:
+    """The last process started for a repo. A pid alone is not an identity:
+    see `supervisor.Owned`."""
+
+    pid: int
+    signature: str
+    started_at: str
+    exit_code: int | None = None  # None: running, or nobody saw how it ended
+
+
+# The servers this process is the parent of, so it can collect their exit
+# codes; shared, because any DetachedRunner may be the one that is asked.
+_children: dict[tuple[int, str], subprocess.Popen] = {}
+
+# What systemd also counts as a clean end.
+_CLEAN = {0, -signal.SIGHUP, -signal.SIGINT, -signal.SIGTERM, -signal.SIGPIPE}
+
+
+def _signature(pid: int) -> str | None:
+    """`process_signature`, which without /proc also answers for a zombie."""
+    signature = process_signature(pid)
+    if signature is None or _HAS_PROC:
+        return signature
+    try:
+        shown = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2
+        )
+    except (OSError, subprocess.SubprocessError):
+        return signature
+    return None if shown.stdout.strip().startswith("Z") else signature
+
+
+def _exit_code(record: _Started) -> int | None:
+    """How it ended, if that is known; collects our own child."""
+    if record.exit_code is not None:
+        return record.exit_code
+    child = _children.get((record.pid, record.signature))
+    return None if child is None else child.poll()
+
+
+def _running(record: _Started) -> bool:
+    return _exit_code(record) is None and _signature(record.pid) == record.signature
+
+
+def _gone_within(record: _Started, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while _running(record):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL)
+    return True
+
+
+class DetachedRunner(Runner):
+    """Each repo a process of its own that outlives whoever started it."""
+
+    boot_supported = False
+
+    def __init__(self, exe: str | None = None, log_dir: Path | None = None):
+        self._exe = exe
+        if log_dir is None:
+            state_home = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+            log_dir = Path(state_home) / "eyeball"
+        self._log_dir = Path(log_dir)
+
+    # -- the record of what was started --------------------------------------
+
+    @staticmethod
+    def _path(slug: str) -> Path:
+        _check(slug)
+        return config_dir() / f"detached-{slug}.json"
+
+    @contextmanager
+    def _lock(self, slug: str) -> Iterator[None]:
+        path = self._path(slug)
+        _private_dir(path.parent)
+        with _file_lock(path):
+            yield
+
+    def _read(self, slug: str) -> _Started | None:
+        path = self._path(slug)
+        try:
+            data = json.loads(path.read_bytes())
+            pid, signature, code = data["pid"], data["signature"], data.get("exit_code")
+            # 0 and -1 mean many processes to kill(), 1 is init.
+            if type(pid) is not int or pid <= 1 or not isinstance(signature, str):
+                raise ValueError
+            if code is not None and type(code) is not int:
+                raise ValueError
+        except FileNotFoundError:
+            return None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RunnerError(f"{path} is damaged; stop that server and delete the file") from None
+        return _Started(pid, signature, str(data.get("started_at", "")), code)
+
+    def _write(self, slug: str, record: _Started) -> None:
+        _replace(self._path(slug), json.dumps(asdict(record)) + "\n")
+
+    def _forget(self, slug: str, record: _Started) -> None:
+        _children.pop((record.pid, record.signature), None)
+        self._path(slug).unlink(missing_ok=True)
+
+    # -- Runner --------------------------------------------------------------
+
+    @_plain_errors()
+    def start(self, slug: str) -> None:
+        _check(slug)
+        exe = _command(self._exe)
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", **read_service_env()}
+        with self._lock(slug):
+            old = self._read(slug)
+            if old is not None:
+                if _running(old):
+                    return
+                self._forget(slug, old)
+            with self._open_log(slug) as log:
+                child = subprocess.Popen(
+                    [exe, "serve", "--managed", slug],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    cwd=Path.home(), env=env, start_new_session=True,
+                )
+            try:
+                signature = _signature(child.pid)
+                if signature is None and child.poll() is None:
+                    raise RunnerError("cannot keep track of the new process, so it was stopped")
+                now = datetime.now(timezone.utc).isoformat()
+                record = _Started(child.pid, signature or "", now, child.returncode)
+                self._write(slug, record)
+            except BaseException:
+                child.kill()  # else it runs with nobody able to stop it
+                child.wait()
+                raise
+            _children[record.pid, record.signature] = child
+
+    @_plain_errors()
+    def stop(self, slug: str) -> None:
+        if self._read(slug) is None:
+            return
+        with self._lock(slug):
+            record = self._read(slug)
+            if record is None:
+                return
+            for number, grace in ((signal.SIGTERM, _STOP_GRACE), (signal.SIGKILL, _KILL_GRACE)):
+                if not _running(record):
+                    break
+                try:
+                    os.kill(record.pid, number)
+                except ProcessLookupError:
+                    break
+                if _gone_within(record, grace):
+                    break
+            else:
+                raise RunnerError(f"{slug} did not stop")
+            self._forget(slug, record)
+
+    def restart(self, slug: str) -> None:
+        self.stop(slug)
+        self.start(slug)
+
+    def set_boot(self, slug: str, on: bool) -> str | None:
+        _check(slug)
+        raise RunnerError("starting with the machine needs systemd, which is not available here")
+
+    @_plain_errors()
+    def state(self, slug: str) -> str:
+        """ "failed" only when the exit code is known. Only the parent can see
+        it, and saves it when asked; a server that ended after its parent did
+        is "inactive", with its reason in the log."""
+        record = self._read(slug)
+        if record is None:
+            return "inactive"
+        if _running(record):  # without the lock: a stop holds it for a while
+            return "active"
+        with self._lock(slug):
+            record = self._read(slug)
+            if record is None:
+                return "inactive"
+            if _running(record):
+                return "active"
+            code = _exit_code(record)
+            if code is None:
+                return "inactive"
+            if record.exit_code is None:
+                self._write(slug, replace(record, exit_code=code))
+                _children.pop((record.pid, record.signature), None)
+            return "inactive" if code in _CLEAN else "failed"
+
+    # -- the log -------------------------------------------------------------
+
+    def _log_path(self, slug: str) -> Path:
+        _check(slug)
+        return self._log_dir / f"{slug}.log"
+
+    def _open_log(self, slug: str) -> BinaryIO:
+        path = self._log_path(slug)
+        _private_dir(path.parent)
+        if path.exists() and path.stat().st_size > _LOG_MAX:
+            os.replace(path, path.with_name(path.name + ".1"))
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "ab")
+
+    @_plain_errors()
+    def log_tail(self, slug: str, lines: int = 20) -> list[str]:
+        path = self._log_path(slug)
+        if lines < 1:
+            return []
+        try:
+            with path.open("rb") as log:
+                cut = max(0, log.seek(0, os.SEEK_END) - _TAIL_BYTES)
+                log.seek(cut)
+                data = log.read(_TAIL_BYTES)
+        except FileNotFoundError:
+            return []
+        if cut:  # it starts in the middle of a line
+            data = data.partition(b"\n")[2] or data
+        if not data:
+            return []
+        return data.decode("utf-8", "replace").removesuffix("\n").split("\n")[-lines:]
+
+
+def detect(run=subprocess.run) -> Runner:
+    """systemd when the user's own instance answers, else detached processes.
+
+    RunnerError when it does not answer in time: to guess "detached" on a slow
+    machine would start a second copy of every repo.
+    """
+    try:
+        done = run(
+            ["systemctl", "--user", "show-environment"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=_QUERY,
+        )
+    except subprocess.TimeoutExpired:
+        raise RunnerError("systemd did not answer in time; try again") from None
+    except OSError:
+        return DetachedRunner()
+    return SystemdRunner(run=run) if done.returncode == 0 else DetachedRunner()
