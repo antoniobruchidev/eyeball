@@ -1010,7 +1010,7 @@ def test_wildcard_bind_prints_the_allowed_host_not_0000(tmp_path, monkeypatch, c
     blocker.close()
 
     _serve_until_bind_fails(
-        port, "--host", "0.0.0.0", "--terminal",
+        port, "--host", "0.0.0.0", "--terminal", "--tester",
         "--allowed-host", "devbox.example.ts.net",
     )
 
@@ -1018,7 +1018,7 @@ def test_wildcard_bind_prints_the_allowed_host_not_0000(tmp_path, monkeypatch, c
     assert f"http://devbox.example.ts.net:{port}" in out
     assert "0.0.0.0" not in out
     # The login URL is the one that actually gets typed on a phone.
-    assert f"http://devbox.example.ts.net:{port}/login?token=" in out
+    assert f"tester login:        http://devbox.example.ts.net:{port}/login?token=" in out
 
 
 def test_a_specific_bind_host_is_printed_as_given(tmp_path, monkeypatch, capsys):

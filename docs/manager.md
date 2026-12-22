@@ -236,7 +236,8 @@ network has rules per port, allow 7307 and both ports of each repo.
    yours that is already in, with the terminal password.
 
 That one sign-in covers the manager and every repo, as long as you keep using
-the same host name. See
+the same host name. If some of them use https and others don't, the browser is
+let in once for each of the two. See
 [Approving devices](remote-access.md#approving-devices).
 
 ### Connect a phone

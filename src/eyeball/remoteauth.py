@@ -139,6 +139,10 @@ def _set_cookie_headers(name: str, token: str) -> list:
     return [(b"location", b"/"), (b"set-cookie", cookie)]
 
 
+def _is_secure(scope) -> bool:
+    return scope.get("scheme") in ("https", "wss")
+
+
 def _device_cookie_header(name: str, secret: str, secure: bool) -> tuple:
     cookie = (f"{name}={secret}; HttpOnly; SameSite=Lax; Path=/;"
               f" Max-Age={DEVICE_MAX_AGE}")
@@ -393,8 +397,15 @@ class Keyring:
         covers every server there, and this server's own otherwise."""
         return self._machine_name(COOKIE, kind) or self.cookie
 
-    def device_cookie_for(self, kind: str) -> str:
-        return self._machine_name(DEVICE_COOKIE, kind) or self.device_cookie
+    def device_cookie_for(self, kind: str, secure: bool = False) -> str:
+        """The device cookie's name. The machine's is another one over https:
+        a `Secure` cookie is neither sent to an http server on the same host
+        name nor can one replace it, so with one name for both, that server
+        would never know the device."""
+        shared = self._machine_name(DEVICE_COOKIE, kind)
+        if shared is None:
+            return self.device_cookie
+        return f"{shared}_s" if secure else shared
 
     def _machine_name(self, bare: str, kind: str) -> str | None:
         if kind == OWNER and self._machine is not None:
@@ -426,7 +437,9 @@ class Keyring:
         With a machine there may be several: an owner approved before the
         machine had a cookie holds this repo's. Without, only the first one
         present counts."""
-        names = (self.device_cookie_for(kind), self.device_cookie, DEVICE_COOKIE)
+        names = (
+            self.device_cookie_for(kind, _is_secure(scope)), self.device_cookie, DEVICE_COOKIE,
+        )
         found = list(_cookies(scope, *names).items())
         return found if self._machine is not None else found[:1]
 
@@ -586,8 +599,8 @@ class RemoteAuthMiddleware:
             may_mint=self.may_mint and scope["type"] == "http",
             name_hint=_header(scope, NAME_HEADER).decode("utf-8", "replace"),
         )
-        cookie = self.keyring.device_cookie_for(role)
-        secure = scope.get("scheme") in ("https", "wss")
+        secure = _is_secure(scope)
+        cookie = self.keyring.device_cookie_for(role, secure)
         if decision.new_secret is not None:
             return decision, [
                 _device_cookie_header(cookie, decision.new_secret, secure),

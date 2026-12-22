@@ -769,7 +769,7 @@ def _fill(draft: _Draft, bus: Bus, book: Book) -> None:
         raise _Blocked("`eyeball serve` refuses https without a --host for other devices")
     draft.ports, notes = _ports(args, listens, root, book)
     draft.notes.extend(notes)
-    draft.notes.extend(_network_notes(service, listens))
+    draft.notes.extend(_network_notes(service, listens, shared=args.tester or args.probe))
     if not _is_machines(listens, book.settings.network):
         draft.repo = replace(draft.repo, network=listens)
 
@@ -880,14 +880,14 @@ def _specified(text: str, unit: str) -> str:
     return re.sub(r"%(.?)", fill, text)
 
 
-def _network_notes(service: dict, listens: Network) -> Iterable[str]:
+def _network_notes(service: dict, listens: Network, shared: bool) -> Iterable[str]:
     if cli.needs_tailnet(listens.host, _has_tls(listens)) and any(
         map(_waits_for_tailscale, service["ExecStartPre"])
     ):
         yield "The repo manager waits for Tailscale by itself."
-    if not cli.is_loopback(listens.host):
-        yield ("Login links are no longer written to the journal: use Connect phone or Open on "
-               "another computer on the repo manager's page.")
+    if shared:  # the owner's link is in no log, under either
+        yield ("The tester and probe login links are no longer written to the journal: send the "
+               "repo's address and the token in its .eyeball folder.")
     try:
         network.check(listens)
     except ValidationError as exc:

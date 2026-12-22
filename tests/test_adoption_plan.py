@@ -421,8 +421,11 @@ def test_typed_ports_that_will_be_written_are_noted(simple):
     assert not noted(simple("--port", "7327"), "config.json")
 
 
-def test_login_links_leaving_the_journal_are_noted(simple):
-    assert len(noted(simple("--host", "0.0.0.0"), "Open on another computer", "journal")) == 1
+def test_only_login_links_that_leave_the_journal_are_noted(simple):
+    """No serve writes the owner's there; one by hand writes the others."""
+    for flag in ("--tester", "--probe"):
+        assert len(noted(simple("--host", "0.0.0.0", flag), "login links", "journal")) == 1
+    assert not noted(simple("--host", "0.0.0.0"), "journal")
     assert not noted(simple(), "journal")
 
 

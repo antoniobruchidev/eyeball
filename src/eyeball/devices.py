@@ -52,7 +52,7 @@ class Decision:
     state: str  # PENDING, ALLOWED, DENIED or CAPPED
     device: dict | None
     new_secret: str | None
-    # True only for the request that inserted the row: the one that buzzes.
+    # True only for the request that brought a new device: the one that buzzes.
     minted: bool = False
 
 
@@ -251,7 +251,7 @@ class DeviceGate:
                 row = conn.execute(
                     "SELECT * FROM devices WHERE id = ?", (device_id,)
                 ).fetchone()
-            known = None if row is None else self._known(conn, row, ip, now)
+            known = None if row is None else self._known(conn, row, ip, now, returned=True)
             if known is not None:
                 return known
             # Forgotten while we looked: an unknown secret like any other.
@@ -259,9 +259,12 @@ class DeviceGate:
             return Decision(DENIED, None, None)
         return self._mint(conn, kind, user_agent, ip, pair, name_hint, now)
 
-    def _known(self, conn, row, ip: str, now: float) -> Decision | None:
+    def _known(
+        self, conn, row, ip: str, now: float, returned: bool = False
+    ) -> Decision | None:
         """The decision for a known device; None if it was forgotten by
-        another process since `row` was read."""
+        another process since `row` was read. `returned`: it showed the
+        secret it was given, which `_drop_abandoned` needs on record at once."""
         device_id = row["id"]
         previous = self._last_seen(self._seen.get(device_id), row)
         self._seen[device_id] = now
@@ -275,7 +278,10 @@ class DeviceGate:
             del self._returns[:-RETURNS_KEPT]
             self._version += 1
         written = self._last_seen(self._written.get(device_id), row)
-        if now - written >= SEEN_WRITE_SECONDS:
+        first_return = (
+            returned and row["state"] == PENDING and row["last_seen"] == row["created_at"]
+        )
+        if first_return or now - written >= SEEN_WRITE_SECONDS:
             conn.execute(
                 "UPDATE devices SET last_seen = ?, last_ip = ? WHERE id = ?",
                 (_iso(now), ip, device_id),
@@ -309,11 +315,13 @@ class DeviceGate:
                 if known is not None:
                     return Decision(known.state, known.device, secret)
             del self._recent[key]
+        abandoned: dict[str, float] = {}
         if not paired:
             # Counted and inserted in one write, so processes sharing a
             # database cannot pass the cap together. (Paired: the write
             # that used up the code may be open already.)
             conn.execute("BEGIN IMMEDIATE")
+            abandoned = self._drop_abandoned(conn, kind, user_agent, ip, now)
             pending = conn.execute(
                 "SELECT COUNT(*) FROM devices WHERE kind = ? AND state = ?",
                 (kind, PENDING),
@@ -337,11 +345,38 @@ class DeviceGate:
         )
         self._changed(conn)
         conn.commit()
+        self._drop_memory(list(abandoned))
         self._seen[device_id] = self._written[device_id] = now
         self._version += 1
         if not paired:
             self._recent[key] = (device_id, new_secret, now)
-        return Decision(state, device, new_secret, minted=True)
+        # In the place of one from just before it is no news: no second buzz.
+        news = all(now - at >= RETURN_AFTER_SECONDS for at in abandoned.values())
+        return Decision(state, device, new_secret, minted=news)
+
+    @staticmethod
+    def _drop_abandoned(conn, kind, user_agent, ip, now) -> dict[str, float]:
+        """Delete the waiting records that a new one from the same address and
+        user agent replaces; returns when each was made, by id.
+
+        A client that never sends its cookie back gets a new record each time
+        it asks, and would fill the list for everybody by reloading. Only
+        records whose secret never came back go: a client that keeps its
+        cookie shows it within seconds, and is safe from others that look
+        the same. The new record has an id and a secret of its own, never the
+        old ones: an Allow of the old id finds nothing, instead of letting in
+        whoever asked last.
+        """
+        rows = conn.execute(
+            "SELECT id, created_at FROM devices WHERE kind = ? AND state = ?"
+            " AND user_agent = ? AND last_ip = ? AND last_seen = created_at",
+            (kind, PENDING, (user_agent or "")[:300], ip),
+        ).fetchall()
+        # Younger ones may be on their way back, as after two tabs at once.
+        made = {r["id"]: _epoch(r["created_at"]) for r in rows}
+        gone = {i: at for i, at in made.items() if now - at >= COLLAPSE_SECONDS}
+        conn.executemany("DELETE FROM devices WHERE id = ?", [(i,) for i in gone])
+        return gone
 
     # -- what a gate on a shared database does differently -----------------
 

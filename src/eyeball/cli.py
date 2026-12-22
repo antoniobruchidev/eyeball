@@ -50,8 +50,8 @@ with --port / --preview-port, or when --tester or --probe is on, because
 then someone else depends on that exact port.
 
 On loopback (the default --host) no login is needed. Any other --host
-turns on a token: serve prints a "remote login" URL, and only requests
-carrying it are let in. Requests from this machine are always the owner.
+turns on a token: serve prints a "remote login" URL when it runs in a
+terminal, and only requests carrying it are let in. Requests from this machine are always the owner.
 
 The dashboard answers only to localhost, the --host name and IP
 addresses (a guard against DNS rebinding). Reaching it by any other name,
@@ -1366,15 +1366,22 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     for line in _serve_url_lines(tls, shown_host, port, preview_port):
         print(line)
-    if args.managed is None or sys.stdout.isatty():
+    # What is not a terminal may be a service's log, which keeps what it is
+    # given for months. The owner token opens every repo on the machine.
+    kept = not sys.stdout.isatty()
+    if args.managed is None or not kept:
         for line in _login_lines(
-            shown_host, port, remote_token, tester_token, probe_token, scheme=scheme
+            shown_host, port, None if kept else remote_token, tester_token, probe_token,
+            scheme=scheme,
         ):
             print(line)
-    elif remote_token is not None:
-        # The output of a service is a log, which keeps what it is given.
+    if kept and args.managed is not None and machine is not None:
         print("note:                login links are not written to this log; "
               "to connect a device, open the repo manager on this computer")
+    elif kept and machine is not None:
+        print("note:                your own login link is not written to this log; to connect a "
+              "device, use Connect phone on the dashboard on this computer, or the token in "
+              f"{machine.dir / 'remote_token'}")
     if tls:
         print(f"note:                https on {tls_address}, plain http on 127.0.0.1 only — "
               "nothing listens on other addresses")

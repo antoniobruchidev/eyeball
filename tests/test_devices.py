@@ -143,6 +143,8 @@ def test_return_announced_after_600s(gate, clock):
 def test_last_seen_writes_are_throttled(gate, clock):
     d = gate.check(TESTER, b"", IPHONE, "10.0.0.2")
     secret = d.new_secret.encode()
+    clock.t += 5
+    gate.check(TESTER, secret, IPHONE, "10.0.0.2")  # its first return is always written
     first = gate.list()[0]["last_seen"]
     clock.t += 30
     gate.check(TESTER, secret, IPHONE, "10.0.0.9")
@@ -381,7 +383,7 @@ def test_collapse_is_per_phone_and_lasts_ten_seconds(gate, clock, waiting):
     clock.t += 11
     later = gate.check(TESTER, b"", ANDROID, "10.0.0.7")
     assert later.device["id"] != a.device["id"] and later.new_secret != a.new_secret
-    assert len(waiting) == 5
+    assert len(waiting) == 4  # it took the place of `a`, which never came back
 
 
 def test_a_forgotten_collapse_target_is_not_handed_out_again(gate, waiting):
@@ -475,3 +477,57 @@ def test_best_known_prefers_allowed_then_known_then_nothing(gate, waiting):
     assert (gate.list(), len(waiting)) == (before, buzzes)
     paired = gate.check(OWNER, pending, "ua", "3", pair=code.encode())
     assert paired.state == ALLOWED
+
+
+def test_a_client_without_cookies_cannot_fill_the_list(gate, clock, waiting):
+    """It reloads the waiting page for minutes and never sends its secret back."""
+    ids = set()
+    for _ in range(60):
+        ids.add(gate.check(OWNER, b"", IPHONE, "10.0.0.2").device["id"])
+        assert len(gate.list()) == 1
+        clock.t += 5
+    assert len(waiting) == 1  # one device, one buzz
+    assert len(ids) > 1
+    clock.t += 3600  # much later it is news again
+    gate.check(OWNER, b"", IPHONE, "10.0.0.2")
+    assert len(gate.list()) == 1 and len(waiting) == 2
+    other = gate.check(OWNER, b"", ANDROID, "10.0.0.3")
+    assert other.state == PENDING and len(gate.list()) == 2 and len(waiting) == 3
+
+
+def test_an_allow_never_reaches_the_client_that_took_the_place(gate, clock):
+    """Two clients that look the same: the first keeps no cookie, the second
+    comes later. What the owner allows is a record, and its secret is known to
+    one of them only."""
+    first = gate.check(OWNER, b"", IPHONE, "10.0.0.2")
+    clock.t += 60
+    second = gate.check(OWNER, b"", IPHONE, "10.0.0.2")
+    assert second.device["id"] != first.device["id"]
+    assert second.new_secret != first.new_secret
+    with pytest.raises(KeyError):
+        gate.allow(first.device["id"], "Phone")
+    assert gate.check(OWNER, second.new_secret.encode(), IPHONE, "10.0.0.2").state == PENDING
+
+
+def test_a_waiting_device_that_keeps_its_cookie_is_not_replaced(gate, clock, waiting):
+    first = gate.check(OWNER, b"", IPHONE, "10.0.0.2")
+    clock.t += 5
+    assert gate.check(OWNER, first.new_secret.encode(), IPHONE, "10.0.0.2").state == PENDING
+    for _ in range(3):  # somebody behind the same router with the same phone
+        clock.t += 60
+        gate.check(OWNER, b"", IPHONE, "10.0.0.2")
+    assert len(gate.list()) == 2 and len(waiting) == 2
+    gate.allow(first.device["id"], "Phone")
+    assert gate.check(OWNER, first.new_secret.encode(), IPHONE, "10.0.0.2").state == ALLOWED
+
+
+@pytest.mark.parametrize("change", ["ip", "agent", "kind", "allowed", "denied"])
+def test_only_a_waiting_record_that_looks_the_same_is_replaced(gate, clock, change):
+    old = gate.check(OWNER, b"", IPHONE, "10.0.0.2").device["id"]
+    if change in ("allowed", "denied"):
+        gate.allow(old, "Phone") if change == "allowed" else gate.deny(old)
+    clock.t += 60
+    gate.check(TESTER if change == "kind" else OWNER, b"",
+               ANDROID if change == "agent" else IPHONE,
+               "10.0.0.9" if change == "ip" else "10.0.0.2")
+    assert old in [d["id"] for d in gate.list()] and len(gate.list()) == 2

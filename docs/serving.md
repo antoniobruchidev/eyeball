@@ -165,7 +165,10 @@ WantedBy=default.target
 - `PATH` must reach `eyeball` and whatever the terminal and services run
   (node, docker, `claude`). The terminal's shell still loads your own
   shell startup files.
-- `PYTHONUNBUFFERED=1` puts the printed login URLs in the journal.
+- `PYTHONUNBUFFERED=1` puts what `serve` prints in the journal at once. Your
+  own login link is never written there, only the
+  [tester and probe links](sharing.md). See
+  [Managing the units](#managing-the-units) for how to connect a device.
 - Per-repo flags such as `--tester --probe` go in
   `~/.config/eyeball/<repo>.env` as `EYEBALL_EXTRA=...`.
 - Each repo needs its own port pair (see
@@ -181,8 +184,13 @@ loginctl enable-linger "$USER"                 # start user units at boot
 systemctl --user daemon-reload
 systemctl --user enable --now eyeball@my-app   # one per repo
 systemctl --user restart eyeball@my-app
-journalctl --user -u eyeball@my-app | grep login
+journalctl --user -u eyeball@my-app            # its log
 ```
+
+To connect a device to a repo that runs this way, open its dashboard on the
+machine itself and use **Connect phone**. For a computer, open
+`http://<address>:<port>/login` there and paste the token from
+`~/.config/eyeball/remote_token`.
 
 Don't also start `eyeball serve` by hand in a repo that has a unit: the
 two fight over the port. Restart the unit after renewing a TLS certificate

@@ -48,6 +48,12 @@ own store version numbers; each release says which app versions it pairs with.
 - A stray `.eyeball` folder in your home directory no longer makes every folder
   under it look like an Eyeball repo.
 - Saving the base URL no longer hides the terminal until you reload the page.
+- A device that waits to be let in no longer fills the list by reloading.
+
+### Security
+
+- `eyeball serve` no longer writes your own login link when its output goes to a
+  log, such as a service's journal. Use Connect phone on the dashboard instead.
 
 ## [0.1.0] - 2026-12-06
 

@@ -474,6 +474,54 @@ def test_a_server_without_a_repo_does_not_move_the_apps_cookie(machine):
     assert _set_cookies(r) == {}
 
 
+def _browser(jar, response, scheme):
+    """What a browser keeps of an answer: http cannot replace a Secure cookie."""
+    for raw in response.headers.get_list("set-cookie"):
+        name, value = raw.split(";", 1)[0].split("=", 1)
+        if scheme == "https" or not jar.get(name, ("", False))[1]:
+            jar[name] = (value, "; Secure" in raw)
+
+
+def _sent(jar, scheme):
+    return {k: v for k, (v, secure) in jar.items() if scheme == "https" or not secure}
+
+
+@pytest.mark.parametrize("order", [("https", "http"), ("http", "https")])
+def test_one_browser_is_let_in_once_per_scheme(tmp_path, machine, order):
+    """Cookies know the host but not the port, and a repo with a certificate
+    of its own can be on the same host name as one without."""
+    gate = DeviceGate(machine.db)
+    jar = {f"eyeball_remote_m{machine.id}": (machine.token(), False)}
+    clients = {}
+    for scheme in order:
+        server = Server(tmp_path, scheme, gate)
+        clients[scheme] = TestClient(server.app, base_url=f"{scheme}://testserver",
+                                     headers=DASHBOARD, follow_redirects=False)
+        r = server.get(client=clients[scheme], **_sent(jar, scheme))
+        assert r.status_code == 403
+        _browser(jar, r, scheme)
+        gate.allow(gate.list()[0]["id"], f"Laptop {scheme}")
+        for _ in range(2):
+            assert server.get(client=clients[scheme], **_sent(jar, scheme)).status_code == 200
+    # Neither took the other's place.
+    for scheme, client in clients.items():
+        assert server.get(client=client, **_sent(jar, scheme)).status_code == 200
+    assert len(gate.list()) == 2
+
+
+def test_an_owner_device_from_before_moves_to_the_https_name(tmp_path, machine):
+    gate = DeviceGate(machine.db)
+    a = Server(tmp_path, "a", gate)
+    client = TestClient(a.app, base_url="https://testserver", headers=DASHBOARD,
+                        follow_redirects=False)
+    jar = _browser_approved_on(a, gate, machine)
+    r = a.get(client=client, **jar)
+    assert r.status_code == 200
+    assert _set_cookies(r) == {f"eyeball_device_m{machine.id}_s": jar[f"eyeball_device_{a.sid}"]}
+    assert "; Secure" in r.headers["set-cookie"]
+    assert _set_cookies(a.get(client=client, **jar, **_set_cookies(r))) == {}
+
+
 # -- building a keyring ----------------------------------------------------
 
 def test_cookie_names(tmp_path, machine):
@@ -483,6 +531,8 @@ def test_cookie_names(tmp_path, machine):
     ring = Keyring(d, machine=machine)
     assert ring.cookie_for("owner") == f"eyeball_remote_m{machine.id}"
     assert ring.device_cookie_for("owner") == f"eyeball_device_m{machine.id}"
+    assert ring.device_cookie_for("owner", secure=True) == f"eyeball_device_m{machine.id}_s"
+    assert ring.device_cookie_for("tester", secure=True) == ring.device_cookie
     for kind in ("tester", "probe"):
         assert ring.cookie_for(kind) == ring.cookie == f"eyeball_remote_{sid}"
         assert ring.device_cookie_for(kind) == ring.device_cookie == f"eyeball_device_{sid}"

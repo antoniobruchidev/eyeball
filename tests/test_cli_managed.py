@@ -483,12 +483,20 @@ def test_a_managed_serve_shows_its_login_links_only_on_a_terminal(tmp_path, term
     assert ("repo manager" in out) is not terminal
 
 
-def test_a_serve_by_hand_shows_its_login_link_to_a_pipe_too(tmp_path):
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_serve_by_hand_shows_the_owners_login_only_on_a_terminal(tmp_path, terminal):
+    """The owner token opens every repo, and a unit's journal keeps it for
+    months; the testers' links are for this repo only."""
     folder = _repo(tmp_path)
     port, preview = _free_pair()
-    out = _printed(["--no-window", "--host", "0.0.0.0", "--port", str(port),
-                    "--preview-port", str(preview)], folder, False)
-    assert "remote login:" in out and "/login?token=" in out
+    out = _printed(["--no-window", "--host", "0.0.0.0", "--tester", "--probe", "--port",
+                    str(port), "--preview-port", str(preview)], folder, terminal)
+    token = termlock.config_dir() / "remote_token"
+    assert (token.read_text().strip() in out) is terminal
+    assert ("remote login:" in out) is terminal
+    assert "tester login:" in out and "probe login:" in out
+    assert (f"Connect phone on the dashboard on this computer, or the token in {token}"
+            in out) is not terminal
 
 
 @pytest.mark.parametrize("busy", ["port", "preview_port"])

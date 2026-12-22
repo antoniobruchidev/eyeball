@@ -73,8 +73,8 @@ three keep working. The supported way to get a specific bind is
 There is one owner token per machine, in `~/.config/eyeball/remote_token` (or
 under `$XDG_CONFIG_HOME`), shared by every repo and the repo manager. On a
 non-loopback bind, `serve` loads or creates it (written `0600` from the first
-byte, reused across restarts) and prints a login URL next to the dashboard
-and preview URLs:
+byte, reused across restarts). In a terminal it also prints a login URL next to
+the dashboard and preview URLs:
 
 ```
 Eyeball dashboard on http://0.0.0.0:7317
@@ -87,9 +87,13 @@ can dial. Use the tailnet or tunnel address instead. When the machine is on
 Tailscale, `serve` prints its `100.x.y.z` address in place of `0.0.0.0` for
 you, and with [`--allowed-host`](#adding-a-name) it prints that name.
 
-A repo that the manager runs doesn't write login links to its log. Use
-[Open on another computer](manager.md#open-it-on-another-computer) on the
-manager's page.
+When the output goes anywhere else, such as the journal of a service, your
+login link is left out: a log would keep the token of all your repos for
+months. Use **Connect phone** on the dashboard on this computer, or paste the
+token from the file above into the form at `/login`. The links for
+[testers and probers](sharing.md) are still printed there, except for a repo
+that the manager runs. On the manager's page, use
+[Open on another computer](manager.md#open-it-on-another-computer).
 
 Mind the scheme: eyeball speaks plain **http** unless [TLS](tls.md) is on.
 A browser that quietly upgrades to `https` reaches nothing, and the serve
@@ -104,7 +108,8 @@ Under another host name for the same machine you sign in again, and the
 device has to be approved again.
 
 The owner's cookies are named after the machine (`eyeball_remote_m<id>`, and
-`eyeball_device_m<id>` for the [device approval](#approving-devices)).
+`eyeball_device_m<id>` for the [device approval](#approving-devices), with `_s`
+at the end over https).
 [Tester and probe](sharing.md) cookies are named after the repo's own server
 id, because those tokens stay per repo.
 
@@ -202,8 +207,14 @@ lists it as pending (with a push to your phone if
 [terminal password](terminal.md#what-is-gated). Deny does not.
 
 You approve a device of yours once, on the manager's page or in any repo, and
-it may then open every repo on the machine. A tester's or prober's device is
-approved for one repo.
+it may then open every repo on the machine. A browser that opens some of them
+over https and others over http is approved once for each of the two, and is
+two entries in the list. A tester's or prober's device is approved for one
+repo.
+
+A device that asks again without the cookie it was given, for example a browser
+that blocks cookies, takes the place of its earlier entry. If **Allow** says
+the device is not there, look at the list again.
 
 A device that returns after ten minutes of silence is mentioned in the
 panel.
