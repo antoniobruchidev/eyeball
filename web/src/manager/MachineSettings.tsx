@@ -107,7 +107,9 @@ function SettingsForm({ list, onChanged, onRestarting, onServices, onClose, load
         <p className="settings-intro">For this page and for every repo without a setting of its own.</p>
         <fieldset disabled={pending}>
           <NetworkFields value={form.network} saved={saved.network} password={saved.terminal_password}
-            what="this page and your repos" onChange={next => set({ network: next })} />
+            what={saved.open_by_themselves.length > 0
+              ? 'this page and the repos without an address of their own' : 'this page and your repos'}
+            onChange={next => set({ network: next })} />
           {!form.network.open && <StillOpen repos={saved.open_by_themselves} />}
           <Switch label="Terminal" checked={form.terminal} onChange={terminal => set({ terminal })}
             hint="Each repo's dashboard gets a terminal, which can run any command on this machine. Other devices need the terminal password for it." />

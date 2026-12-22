@@ -669,7 +669,7 @@ export default function App() {
         )}
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}
-        {isRefusal(error) && <button type="button" onClick={() => window.location.reload()}>Reload</button>}
+        {isRefusal(error) && <button type="button" className="button" onClick={() => window.location.reload()}>Reload</button>}
         {flash && <FlashToast key={flash.id} flash={flash} />}
         <Attribution />
       </header>

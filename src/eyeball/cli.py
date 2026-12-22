@@ -51,7 +51,8 @@ then someone else depends on that exact port.
 
 On loopback (the default --host) no login is needed. Any other --host
 turns on a token: serve prints a "remote login" URL when it runs in a
-terminal, and only requests carrying it are let in. Requests from this machine are always the owner.
+terminal, and only requests carrying it are let in. Requests from this
+machine are always the owner.
 
 The dashboard answers only to localhost, the --host name and IP
 addresses (a guard against DNS rebinding). Reaching it by any other name,

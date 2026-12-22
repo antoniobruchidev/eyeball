@@ -83,6 +83,7 @@ describe('reach from other devices', () => {
     expect(text()).not.toContain('my-app')
     fireEvent.click(reach())
     expect(text()).toMatch(/still reach these repos.*my-app, website/)
+    expect(text()).toContain('Only this computer can open this page and the repos without an address of their own')
     expect(text()).toContain('Use this machine\'s address')
     await save()
     expect(text()).toContain('Saved')
