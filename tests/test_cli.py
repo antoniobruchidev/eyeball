@@ -1,5 +1,6 @@
 import argparse
 import gc
+import http.client
 import json
 import os
 import signal
@@ -13,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import cli, config, store, termlock
+from eyeball import cli, config, remoteauth, store, termlock
 from eyeball import supervisor as sup
 from eyeball.machine import Machine
+from eyeball.machinegate import MachineGate
 
 
 def _serve_args(*extra: str) -> list[str]:
@@ -1562,3 +1564,174 @@ def test_pair_all_with_nothing_included_exits_1(monkeypatch, capsys):
 def test_pair_all_is_in_the_overview(capsys):
     cli.main(["--help"])
     assert "pair-all" in capsys.readouterr().out
+
+
+# -- --host tailscale ------------------------------------------------------
+
+
+def test_on_tailscale_only_loopback_is_bound_at_the_start():
+    assert cli._listeners(cli.TAILSCALE, 7317, 7318, None) == [
+        cli.Listener("dashboard", "127.0.0.1", 7317, False),
+        cli.Listener("previews", "127.0.0.1", 7318, False),
+    ]
+
+
+@pytest.mark.parametrize("tls", [False, True])
+def test_the_tailscale_side_is_the_same_two_ports(tls):
+    assert cli._tailnet_listeners("100.64.0.7", 7317, 7318, tls) == [
+        cli.Listener("dashboard", "100.64.0.7", 7317, tls),
+        cli.Listener("previews", "100.64.0.7", 7318, tls),
+    ]
+
+
+def test_on_tailscale_the_window_opens_on_loopback():
+    assert cli._window_url(cli.TAILSCALE, 7317, False) == "http://127.0.0.1:7317"
+    assert cli._window_url(cli.TAILSCALE, 7317, True) == "http://127.0.0.1:7317"
+
+
+def test_tailscale_waits_for_nothing_and_needs_a_sign_in(tmp_path):
+    assert not cli.needs_tailnet(cli.TAILSCALE, False)
+    assert not cli.needs_tailnet(cli.TAILSCALE, True)
+    assert not cli.is_loopback(cli.TAILSCALE)
+    assert cli._machine_for(cli.TAILSCALE, tmp_path) is not None
+
+
+def test_on_tailscale_the_name_or_the_address_is_shown(monkeypatch):
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.64.0.7")
+    assert cli._shown_host(cli.TAILSCALE, []) == "100.64.0.7"
+    assert cli._shown_host(cli.TAILSCALE, ["my-box.example.ts.net"]) == "my-box.example.ts.net"
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
+    assert cli._shown_host(cli.TAILSCALE, []) == "127.0.0.1"
+
+
+def _tailscale_serve(tmp_path, address, *extra):
+    """A real `serve --host tailscale` where `address` is the Tailscale one.
+    The caller ends it."""
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    ports = _two_free_ports()
+    program = (
+        "import sys; from eyeball import cli; "
+        f"cli._tailnet_address = lambda: {address!r}; sys.exit(cli.main(sys.argv[1:]))"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", program,
+         *_serve_args("--host", "tailscale", "--port", str(ports[0]),
+                      "--preview-port", str(ports[1]), *extra)],
+        cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    return proc, ports
+
+
+def _put_away(proc):
+    """For a test's `finally`: end it, if it still runs, and close its pipes."""
+    with proc:
+        proc.kill()
+
+
+def _finish(proc):
+    """What it printed, once it has ended; killed if it does not."""
+    try:
+        return proc.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        raise AssertionError(f"serve did not exit; stdout={out!r} stderr={err!r}") from None
+
+
+def _from_tailscale(port, path, headers=None):
+    """A response read as another device would. The source address matters: a
+    client on 127.0.0.1 is the owner without a token."""
+    conn = http.client.HTTPConnection(
+        "127.0.0.2", port, timeout=10, source_address=("127.0.0.2", 0))
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            conn.request("GET", path, headers=headers or {})
+            return conn, conn.getresponse()
+        except ConnectionRefusedError:
+            conn.close()
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
+def test_serve_on_tailscale_answers_there_and_here_and_stops_on_one_ctrl_c(tmp_path):
+    proc, (port, preview_port) = _tailscale_serve(tmp_path, "127.0.0.2")
+    stream = None
+    try:
+        for one in (port, preview_port):
+            assert _wait_until_listening(one)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=5) as r:
+            assert json.loads(r.read())["role"] == "owner"
+        for one in (port, preview_port):  # both ask who it is
+            conn, answer = _from_tailscale(one, "/api/config" if one == port else "/p/999/1")
+            assert answer.status in (303, 401, 403), answer.status
+            conn.close()
+        # Nothing else of this machine answers.
+        for one in (port, preview_port):
+            with pytest.raises(ConnectionRefusedError):
+                socket.create_connection(("127.0.0.3", one), timeout=2)
+
+        token = Machine().token()
+        cookie = f"{remoteauth.COOKIE}={token}"
+        conn, waiting = _from_tailscale(port, "/api/config", {"cookie": cookie})
+        assert waiting.status == 403
+        cookie += f"; {remoteauth.DEVICE_COOKIE}={waiting.headers['x-eyeball-device']}"
+        conn.close()
+        gate = MachineGate(Machine(), config.db_path(tmp_path / ".eyeball"))
+        gate.allow(gate.list()[0]["id"], "Test phone")
+        stream, events = _from_tailscale(port, "/api/events", {"cookie": cookie})
+        assert events.status == 200 and events.readline()
+
+        proc.send_signal(signal.SIGINT)
+        out, err = _finish(proc)
+    finally:
+        if stream is not None:
+            stream.close()
+        _put_away(proc)
+    assert proc.returncode == 0, err
+    assert "Traceback" not in err and "ERROR" not in err, err
+    assert "on this computer and over Tailscale (127.0.0.2)" in out
+    for host in ("127.0.0.1", "127.0.0.2"):
+        for one in (port, preview_port):
+            with socket.socket() as again:
+                again.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                again.bind((host, one))
+
+
+def test_serve_on_tailscale_works_here_while_tailscale_is_off(tmp_path):
+    proc, (port, preview_port) = _tailscale_serve(tmp_path, None)
+    try:
+        for one in (port, preview_port):
+            assert _wait_until_listening(one)
+            with pytest.raises(ConnectionRefusedError):
+                socket.create_connection(("127.0.0.2", one), timeout=2)
+        proc.send_signal(signal.SIGTERM)
+        out, err = _finish(proc)
+    finally:
+        _put_away(proc)
+    assert proc.returncode == 0, err
+    assert f"Eyeball dashboard on http://127.0.0.1:{port}" in out
+    assert "Tailscale is not connected; other devices can reach this once it is" in out
+    assert "/login?" not in out  # no address that another device could open
+
+
+def test_a_busy_port_is_looked_for_on_loopback_on_tailscale(tmp_path, monkeypatch):
+    asked = []
+
+    class Stop(Exception):
+        pass
+
+    def choose(host, *_, **__):
+        asked.append(host)
+        raise Stop
+
+    (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball" / "config.json").write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_choose_ports", choose)
+    with pytest.raises(Stop):
+        cli.main(_serve_args("--host", "tailscale"))
+    assert asked == ["127.0.0.1"]

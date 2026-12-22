@@ -64,6 +64,8 @@ examples:
       local only, opens the dashboard window
   eyeball serve --host 0.0.0.0
       reachable over Tailscale/WireGuard; prints the owner login URL
+  eyeball serve --host tailscale
+      reachable over Tailscale and on this computer, and nowhere else
   eyeball serve --host 0.0.0.0 --tester --probe
       also prints tester and probe login URLs to hand out
   eyeball serve --host 0.0.0.0 --allowed-host box.tailnet.ts.net
@@ -154,8 +156,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--host", default="127.0.0.1",
         help=(
             "address to bind (default: 127.0.0.1, this machine only). "
-            "Use 0.0.0.0 to reach it over a tunnel such as Tailscale; "
-            "that turns on the login token"
+            "Use `tailscale` to reach it over Tailscale and on this machine "
+            "only, also when Tailscale connects later, or 0.0.0.0 for every "
+            "network; both turn on the login token"
         ),
     )
     serve.add_argument(
@@ -405,6 +408,10 @@ def _command_reference(
     )
 
 
+# The --host value for "this computer and Tailscale, nothing else": a choice,
+# not an address, so a changed address needs no new setting.
+TAILSCALE = "tailscale"
+
 # Tailscale's CGNAT range, and the MagicDNS resolver every tailnet node has.
 _TAILNET = ipaddress.ip_network("100.64.0.0/10")
 _NO_PASSWORD_LINE = (
@@ -421,11 +428,11 @@ TAILNET_WAIT = 180.0  # seconds a start waits for Tailscale
 
 def _shown_host(host: str, allowed_hosts: list[str]) -> str:
     """The host to print in serve's URLs: see the comment at its call."""
-    if not _is_wildcard(host):
+    if host != TAILSCALE and not _is_wildcard(host):
         return host
     if allowed_hosts:
         return allowed_hosts[0]
-    return _tailnet_address() or host
+    return _tailnet_address() or ("127.0.0.1" if host == TAILSCALE else host)
 
 
 def _tailnet_address() -> str | None:
@@ -626,9 +633,9 @@ def _serve_url_lines(tls: bool, shown_host: str, port: int, preview_port: int) -
 
 
 def _window_url(host: str, port: int, tls: bool) -> str:
-    # In TLS mode nothing binds args.host itself; the loopback listener is
-    # the window's way in, as the owner.
-    return f"http://{'127.0.0.1' if tls else host}:{port}"
+    # In TLS mode, and with "tailscale", nothing binds args.host itself; the
+    # loopback listener is the window's way in, as the owner.
+    return f"http://{'127.0.0.1' if tls or host == TAILSCALE else host}:{port}"
 
 
 def _login_lines(
@@ -703,10 +710,13 @@ def _tls_files(args: argparse.Namespace, eyeball_dir: Path) -> tuple[str, str] |
     return cert, key
 
 
-def _tls_address(host: str) -> str:
-    """Where https listens. A wildcard becomes the tailnet address: in TLS
-    mode nothing binds 0.0.0.0, because 127.0.0.1 keeps a plain http
-    listener of its own on the same port."""
+def _tls_address(host: str) -> str | None:
+    """Where https listens from the start. A wildcard becomes the tailnet
+    address: in TLS mode nothing binds 0.0.0.0, because 127.0.0.1 keeps a
+    plain http listener of its own on the same port. None for "tailscale",
+    whose https side is added when the address is there."""
+    if host == TAILSCALE:
+        return None
     if _is_wildcard(host):
         address = _tailnet_address()
         if address is None:
@@ -721,7 +731,8 @@ def _tls_address(host: str) -> str:
 def _listeners(
     host: str, port: int, preview_port: int, tls_address: str | None
 ) -> list[Listener]:
-    """Every socket serve binds.
+    """Every socket serve binds at the start. With "tailscale" that is
+    loopback alone; `_tailnet_listeners` are added when there is an address.
 
     With TLS, each port is served twice: https on the TLS address for the
     phone, and plain http on 127.0.0.1 for the three local flows that dial
@@ -729,6 +740,8 @@ def _listeners(
     The certificate does not cover 127.0.0.1, and a loopback client is the
     owner without a token, so those flows must keep exactly what they have.
     """
+    if host == TAILSCALE:
+        host = "127.0.0.1"
     if tls_address is None:
         return [Listener("dashboard", host, port, False),
                 Listener("previews", host, preview_port, False)]
@@ -738,6 +751,12 @@ def _listeners(
         Listener("previews", tls_address, preview_port, True),
         Listener("previews", "127.0.0.1", preview_port, False),
     ]
+
+
+def _tailnet_listeners(address: str, port: int, preview_port: int, tls: bool) -> list[Listener]:
+    """What "tailscale" adds to `_listeners` for this machine's address there."""
+    return [Listener("dashboard", address, port, tls),
+            Listener("previews", address, preview_port, tls)]
 
 
 def _uvicorn_config_kwargs(listener: Listener, tls: tuple[str, str] | None) -> dict:
@@ -1200,7 +1219,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     import uvicorn
 
-    from . import api, browserwin, preview_app, serving
+    from . import api, browserwin, network, preview_app, serving
     from . import screener as screener_mod
 
     allowed_hosts = args.allowed_host or []
@@ -1243,7 +1262,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     wanted_port, wanted_preview = port, preview_port
     port, preview_port = _choose_ports(
-        args.host, port, preview_port,
+        "127.0.0.1" if args.host == TAILSCALE else args.host, port, preview_port,
         explicit=ports_are_fixed(args, tls is not None),
     )
     if (port, preview_port) != (wanted_port, wanted_preview):
@@ -1328,9 +1347,27 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     servers = [
         (listener, serving.CascadeServer(uvicorn.Config(
-            apps[listener.app], **_uvicorn_config_kwargs(listener, tls))))
+            apps[listener.app],
+            # Without an https listener among these, loopback runs the lifespan.
+            **_uvicorn_config_kwargs(listener, tls if tls_address else None))))
         for listener in _listeners(args.host, port, preview_port, tls_address)
     ]
+
+    def open_on_tailnet(address: str) -> list[tuple[serving.LateServer, socket.socket]]:
+        opened = []
+        try:
+            for listener in _tailnet_listeners(address, port, preview_port, tls is not None):
+                options = {**_uvicorn_config_kwargs(listener, tls), "lifespan": "off"}
+                late = uvicorn.Config(apps[listener.app], **options)
+                late.load()  # so that a bad certificate is an OSError here
+                opened.append((serving.LateServer(late),
+                               network.listening_socket(address, listener.port)))
+        except BaseException:
+            for _, sock in opened:
+                sock.close()
+            raise
+        return opened
+
     dashboards = [server for listener, server in servers if listener.app == "dashboard"]
     # What makes Ctrl+C work. `/api/events` is an infinite stream, so an open
     # dashboard holds a connection that never completes — and since Python
@@ -1341,8 +1378,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # itself, which lets the connection close, which lets the server exit.
     # Set here rather than inside `create_app` because the Servers that own
     # the flag do not exist until now. Any dashboard server asking to exit
-    # ends the stream: run_all brings the rest down with it.
-    dashboard_app.state.should_stop = lambda: any(s.should_exit for s in dashboards)
+    # ends the stream: run_all brings the rest down with it. `stopping` is for
+    # the streams on Tailscale when the dashboard server could not start.
+    stopping = asyncio.Event()
+    dashboard_app.state.should_stop = lambda: (
+        stopping.is_set() or any(s.should_exit for s in dashboards))
 
     # What to print in the URLs, which is not always what we bound to.
     # `0.0.0.0` means "every interface this machine has", not an address
@@ -1364,13 +1404,25 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # only one an https client can dial without a certificate error.
     scheme = "https" if tls else "http"
     shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts)
+    on_tailscale = args.host == TAILSCALE
+    here_only = on_tailscale and _tailnet_address() is None
 
-    for line in _serve_url_lines(tls, shown_host, port, preview_port):
+    for line in _serve_url_lines(
+        tls is not None and not here_only, "127.0.0.1" if here_only else shown_host,
+        port, preview_port,
+    ):
         print(line)
+    if here_only:
+        print("note:                Tailscale is not connected; other devices can reach this "
+              "once it is")
+    elif on_tailscale:
+        print(f"note:                listening on this computer and over Tailscale ({shown_host})")
     # What is not a terminal may be a service's log, which keeps what it is
     # given for months. The owner token opens every repo on the machine.
     kept = not sys.stdout.isatty()
-    if args.managed is None or not kept:
+    # A login link is for another device: none can open one to 127.0.0.1.
+    no_link = here_only and not allowed_hosts
+    if (args.managed is None or not kept) and not no_link:
         for line in _login_lines(
             shown_host, port, None if kept else remote_token, tester_token, probe_token,
             scheme=scheme,
@@ -1383,7 +1435,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("note:                your own login link is not written to this log; to connect a "
               "device, use Connect phone on the dashboard on this computer, or the token in "
               f"{machine.dir / 'remote_token'}")
-    if tls:
+    if tls_address:
         print(f"note:                https on {tls_address}, plain http on 127.0.0.1 only — "
               "nothing listens on other addresses")
     password_set = False
@@ -1427,6 +1479,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
             for _, server in servers
         }
         tasks = set(server_tasks)
+        follower = None
+        if on_tailscale:
+            # Not among `tasks`, whose first to end brings everything down.
+            follower = asyncio.create_task(
+                serving.follow_tailnet(open_on_tailnet, _tailnet_address, stopping))
 
         # Launched here, not earlier: uvicorn's bind is faster than
         # Chromium's own startup, so the server tasks above are already
@@ -1477,11 +1534,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 # double-close.
                 window.close()
 
+        # Before the wait, so that the late servers stop with the others.
+        stopping.set()
         if pending:
             more_done, _ = await asyncio.wait(pending)
             done |= more_done
 
         try:
+            if follower is not None:
+                await follower
             for task in server_tasks:
                 result = task.result()
                 if isinstance(result, SystemExit):

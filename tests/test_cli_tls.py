@@ -78,6 +78,12 @@ def test_tls_address(monkeypatch):
         cli._tls_address("0.0.0.0")
 
 
+def test_tls_on_tailscale_has_no_address_at_the_start(monkeypatch):
+    # follow_tailnet adds the https side; a start never waits or fails for it.
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
+    assert cli._tls_address(cli.TAILSCALE) is None
+
+
 def test_listeners_without_tls_are_the_old_pair():
     assert cli._listeners("0.0.0.0", 7317, 7318, None) == [
         cli.Listener("dashboard", "0.0.0.0", 7317, False),
@@ -279,3 +285,57 @@ def test_phone_link_read_over_loopback_says_secure_with_the_tls_flag(tmp_path):
     finally:
         proc.terminate()
         proc.communicate(timeout=40)
+
+
+def test_tls_on_tailscale_is_https_there_and_plain_http_here(tmp_path):
+    if shutil.which("openssl") is None:
+        pytest.skip("needs openssl")
+    d = tmp_path / ".eyeball"
+    d.mkdir()
+    store.init_db(config.db_path(d))
+    cert, key = tmp_path / "c.crt", tmp_path / "c.key"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
+         "-out", str(cert), "-days", "1", "-subj", "/CN=eyeball-test",
+         "-addext", "subjectAltName=IP:127.0.0.2"],
+        check=True, capture_output=True,
+    )
+    port, preview_port = _free_port("127.0.0.1"), _free_port("127.0.0.1")
+    program = ("import sys; from eyeball import cli; "
+               "cli._tailnet_address = lambda: '127.0.0.2'; sys.exit(cli.main(sys.argv[1:]))")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", program, "serve", "--no-window",
+         "--host", "tailscale", "--allowed-host", "eyeball-test",
+         "--tls-cert", str(cert), "--tls-key", str(key),
+         "--port", str(port), "--preview-port", str(preview_port)],
+        cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    context = ssl.create_default_context(cafile=str(cert))
+
+    def status(url):
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                with urllib.request.urlopen(url, context=context, timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as answer:
+                answer.close()
+                return answer.code
+            except urllib.error.URLError as exc:
+                if not isinstance(exc.reason, ConnectionRefusedError) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+
+    try:
+        assert status(f"http://127.0.0.1:{port}/api/config") == 200
+        assert status(f"https://127.0.0.2:{port}/api/config") == 200
+        assert status(f"https://127.0.0.2:{preview_port}/p/999/1") == 404
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=15)
+    finally:
+        with proc:  # which closes its pipes
+            proc.kill()
+    assert proc.returncode == 0
+    assert "Traceback" not in err and "ERROR" not in err, err
+    assert f"Eyeball dashboard on https://eyeball-test:{port}" in out
+    assert "on this computer and over Tailscale (eyeball-test)" in out

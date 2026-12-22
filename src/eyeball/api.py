@@ -30,6 +30,7 @@ from starlette.datastructures import MutableHeaders
 
 from . import (
     access,
+    cli,
     handoff as handoff_mod,
     config,
     containerlog,
@@ -651,6 +652,8 @@ def _guard_names(bind_host: str | None, allowed_hosts) -> frozenset[str]:
     """The names a server answers to: loopback's, the bound host's and those
     given with `--allowed-host`, all without a port. The caller has refused
     wildcards and empty names among the last."""
+    if bind_host == cli.TAILSCALE:  # a choice, not a name
+        bind_host = None
     names = {_host_name(h) for h in (bind_host or "", *(allowed_hosts or ()))}
     return LOOPBACK_HOST_NAMES | (names - {""})
 
@@ -1213,8 +1216,11 @@ def create_app(
                 specific = not ipaddress.ip_address(bound).is_unspecified
             except ValueError:
                 specific = False
-            for address in [bound] if specific else _local_ipv4_addresses():
-                add(address)
+            if bind_host == cli.TAILSCALE:
+                add(cli._tailnet_address() or "")
+            else:
+                for address in [bound] if specific else _local_ipv4_addresses():
+                    add(address)
         port = live_ports[0] if live_ports is not None else config.load(eyeball_dir)["port"]
         body = {
             "hosts": hosts,

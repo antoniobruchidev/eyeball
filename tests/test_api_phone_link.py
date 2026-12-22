@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from eyeball import api, config, store, termlock
+from eyeball import api, cli, config, store, termlock
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 LOOPBACK_URL = "http://127.0.0.1:7400"
@@ -98,6 +98,27 @@ def test_terminal_app_offers_only_hosts_the_guard_accepts(eyeball_dir, local_ips
     with TestClient(app, base_url=LOOPBACK_URL) as c:
         for h in body["hosts"]:
             assert c.get("/api/config", headers={**OWNER, "host": f"{h}:7400"}).status_code != 421
+
+
+@pytest.mark.parametrize("address,hosts", [
+    ("100.64.0.9", ["my-box.example.ts.net", "100.64.0.9"]),
+    (None, ["my-box.example.ts.net"]),
+])
+def test_on_tailscale_only_its_name_and_address_are_offered(
+    eyeball_dir, local_ips, monkeypatch, address, hosts
+):
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: address)
+    app = api.create_app(
+        eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401), host_guard=True,
+        bind_host="tailscale", allowed_hosts=["my-box.example.ts.net"],
+    )
+    with TestClient(app, base_url=LOOPBACK_URL, client=("127.0.0.1", 1)) as c:
+        assert c.get("/api/phone-link", headers=OWNER).json()["hosts"] == hosts
+
+
+def test_the_host_value_tailscale_is_not_a_name_to_answer_to():
+    names = api._guard_names("tailscale", ["my-box.example.ts.net"])
+    assert "my-box.example.ts.net" in names and "tailscale" not in names
 
 
 def test_terminal_app_keeps_an_allowed_request_host_first(eyeball_dir, local_ips, tmp_path):

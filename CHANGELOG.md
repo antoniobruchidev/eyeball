@@ -22,6 +22,8 @@ own store version numbers; each release says which app versions it pairs with.
   or another computer to every repo at once.
 - The manager can take over Eyeball services you set up by hand, keeping their
   ports and settings, and puts the old one back if the new one doesn't start.
+- `eyeball serve --host tailscale` listens on Tailscale and on the computer
+  itself, and on nothing else. It works on the computer while Tailscale is off.
 
 ### Changed
 
