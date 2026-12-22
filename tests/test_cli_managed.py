@@ -438,3 +438,54 @@ def test_serve_by_hand_records_itself_without_a_slug(tmp_path):
     assert (entry.slug, entry.settings) == ("", "")
     assert (entry.remote, entry.secure) == (True, False)
     assert not (termlock.config_dir() / "manager.json").exists()
+
+
+def _printed(argv, cwd, terminal):
+    """What a real serve prints until it answers, to a terminal or a pipe."""
+    ours, theirs = os.openpty() if terminal else os.pipe()
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "eyeball.cli", "serve", *argv], cwd=cwd,
+        stdout=theirs, stderr=theirs, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    os.close(theirs)
+    try:
+        deadline = time.monotonic() + 20
+        while not [e for e in hostservers.live() if e.pid == proc.pid]:
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        said = b""
+        try:
+            while chunk := os.read(ours, 65536):
+                said += chunk
+        except OSError:  # how a terminal says that its other end is closed
+            pass
+        proc.wait(20)
+        return said.decode()
+    finally:
+        os.close(ours)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_managed_serve_shows_its_login_links_only_on_a_terminal(tmp_path, terminal):
+    """A service's output is a log that is kept."""
+    folder = _repo(tmp_path, network=LAN, tester=True, probe=True)
+    port, preview = _free_pair()
+    config.save(folder / ".eyeball", {"port": port, "preview_port": preview})
+    out = _printed(["--managed", "my-app"], tmp_path, terminal)
+    assert f"Eyeball dashboard on http://my-box.example.ts.net:{port}" in out
+    assert out.count("/login?token=") == (3 if terminal else 0)
+    tokens = [termlock.config_dir() / "remote_token",
+              folder / ".eyeball/tester_token", folder / ".eyeball/probe_token"]
+    assert [t.read_text().strip() in out for t in tokens] == [terminal] * 3
+    assert ("repo manager" in out) is not terminal
+
+
+def test_a_serve_by_hand_shows_its_login_link_to_a_pipe_too(tmp_path):
+    folder = _repo(tmp_path)
+    port, preview = _free_pair()
+    out = _printed(["--no-window", "--host", "0.0.0.0", "--port", str(port),
+                    "--preview-port", str(preview)], folder, False)
+    assert "remote login:" in out and "/login?token=" in out

@@ -75,9 +75,37 @@ def test_good_settings_are_used():
 def test_bad_saved_network_falls_back_to_the_last_good_one(monkeypatch):
     monkeypatch.setattr(network, "_check_present", _only("192.0.2.9"))
     last = Network("192.0.2.9", ("my-box",))
-    chosen, why = manager.choose_network(MachineSettings(NOWHERE, last_good=last))
+    saved = Network("192.0.2.9", ("*",))
+    chosen, why = manager.choose_network(MachineSettings(saved, last_good=last))
     assert chosen == last
-    assert "192.0.2.7" in why and "192.0.2.9" in why
+    assert "without *" in why and "192.0.2.9" in why
+
+
+BAD_FILES = ("/nowhere/box.crt", "/nowhere/box.key")
+TAILNET, LAN = "100.64.0.9", "192.0.2.9"
+
+
+@pytest.mark.parametrize("saved,last,tls", [
+    (Network(LAN, (NAME,), *BAD_FILES), Network(LAN, (NAME,)), True),  # an older certificate
+    (Network(LAN, ("*",)), Network(LAN, (NAME,)), True),  # http before, https now
+    (Network("0.0.0.0", (NAME,), *BAD_FILES), Network(TAILNET, (NAME,)), True),
+    (Network(TAILNET, (NAME,), *BAD_FILES), Network("0.0.0.0", (NAME,)), True),
+    (Network("0.0.0.0", (NAME,), *BAD_FILES), Network("0.0.0.0", (NAME,)), True),
+    (Network("0.0.0.0", ("*",)), Network("0.0.0.0"), False),
+    (Network(LAN, ("*",)), Network("127.0.0.1", ("my-box",)), False),
+])
+def test_the_last_good_one_is_used_on_the_same_address(monkeypatch, tmp_path, saved, last, tls):
+    _tailscale(monkeypatch, TAILNET)
+    monkeypatch.setattr(network, "_check_present", lambda host: None)
+    if tls:
+        cert, key = make_certificate(tmp_path)
+        last = replace(last, tls_cert=cert, tls_key=key)
+    assert manager.choose_network(MachineSettings(saved, last_good=last))[0] == last
+
+
+def _tailscale(monkeypatch, address):
+    monkeypatch.setattr(cli, "_tailnet_address", lambda: address)
+    monkeypatch.setattr(cli, "wait_for_tailnet", lambda host=None, **_: address is not None)
 
 
 def _only(address):
@@ -107,10 +135,106 @@ BAD_TLS = Network("0.0.0.0", (NAME,), "/nowhere/box.crt", "/nowhere/box.key")
     (Network("127.0.0.2"), EVERYWHERE),
     (Network("localhost", ("*",)), Network("192.0.2.9")),
     (BAD_TLS, EVERYWHERE),  # https on 0.0.0.0 is the Tailscale address alone
+    (BAD_TLS, Network("192.0.2.9")),
+    (BAD_TLS, Network(TAILNET)),  # the same address, without https
+    (Network(TAILNET, ("*",)), Network("192.0.2.9")),
+    (Network("192.0.2.9", (NAME,), *BAD_FILES), Network("192.0.2.9")),
+    (Network("0.0.0.0", ("*",)), Network("::")),
+    (Network("::", ("*",)), EVERYWHERE),
+    (Network("0.0.0.0", ("*",)), Network("192.0.2.9")),
 ])
 def test_a_fallback_never_lets_more_of_the_network_in(monkeypatch, saved, last):
-    monkeypatch.setattr(network, "_check_present", _only("192.0.2.9"))
+    _tailscale(monkeypatch, TAILNET)
+    monkeypatch.setattr(network, "_check_present", lambda host: _only("192.0.2.9")(
+        "192.0.2.9" if host == TAILNET else host))
     assert manager.choose_network(MachineSettings(saved, last_good=last))[0] == Network()
+
+
+def test_an_unknown_tailscale_address_is_nobodys(monkeypatch):
+    """With Tailscale down, only the same settings mean the same address."""
+    last = Network(TAILNET, (NAME,), "/a.crt", "/a.key")
+    assert not manager._no_wider(last, BAD_TLS)
+    assert not manager._no_wider(BAD_TLS, last)
+    assert manager._no_wider(replace(BAD_TLS, tls_cert="/a.crt"), BAD_TLS)
+
+
+def _dated(folder, start, end, name=NAME):
+    try:
+        return make_certificate(folder, "dated", name, "-not_before", start, "-not_after", end)
+    except subprocess.CalledProcessError:
+        pytest.skip("this openssl cannot set dates")
+
+
+@pytest.mark.parametrize("dates,says", [
+    (("20200101000000Z", "20200102000000Z"), "expired on 2020-01-02"),
+    (("20900101000000Z", "20900102000000Z"), "not valid before 2090-01-01"),
+])
+def test_a_certificate_out_of_date_is_used_with_a_warning(
+        served, monkeypatch, tmp_path, capsys, dates, says):
+    address = _lan_address()
+    if address is None:
+        pytest.skip("no non-loopback IPv4 address")
+    saved = Network(address, (NAME,), *_dated(tmp_path, *dates))
+    _save(network=saved)
+    chosen, why = manager.choose_network(_saved())
+    assert chosen == saved and says in why and "cannot be used" not in why
+    assert manager.run() == 0
+    assert served[0]["sockets"] == [address, "127.0.0.1"] and served[0]["tls"] == [True, False]
+    assert says in capsys.readouterr().err
+
+
+def test_an_expired_certificate_for_another_name_is_not_used(tmp_path, monkeypatch):
+    _tailscale(monkeypatch, TAILNET)
+    pair = _dated(tmp_path, "20200101000000Z", "20200102000000Z", "else.example.net")
+    chosen, why = manager.choose_network(MachineSettings(Network("0.0.0.0", (NAME,), *pair)))
+    assert chosen == Network() and "not for the name" in why
+
+
+def test_a_start_waits_three_minutes_at_most(served, monkeypatch):
+    waits = []
+    real = cli.await_tailnet_address
+    clock = [0.0]
+
+    def wait(host=None, timeout=180.0, **_):
+        waits.append(timeout)
+        clock[0] += timeout
+        if len(waits) == 1:  # somebody changes the settings meanwhile
+            _save(network=Network("100.64.0.8"))
+        return False
+
+    monkeypatch.setattr(manager.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cli, "wait_for_tailnet", wait)
+    _save(network=Network(TAILNET), last_good=Network(TAILNET, (NAME,)))
+    assert manager.run() == 0 and real is cli.await_tailnet_address
+    assert waits == [180.0, 0.0]
+
+
+@pytest.mark.parametrize("comes", [True, False])
+def test_a_reset_during_the_wait_wins(served, monkeypatch, comes):
+    def wait(host=None, **_):
+        monkeypatch.setattr(runner, "detect", lambda run=None: DetachedRunner())
+        assert manager.reset_network() == 0
+        return comes
+
+    monkeypatch.setattr(cli, "wait_for_tailnet", wait)
+    monkeypatch.setattr(network, "_check_present", lambda host: None)
+    _save(network=Network(TAILNET))
+    assert manager.run() == 0
+    assert served[0]["sockets"] == ["127.0.0.1"]
+    assert served[0]["entry"].settings == RepoBook().fingerprint(None)
+    assert _saved() == MachineSettings(last_good=Network())
+
+
+def test_a_reset_after_the_choice_keeps_last_good_clear(served, monkeypatch):
+    real = manager._open
+
+    def opened(n, port):
+        _save()
+        return real(n, port)
+
+    monkeypatch.setattr(manager, "_open", opened)
+    _save(network=EVERYWHERE)
+    assert manager.run() == 0 and _saved() == MachineSettings()
 
 
 def test_the_wait_for_tailscale_comes_before_the_choice(monkeypatch):
@@ -185,7 +309,21 @@ def test_an_open_manager_has_every_lock(served, capsys):
     assert seen["sockets"] == ["0.0.0.0"] and seen["entry"].remote is True
     assert seen["app"].state.terminal_lock is not None
     out = capsys.readouterr().out
-    assert "remote login:" in out and "terminal password:   not set" in out
+    assert "terminal password:   not set" in out
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_the_login_link_is_only_for_a_terminal(served, monkeypatch, capsys, terminal):
+    """Anywhere else it would stay, in the service's log."""
+    _save(network=EVERYWHERE)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    assert manager.run() == 0
+    out, err = capsys.readouterr()
+    token = (termlock.config_dir() / "remote_token").read_text().strip()
+    assert (token in out + err) is terminal and ("/login?token=" in out) is terminal
+    assert f"Eyeball repo manager on http://0.0.0.0:{manager._port()}\n" in out
+    if not terminal:
+        assert f"http://127.0.0.1:{manager._port()}" in out
 
 
 def test_https_and_this_computer_share_one_lifespan(served, tmp_path, monkeypatch, capsys):
@@ -193,6 +331,7 @@ def test_https_and_this_computer_share_one_lifespan(served, tmp_path, monkeypatc
     if address is None:
         pytest.skip("no non-loopback IPv4 address")
     pair = make_certificate(tmp_path)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     _save(network=Network(address, (NAME,), *pair))
     assert manager.run() == 0
     _save(network=Network(address))
@@ -221,6 +360,29 @@ def test_an_address_that_goes_away_at_the_last_moment(served, monkeypatch, capsy
     assert manager.run() == 0
     assert served[0]["sockets"] == ["127.0.0.1"] and served[0]["last_good"] is None
     assert "0.0.0.0" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("saved", [
+    Network("::1"), Network("localhost"), Network("127.0.0.1", ("my-box",))])
+def test_a_loopback_that_does_not_work_falls_back_too(served, monkeypatch, capsys, saved):
+    _save(network=saved)
+    real = manager._open
+
+    def opened(n, port):
+        if n == saved:
+            raise OSError(errno.EADDRNOTAVAIL, "no such address")
+        return real(n, port)
+
+    monkeypatch.setattr(manager, "_open", opened)
+    assert manager.run() == 0
+    assert served[0]["sockets"] == ["127.0.0.1"] and served[0]["last_good"] is None
+    assert f"cannot listen on {saved.host}" in capsys.readouterr().err
+
+
+def test_not_even_loopback_is_the_end(served, monkeypatch, capsys):
+    _failing(monkeypatch, "127.0.0.1", errno.EACCES)
+    assert manager.run() == 1 and served == []
+    assert str(manager._port()) in capsys.readouterr().err
 
 
 def test_a_taken_port_fails_and_does_not_fall_back(served, monkeypatch, capsys):
@@ -260,6 +422,23 @@ def test_a_second_manager_is_refused(served, capsys):
         assert manager.run() == 1
     err = capsys.readouterr().err
     assert "already running" in err and "7399" in err and err.count("\n") == 1
+    assert served == []
+
+
+def test_the_loser_of_a_race_names_the_port_and_shows_no_link(served, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    _save(network=EVERYWHERE)
+    with _running(port=7399):
+        running = hostservers.manager()
+        answers = iter([None, running])
+        monkeypatch.setattr(hostservers, "manager", lambda: next(answers, running))
+        assert manager.run() == 1  # it registers second
+        out, err = capsys.readouterr()
+        assert "already running on port 7399" in err and out == ""
+        answers = iter([None])
+        with socket.create_server(("0.0.0.0", manager._port())):  # it binds second
+            assert manager.run() == 1
+        assert "already running on port 7399" in capsys.readouterr().err
     assert served == []
 
 
@@ -387,6 +566,32 @@ def test_install_says_how_to_start_without_a_login_when_that_is_refused(monkeypa
     assert 'loginctl enable-linger "$USER"' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("remote", [True, False])
+def test_install_offers_the_address_other_devices_can_really_use(monkeypatch, capsys, remote):
+    run = _systemd(monkeypatch)
+    _save(network=Network("0.0.0.0", ("my-box",)))
+    with _running() as pid:
+        path = termlock.config_dir() / "manager-running.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "remote": remote}))
+        run.answers["show"] = (0, f"MainPID={pid}\n", "")
+        assert manager.install(run) == 0
+    out = capsys.readouterr().out
+    assert (f"http://my-box:{manager._port()}" in out) is remote
+    assert ("only on this computer" in out) is not remote
+
+
+def test_install_says_when_it_replaces_a_path(monkeypatch, capsys):
+    run = _systemd(monkeypatch)
+    said = []
+    for path in ("/one", "/one", "/two"):
+        monkeypatch.setenv("PATH", path)
+        assert manager.install(run) == 0
+        said.append([line for line in capsys.readouterr().out.splitlines() if "PATH" in line])
+    assert "Saved" in said[0][0] and "eplace" not in said[0][0]
+    assert said[1] == []
+    assert "Replaced" in said[2][0] and "Settings" in " ".join(said[2])
+
+
 def test_install_twice_is_safe_and_only_then_replaces_the_path(monkeypatch):
     run = _systemd(monkeypatch)
     runner.write_service_env("/edited/in/settings")
@@ -463,6 +668,16 @@ def test_a_manager_that_does_not_stop_keeps_its_unit(monkeypatch, capsys):
     assert manager.install(run) == 0
     assert manager.uninstall(run) == 1
     assert "Job failed" in capsys.readouterr().err and _unit_file().exists()
+
+
+def test_a_detached_manager_that_does_not_stop_has_a_name(monkeypatch, capsys):
+    monkeypatch.setattr(runner, "detect", lambda run=None: DetachedRunner())
+    monkeypatch.setattr(DetachedManager, "_read", lambda self, name: runner._Started(2**30, "x", ""))
+    monkeypatch.setattr(runner, "_running", lambda record: True)
+    monkeypatch.setattr(runner, "_gone_within", lambda record, seconds: False)
+    monkeypatch.setattr(os, "kill", lambda pid, number: None)
+    assert manager.uninstall() == 1
+    assert capsys.readouterr().err == "the repo manager did not stop\n"
 
 
 # -- reset-network ---------------------------------------------------------

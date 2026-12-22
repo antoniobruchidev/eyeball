@@ -1092,6 +1092,32 @@ def test_a_refused_setting_changes_nothing(m, body, says):
     assert not m.book.path.exists() and runner.read_service_env() == {}
 
 
+@pytest.mark.parametrize("before", [None, "# mine\nPATH=/old\nX=1\n"])
+def test_settings_that_cannot_be_saved_leave_nothing_behind(m, monkeypatch, before):
+    m.local.put("/api/settings", json={"voice": True})
+    env, book = m.book.dir / "service.env", m.book.path.read_bytes()
+    if before is not None:
+        env.write_text(before)
+    real = os.replace
+
+    def replace_(source, target):
+        if Path(target) == m.book.path:
+            raise OSError(28, "No space left on device")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_)
+    r = m.local.put("/api/settings", json={"terminal": True, "service_path": "/new"})
+    assert r.status_code == 409 and "No space left" in r.json()["detail"]
+    assert m.book.path.read_bytes() == book
+    assert (env.read_text() if env.exists() else None) == before
+
+
+def test_a_service_env_that_cannot_be_written_saves_nothing_else(m):
+    m.book.dir.joinpath("service.env").write_bytes(b"\xff\0")
+    r = m.local.put("/api/settings", json={"terminal": True, "service_path": "/new"})
+    assert r.status_code == 502 and not m.book.path.exists()
+
+
 def test_a_damaged_service_env_does_not_lock_the_settings(m):
     m.book.dir.joinpath("service.env").write_bytes(b"\xff\0")
     assert m.local.get("/api/settings").json()["service_path"] is None

@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import ssl
+import time
 
 from . import cli
 from .errors import ValidationError
@@ -19,19 +20,28 @@ from .repobook import Network
 # X509_V_ERR_* in OpenSSL's x509_vfy.h.
 _NOT_YET_VALID, _EXPIRED = 9, 10
 _WRONG_NAME = (62, 64)  # a name, an address
+_NO_CHECK_TIME = 0x200000  # X509_V_FLAG_NO_CHECK_TIME, which `ssl` does not name
 _ROUNDS = 10  # more than any handshake takes
 _NAME = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 
 
+class OutOfDate(ValidationError):
+    """The certificate has expired, or is not valid yet, and nothing else is
+    wrong: a server can still use it, though browsers will complain."""
+
+
 def check(n: Network) -> None:
     """ValidationError, with the reason, unless a server can use `n` now."""
+    out_of_date = None
     _check_host(n.host)
     for name in n.allowed_hosts:
         _check_name(name)
     if n.tls_cert or n.tls_key:
-        _check_tls(n)
+        out_of_date = _check_tls(n)
     if not (cli._is_loopback(n.host) or cli._is_wildcard(n.host)):
         _check_present(n.host)
+    if out_of_date is not None:  # last, as it means that the rest is well
+        raise OutOfDate(out_of_date)
 
 
 def tls_files(n: Network) -> tuple[str, str] | None:
@@ -105,7 +115,9 @@ def _check_present(host: str) -> None:
         raise ValidationError(f"this machine does not have the address {host}") from None
 
 
-def _check_tls(n: Network) -> None:
+def _check_tls(n: Network) -> str | None:
+    """What is wrong with the certificate's dates, or None; ValidationError
+    for anything else."""
     if not (n.tls_cert and n.tls_key):
         raise ValidationError("https needs both a certificate file and a key file")
     if cli._is_loopback(n.host):
@@ -129,10 +141,10 @@ def _check_tls(n: Network) -> None:
         except (OSError, ValueError) as exc:
             reason = getattr(exc, "strerror", None) or "not a usable path"
             raise ValidationError(f"cannot read the {what} file {path}: {reason}") from None
-    _check_certificate(cert, key, n.allowed_hosts[0])
+    return _check_certificate(cert, key, n.allowed_hosts[0])
 
 
-def _check_certificate(cert: str, key: str, name: str) -> None:
+def _check_certificate(cert: str, key: str, name: str) -> str | None:
     """That a client that trusts `cert` accepts it for `name`, by doing the
     handshake in memory. Who signed it is not asked: only the phone knows
     whom it trusts."""
@@ -160,13 +172,17 @@ def _check_certificate(cert: str, key: str, name: str) -> None:
         raise ValidationError(why) from None
     client_context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     try:
-        _handshake(server_context, client_context, name)
+        try:
+            _handshake(server_context, client_context, name)
+            return None
+        except ssl.SSLCertVerificationError as exc:
+            if exc.verify_code not in (_EXPIRED, _NOT_YET_VALID):
+                raise
+        # It stops at the first fault: look for others without the dates.
+        client_context.verify_flags |= _NO_CHECK_TIME
+        return _wrong_dates(cert, _handshake(server_context, client_context, name))
     except ssl.SSLCertVerificationError as exc:
-        if exc.verify_code == _EXPIRED:
-            why = f"the certificate {cert} has expired"
-        elif exc.verify_code == _NOT_YET_VALID:
-            why = f"the certificate {cert} is not valid yet"
-        elif exc.verify_code in _WRONG_NAME:
+        if exc.verify_code in _WRONG_NAME:
             why = f"the certificate {cert} is not for the name {name}"
         else:
             why = f"browsers would refuse the certificate {cert}: {exc.verify_message}"
@@ -176,7 +192,21 @@ def _check_certificate(cert: str, key: str, name: str) -> None:
         raise ValidationError(f"cannot use the certificate {cert}: {reason}") from None
 
 
-def _handshake(server_context: ssl.SSLContext, client_context: ssl.SSLContext, name: str) -> None:
+def _wrong_dates(cert: str, shown: dict) -> str:
+    start, end = (ssl.cert_time_to_seconds(shown[key]) for key in ("notBefore", "notAfter"))
+    if end < time.time():
+        return f"the certificate {cert} expired on {_day(end)}"
+    if start > time.time():
+        return f"the certificate {cert} is not valid before {_day(start)}"
+    return f"a certificate that {cert} depends on is out of date"
+
+
+def _day(seconds: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(seconds))
+
+
+def _handshake(server_context: ssl.SSLContext, client_context: ssl.SSLContext, name: str) -> dict:
+    """Connect the two; the certificate the client was shown."""
     to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
     client = client_context.wrap_bio(to_client, to_server, server_hostname=name)
     server = server_context.wrap_bio(to_server, to_client, server_side=True)
@@ -189,5 +219,5 @@ def _handshake(server_context: ssl.SSLContext, client_context: ssl.SSLContext, n
             except ssl.SSLWantReadError:
                 pass
         if not waiting:
-            return
+            return client.getpeercert()
     raise ssl.SSLError("the handshake does not end")

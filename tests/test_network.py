@@ -95,8 +95,8 @@ def test_bad_settings_are_refused_with_a_reason(bad, pair, tmp_path):
 
 
 @pytest.mark.parametrize("dates,says", [
-    (("20200101000000Z", "20200102000000Z"), "expired"),
-    (("20900101000000Z", "20900102000000Z"), "not valid yet"),
+    (("20200101000000Z", "20200102000000Z"), "expired on 2020-01-02"),
+    (("20900101000000Z", "20900102000000Z"), "not valid before 2090-01-01"),
 ])
 def test_a_certificate_outside_its_dates_is_refused(tmp_path, dates, says):
     try:
@@ -104,8 +104,14 @@ def test_a_certificate_outside_its_dates_is_refused(tmp_path, dates, says):
             tmp_path, "box", NAME, "-not_before", dates[0], "-not_after", dates[1])
     except subprocess.CalledProcessError:
         pytest.skip("this openssl cannot set dates")
-    with pytest.raises(ValidationError, match=says):
+    with pytest.raises(network.OutOfDate, match=says):
         network.check(Network("0.0.0.0", (NAME,), *pair))
+    # Any other fault as well, and the date is not what it is refused for.
+    for other in (Network("0.0.0.0", ("else.example.net",), *pair),
+                  Network("192.0.2.7", (NAME,), *pair)):
+        with pytest.raises(ValidationError) as refused:
+            network.check(other)
+        assert not isinstance(refused.value, network.OutOfDate)
 
 
 def test_a_key_with_a_passphrase_is_refused_without_asking_for_it(pair, tmp_path):

@@ -415,6 +415,9 @@ _NO_PASSWORD_LINE = (
 _TAILSCALE_DNS = "100.100.100.100"
 
 
+TAILNET_WAIT = 180.0  # seconds a start waits for Tailscale
+
+
 def _shown_host(host: str, allowed_hosts: list[str]) -> str:
     """The host to print in serve's URLs: see the comment at its call."""
     if not _is_wildcard(host):
@@ -442,7 +445,7 @@ def _tailnet_address() -> str | None:
 
 
 def wait_for_tailnet(
-    timeout: float = 180.0,
+    timeout: float = TAILNET_WAIT,
     interval: float = 2.0,
     sleep: Callable[[float], None] = time.sleep,
     host: str | None = None,
@@ -1122,13 +1125,13 @@ def _await_tailnet(args: argparse.Namespace, eyeball_dir: Path) -> None:
         raise _CannotStart(problem)
 
 
-def await_tailnet_address(host: str, tls: bool) -> str | None:
+def await_tailnet_address(host: str, tls: bool, timeout: float = TAILNET_WAIT) -> str | None:
     """Wait for the Tailscale address if listening on `host` needs one; why
     not, if it did not come."""
     wildcard = _is_wildcard(host)
     # Without TLS a wildcard binds whatever addresses there are.
     needed = tls if wildcard else _in_tailnet(host)
-    if not needed or wait_for_tailnet(host=None if wildcard else host):
+    if not needed or wait_for_tailnet(timeout=timeout, host=None if wildcard else host):
         return None
     address = "a Tailscale address" if wildcard else f"the Tailscale address {host}"
     return f"this machine did not get {address} in time; is Tailscale running?"
@@ -1326,10 +1329,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     for line in _serve_url_lines(tls, shown_host, port, preview_port):
         print(line)
-    for line in _login_lines(
-        shown_host, port, remote_token, tester_token, probe_token, scheme=scheme
-    ):
-        print(line)
+    if args.managed is None or sys.stdout.isatty():
+        for line in _login_lines(
+            shown_host, port, remote_token, tester_token, probe_token, scheme=scheme
+        ):
+            print(line)
+    elif remote_token is not None:
+        # The output of a service is a log, which keeps what it is given.
+        print("note:                login links are not written to this log; "
+              "to connect a device, open the repo manager on this computer")
     if tls:
         print(f"note:                https on {tls_address}, plain http on 127.0.0.1 only — "
               "nothing listens on other addresses")

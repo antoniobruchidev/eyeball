@@ -19,7 +19,6 @@ from dataclasses import replace
 import uvicorn
 
 from . import cli, hostservers, network, repobook, runner as runner_mod, serving, termlock
-from .api import _is_loopback_name
 from .cli import Listener
 from .errors import ValidationError
 from .machine import Machine
@@ -37,6 +36,7 @@ _HERE = LOOPBACK.host
 # use by the manager of whoever runs them.
 _PORT_VARIABLE = "EYEBALL_TEST_MANAGER_PORT"
 _START_WAIT = 10.0  # seconds `install` gives the manager to answer
+_RACE_WAIT = 1.0  # for one that has taken the port to put itself on record
 _POLL = 0.1
 
 
@@ -56,34 +56,52 @@ def _taken(port: int) -> int:
     )
 
 
+def _already_running() -> int:
+    """Say so if a manager runs; the exit code, 0 if none does."""
+    running = hostservers.manager()
+    if running is None:
+        return 0
+    return _fail(f"the repo manager is already running on port {running.port}")
+
+
 # -- where to listen -------------------------------------------------------
 
 
-def choose_network(settings: MachineSettings) -> tuple[Network, str | None]:
-    """The address settings to use now, and why they are not the saved ones.
+def choose_network(
+    settings: MachineSettings, wait: float = cli.TAILNET_WAIT
+) -> tuple[Network, str | None]:
+    """The address settings to use now, and what is wrong with the saved ones.
 
-    The saved ones if they work, else the last that did, else this computer
-    only. Never the last ones where they let more of the network in than the
-    saved ones do. Waits for Tailscale where the settings need its address.
+    The saved ones if they work, also with a certificate that is only out of
+    date: that is a warning in a browser, the alternative is no page at all.
+    Else the last that did work, if nobody new could reach or overhear the
+    manager with them, else this computer only. Waits up to `wait` seconds
+    for Tailscale where the saved ones need its address.
     """
     saved, last = settings.network, settings.last_good
-    problem = _problem(saved)
+    problem = cli.await_tailnet_address(saved.host, bool(saved.tls_cert), wait)
     if problem is None:
-        return saved, None
-    if last in (None, saved) or _reaches_further(last, saved) or _problem(last) is not None:
+        try:
+            network.check(saved)
+            return saved, None
+        except network.OutOfDate as exc:
+            return saved, (
+                f"Browsers and phones will warn about this address or refuse it: {exc}. "
+                "Put a current certificate in its place, then restart the manager."
+            )
+        except ValidationError as exc:
+            problem = str(exc)
+    if last is None or not _no_wider(last, saved) or not _works(last):
         last = LOOPBACK
     return last, _fallback(problem, last)
 
 
-def _problem(n: Network) -> str | None:
-    """Why a server cannot listen with `n`, or None."""
-    problem = cli.await_tailnet_address(n.host, bool(n.tls_cert))
-    if problem is None:
-        try:
-            network.check(n)
-        except ValidationError as exc:
-            problem = str(exc)
-    return problem
+def _works(n: Network) -> bool:
+    try:
+        network.check(n)
+        return True
+    except ValidationError:
+        return False
 
 
 def _fallback(problem: str, used: Network) -> str:
@@ -95,16 +113,24 @@ def _fallback(problem: str, used: Network) -> str:
     return f"The saved address settings cannot be used: {problem}. {now}"
 
 
-def _reaches_further(a: Network, b: Network) -> bool:
-    """Whether `a` is open to more than `b`."""
-
-    def everywhere(n: Network) -> bool:
-        # With https a wildcard means the Tailscale address (cli._tls_address).
-        return cli._is_wildcard(n.host) and not n.tls_cert
-
-    if cli._is_loopback(a.host):
+def _no_wider(last: Network, saved: Network) -> bool:
+    """Whether `last` may stand in for `saved`: this computer only, or the
+    same address without giving up https."""
+    if cli._is_loopback(last.host):
+        return True
+    if saved.tls_cert and not last.tls_cert:
         return False
-    return _is_loopback_name(b.host.strip()) or (everywhere(a) and not everywhere(b))
+    if (last.host, bool(last.tls_cert)) == (saved.host, bool(saved.tls_cert)):
+        return True
+    address = _listens_on(last)
+    return address is not None and address == _listens_on(saved)
+
+
+def _listens_on(n: Network) -> str | None:
+    """The address really listened on, None if it is not known now."""
+    if n.tls_cert and cli._is_wildcard(n.host):
+        return cli._tailnet_address()  # see cli._tls_address
+    return n.host
 
 
 def _open(n: Network, port: int) -> list[tuple[Listener, socket.socket]]:
@@ -146,18 +172,22 @@ def _url(n: Network, port: int) -> str:
 def run() -> int:
     """`eyeball manager`: serve until told to stop."""
     port = _port()
-    running = hostservers.manager()
-    if running is not None:
-        return _fail(f"the repo manager is already running on port {running.port}")
+    refused = _already_running()
+    if refused:
+        return refused
     book = RepoBook()
     try:
         saved = book.read()
         runner = runner_mod.detect()
+        deadline = time.monotonic() + cli.TAILNET_WAIT
+        while True:
+            left = max(0.0, deadline - time.monotonic())
+            chosen, problem = choose_network(saved.settings, left)
+            before, saved = saved, book.read()
+            if saved.settings == before.settings:
+                break  # else changed during the wait, by reset-network perhaps
     except (repobook.Corrupt, RunnerError, OSError) as exc:
         return _fail(exc)
-
-    try:
-        chosen, problem = choose_network(saved.settings)
     except KeyboardInterrupt:  # it can wait for minutes
         return 0
     while True:
@@ -166,9 +196,11 @@ def run() -> int:
             break
         except (OSError, ValueError) as exc:
             if getattr(exc, "errno", None) == errno.EADDRINUSE:
-                return _taken(port)
+                # Perhaps by a manager started just before, not on record yet.
+                _wait_for_manager(_RACE_WAIT)
+                return _already_running() or _taken(port)
             why = getattr(exc, "strerror", None) or exc
-            if cli._is_loopback(chosen.host):
+            if chosen == LOOPBACK:
                 return _fail(f"cannot listen on port {port} of this computer: {why}")
             problem = _fallback(f"cannot listen on {chosen.host}: {why}", LOOPBACK)
             chosen = LOOPBACK
@@ -192,10 +224,13 @@ def run() -> int:
 
 
 def _remember(book: RepoBook, worked: Network) -> None:
+    def note(old: Book) -> Book:
+        if old.settings.network != worked:  # changed or reset meanwhile
+            return old
+        return replace(old, settings=replace(old.settings, last_good=worked))
+
     try:
-        book.update(
-            lambda old: replace(old, settings=replace(old.settings, last_good=worked))
-        )
+        book.update(note)
     except (repobook.Corrupt, OSError) as exc:
         print(f"could not save which address settings worked: {exc}", file=sys.stderr)
 
@@ -235,16 +270,16 @@ def _serve(
             options["lifespan"] = "off"
         servers.append((serving.CascadeServer(uvicorn.Config(app, **options)), sock))
 
-    _announce(chosen, port, keyring, lock)
     previous = serving.absorb_signals()
     try:
         try:
             hostservers.register_manager(
                 port, cli.eyeball_version(), repobook.fingerprint(saved, None), remote)
-        except hostservers.PortTaken:
-            return _fail("the repo manager is already running"), False
+        except hostservers.PortTaken as exc:
+            return _already_running() or _fail(exc), False
         except OSError as exc:
             print(f"the repos' dashboards will not link to the manager: {exc}", file=sys.stderr)
+        _announce(chosen, port, keyring, lock)
         try:
             asyncio.run(_serve_all(servers))
         except KeyboardInterrupt:  # as in cmd_serve
@@ -296,10 +331,14 @@ def _announce(
     url = _url(n, port)
     print(f"Eyeball repo manager on {url}")
     if keyring is not None:
-        scheme, _, address = url.partition("://")
-        shown = address.rpartition(":")[0]
-        for line in cli._login_lines(shown, port, keyring.token(OWNER), None, None, scheme):
-            print(line)
+        if sys.stdout.isatty():
+            scheme, _, address = url.partition("://")
+            shown = address.rpartition(":")[0]
+            for line in cli._login_lines(shown, port, keyring.token(OWNER), None, None, scheme):
+                print(line)
+        else:  # the output of a service is a log, which keeps what it is given
+            print("note:                the login link is not written to this log; "
+                  "to connect a device, open the manager on this computer")
         print(f"note:                on this computer, http://{_HERE}:{port} needs no login")
         if not lock.password.is_set():
             print(cli._NO_PASSWORD_LINE)
@@ -337,7 +376,7 @@ def _install_unit(unit: SystemdManager, settings: MachineSettings, port: int) ->
     if command is not None:
         print("To have it start before anybody logs in, run this once:")
         print(f"  {command}")
-    _wait_for_manager(lambda: True)
+    _wait_for_manager(_START_WAIT)
     _say_where(settings, port, f"journalctl --user -u {MANAGER_UNIT}")
     return 0
 
@@ -349,7 +388,7 @@ def _install_detached(process: DetachedManager, settings: MachineSettings, port:
         return refused
     _save_path(repeated=pid is not None)
     process.start(process.NAME)
-    _wait_for_manager(lambda: process.pid(process.NAME) is not None)
+    _wait_for_manager(_START_WAIT, lambda: process.pid(process.NAME) is not None)
     if process.pid(process.NAME) is None:
         return _fail(f"the repo manager did not start; see {process.log_path()}")
     print("The repo manager is running. This system has no user systemd, so it will not "
@@ -384,23 +423,33 @@ def _save_path(repeated: bool) -> None:
     """Give the servers this terminal's PATH. One saved already, which may
     have been edited in Settings, is replaced only by a repeated install."""
     path = os.environ.get("PATH")
-    if path and (repeated or not runner_mod.read_service_env().get("PATH")):
-        runner_mod.write_service_env(path)
+    before = runner_mod.read_service_env().get("PATH")
+    if not path or path == before or (before and not repeated):
+        return
+    runner_mod.write_service_env(path)
+    if before:
+        print("Replaced the PATH your repos start with, and any change made to it in "
+              "Settings, with this terminal's.")
+    else:
         print("Saved this terminal's PATH, for your repos to find programs such as "
               "node, docker and claude.")
 
 
-def _wait_for_manager(alive) -> None:
-    deadline = time.monotonic() + _START_WAIT
+def _wait_for_manager(seconds: float, alive=lambda: True) -> None:
+    deadline = time.monotonic() + seconds
     while hostservers.manager() is None and alive() and time.monotonic() < deadline:
         time.sleep(_POLL)
 
 
 def _say_where(settings: MachineSettings, port: int, log: str) -> None:
     print(f"Open http://{_HERE}:{port} on this computer.")
+    running = hostservers.manager()
     if not cli._is_loopback(settings.network.host):
-        print(f"From other devices: {_url(settings.network, port)}")
-    if hostservers.manager() is None:
+        if running is None or running.remote:
+            print(f"From other devices: {_url(settings.network, port)}")
+        else:
+            print("For now it answers only on this computer; its page says why.")
+    if running is None:
         print(f"It does not answer yet. If that lasts more than a few minutes, see: {log}")
 
 

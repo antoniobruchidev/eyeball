@@ -250,12 +250,20 @@ def check_service_path(path_value: str) -> None:
 @_plain_errors()
 def write_service_env(path_value: str) -> Path:
     """Set PATH in `service.env` and keep every other line."""
+    with changed_service_env(path_value) as path:
+        return path
+
+
+@contextmanager
+def changed_service_env(path_value: str) -> Iterator[Path]:
+    """`write_service_env`, undone if the block raises."""
     check_service_path(path_value)
     line = 'PATH="' + re.sub(r'(["\\`$])', r"\\\1", path_value) + '"\n'
     path = _service_env()
     _private_dir(path.parent)
     with _file_lock(path):
-        text = _read_text(path)
+        existed, text = path.exists(), _read_text(path)
+        before = text
         spans = [(start, end) for name, _, start, end in _assignments(text) if name == "PATH"]
         for start, end in reversed(spans):
             text = text[:start] + text[end:]
@@ -263,7 +271,14 @@ def write_service_env(path_value: str) -> Path:
         # with a backslash, would swallow one added at its end.
         at = spans[0][0] if spans else 0
         _replace(path, text[:at] + line + text[at:])
-    return path
+        try:
+            yield path
+        except BaseException:
+            if existed:
+                _replace(path, before)
+            else:
+                path.unlink(missing_ok=True)
+            raise
 
 
 # -- systemd ---------------------------------------------------------------
@@ -639,6 +654,11 @@ class DetachedRunner(Runner):
     _check = staticmethod(_check)
 
     @staticmethod
+    def _title(slug: str) -> str:
+        """What to call it to its owner."""
+        return slug
+
+    @staticmethod
     def _arguments(slug: str) -> list[str]:
         return ["serve", "--managed", slug]
 
@@ -735,7 +755,7 @@ class DetachedRunner(Runner):
                 if _gone_within(record, grace):
                     break
             else:
-                raise RunnerError(f"{slug} did not stop")
+                raise RunnerError(f"{self._title(slug)} did not stop")
             self._forget(slug, record)
 
     def restart(self, slug: str) -> None:
@@ -823,6 +843,10 @@ class DetachedManager(DetachedRunner):
     @staticmethod
     def _arguments(name: str) -> list[str]:
         return ["manager"]
+
+    @staticmethod
+    def _title(name: str) -> str:
+        return "the repo manager"
 
     def log_path(self) -> Path:
         return self._log_path(self.NAME)

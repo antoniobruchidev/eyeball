@@ -465,11 +465,19 @@ def _save_machine_settings(book: RepoBook, body: MachineSettingsBody) -> Machine
             runner_mod.check_service_path(path)
         except RunnerError as exc:
             raise ValidationError(str(exc)) from None
-        book.read()  # a list that cannot be read refuses the whole change
-        runner_mod.write_service_env(path)
-    return book.update(
-        lambda old: replace(old, settings=replace(old.settings, **changes))
-    ).settings
+
+    def save() -> MachineSettings:
+        return book.update(
+            lambda old: replace(old, settings=replace(old.settings, **changes))
+        ).settings
+
+    try:
+        if path is None:
+            return save()
+        with runner_mod.changed_service_env(path):  # both files, or neither
+            return save()
+    except OSError as exc:
+        raise Conflict(f"the settings could not be saved: {exc.strerror}") from exc
 
 
 def _repo_settings(repo: Repo) -> dict:
