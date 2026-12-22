@@ -104,7 +104,7 @@ describe('the banner', () => {
 
   it('the settings lead back to the screen', async () => {
     await open({ units: [aService()] }, { 'GET /api/settings': () => answer(200, {
-      network: CLOSED, terminal: false, voice: false, service_path: null, service_path_problem: null,
+      network: CLOSED, open_by_themselves: [], terminal: false, voice: false, service_path: null, service_path_problem: null,
       voice_service: 'ready', terminal_password: true,
     }) })
     await click('Not now')
@@ -251,6 +251,38 @@ describe('the question', () => {
     await click('Adopt anyway')
     expect(sent()).toMatchObject([{ sessions: { [A]: 1, [B]: 0 } }, { sessions: { [A]: 1, [B]: 2 } }])
     expect(question()).toBeNull()
+  })
+
+  it('about sessions the page did not know of outlasts a poll that saw the manager look', async () => {
+    const { change } = await review({ units: [aService(), aService('website')] }, {
+      'POST /api/adoption': () => answer(409, { detail: 'x', sessions: 2, units: { 'eyeball@my-app.service': 2 } }),
+    })
+    for (const [name, yes] of [['Adopt my-app', 'Adopt anyway'], ['Adopt all 2', 'Adopt anyway']]) {
+      await click(name)
+      await settle()
+      await click('Adopt')
+      change({ busy: true })
+      await pass(3000)
+      noButton(yes)
+      expect(text()).toContain('Checking Eyeball services')
+      expect(document.body.textContent).not.toContain('0 of 0')
+      change({ busy: false })
+      await pass(3000)
+      expect(question()!.textContent).toContain('2 open terminal sessions will end')
+      expect(button(yes)).toBeTruthy()
+      await click('Cancel')
+    }
+  })
+
+  it('closes, and says so, when others were moved meanwhile', async () => {
+    const { change } = await review({ units: [aService()] })
+    await click('Adopt my-app')
+    change({ busy: true, running: 'eyeball@my-app.service', batch: batchOf(['eyeball@my-app.service']) })
+    await pass(3000)
+    change({ busy: false, running: null, batch: {}, units: [] })
+    await pass(3000)
+    expect(question()).toBeNull()
+    expect(text()).toContain('has changed')
   })
 
   it('closes when what it asks about changes, and says so; not when only a session was opened', async () => {
@@ -475,6 +507,12 @@ describe('a move', () => {
     up = true
     await pass(1000)
     expect(text()).not.toContain('Not connected')
+  })
+
+  it('one that has not begun is not counted', async () => {
+    await open({ units, busy: true })
+    expect(screen.getByText('Checking Eyeball services…')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('0 of 0')
   })
 
   it('one that could not be undone stays on the page until it is gone', async () => {

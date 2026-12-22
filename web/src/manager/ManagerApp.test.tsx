@@ -261,7 +261,7 @@ describe('ManagerApp', () => {
     let instance = 'first'
     const settings = {
       network: { host: '127.0.0.1', allowed_hosts: [], tls_cert: null, tls_key: null },
-      terminal: false, voice: false, service_path: null, service_path_problem: null, voice_service: 'ready', terminal_password: true,
+      open_by_themselves: [], terminal: false, voice: false, service_path: null, service_path_problem: null, voice_service: 'ready', terminal_password: true,
     }
     await open({
       'GET /api/repos': () => list([aRepo()], { instance, restart_needed: instance === 'first' }),

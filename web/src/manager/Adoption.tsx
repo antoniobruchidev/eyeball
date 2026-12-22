@@ -20,6 +20,8 @@ function progress({ batch, running, waiting }: Adoption) {
   return { done: Math.max(0, total - left), total }
 }
 
+/** A batch that has not begun, or was refused before it did. */
+const CHECKING = 'Checking Eyeball services…'
 const WERE_MOVING = 'Eyeball services were being moved. Unlock to see how it went.'
 
 // -- on the page ---------------------------------------------------------------
@@ -48,7 +50,7 @@ export function AdoptionNotice({ adoption: { value, locked, moving }, reviewing,
     review = 'Unlock'
   } else if (value.busy) {
     const { done, total } = progress(value)
-    says = `Moving Eyeball services: ${done} of ${total} done`
+    says = total === 0 ? CHECKING : `Moving Eyeball services: ${done} of ${total} done`
     review = 'Show'
   } else {
     const notice = noticeOf(value, dismissed)
@@ -131,8 +133,9 @@ export function AdoptionDialog({ adoption, onClose }: { adoption: AdoptionState;
   // Not without knowing what they replace.
   const whole = common !== null && machine.now !== null && forMachine === JSON.stringify(common)
 
-  // A question is about what was on screen when it was asked.
-  if (question !== null) {
+  // A question is about what was on screen when it was asked. The manager is
+  // busy also while it looks whether to refuse: then it waits, out of sight.
+  if (question !== null && !(showing && value.busy)) {
     const changed = plansOf(asked) !== question.plans || whole !== question.whole
     if (changed || !open || !asked.every(mayMove)) {
       setQuestion(null)
@@ -194,7 +197,7 @@ export function AdoptionDialog({ adoption, onClose }: { adoption: AdoptionState;
     })
   }
 
-  const questionShown = question && (
+  const questionShown = question && !value.busy && (
     <Confirm
       // A new question is a new one to read, so focus moves to it.
       key={JSON.stringify([question.found, asked.map(sessionsOf), whole && machine.now])}
@@ -321,13 +324,16 @@ function ManagerService({ service: { ready, message, command } }: { service: Ado
 function Moving({ value }: { value: Adoption }) {
   const { done, total } = progress(value)
   const { running, batch } = value
+  if (total === 0) {
+    return <p className="repo-state"><span className="dot dot--starting" aria-hidden="true" />{CHECKING}</p>
+  }
   return (
     <>
       <p className="repo-state">
         <span className="dot dot--starting" aria-hidden="true" />
         <span>
           {running === null ? 'Moving services' : `Moving ${batch[running] ?? running}, or putting it back`}
-          {total > 0 && ` (${Math.min(done + 1, total)} of ${total})`}
+          {` (${Math.min(done + 1, total)} of ${total})`}
           {running !== null && <code className="adopt-who">{running}</code>}
         </span>
       </p>

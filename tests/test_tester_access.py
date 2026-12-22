@@ -205,6 +205,24 @@ def test_config_names_the_manager_port_for_the_owner_only(eyeball_dir, stub):
     assert port(_client(app, "owner-tok")) is None
 
 
+def test_config_names_the_managers_own_scheme(eyeball_dir, stub):
+    """It can have a certificate where this repo has none, and the reverse."""
+    app = _app(eyeball_dir, stub)
+    here = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 5000))
+
+    def scheme(client):
+        return client.get("/api/config").json()["manager_scheme"]
+
+    assert scheme(here) is None  # no manager is running
+    for its in ("https", "http"):
+        hostservers.register_manager(7400, "1", "a", remote=True, scheme=its)
+        assert scheme(_client(app, "owner-tok")) == its
+        assert scheme(here) == "http"  # on this computer it always is
+    hostservers.register_manager(7400, "1", "a", remote=True)  # it does not say
+    assert scheme(_client(app, "owner-tok")) is None
+    assert "manager_scheme" not in _client(app, "tester-tok").get("/api/config").json()
+
+
 def test_services_are_reduced_for_a_tester(eyeball_dir, stub):
     stub.logged = {"web"}
     body = _client(_app(eyeball_dir, stub), "tester-tok").get("/api/services").json()

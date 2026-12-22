@@ -48,6 +48,24 @@ function Services({ onOpen, disabled }: { onOpen?: () => void; disabled?: boolea
   )
 }
 
+/** What the switch does not close. */
+function StillOpen({ repos }: { repos: string[] }) {
+  if (repos.length === 0) return null
+  const one = repos.length === 1
+  return (
+    <div className="settings-note">
+      <p>
+        Other devices still reach {one ? 'this repo, which has an address of its own' : 'these repos, which have an address of their own'}:{' '}
+        <strong>{repos.join(', ')}</strong>.
+      </p>
+      <p>
+        To close {one ? 'it' : 'them'} too, open Settings in {one ? 'its row' : 'the row of each'}, tick "Use this
+        machine's address", save, and restart it if it is running.
+      </p>
+    </div>
+  )
+}
+
 const asTyped = (settings: Settings) => ({
   network: typed(settings.network),
   terminal: settings.terminal,
@@ -90,6 +108,7 @@ function SettingsForm({ list, onChanged, onRestarting, onServices, onClose, load
         <fieldset disabled={pending}>
           <NetworkFields value={form.network} saved={saved.network} password={saved.terminal_password}
             what="this page and your repos" onChange={next => set({ network: next })} />
+          {!form.network.open && <StillOpen repos={saved.open_by_themselves} />}
           <Switch label="Terminal" checked={form.terminal} onChange={terminal => set({ terminal })}
             hint="Each repo's dashboard gets a terminal, which can run any command on this machine. Other devices need the terminal password for it." />
           <Switch label="Voice" checked={form.voice} onChange={voice => set({ voice })}

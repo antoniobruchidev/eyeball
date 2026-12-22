@@ -35,12 +35,12 @@ from .api import (
     _answer_errors, _guard_names, _host_name, _HostGuardMiddleware, _is_loopback_name,
     _mount_static, _NosniffMiddleware,
 )
-from .cli import eyeball_version
+from .cli import eyeball_version, is_loopback
 from .envfile import KEY_RE
 from .errors import Conflict, NotFound, PermissionDenied, ValidationError
 from .hostservers import Entry
 from .machinegate import MachineGate
-from .repobook import MachineSettings, Network, Repo, RepoBook
+from .repobook import Network, Repo, RepoBook
 from .runner import Runner, RunnerError, SystemdManager
 
 logger = logging.getLogger("eyeball")
@@ -865,7 +865,17 @@ def _voice_service() -> str:
         return "invalid"
 
 
-def _machine_settings(settings: MachineSettings) -> dict:
+def _open_by_themselves(repos: Iterable[Repo]) -> list[str]:
+    """The names of the repos with an address of their own that other devices
+    reach: what the machine's settings do not close."""
+    return [
+        catalogue.name_of(repo) for repo in repos
+        if repo.network is not None and not is_loopback(repo.network.host)
+    ]
+
+
+def _machine_settings(book: repobook.Book) -> dict:
+    settings = book.settings
     path = problem = None
     try:
         path = runner_mod.read_service_env().get("PATH")
@@ -873,6 +883,7 @@ def _machine_settings(settings: MachineSettings) -> dict:
         problem = str(exc)  # the other settings can still be changed
     return {
         "network": _shown_network(settings.network),
+        "open_by_themselves": _open_by_themselves(book.repos),
         "terminal": settings.terminal,
         "voice": settings.voice,
         "service_path": path,
@@ -884,7 +895,7 @@ def _machine_settings(settings: MachineSettings) -> dict:
     }
 
 
-def _save_machine_settings(book: RepoBook, body: MachineSettingsBody) -> MachineSettings:
+def _save_machine_settings(book: RepoBook, body: MachineSettingsBody) -> repobook.Book:
     changes = body.given()
     if "network" in changes:
         changes["network"] = body.network.checked()
@@ -897,10 +908,9 @@ def _save_machine_settings(book: RepoBook, body: MachineSettingsBody) -> Machine
         except RunnerError as exc:
             raise ValidationError(str(exc)) from None
 
-    def save() -> MachineSettings:
+    def save() -> repobook.Book:
         return book.update(
-            lambda old: replace(old, settings=replace(old.settings, **changes))
-        ).settings
+            lambda old: replace(old, settings=replace(old.settings, **changes)))
 
     try:
         if path is None:
@@ -1143,7 +1153,7 @@ def create_manager_app(
 
     @app.get("/api/settings", dependencies=gated)
     def get_settings():
-        return _machine_settings(book.read().settings)
+        return _machine_settings(book.read())
 
     @app.put("/api/settings", dependencies=gated)
     def put_settings(body: MachineSettingsBody):

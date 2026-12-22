@@ -21,6 +21,15 @@ describe('AllReposLink', () => {
     expect(href()).toBe(expected)
   })
 
+  it.each([
+    ['http://my-box:7317/', 'https', 'https://my-box:7307/'],
+    ['https://my-box:7317/', 'http', 'http://my-box:7307/'],
+    ['https://my-box:7317/', null, 'https://my-box:7307/'],
+  ] as const)('from %s, a manager on %s', (page, scheme, expected) => {
+    render(<AllReposLink port={7307} scheme={scheme} page={new URL(page)} />)
+    expect(href()).toBe(expected)
+  })
+
   it('follows the page it is on by default', () => {
     render(<AllReposLink port={7307} />)
     expect(href()).toBe(`${window.location.protocol}//${window.location.hostname}:7307/`)

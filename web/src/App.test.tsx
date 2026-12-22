@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { refusalOf } from './lib/access'
 import * as api from './lib/api'
 
 vi.mock('./lib/api')
@@ -31,4 +32,15 @@ it('keeps the All repos link and the terminal after the base URL is saved', asyn
   await waitFor(() => expect((field as HTMLInputElement).value).toBe('http://localhost:5173'))
   expect(screen.getByRole('link', { name: 'All repos' })).toBeTruthy()
   expect(screen.getAllByText('Terminal').length).toBeGreaterThan(0)
+})
+
+it('a device that has to wait for the owner again is told so, with a button to reload', async () => {
+  for (const fn of Object.values(api)) {
+    if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))
+  }
+  vi.mocked(api.subscribe).mockReturnValue(() => {})
+  vi.mocked(api.fetchTasks).mockRejectedValue(refusalOf('device_pending'))
+  render(<App />)
+  expect(await screen.findByText('Waiting for the owner to let this device in.')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy()
 })

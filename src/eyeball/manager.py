@@ -289,7 +289,8 @@ def _serve(
     try:
         try:
             hostservers.register_manager(
-                port, cli.eyeball_version(), repobook.fingerprint(saved, None), remote)
+                port, cli.eyeball_version(), repobook.fingerprint(saved, None), remote,
+                scheme="https" if tls else "http")
         except hostservers.PortTaken as exc:
             return _already_running() or _fail(exc), False
         except OSError as exc:

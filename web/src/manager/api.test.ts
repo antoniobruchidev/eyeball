@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UnlockError } from '../lib/terminalLock'
-import { AccessError, fetchRepos, openUrl, removeRepo, SessionsError, startRepo, stopRepo, TooLongError } from './api'
+import { AccessError } from '../lib/access'
+import { fetchRepos, openUrl, removeRepo, SessionsError, startRepo, stopRepo, TooLongError } from './api'
 import { answer, aRepo, serve } from './testSupport'
 
 afterEach(() => { vi.unstubAllGlobals() })

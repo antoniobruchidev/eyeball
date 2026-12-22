@@ -13,7 +13,7 @@ const CLOSED = { host: '127.0.0.1', allowed_hosts: [], tls_cert: null, tls_key: 
 const OPEN = { host: '0.0.0.0', allowed_hosts: ['my-box'], tls_cert: null, tls_key: null }
 
 const settings = (over: Partial<Settings> = {}): Settings => ({
-  network: CLOSED, terminal: false, voice: false, service_path: '/usr/bin', service_path_problem: null,
+  network: CLOSED, open_by_themselves: [], terminal: false, voice: false, service_path: '/usr/bin', service_path_problem: null,
   voice_service: 'ready', terminal_password: true, ...over,
 })
 
@@ -76,6 +76,24 @@ describe('reach from other devices', () => {
     expect(text()).toContain('removes the certificate')
     await save()
     expect(sent()).toEqual([{ network: { ...CLOSED, allowed_hosts: ['my-box'] } }])
+  })
+
+  it('off names the repos that stay open, before saving and afterwards', async () => {
+    await open({ over: { network: OPEN, open_by_themselves: ['my-app', 'website'] } })
+    expect(text()).not.toContain('my-app')
+    fireEvent.click(reach())
+    expect(text()).toMatch(/still reach these repos.*my-app, website/)
+    expect(text()).toContain('Use this machine\'s address')
+    await save()
+    expect(text()).toContain('Saved')
+    expect(text()).toContain('my-app, website')
+  })
+
+  it('that is off already names one, and none where there is none', async () => {
+    await open({ over: { open_by_themselves: ['my-app'] } })
+    expect(text()).toMatch(/still reach this repo.*my-app/)
+    fireEvent.click(reach())
+    expect(text()).not.toContain('my-app')
   })
 
   it('without a terminal password, says what other devices cannot do and how to set one', async () => {

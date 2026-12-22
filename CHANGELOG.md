@@ -49,6 +49,8 @@ own store version numbers; each release says which app versions it pairs with.
   under it look like an Eyeball repo.
 - Saving the base URL no longer hides the terminal until you reload the page.
 - A device that waits to be let in no longer fills the list by reloading.
+- A browser you have shut out shows that it waits for your approval, instead of
+  an empty dashboard with the words `device_pending`.
 
 ### Security
 

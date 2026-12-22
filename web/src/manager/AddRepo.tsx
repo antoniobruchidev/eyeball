@@ -4,8 +4,9 @@ import { useGatedAction } from '../components/useGatedAction'
 import { useSettled } from '../lib/useSettled'
 import * as api from './api'
 import { Dialog } from './Dialog'
+import { PortsChanged } from './PortsChanged'
 import { SetUpActions } from './SetUpActions'
-import type { Added, Folders, Repo } from './types'
+import type { Added, Folders, Repo, SetUp } from './types'
 import { useAction, type Action } from './useAction'
 
 interface Props {
@@ -164,7 +165,7 @@ function AfterAdding({ added, repo, action }: {
   repo: Repo | undefined
   action: Action
 }) {
-  const [actions, setActions] = useState<string[] | null>(null)
+  const [did, setDid] = useState<SetUp | null>(null)
   const { act, doing, pending, shown } = action
   const name = repo?.name ?? added.slug
 
@@ -172,19 +173,21 @@ function AfterAdding({ added, repo, action }: {
     <div className="add-result">
       <p role="status">{name} is in the list.</p>
       {added.warnings.map(warning => <p key={warning} className="add-warning">{warning}</p>)}
-      {repo?.state === 'not_set_up' && actions === null && (
+      <PortsChanged change={added.ports_changed} />
+      {repo?.state === 'not_set_up' && did === null && (
         <>
           <p>It needs setting up before it can start.</p>
           <button type="button" className="button" disabled={pending} aria-label={`Set up ${name}`}
             onClick={() => act({
-              doing: 'Setting up…', call: () => api.setUpRepo(added.slug), onDone: r => setActions(r.actions),
+              doing: 'Setting up…', call: () => api.setUpRepo(added.slug), onDone: setDid,
             })}>
             {doing ?? 'Set up'}
           </button>
         </>
       )}
       {shown}
-      {actions && <SetUpActions actions={actions} />}
+      <PortsChanged change={did?.ports_changed} />
+      {did && <SetUpActions actions={did.actions} />}
     </div>
   )
 }

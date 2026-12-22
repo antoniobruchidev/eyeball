@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AllReposLink } from './components/AllReposLink'
+import { isRefusal } from './lib/access'
 import { BaseUrlField } from './components/BaseUrlField'
 import { ConnectPhone } from './components/ConnectPhone'
 import type { PhoneLinkInfo } from './components/ConnectPhone'
@@ -639,7 +640,7 @@ export default function App() {
     <div className="app">
       <header className="header">
         <h1>Eyeball</h1>
-        <AllReposLink port={config?.manager_port} />
+        <AllReposLink port={config?.manager_port} scheme={config?.manager_scheme} />
         {config && !isTester && (
           <BaseUrlField
             value={config.base_url}
@@ -668,6 +669,7 @@ export default function App() {
         )}
         {config && <HeaderDocs config={config} />}
         {error && <span className="error">{error}</span>}
+        {isRefusal(error) && <button type="button" onClick={() => window.location.reload()}>Reload</button>}
         {flash && <FlashToast key={flash.id} flash={flash} />}
         <Attribution />
       </header>

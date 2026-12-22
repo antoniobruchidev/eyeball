@@ -11,9 +11,10 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from eyeball import access, config, hostservers, push, repobook, runner, store, termlock
+from eyeball import access, api, config, hostservers, push, repobook, runner, store, termlock
 from eyeball import manager_app as manager_mod
 from eyeball.machine import Machine
 from eyeball.machinegate import MachineGate
@@ -1167,6 +1168,25 @@ def test_the_start_page_is_the_managers(home, monkeypatch, tmp_path):
     assert m.remote.get("/").status_code == 303
 
 
+@pytest.mark.parametrize("page", ["index.html", "manager.html"])
+def test_a_browser_asks_each_time_it_shows_the_page(monkeypatch, tmp_path, page):
+    """One that shows what it has kept does not see that it was signed out."""
+    static = tmp_path / "static"
+    (static / "assets").mkdir(parents=True)
+    (static / page).write_text("a page")
+    (static / "assets/main-1a2b.js").write_text("1")
+    monkeypatch.setattr(api, "__file__", str(tmp_path / "api.py"))
+    app = FastAPI()
+    api._mount_static(app, page)
+    client = TestClient(app)
+    for path in ("/", f"/{page}"):
+        first = client.get(path)
+        assert (first.text, first.headers["cache-control"]) == ("a page", "no-cache")
+    again = client.get(f"/{page}", headers={"if-none-match": first.headers["etag"]})
+    assert (again.status_code, again.headers["cache-control"]) == (304, "no-cache")
+    assert "cache-control" not in client.get("/assets/main-1a2b.js").headers
+
+
 # -- settings --------------------------------------------------------------
 
 SECRET = "s3cret-value"
@@ -1177,8 +1197,8 @@ CLOSED = {"host": "127.0.0.1", "allowed_hosts": [], "tls_cert": None, "tls_key":
 
 def test_machine_settings_are_saved_one_by_one(m):
     assert m.local.get("/api/settings").json() == {
-        "network": CLOSED, "terminal": False, "voice": False, "service_path": None,
-        "service_path_problem": None,
+        "network": CLOSED, "open_by_themselves": [],
+        "terminal": False, "voice": False, "service_path": None, "service_path_problem": None,
         "voice_service": "not_set_up", "terminal_password": False}
     r = m.local.put("/api/settings", json={"network": OPEN, "service_path": "/my/bin:/usr/bin"})
     assert r.status_code == 200, r.text
@@ -1197,6 +1217,17 @@ def test_the_settings_say_whether_there_is_a_terminal_password(home, remote):
     termlock.TerminalLock.default("any").password.set(PASSWORD)
     r = m.local.get("/api/settings")
     assert r.json()["terminal_password"] is True and PASSWORD not in r.text
+
+
+def test_the_settings_name_the_repos_that_stay_open(m):
+    """Turning the machine off does not reach a repo with its own address."""
+    m.repo("follows")
+    for name, own in (("my-app", OPEN), ("website", CLOSED)):
+        _, slug = m.repo(name)
+        assert m.local.put(f"/api/repos/{slug}/settings", json={"network": own}).status_code == 200
+    assert m.local.get("/api/settings").json()["open_by_themselves"] == ["my-app"]
+    r = m.local.put("/api/settings", json={"network": CLOSED})
+    assert r.json()["open_by_themselves"] == ["my-app"]
 
 
 @pytest.mark.parametrize("body,says", [

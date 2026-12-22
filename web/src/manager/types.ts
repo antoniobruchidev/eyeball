@@ -53,7 +53,10 @@ export interface Folders {
   truncated: boolean
 }
 
-export interface Added { slug: string; warnings: string[] }
+/** `old` is empty where they were no ports at all. */
+export interface PortsChange { old: number[]; new: number[] }
+
+export interface Added { slug: string; warnings: string[]; ports_changed?: PortsChange | null }
 
 /** Where a server listens, and what other devices call it. */
 export interface Network {
@@ -65,6 +68,8 @@ export interface Network {
 
 export interface MachineSettings {
   network: Network
+  /** The repos that other devices reach by an address of their own. */
+  open_by_themselves: string[]
   terminal: boolean
   voice: boolean
   /** null: none saved, or, with a `service_path_problem`, not known. */
@@ -162,4 +167,9 @@ export interface AdoptRequest {
   common_network?: Network
 }
 
-export interface SetUp { actions: string[]; port: number; preview_port: number }
+export interface SetUp {
+  actions: string[]
+  port: number
+  preview_port: number
+  ports_changed?: PortsChange | null
+}

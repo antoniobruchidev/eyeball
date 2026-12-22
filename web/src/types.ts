@@ -133,6 +133,8 @@ export interface Config {
   buzz?: boolean
   /** The repo manager's port while one runs that this owner can reach; absent for others. */
   manager_port?: number | null
+  /** How this device reaches it; absent or null where the server cannot tell. */
+  manager_scheme?: 'http' | 'https' | null
 }
 
 /** A command Claude handed the owner to run in a tab of their own. */

@@ -163,6 +163,10 @@ def _ports(path: str) -> tuple[int | None, int | None]:
     return tuple(p if repobook.usable_port(p) else None for p in found)
 
 
+def name_of(repo: Repo) -> str:
+    return _name(Path(repo.path) / config.DIRNAME)
+
+
 def _name(eyeball_dir: Path) -> str:
     try:
         return _printable(config.project_name(eyeball_dir))

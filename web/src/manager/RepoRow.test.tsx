@@ -225,12 +225,13 @@ describe('what a row does', () => {
     serve({
       'POST /api/repos/my-app/setup': () => answer(200, {
         actions: ['created .eyeball/db.sqlite', 'SKIPPED .mcp.json: not valid JSON', 'gitignored .eyeball/'],
-        port: 7317, preview_port: 7318,
+        port: 7327, preview_port: 7328, ports_changed: { old: [7317, 7318], new: [7327, 7328] },
       }),
     })
     show({ state: 'not_set_up' })
     fireEvent.click(button('Set up my-app'))
     const done = await screen.findByRole('list', { name: 'What Set up did' })
+    expect(screen.getByText(/ports 7317 and 7318 are taken, so it now has 7327 and 7328/)).toBeTruthy()
     expect(within(done).getAllByRole('listitem').map(li => li.textContent)).toEqual([
       'SKIPPED .mcp.json: not valid JSON', 'created .eyeball/db.sqlite', 'gitignored .eyeball/',
     ])

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { clearLockout, fetchEnv, phoneLink, rotateToken, setVerdict, startScreenings } from './api'
+import { AccessError } from './access'
+import { clearLockout, fetchEnv, fetchTasks, phoneLink, rotateToken, setVerdict, startScreenings } from './api'
 import { LockedError, UnlockError } from './terminalLock'
 
 /** Capture one fetch call. The module talks to the network and nothing else,
@@ -124,4 +125,14 @@ describe('terminal-lock gated device routes', () => {
     await clearLockout('d 1')
     expect(calls).toEqual(['POST /api/devices/d%201/clear-lockout'])
   })
+})
+
+it.each([
+  ['device_pending', 'Waiting for the owner to let this device in.'],
+  ['device_denied', 'This device is not allowed.'],
+])('%s is told in words', async (detail, words) => {
+  vi.stubGlobal('fetch', async () => Response.json({ detail }, { status: 403 }))
+  const refused = await fetchTasks().catch((e: unknown) => e)
+  expect(refused).toBeInstanceOf(AccessError)
+  expect((refused as Error).message).toBe(words)
 })

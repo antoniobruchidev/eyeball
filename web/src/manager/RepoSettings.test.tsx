@@ -27,7 +27,7 @@ async function open({ over, machine, repo, refuse, page = new URL('http://127.0.
   }
   const calls = serve({
     'GET /api/settings': () => answer(200, {
-      network: CLOSED, terminal: true, voice: false, service_path: null, service_path_problem: null,
+      network: CLOSED, open_by_themselves: [], terminal: true, voice: false, service_path: null, service_path_problem: null,
       voice_service: 'ready', terminal_password: true, ...machine,
     } satisfies MachineSettings),
     'GET /api/repos/my-app/settings': () => answer(200, now),

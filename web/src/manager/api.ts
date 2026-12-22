@@ -1,3 +1,4 @@
+import { AccessError, refusalOf } from '../lib/access'
 import { DASHBOARD_HEADERS, gatedJson } from '../lib/api'
 import { unlockHeaders, UnlockError } from '../lib/terminalLock'
 import type { PairAllInfo } from '../lib/phoneLink'
@@ -23,10 +24,6 @@ export class TooLongError extends Error {
   }
 }
 
-/** The server does not let this device in (any more). Loading the page again
- * shows what to do about it: the login form, or the wait for the owner. */
-export class AccessError extends Error {}
-
 /** Other devices do not reach this manager, so it has none to list. */
 export class NoDevicesError extends Error {}
 
@@ -44,10 +41,6 @@ export class SessionsError extends Error {
 }
 
 const SIGNED_OUT = 'This device is not signed in.'
-const REFUSED: Record<string, string> = {
-  device_pending: 'Waiting for the owner to let this device in.',
-  device_denied: 'This device is not allowed.',
-}
 
 function sent(url: string, init: RequestInit): Promise<Response> {
   return fetch(url, { ...init, headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() } })
@@ -86,9 +79,8 @@ async function send(url: string, init: RequestInit = {}): Promise<Response> {
     )
   }
   if (body.no_password === true) throw new UnlockError('no_password', String(body.detail))
-  if (typeof body.detail === 'string' && Object.hasOwn(REFUSED, body.detail)) {
-    throw new AccessError(REFUSED[body.detail])
-  }
+  const refusal = refusalOf(body.detail)
+  if (refusal) throw refusal
   return response
 }
 

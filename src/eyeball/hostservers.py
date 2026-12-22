@@ -31,6 +31,7 @@ class Entry:
     settings: str = ""  # RepoBook.fingerprint of what it was started with
     remote: bool = False  # other devices can reach it
     secure: bool = False  # it serves https
+    scheme: str = ""  # the manager's, to other devices: "http" or "https"
     # Tells the process from a later one with its pid; "" where that is unknown.
     signature: str = field(default="", compare=False)
 
@@ -62,10 +63,13 @@ def register(repo: str, port: int, pid: int | None = None, **extra: str | bool) 
     return _record(servers_dir() / f"{port}.json", entry)
 
 
-def register_manager(port: int, version: str, settings: str, remote: bool) -> Path:
+def register_manager(
+    port: int, version: str, settings: str, remote: bool, scheme: str = ""
+) -> Path:
     """Record this process as the machine's repo manager, or raise PortTaken."""
     entry = Entry(
-        "manager", port, os.getpid(), version=version, settings=settings, remote=remote
+        "manager", port, os.getpid(), version=version, settings=settings, remote=remote,
+        scheme=scheme,
     )
     return _record(_manager_path(), entry)
 

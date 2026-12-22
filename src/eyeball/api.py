@@ -1126,11 +1126,14 @@ def create_app(
         if not is_restricted(request):
             # Read each time: a manager comes and goes without this server.
             # A remote caller is not offered one that listens on loopback only.
-            manager = hostservers.manager()
-            reachable = manager is not None and (
-                manager.remote or not remoteauth.is_remote(request.scope)
-            )
+            manager, remote = hostservers.manager(), remoteauth.is_remote(request.scope)
+            reachable = manager is not None and (manager.remote or not remote)
             values["manager_port"] = manager.port if reachable else None
+            # On this computer it always speaks plain http. None where it did
+            # not say: then the page takes its own scheme.
+            values["manager_scheme"] = (
+                (manager.scheme or None if remote else "http") if reachable else None
+            )
         if is_restricted(request):
             # The middleware already refuses every terminal route to a
             # tester; this keeps the dashboard from offering one.
@@ -2649,13 +2652,24 @@ def _mount_static(app: FastAPI, page: str = "index.html") -> None:
             static_dir / page,
         )
         return
+    # Without this a browser shows a page it has for hours and asks nobody, so
+    # a device that was forgotten sees a dead dashboard, not the waiting page.
+    ask_first = {"cache-control": "no-cache"}
+
+    class Files(StaticFiles):
+        def file_response(self, full_path, *args, **kwargs):
+            response = super().file_response(full_path, *args, **kwargs)
+            if str(full_path).endswith(".html"):
+                response.headers.update(ask_first)
+            return response
+
     if page != "index.html":  # what StaticFiles itself answers `/` with
         app.add_api_route(
-            "/", lambda: FileResponse(static_dir / page),
+            "/", lambda: FileResponse(static_dir / page, headers=ask_first),
             methods=["GET", "HEAD"], include_in_schema=False,
         )
     app.mount(
         "/",
-        _HttpOnly(StaticFiles(directory=str(static_dir), html=True)),
+        _HttpOnly(Files(directory=str(static_dir), html=True)),
         name="dashboard",
     )

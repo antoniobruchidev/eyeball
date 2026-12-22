@@ -1,3 +1,4 @@
+import { refusalOf } from './access'
 import type { PairAllInfo } from './phoneLink'
 import { isLockedResponse, lock, LockedError, unlockHeaders, UnlockError } from './terminalLock'
 import type { ServerService } from './services'
@@ -23,6 +24,8 @@ async function json<T>(responsePromise: Promise<Response>): Promise<T> {
     // to "[object Object]", so pull the message out when it is shaped that
     // way rather than changing what every other caller sees.
     const detail = body.detail
+    const refusal = refusalOf(detail)
+    if (refusal) throw refusal
     const message = typeof detail === 'object' && detail !== null ? detail.message : detail
     throw new Error(message ?? 'request failed')
   }

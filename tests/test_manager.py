@@ -909,6 +909,7 @@ def test_real_manager_answers_on_loopback_and_stops_on_sigterm(real_manager):
     listed = _until(_answers)
     assert listed["repos"] == [] and listed["machine"]["network_error"] is None
     assert hostservers.manager().pid == real_manager.pid
+    assert hostservers.manager().scheme == "http"
     assert _saved().last_good == Network()
     real_manager.send_signal(signal.SIGTERM)
     out, err = real_manager.communicate(timeout=20)
@@ -952,6 +953,7 @@ def test_real_manager_with_https(tmp_path, no_systemd_in_path, monkeypatch, requ
     process = request.getfixturevalue("real_manager")
     assert _until(_answers)["machine"]["network_error"] is None
     assert hostservers.manager().remote is True
+    assert hostservers.manager().scheme == "https"
     context = ssl.create_default_context(cafile=cert)
     with socket.create_connection((address, manager._port()), timeout=5) as plain:
         with context.wrap_socket(plain, server_hostname=NAME) as secure:

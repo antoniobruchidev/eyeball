@@ -110,6 +110,20 @@ describe('AddRepo', () => {
     expect(screen.queryByRole('button', { name: 'Set up my-app' })).toBeNull()
   })
 
+  it.each([
+    [[7317, 7318], 'Its ports 7317 and 7318 are taken, so it now has 7327 and 7328.'],
+    [[], 'Its ports could not be used, so it now has 7327 and 7328.'],
+  ])('says so when the repo lost its ports (%s)', async (old, says) => {
+    show({ 'POST /api/repos': () => answer(201, {
+      slug: 'my-app', warnings: [], ports_changed: { old, new: [7327, 7328] },
+    }) }, [aRepo({ state: 'stopped' })])
+    await screen.findByRole('button', { name: 'code' })
+    fireEvent.click(add())
+    const said = await screen.findByText(/it now has/)
+    expect(said.textContent).toContain(says)
+    expect(said.textContent).toMatch(/phones.*firewall/)
+  })
+
   it('offers no Set up for a repo that has it', async () => {
     show({ 'POST /api/repos': () => answer(201, { slug: 'my-app', warnings: [] }) }, [aRepo({ state: 'stopped' })])
     await screen.findByRole('button', { name: 'code' })

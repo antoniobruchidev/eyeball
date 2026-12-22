@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import * as api from './api'
 import { Command } from './Command'
 import { Confirm } from './Confirm'
+import { PortsChanged } from './PortsChanged'
 import { RepoSettings } from './RepoSettings'
 import { sessionsWarning } from './sessions'
 import { SetUpActions } from './SetUpActions'
-import type { Repo, RepoState } from './types'
+import type { Repo, RepoState, SetUp } from './types'
 import { useAction } from './useAction'
 
 interface Props {
@@ -59,7 +60,7 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
   const { slug, name, state } = repo
   const { act, doing, pending, clearError, shown } = useAction(onChanged)
   const [question, setQuestion] = useState<Question | null>(null)
-  const [setUpDid, setSetUpDid] = useState<string[] | null>(null)
+  const [setUpDid, setSetUpDid] = useState<SetUp | null>(null)
   const [command, setCommand] = useState<string | null>(null)
   const [inSettings, setInSettings] = useState(false)
 
@@ -93,7 +94,7 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
   function setUp() {
     setQuestion(null)
     setSetUpDid(null)
-    act({ doing: 'setting up…', call: () => api.setUpRepo(slug), onDone: r => setSetUpDid(r.actions) })
+    act({ doing: 'setting up…', call: () => api.setUpRepo(slug), onDone: setSetUpDid })
   }
 
   function setBoot(on: boolean) {
@@ -206,7 +207,8 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
           {command !== null && <BootCommand command={command} onClose={() => setCommand(null)} />}
           {setUpDid && (
             <div className="repo-panel">
-              <SetUpActions actions={setUpDid} />
+              <PortsChanged change={setUpDid.ports_changed} />
+              <SetUpActions actions={setUpDid.actions} />
               <button type="button" className="button" onClick={() => setSetUpDid(null)}>Close</button>
             </div>
           )}
