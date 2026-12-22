@@ -1,4 +1,6 @@
 import argparse
+import errno
+import fcntl
 import gc
 import http.client
 import json
@@ -1597,23 +1599,85 @@ def test_tailscale_waits_for_nothing_and_needs_a_sign_in(tmp_path):
 
 
 def test_on_tailscale_the_name_or_the_address_is_shown(monkeypatch):
-    monkeypatch.setattr(cli, "_tailnet_address", lambda: "100.64.0.7")
+    monkeypatch.setattr(cli, "tailscale_address", lambda: "100.64.0.7")
     assert cli._shown_host(cli.TAILSCALE, []) == "100.64.0.7"
     assert cli._shown_host(cli.TAILSCALE, ["my-box.example.ts.net"]) == "my-box.example.ts.net"
-    monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
+    monkeypatch.setattr(cli, "tailscale_address", lambda: None)
     assert cli._shown_host(cli.TAILSCALE, []) == "127.0.0.1"
 
 
-def _tailscale_serve(tmp_path, address, *extra):
-    """A real `serve --host tailscale` where `address` is the Tailscale one.
-    The caller ends it."""
+@pytest.fixture
+def interfaces(monkeypatch):
+    """The machine's network interfaces, as the kernel tells them: name ->
+    address, or None for one without. Those in `gone` vanish once listed."""
+    found, gone = {}, set()
+
+    def ioctl(fd, request, ifreq):
+        name = ifreq[:16].rstrip(b"\0").decode()
+        if name in gone:
+            raise OSError(errno.ENODEV, "No such device")
+        if found[name] is None:
+            raise OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+        return ifreq[:20] + socket.inet_aton(found[name]) + ifreq[24:]
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(socket, "if_nameindex", lambda: list(enumerate(found, 1)))
+    monkeypatch.setattr(fcntl, "ioctl", ioctl)
+    return found, gone
+
+
+@pytest.mark.parametrize("found,address", [
+    ({}, None),
+    ({"lo": "127.0.0.1", "ppp0": "100.64.0.9"}, None),  # a carrier's, not Tailscale's
+    ({"wwan0": "100.64.0.9"}, None),
+    ({"my-tailscale0": "100.64.0.9"}, None),
+    ({"tailscale0": "100.64.0.7"}, "100.64.0.7"),
+    ({"ppp0": "100.64.0.9", "tailscale0": "100.64.0.7"}, "100.64.0.7"),
+    ({"tailscale0": "192.168.1.5"}, None),
+    ({"tailscale0": None}, None),
+    ({"tailscale0": None, "tailscale1": "100.64.0.7"}, "100.64.0.7"),
+])
+def test_only_tailscales_own_interface_has_its_address(interfaces, found, address):
+    interfaces[0].update(found)
+    assert cli.tailscale_address() == address
+
+
+def test_an_interface_that_vanishes_meanwhile_has_no_address(interfaces):
+    found, gone = interfaces
+    found["tailscale0"] = "100.64.0.7"
+    gone.add("tailscale0")
+    assert cli.tailscale_address() is None
+
+
+def test_interfaces_that_cannot_be_read_are_no_error(interfaces, monkeypatch):
+    def refuse(*_):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    interfaces[0]["tailscale0"] = "100.64.0.7"
+    with monkeypatch.context() as m:
+        m.setattr(socket, "socket", refuse)
+        assert cli.tailscale_address() is None
+    monkeypatch.setattr(socket, "if_nameindex", refuse)
+    assert cli.tailscale_address() is None
+
+
+def test_other_systems_have_no_check_for_the_interface_yet(interfaces, monkeypatch):
+    interfaces[0]["tailscale0"] = "100.64.0.7"
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert cli.tailscale_address() is None
+
+
+def _tailscale_serve(tmp_path, address, *extra, patch=None):
+    """A real `serve --host tailscale` where `address` is the Tailscale one,
+    or where `patch`, a statement, says what is found. The caller ends it."""
     d = tmp_path / ".eyeball"
     d.mkdir()
     store.init_db(config.db_path(d))
     ports = _two_free_ports()
     program = (
         "import sys; from eyeball import cli; "
-        f"cli._tailnet_address = lambda: {address!r}; sys.exit(cli.main(sys.argv[1:]))"
+        + (patch or f"cli.tailscale_address = lambda: {address!r}")
+        + "; sys.exit(cli.main(sys.argv[1:]))"
     )
     proc = subprocess.Popen(
         [sys.executable, "-c", program,
@@ -1716,6 +1780,28 @@ def test_serve_on_tailscale_works_here_while_tailscale_is_off(tmp_path):
     assert f"Eyeball dashboard on http://127.0.0.1:{port}" in out
     assert "Tailscale is not connected; other devices can reach this once it is" in out
     assert "/login?" not in out  # no address that another device could open
+
+
+def test_serve_on_tailscale_never_opens_a_carriers_address(tmp_path):
+    """One in Tailscale's range, on the way out, but on another interface."""
+    proc, (port, preview_port) = _tailscale_serve(tmp_path, None, patch=(
+        "import socket; socket.if_nameindex = lambda: [(1, 'ppp0')]; "
+        "cli._tailnet_address = lambda: '127.0.0.2'"))
+    try:
+        for one in (port, preview_port):
+            assert _wait_until_listening(one)
+            with pytest.raises(ConnectionRefusedError):
+                socket.create_connection(("127.0.0.2", one), timeout=2)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/phone-link", headers={"X-Eyeball-Dashboard": "1"})
+        with urllib.request.urlopen(request, timeout=5) as r:
+            assert json.loads(r.read())["hosts"] == []
+        proc.send_signal(signal.SIGTERM)
+        out, err = _finish(proc)
+    finally:
+        _put_away(proc)
+    assert proc.returncode == 0, err
+    assert "Tailscale is not connected" in out and "127.0.0.2" not in out + err
 
 
 def test_a_busy_port_is_looked_for_on_loopback_on_tailscale(tmp_path, monkeypatch):

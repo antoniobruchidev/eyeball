@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import socket
+import struct
 import sys
 import time
 import urllib.error
@@ -158,7 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
             "address to bind (default: 127.0.0.1, this machine only). "
             "Use `tailscale` to reach it over Tailscale and on this machine "
             "only, also when Tailscale connects later, or 0.0.0.0 for every "
-            "network; both turn on the login token"
+            "network; both turn on the login token. With `tailscale`, a "
+            "Tailscale network interface that was renamed is not served"
         ),
     )
     serve.add_argument(
@@ -421,6 +423,7 @@ _NO_PASSWORD_LINE = (
 
 
 _TAILSCALE_DNS = "100.100.100.100"
+_SIOCGIFADDR = 0x8915  # linux/sockios.h
 
 
 TAILNET_WAIT = 180.0  # seconds a start waits for Tailscale
@@ -432,7 +435,9 @@ def _shown_host(host: str, allowed_hosts: list[str]) -> str:
         return host
     if allowed_hosts:
         return allowed_hosts[0]
-    return _tailnet_address() or ("127.0.0.1" if host == TAILSCALE else host)
+    if host == TAILSCALE:
+        return tailscale_address() or "127.0.0.1"
+    return _tailnet_address() or host
 
 
 def _tailnet_address() -> str | None:
@@ -450,6 +455,42 @@ def _tailnet_address() -> str | None:
     finally:
         sock.close()
     return address if ipaddress.ip_address(address) in _TAILNET else None
+
+
+def tailscale_address() -> str | None:
+    """The address `--host tailscale` serves on, or None while there is none.
+
+    Stricter than `_tailnet_address`: carriers hand out addresses of the same
+    range, so it must also be on an interface named tailscale*. Linux only:
+    macOS calls the interface utun*, like any other tunnel's, and needs a
+    check of its own.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        names = [name for _, name in socket.if_nameindex()]
+    except OSError:
+        return None
+    for name in names:
+        if name.startswith("tailscale"):
+            address = _interface_address(name)
+            if address is not None and _in_tailnet(address):
+                return address
+    return None
+
+
+def _interface_address(name: str) -> str | None:
+    """The IPv4 address of a network interface on Linux; None if it has none,
+    is gone or cannot be read."""
+    import fcntl
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            # A struct ifreq: the name, then a sockaddr_in for the answer.
+            answer = fcntl.ioctl(sock, _SIOCGIFADDR, struct.pack("16s24x", name.encode()))
+    except OSError:
+        return None
+    return socket.inet_ntoa(answer[20:24])
 
 
 def wait_for_tailnet(
@@ -1405,7 +1446,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     scheme = "https" if tls else "http"
     shown_host = allowed_hosts[0] if tls else _shown_host(args.host, allowed_hosts)
     on_tailscale = args.host == TAILSCALE
-    here_only = on_tailscale and _tailnet_address() is None
+    here_only = on_tailscale and tailscale_address() is None
 
     for line in _serve_url_lines(
         tls is not None and not here_only, "127.0.0.1" if here_only else shown_host,
@@ -1483,7 +1524,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         if on_tailscale:
             # Not among `tasks`, whose first to end brings everything down.
             follower = asyncio.create_task(
-                serving.follow_tailnet(open_on_tailnet, _tailnet_address, stopping))
+                serving.follow_tailnet(open_on_tailnet, tailscale_address, stopping))
 
         # Launched here, not earlier: uvicorn's bind is faster than
         # Chromium's own startup, so the server tasks above are already

@@ -1217,7 +1217,7 @@ def create_app(
             except ValueError:
                 specific = False
             if bind_host == cli.TAILSCALE:
-                add(cli._tailnet_address() or "")
+                add(cli.tailscale_address() or "")
             else:
                 for address in [bound] if specific else _local_ipv4_addresses():
                     add(address)

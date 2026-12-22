@@ -80,7 +80,7 @@ def test_tls_address(monkeypatch):
 
 def test_tls_on_tailscale_has_no_address_at_the_start(monkeypatch):
     # follow_tailnet adds the https side; a start never waits or fails for it.
-    monkeypatch.setattr(cli, "_tailnet_address", lambda: None)
+    monkeypatch.setattr(cli, "tailscale_address", lambda: None)
     assert cli._tls_address(cli.TAILSCALE) is None
 
 
@@ -302,7 +302,7 @@ def test_tls_on_tailscale_is_https_there_and_plain_http_here(tmp_path):
     )
     port, preview_port = _free_port("127.0.0.1"), _free_port("127.0.0.1")
     program = ("import sys; from eyeball import cli; "
-               "cli._tailnet_address = lambda: '127.0.0.2'; sys.exit(cli.main(sys.argv[1:]))")
+               "cli.tailscale_address = lambda: '127.0.0.2'; sys.exit(cli.main(sys.argv[1:]))")
     proc = subprocess.Popen(
         [sys.executable, "-c", program, "serve", "--no-window",
          "--host", "tailscale", "--allowed-host", "eyeball-test",

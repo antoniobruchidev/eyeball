@@ -107,7 +107,7 @@ def test_terminal_app_offers_only_hosts_the_guard_accepts(eyeball_dir, local_ips
 def test_on_tailscale_only_its_name_and_address_are_offered(
     eyeball_dir, local_ips, monkeypatch, address, hosts
 ):
-    monkeypatch.setattr(cli, "_tailnet_address", lambda: address)
+    monkeypatch.setattr(cli, "tailscale_address", lambda: address)
     app = api.create_app(
         eyeball_dir, remote_token=TOKEN, live_ports=(7400, 7401), host_guard=True,
         bind_host="tailscale", allowed_hosts=["my-box.example.ts.net"],
