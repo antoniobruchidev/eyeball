@@ -57,7 +57,8 @@ somebody logs in.
 `install` also saves the `PATH` of the terminal you run it in, because a
 service doesn't get yours. Your repos need it to find node, docker and
 `claude`. Running `install` again saves the current one, and replaces a
-`PATH` you changed in Settings.
+`PATH` you changed in Settings. A repo with a `PATH` of its own under
+[**Environment**](#for-one-repo) uses that one instead.
 
 The manager always uses port 7307. If another program has that port, the
 manager doesn't start and says so.
@@ -127,12 +128,16 @@ for stopped repos too.
 ### Ports
 
 Each repo has a pair of ports, in its `.eyeball/config.json`. A new repo
-gets 7317 and 7318, or the next free pair (7327 and 7328, and so on) if
-another repo in the list has those.
+gets 7317 and 7318, or the next free pair (7327 and 7328, and so on) if they
+are taken.
 
-A repo that the manager runs always keeps its ports. If one is busy, the
-start fails and the row says which. The manager only knows the ports of repos
-in its list, so this can happen with a server you still run in another way.
+This also applies to a repo that is already set up: if its ports are taken
+when you add it, it gets another pair, and the page doesn't tell you. Look at
+the address its **Open** link leads to. If the ports changed, connect your
+phones again and update firewall rules and bookmarks that name the old ones.
+
+Starting a repo never changes its ports. If one is busy, the start fails and
+the row says which. This can happen with a server you still run in another way.
 [Move that one here](#moving-services-you-set-up-yourself) or stop it, or
 change `port` and `preview_port` in `.eyeball/config.json`, then click
 **Start** again.
@@ -156,16 +161,28 @@ without a setting of its own:
 
 | Setting | What it does |
 |---|---|
-| **Reach from other devices** | Off: only this computer can open the manager and your repos. |
+| **Reach from other devices** | Off: only this computer can open the manager and the repos that use the machine's address. A repo with a [custom address](#for-one-repo) stays reachable. |
 | **Address to listen on** | `0.0.0.0` is every address of this machine. |
 | **Allowed host names** | The [names](remote-access.md#allowed-host-names) other devices use for this machine, one per line. |
 | **Certificate file**, **Key file** | For [https](tls.md). Give full paths. |
 | **Terminal**, **Voice** | Turn on the [terminal](terminal.md) and [voice input](voice-input.md) in your repos. |
-| **PATH**, under Advanced | Where your repos look for programs. |
+| **PATH**, under Advanced | Where your repos look for programs. A `PATH` in a repo's own **Environment** wins. |
 
 Turning off **Reach from other devices** also clears the certificate and key
 paths, because https is only for other devices. The files stay. To turn it
 on again with https, type the paths again.
+
+To close everything to other devices:
+
+1. Turn off **Reach from other devices** here.
+2. For each repo whose row says **custom address**, open its **Settings** and
+   tick **Use this machine's address**. Repos you
+   [moved here](#moving-services-you-set-up-yourself) have a custom address
+   unless you ticked **Use these for the whole machine**.
+3. Restart the manager and every repo marked **Restart to apply**. Until
+   then, each stays reachable as before.
+
+Servers you run outside the manager are not covered: stop those yourself.
 
 ### For one repo
 
@@ -178,7 +195,10 @@ on again with https, type the paths again.
   row then says **custom address**, and later changes to the machine's
   address don't reach it.
 - **Environment**: variables the repo starts with, for its terminal and
-  services. Their values are never shown again.
+  services. Their values are never shown again. A `PATH` here replaces the
+  machine's for this repo. Repos you
+  [moved here](#moving-services-you-set-up-yourself) often have one, from
+  their old unit. Remove it to use the machine's.
 
 These settings can't be changed from a repo's own dashboard.
 
@@ -289,8 +309,9 @@ The page says how many it found, with a **Review** button.
    the manager's does not. A wait for Tailscale is a common one, and you can
    accept it: the manager waits by itself.
 3. If all services have the same address settings, you can tick **Use these
-   for the whole machine**. Otherwise each repo keeps them as its custom
-   address.
+   for the whole machine**. They then replace the machine's current address
+   settings, for the manager's page and every repo without a custom address
+   too. Otherwise each repo keeps them as its custom address.
 4. Click **Adopt**, or **Adopt all**. The page lists the open terminal
    sessions and asks once more.
 
@@ -344,13 +365,17 @@ If the manager's page doesn't work, do this in place of step 2:
 systemctl --user disable --now eyeball-repo@my-app.service
 ```
 
-The repo is then still in the list. Removing it there later also stops your
-own service, so start that again afterwards.
+The repo is then still in the list. Don't use **Start** or **at boot** in its
+row: the two services would want the same ports. When the page works again,
+click **Remove** there. That also stops your own service, so start it again
+afterwards.
 
-The page now offers to move the service again; click **Not now**. If you
-don't remember a service's name, `ls ~/.config/systemd/user` lists your unit
-files. The one that ends in `@.service` is a template: put the repo's name
-after the `@`.
+Once the repo is off the list, the page offers to move the service again;
+click **Not now**.
+
+If you don't remember a service's name, `ls ~/.config/systemd/user` lists your
+unit files. The one that ends in `@.service` is a template: put the repo's
+name after the `@`.
 
 ## Without systemd, and macOS
 

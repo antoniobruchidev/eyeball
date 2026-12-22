@@ -100,7 +100,8 @@ log shows `Invalid HTTP request received`, not a refusal from eyeball.
 Opening the login URL, or pasting the token into the form at `/login`, sets
 one cookie. Cookies aren't port-scoped, so on that host name it covers the
 dashboard, the preview port, every other repo on the machine and the manager.
-Under another host name for the same machine you sign in again.
+Under another host name for the same machine you sign in again, and the
+device has to be approved again.
 
 The owner's cookies are named after the machine (`eyeball_remote_m<id>`, and
 `eyeball_device_m<id>` for the [device approval](#approving-devices)).
@@ -122,6 +123,13 @@ Open **Devices**, on the manager's page or in any repo's dashboard, and click
 - The phone app has to be connected again, with
   [Connect phone](mobile-app.md#scan-the-qr-code).
 - Tester and probe tokens, and their devices, are not touched.
+
+While the manager answers only on this computer, **Devices** on its page has
+no list and no buttons. Use the dashboard of a repo that other devices can
+reach.
+
+After an upgrade from 0.1.0, restart every repo's server first. One that still
+runs the old version follows neither **Rotate** nor **Forget**.
 
 Don't delete the token file instead: the approved devices would stay
 approved, and the old tokens below would still work.

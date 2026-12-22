@@ -89,9 +89,12 @@ To run `serve` itself at boot, use [the repo manager](manager.md#at-boot), or
 see [Running at startup](serving.md#running-at-startup).
 
 A repo that the manager runs finds programs such as node and docker on the
-`PATH` in the manager's [Settings](manager.md#for-the-machine). If a step
-fails there with "command not found" but works in your terminal, look at that
-first.
+`PATH` in the manager's [Settings](manager.md#for-the-machine). A `PATH` under
+**Environment** in the repo's own [Settings](manager.md#for-one-repo) wins
+over it. A repo moved from a service of your own often has one, because the
+[unit template](serving.md#running-at-startup) sets it; remove it there to use
+the machine's. If a step fails with "command not found" but works in your
+terminal, look at these two first.
 
 ## The services strip
 

@@ -169,9 +169,8 @@ eyeball terminal-password --clear  # removes it
 - It is set from the command line only. No dashboard route can set,
   change, clear or read it.
 - There is one password per user, shared by every repo's server and the repo
-  manager. The hash
-  (scrypt, never the password) is in `terminal_password` in
-  `$XDG_CONFIG_HOME/eyeball`, which is `~/.config/eyeball` by default,
+  manager. The hash (scrypt, never the password) is in `terminal_password`
+  in `$XDG_CONFIG_HOME/eyeball`, which is `~/.config/eyeball` by default,
   mode 0600.
 - It must be at least 8 characters.
 - A change or a clear takes effect without a restart and ends every unlock.
@@ -189,7 +188,6 @@ For a remote device, these need an unlock:
 - Connect phone, Allow on a pending device, and Rotate
 - [Services](services.md): Start, Stop, and reading, writing or deleting a
   key in the env file
-
 - on the [repo manager's page](manager.md#what-needs-the-terminal-password),
   everything but looking at the list, Deny and Forget
 

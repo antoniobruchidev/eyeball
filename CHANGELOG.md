@@ -35,9 +35,6 @@ own store version numbers; each release says which app versions it pairs with.
   devices can reach, not only with `--terminal`.
 - `eyeball voice-setup` ends by pointing to the manager page for restarting your
   repos.
-
-### Changed
-
 - Claude now opens `sudo`, logins and other commands that need your keyboard in
   a dashboard terminal tab every time, instead of telling you to type them with
   `!`. Run `eyeball init` again in a repo to get this.

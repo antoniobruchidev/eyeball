@@ -82,7 +82,12 @@ service indirectly, by dispatching a screening that needs it.
 The [terminal lock](terminal.md#the-remote-lock) is a second password for
 remote devices. It protects against a lost or stolen approved device, and
 against a stolen login cookie or token. Either one alone doesn't open the
-terminal, let another device in, or start and stop anything.
+terminal, let another device in, or start and stop repos and services.
+
+There is one exception: an approved device can still dispatch a screening
+without an unlock, and the screener may start a declared service for it. See
+[Starting a service is your click](#starting-a-service-is-your-click). If you
+lose a device, [Forget it](remote-access.md#approving-devices).
 
 ### What it does not
 

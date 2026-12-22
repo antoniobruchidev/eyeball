@@ -206,7 +206,8 @@ uv tool install . --force
 
 Then restart what runs:
 
-- the repo manager: `systemctl --user restart eyeball-manager`
+- the repo manager: `systemctl --user restart eyeball-manager`, or see
+  [Without systemd, and macOS](docs/manager.md#without-systemd-and-macos)
 - its repos: from [its page](docs/manager.md#after-an-upgrade)
 - anything else, such as services of your own or an `eyeball serve` in a
   terminal: the way you started it

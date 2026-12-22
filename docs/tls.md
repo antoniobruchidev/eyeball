@@ -100,10 +100,12 @@ port numbers over https in the ACL that you allowed over http.
 
 ### At startup
 
-https needs the machine's Tailscale address. `eyeball serve` by hand fails at
-once if there is none. The manager and its repos wait for it, for up to three
-minutes, and answer nobody meanwhile, this computer included. See
-[Waiting for Tailscale](manager.md#waiting-for-tailscale).
+With `0.0.0.0` or a Tailscale address as the host, https needs the machine's
+Tailscale address. `eyeball serve` by hand fails at once if there is none. The
+manager and its repos wait for it, for up to three minutes, and answer nobody
+meanwhile, this computer included. See
+[Waiting for Tailscale](manager.md#waiting-for-tailscale). With another
+address of the machine, nothing waits for Tailscale.
 
 ## Living with it
 
@@ -114,7 +116,11 @@ old one expires, then restart everything that uses it: a server reads the
 files once, at startup.
 
 - `eyeball serve` by hand: stop it and start it again.
-- The manager: `systemctl --user restart eyeball-manager`.
+- A service of your own: restart it, for example
+  `systemctl --user restart eyeball@my-app.service`.
+- The manager: `systemctl --user restart eyeball-manager`, or
+  [without systemd](manager.md#without-systemd-and-macos) uninstall and
+  install it again.
 - A repo that the manager runs: **Stop** and **Start** on the manager's page.
   There is no Restart button for this, because no setting has changed.
   Terminal sessions in the repo end.
