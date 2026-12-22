@@ -1,8 +1,8 @@
 """One owner token and one owner cookie for every server on the machine.
 
 Tester and probe tokens stay per repo, and so does a repo's own old
-`remote_token`: it keeps working there until the owner rotates, but must
-never be a way to get hold of the machine's token.
+`remote_token`: it keeps working there until the owner rotates, and signing
+in with it never reveals the machine's token.
 """
 
 import pytest
@@ -185,16 +185,6 @@ def test_the_phone_link_gives_the_owner_the_machine_token(machine, a):
     assert r.json()["token"] == machine.token()
 
 
-def test_a_legacy_login_cannot_rotate_the_machine_token(machine, a):
-    before = machine.token()
-    r = a.send("POST", "/api/tokens/owner/rotate", eyeball_remote=a.legacy)
-    assert r.status_code == 403
-    assert "sign in" in r.json()["detail"]
-    assert machine.token() == before
-    assert before not in _everything(r)
-    assert _role(a, eyeball_remote=a.legacy) == "owner"
-
-
 def test_a_legacy_login_still_rotates_its_own_testers(a):
     r = a.send("POST", "/api/tokens/tester/rotate", eyeball_remote=a.legacy)
     assert r.status_code == 200
@@ -261,6 +251,43 @@ def test_rotating_from_the_browser_refreshes_the_machine_cookie(tmp_path, machin
     assert a.get(**jar).status_code == b.get(**jar).status_code == 200
 
 
+def test_the_app_can_rotate_from_a_legacy_token(tmp_path, machine):
+    """A phone connected before the machine token existed holds the repo's
+    old one; it saves the token the rotation answers with."""
+    gate = DeviceGate(machine.db)
+    a, b = Server(tmp_path, "a", gate), Server(tmp_path, "b", gate)
+    secret = a.get(eyeball_remote=a.legacy).headers["x-eyeball-device"]
+    gate.allow(gate.list()[0]["id"], "Phone")
+    before = machine.token()
+
+    r = a.send("POST", "/api/tokens/owner/rotate",
+               eyeball_remote=a.legacy, eyeball_device=secret)
+
+    assert r.status_code == 200
+    new = r.json()["token"]
+    assert r.json() == {"kind": "owner", "token": machine.token()}
+    assert new != before
+    for server in (a, b):
+        assert server.get(eyeball_remote=new, eyeball_device=secret).status_code == 200
+        r = server.get(eyeball_remote=a.legacy, eyeball_device=secret)
+        assert (r.status_code, r.headers["location"]) == (303, "/login")
+
+
+def test_a_legacy_browser_that_rotates_gets_the_machine_cookie(tmp_path, machine):
+    gate = DeviceGate(machine.db)
+    a, b = Server(tmp_path, "a", gate), Server(tmp_path, "b", gate)
+    jar = _set_cookies(a.login(a.legacy))
+    jar |= _set_cookies(a.get(**jar))
+    gate.allow(gate.list()[0]["id"], "Laptop")
+
+    r = a.send("POST", "/api/tokens/owner/rotate", **jar)
+
+    assert r.status_code == 200
+    assert _set_cookies(r) == {f"eyeball_remote_m{machine.id}": machine.token()}
+    jar |= _set_cookies(r)  # the dead legacy cookie stays in the jar beside it
+    assert a.get(**jar).status_code == b.get(**jar).status_code == 200
+
+
 def test_a_rotation_during_a_request_does_not_leak_the_new_token(machine, a):
     """The caller proved the old token; the new one is not theirs to have."""
     old = machine.token().encode()
@@ -273,9 +300,6 @@ def test_a_rotation_during_a_request_does_not_leak_the_new_token(machine, a):
 
     a.keyring.identify = identify_then_rotate
     r = a.get("/api/phone-link", eyeball_remote=old.decode())
-    assert r.status_code == 403
-    assert machine.token() not in _everything(r)
-    r = a.send("POST", "/api/tokens/owner/rotate", eyeball_remote=machine.token())
     assert r.status_code == 403
     assert machine.token() not in _everything(r)
 

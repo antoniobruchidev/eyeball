@@ -289,9 +289,10 @@ class Keyring:
 
     With a `machine` the owner token is the one every server on it shares,
     and any of them may rotate it. The repo's own old `remote_token`, if it
-    has one, still opens this repo until then. Whoever signed in with that
-    one must never be sent the machine's: code answering a remote request
-    uses `login_cookie` or `owner_token_for`, not `token(OWNER)`.
+    has one, still opens this repo until then. Signing in with that one, or
+    asking for the phone link, must not reveal the machine's: those answers
+    use `login_cookie` and `owner_token_for`, not `token(OWNER)`. Only an
+    explicit rotation gives its caller the new token, whichever it held.
     """
 
     def __init__(
@@ -429,7 +430,7 @@ class Keyring:
             return None
         return (self.cookie if match.legacy else self.cookie_for(match.kind)), match.token
 
-    # -- what an owner request may see and do ------------------------------
+    # -- handing out and replacing tokens ----------------------------------
 
     def owner_token_for(self, scope) -> str | None:
         """The owner token to show an owner request: the one it signed in
@@ -439,15 +440,6 @@ class Keyring:
             return self.token(OWNER)
         match = self._signed_in(scope)
         return match.token if match and match.kind == OWNER else None
-
-    def may_rotate(self, scope, kind: str) -> bool:
-        """Whether an owner request may rotate this token. The answer to a
-        rotation is the new token, so replacing the machine's takes a
-        sign-in with the machine's."""
-        if kind != OWNER or self._machine is None or not is_remote(scope):
-            return True
-        match = self._signed_in(scope)
-        return match is not None and match.kind == OWNER and not match.legacy
 
     def rotate(self, kind: str) -> str:
         """Mint a fresh token for an enabled kind, persist it, swap it in."""

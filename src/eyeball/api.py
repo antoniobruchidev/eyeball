@@ -1604,10 +1604,6 @@ def create_app(
             raise ValidationError(f"unknown token kind {kind!r}")
         if keyring is None or not keyring.enabled(kind):
             raise Conflict("that token is not on")
-        if not keyring.may_rotate(request.scope, kind):
-            raise PermissionDenied(
-                "sign in with this machine's owner token to rotate it"
-            )
         token = keyring.rotate(kind)
         # Everyone else on the old token is forgotten (their streams cut)
         # inline, so a failure is a 500 the owner sees. The caller's own
