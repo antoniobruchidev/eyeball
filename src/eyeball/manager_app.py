@@ -35,7 +35,7 @@ from .api import (
 )
 from .cli import eyeball_version
 from .envfile import KEY_RE
-from .errors import Conflict, NotFound, ValidationError
+from .errors import Conflict, NotFound, PermissionDenied, ValidationError
 from .hostservers import Entry
 from .machinegate import MachineGate
 from .repobook import MachineSettings, Network, Repo, RepoBook
@@ -451,6 +451,9 @@ def _machine_settings(settings: MachineSettings) -> dict:
         "voice": settings.voice,
         "service_path": path,
         "voice_service": _voice_service(),
+        # Without it, other devices can look but not act. The file is asked, as
+        # a manager for this computer only has no lock.
+        "terminal_password": termlock.TerminalLock.default("").password.is_set(),
     }
 
 
@@ -564,12 +567,14 @@ def create_manager_app(
     bind_host: str,
     allowed_hosts: list[str],
     on_restart: Callable[[], None],
+    address: Callable[[], str | None],
     network_error: str | None = None,
     home: Path | None = None,
 ) -> FastAPI:
     """The manager's app. `keyring`, `gate` and `lock` are all None for one
     that only this machine reaches, and all needed otherwise. `on_restart`
-    restarts the manager itself; `network_error` says why it does not listen
+    restarts the manager itself; `address` says where other devices open it,
+    None where that is not known; `network_error` says why it does not listen
     where its settings say."""
     access_parts = (keyring, gate, lock)
     open_to_others = not _is_loopback_name(_host_name(bind_host))
@@ -729,6 +734,28 @@ def create_manager_app(
         # same power as Allow, which that caller has too.
         access._owner_only(request, "the phone link")
         return access.pair_all(host)
+
+    @app.get("/api/login-link", dependencies=gated)
+    def get_login_link(request: Request):
+        """What opens this manager on another computer: its address with the
+        owner token in it, as `eyeball manager` prints it in a terminal."""
+        access._owner_only(request, "the login link")
+        where = address() if keyring is not None else None
+        if where is None:
+            why = (
+                "the repo manager answers only on this computer; turn on "
+                '"Reach from other devices" in Settings, then restart it'
+                if keyring is None else
+                "the repo manager does not know an address of this machine that other "
+                "devices can open; add its name to the allowed host names in Settings, "
+                "then restart it"
+            )
+            return JSONResponse({"detail": why}, status_code=409, headers=access.NO_STORE)
+        # As with a repo's phone link: an old token is not traded for the new.
+        token = keyring.owner_token_for(request.scope)
+        if token is None:
+            raise PermissionDenied("the owner token was just rotated; sign in again")
+        return JSONResponse({"url": f"{where}/login?token={token}"}, headers=access.NO_STORE)
 
     _mount_static(app, page="manager.html")
     return app

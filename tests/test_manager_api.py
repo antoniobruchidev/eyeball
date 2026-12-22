@@ -42,7 +42,8 @@ class Manager:
         self.app = create_manager_app(
             self.machine, self.book, self.runner, keyring=keyring, gate=self.gate,
             lock=self.lock, bind_host="0.0.0.0" if remote else "127.0.0.1",
-            allowed_hosts=[], on_restart=on_restart, home=home, **kw)
+            allowed_hosts=[], on_restart=on_restart, home=home,
+            **{"address": lambda: "https://my-box:7307", **kw})
         self.local = self.client(("127.0.0.1", 1))
         self.remote = self.client(("10.0.0.9", 1))
 
@@ -102,6 +103,7 @@ def server():
 GATED = [
     ("GET", "/api/folders", None),
     ("GET", "/api/phone-link/all", None),
+    ("GET", "/api/login-link", None),
     ("POST", "/api/repos", {"path": "nope"}),
     ("POST", "/api/repos/x/setup", None),
     ("POST", "/api/repos/x/start", None),
@@ -174,7 +176,7 @@ def test_access_matrix(m, route):
         assert (r.status_code, r.json()["locked"]) == (403, True)
         r = _call(m.remote, route, _unlocked(m, phone))
         assert r.status_code not in (401, 403), r.text
-        if "phone-link" in route[1]:
+        if "-link" in route[1]:
             assert r.status_code == 200
         [row] = m.gate.list()  # no gated call removes the phone that makes it
         device = m.lock.key(row["id"])
@@ -239,7 +241,8 @@ def test_an_open_manager_cannot_be_built(home):
         with pytest.raises(ValueError):
             create_manager_app(
                 machine, book, FakeRunner(), keyring=parts[0], gate=parts[1], lock=parts[2],
-                bind_host=host, allowed_hosts=[], on_restart=lambda: None)
+                bind_host=host, allowed_hosts=[], on_restart=lambda: None,
+                address=lambda: None)
 
 
 def test_a_loopback_manager_needs_no_sign_in(home):
@@ -919,6 +922,36 @@ def test_the_phone_link_for_an_unlocked_remote_owner(m, monkeypatch, caplog):
     assert server["token"] not in caplog.text and server["pair"] not in caplog.text
 
 
+def test_the_login_link(m, caplog):
+    caplog.set_level("DEBUG")
+    r = m.local.get("/api/login-link")
+    assert r.json() == {"url": f"https://my-box:7307/login?token={m.machine.token()}"}
+    assert r.headers["cache-control"] == "no-store"
+    m.lock.password.set(PASSWORD)
+    phone = _unlocked(m, _phone(m))
+    there = m.remote.get("/api/login-link", headers=phone)
+    assert there.json() == r.json() and there.headers["cache-control"] == "no-store"
+    assert m.machine.token() not in caplog.text
+
+
+def test_the_login_link_never_trades_an_old_token_for_the_new_one(m, monkeypatch):
+    """A caller whose token is rotated away while it asks gets nothing."""
+    monkeypatch.setattr(Keyring, "owner_token_for", lambda self, scope: None)
+    r = m.local.get("/api/login-link")
+    assert r.status_code == 403 and "sign in again" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("remote,address,says", [
+    (False, "http://127.0.0.1:7307", "Reach from other devices"),
+    (True, None, "allowed host names"),
+])
+def test_without_an_address_for_others_there_is_no_login_link(home, remote, address, says):
+    m = Manager(home, remote=remote, address=lambda: address)
+    r = m.local.get("/api/login-link")
+    assert r.status_code == 409 and says in r.json()["detail"]
+    assert r.headers["cache-control"] == "no-store"
+
+
 def _register_phone(folder, *tokens, device_id=None):
     config.server_id(folder / ".eyeball")
     conn = store.connect(config.db_path(folder / ".eyeball"))
@@ -1074,7 +1107,7 @@ CLOSED = {"host": "127.0.0.1", "allowed_hosts": [], "tls_cert": None, "tls_key":
 def test_machine_settings_are_saved_one_by_one(m):
     assert m.local.get("/api/settings").json() == {
         "network": CLOSED, "terminal": False, "voice": False, "service_path": None,
-        "voice_service": "not_set_up"}
+        "voice_service": "not_set_up", "terminal_password": False}
     r = m.local.put("/api/settings", json={"network": OPEN, "service_path": "/my/bin:/usr/bin"})
     assert r.status_code == 200, r.text
     assert (r.json()["network"], r.json()["service_path"]) == (OPEN, "/my/bin:/usr/bin")
@@ -1082,6 +1115,16 @@ def test_machine_settings_are_saved_one_by_one(m):
     m.local.put("/api/settings", json={"terminal": True})
     assert m.local.get("/api/settings").json() == {**r.json(), "terminal": True}
     assert m.book.read().settings.network == Network("0.0.0.0", ("my-box.example.ts.net",))
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_the_settings_say_whether_there_is_a_terminal_password(home, remote):
+    """Also a manager for this computer only, which has no lock itself."""
+    m = Manager(home, remote=remote)
+    assert m.local.get("/api/settings").json()["terminal_password"] is False
+    termlock.TerminalLock.default("any").password.set(PASSWORD)
+    r = m.local.get("/api/settings")
+    assert r.json()["terminal_password"] is True and PASSWORD not in r.text
 
 
 @pytest.mark.parametrize("body,says", [
@@ -1093,6 +1136,7 @@ def test_machine_settings_are_saved_one_by_one(m):
     ({"terminal": "yes"}, "terminal"),
     ({"terminal": None}, "terminal"),
     ({"voice_service": "ready"}, "voice_service"),
+    ({"terminal_password": True}, "terminal_password"),
     ({"service_path": "/a\n/b"}, "line break"),
     ({"service_path": " "}, "empty"),
 ])

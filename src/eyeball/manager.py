@@ -18,7 +18,10 @@ from dataclasses import replace
 
 import uvicorn
 
-from . import cli, hostservers, network, repobook, runner as runner_mod, serving, termlock
+from . import (
+    cli, hostservers, network, pairall, repobook, runner as runner_mod, serving, termlock,
+)
+from .api import _local_ipv4_addresses
 from .cli import Listener
 from .errors import ValidationError
 from .machine import Machine
@@ -166,6 +169,16 @@ def _url(n: Network, port: int) -> str:
     return f"{'https' if n.tls_cert else 'http'}://{host}:{port}"
 
 
+def _link_address(n: Network, port: int) -> str | None:
+    """`_url` for a link to follow, where "every address" is none to go to."""
+    if n.tls_cert or not cli._is_wildcard(cli._shown_host(n.host, list(n.allowed_hosts))):
+        return _url(n, port)
+    if n.host == "0.0.0.0":  # these are IPv4 addresses, which `::` does not serve
+        for own in _local_ipv4_addresses():
+            return _url(replace(n, host=own), port)
+    return None
+
+
 # -- serving ---------------------------------------------------------------
 
 
@@ -260,7 +273,8 @@ def _serve(
     app = create_manager_app(
         machine, book, runner, keyring=keyring, gate=gate, lock=lock,
         bind_host=chosen.host, allowed_hosts=list(chosen.allowed_hosts),
-        on_restart=restart, network_error=problem,
+        on_restart=restart, address=lambda: _link_address(chosen, port),
+        network_error=problem,
     )
     tls = network.tls_files(chosen)
     servers = []
@@ -444,13 +458,28 @@ def _wait_for_manager(seconds: float, alive=lambda: True) -> None:
 def _say_where(settings: MachineSettings, port: int, log: str) -> None:
     print(f"Open http://{_HERE}:{port} on this computer.")
     running = hostservers.manager()
-    if not cli._is_loopback(settings.network.host):
-        if running is None or running.remote:
+    if running is not None and not cli._is_loopback(settings.network.host):
+        if running.remote:
             print(f"From other devices: {_url(settings.network, port)}")
+            _say_login_link(running.port)
         else:
             print("For now it answers only on this computer; its page says why.")
     if running is None:
         print(f"It does not answer yet. If that lasts more than a few minutes, see: {log}")
+
+
+def _say_login_link(port: int) -> None:
+    """The link the running manager gives out, if it gives one. Only to a
+    terminal: anything else may be a log, which keeps the token in it."""
+    if not sys.stdout.isatty():
+        return
+    try:
+        status, body = pairall.loopback_fetch(port, path="/api/login-link")
+    except Exception:  # refused, timed out, or an answer that is not json
+        return
+    if status == 200 and isinstance(body, dict) and "url" in body:
+        print("To open it on another computer, use this link. Whoever has it can ask to be let in:")
+        print(f"  {body['url']}")
 
 
 def uninstall(run=subprocess.run) -> int:

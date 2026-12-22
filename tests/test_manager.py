@@ -326,6 +326,18 @@ def test_the_login_link_is_only_for_a_terminal(served, monkeypatch, capsys, term
         assert f"http://127.0.0.1:{manager._port()}" in out
 
 
+def test_a_served_manager_links_to_its_own_address(served):
+    from fastapi.testclient import TestClient
+
+    _save(network=Network("0.0.0.0", ("my-box",)))
+    assert manager.run() == 0
+    here = TestClient(served[0]["app"], base_url="http://127.0.0.1", client=("127.0.0.1", 1),
+                      headers={access.DASHBOARD_HEADER: "1"})
+    token = (termlock.config_dir() / "remote_token").read_text().strip()
+    assert here.get("/api/login-link").json() == {
+        "url": f"http://my-box:{manager._port()}/login?token={token}"}
+
+
 def test_https_and_this_computer_share_one_lifespan(served, tmp_path, monkeypatch, capsys):
     address = _lan_address()
     if address is None:
@@ -566,18 +578,83 @@ def test_install_says_how_to_start_without_a_login_when_that_is_refused(monkeypa
     assert 'loginctl enable-linger "$USER"' in capsys.readouterr().out
 
 
+@contextmanager
+def _installed(run, remote):
+    """The installed manager, up already."""
+    with _running(port=manager._port()) as pid:
+        path = termlock.config_dir() / "manager-running.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "remote": remote}))
+        run.answers["show"] = (0, f"MainPID={pid}\n", "")
+        yield
+
+
 @pytest.mark.parametrize("remote", [True, False])
 def test_install_offers_the_address_other_devices_can_really_use(monkeypatch, capsys, remote):
     run = _systemd(monkeypatch)
     _save(network=Network("0.0.0.0", ("my-box",)))
-    with _running() as pid:
-        path = termlock.config_dir() / "manager-running.json"
-        path.write_text(json.dumps({**json.loads(path.read_text()), "remote": remote}))
-        run.answers["show"] = (0, f"MainPID={pid}\n", "")
+    with _installed(run, remote):
         assert manager.install(run) == 0
     out = capsys.readouterr().out
     assert (f"http://my-box:{manager._port()}" in out) is remote
     assert ("only on this computer" in out) is not remote
+
+
+def test_install_promises_no_address_while_no_manager_answers(monkeypatch, capsys):
+    run = _systemd(monkeypatch)
+    _save(network=Network("0.0.0.0", ("my-box",)))
+    assert manager.install(run) == 0
+    out = capsys.readouterr().out
+    assert "It does not answer yet" in out
+    assert "my-box" not in out and "only on this computer" not in out
+
+
+@pytest.mark.parametrize("terminal,remote", [(True, True), (True, False), (False, True)])
+def test_install_shows_the_running_managers_login_link_on_a_terminal(
+        monkeypatch, capsys, terminal, remote):
+    run, asked = _systemd(monkeypatch), []
+
+    def fetch(port, path):
+        asked.append((port, path))
+        return 200, {"url": "http://my-box:7307/login?token=T"}
+
+    monkeypatch.setattr(manager.pairall, "loopback_fetch", fetch)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    _save(network=EVERYWHERE)
+    with _installed(run, remote):
+        assert manager.install(run) == 0
+    shown = terminal and remote
+    assert ("http://my-box:7307/login?token=T" in capsys.readouterr().out) is shown
+    assert asked == ([(manager._port(), "/api/login-link")] if shown else [])
+
+
+@pytest.mark.parametrize("answer", [(409, {"detail": "no"}), (200, []), OSError("timed out")])
+def test_install_goes_on_without_a_login_link(monkeypatch, capsys, answer):
+    run = _systemd(monkeypatch)
+
+    def fetch(port, path):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(manager.pairall, "loopback_fetch", fetch)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    _save(network=EVERYWHERE)
+    with _installed(run, remote=True):
+        assert manager.install(run) == 0
+    out = capsys.readouterr().out
+    assert "From other devices" in out and "another computer" not in out
+
+
+@pytest.mark.parametrize("network,local,url", [
+    (Network("0.0.0.0", ("my-box",)), ["192.0.2.5"], "http://my-box:7307"),
+    (EVERYWHERE, ["192.0.2.5", "192.0.2.6"], "http://192.0.2.5:7307"),
+    (EVERYWHERE, [], None),
+    (Network("192.0.2.7", ("my-box",)), [], "http://192.0.2.7:7307"),
+    (Network("192.0.2.7", (NAME,), "/c", "/k"), [], f"https://{NAME}:7307"),
+])
+def test_the_address_for_a_link_is_one_that_can_be_opened(monkeypatch, network, local, url):
+    monkeypatch.setattr(manager, "_local_ipv4_addresses", lambda: local)
+    assert manager._link_address(network, 7307) == url
 
 
 def test_install_says_when_it_replaces_a_path(monkeypatch, capsys):
