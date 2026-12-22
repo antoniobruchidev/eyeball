@@ -17,6 +17,8 @@ interface Props {
   onChanged: () => Promise<unknown>
   /** The manager was told to restart. */
   onRestarting: () => void
+  /** Opens the screen for services set up by hand; absent if there are none. */
+  onServices?: () => void
   onClose: () => void
   /** Passed in so a test can pin the address. */
   page?: api.Page
@@ -24,8 +26,26 @@ interface Props {
 
 export function MachineSettings(props: Props) {
   const { value, waiting } = useLoaded(api.fetchSettings)
-  if (value === null) return <Dialog title="Settings" onClose={props.onClose}>{waiting}</Dialog>
+  if (value === null) {
+    return (
+      <Dialog title="Settings" onClose={props.onClose}>
+        {waiting}
+        <Services onOpen={props.onServices} />
+      </Dialog>
+    )
+  }
   return <SettingsForm {...props} loaded={value} />
+}
+
+function Services({ onOpen, disabled }: { onOpen?: () => void; disabled?: boolean }) {
+  if (!onOpen) return null
+  return (
+    <p className="settings-services">
+      <button type="button" className="link-button" disabled={disabled} onClick={onOpen}>
+        Review existing services
+      </button>
+    </p>
+  )
 }
 
 const asTyped = (settings: Settings) => ({
@@ -35,7 +55,7 @@ const asTyped = (settings: Settings) => ({
   path: settings.service_path ?? '',
 })
 
-function SettingsForm({ list, onChanged, onRestarting, onClose, loaded, page = window.location }: Props & {
+function SettingsForm({ list, onChanged, onRestarting, onServices, onClose, loaded, page = window.location }: Props & {
   loaded: Settings
 }) {
   const [saved, setSaved] = useState(loaded)
@@ -104,6 +124,8 @@ function SettingsForm({ list, onChanged, onRestarting, onClose, loaded, page = w
       {/* Outside the form: the password prompt is one itself. */}
       {shown}
       {done && !pending && <Saved stale={stale} list={list} onChanged={onChanged} onRestarting={onRestarting} />}
+      {/* It takes the place of this dialog, and of what is typed here. */}
+      <Services onOpen={onServices} disabled={changed || pending} />
     </Dialog>
   )
 }

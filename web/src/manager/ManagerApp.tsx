@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Attribution } from '../components/Attribution'
 import { DevicePrompts } from '../components/DevicePrompts'
 import { errorCopy } from '../components/UnlockPrompt'
 import { waiting } from '../lib/devices'
 import { lock, onceHidden } from '../lib/terminalLock'
 import { DevicesDialog, LinkDialog, PhoneDialog } from './AccessDialogs'
+import { AdoptionDialog, AdoptionNotice } from './Adoption'
 import { AddRepo } from './AddRepo'
 import { AccessError, fetchDevices, fetchRepos, NoAnswerError, NoDevicesError } from './api'
 import { MachineSettings } from './MachineSettings'
 import { RepoRow } from './RepoRow'
 import { RestartManager } from './RestartManager'
+import { useAdoption } from './useAdoption'
 import { usePolled } from './usePolled'
 import '../styles.css'
 
@@ -30,7 +32,7 @@ function Problem({ problem }: { problem: unknown }) {
   )
 }
 
-type Opened = 'devices' | 'settings' | 'phone' | 'link' | 'add'
+type Opened = 'devices' | 'settings' | 'phone' | 'link' | 'add' | 'services'
 
 export function ManagerApp() {
   const { value: list, problem, refresh } = usePolled(fetchRepos)
@@ -46,6 +48,9 @@ export function ManagerApp() {
   const [restarting, setRestarting] = useState<{ instance: string; at: number } | null>(null)
   const [lost, setLost] = useState(false)
   const close = useCallback(() => setOpened(null), [])
+  const adoption = useAdoption(opened === 'services', refresh)
+  const reviewServices = () => setOpened('services')
+  const heading = useRef<HTMLHeadingElement>(null)
   const machine = list?.machine
   const pending = devices === null ? [] : waiting(devices.devices)
 
@@ -55,6 +60,13 @@ export function ManagerApp() {
     lock()
     setOpened(now => now === 'link' || now === 'phone' ? null : now)
   }), [])
+
+  // What opened a dialog may be gone by the time it closes.
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    if (wasOpen.current && opened === null && document.activeElement === document.body) heading.current?.focus()
+    wasOpen.current = opened !== null
+  }, [opened])
 
   const title = machine ? `Eyeball on ${machine.name}` : 'Eyeball'
   useEffect(() => { document.title = title }, [title])
@@ -90,7 +102,7 @@ export function ManagerApp() {
   return (
     <div className="manager">
       <header className="header">
-        <h1>{title}</h1>
+        <h1 ref={heading} tabIndex={-1}>{title}</h1>
         <nav className="manager-nav" aria-label="This machine">
           <button type="button" className="button" onClick={() => setOpened('devices')}>Devices</button>
           <button type="button" className="button" onClick={() => setOpened('settings')}>Settings</button>
@@ -139,6 +151,9 @@ export function ManagerApp() {
           </p>
         )}
 
+        <AdoptionNotice adoption={adoption} onReview={reviewServices} onDismissed={() => heading.current?.focus()}
+          restart={restarting === null && !machine?.restart_needed && restartButton} />
+
         {!list && problem === null && <p className="manager-empty">Loading…</p>}
         {list?.repos.length === 0 && (
           <div className="manager-empty">
@@ -158,8 +173,10 @@ export function ManagerApp() {
         <DevicesDialog {...about} devices={devices} problem={devicesProblem} onChanged={refreshDevices} onConnectPhone={() => setOpened('phone')} />
       )}
       {opened === 'settings' && (
-        <MachineSettings list={list} onChanged={refresh} onRestarting={restartSent} onClose={close} />
+        <MachineSettings list={list} onChanged={refresh} onRestarting={restartSent}
+          onServices={adoption.nothing ? undefined : reviewServices} onClose={close} />
       )}
+      {opened === 'services' && <AdoptionDialog adoption={adoption} onClose={close} />}
       {opened === 'phone' && <PhoneDialog {...about} />}
       {opened === 'link' && <LinkDialog {...about} />}
       {opened === 'add' && <AddRepo repos={list?.repos ?? []} onChanged={refresh} onClose={close} />}

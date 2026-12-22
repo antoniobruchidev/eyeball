@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { Machine, Repo } from './types'
+import type { Adoption, Machine, OldService, Repo } from './types'
 
 /** What the tests of the manager page share: rows, and a server to answer. */
 
@@ -19,6 +19,26 @@ export function aMachine(over: Partial<Machine> = {}): Machine {
   }
 }
 
+export function aService(slug = 'my-app', over: Partial<OldService> = {}): OldService {
+  return {
+    unit: `eyeball@${slug}.service`, fragment: '/home/me/.config/systemd/user/eyeball@.service',
+    repo: {
+      slug, path: `/home/me/code/${slug}`, at_boot: true, tester: false, probe: false,
+      network: null, terminal: true, voice: false,
+    },
+    ports: [7327, 7328], env_names: [], drops: [], notes: [], blocked: null,
+    was_enabled: true, was_active: true, sessions: 0, ...over,
+  }
+}
+
+export function anAdoption(over: Partial<Adoption> = {}): Adoption {
+  return {
+    units: [], units_error: null, common_network: null,
+    manager_service: { ready: true, message: null, command: null },
+    busy: false, running: null, waiting: [], results: {}, problem: null, ...over,
+  }
+}
+
 export function answer(status: number, body?: unknown): Response {
   return body === undefined ? new Response(null, { status }) : Response.json(body, { status })
 }
@@ -26,8 +46,10 @@ export function answer(status: number, body?: unknown): Response {
 export interface Call { method: string; url: string; body: unknown; headers: Record<string, string> }
 type Handler = (call: Call) => Response | Promise<Response>
 
+const REPEATED = ['GET /api/repos', 'GET /api/devices', 'GET /api/adoption']
+
 /** Answers `fetch` by "METHOD /path" (the query is left out of the key but
- * not of the call) and records every call but the two the page repeats. */
+ * not of the call) and records every call but those the page repeats. */
 export function serve(routes: Record<string, Handler>) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -37,7 +59,7 @@ export function serve(routes: Record<string, Handler>) {
       headers: init.headers as Record<string, string>,
     }
     const key = `${call.method} ${url.split('?')[0]}`
-    if (key !== 'GET /api/repos' && key !== 'GET /api/devices') calls.push(call)
+    if (!REPEATED.includes(key)) calls.push(call)
     const handler = routes[key]
     if (!handler) throw new Error(`the test has no answer for ${key}`)
     return handler(call)

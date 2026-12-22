@@ -93,4 +93,60 @@ export interface RepoSettings {
 export type RepoChanges = Partial<Omit<RepoSettings, 'env_names'>>
   & { env_set?: Record<string, string>; env_remove?: string[] }
 
+/** An Eyeball service the owner set up by hand, and what the manager would
+ * make of it. Where it is `blocked`, the rest may be incomplete. */
+export interface OldService {
+  unit: string
+  /** Its unit file. */
+  fragment: string
+  repo: {
+    slug: string
+    path: string
+    at_boot: boolean
+    tester: boolean
+    probe: boolean
+    /** null: as the machine; so are `terminal` and `voice`. */
+    network: Network | null
+    terminal: boolean | null
+    voice: boolean | null
+  }
+  ports: number[]
+  /** Names only: the server never tells the values. */
+  env_names: string[]
+  /** What it does that the manager's own service does not, to be accepted. */
+  drops: string[]
+  notes: string[]
+  blocked: string | null
+  was_enabled: boolean
+  was_active: boolean
+  /** null: cannot be told. */
+  sessions: number | null
+}
+
+export interface Adoption {
+  units: OldService[]
+  /** Why there is no list of them. */
+  units_error: string | null
+  /** The address settings they all have, if the machine has others. */
+  common_network: Network | null
+  /** Whether the manager may move any; ready with a message is only a note. */
+  manager_service: { ready: boolean; message: string | null; command: string | null }
+  busy: boolean
+  /** The unit that is being moved or put back, and those still to come. */
+  running: string | null
+  waiting: string[]
+  /** By unit. Not moved: the message says why. Moved: what is left to do. */
+  results: Record<string, { moved: boolean; message: string | null }>
+  /** A move that could not be brought to an end. */
+  problem: string | null
+}
+
+export interface AdoptRequest {
+  units: string[]
+  accepted_drops: Record<string, string[]>
+  confirm: boolean
+  use_for_machine?: true
+  common_network?: Network
+}
+
 export interface SetUp { actions: string[]; port: number; preview_port: number }

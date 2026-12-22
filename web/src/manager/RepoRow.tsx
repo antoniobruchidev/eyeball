@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { useSettled } from '../lib/useSettled'
+import { useEffect, useState } from 'react'
 import * as api from './api'
+import { Command } from './Command'
+import { Confirm } from './Confirm'
 import { RepoSettings } from './RepoSettings'
+import { sessionsWarning } from './sessions'
 import { SetUpActions } from './SetUpActions'
 import type { Repo, RepoState } from './types'
 import { useAction } from './useAction'
-import { useCopy } from './useCopy'
 
 interface Props {
   repo: Repo
@@ -38,12 +39,6 @@ type Ending = keyof typeof ENDING
 
 /** `sessions` as the server counted them; undefined before it was asked. */
 interface Question { ending: Ending; sessions?: number | null }
-
-function sessionsWarning(sessions: number | null): string {
-  const end = 'will end, including any Claude session'
-  if (sessions === null) return `Open terminal sessions could not be counted. Any that are open ${end}.`
-  return `${sessions} open terminal ${sessions === 1 ? 'session' : 'sessions'} ${end}.`
-}
 
 function questionText({ ending, sessions }: Question, repo: Repo): string {
   if (sessions !== undefined) return sessionsWarning(sessions)
@@ -109,6 +104,8 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
 
   const elsewhere = state === 'running_elsewhere'
   const running = state === 'running' || elsewhere
+  const verb = question && ENDING[question.ending].verb
+  const anyway = question?.sessions === undefined ? '' : ' anyway'
   const usable = state !== 'missing' && state !== 'not_set_up'
   const url = running ? api.openUrl(repo, page) : null
   const restart = restartLabel(repo)
@@ -190,12 +187,13 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
           <Confirm
             // A new question is a new one to read, so focus moves to it.
             key={`${question.ending}-${question.sessions}`}
-            verb={ENDING[question.ending].verb} name={name}
-            text={questionText(question, repo)}
-            anyway={question.sessions !== undefined}
+            title={`${verb} ${name}?`}
+            yes={`${verb}${anyway}`} yesLabel={`${verb} ${name}${anyway}`}
             onYes={() => end(question.ending, question.sessions !== undefined)}
             onNo={() => setQuestion(null)}
-          />
+          >
+            <p>{questionText(question, repo)}</p>
+          </Confirm>
         )}
         {shown}
         {state === 'failed' && repo.log.length > 0 && (
@@ -218,54 +216,16 @@ export function RepoRow({ repo, bootSupported, onChanged, page = window.location
   )
 }
 
-/** The focus goes to the question, never to its answer. */
-function Confirm({ verb, name, text, anyway, onYes, onNo }: {
-  verb: string
-  name: string
-  text: string
-  anyway: boolean
-  onYes: () => void
-  onNo: () => void
-}) {
-  const panel = useRef<HTMLDivElement>(null)
-  const settled = useSettled()
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null
-    panel.current?.focus()
-    return () => opener?.focus?.()
-  }, [])
-  return (
-    <div className="repo-panel" role="group" aria-label={`${verb} ${name}?`} tabIndex={-1} ref={panel}>
-      <p>{text}</p>
-      <div className="repo-panel-row">
-        <button type="button" className="button button--fail"
-          onClick={() => { if (settled()) onYes() }}
-          // Enter held down is a click for every repeat.
-          onKeyDown={event => { if (event.repeat) event.preventDefault() }}
-          aria-label={`${verb} ${name}${anyway ? ' anyway' : ''}`}>
-          {verb}{anyway && ' anyway'}
-        </button>
-        <button type="button" className="button" onClick={onNo}>Cancel</button>
-      </div>
-    </div>
-  )
-}
-
 function BootCommand({ command, onClose }: { command: string; onClose: () => void }) {
-  const { copy, label, refused } = useCopy(command, 'command')
-
   return (
     <div className="repo-panel">
       <p>
         It starts when you log in to the machine. To have it start at boot, before anybody
         logs in, run this once in a terminal on the machine:
       </p>
-      <code className="repo-command">{command}</code>
-      <div className="repo-panel-row">
-        <button type="button" className="button" onClick={copy}>{label}</button>
+      <Command command={command}>
         <button type="button" className="button" onClick={onClose}>Close</button>
-      </div>
-      {refused && <p>{refused}</p>}
+      </Command>
     </div>
   )
 }

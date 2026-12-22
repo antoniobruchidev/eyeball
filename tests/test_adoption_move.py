@@ -1011,6 +1011,15 @@ def test_a_second_request_while_one_runs_is_409(api, systemd, old, folder):
     assert api.done()["results"] == {OLD: MOVED}
 
 
+def test_a_batch_says_which_services_wait(api, systemd, two):
+    seen = []
+    for unit in (OLD, OTHER):
+        systemd.hooks["disable", unit] = lambda: seen.append(api.get())
+    api.move(OLD, OTHER)
+    assert [(now["running"], now["waiting"]) for now in seen] == [(OLD, [OTHER]), (OTHER, [])]
+    assert api.get()["waiting"] == []
+
+
 def test_the_batch_ends_when_a_service_cannot_be_put_back(api, systemd, two, folder):
     systemd.fails_at_start[NEW] = {"ActiveState": "failed"}
     systemd.faults["start", OLD] = "Job failed."

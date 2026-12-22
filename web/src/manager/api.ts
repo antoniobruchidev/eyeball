@@ -3,7 +3,8 @@ import { unlockHeaders, UnlockError } from '../lib/terminalLock'
 import type { PairAllInfo } from '../lib/phoneLink'
 import type { DeviceList } from '../types'
 import type {
-  Added, Folders, MachineChanges, MachineSettings, Repo, RepoChanges, RepoList, RepoSettings, SetUp,
+  Added, Adoption, AdoptRequest, Folders, MachineChanges, MachineSettings, Repo, RepoChanges, RepoList,
+  RepoSettings, SetUp,
 } from './types'
 
 /** Longer than any change should take: stopping a repo can take 50 seconds. */
@@ -107,6 +108,12 @@ export const fetchPhoneLinks = () => gatedJson<PairAllInfo>(send('/api/phone-lin
 
 /** This manager's address with the owner token in it: not to be kept. */
 export const fetchLoginLink = () => gatedJson<{ url: string }>(send('/api/login-link'))
+
+export function fetchAdoption(signal?: AbortSignal) {
+  return gatedJson<Adoption>(send('/api/adoption', { signal }))
+}
+
+export const adopt = (request: AdoptRequest) => change('POST', '/api/adoption', request)
 
 export const fetchSettings = () => gatedJson<MachineSettings>(send('/api/settings'))
 export const fetchRepoSettings = (slug: string) => gatedJson<RepoSettings>(send(`${at(slug)}/settings`))

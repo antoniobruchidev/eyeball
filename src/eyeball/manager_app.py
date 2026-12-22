@@ -535,6 +535,7 @@ class _Adoptions:
         self._seen: tuple | None = None  # what `_look_again` returns, after its time and count
         self._moved = 0  # counts the moves; a list made before the last one is old
         self._running: str | None = None
+        self._waiting: list[str] = []  # the rest of the batch
         self._results: dict[str, dict] = {}
         self._problem: str | None = None
         self._ending = False
@@ -621,6 +622,8 @@ class _Adoptions:
         busy = self._busy.locked()
         now = {
             "busy": busy,
+            # Before "running", so that the next one is never in neither.
+            "waiting": self._waiting,
             "running": self._running,
             "results": self._results,
             "problem": None if busy else self._left_over(),
@@ -660,7 +663,7 @@ class _Adoptions:
             if body.use_for_machine:
                 self._use_for_machine(
                     adoption.common_network([plan for plan, _ in rows]), body.common_network)
-            self._results = {}
+            self._results, self._waiting = {}, units
             threading.Thread(
                 target=self._move_all, args=(units, body), daemon=True, name="eyeball-adopt",
             ).start()
@@ -691,8 +694,9 @@ class _Adoptions:
     def _move_all(self, units: list[str], body: AdoptBody) -> None:
         results: dict[str, dict] = {}
         try:
-            for unit in units:
+            for at, unit in enumerate(units, start=1):
                 self._running = unit
+                self._waiting = units[at:]
                 notes: list[str] = []
                 why = self._move(unit, body, notes.append)
                 results[unit] = _result(why is None, why or "\n".join(notes) or None)
@@ -710,7 +714,7 @@ class _Adoptions:
                         "\nThe machine's address settings were changed as you asked, and stay so.")
             self._results = results
         finally:
-            self._running = None
+            self._running, self._waiting = None, []
             self._busy.release()
 
     def _move(

@@ -20,6 +20,8 @@ own store version numbers; each release says which app versions it pairs with.
 - From that page you can also choose what other devices can reach, change each
   repo's options and environment variables, approve devices, and connect a phone
   or another computer to every repo at once.
+- The manager can take over Eyeball services you set up by hand, keeping their
+  ports and settings, and puts the old one back if the new one doesn't start.
 
 ### Changed
 

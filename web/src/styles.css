@@ -838,6 +838,31 @@ button.tf-row:hover { background: var(--bg-rail); }
 .env-add { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 12px; }
 .env-add .field { flex: 1 1 200px; }
 .login-link { font-size: 14px; }
+.settings-services { margin: 18px 0 0; }
+.settings-services .link-button { margin-left: 0; font-size: 14px; }
+
+/* Services the owner set up by hand, and their move to the manager. */
+.as-written { white-space: pre-line; overflow-wrap: anywhere; }
+.adopt-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.adopt-banner > p { flex: 1 1 200px; margin: 0; }
+.manager-problem > p { margin: 0; }
+.adopt { font-size: 14px; overflow-wrap: anywhere; }
+.adopt p { margin: 0 0 10px; }
+.adopt h3 { font-size: 14px; font-weight: 600; margin: 18px 0 8px; }
+.adopt code { font-family: var(--mono); font-size: 13px; }
+.adopt-live:focus { outline: none; }
+.adopt-results, .adopt-units { list-style: none; margin: 0 0 14px; padding: 0; }
+.adopt-results li, .adopt-units > li { padding: 10px 0; border-top: 1px solid var(--line); }
+.adopt-results p { margin: 4px 0 0; }
+.adopt-notes { margin: 0; padding-left: 18px; }
+.adopt-notes li { margin: 0 0 8px; }
+.adopt-who { display: block; color: var(--muted); font-size: 13px; }
+.adopt-all { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0; }
+.adopt .repo-panel ul { margin: 0 0 10px; padding-left: 18px; }
+.adopt-facts { margin: 6px 0 10px; font-size: 13px; }
+.adopt-facts > div { display: flex; gap: 10px; }
+.adopt-facts dt { flex: 0 0 82px; color: var(--muted); }
+.adopt-facts dd { flex: 1; min-width: 0; margin: 0; }
 
 @media (max-width: 860px) {
   .repos { display: block; }
