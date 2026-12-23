@@ -19,8 +19,9 @@ jest.mock('expo-router', () => {
 });
 const mockDismiss = jest.fn();
 jest.mock('./ServersContext', () => ({ useServers: () => ({ dismiss: mockDismiss }) }));
-jest.mock('./RepoStatusContext', () => ({ useRepoStatus: () => ({ sawAsks: mockSaw }) }));
+jest.mock('./RepoStatusContext', () => ({ useRepoStatus: () => ({ sawAsks: mockSaw, lines: mockLines }) }));
 const mockSaw = jest.fn();
+const mockLines = { asks: [] as object[] };
 const mockVoice = { state: { kind: 'idle' }, record: jest.fn() };
 const mockUnlock = jest.fn();
 const mockFlags = { terminal: true, voice: true };
@@ -64,6 +65,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockLock.token = 'U';
   mockVoice.state = { kind: 'idle' };
+  mockLines.asks = [];
   mockApi.chat.mockReset().mockResolvedValue(page());
   mockApi.text.mockReset().mockResolvedValue(undefined);
   mockApi.answer.mockReset().mockResolvedValue(undefined);
@@ -220,11 +222,37 @@ it('a terminal that ended says so, keeps its messages, and offers to start Claud
   expect(mockStart).toHaveBeenCalled();
 });
 
-it('Claude has left the terminal: it can be started there again', async () => {
+describe('a notice of a question that the computer did not list', () => {
+  const line = (over = {}) => ({ id: 'ask r p', key: 'r', session: 's', question: null, detail: 'Claude needs your permission to use Bash', title: 'Claude in shop asks', ...over });
+  it('is a card that leads to the terminal, and nothing can be written or said', async () => {
+    mockApi.chat.mockResolvedValue(page({ messages: [], complete: false }));
+    mockLines.asks = [line()];
+    await show(repo([item('p', { kind: 'permission' })], [claude], { hooks: 'old' }));
+    expect(words()).toContain('Claude needs your permission to use Bash');
+    expect(field().editable).toBe(false);
+    expect(button('Speak to Claude').props.disabled).toBe(true);
+    expect(words()).toContain('Answer Claude’s question first. It waits in the terminal.');
+    expect(tree.root.findAll((x) => x.props.title === 'Open the terminal')).toHaveLength(1);
+    await press('Open the terminal');
+    expect(mockPush).toHaveBeenCalledWith('/repo/r/terminal?session=s');
+  });
+  it('of another terminal, another repo or a listed question is none of this chat', async () => {
+    mockLines.asks = [line({ session: 'x' }), line({ key: 'z' }), line({ question: question('q') })];
+    await show();
+    expect(field().editable).toBe(true);
+    expect(words()).not.toContain('needs your permission');
+  });
+});
+
+it('Claude has left the terminal: a new one is opened, or this one if it is picked', async () => {
   await show(repo([], [{ ...claude, agent: null, foreground_agent: null, at_prompt: true }]));
   expect(words()).toContain('Claude is not running in this terminal.');
   await press('Start Claude');
-  expect(mockStart).toHaveBeenCalledWith('s');
+  expect(mockStart).toHaveBeenLastCalledWith();
+  await press('Start it in this terminal');
+  expect(mockStart).toHaveBeenLastCalledWith('s');
+  await redraw(repo([], [{ ...claude, agent: null, foreground_agent: null, at_prompt: false }]));
+  expect(button('Start it in this terminal')).toBeUndefined();
 });
 
 it('old hooks: says what is missing and what to do about it', async () => {

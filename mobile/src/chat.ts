@@ -36,18 +36,39 @@ export function mergeChat(prev: Chat | null, page: ChatPage, read: Read): Chat {
 }
 
 /** A typed message on its way. `sent`: Claude has it, but its hook has not reported it yet. `unknown`: no answer came,
- * and the text is back in the field. */
-export interface Mine { id: number; text: string; state: 'sending' | 'sent' | 'unknown'; after: number; chat: string }
+ * and the text is back in the field. `shown`: the chat has it as a message already, while its answer is still to come. */
+export interface Mine { id: number; text: string; state: 'sending' | 'sent' | 'unknown'; after: number; chat: string; shown?: boolean }
 
-const lines = (text: string) => text.split(/[\r\n]+/).map((l) => l.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-const wrapped = (text: string) => `\n${lines(text).join('\n')}\n`;
+/** Its lines as the computer types them (`voice.clean_transcript`): without control characters. Blank space is not compared. */
+const lines = (text: string) => text.replace(/\x1b\[201~/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')
+  .split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 
-/** Those that the chat shows as messages by now, or never will because the conversation is another. Claude may take
- * several that waited as one. */
-export function landed(mine: Mine[], chat: Chat): number[] {
-  const said = chat.messages.filter((m) => m.who === 'owner');
-  return mine.filter((one) => (one.chat !== chat.id && one.state === 'sent')
-    || said.some((m) => m.seq > one.after && wrapped(m.markdown).includes(wrapped(one.text)))).map((one) => one.id);
+/** The typed messages that a message is made of, line for line: one, or several that waited and that Claude took as one. */
+function madeOf(message: string[], waiting: { id: number; lines: string[] }[]): number[] {
+  for (let first = 0; first < waiting.length; first += 1) {
+    const ids: number[] = [];
+    let at = 0;
+    for (const one of waiting.slice(first)) {
+      if (at === message.length) break;
+      if (one.lines.length > 0 && one.lines.every((l, i) => l === message[at + i])) { ids.push(one.id); at += one.lines.length; }
+    }
+    if (ids.length > 0 && at === message.length) return ids;
+  }
+  return [];
+}
+
+/** Those that the chat shows as messages by now, the oldest first, or never will because the conversation is another.
+ * `spent`: the messages that stand for one already, so that of two alike the second waits for its own. */
+export function landed(mine: Mine[], chat: Chat, spent: string[] = []): { ids: number[]; spent: string[] } {
+  const ids = mine.filter((one) => one.chat !== chat.id && one.state === 'sent').map((one) => one.id);
+  const used = [...spent];
+  for (const m of chat.messages) {
+    if (m.who !== 'owner' || used.includes(m.id)) continue;
+    const waiting = mine.filter((one) => !one.shown && !ids.includes(one.id) && m.seq > one.after);
+    const found = waiting.length === 0 ? [] : madeOf(lines(m.markdown), waiting.map((one) => ({ id: one.id, lines: lines(one.text) })));
+    if (found.length > 0) { ids.push(...found); used.push(m.id); }
+  }
+  return { ids, spent: used };
 }
 
 /** The first line as the computer cuts it for the inbox. */
@@ -56,15 +77,19 @@ export function firstLine(markdown: string): string {
   return Array.from(line.trim().replace(/^[#\-*> ]+/, '').trim()).slice(0, 120).join('');
 }
 
+/** A reply comes when Claude has finished a message, whose time is that of its beginning. */
+const WRITES_WITHIN_MS = 180_000;
+
 /** Which message each reply of the inbox is (item to message). The two do not name each other, so it goes by the
- * first line, and by what was there when the reply came. */
+ * first line, and by what was there shortly before the reply came. */
 export function matchReplies(messages: ChatMessage[], items: InboxItem[]): Map<string, string> {
   const out = new Map<string, string>();
   const taken = new Set<string>();
   const said = messages.filter((m) => m.who === 'claude').reverse();
   const replies = items.filter((i) => i.kind === 'reply').sort((a, b) => time(b.created_at) - time(a.created_at));
   for (const i of replies) {
-    const m = said.find((x) => !taken.has(x.id) && time(x.at) <= time(i.created_at) + 2000 && firstLine(x.markdown) === i.first_line);
+    const before = (x: ChatMessage) => time(i.created_at) - time(x.at);
+    const m = said.find((x) => !taken.has(x.id) && before(x) >= -2000 && before(x) <= WRITES_WITHIN_MS && firstLine(x.markdown) === i.first_line);
     if (m) { taken.add(m.id); out.set(i.id, m.id); }
   }
   return out;
@@ -86,7 +111,7 @@ export function timeline(messages: ChatMessage[], items: InboxItem[], mine: Mine
   }
   return [
     ...all.sort((a, b) => a.at - b.at).map((x) => x.entry),
-    ...mine.filter((m) => m.state !== 'unknown').map((m): Entry => ({ kind: 'mine', id: `mine ${m.id}`, mine: m })),
+    ...mine.filter((m) => m.state !== 'unknown' && !m.shown).map((m): Entry => ({ kind: 'mine', id: `mine ${m.id}`, mine: m })),
   ];
 }
 
@@ -123,9 +148,10 @@ export function voiceRefusal(e: unknown): { message: string; transcript: string 
   return { message: why ? `Not sent: ${why}` : e.message, transcript: e.transcript };
 }
 
-/** Text ends with Enter, which would answer an open question with yes, so while one is open nothing can be written. */
-export function blockOf(questions: Question[]): { text: string; terminal: boolean } | null {
-  if (questions.length === 0) return null;
+/** Text ends with Enter, which would answer an open question with yes, so while one is open nothing can be written.
+ * `unlisted`: there is a notice of one that the computer does not list. */
+export function blockOf(questions: Question[], unlisted = false): { text: string; terminal: boolean } | null {
+  if (questions.length === 0 && !unlisted) return null;
   const terminal = !questions.some((q) => !q.hidden && q.answerable);
   return { text: `Answer Claude’s question first. It ${terminal ? 'waits in the terminal' : 'is just above'}.`, terminal };
 }

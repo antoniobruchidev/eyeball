@@ -33,7 +33,8 @@ own store version numbers; each release says which app versions it pairs with.
   finished replies as before.
 - When Claude asks for permission, the phone app shows the whole command, change,
   plan or choice, and you answer it there, in the chat or on **For you**, once the
-  terminal is unlocked. What is too long to show can only be denied there.
+  terminal is unlocked. A plan shows as plain text, or formatted if you like. What
+  is too long to show can only be denied there.
 
 ### Changed
 

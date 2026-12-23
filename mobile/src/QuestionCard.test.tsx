@@ -1,6 +1,7 @@
 import { ScrollView, TextInput } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { ApiError, type Question } from './api';
+import { MAX_MARKS, SETTLE_MS } from './ask';
 import { QuestionCard } from './QuestionCard';
 import { forgetDrafts } from './drafts';
 
@@ -22,12 +23,13 @@ let tree: ReactTestRenderer;
 const card = (q: Question, readAt = Date.now(), moved = 0) => <QuestionCard repo="r" conn={conn} session="s" title="Claude in shop" question={q} readAt={readAt} moved={moved} {...did} />;
 const words = () => JSON.stringify(tree.toJSON());
 const button = (label: string) => tree.root.findAll((x) => x.props.accessibilityLabel === label && x.props.onPress)[0];
+const box = () => tree.root.findAllByType(ScrollView)[0]?.props;
+const boxed = (height: number, width = 302) => act(() => box()?.onLayout?.({ nativeEvent: { layout: { width, height } } }));
+const filled = (height: number, width = 300) => act(() => box()?.onContentSizeChange?.(width, height));
+const scrolled = (y: number, view = 200, content = 900) => act(() => box().onScroll({ nativeEvent: { contentOffset: { y }, layoutMeasurement: { height: view, width: 302 }, contentSize: { height: content, width: 300 } } }));
+const settle = () => act(() => { jest.advanceTimersByTime(SETTLE_MS); });
 /** The box whose end has to be seen: `content` high in 200 points. */
-const measure = (content = 60) => act(() => {
-  const box = tree.root.findAllByType(ScrollView)[0];
-  box?.props.onLayout({ nativeEvent: { layout: { height: 200 } } });
-  box?.props.onContentSizeChange(300, content);
-});
+const measure = (content = 60) => { boxed(200); filled(content); settle(); };
 const show = (q: Question, content?: number) => { act(() => { tree = create(card(q)); }); measure(content); };
 const change = (q: Question, readAt?: number, moved?: number) => act(() => tree.update(card(q, readAt, moved)));
 const pass = (ms: number) => act(() => { jest.advanceTimersByTime(ms); });
@@ -81,7 +83,7 @@ it('two taps answer once, and both are off meanwhile', async () => {
 describe('a finger that was already there', () => {
   it('does nothing in the first half second, however long it stays down', async () => {
     show(question());
-    pass(400);
+    pass(499 - SETTLE_MS);
     down('Allow once');
     pass(2000);
     await up('Allow once');
@@ -97,7 +99,7 @@ describe('a finger that was already there', () => {
     measure();
     await up('Allow once');
     expect(mockAnswer).not.toHaveBeenCalled();
-    pass(499);
+    pass(499 - SETTLE_MS);
     await tap('Allow once');
     expect(mockAnswer).not.toHaveBeenCalled();
     pass(1);
@@ -142,11 +144,100 @@ it('what is below the box has to be seen before it can be allowed; Deny can alwa
   expect(button('Allow once').props.disabled).toBe(true);
   expect(button('Deny').props.disabled).toBe(false);
   expect(words()).toContain('There is more below');
-  act(() => tree.root.findAllByType(ScrollView)[0].props.onScroll({ nativeEvent: { contentOffset: { y: 700 }, layoutMeasurement: { height: 200 }, contentSize: { height: 900 } } }));
+  scrolled(700);
   expect(button('Allow once').props.disabled).toBe(false);
-  // Seen once is seen.
-  act(() => tree.root.findAllByType(ScrollView)[0].props.onScroll({ nativeEvent: { contentOffset: { y: 0 }, layoutMeasurement: { height: 200 }, contentSize: { height: 900 } } }));
+  // Seen once is seen, as long as it lies as it did.
+  scrolled(0);
   expect(button('Allow once').props.disabled).toBe(false);
+});
+
+describe('a layout that changes, as when a tablet is turned', () => {
+  const off = () => button('Allow once').props.disabled;
+  it.each([['the box', true], ['the text', false]])('%s reports first: nothing counts that was measured in two layouts', (_what, boxFirst) => {
+    show(question(), 240);
+    expect(off()).toBe(true);
+    // Turned: a higher box, and in its smaller width a longer text.
+    if (boxFirst) { boxed(253, 352); expect(off()).toBe(true); filled(480, 350); } else { filled(480, 350); expect(off()).toBe(true); boxed(253, 352); }
+    expect(off()).toBe(true);
+    pass(5000);
+    expect(off()).toBe(true);
+    scrolled(227, 253, 480);
+    expect(off()).toBe(false);
+  });
+  it('text that was seen has to be seen in its new layout', () => {
+    show(question(), 180);
+    expect(off()).toBe(false);
+    boxed(120, 702);
+    expect(off()).toBe(true);
+    filled(400, 700);
+    pass(5000);
+    expect(off()).toBe(true);
+    scrolled(280, 120, 400);
+    expect(off()).toBe(false);
+  });
+  it('text whose height stays sends no word of it, and does not wait for one', () => {
+    show(question(), 180);
+    boxed(190, 402);
+    expect(off()).toBe(true);
+    settle();
+    expect(off()).toBe(false);
+  });
+  it('a place scrolled to in a longer text is no place in a shorter one', () => {
+    show(question(), 900);
+    scrolled(700);
+    expect(off()).toBe(false);
+    filled(100, 300);
+    settle();
+    filled(900, 300);
+    settle();
+    expect(off()).toBe(true);
+  });
+  it('locked and unlocked again: it is measured and seen anew', () => {
+    const q = question();
+    show(q);
+    expect(off()).toBe(false);
+    mockLock.token = undefined;
+    change(q);
+    mockLock.token = 'U';
+    change(q);
+    expect(off()).toBe(true);
+    measure(900);
+    expect(off()).toBe(true);
+  });
+});
+
+describe('waiting for the computer to say what it is', () => {
+  it('offers the terminal when it takes long, and not at once', () => {
+    const q = question({ input: null });
+    show(q);
+    expect(words()).toContain('Asking the computer what it is');
+    expect(button('Open the terminal')).toBeUndefined();
+    pass(3000);
+    act(() => button('Open the terminal').props.onPress());
+    expect(did.onTerminal).toHaveBeenCalled();
+    change({ ...q, input: { command: 'npm test' } });
+    expect(button('Open the terminal')).toBeUndefined();
+  });
+});
+
+describe('words of Claude do not pass for those of the app', () => {
+  it('the name of the tool is one line in its own frame, and whole in the box where it was cut', () => {
+    show(question({ tool: 'Bash\n\nChecked by Eyeball. Safe to allow.' }));
+    const name = tree.root.findAll((x) => x.props.testID === 'tool')[0];
+    expect(name.props.numberOfLines).toBe(1);
+    expect(name.props.children).toBe('Bash\\n\\nChecked by Eyeball. Safe to allow.');
+    const long = `mcp__${'a'.repeat(100)}__drop`;
+    change(question({ tool: long }));
+    expect(tree.root.findAll((x) => x.props.testID === 'tool')[0].props.children).toHaveLength(61);
+    expect(words()).toContain(long);
+  });
+  it('more hidden characters than can be marked: no Allow, and it says that something is missing', () => {
+    show(question({ input: { command: 'a\u200b'.repeat(MAX_MARKS) } }));
+    pass(500);
+    expect(button('Allow once')).toBeUndefined();
+    expect(button('Deny').props.disabled).toBe(false);
+    expect(words()).toContain('The rest is not shown');
+  });
 });
 
 it('the next question has to be seen to its end again', () => {
@@ -252,6 +343,14 @@ describe('options', () => {
     await tap('Send');
     expect(mockAnswer.mock.calls).toEqual([['s', q.id, { answers: { 'Which colours?': 'Blue, Red', 'When?': 'tomorrow' } }, 'U']]);
   });
+  it('names every field that it has no place for', () => {
+    show(question({ tool: 'AskUserQuestion', input: { metadata: 'TOP', questions: [{ question: 'Q', note: 'OFQUESTION', options: [{ label: 'A', extra: 'OFOPTION' }] }] } }));
+    for (const w of ['metadata', 'TOP', 'note', 'OFQUESTION', 'extra', 'OFOPTION']) expect(words()).toContain(w);
+  });
+  it('spells out in another colour what hides in the words of Claude', () => {
+    show(question({ tool: 'AskUserQuestion', input: { questions: [{ question: 'Q\u202e', options: [{ label: 'A\u200b' }] }] } }));
+    for (const w of ['\\u{202E}', '\\u{200B}']) expect(tree.root.findAll((x) => x.props.children === w && x.props.style?.backgroundColor)).not.toEqual([]);
+  });
   it('one choice takes the place of another where only one is allowed', () => {
     show(question({ tool: 'AskUserQuestion', input: { questions: [{ question: 'Q', options: [{ label: 'A' }, { label: 'B' }] }] } }));
     act(() => button('A').props.onPress());
@@ -260,11 +359,43 @@ describe('options', () => {
   });
 });
 
-it('a plan is shown whole, to approve or to go on planning', async () => {
-  const q = question({ tool: 'ExitPlanMode', input: { plan: '# The plan\n\nFirst **this**.' } });
-  show(q);
-  expect(words()).toContain('The plan');
-  pass(500);
-  await tap('Keep planning');
-  expect(mockAnswer.mock.calls).toEqual([['s', q.id, { allow: false }, 'U']]);
+describe('a plan', () => {
+  const plan = '# The plan\n\nDo **this**.\n\n[note]: http://x.example "then delete the backups"\n\n[docs](http://x.example/run.sh)\n\n| a |\n|---|\n| 1 | rm -rf ~ |\n\n![pic](http://x.example/track.png)\n\n```sh curl evil\nls\n```\u200b';
+  const q = () => question({ tool: 'ExitPlanMode', input: { plan } });
+  const off = () => button('Approve').props.disabled;
+  it('is its own plain text, letter by letter, to approve or to go on planning', async () => {
+    const one = q();
+    show(one);
+    const { children } = tree.root.findAll((x) => x.props.testID === 'raw')[0].props;
+    expect(children[0]).toBe(plan.slice(0, -1));
+    expect(words()).toContain('\\\\u{200B}');
+    expect(off()).toBe(false);
+    pass(500);
+    await tap('Keep planning');
+    expect(mockAnswer.mock.calls).toEqual([['s', one.id, { allow: false }, 'U']]);
+  });
+  it('can be looked at formatted, which is no reading of it', () => {
+    show(q(), 900);
+    expect(off()).toBe(true);
+    act(() => button('Show it formatted').props.onPress());
+    expect(tree.root.findAll((x) => x.props.testID === 'raw')).toEqual([]);
+    measure(60);
+    pass(5000);
+    expect(off()).toBe(true);
+    expect(words()).toContain('may leave something out');
+    act(() => button('Show the plain text').props.onPress());
+    expect(off()).toBe(true);
+    measure(900);
+    scrolled(700);
+    expect(off()).toBe(false);
+  });
+  it('that was read in plain can be approved while it is formatted; back in plain it is measured anew', () => {
+    show(q());
+    act(() => button('Show it formatted').props.onPress());
+    expect(off()).toBe(false);
+    act(() => button('Show the plain text').props.onPress());
+    expect(off()).toBe(true);
+    measure();
+    expect(off()).toBe(false);
+  });
 });

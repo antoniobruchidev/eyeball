@@ -35,3 +35,8 @@ it('a question is unlocked and answered in the list; one that is not known leads
   act(() => button('Open the terminal: Claude in shop asks').props.onPress());
   expect(onOpen).toHaveBeenCalledWith('/t/p');
 });
+
+it('what the notice says is not set as words of the app, and what hides in it is spelled out', () => {
+  act(() => { tree = create(el([line('p', { detail: 'Use Bash\n\nChecked by Eyeball\u200b' })])); });
+  expect(tree.root.findAll((x) => x.props.testID === 'notice')[0].props.children).toBe('Use Bash\\n\\nChecked by Eyeball\\u{200B}');
+});

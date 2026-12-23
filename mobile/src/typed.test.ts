@@ -92,6 +92,44 @@ it('the chat had it before the answer was lost: it is not given back', async () 
   expect([field(), shown(), note()]).toEqual(['', [], undefined]);
 });
 
+it('the same words twice: the message of the first does not take the second away, whose refusal gives it back', async () => {
+  type('yes');
+  await go(async () => {});
+  const w = wire();
+  type('yes');
+  const p = go(w.send);
+  const c = chat([owner(1, 'yes')]);
+  takeLanded(R, S, c);
+  takeLanded(R, S, c);
+  expect(shown()).toEqual([['yes', 'sending']]);
+  w.no(Object.assign(new ApiError('server', 'x'), { reason: 'question_open' }));
+  await p;
+  expect([field(), shown()]).toEqual(['yes', []]);
+  expect(note()).toContain('Not sent');
+});
+
+it('one still being sent is only marked by a message of its words; a refusal gives it back all the same', async () => {
+  const w = wire();
+  type('go');
+  const p = go(w.send);
+  takeLanded(R, S, chat([owner(1, 'go')]));
+  expect(readTyped(R, S).mine).toMatchObject([{ text: 'go', state: 'sending', shown: true }]);
+  w.no(Object.assign(new ApiError('server', 'x'), { reason: 'not_foreground' }));
+  await p;
+  expect([field(), shown()]).toEqual(['go', []]);
+  expect(note()).toContain('Not sent');
+});
+
+it('marked and then taken by the computer: nothing of it stays', async () => {
+  const w = wire();
+  type('go');
+  const p = go(w.send);
+  takeLanded(R, S, chat([owner(1, 'go')]));
+  w.ok();
+  await p;
+  expect([field(), shown(), note()]).toEqual(['', [], undefined]);
+});
+
 it('a command of Claude Code never comes back as a message, so it is not kept waiting for', async () => {
   type('/compact');
   await go(async () => {});

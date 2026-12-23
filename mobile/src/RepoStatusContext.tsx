@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import { getChat, listTerminalSessions, ONLY_QUESTIONS, type AgentSession, type InboxItem, type Question } from './api';
 import { overItems, readAsks as readAsksOf, type AskRead } from './ask';
@@ -83,8 +83,11 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
       id: `${r.key} ${session}`, key: r.key, conn, session, items: notices.filter((i) => i.session_id === session), token: lock.tokenFor(conn),
     }));
   });
-  const latest = useRef({ askers, dismiss });
-  latest.current = { askers, dismiss };
+  const latest = useRef({ askers, dismiss, lock });
+  latest.current = { askers, dismiss, lock };
+  // When each notice came to this phone. A reading begun before that says nothing about it.
+  const reached = useRef<Record<string, number>>({});
+  useLayoutEffect(() => { for (const a of askers) for (const i of a.items) reached.current[i.id] ??= Date.now(); });
   const reading = useRef(new Set<string>());
   // Terminals that have gone, and those of an Eyeball that has no chat: when they said so.
   const mute = useRef(new Map<string, number>());
@@ -92,7 +95,7 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
   const saw = useCallback((id: string, questions: Question[], at: number) => setReads((prev) => {
     const items = latest.current.askers.find((x) => x.id === id)?.items ?? [];
     if (questions.length === 0 && items.length === 0) return prev;
-    return { ...prev, [id]: readAsksOf(prev[id], questions, items, at) };
+    return { ...prev, [id]: readAsksOf(prev[id], questions, items, at, reached.current) };
   }), []);
   const sawAsks = useCallback((key: string, session: string, questions: Question[], at: number) => saw(`${key} ${session}`, questions, at), [saw]);
 
@@ -105,6 +108,8 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
       const at = Date.now();
       getChat(a.conn, a.session, ONLY_QUESTIONS, a.token).then((page) => {
         if (page === 'old' || page === 'gone') { mute.current.set(a.id, Date.now()); return; }
+        // It shows the input to an unlock that holds, so this one ended.
+        if (a.token !== undefined && page.questions.some((q) => q.input === null)) latest.current.lock.forget(a.conn, a.token);
         saw(a.id, page.questions, at);
       }, () => {}).finally(() => reading.current.delete(mine));
     }

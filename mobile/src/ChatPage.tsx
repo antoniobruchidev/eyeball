@@ -1,13 +1,14 @@
 import { router, useFocusEffect } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type ViewToken } from 'react-native';
 import { isApiError, sendText, type ChatMessage } from './api';
 import { atEnd, blockOf, claudeIn, gapText, readyText, timeline, type Entry } from './chat';
-import { voiceOffReason } from './claudeButton';
+import { claudeButton, voiceOffReason } from './claudeButton';
 import { ClaudeBeforeChat } from './ClaudeBeforeChat';
 import { ClaudeVoiceCard } from './ClaudeVoiceCard';
 import { useDraft } from './drafts';
 import { Markdown } from './Markdown';
+import { NoticeCard } from './NoticeCard';
 import { Button, IconButton } from './parts';
 import { PlayerPanel, useStayAwake } from './PlayerPanel';
 import { QuestionCard } from './QuestionCard';
@@ -52,7 +53,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   const { height } = useWindowDimensions();
   const { key, conn, status, computer, row } = repo;
   const { dismiss } = useServers();
-  const { sawAsks } = useRepoStatus();
+  const { sawAsks, lines } = useRepoStatus();
   const { state: lock } = useTerminalLock();
   const flags = useTerminalFlags(repo);
   const { voice, sheet, locked, unlock, ask } = useClaudeVoice(repo);
@@ -74,11 +75,9 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   }, [status.items, session, cards.kept.length]);
   const elsewhere = status.items.filter((i) => i.session_id !== session).length;
   const entries = useMemo(() => timeline(chat?.messages ?? [], chat || unread ? items : [], typed.mine), [chat, unread, items, typed.mine]);
-  useEffect(() => {
-    if (!chat) return;
-    takeLanded(key, session, chat);
-    sawAsks(key, session, chat.questions, chat.read.at);
-  }, [key, session, chat, sawAsks]);
+  useEffect(() => { if (chat) takeLanded(key, session, chat); }, [key, session, chat]);
+  // Before the page is drawn, so that a question listed just now does not show as its notice too.
+  useLayoutEffect(() => { if (chat) sawAsks(key, session, chat.questions, chat.read.at); }, [key, session, chat, sawAsks]);
 
   // A reply is read once it was on the screen.
   const front = useRef(false);
@@ -145,7 +144,9 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   }, [said]);
   const questions = chat && end === null ? [...chat.questions].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) : [];
   const open = questions.filter((q) => !q.hidden);
-  const block = blockOf(questions);
+  // Claude asks, but the computer does not know what: without the new hooks, or too long to be reported.
+  const unlisted = (chat || unread) && end === null ? lines.asks.filter((l) => l.key === key && l.session === session && l.question === null) : [];
+  const block = blockOf(questions, unlisted.length > 0);
 
   const send = async () => {
     if (!chat || block) return;
@@ -166,6 +167,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   };
 
   const place = end === 'gone' ? 'ended' : startsNow(session) ? 'here' : claudeIn(status.sessions, session);
+  const here = place === 'left' ? status.sessions?.find((s) => s.id === session) : undefined;
   const waits = place === 'here' && startsNow(session) && claudeIn(status.sessions, session) !== 'here';
   const speaking = 'target' in voice.state && voice.state.target?.server === key && voice.state.target.session === session;
   const gap = chat && gapText({ complete: chat.complete, messages: chat.messages.length, old: row?.hooks === 'old', replies: entries.filter((e) => e.kind === 'reply').length }, how);
@@ -210,7 +212,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
           }} />
         {away !== null && away !== newest && <View style={styles.pill} pointerEvents="box-none"><Button title="New messages" onPress={() => toEnd(true)} /></View>}
       </View>
-      {chat?.working && end === null && open.length === 0 && between('Claude is working…')}
+      {chat?.working && end === null && open.length + unlisted.length === 0 && between('Claude is working…')}
       {waits && between('Claude is starting…')}
       {cards.error && between(cards.error, 'error')}
       <View style={{ maxHeight: height * 0.6 }}
@@ -218,11 +220,14 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
           if (dock.current !== '' && dock.current !== `${y} ${h}`) setMoved((n) => n + 1);
           dock.current = `${y} ${h}`;
         }}>
-        {open.length > 0 && (
+        {open.length + unlisted.length > 0 && (
           <ScrollView contentContainerStyle={styles.dock} keyboardShouldPersistTaps="handled">
             {open.map((q) => (
               <QuestionCard key={q.id} repo={key} conn={conn} session={session} title="Claude" question={q} readAt={chat!.read.at} moved={moved}
                 onUnlock={() => void unlock()} onTerminal={terminal} onChange={again} onSaid={setSaid} />
+            ))}
+            {unlisted.map((l) => (
+              <NoticeCard key={l.id} title="Claude asks" detail={l.detail} says={`Claude asks, ${l.detail}`} button="Open the terminal" onOpen={terminal} />
             ))}
           </ScrollView>
         )}
@@ -232,13 +237,14 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
         <View style={[styles.foot, { borderColor: colors.border }]}>
           {line(place === 'ended' ? 'This terminal has ended.' : 'Claude is not running in this terminal.', 'text')}
           {starting.error && line(starting.error, 'error')}
-          <Button title="Start Claude" tone="go" busy={starting.busy} onPress={() => void starting.start(place === 'left' ? session : undefined)} />
+          <Button title="Start Claude" tone="go" busy={starting.busy} onPress={() => void starting.start()} />
+          {here && claudeButton(here).kind === 'start' && <Button title="Start it in this terminal" disabled={starting.busy} onPress={() => void starting.start(session)} />}
         </View>
       ) : (
         <View style={[styles.foot, { borderColor: colors.border }]}>
           {block ? line(block.text, 'text') : typed.note && line(typed.note.text, 'error')}
           {/* A card that only the terminal can answer has the button itself. */}
-          {(block ? block.terminal && open.length === 0 : typed.note?.to === 'terminal') && <Button title="Open the terminal" onPress={terminal} />}
+          {(block ? block.terminal && open.length + unlisted.length === 0 : typed.note?.to === 'terminal') && <Button title="Open the terminal" onPress={terminal} />}
           {speaking ? (
             <ClaudeVoiceCard serverKey={key} title="Speak to Claude" sessions={[]} session={session} onSession={() => {}} voice={voice} locked={locked}
               onUnlock={() => void unlock()} blocked={block !== null} />

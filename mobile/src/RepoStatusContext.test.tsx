@@ -13,7 +13,8 @@ const mockList = jest.fn();
 jest.mock('./ServersContext', () => ({ useServers: () => mockServers }));
 const mockChat = jest.fn();
 const mockTokens: Record<string, string | undefined> = {};
-jest.mock('./TerminalLockContext', () => ({ useTerminalLock: () => ({ state: { tokenFor: (c: { host: string }) => mockTokens[c.host], forget: () => {} } }) }));
+jest.mock('./TerminalLockContext', () => ({ useTerminalLock: () => ({ state: { tokenFor: (c: { host: string }) => mockTokens[c.host], forget: (...a: unknown[]) => mockForget(...a) } }) }));
+const mockForget = jest.fn();
 jest.mock('./api', () => ({
   ...jest.requireActual('./api'), listTerminalSessions: (c: { host: string }) => mockList(c.host),
   getChat: (c: { host: string }, ...rest: unknown[]) => mockChat(c.host, ...rest),
@@ -79,6 +80,7 @@ describe('the questions of Claude', () => {
   const page = (questions: object[]) => ({ chat: 'A', messages: [], state: 'working', complete: true, questions });
   const redraw = () => act(async () => { tree.update(<RepoStatusProvider><Probe /></RepoStatusProvider>); });
   const waits = async () => { mockServers.summaries = { a: { status: 'ok', items: [notice], pending: 0, room: 0, seenAt: 1 } }; await redraw(); };
+  beforeEach(() => mockForget.mockClear());
   beforeEach(() => mockChat.mockReset().mockResolvedValue(page([question])));
 
   it('are read only where a notice waits and a list is in front, without the messages, as often as the inbox', async () => {
@@ -109,6 +111,28 @@ describe('the questions of Claude', () => {
     mockChat.mockClear();
     await act(async () => state.readAsks());
     expect(mockChat).toHaveBeenCalledTimes(1);
+  });
+  it('an unlock that the computer no longer takes is forgotten, so that the card can ask for the next', async () => {
+    mockTokens.a = 'U';
+    act(() => { state.watch(null); });
+    await waits();
+    await pass(0);
+    expect(mockForget).toHaveBeenCalledWith(conn('a'), 'U');
+    mockForget.mockClear();
+    mockChat.mockResolvedValue(page([{ ...question, input: { command: 'x' } }]));
+    await pass(5000);
+    expect(mockForget).not.toHaveBeenCalled();
+  });
+  it('the notice of an open question stays in the inbox, whatever was answered before it', async () => {
+    act(() => { state.watch(null); });
+    await waits();
+    await pass(0);
+    const second = { ...notice, id: 'p2', created_at: '2026-12-23T12:00:03Z' };
+    mockChat.mockResolvedValue(page([{ ...question, id: 'q2', at: second.created_at, hidden: true }]));
+    mockServers.summaries = { a: { status: 'ok', items: [notice, second], pending: 0, room: 0, seenAt: 1 } };
+    await redraw();
+    await pass(30_000);
+    expect(mockServers.dismiss).not.toHaveBeenCalled();
   });
   it('a notice whose question was answered leaves the inbox', async () => {
     act(() => { state.watch(null); });

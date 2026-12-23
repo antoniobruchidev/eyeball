@@ -16,6 +16,7 @@ describe('visible', () => {
     [0x202e, 'right to left override'], [0x2066, 'isolate'], [0x200f, 'right to left mark'], [0x61c, 'arabic mark'], [0xe0041, 'tag letter'],
     [0xa0, 'no-break space'], [0x2003, 'em space'], [0x3000, 'wide space'], [0x2028, 'line separator'], [0x3164, 'hangul filler'],
     [0x2800, 'blank braille'], [0x34f, 'grapheme joiner'], [0xe0100, 'variation selector'], [0x180e, 'mongolian separator'],
+    [0xfff0, 'unassigned, drawn as nothing'], [0xfff8, 'unassigned, drawn as nothing'],
   ])('spells %s, %s', (code) => {
     expect(visible(`rm${ch(code)}x`)).toBe(`rm\\u{${code.toString(16).toUpperCase().padStart(4, '0')}}x`);
   });

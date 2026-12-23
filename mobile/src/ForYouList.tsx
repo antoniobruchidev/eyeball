@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { deviceNotices, lineLabel, quiet, troubles, type Line } from './forYou';
+import { NoticeCard } from './NoticeCard';
 import { isOpen, useOpenPath } from './PaneContext';
-import { Button, Card, Heading, Row } from './parts';
+import { Heading, Row } from './parts';
 import { QuestionCard } from './QuestionCard';
 import { lastSeen } from './repoStatus';
 import { useRepoStatus } from './RepoStatusContext';
@@ -59,14 +60,8 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
           );
         }
         return (
-          <Card key={l.id}>
-            <View accessible accessibilityLabel={lineLabel(l)} style={styles.words}>
-              <Text style={[styles.title, { color: colors.text }]}>{l.title}</Text>
-              <Text style={[styles.detail, { color: colors.text }]} numberOfLines={4}>{l.detail}</Text>
-              {l.lastSeen ? <Text style={[styles.detail, { color: colors.muted }]}>{lastSeen(l.lastSeen)}</Text> : null}
-            </View>
-            <Button title="Open" tone="go" label={`Open the terminal: ${l.title}`} onPress={() => onOpen(l.route)} />
-          </Card>
+          <NoticeCard key={l.id} title={l.title} detail={l.detail} seen={l.lastSeen ? lastSeen(l.lastSeen) : ''} says={lineLabel(l)}
+            button="Open" label={`Open the terminal: ${l.title}`} onOpen={() => onOpen(l.route)} />
         );
       })}
       {/* Under the cards: above them it would move the next one. */}
@@ -93,8 +88,6 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
 
 const styles = StyleSheet.create({
   page: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 32 },
-  words: { gap: 4 },
-  title: { fontSize: 16, fontWeight: '600' },
   detail: { fontSize: 15 },
   quiet: { fontSize: 16, textAlign: 'center', paddingVertical: 48, paddingHorizontal: 16 },
 });

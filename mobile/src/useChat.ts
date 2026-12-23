@@ -60,7 +60,6 @@ export function useChat({ conn }: Pick<OpenRepo, 'conn'>, session: string): Omit
   }, [tick]);
 
   useFocusEffect(useCallback(() => {
-    run.current.busy = '';
     run.current.notBefore = 0;
     return startPolling(tick, POLL_MS, AppState);
   }, [tick]));

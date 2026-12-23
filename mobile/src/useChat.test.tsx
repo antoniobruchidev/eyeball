@@ -64,6 +64,21 @@ it('one request at a time, and every five seconds after a failure', async () => 
   expect(asked()).toBe(3);
 });
 
+it('coming back while a request still runs does not start a second one', async () => {
+  let first!: (p: unknown) => void;
+  mockChat.mockReturnValueOnce(new Promise((r) => { first = r; }));
+  await draw();
+  mockNav.front = false;
+  await draw();
+  mockNav.front = true;
+  await draw();
+  await pass(3000);
+  expect(mockChat).toHaveBeenCalledTimes(1);
+  await act(async () => first(page([msg('m', 3, 'Hello')])));
+  await pass(1000);
+  expect(mockChat).toHaveBeenCalledTimes(2);
+});
+
 it('an answer for the terminal shown before does not show under this one', async () => {
   let late!: (p: unknown) => void;
   mockChat.mockReturnValueOnce(new Promise((r) => { late = r; }));

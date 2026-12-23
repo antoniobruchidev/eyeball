@@ -51,6 +51,11 @@ describe('the replies of the inbox in the chat', () => {
     const messages = [msg('m1', 1, 0, 'Done.'), msg('u', 2, 10, 'Done.', { who: 'owner' }), msg('m2', 3, 20, 'Done.\nAll of it'), msg('m3', 4, 40, 'Other')];
     expect([...matchReplies(messages, [item('r1', 'reply', 3, 'Done.'), item('r2', 'reply', 25, 'Done.'), item('r3', 'reply', 30, 'Lost')])]).toEqual([['r2', 'm2'], ['r1', 'm1']]);
   });
+  it('not with an old message of the same first line', () => {
+    expect([...matchReplies([msg('old', 1, 0, 'Done.\n\nFirst thing')], [item('r9', 'reply', 7200, 'Done.')])]).toEqual([]);
+    // Claude's time is when it began to write, the reply's when it had finished.
+    expect([...matchReplies([msg('long', 1, 0, 'Done.')], [item('r9', 'reply', 100, 'Done.')])]).toEqual([['r9', 'long']]);
+  });
   it('the timeline: a matched reply is its message, the others and the files stand at their time, what is being sent last', () => {
     const mine: Mine[] = [{ id: 1, text: 'go', state: 'sending', after: 2, chat: 'A' }, { id: 2, text: 'lost?', state: 'unknown', after: 2, chat: 'A' }];
     const lines = timeline([msg('m1', 1, 0, 'Done.'), msg('m2', 2, 50, 'Then')], [item('r1', 'reply', 3, 'Done.'), item('r0', 'reply', 20, 'Before the update'), item('f', 'file', 30), item('p', 'permission', 30)], mine);
@@ -64,18 +69,37 @@ describe('a typed message', () => {
   const mine = (id: number, text: string, over: Partial<Mine> = {}): Mine => ({ id, text, state: 'sent', after: 5, chat: 'A', ...over });
   const said = (seq: number, text: string) => msg(`u${seq}`, seq, seq, text, { who: 'owner' });
   const chat = (messages: ChatMessage[], id = 'A') => mergeChat(null, page(messages, { chat: id }), read(1));
+  const gone = (...a: Parameters<typeof landed>) => landed(...a).ids;
   it('has landed once the computer has it, whatever became of its blank space', () => {
-    expect(landed([mine(1, 'do  it\n\nnow')], chat([said(6, 'do it\nnow ')]))).toEqual([1]);
+    expect(landed([mine(1, 'do  it\n\nnow')], chat([said(6, 'do it\nnow ')]))).toEqual({ ids: [1], spent: ['u6'] });
+  });
+  it('the computer takes control characters out, so what stood around them joins', () => {
+    expect(gone([mine(1, 'a\x07b\x9b c\rd')], chat([said(6, 'ab cd')]))).toEqual([1]);
   });
   it('an older one of the same words is not it', () => {
-    expect(landed([mine(1, 'yes')], chat([said(5, 'yes'), msg('c', 8, 9, 'yes')]))).toEqual([]);
+    expect(gone([mine(1, 'yes')], chat([said(5, 'yes'), msg('c', 8, 9, 'yes')]))).toEqual([]);
   });
-  it('several that Claude took together have all landed; a word inside another is none', () => {
-    expect(landed([mine(1, 'ok'), mine(2, 'and that'), mine(3, 'third')], chat([said(6, 'ok\nand that')]))).toEqual([1, 2]);
-    expect(landed([mine(1, 'ok')], chat([said(6, 'look')]))).toEqual([]);
+  it('one message is one of two alike, the older; and it is not the other one at the next look either', () => {
+    const two = [mine(1, 'yes'), mine(2, 'yes', { state: 'sending' })];
+    const c = chat([said(6, 'yes')]);
+    expect(landed(two, c)).toEqual({ ids: [1], spent: ['u6'] });
+    expect(landed([two[1]], c, ['u6'])).toEqual({ ids: [], spent: ['u6'] });
+    expect(gone(two, chat([said(6, 'yes'), said(7, 'yes')]))).toEqual([1, 2]);
+  });
+  it('several that Claude took together have all landed, where the message is made of them', () => {
+    expect(gone([mine(1, 'ok'), mine(2, 'and that'), mine(3, 'third')], chat([said(6, 'ok\nand that')]))).toEqual([1, 2]);
+    expect(gone([mine(1, 'yes'), mine(2, 'yes')], chat([said(6, 'yes\nyes')]))).toEqual([1, 2]);
+    expect(gone([mine(1, 'a'), mine(2, 'a\nb')], chat([said(6, 'a\nb')]))).toEqual([2]);
+  });
+  it('words, or a line, inside another message are not it', () => {
+    expect(gone([mine(1, 'ok')], chat([said(6, 'look')]))).toEqual([]);
+    expect(gone([mine(1, 'yes')], chat([said(6, 'first\nyes\nlast')]))).toEqual([]);
+  });
+  it('one that has its message takes no second', () => {
+    expect(landed([mine(1, 'yes', { state: 'sending', shown: true })], chat([said(7, 'yes')]))).toEqual({ ids: [], spent: [] });
   });
   it('one sent waits no longer when the conversation was replaced; one that nobody knows of does', () => {
-    expect(landed([mine(1, 'a'), mine(2, 'b', { state: 'unknown' }), mine(3, 'c', { state: 'sending' })], chat([], 'B'))).toEqual([1]);
+    expect(gone([mine(1, 'a'), mine(2, 'b', { state: 'unknown' }), mine(3, 'c', { state: 'sending' })], chat([], 'B'))).toEqual([1]);
   });
 });
 
@@ -108,6 +132,9 @@ it('voiceRefusal: the same words for a spoken message, with what was understood'
 describe('blockOf: when nothing may be written', () => {
   const q = (over: Partial<Question> = {}) => ({ id: 'q', hidden: false, answerable: true, ...over }) as Question;
   it('nothing open', () => { expect(blockOf([])).toBeNull(); });
+  it('a notice of a question that the computer could not list', () => {
+    expect(blockOf([], true)).toEqual({ text: 'Answer Claude’s question first. It waits in the terminal.', terminal: true });
+  });
   it('a question on a card', () => { expect(blockOf([q()])).toEqual({ text: 'Answer Claude’s question first. It is just above.', terminal: false }); });
   it('one that was put away, or that only the terminal takes, leads there', () => {
     expect(blockOf([q({ hidden: true })])).toEqual({ text: 'Answer Claude’s question first. It waits in the terminal.', terminal: true });
