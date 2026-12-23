@@ -114,6 +114,19 @@ def test_the_versions_are_those_that_vm_test_makes():
             in (SCRIPTS / "vm-test.sh").read_text())
 
 
+def test_its_folder_is_in_the_persons_own_cache(tmp_path):
+    script = tmp_path / "functions.sh"
+    script.write_text((SCRIPTS / "vm-test.sh").read_text().replace('main "$@"; exit', 'echo "$STORE"; exit'))
+
+    def store(**env):
+        return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                              env={"PATH": os.environ["PATH"], "HOME": "/home/me", **env}).stdout.strip()
+
+    assert store() == "/home/me/.cache/eyeball-vm"
+    assert store(XDG_CACHE_HOME="/a/cache") == "/a/cache/eyeball-vm"
+    assert store(VM_TEST_DIR="/a/disk") == "/a/disk"
+
+
 def test_an_unknown_scenario_is_refused(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["vm_test_driver.py", "--check", "install", "nonsense"])
     with pytest.raises(SystemExit) as end:

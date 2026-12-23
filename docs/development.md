@@ -76,7 +76,7 @@ Commit first: changes that are not committed are not tried.
 
 The top of the script lists the images and what it needs. The scenarios are in
 `scripts/vm_test_driver.py`. It keeps images, downloads and results in
-`VM_TEST_DIR`, `~/.cache/eyeball-vm` unless you set it.
+`VM_TEST_DIR`, `~/.cache/eyeball-vm` unless you set it. That takes several GB.
 
 ## Making a release
 

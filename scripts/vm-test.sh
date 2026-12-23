@@ -21,7 +21,7 @@
 # The machine cannot reach this computer or its local network: QEMU runs in a network namespace of its own,
 # made by pasta, with a filter. No step here needs sudo or changes this computer.
 #
-# Everything is kept in VM_TEST_DIR (~/.cache/eyeball-vm); the results of a run are in its folder runs/.
+# Everything is kept in VM_TEST_DIR (~/.cache/eyeball-vm unless you set it); the results of a run are in its folder runs/.
 # The machine's disk is deleted at the end. The images, releases, downloads and results stay, and nothing deletes
 # them: when no machine runs, delete what you like of that folder, or all of it. At most two machines run at a time:
 # each takes 4 GB of memory.
