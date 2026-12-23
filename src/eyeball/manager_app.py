@@ -35,7 +35,7 @@ from . import (
 from .access import _action_unlock_required, _from_the_dashboard, _touch_unlock
 from .api import (
     _answer_errors, _guard_names, _host_name, _HostGuardMiddleware, _is_loopback_name,
-    _mount_static, _NosniffMiddleware,
+    _mount_static, _NosniffMiddleware, PushTokenBody,
 )
 from .cli import eyeball_version, is_loopback
 from .envfile import KEY_RE
@@ -1039,8 +1039,8 @@ def create_manager_app(
     repos = _Repos(book, runner, home if home is not None else Path.home())
 
     def alert(kind: str) -> None:
-        """Buzz the repos' phones, from a thread: this is called while a
-        request, or the event loop, waits."""
+        """Buzz the computer's and the repos' phones, from a thread: this is
+        called while a request, or the event loop, waits."""
 
         def run() -> None:
             try:
@@ -1049,7 +1049,7 @@ def create_manager_app(
             except (repobook.Corrupt, store.DatabaseError, OSError) as exc:
                 logger.warning("could not send a %s push: %s", kind, exc)
                 return
-            push_mod.notify_machine(folders, kind, owners)
+            push_mod.notify_machine(machine, folders, kind, owners)
 
         threading.Thread(target=run, daemon=True, name="eyeball-push").start()
 
@@ -1112,6 +1112,7 @@ def create_manager_app(
         return {
             "machine": {
                 "id": machine.id,
+                "computer_id": machine.id,  # what a buzz of the manager's names
                 "instance": instance,
                 "name": socket.gethostname(),
                 "boot_supported": runner.boot_supported,
@@ -1247,10 +1248,34 @@ def create_manager_app(
         if caller is None:
             raise PermissionDenied("only a device that was let in can replace its old records")
         try:
-            replaced = gate.replace(caller["id"], [secret.encode() for secret in body.secrets])
+            replaced = gate.replace(
+                caller["id"],
+                [secret.encode() for secret in body.secrets],
+                push_mod.repo_claims([Path(repo.path) for repo in book.read().repos]),
+            )
         except KeyError:  # forgotten or denied since it was let through
             raise PermissionDenied("this device is no longer let in") from None
         return {"replaced": replaced}
+
+    @app.post("/api/push/tokens", dependencies=[Depends(_from_the_dashboard)])
+    def add_push_token(body: PushTokenBody, request: Request):
+        """Buzz the calling phone for the whole computer: what this manager
+        has to say, and every repo, also those yet to come."""
+        access._owner_only(request, "phone notifications")
+        caller = remoteauth.device_of(request.scope)
+        if caller is None:
+            raise PermissionDenied("only a device that was let in can get phone notifications")
+        try:
+            machine.add_push_token(body.token, caller["id"])
+        except KeyError:  # forgotten or denied since it was let through
+            raise PermissionDenied("this device is no longer let in") from None
+        return Response(status_code=204)
+
+    @app.delete("/api/push/tokens", dependencies=[Depends(_from_the_dashboard)])
+    def remove_push_token(body: PushTokenBody, request: Request):
+        access._owner_only(request, "phone notifications")
+        machine.remove_push_token(body.token)
+        return Response(status_code=204)
 
     @app.get("/api/login-link", dependencies=gated)
     def get_login_link(request: Request):

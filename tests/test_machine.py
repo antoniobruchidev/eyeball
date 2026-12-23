@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from eyeball import config, store
+from eyeball.errors import ValidationError
 from eyeball.machine import Machine
 from eyeball.termlock import PER_DEVICE_LIMIT, TerminalLock
 
@@ -228,3 +229,107 @@ def test_a_database_without_a_devices_table_imports_nothing(tmp_path):
     d.mkdir(parents=True)
     sqlite3.connect(config.db_path(d)).close()
     assert Machine().import_repo(d) == 0
+
+
+# -- push tokens -----------------------------------------------------------
+
+PHONE_A, PHONE_B = "ExponentPushToken[aaa]", "ExponentPushToken[bbb]"
+# What 0.2.1 makes, word for word.
+SCHEMA_021 = (
+    """
+CREATE TABLE IF NOT EXISTS devices (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  state       TEXT NOT NULL,
+  secret_hash TEXT NOT NULL UNIQUE,
+  user_agent  TEXT NOT NULL DEFAULT '',
+  first_ip    TEXT NOT NULL DEFAULT '',
+  last_ip     TEXT NOT NULL DEFAULT '',
+  created_at  TEXT NOT NULL,
+  last_seen   TEXT NOT NULL
+)
+""",
+    "CREATE TABLE IF NOT EXISTS pair_codes (code_hash TEXT PRIMARY KEY, expires REAL)",
+    "CREATE TABLE IF NOT EXISTS imported (server_id TEXT PRIMARY KEY, at TEXT)",
+    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)",
+)
+
+
+def _made_by_021(d):
+    d.mkdir(exist_ok=True)
+    conn = store.connect(d / "host.sqlite")
+    for statement in SCHEMA_021:
+        conn.execute(statement)
+    _add_device(conn, "aaa", "Phone", "owner", "allowed")
+    conn.commit()
+    conn.close()
+    return d
+
+
+def _register_at_once(dirs, barrier, results, token):
+    try:
+        for d in dirs:
+            barrier.wait(timeout=30)
+            Machine(d).add_push_token(token, "aaa")
+        results.put(None)
+    except Exception as exc:
+        results.put(repr(exc))
+
+
+def test_a_database_of_021_gains_the_table_with_processes_starting_at_once(tmp_path):
+    dirs = [_made_by_021(tmp_path / f"machine{i}") for i in range(20)]
+    ctx = multiprocessing.get_context("spawn")
+    barrier, results = ctx.Barrier(4), ctx.Queue()
+    names = [f"ExponentPushToken[{i}]" for i in range(4)]
+    workers = [
+        ctx.Process(target=_register_at_once, args=(dirs, barrier, results, n)) for n in names
+    ]
+    for w in workers:
+        w.start()
+    try:
+        failures = [results.get(timeout=60) for _ in workers]
+    finally:
+        for w in workers:
+            w.join(timeout=10)
+            w.kill()
+    assert failures == [None] * 4
+    for d in dirs:
+        assert sorted(Machine(d).push_tokens({"aaa"})) == names
+        assert [r["name"] for r in rows(d / "host.sqlite")] == ["Phone"]
+
+
+def _machine_with(*devices):
+    m = Machine()
+    conn = store.connect(m.db)
+    for device_id, kind, state in devices:
+        _add_device(conn, device_id, device_id, kind, state)
+    conn.commit()
+    conn.close()
+    return m
+
+
+def test_only_an_allowed_owner_device_registers_a_push_token():
+    m = _machine_with(("in", "owner", "allowed"), ("asks", "owner", "pending"),
+                      ("out", "owner", "denied"), ("tester", "tester", "allowed"))
+    m.add_push_token(PHONE_A, "in")
+    for device_id in ("asks", "out", "tester", "nobody"):
+        with pytest.raises(KeyError):
+            m.add_push_token(PHONE_A, device_id)
+    with pytest.raises(ValidationError):
+        m.add_push_token("not a token", "in")
+    assert m.allowed_owners() == {"in"}
+    assert m.push_tokens({"in"}) == [PHONE_A]
+    assert m.push_tokens({"nobody"}) == []
+
+
+def test_a_push_token_belongs_to_the_device_that_registered_it_last():
+    m = _machine_with(("one", "owner", "allowed"), ("two", "owner", "allowed"))
+    m.add_push_token(PHONE_A, "one")
+    m.add_push_token(PHONE_B, "one")
+    m.add_push_token(PHONE_A, "two")
+    assert m.push_tokens({"one"}) == [PHONE_B]
+    assert m.push_tokens({"one", "two"}) == [PHONE_A, PHONE_B]
+    m.remove_push_token(PHONE_A)
+    m.remove_push_token(PHONE_A)  # an unknown one is no error
+    assert m.push_tokens({"one", "two"}) == [PHONE_B]

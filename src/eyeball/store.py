@@ -1494,7 +1494,7 @@ def dismiss_item(conn: sqlite3.Connection, item_id: str) -> None:
 PUSH_TOKEN_PATTERN = re.compile(r"ExponentPushToken\[[A-Za-z0-9_-]+\]")
 
 
-def _require_push_token(token: object) -> str:
+def require_push_token(token: object) -> str:
     if not isinstance(token, str) or not PUSH_TOKEN_PATTERN.fullmatch(token):
         raise ValidationError("token must look like ExponentPushToken[...]")
     return token
@@ -1507,7 +1507,7 @@ def add_push_token(
     that device, so a token kept from before devices existed (device_id
     NULL) is dropped by Forget like any other; a device-less registration
     never clears a claim."""
-    token = _require_push_token(token)
+    token = require_push_token(token)
     with _writing(conn):
         conn.execute(
             "INSERT INTO push_tokens (token, created_at, device_id)"
@@ -1520,7 +1520,7 @@ def add_push_token(
 
 def remove_push_token(conn: sqlite3.Connection, token: str) -> None:
     """Forget a phone; forgetting an unknown one is a no-op."""
-    token = _require_push_token(token)
+    token = require_push_token(token)
     with _writing(conn):
         conn.execute("DELETE FROM push_tokens WHERE token = ?", (token,))
 

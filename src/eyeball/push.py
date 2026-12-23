@@ -1,9 +1,10 @@
 """Buzz the owner's phone through Expo's push service.
 
 A push says only *that* something happened and on which server: the title
-names the project, `data` carries the server id and the kind, and there is
-no body. The phone fetches the reply or notice itself over the authenticated
-API, so nothing an agent wrote ever passes through Expo or the lock screen.
+names the project (or the computer, when its repo manager speaks), `data`
+carries that one's id and the kind, and there is no body. The phone fetches
+the reply or notice itself over the authenticated API, so nothing an agent
+wrote ever passes through Expo or the lock screen.
 """
 
 from __future__ import annotations
@@ -12,12 +13,14 @@ import asyncio
 import http.client
 import json
 import logging
+import socket
 import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from . import config, hostservers, store
+from .machine import Machine
 
 logger = logging.getLogger("eyeball")
 
@@ -88,8 +91,9 @@ class Pusher:
     """Sends pushes off the request path. Every failure is logged and swallowed:
     a phone that cannot be buzzed must never fail the reply that triggered it."""
 
-    def __init__(self, eyeball_dir: Path, post=_post_json):
+    def __init__(self, eyeball_dir: Path, post=_post_json, machine: Machine | None = None):
         self._eyeball_dir = Path(eyeball_dir)
+        self._machine = machine  # None for a repo only this computer reaches
         self._post = post
         # Strong references, or the event loop may collect a running task.
         self._pending: set[asyncio.Task] = set()
@@ -153,7 +157,8 @@ class Pusher:
     def _send(self, kind: str) -> None:
         conn = store.connect(config.db_path(self._eyeball_dir))
         try:
-            tokens = store.push_tokens(conn)
+            # Phones registered with this repo or with the computer, each once.
+            tokens = list(dict.fromkeys(store.push_tokens(conn) + _machine_tokens(self._machine)))
             if not tokens:
                 return
             msgs = messages(
@@ -164,39 +169,66 @@ class Pusher:
             )
             for token in send(msgs, post=self._post):
                 store.remove_push_token(conn, token)
+                if self._machine is not None:
+                    self._machine.remove_push_token(token)
         finally:
             conn.close()
 
 
+def _machine_tokens(machine: Machine | None) -> list[str]:
+    """The computer's phones. None when that cannot be read: a repo's own
+    phones buzz all the same."""
+    if machine is None:
+        return []
+    try:
+        return machine.push_tokens(machine.allowed_owners())
+    except (OSError, store.DatabaseError) as exc:
+        logger.warning("could not read the phones of this computer: %s", exc)
+        return []
+
+
 def notify_machine(
-    repo_dirs: list[Path], kind: str, owners: set[str], post=_post_json
+    machine: Machine, repo_dirs: list[Path], kind: str, owners: set[str], post=_post_json
 ) -> None:
-    """Buzz every phone registered with any of these repo folders, once each.
+    """Buzz every phone registered with the computer or with any of these repo
+    folders, once each.
+
+    The computer's phones get a message from the computer itself, unless every
+    repo has Buzz off; one without repos buzzes. A phone that only repos know
+    gets it from the first of them that has Buzz on, so today's app can open
+    it.
 
     `owners` are the ids of the machine's owner devices. A repo that has not
     run since a phone was forgotten still holds its push token: that phone is
     skipped. A token from before devices existed names none, and is kept.
 
-    For the repo manager, which has no phones of its own. The message comes
-    from the first repo that knows the phone and has Buzz on, so the app can
-    open it. The databases are only read: a token Expo no longer knows is left
-    for its repo's own server to drop. Takes as long as the network does and
-    never raises: call it off the request path.
+    The repos' databases are only read: a token Expo no longer knows is left
+    there for the repo's own server to drop. Takes as long as the network does
+    and never raises: call it off the request path.
     """
     live = {entry.path for entry in hostservers.live()}
     waiting: dict[str, dict] = {}
+    switches = []
     for folder in repo_dirs:
+        eyeball_dir = Path(folder) / config.DIRNAME
         try:
-            found = _repo_messages(
-                Path(folder) / config.DIRNAME, kind, owners, live=str(folder) in live
-            )
+            if not config.db_path(eyeball_dir).is_file():
+                continue  # gone, or not set up
+            switches.append(config.load(eyeball_dir)["buzz"])
+            if not switches[-1]:
+                continue
+            found = _repo_messages(eyeball_dir, kind, owners, live=str(folder) in live)
         except (OSError, ValueError, store.DatabaseError) as exc:
             logger.warning("could not read the phones of %s: %s", folder, exc)
             continue
         for msg in found:
             waiting.setdefault(msg["to"], msg)
+    if any(switches) or not switches:
+        own = messages(_machine_tokens(machine), kind, socket.gethostname(), machine.id)
+        waiting.update({msg["to"]: msg for msg in own})
     try:
-        send(list(waiting.values()), post=post)
+        for token in send(list(waiting.values()), post=post):
+            machine.remove_push_token(token)
     except _NETWORK_ERRORS as exc:
         logger.warning("could not send a %s push: %s", kind, _reason(exc))
     except Exception:
@@ -206,15 +238,27 @@ def notify_machine(
 def _repo_messages(
     eyeball_dir: Path, kind: str, owners: set[str], live: bool
 ) -> list[dict]:
-    db = config.db_path(eyeball_dir)
-    if not db.is_file() or not config.load(eyeball_dir)["buzz"]:
-        return []
     server_id = config.known_server_id(eyeball_dir)
     if server_id is None:
         return []  # no phone has ever connected to it
-    claims = store.peek(db, store.push_claims, live)
+    claims = store.peek(config.db_path(eyeball_dir), store.push_claims, live)
     tokens = [token for token, device in claims if device is None or device in owners]
     return messages(tokens, kind, config.project_name(eyeball_dir), server_id)
+
+
+def repo_claims(repo_dirs: list[Path]) -> list[tuple[str, str | None]]:
+    """The push tokens these repo folders hold, each with its device's id.
+    Only reads; a repo that cannot be read is left out."""
+    live = {entry.path for entry in hostservers.live()}
+    claims = []
+    for folder in repo_dirs:
+        db = config.db_path(Path(folder) / config.DIRNAME)
+        try:
+            if db.is_file():
+                claims += store.peek(db, store.push_claims, live=str(folder) in live)
+        except (OSError, store.DatabaseError) as exc:
+            logger.warning("could not read the phones of %s: %s", folder, exc)
+    return claims
 
 
 def _reason(exc: BaseException) -> str:

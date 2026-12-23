@@ -5,9 +5,9 @@ once lets it in everywhere; tester and probe devices stay in the repo's own
 database. Every process holds its own `MachineGate`. A request always reads
 the database, so a change made elsewhere holds at once for new requests.
 What a process holds in memory (open streams, unlocks) or in its own
-database (push tokens) is brought in line by `poll()`, which looks at the
-machine's change counter: every change to an owner device moves the counter
-in the same write.
+database (the push tokens a repo was given) is brought in line by `poll()`,
+which looks at the machine's change counter: every change to an owner device
+moves the counter in the same write.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import logging
 import secrets
 import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Callable
 
@@ -24,7 +25,7 @@ from . import store, termlock
 from .devices import (
     ALLOWED, DENIED, PAIR_TTL_SECONDS, Decision, DeviceGate, _epoch, _hash,
 )
-from .machine import Machine
+from .machine import Machine, claim_push_token
 from .remoteauth import OWNER
 
 log = logging.getLogger(__name__)
@@ -53,9 +54,6 @@ class _OwnerGate(DeviceGate):
             (device_id, ALLOWED, ALLOWED),
         )
         return [r["id"] for r in found]
-
-    def _drop_push(self, conn, ids: list[str]) -> None:
-        """Push tokens are in the repos' databases; each process drops its own."""
 
     def _last_seen(self, remembered: float | None, row) -> float:
         # Another process may have seen it later than this one did.
@@ -94,7 +92,10 @@ class _OwnerGate(DeviceGate):
 
     # -- one record per phone ----------------------------------------------
 
-    def replace(self, new_id: str, secrets: list[bytes]) -> int:
+    def replace(
+        self, new_id: str, secrets: list[bytes],
+        claims: Iterable[tuple[str, str | None]] = (),
+    ) -> int:
         """See `MachineGate.replace`."""
         hashes = {_hash(secret) for secret in secrets}
         lock = termlock.TerminalLock(self._machine.dir, self._machine.id)
@@ -124,7 +125,13 @@ class _OwnerGate(DeviceGate):
                     # (A try under way elsewhere may land on the old record after
                     # this: about one guess per scan, accepted.)
                     lock.ledger.carry(lock.key(old), lock.key(new_id))
+                    conn.execute(
+                        "UPDATE push_tokens SET device_id = ? WHERE device_id = ?", (new_id, old)
+                    )
                     conn.execute("DELETE FROM devices WHERE id = ?", (old,))
+                for token, device_id in claims:
+                    if device_id in ids:
+                        claim_push_token(conn, token, new_id)
                 self._changed(conn)
                 conn.commit()
                 self._drop_memory(ids)
@@ -318,7 +325,10 @@ class MachineGate:
         self._drop_orphaned_push_tokens()
         return removed
 
-    def replace(self, new_id: str, secrets: list[bytes]) -> int:
+    def replace(
+        self, new_id: str, secrets: list[bytes],
+        claims: Iterable[tuple[str, str | None]] = (),
+    ) -> int:
         """Make one phone one device: remove the owner records with these
         secrets, for the allowed one `new_id`; how many there were. KeyError
         if that is not an allowed owner device.
@@ -326,8 +336,13 @@ class MachineGate:
         Not a Forget: it touches no record that only looks the same, and a
         repo imported later still brings its devices as they were. Wrong
         password tries carry over, so a new scan buys no new guesses.
+
+        Its push tokens move to `new_id` in the same write. `claims` are the
+        repos' own, as `push.repo_claims` finds them: the machine takes over
+        those of the removed records, which each repo's server then drops.
+        So the phone keeps buzzing, from every repo, before it registers here.
         """
-        replaced = self._owner.replace(new_id, secrets)
+        replaced = self._owner.replace(new_id, secrets, claims)
         self._drop_orphaned_push_tokens()
         return replaced
 

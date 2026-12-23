@@ -112,7 +112,7 @@ separately; see [How long items stay](#how-long-items-stay).
 - `Message from <project>` when a tester posts in the [room](sharing.md#the-room)
 - a new device waiting for [approval](remote-access.md#a-new-device). One
   that asks at the [repo manager](manager.md) buzzes each phone once, however
-  many repos it is connected to
+  many repos it is connected to, unless every repo has Buzz off
 
 Only Claude sessions started in the dashboard's terminal report replies and
 permission prompts, because they are the ones given the reply environment
@@ -121,9 +121,9 @@ variables. Nothing plays until you tap.
 ### What the push carries
 
 The push goes through Expo's push service, so the server needs outbound
-internet. It carries the line above, the phone's Expo push token, the
-server's id, the kind of item and a sound setting. The reply text and the
-permission message stay on the server.
+internet. It carries the line above, the phone's Expo push token, the id of
+the repo's server or of the computer, the kind of item and a sound setting.
+The reply text and the permission message stay on the server.
 
 ### Setup
 
@@ -142,8 +142,8 @@ for iOS, an FCM V1 key for Android), then make a new build.
 
 The dashboard's **Buzz my phone** switch (owner only, on by default, saved
 as `buzz` in `.eyeball/config.json`) turns buzzes off while you are at the
-desk. While it is off no pushes are sent and nothing is kept for later, so
-Catch up gets no replies.
+desk. While it is off no pushes are sent. Replies, permission questions and
+files are still kept and wait in Catch up.
 
 ## The catch-up screen
 

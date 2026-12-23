@@ -103,7 +103,8 @@ def add_token(db, token, device_id):
 def tokens(db):
     conn = store.connect(db)
     try:
-        return {t[len("ExponentPushToken["):-1] for t in store.push_tokens(conn)}
+        found = conn.execute("SELECT token FROM push_tokens")
+        return {r["token"][len("ExponentPushToken["):-1] for r in found}
     finally:
         conn.close()
 
@@ -522,6 +523,28 @@ def test_push_tokens_of_a_device_forgotten_while_stopped_go_at_startup(a, proces
     assert tokens(db) == {"kept", "nobody"}
 
 
+@pytest.mark.parametrize("turn_away", ["forget", "deny"])
+def test_a_device_turned_away_loses_its_machine_token_in_the_same_write(a, patch, turn_away):
+    machine = Machine()
+    gone, _ = admit(a)
+    kept, _ = admit(a, "Laptop", ip="10.0.0.3")
+    machine.add_push_token("ExponentPushToken[gone]", gone)
+    machine.add_push_token("ExponentPushToken[kept]", kept)
+
+    def boom(*args, **kw):
+        raise RuntimeError("no bump")
+
+    patch.setattr(a._owner._machine, "bump", boom)
+    with pytest.raises(RuntimeError):
+        getattr(a, turn_away)(gone)
+    assert tokens(machine.db) == {"gone", "kept"}
+    patch.undo()
+    getattr(a, turn_away)(gone)
+    assert tokens(machine.db) == {"kept"}
+    a.allow(kept, "Renamed")
+    assert tokens(machine.db) == {"kept"}
+
+
 def test_a_token_registered_during_the_sweep_survives(a, b, repo, patch):
     owner_ids = b._owner.ids
 
@@ -710,6 +733,26 @@ def test_replace_removes_exactly_the_records_with_those_secrets(a, process):
     assert a.owner_ids() == {other, new}
     assert state(a, new_secret) == ALLOWED
     assert manager.replace(new, shown) == 0
+
+
+def test_replace_moves_the_push_tokens_to_the_new_record(a, process, repo):
+    """From the machine and, as `claims`, from the repos: each repo's own
+    server deletes those once their record is gone."""
+    old, old_secret = admit(a)
+    other, _ = admit(a, "Laptop", ip="10.0.0.3")
+    new, _ = admit(a)
+    machine = Machine()
+    machine.add_push_token("ExponentPushToken[here]", old)
+    machine.add_push_token("ExponentPushToken[other]", other)
+    add_token(repo("a"), "there", old)
+    claims = [("ExponentPushToken[there]", old), ("ExponentPushToken[else]", other),
+              ("ExponentPushToken[nobody]", None)]
+    process(None).replace(new, [old_secret], claims)
+    assert sorted(machine.push_tokens({new})) == [
+        "ExponentPushToken[here]", "ExponentPushToken[there]"]
+    assert machine.push_tokens({other}) == ["ExponentPushToken[other]"]
+    a.poll()
+    assert tokens(repo("a")) == set()
 
 
 def test_replace_leaves_testers_alone(a):

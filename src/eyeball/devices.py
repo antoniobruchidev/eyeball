@@ -391,7 +391,7 @@ class DeviceGate:
         return [r["id"] for r in found]
 
     def _drop_push(self, conn, ids: list[str]) -> None:
-        """Delete the push tokens of devices being forgotten."""
+        """Delete the push tokens of devices being denied or forgotten."""
         marks = ",".join("?" * len(ids))
         conn.execute(f"DELETE FROM push_tokens WHERE device_id IN ({marks})", ids)
 
@@ -464,6 +464,8 @@ class DeviceGate:
                 device = self._public(
                     conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
                 )
+                if state == DENIED:
+                    self._drop_push(conn, ids)
                 self._changed(conn, removal=state == DENIED)
                 conn.commit()
                 self._version += 1

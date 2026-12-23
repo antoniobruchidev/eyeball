@@ -8,15 +8,16 @@ interface Props {
   onError: (message: string) => void
 }
 
-/** Owner-only: turns phone notifications (and the inbox behind them) off while
- * you are at the desk. Shows the server's saved value, not the click. */
+/** Owner-only: turns this repo's phone notifications off while you are at the
+ * desk. What they were about still waits in the app. Shows the server's saved
+ * value, not the click. */
 export function BuzzSwitch({ buzz, onSaved, onError }: Props) {
   const [saving, setSaving] = useState(false)
   const on = buzz !== false
   return (
     <label
       className="buzz-switch"
-      title="Off while you're at the desk: no phone notifications, nothing kept for later"
+      title="Off while you're at the desk: no phone notifications. Replies and questions still wait in the app"
     >
       <input
         type="checkbox"

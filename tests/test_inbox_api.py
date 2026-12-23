@@ -72,14 +72,33 @@ def test_a_reply_and_a_notice_each_notify_once(eyeball_dir):
     assert pusher.kinds == ["reply", "permission"]
 
 
-def test_with_buzz_off_nothing_is_notified(eyeball_dir):
+def _waiting(client):
+    return client.get("/api/inbox", headers=DASHBOARD).json()["items"]
+
+
+def test_with_buzz_off_all_is_kept_and_nothing_notified(eyeball_dir):
     pusher = RecordingPusher()
     with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
         sid, session = _session(client)
         client.put("/api/config", headers=DASHBOARD, json={"buzz": False})
-        assert _reply(client, sid, session.reply_token).status_code == 200
-        assert _notice(client, sid, session.reply_token).status_code == 200
+        reply = _reply(client, sid, session.reply_token).json()["id"]
+        notice = _notice(client, sid, session.reply_token).json()["id"]
+        assert {i["id"]: i["kind"] for i in _waiting(client)} == {
+            reply: "reply", notice: "permission"}
     assert pusher.kinds == []
+
+
+def test_with_buzz_off_what_is_kept_stays_bounded(eyeball_dir):
+    config.save(eyeball_dir, {"buzz": False})
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        for n in range(store.INBOX_REPLIES_KEPT + 3):
+            _notice(client, sid, session.reply_token)
+            _reply(client, sid, session.reply_token, f"Reply {n}")
+            _notice(client, sid, session.reply_token)
+        kinds = [i["kind"] for i in _waiting(client)]
+    assert kinds.count("reply") == store.INBOX_REPLIES_KEPT
+    assert kinds.count("permission") == 1
 
 
 def test_a_failed_inbox_write_does_not_notify(eyeball_dir, monkeypatch):

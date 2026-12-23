@@ -23,11 +23,19 @@ from .atomic import file_lock, temp_beside
 from .remoteauth import OWNER
 from .termlock import FailureLedger, config_dir
 
+# The phones that want a buzz, from every repo and from the manager. Added
+# after 0.2.1, which can still use the database and ignores this.
+_PUSH_TABLE = (
+    "CREATE TABLE IF NOT EXISTS push_tokens"
+    " (token TEXT PRIMARY KEY, device_id TEXT NOT NULL, at TEXT)"
+)
+
 _SCHEMA = (
     store._DEVICES_TABLE,
     "CREATE TABLE IF NOT EXISTS pair_codes (code_hash TEXT PRIMARY KEY, expires REAL)",
     "CREATE TABLE IF NOT EXISTS imported (server_id TEXT PRIMARY KEY, at TEXT)",
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)",
+    _PUSH_TABLE,
 )
 
 _COLUMNS = (
@@ -74,6 +82,7 @@ def _create_db(path: Path) -> None:
     """Build the database aside and link it in, so no process sees half of one
     and no two race to switch a new file to WAL."""
     if path.exists():
+        _upgrade_db(path)
         return
     with temp_beside(path, "") as tmp:
         conn = store.connect(tmp)
@@ -84,6 +93,30 @@ def _create_db(path: Path) -> None:
         finally:
             conn.close()
         _link_new(tmp, path)
+
+
+def _upgrade_db(path: Path) -> None:
+    """Give a database from before the push tokens their table. Whoever comes
+    second finds it there. Looked for first, so that a start does not wait for
+    the write lock for nothing."""
+    conn = store.connect(path)
+    try:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_tokens'"
+        ).fetchone() is None:
+            conn.execute(_PUSH_TABLE)
+            conn.commit()
+    finally:
+        conn.close()
+
+
+def claim_push_token(conn, token: str, device_id: str) -> None:
+    """Make a phone's token this device's, inside the caller's write."""
+    conn.execute(
+        "INSERT INTO push_tokens (token, device_id, at) VALUES (?, ?, ?)"
+        " ON CONFLICT(token) DO UPDATE SET device_id = excluded.device_id",
+        (token, device_id, datetime.now(timezone.utc).isoformat()),
+    )
 
 
 def _meta(conn, key: str) -> int:
@@ -181,6 +214,35 @@ class Machine:
         with self._connected(write=True) as conn:
             _count_change(conn, owner_changed)
 
+    # -- push tokens ---------------------------------------------------------
+
+    def add_push_token(self, token: str, device_id: str) -> None:
+        """Buzz this phone from now on. KeyError unless the device is an
+        allowed owner's: read inside the write, so that one turned away
+        meanwhile leaves no token behind."""
+        store.require_push_token(token)
+        with self._connected(write=True) as conn:
+            if device_id not in _allowed_owners(conn):
+                raise KeyError(device_id)
+            claim_push_token(conn, token, device_id)
+
+    def remove_push_token(self, token: str) -> None:
+        """Forget a phone; forgetting an unknown one is a no-op."""
+        with self._connected() as conn:
+            store.remove_push_token(conn, token)
+
+    def push_tokens(self, owners: set[str]) -> list[str]:
+        """The tokens these devices registered, oldest first."""
+        with self._connected() as conn:
+            found = conn.execute("SELECT token, device_id FROM push_tokens ORDER BY at, rowid")
+            return [r["token"] for r in found if r["device_id"] in owners]
+
+    def allowed_owners(self) -> set[str]:
+        """The ids whose tokens may be buzzed. To be asked each time: an older
+        eyeball that turns a device away leaves its token here."""
+        with self._connected() as conn:
+            return _allowed_owners(conn)
+
     # -- moving a repo's devices over --------------------------------------
 
     def import_repo(self, eyeball_dir: Path) -> int:
@@ -221,6 +283,13 @@ class Machine:
             if copied:
                 _count_change(conn)
         return copied
+
+
+def _allowed_owners(conn) -> set[str]:
+    found = conn.execute(
+        "SELECT id FROM devices WHERE kind = ? AND state = 'allowed'", (OWNER,)
+    )
+    return {r["id"] for r in found}
 
 
 def _owner_devices(db: Path) -> list[dict] | None:

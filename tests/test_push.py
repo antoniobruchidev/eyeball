@@ -9,6 +9,9 @@ import urllib.error
 import pytest
 
 from eyeball import config, push, store
+from eyeball.machine import Machine
+from eyeball.machinegate import MachineGate
+from eyeball.remoteauth import OWNER
 
 TOKEN_A = "ExponentPushToken[aaa]"
 TOKEN_B = "ExponentPushToken[bbb]"
@@ -273,3 +276,75 @@ def test_lockout_push_title():
     [msg] = push.messages([TOKEN_A], "lockout", "eyeball_tracker", "sid")
     assert msg["title"] == "Device locked out at eyeball_tracker"
     assert msg["data"] == {"server": "sid", "kind": "lockout"}
+
+
+# -- the computer's phones -------------------------------------------------
+
+
+@pytest.fixture
+def machine():
+    m = Machine()
+    gate = MachineGate(m, None)
+    code = gate.mint_pairing().encode()
+    m.phone = gate.check(OWNER, b"", "UA", "10.0.0.2", pair=code).device["id"]
+    return m
+
+
+def _push(pusher, kind="reply"):
+    sent = []
+
+    def post(url, payload):
+        sent.extend(payload)
+        return {"data": [{"status": "ok"}] * len(payload)}
+
+    pusher._post = post
+    _run(pusher, kind)
+    return sent
+
+
+def test_a_repo_buzzes_the_computers_phones_and_its_own_each_once(eyeball_dir, machine):
+    _register(eyeball_dir, TOKEN_A, TOKEN_B)
+    machine.add_push_token(TOKEN_B, machine.phone)
+    machine.add_push_token("ExponentPushToken[ccc]", machine.phone)
+    sent = _push(push.Pusher(eyeball_dir, machine=machine))
+    assert sorted(m["to"] for m in sent) == [TOKEN_A, TOKEN_B, "ExponentPushToken[ccc]"]
+    assert {m["data"]["server"] for m in sent} == {config.server_id(eyeball_dir)}
+
+
+def test_a_new_repo_buzzes_the_computers_phone_from_the_start(eyeball_dir, machine):
+    machine.add_push_token(TOKEN_A, machine.phone)
+    assert [m["to"] for m in _push(push.Pusher(eyeball_dir, machine=machine))] == [TOKEN_A]
+
+
+@pytest.mark.parametrize("change", [
+    "DELETE FROM devices", "UPDATE devices SET state = 'denied'",
+])
+def test_a_phone_that_an_older_eyeball_turned_away_is_not_buzzed(eyeball_dir, machine, change):
+    """0.2.1 knows nothing of the tokens here and leaves them."""
+    machine.add_push_token(TOKEN_A, machine.phone)
+    conn = store.connect(machine.db)
+    conn.execute(change)
+    conn.commit()
+    conn.close()
+    assert _push(push.Pusher(eyeball_dir, machine=machine)) == []
+
+
+def test_a_dead_token_is_dropped_wherever_it_is_stored(eyeball_dir, machine):
+    _register(eyeball_dir, TOKEN_A, TOKEN_B)
+    machine.add_push_token(TOKEN_B, machine.phone)
+    machine.add_push_token("ExponentPushToken[ccc]", machine.phone)
+    dead = {"status": "error", "details": {"error": "DeviceNotRegistered"}}
+
+    def post(url, payload):
+        return {"data": [{"status": "ok"} if m["to"] == TOKEN_A else dead for m in payload]}
+
+    _run(push.Pusher(eyeball_dir, post=post, machine=machine), "reply")
+    assert _tokens(eyeball_dir) == [TOKEN_A]
+    assert machine.push_tokens({machine.phone}) == []
+
+
+def test_a_damaged_machine_database_does_not_silence_the_repos_phones(eyeball_dir, machine):
+    _register(eyeball_dir, TOKEN_A)
+    for path in machine.dir.glob("host.sqlite*"):
+        path.write_bytes(b"not a database" * 100)
+    assert [m["to"] for m in _push(push.Pusher(eyeball_dir, machine=machine))] == [TOKEN_A]

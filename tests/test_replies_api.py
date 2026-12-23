@@ -121,7 +121,7 @@ def test_a_reply_is_kept_in_the_inbox_with_the_same_id(eyeball_dir):
         assert [i["id"] for i in _inbox(eyeball_dir)] == [rid]
 
 
-def test_with_buzz_off_the_reply_is_live_but_not_in_the_inbox(eyeball_dir):
+def test_with_buzz_off_the_reply_is_live_and_in_the_inbox(eyeball_dir):
     with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
         sid, session = _session(client)
         assert client.put("/api/config", headers=DASHBOARD, json={"buzz": False}).status_code == 200
@@ -130,7 +130,7 @@ def test_with_buzz_off_the_reply_is_live_but_not_in_the_inbox(eyeball_dir):
         r = _post(client, sid, session.reply_token)
         assert r.status_code == 200
         rid = r.json()["id"]
-        assert _inbox(eyeball_dir) == []
+        assert [i["id"] for i in _inbox(eyeball_dir)] == [rid]
         assert any(r["id"] == rid for r in session.replies)
         frames = []
         while not viewer.queue.empty():
@@ -175,12 +175,12 @@ def test_notice_too_large_blank_and_malformed(eyeball_dir):
         assert _inbox(eyeball_dir) == []
 
 
-def test_with_buzz_off_a_notice_is_not_kept(eyeball_dir):
+def test_with_buzz_off_a_notice_is_kept(eyeball_dir):
     with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
         sid, session = _session(client)
         client.put("/api/config", headers=DASHBOARD, json={"buzz": False})
         assert _notice(client, sid, session.reply_token).status_code == 200
-        assert _inbox(eyeball_dir) == []
+        assert [i["kind"] for i in _inbox(eyeball_dir)] == ["permission"]
 
 
 def test_a_failing_inbox_write_does_not_fail_the_notice(eyeball_dir, monkeypatch):

@@ -914,7 +914,7 @@ def create_app(
 
     # Anything with a `notify(kind)` that returns at once; tests pass a fake.
     if push_sender is None:
-        push_sender = push_mod.Pusher(eyeball_dir)
+        push_sender = push_mod.Pusher(eyeball_dir, machine=machine)
     app.state.pusher = push_sender
     app.state.watch_sends_once = _watch_sends_once
 
@@ -2267,21 +2267,21 @@ def create_app(
             if not text.strip():
                 return Response(status_code=204)
             reply = session.add_reply(text)
-            # The live frame has gone out; keeping it for the phone is the
-            # part the "Buzz my phone" switch controls.
-            if config.load(eyeball_dir)["buzz"]:
+            # The live frame has gone out. It is always kept for the phone;
+            # only the push follows the "Buzz my phone" switch.
+            try:
+                conn = with_conn()
                 try:
-                    conn = with_conn()
-                    try:
-                        store.add_reply_item(
-                            conn, reply["id"], session_id, reply["markdown"], reply["segments"]
-                        )
-                    finally:
-                        conn.close()
-                except Exception:
-                    # the reply was already spoken; a full disk must not turn that into a 500
-                    logger.exception("could not keep reply %s in the inbox", reply["id"])
-                else:
+                    store.add_reply_item(
+                        conn, reply["id"], session_id, reply["markdown"], reply["segments"]
+                    )
+                finally:
+                    conn.close()
+            except Exception:
+                # the reply was already spoken; a full disk must not turn that into a 500
+                logger.exception("could not keep reply %s in the inbox", reply["id"])
+            else:
+                if config.load(eyeball_dir)["buzz"]:
                     buzz("reply")
             return {"id": reply["id"]}
 
@@ -2305,16 +2305,16 @@ def create_app(
             if not message.strip():
                 return Response(status_code=204)
             item_id = None
-            if config.load(eyeball_dir)["buzz"]:
+            try:
+                conn = with_conn()
                 try:
-                    conn = with_conn()
-                    try:
-                        item_id = store.add_permission_item(conn, session_id, message)["id"]
-                    finally:
-                        conn.close()
-                except Exception:
-                    logger.exception("could not keep a permission notice in the inbox")
-                else:
+                    item_id = store.add_permission_item(conn, session_id, message)["id"]
+                finally:
+                    conn.close()
+            except Exception:
+                logger.exception("could not keep a permission notice in the inbox")
+            else:
+                if config.load(eyeball_dir)["buzz"]:
                     buzz("permission")
             return {"id": item_id}
 

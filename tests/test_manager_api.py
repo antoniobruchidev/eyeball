@@ -145,9 +145,11 @@ UNGATED = [
     ("POST", "/api/devices/x/deny", None),
     ("DELETE", "/api/devices/x", None),
     ("POST", "/api/devices/replace", {"secrets": ["x"]}),
+    ("POST", "/api/push/tokens", {"token": PHONE_A}),
+    ("DELETE", "/api/push/tokens", {"token": PHONE_A}),
 ]
 # For a device that was let in, which a caller on this machine is not.
-DEVICE_ONLY = [("POST", "/api/devices/replace")]
+DEVICE_ONLY = [("POST", "/api/devices/replace"), ("POST", "/api/push/tokens")]
 ALL_ROUTES = GATED + UNGATED
 
 
@@ -238,6 +240,7 @@ def test_no_route_can_forget_the_gates(m):
         ("GET", "/api/repos"), ("GET", "/api/devices"),
         ("POST", "/api/devices/{device_id}/deny"), ("DELETE", "/api/devices/{device_id}"),
         ("POST", "/api/devices/replace"),
+        ("POST", "/api/push/tokens"), ("DELETE", "/api/push/tokens"),
         ("POST", "/api/terminal/unlock"), ("POST", "/api/terminal/lock"),
     }
     seen = set()
@@ -306,7 +309,7 @@ def test_the_catalogue(home):
     body = m.remote.get("/api/repos", headers=_phone(m)).json()
     assert body["machine"].pop("instance")
     assert body["machine"] == {
-        "id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
+        "id": m.machine.id, "computer_id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
         "terminal_lock": "no_password", "network_error": "the certificate has expired",
         "restart_needed": False, "remote": True, "network_host": "0.0.0.0", "tailscale": None,
     }
@@ -1190,6 +1193,120 @@ def _register_phone(folder, *tokens, device_id=None):
         conn.close()
 
 
+def _buzz(client, method, headers=None, token=PHONE_A):
+    return client.request(method, "/api/push/tokens", json={"token": token}, headers=headers or {})
+
+
+def test_a_phone_registers_once_with_the_computer(m, caplog):
+    caplog.set_level("DEBUG")
+    phone, _, headers = _scanned(m)
+    for _ in range(2):
+        assert _buzz(m.remote, "POST", headers).status_code == 204
+    assert m.machine.push_tokens({phone}) == [PHONE_A]
+    assert _buzz(m.remote, "POST", headers, "abc").status_code == 422
+    assert _buzz(m.local, "POST").status_code == 403
+    for _ in range(2):
+        assert _buzz(m.remote, "DELETE", headers).status_code == 204
+    assert m.machine.push_tokens({phone}) == []
+    assert PHONE_A not in caplog.text
+
+
+def test_a_phone_turned_away_while_it_registers_is_refused(m, monkeypatch):
+    phone, _, headers = _scanned(m)
+    real = m.machine.add_push_token
+
+    def turned_away_first(token, device_id):
+        MachineGate(Machine(), None).deny(device_id)
+        real(token, device_id)
+
+    monkeypatch.setattr(m.machine, "add_push_token", turned_away_first)
+    assert _buzz(m.remote, "POST", headers).status_code == 403
+    assert m.machine.push_tokens({phone}) == []
+
+
+def test_a_phone_that_scanned_buzzes_from_every_repo_before_it_registers(m):
+    """The repos' servers drop the tokens of its old records."""
+    known, _ = m.repo("known")
+    unknown, _ = m.repo("unknown")
+    gone, _ = m.repo("gone")
+    old, secret, _ = _scanned(m)
+    _register_phone(known, PHONE_A, device_id=old)
+    gone.rename(m.home / "moved")
+    new, _, headers = _scanned(m)
+    assert _replace(m.remote, [secret], headers).json() == {"replaced": 1}
+    assert m.machine.push_tokens({new}) == [PHONE_A]
+    for folder in (known, unknown):
+        db = config.db_path(folder / ".eyeball")
+        MachineGate(Machine(), db)  # the repo's server, catching up
+        sent = []
+        push.Pusher(folder / ".eyeball", machine=Machine(),
+                    post=lambda url, msgs: sent.extend(msgs) or {})._send("reply")
+        assert [msg["to"] for msg in sent] == [PHONE_A]
+
+
+def _alerted(m, *folders, dead=False):
+    posted = []
+
+    def post(url, payload):
+        posted.extend(payload)
+        said = {"status": "error", "details": {"error": "DeviceNotRegistered"}}
+        return {"data": [said if dead else {"status": "ok"}] * len(payload)}
+
+    push.notify_machine(m.machine, list(folders), "device", m.gate.owner_ids(), post=post)
+    return [(p["to"], p["title"], p["data"]["server"]) for p in posted]
+
+
+def test_a_new_device_buzzes_the_computers_phone_with_no_repo_at_all(m, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "my-box")
+    posted, done = [], threading.Event()
+
+    def send(msgs, post):
+        posted.extend(msgs)
+        done.set()
+        return []
+
+    _, _, headers = _scanned(m)
+    assert _buzz(m.remote, "POST", headers).status_code == 204
+    monkeypatch.setattr(push, "send", send)
+    m.remote.get("/api/repos", headers={"cookie": f"eyeball_remote={m.machine.token()}"})
+    assert done.wait(5)
+    listed = m.local.get("/api/repos").json()["machine"]
+    assert posted == [{
+        "to": PHONE_A, "title": "Device waiting at my-box", "sound": "default",
+        "data": {"server": listed["computer_id"], "kind": "device"},
+    }]
+
+
+def test_a_phone_known_in_both_places_gets_the_computers_message(m):
+    folder, _ = m.repo()
+    phone, _, _ = _scanned(m)
+    m.machine.add_push_token(PHONE_A, phone)
+    _register_phone(folder, PHONE_A, PHONE_B)
+    assert sorted(_alerted(m, folder)) == [
+        (PHONE_A, f"Device waiting at {socket.gethostname()}", m.machine.id),
+        (PHONE_B, "Device waiting at my-app", config.server_id(folder / ".eyeball")),
+    ]
+
+
+def test_the_computers_buzz_follows_the_repos_switches(m):
+    quiet, _ = m.repo("quiet", buzz=False)
+    loud, _ = m.repo("loud")
+    phone, _, _ = _scanned(m)
+    m.machine.add_push_token(PHONE_A, phone)
+    assert len(_alerted(m, quiet, loud)) == 1
+    assert _alerted(m, quiet) == []
+    # A folder that is gone or not set up has no switch.
+    assert _alerted(m, quiet, m.home / "nowhere") == []
+    assert len(_alerted(m, m.home / "nowhere")) == 1
+
+
+def test_an_alert_drops_the_computers_dead_token(m):
+    phone, _, _ = _scanned(m)
+    m.machine.add_push_token(PHONE_A, phone)
+    assert len(_alerted(m, dead=True)) == 1
+    assert m.machine.push_tokens({phone}) == []
+
+
 def test_a_new_device_alert_goes_once_per_push_token(m):
     first, _ = m.repo("first")
     second, _ = m.repo("second")
@@ -1209,14 +1326,14 @@ def test_a_new_device_alert_goes_once_per_push_token(m):
         return {"data": [dead] * len(payload)}
 
     folders = [Path(r.path) for r in m.book.read().repos]
-    push.notify_machine(folders, "device", set(), post=post)
+    push.notify_machine(m.machine, folders, "device", set(), post=post)
     [messages] = posted
     ids = {f.name: config.server_id(f / ".eyeball") for f in (first, second)}
     assert [(p["to"], p["title"], p["data"]["server"]) for p in messages] == [
         (PHONE_A, "Device waiting at first", ids["first"]),
         (PHONE_B, "Device waiting at second", ids["second"]),
     ]
-    push.notify_machine(folders, "device", set(), post=post)
+    push.notify_machine(m.machine, folders, "device", set(), post=post)
     assert len(posted[1]) == 2  # the repos' databases are theirs to change
 
 
@@ -1226,8 +1343,8 @@ def test_a_forgotten_phone_is_not_alerted(m, monkeypatch):
     posted, done = [], threading.Event()
     real = push.notify_machine
 
-    def notify(folders, kind, owners):
-        real(folders, kind, owners, post=lambda url, msgs: posted.extend(msgs) or {})
+    def notify(machine, folders, kind, owners):
+        real(machine, folders, kind, owners, post=lambda url, msgs: posted.extend(msgs) or {})
         done.set()
 
     _phone(m)
@@ -1258,7 +1375,7 @@ def test_an_alert_leaves_a_crashed_repo_as_it_is(m):
         return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in eyeball_dir.iterdir()}
 
     before, posted = snapshot(), []
-    push.notify_machine([folder], "device", set(), post=lambda url, msgs: posted.extend(msgs) or {})
+    push.notify_machine(m.machine, [folder], "device", set(), post=lambda url, msgs: posted.extend(msgs) or {})
     assert [msg["to"] for msg in posted] == [PHONE_A]
     assert snapshot() == before
 
@@ -1270,7 +1387,7 @@ def test_an_alert_that_cannot_be_sent_is_one_warning(m, caplog):
     def post(url, payload):
         raise ConnectionError("no route")
 
-    push.notify_machine([folder], "device", set(), post=post)
+    push.notify_machine(m.machine, [folder], "device", set(), post=post)
     [record] = [r for r in caplog.records if "push" in r.message]
     assert record.exc_info is None and PHONE_A not in caplog.text
 
@@ -1279,7 +1396,7 @@ def test_a_waiting_device_and_a_lockout_alert_off_the_request(m, monkeypatch):
     folder, _ = m.repo()
     release, seen = threading.Event(), []
 
-    def slow(folders, kind, owners):
+    def slow(machine, folders, kind, owners):
         release.wait(5)
         seen.append((folders, kind, threading.current_thread()))
 

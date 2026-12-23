@@ -9,8 +9,16 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Added
+
+- A phone paired with the whole computer buzzes for every repo, also one you add
+  later, and for a new device at the repo manager even before there is a repo.
+  It needs version 1.1.0 of the phone app.
+
 ### Changed
 
+- **Buzz my phone** off now stops only the buzz. Claude's replies and permission
+  questions are still kept, and wait in the app under Catch up.
 - **Connect phone** on the repo manager's page now shows one code for the whole
   computer, also before you have added a repo. It needs version 1.1.0 of the
   phone app; for an older one, use Connect phone in a repo's dashboard or
