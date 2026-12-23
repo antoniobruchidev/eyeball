@@ -311,9 +311,10 @@ read_git() {
   fi
 }
 
-# Sets PREVIOUS for the release INSTALLED: with the versions of its libraries, which every release has beside it.
+# Sets PREVIOUS for the release INSTALLED, as install_eyeball does it: with the same Python, and with the versions
+# of its libraries, which every release has beside it.
 name_release() {
-  PREVIOUS="uv tool install --force --constraints $RELEASES/v$INSTALLED/constraints.txt $RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl"
+  PREVIOUS="uv tool install --force --python 3.13 --constraints $RELEASES/v$INSTALLED/constraints.txt $RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl"
 }
 
 # Sets FOUND: none, release (its version in INSTALLED) or source (what it is in SOURCE), and
@@ -403,7 +404,12 @@ make_plan() {
     release)
       case "$(compare "$INSTALLED" "$VERSION")" in
         newer) refuse "Eyeball $INSTALLED is installed, which is newer than the $VERSION that this command installs." ;;
-        older) PLAN=upgrade ;;
+        older)
+          PLAN=upgrade
+          # Its own setup never got to the end: the version before it is the last one that worked.
+          if [ "$UNFINISHED_VERSION" = "$INSTALLED" ] && [ -n "$UNFINISHED_PREVIOUS" ]; then
+            PREVIOUS="$UNFINISHED_PREVIOUS"
+          fi ;;
         same)
           PREVIOUS=""
           if [ "$UNFINISHED_VERSION" = "$VERSION" ]; then

@@ -653,7 +653,8 @@ def test_an_older_release_is_upgraded(machine, by_address):
     # With the libraries that it was tested with, like the install.
     assert machine.handed_over() == [
         "setup", "--upgraded", "--previous",
-        f"uv tool install --force --constraints {RELEASES}/v0.1.9/constraints.txt {_old('0.1.9')}"]
+        f"uv tool install --force --python 3.13 --constraints {RELEASES}/v0.1.9/constraints.txt "
+        f"{_old('0.1.9')}"]
 
 
 @pytest.mark.parametrize("source", ["older", "folder"])
@@ -784,10 +785,30 @@ def test_an_upgrade_that_uv_did_not_finish(machine):
     assert machine.handed_over() == ["setup", "--upgraded", *BACK]
 
 
+@pytest.mark.parametrize("lines,back", [
+    (["0.1.9", BACK[1]], BACK[1]),
+    (["0.1.8", BACK[1]], "v0.1.9/"),  # somebody went back since
+    (["0.1.9", ""], "v0.1.9/")])
+def test_a_second_upgrade_goes_back_to_the_last_version_that_worked(machine, lines, back):
+    """The one that is installed was never set up to the end."""
+    machine.has_release("0.1.9")
+    machine.cut_short(*lines)
+    assert machine.run("y\n").code == 0
+    assert back in machine.handed_over()[-1]
+
+
+def test_the_guide_names_the_way_back_as_it_is_printed(machine):
+    machine.has_release("0.1.9")
+    machine.run("y\n")
+    printed = machine.handed_over()[-1].replace("0.1.9", "0.2.0")
+    assert f"\n{printed}\n" in (SCRIPT.parents[1] / "docs/installing.md").read_text()
+
+
 @pytest.mark.parametrize("previous,units,named", [
     (BACK[1], ["eyeball-manager.service", "eyeball-repo@.service"], 3),
     (BACK[1], ["eyeball-manager.service"], 1), (BACK[1], [], 0),
-    (f"uv tool install --force --constraints {RELEASES}/v0.2.0/constraints.txt {RELEASES}/v0.2.0/x.whl",
+    (f"uv tool install --force --python 3.13 --constraints {RELEASES}/v0.2.0/constraints.txt "
+     f"{RELEASES}/v0.2.0/x.whl",
      ["eyeball-manager.service"], 0)])
 def test_the_way_back_stops_the_services_that_an_old_version_cannot_run(
         machine, previous, units, named):

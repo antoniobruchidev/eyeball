@@ -102,7 +102,8 @@ def test_an_upgrade_that_does_not_answer_names_the_way_back(tmp_path, machine):
 
 
 @pytest.mark.parametrize("command,says", [
-    ("uv tool install --force --constraints https://github.com/x/releases/download/v0.2.0/constraints.txt "
+    ("uv tool install --force --python 3.13 --constraints "
+     "https://github.com/x/releases/download/v0.2.0/constraints.txt "
      "https://github.com/x/releases/download/v0.2.0/x.whl", False),
     ("uv tool install --force /home/me/eyeball", True)])
 def test_the_way_back_to_a_folder_says_that_it_may_have_changed(

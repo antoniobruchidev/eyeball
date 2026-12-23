@@ -250,7 +250,7 @@ command that brings back what you had, if there is one. For a release it looks
 like this, with the version you want in all three places:
 
 ```bash
-uv tool install --force --constraints https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/constraints.txt https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/eyeball-0.2.0-py3-none-any.whl
+uv tool install --force --python 3.13 --constraints https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/constraints.txt https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/eyeball-0.2.0-py3-none-any.whl
 ```
 
 The first address holds the versions of the libraries that this release was
