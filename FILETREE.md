@@ -319,7 +319,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction, and a reattach replay without past clipboard writes. <!--hash:21c3fb47-->
 - `termlock.py` — Terminal lock core: scrypt password file, in-memory unlock tokens with idle expiry, and the shared failure ledger for per-device and global lockouts. <!--hash:efd2d613-->
 - `transcribe_client.py` — Client for the local transcribe service: sends a clip from memory without proxies, probes its health and whether eyeball's token is accepted, and maps failures to the voice statuses with a reason. <!--hash:cdb48d16-->
-- `userunits.py` — Read-only view of the user's systemd: units over D-Bus, and how to read unit files and command lines. <!--hash:f7772fb1-->
+- `userunits.py` — Read-only view of the user's systemd: units over D-Bus, and how to read unit files and command lines. <!--hash:3ae84d44-->
 - `voice.py` — Voice input helpers: the clip size cap, transcript cleaning, the bracketed-paste bytes and the transcription error type. <!--hash:cd908ab7-->
 - `voice_setup.py` — The `eyeball voice-setup` flow: finds transcribe, gets a token for eyeball and saves the shared settings. <!--hash:29897749-->
 
@@ -352,7 +352,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `manager_fakes.py` — Stand-ins shared by the repo manager's tests. <!--hash:5082ce8c-->
 - `test_access_lock.py` — Tests the terminal lock on access routes of a remote server without a terminal, and machine-wide. <!--hash:b3d8da81-->
 - `test_adoption_move.py` — Tests moving services to the repo manager and back after a failure, on a made-up systemd. <!--hash:6ef92e71-->
-- `test_adoption_plan.py` — Tests the plans made for units that run eyeball serve, read from a made-up systemd. <!--hash:1a7460c0-->
+- `test_adoption_plan.py` — Tests the plans made for units that run eyeball serve, read from a made-up systemd. <!--hash:441b609f-->
 - `test_api.py` — Tests the dashboard API: task listing, verdicts, the dashboard guard header and related routes. <!--hash:5eb516e7-->
 - `test_api_env.py` — Tests the env file API: listing, duplicate-key handling, single-line writes and creating the file on first write. <!--hash:fd8eb22c-->
 - `test_api_phone_link.py` — Tests the owner-only phone-link API route: loopback refusal, host ordering, loopback host exclusion, and tester denial. <!--hash:91e58508-->

@@ -15,6 +15,7 @@ from .runner import RunnerError, ask
 
 _DEST = "org.freedesktop.systemd1"
 _ROOT = "/org/freedesktop/systemd1"
+_NO_BUS = re.compile(r"Failed to connect to (?:user scope )?bus\b.*: No such file or directory")
 _UNIT_NAME = re.compile(r"[A-Za-z0-9:_.\\@][A-Za-z0-9:_.\\@-]*\.service")
 
 
@@ -32,11 +33,11 @@ class Bus:
         try:
             out = ask(self._run, "busctl", "--user", "--json=short", *words)
         except RunnerError as exc:
-            if "bus via local transport" not in str(exc):
+            if not _NO_BUS.match(str(exc)):
                 raise
             raise RunnerError(  # as on a Debian without a desktop
-                f"{exc}. Your user has no message bus of its own. On Debian and Ubuntu, this adds "
-                "one: sudo apt install dbus-user-session. After that, restart the computer"
+                "your user has no message bus of its own, which this needs. On Debian and Ubuntu, "
+                "this adds one: sudo apt install dbus-user-session. After that, restart the computer"
             ) from exc
         try:
             # Not splitlines(): a value may hold what that takes for a line's end.
@@ -140,12 +141,9 @@ def reader(run) -> Bus:
     try:
         bus.environment()
         return bus
-    except RunnerError as why:
+    except RunnerError:
         shown = Shown(run)
-        try:
-            shown.environment()
-        except RunnerError:
-            raise why from None
+        shown.environment()  # what is wrong if this fails too is the better reason
         return shown
 
 

@@ -546,6 +546,8 @@ class NoBus(Bus):
     """Debian without the package dbus-user-session: busctl reaches nothing,
     systemctl has a way of its own. In the words of systemd 257."""
 
+    reason = "Failed to connect to user scope bus via local transport: No such file or directory"
+
     @staticmethod
     def quoted(words):
         return " ".join(w if w.isascii() and not set(" \t\"'$\\") & set(w) else '"' + "".join(
@@ -555,8 +557,7 @@ class NoBus(Bus):
         self.calls.append(argv)
         assert options["timeout"]
         if argv[0] == "busctl":
-            return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to user scope "
-                                               "bus via local transport: No such file or directory")
+            return subprocess.CompletedProcess(argv, 1, "", self.reason)
         assert argv[:2] == ["systemctl", "--user"]
         if argv[2] == "list-units":
             assert "--all" in argv and "--plain" in argv and "--type=service" in argv
@@ -616,12 +617,24 @@ def test_services_are_found_with_and_without_a_bus(tmp_path, folder, kind):
     assert adoption.unit_state("sleeping.service", bus) == ("inactive", "disabled")
 
 
-def test_moving_a_service_needs_the_bus_and_says_how_to_get_it(tmp_path, folder):
+@pytest.mark.parametrize("reason", [  # the second as systemd 252 says it
+    NoBus.reason, "Failed to connect to bus: No such file or directory"])
+def test_moving_a_service_needs_the_bus_and_says_how_to_get_it(tmp_path, folder, reason):
     """systemctl does not show where one argument ends and the next begins."""
     bus = NoBus(tmp_path)
+    bus.reason = reason
     bus.add("my-app.service", EXE, "serve", WorkingDirectory=str(folder))
     blocked = adoption.plan("my-app.service", bus, BOOK).blocked
     assert "sudo apt install dbus-user-session" in blocked and "restart the computer" in blocked
+
+
+def test_without_a_systemd_of_the_user_nothing_is_said_about_the_bus(tmp_path):
+    def run(argv, **options):
+        return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to bus: No such file or directory")
+
+    with pytest.raises(runner.RunnerError) as raised:
+        adoption.find_units(run)
+    assert str(raised.value) == "Failed to connect to bus: No such file or directory"
 
 
 def test_a_state_that_systemctl_does_not_tell_is_an_error(tmp_path):
