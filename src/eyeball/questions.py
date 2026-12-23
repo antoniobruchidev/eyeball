@@ -25,11 +25,15 @@ from .ask_hook import question_texts
 from .chat import JITTER, MAX_ID_CHARS, alive, event_pid, event_time, in_group
 from .errors import ValidationError
 
-# Seconds that a question may stay on the screen after its hook has fetched the
-# answer. Claude Code took about one.
+# Seconds that a question may stay on the screen after its hook has confirmed
+# the answer. The hook prints it within two; Claude Code then takes 0.1.
 SETTLE = 3.0
 # A hook that has not asked for the answer for so long is not waiting any more.
 WAITING = 5.0
+# Claude Code sends its notice about six seconds after the question, or later.
+NOTICE_AFTER = 5.0
+# The `agent` of a question that nobody can tell whose it is. No helper has it.
+_NOBODY = ""
 MAX_QUESTIONS = 50  # open at once in one terminal
 MAX_ANSWER_CHARS = 4000
 # What `eyeball ask` may post: 64 KB of input and a few short fields.
@@ -56,7 +60,8 @@ class _Question:
     pid: int | None
     agent: str | None  # the helper of Claude's that asks, or None for Claude
     at: float
-    # None for one that is known only from Claude Code's late notice.
+    # None for one that is known only from Claude Code's late notice, or that
+    # had to be refused.
     call: str | None = None
     tool: str = ""
     input: dict = field(default_factory=dict)
@@ -68,22 +73,38 @@ class _Question:
     seen: float = 0.0  # when its hook last asked for the answer
     hidden: bool = False
     answer: dict | None = None
-    fetched: float | None = None  # when the hook got the answer
+    taken: float | None = None  # when the hook confirmed that it has the answer
+    noticed: bool = False  # Claude Code's own notice of it has come
+    closed: float | None = None
+    item: str | None = None  # its id in the inbox
 
     def waiting(self, now: float) -> bool:
         return now - self.seen <= WAITING
 
     def blocks(self, now: float) -> bool:
-        return self.fetched is None or now <= self.fetched + SETTLE
+        if self.taken is None or now <= self.taken + SETTLE:
+            return True
+        # An MCP tool may insist on the user. Then a hook's Allow does nothing,
+        # so only a report shows that the question is gone.
+        return not self.denied and self.tool.startswith("mcp__")
 
     def answered(self, now: float) -> bool:
         """Not so if the hook went away before it got the answer: then the
         question is still in the terminal."""
-        return self.answer is not None and (self.fetched is not None or self.waiting(now))
+        return self.answer is not None and (self.taken is not None or self.waiting(now))
 
     @property
     def denied(self) -> bool:
-        return self.fetched is not None and self.answer == {"allow": False}
+        return self.taken is not None and self.answer == {"allow": False}
+
+    def explains(self, session: object, at: float) -> bool:
+        """Whether Claude Code's notice from then can be of this question. It
+        sends one for each, and only while the question is on the screen."""
+        if self.call is None or self.noticed or self.session != session or at < self.at + NOTICE_AFTER:
+            return False
+        gone = min((one for one in (self.closed, self.taken and self.taken + JITTER) if one is not None),
+                   default=at)
+        return at <= gone
 
 
 @dataclass(eq=False)
@@ -133,23 +154,32 @@ class _Terminal:
         self.asked: list[_Question] = []
         # What may turn out to be about a question that is still on its way.
         self.events: deque[_Event] = deque(maxlen=200)
-        # Of questions that are over: whose, and from when until when. For a
-        # notice that comes after that.
-        self.over: deque[tuple[str | None, float, float]] = deque(maxlen=MAX_QUESTIONS)
+        # Questions that are over, for a notice that comes after that.
+        self.over: deque[_Question] = deque(maxlen=MAX_QUESTIONS)
         self.hooked: set[int] = set()  # the Claudes that have `eyeball ask`
 
     def close(self, q: _Question, at: float) -> None:
         if q in self.asked:
             self.asked.remove(q)
-        if q.call is not None:
-            self.over.append((q.session, q.at, at))
+        q.closed, q.input = at, {}
+        self.over.append(q)
 
     def tidy(self, now: float) -> None:
         for q in list(self.asked):
             if q.pid is not None and not alive(q.pid):
                 self.asked.remove(q)
             elif q.denied and not q.blocks(now):
-                self.close(q, q.fetched + SETTLE)
+                self.close(q, q.taken + JITTER)
+
+    def hold(self, q: _Question) -> None:
+        """Adds a question that only holds text back, one for each asker."""
+        def whose(one: _Question):
+            return one.call, one.session, one.pid, one.agent
+
+        same = [one for one in self.asked if whose(one) == whose(q)]
+        if any(e.closes(q) for e in self.events) or any(one.at >= q.at for one in same):
+            return
+        self.asked = [one for one in self.asked if one not in same] + [q]
 
 
 class Book:
@@ -214,6 +244,18 @@ class Book:
         terminal.asked.append(q)
         return q.id
 
+    def refused(self, tab, body: object) -> None:
+        """A question that `open` could not take is in the terminal all the
+        same, so it holds text back until whoever asks goes on. If that cannot
+        be read, until the session ends."""
+        body = body if isinstance(body, dict) else {"agent_id": _NOBODY}
+        agent, session = body.get("agent_id"), body.get("session_id")
+        if agent is not None and not (isinstance(agent, str) and len(agent) <= MAX_ID_CHARS):
+            agent = _NOBODY
+        self._of(tab).hold(_Question(
+            session if isinstance(session, str) and len(session) <= MAX_ID_CHARS else None,
+            event_pid(body.get("pid")), agent, event_time(body.get("at"), self._clock())))
+
     def event(self, tab, name: str, body: dict) -> None:
         """Anything else that a hook reports, which may close questions."""
         if name not in _EVENTS:
@@ -241,21 +283,15 @@ class Book:
         """Claude Code's own notice that a question waits. It comes late and
         does not say which. False if that question is known here; otherwise it
         blocks text until the turn is over. Anything malformed blocks too."""
-        terminal, now = self._of(tab), self._clock()
-        session, at = body.get("session_id"), event_time(body.get("at"), now)
-        known = [(q.session, q.at, now) for q in terminal.asked if q.call is not None and q.answer is None]
-        known += [(q.session, q.at, (q.fetched or now) + SETTLE) for q in terminal.asked if q.answer is not None]
-        if any(whose == session and since <= at <= until + JITTER for whose, since, until in (*known, *terminal.over)):
+        terminal = self._of(tab)
+        session, at = body.get("session_id"), event_time(body.get("at"), self._clock())
+        known = next((q for q in (*terminal.over, *terminal.asked) if q.explains(session, at)), None)
+        if known is not None:
+            known.noticed = True
             return False
         # The question came some seconds before its notice, so nothing that is
         # stamped after the notice is too close to it.
-        q = _Question(session, event_pid(body.get("pid")), None, at - JITTER)
-        if any(e.closes(q) for e in terminal.events):
-            return True
-        same = [one for one in terminal.asked if one.call is None and one.session == session and one.pid == q.pid]
-        if any(one.at >= q.at for one in same):
-            return True
-        terminal.asked = [one for one in terminal.asked if one not in same] + [q]
+        terminal.hold(_Question(session, event_pid(body.get("pid")), None, at - JITTER))
         return True
 
     def poll(self, tab, question_id: str) -> dict:
@@ -264,9 +300,26 @@ class Book:
         q = next((q for q in self._of(tab).asked if q.id == question_id), None)
         if q is not None:
             q.seen = now
-            if q.answer is not None and q.fetched is None:
-                q.fetched = now
         return {"id": question_id, "open": q is not None, "answer": q.answer if q is not None else None}
+
+    def taken(self, tab, question_id: str) -> None:
+        """The hook has the answer and gives it to Claude now. That it was sent
+        to the hook says nothing: the hook may have given up before."""
+        q = next((q for q in self._of(tab).asked if q.id == question_id), None)
+        if q is not None and q.answer is not None and q.taken is None:
+            q.taken = self._clock()
+
+    # -- the inbox -------------------------------------------------------------
+
+    def keep_item(self, tab, question_id: str, item_id: str | None) -> None:
+        for q in self._of(tab).asked:
+            if q.id == question_id:
+                q.item = item_id
+
+    def helper_items(self, tab) -> list[str]:
+        """The inbox items of helpers' open questions. Claude's own reply says
+        that Claude's questions are over, but not these."""
+        return [q.item for q in self._shown(tab) if q.agent is not None and q.item is not None]
 
     # -- the owner -------------------------------------------------------------
 

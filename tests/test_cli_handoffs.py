@@ -1,4 +1,8 @@
+import io
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -43,6 +47,21 @@ def _env(url):
 
 def _input(event):
     return json.dumps({"hook_event_name": event})
+
+
+def _stdin(text):
+    return io.TextIOWrapper(io.BytesIO(text.encode()))
+
+
+def test_the_fingerprint_does_not_depend_on_the_locale(server):
+    tool_input = {"command": "echo Größe"}
+    text = json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": tool_input},
+                      ensure_ascii=False)
+    done = subprocess.run([sys.executable, "-m", "eyeball", "handoffs"], input=text.encode(), capture_output=True,
+                          env={**os.environ, **_env(server), "PYTHONIOENCODING": "latin-1"}, timeout=30)
+    assert (done.returncode, done.stderr) == (0, b"")
+    (_, _, body), = _Events.received
+    assert json.loads(body)["call"] == ask_hook.fingerprint("Bash", tool_input)
 
 
 def test_posts_the_event_name_with_the_token(server):
@@ -106,29 +125,26 @@ def test_stop_posts_but_prints_nothing(server):
 
 
 def test_cmd_handoffs_prints_one_line_and_exits_zero(server, monkeypatch, capsys):
-    import io
     _Events.reply = b'{"context": "hi"}'
     for k, v in _env(server).items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setattr("sys.stdin", io.StringIO(_input("UserPromptSubmit")))
+    monkeypatch.setattr("sys.stdin", _stdin(_input("UserPromptSubmit")))
     assert cli.cmd_handoffs(None) == 0
     assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"] == "hi"
 
 
 def test_exits_zero_when_the_server_answers_500(server, monkeypatch, capsys):
-    import io
     _Events.status = 500
     for k, v in _env(server).items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setattr("sys.stdin", io.StringIO(_input("PostToolUse")))
+    monkeypatch.setattr("sys.stdin", _stdin(_input("PostToolUse")))
     assert cli.cmd_handoffs(None) == 0
     assert capsys.readouterr().out == ""
 
 
 def test_exits_zero_when_the_server_is_down(monkeypatch, capsys):
-    import io
     for k, v in _env("http://127.0.0.1:9").items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setattr("sys.stdin", io.StringIO(_input("PostToolUse")))
+    monkeypatch.setattr("sys.stdin", _stdin(_input("PostToolUse")))
     assert cli.cmd_handoffs(None) == 0
     assert capsys.readouterr().out == ""

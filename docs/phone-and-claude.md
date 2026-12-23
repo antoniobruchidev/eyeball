@@ -146,6 +146,8 @@ terminal can answer. Nothing is ever allowed by default.
 - A question that Claude Code reports only by its own notice, such as whether a
   sandboxed command may use the network, holds text back some seconds late and
   until Claude's turn ends. So do all questions in a repo without this hook.
+- After you allow a tool of an MCP server from the phone, text is held back until
+  that tool has run, because such a tool may still ask in the terminal.
 
 ## Phone buzzes
 

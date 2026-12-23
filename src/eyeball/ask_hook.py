@@ -19,6 +19,9 @@ LIMIT = 590
 PAUSE = 0.5
 # Seconds for connecting, and again for sending and the answer.
 TIMEOUT = 5
+# The same for telling the server that the answer arrived. Both together have
+# to be less than `questions.SETTLE`.
+CONFIRM_TIMEOUT = 1
 MAX_INPUT_BYTES = 64 * 1024
 _MAX_ANSWER_BYTES = 1024 * 1024
 
@@ -26,12 +29,15 @@ _MAX_ANSWER_BYTES = 1024 * 1024
 def fingerprint(tool: str, tool_input: object) -> str:
     """The same for a question and for the report that its tool ran: Claude Code
     gives a question no id. It also spares sending a whole file twice."""
+    # These two are reported with another input if the terminal answered:
+    # options with the answers and notes added, a plan with none at all.
     import hashlib
     import json
 
     if tool == "AskUserQuestion" and isinstance(tool_input, dict):
-        # The report has the answers in it.
-        tool_input = {key: value for key, value in tool_input.items() if key != "answers"}
+        tool_input = tool_input.get("questions")
+    elif tool == "ExitPlanMode":
+        tool_input = None
     return hashlib.sha256(json.dumps([tool, tool_input], sort_keys=True).encode()).hexdigest()
 
 
@@ -126,8 +132,18 @@ def run(stdin, env, at: float) -> str | None:
             return None  # answered at the terminal
         if got.get("answer") is not None:
             decision = _decision(got["answer"], tool, tool_input, cut)
-            return decision and json.dumps({"hookSpecificOutput": {
+            if decision is None:
+                return None
+            out = json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PermissionRequest", "decision": decision}})
+            try:
+                request(env, "POST", f"questions/{question}/taken", timeout=CONFIRM_TIMEOUT)
+            except Exception:
+                # Claude gets the answer all the same. Unconfirmed, it holds
+                # text back for longer. Kept back, it could still count as
+                # given: a server that was busy hears of it later.
+                pass
+            return out
         time.sleep(PAUSE)
     return None
 

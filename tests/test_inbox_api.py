@@ -85,7 +85,7 @@ def test_a_question_buzzes_at_once_and_its_late_notice_does_not(eyeball_dir):
     pusher = RecordingPusher()
     with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
         sid, session = _session(client)
-        assert _ask(client, sid, session).status_code == 200
+        assert _ask(client, sid, session, at=time.monotonic() - 6).status_code == 200
         assert pusher.kinds == ["permission"]
         [item] = _waiting(client)
         r = client.post(f"/api/terminal/sessions/{sid}/notices",
@@ -100,6 +100,31 @@ def test_a_question_buzzes_at_once_and_its_late_notice_does_not(eyeball_dir):
         # As before, the reply at the end of the turn takes it away.
         _reply(client, sid, session.reply_token)
         assert [i["kind"] for i in _waiting(client)] == ["reply"]
+
+
+def test_a_helpers_question_stays_in_the_inbox_past_claudes_reply(eyeball_dir):
+    """Helpers work on after Claude's own turn has ended."""
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session, at=time.monotonic() - 20, agent_id="a1", tool="Write")
+        _ask(client, sid, session, at=time.monotonic() - 10)
+        assert len(_waiting(client)) == 2
+        for _ in range(2):  # Claude's own goes, also with the next reply only the helper's stays
+            _reply(client, sid, session.reply_token)
+            [left] = [i for i in _waiting(client) if i["kind"] == "permission"]
+            assert left["message"] == "Claude needs your permission to use Write"
+        assert pusher.kinds == ["permission", "permission", "reply", "reply"]
+        client.post(f"/api/inbox/{left['id']}/dismiss", headers=DASHBOARD)
+        _reply(client, sid, session.reply_token)
+        assert [i["kind"] for i in _waiting(client)] == ["reply"] * 3  # put away by the owner
+        # The next helper's question goes with a reply once it is over.
+        _ask(client, sid, session, at=time.monotonic() - 5, agent_id="a2")
+        client.post(f"/api/terminal/sessions/{sid}/questions", headers={"x-eyeball-reply-token": session.reply_token},
+                    json={"event": "SubagentStop", "session_id": "s1", "pid": session.pid, "agent_id": "a2",
+                          "at": time.monotonic()})
+        _reply(client, sid, session.reply_token)
+        assert [i["kind"] for i in _waiting(client)] == ["reply"] * 4
 
 
 def test_a_question_that_is_over_already_does_not_buzz(eyeball_dir):

@@ -978,7 +978,7 @@ def cmd_notify(_: argparse.Namespace) -> int:
 _HANDOFF_BUSY_EVENTS = frozenset({"UserPromptSubmit", "PostToolUse", "PostToolUseFailure"})
 
 
-def _handoff_hook(stdin_text: str, env) -> str | None:
+def _handoff_hook(stdin_text: str | bytes, env) -> str | None:
     """Tell the server which hook event fired (busy or idle) and return the
     hook output line carrying any finished handoff results, or None."""
     url = env.get("EYEBALL_REPLY_URL")
@@ -1024,7 +1024,7 @@ def cmd_handoffs(_: argparse.Namespace) -> int:
     transcript, and a result that is not delivered now stays on the server for
     the next busy event."""
     try:
-        out = _handoff_hook(sys.stdin.read(), os.environ)
+        out = _handoff_hook(sys.stdin.buffer.read(), os.environ)
         if out:
             print(out)
     except Exception:

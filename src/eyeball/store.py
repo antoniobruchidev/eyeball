@@ -7,7 +7,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1349,11 +1349,14 @@ def first_line(markdown: str) -> str:
     return ""
 
 
-def _dismiss_open_permissions(conn: sqlite3.Connection, session_id: str, now: str) -> None:
+def _dismiss_open_permissions(
+    conn: sqlite3.Connection, session_id: str, now: str, keep: Collection[str]
+) -> None:
     conn.execute(
         "UPDATE inbox SET dismissed_at = ? "
-        "WHERE session_id = ? AND kind = 'permission' AND dismissed_at IS NULL",
-        (now, session_id),
+        "WHERE session_id = ? AND kind = 'permission' AND dismissed_at IS NULL "
+        f"AND id NOT IN ({', '.join('?' * len(keep))})",
+        (now, session_id, *keep),
     )
 
 
@@ -1374,11 +1377,13 @@ def _forget_old_dismissals(conn: sqlite3.Connection) -> None:
 
 
 def add_reply_item(
-    conn: sqlite3.Connection, item_id: str, session_id: str, markdown: str, segments: list
+    conn: sqlite3.Connection, item_id: str, session_id: str, markdown: str, segments: list,
+    keep: Collection[str] = (),
 ) -> dict:
+    """`keep`: the permission items whose question is still open."""
     now = _now()
     with _writing(conn):
-        _dismiss_open_permissions(conn, session_id, now)
+        _dismiss_open_permissions(conn, session_id, now, keep)
         _forget_old_dismissals(conn)
         conn.execute(
             "INSERT INTO inbox (id, kind, session_id, created_at, markdown, segments) "
@@ -1394,11 +1399,14 @@ def add_reply_item(
     return get_inbox_item(conn, item_id)
 
 
-def add_permission_item(conn: sqlite3.Connection, session_id: str, message: str) -> dict:
+def add_permission_item(
+    conn: sqlite3.Connection, session_id: str, message: str, keep: Collection[str] = ()
+) -> dict:
+    """`keep`: as for `add_reply_item`."""
     now = _now()
     item_id = f"p_{secrets.token_hex(4)}"
     with _writing(conn):
-        _dismiss_open_permissions(conn, session_id, now)
+        _dismiss_open_permissions(conn, session_id, now, keep)
         _forget_old_dismissals(conn)
         conn.execute(
             "INSERT INTO inbox (id, kind, session_id, created_at, message) "

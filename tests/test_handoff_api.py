@@ -139,7 +139,7 @@ def test_events_route_returns_context_once(client, requester):
     assert client.post(url, json={"event": 3}, headers=headers).status_code == 422
 
 
-def wakeups_after(client, requester, monkeypatch, notice_headers):
+def wakeups_after(client, requester, monkeypatch, notice_headers, question=None):
     """Finish a handoff, let the requester go idle (a prompt opened after the
     Stop, as a real one would), tick, and return what was pasted."""
     session_id, headers = requester
@@ -155,8 +155,24 @@ def wakeups_after(client, requester, monkeypatch, notice_headers):
         time.sleep(0.05)
     client.post(f"/api/terminal/sessions/{session_id}/handoffs/events", json={"event": "Stop"}, headers=headers)
     client.post(f"/api/terminal/sessions/{session_id}/notices", json={"message": "m"}, headers=notice_headers)
+    if question is not None:
+        r = client.post(f"/api/terminal/sessions/{session_id}/questions", json=question, headers=headers)
+        assert r.json()["id"]
     handoffs.tick()
     return written
+
+
+def test_a_question_holds_the_wakeup_until_it_is_over(client, requester, monkeypatch):
+    session_id, headers = requester
+    pid = client.app.state.terminals.get(session_id).pid
+    question = {"session_id": "s1", "pid": pid, "call": "0" * 64, "event": "PermissionRequest", "agent_id": "a1", "at": time.monotonic() - 5, "tool": "Bash",
+                "input": {"command": "ls"}, "cut": False}
+    written = wakeups_after(client, requester, monkeypatch, {}, question)
+    assert written == []
+    client.post(f"/api/terminal/sessions/{session_id}/questions", headers=headers,
+                json={"event": "SubagentStop", "session_id": "s1", "pid": pid, "agent_id": "a1"})
+    client.app.state.handoffs.tick()
+    assert len(written) == 1
 
 
 def test_notice_opens_the_permission_hold(client, requester, monkeypatch):

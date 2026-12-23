@@ -447,6 +447,27 @@ def test_the_reasons_why_only_the_terminal_can_answer(client, asking, monkeypatc
     assert client.get(f"{url}/chat", headers=headers).json()["questions"][-1]["answerable"] is False
 
 
+def test_no_command_and_no_answer_reaches_a_log(client, app, asking, caplog):
+    caplog.set_level("DEBUG")
+    owner, headers, session_id, _, url = asking
+    session = client.app.state.terminals.get(session_id)
+    token = {"x-eyeball-reply-token": session.reply_token}
+    here = TestClient(app, base_url=f"http://{HOST}", client=("127.0.0.1", 5000))
+    for tool, tool_input, answer in (
+            ("Bash", {"command": "hush-hush"}, {"allow": True}),
+            ("AskUserQuestion", {"questions": [{"question": "hush-hush?"}]}, {"answers": {"hush-hush?": "hush-hush!"}})):
+        made = here.post(f"{url}/questions", headers=token, json={
+            "event": "PermissionRequest", "session_id": "s1", "pid": session.pid, "at": time.monotonic(),
+            "tool": tool, "input": tool_input, "cut": False, "call": ask_hook.fingerprint(tool, tool_input)})
+        question = made.json()["id"]
+        assert "hush-hush" in client.get(f"{url}/chat", headers=headers).text
+        r = client.post(f"{url}/questions/{question}/answer", json=answer, headers=headers)
+        assert r.status_code == 200
+        assert here.get(f"{url}/questions/{question}", headers=token).json()["answer"] == answer
+        assert here.post(f"{url}/questions/{question}/taken", headers=token).status_code == 200
+    assert "hush-hush" not in caplog.text
+
+
 def test_a_card_put_away_stays_a_question(client, asking):
     owner, headers, session_id, question, url = asking
     r = client.post(f"{url}/questions/{question}/hide", headers=headers)

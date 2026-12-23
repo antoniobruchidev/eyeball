@@ -69,6 +69,7 @@ TESTER_REFUSED = {
     ("GET", "/api/terminal/sessions/{session_id}/chat"),
     ("POST", "/api/terminal/sessions/{session_id}/questions"),
     ("GET", "/api/terminal/sessions/{session_id}/questions/{question_id}"),
+    ("POST", "/api/terminal/sessions/{session_id}/questions/{question_id}/taken"),
     ("POST", "/api/terminal/sessions/{session_id}/questions/{question_id}/answer"),
     ("POST", "/api/terminal/sessions/{session_id}/questions/{question_id}/hide"),
     ("POST", "/api/terminal/sessions/{session_id}/message"),

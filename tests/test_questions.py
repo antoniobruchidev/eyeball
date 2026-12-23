@@ -72,6 +72,13 @@ def ids(book, tab):
     return [q["id"] for q in shown(book, tab)]
 
 
+def give(book, tab, q, answer):
+    """The whole way of an answer: from the phone, to the hook, to Claude."""
+    assert book.answer(tab, q, answer) is None
+    assert book.poll(tab, q)["answer"] == answer
+    book.taken(tab, q)
+
+
 def later(clock, seconds):
     clock.now += seconds
 
@@ -112,6 +119,7 @@ def test_text_waits_until_claude_has_taken_the_answer(book, tab, clock):
     book.answer(tab, q, {"allow": False})
     assert book.blocks_text(tab)
     book.poll(tab, q)
+    book.taken(tab, q)
     later(clock, questions.SETTLE - 0.1)
     assert book.blocks_text(tab)
     later(clock, 0.2)
@@ -119,9 +127,14 @@ def test_text_waits_until_claude_has_taken_the_answer(book, tab, clock):
     assert book.poll(tab, q)["open"] is False
 
 
-def test_an_answer_that_no_hook_fetched_leaves_the_question_open(book, tab, clock):
+@pytest.mark.parametrize("looked", [True, False])
+@pytest.mark.parametrize("allow", [True, False])
+def test_an_answer_that_no_hook_confirmed_leaves_the_question_open(book, tab, clock, looked, allow):
+    """Also if the server gave it to a hook that had given up by then."""
     q = book.open(tab, asked())
-    book.answer(tab, q, {"allow": True})
+    book.answer(tab, q, {"allow": allow})
+    if looked:
+        assert book.poll(tab, q)["answer"] == {"allow": allow}
     later(clock, questions.WAITING + 60)
     assert book.blocks_text(tab)
     [card] = shown(book, tab)
@@ -333,10 +346,22 @@ def test_claude_going_on_and_ending_its_turn_leaves_a_helpers_question(book, tab
     assert not book.blocks_text(tab)
 
 
-def test_the_answers_in_the_report_of_a_question_with_options_are_ignored(clock):
-    answered = {**CHOICE, "answers": {"Which colour?": "Red"}}
-    assert both_orders(clock, asked(tool="AskUserQuestion", tool_input=CHOICE), "PostToolUse",
-                       ran(1005, "AskUserQuestion", answered)) is False
+@pytest.mark.parametrize("tool, tool_input, reported", [
+    ("AskUserQuestion", CHOICE, {**CHOICE, "answers": {"Which colour?": "Red"}, "annotations": {}}),
+    ("AskUserQuestion", {**CHOICE, "metadata": {"source": "x"}}, CHOICE),
+    ("ExitPlanMode", {"plan": "1. All of it", "planFilePath": "/srv/plan.md"}, {}),
+    ("ExitPlanMode", {"plan": "1. All of it"}, None)])
+def test_plans_and_options_as_claude_reports_them_from_the_terminal(clock, tool, tool_input, reported):
+    question = asked(tool=tool, tool_input=tool_input)
+    report = said(1005, call=ask_hook.fingerprint(tool, reported))
+    assert both_orders(clock, question, "PostToolUse", report) is False
+    for change in (HELPER, {"pid": 1}, {"session_id": "s2"}, {"at": 999}):
+        assert both_orders(clock, question, "PostToolUse", {**report, **change}) is True
+
+
+def test_options_are_known_by_their_questions():
+    other = {"questions": [{"question": "Another?"}]}
+    assert ask_hook.fingerprint("AskUserQuestion", CHOICE) != ask_hook.fingerprint("AskUserQuestion", other)
     # Of any other tool that is a part of the input like the rest.
     assert ask_hook.fingerprint("mcp__x", {"answers": 1}) != ask_hook.fingerprint("mcp__x", {})
 
@@ -378,8 +403,7 @@ def test_an_answer_that_came_too_late_is_not_given(book, tab, clock):
 def test_two_at_once_are_answered_one_by_one(book, tab, clock):
     one = book.open(tab, asked())
     two = book.open(tab, asked(tool="Write", tool_input={"file_path": "/a"}))
-    book.answer(tab, one, {"allow": True})
-    book.poll(tab, one)
+    give(book, tab, one, {"allow": True})
     later(clock, 1)
     book.poll(tab, two)
     later(clock, questions.SETTLE)
@@ -402,8 +426,7 @@ def test_two_identical_ones_close_one_at_a_time(clock):
 
 def test_the_report_of_an_answered_one_does_not_close_its_twin(book, tab, clock):
     first, second = book.open(tab, asked(1000)), book.open(tab, asked(1000))
-    book.answer(tab, second, {"allow": True})
-    book.poll(tab, second)
+    give(book, tab, second, {"allow": True})
     later(clock, 10)
     book.event(tab, "PostToolUse", ran(1008))
     assert ids(book, tab) == [first] and book.blocks_text(tab)
@@ -414,12 +437,63 @@ def test_the_report_of_an_answered_one_does_not_close_its_twin(book, tab, clock)
 @pytest.mark.parametrize("wait", [1, 10])
 def test_a_denied_one_does_not_take_the_report_of_its_twin(book, tab, clock, wait):
     first, second = book.open(tab, asked(1000)), book.open(tab, asked(1000))
-    book.answer(tab, first, {"allow": False})
-    book.poll(tab, first)
+    give(book, tab, first, {"allow": False})
     later(clock, wait)
     assert ids(book, tab) == [second]
     book.event(tab, "PostToolUse", ran(1000.5))
     assert ids(book, tab) == []
+
+
+# -- what the book had to refuse ----------------------------------------------------
+
+def test_a_refused_question_of_a_helper_waits_for_that_helper(book, tab, clock):
+    for n in range(questions.MAX_QUESTIONS):
+        book.open(tab, asked(tool_input={"command": str(n)}))
+    with pytest.raises(ValidationError):
+        book.open(tab, asked(**HELPER))
+    book.refused(tab, asked(**HELPER))
+    book.refused(tab, asked(agent_id="a2"))
+    later(clock, 100)
+    book.event(tab, "Stop", said(1010))
+    book.event(tab, "SubagentStop", said(1020, agent_id="a2"))
+    assert shown(book, tab) == [] and book.blocks_text(tab)
+    book.event(tab, "SubagentStop", said(1030, **HELPER))
+    assert not book.blocks_text(tab)
+
+
+def test_a_refused_question_of_claudes_waits_for_the_turn(book, tab, clock):
+    later(clock, 100)
+    book.refused(tab, {"session_id": "s1", "pid": ME, "at": 1000.0})
+    assert book.blocks_text(tab)
+    book.event(tab, "Stop", said(1005))
+    assert not book.blocks_text(tab)
+
+
+@pytest.mark.parametrize("body", [None, [], "x", {"agent_id": 3}, {"agent_id": ""}])
+def test_a_refused_question_of_nobody_known_waits_for_the_session(book, tab, clock, body):
+    book.refused(tab, body)
+    later(clock, 100)
+    for name in ("Stop", "UserPromptSubmit"):
+        book.event(tab, name, said(1050))
+    book.event(tab, "SubagentStop", said(1050, **HELPER))
+    assert book.blocks_text(tab)
+    book.event(tab, "SessionEnd", said(1060))
+    assert not book.blocks_text(tab)
+
+
+def test_an_allowed_mcp_tool_holds_text_back_until_it_reports(book, tab, clock):
+    """Such a tool may insist on the user, and then a hook's Allow does nothing."""
+    tool = "mcp__box__delete"
+    q = book.open(tab, asked(tool=tool))
+    give(book, tab, q, {"allow": True})
+    later(clock, 600)
+    assert book.blocks_text(tab) and shown(book, tab) == []
+    book.event(tab, "PostToolUse", ran(1500, tool=tool))
+    assert not book.blocks_text(tab)
+    q = book.open(tab, asked(clock.now, tool=tool))
+    give(book, tab, q, {"allow": False})
+    later(clock, questions.SETTLE + 0.1)
+    assert not book.blocks_text(tab)
 
 
 # -- the notice, six seconds late --------------------------------------------------
@@ -435,13 +509,12 @@ def test_the_notice_of_a_known_question_adds_nothing(book, tab, clock):
 
 @pytest.mark.parametrize("close", ["terminal", "phone"])
 def test_the_notice_of_a_question_closed_in_the_meantime_does_not_block(book, tab, clock, close):
-    later(clock, 6)
+    later(clock, 7)
     q = book.open(tab, asked())
     if close == "terminal":
-        book.event(tab, "PostToolUse", ran(1006))
+        book.event(tab, "PostToolUse", ran(1006.6))
     else:
-        book.answer(tab, q, {"allow": False})
-        book.poll(tab, q)
+        give(book, tab, q, {"allow": False})
     later(clock, 1)  # the notice comes in after that
     assert book.notice(tab, said(1006.5)) is False
     later(clock, questions.SETTLE)
@@ -463,6 +536,30 @@ def test_a_notice_of_no_known_question_blocks_until_the_turn_is_over(clock, name
                 book.event(tab, "PostToolUse", ran(1006.1))
                 assert book.blocks_text(tab)
         assert not book.blocks_text(tab)
+
+
+def test_a_question_explains_one_notice_and_no_more(book, tab, clock):
+    """The second is of a prompt that no hook reports."""
+    later(clock, 20)
+    book.open(tab, asked())
+    assert book.notice(tab, said(1006)) is False
+    assert book.notice(tab, said(1007)) is True
+    book.event(tab, "PostToolUse", ran(1008))
+    assert book.blocks_text(tab)
+    book.event(tab, "Stop", said(1009))
+    assert not book.blocks_text(tab)
+
+
+@pytest.mark.parametrize("closed, noticed", [
+    (1003, 1003.5),  # Claude Code waits six seconds before a notice
+    (1003, 1002.5),
+    (1010, 1010.5)])  # it was answered before that notice was sent
+def test_a_notice_that_cannot_be_of_the_closed_question_blocks(book, tab, clock, closed, noticed):
+    later(clock, 20)
+    book.open(tab, asked())
+    book.event(tab, "PostToolUse", ran(closed))
+    assert book.notice(tab, said(noticed)) is True
+    assert book.blocks_text(tab)
 
 
 def test_a_notice_long_after_a_closed_question_is_of_another(book, tab, clock):
@@ -540,7 +637,8 @@ class Server:
     """Stands in for eyeball: notes the calls, answers what it is told to."""
 
     def __init__(self):
-        self.calls, self.polls = [], []
+        self.calls, self.polls, self.confirmed = [], [], []
+        self.confirm = lambda: (200, b"{}")
         self.opened = (200, b'{"id": "q_1"}')
         self.poll = lambda count: (200, answer_body(None))
         self.silent = threading.Event()
@@ -558,6 +656,9 @@ class Server:
 
             def do_POST(self):
                 length = int(self.headers.get("content-length", 0))
+                if self.path.endswith("/taken"):
+                    outer.confirmed.append((self.path, dict(self.headers)))
+                    return self._give(*outer.confirm())
                 outer.calls.append((self.path, dict(self.headers), json.loads(self.rfile.read(length))))
                 self._give(*outer.opened)
 
@@ -655,6 +756,29 @@ PICKED = {"Which colour?": "Größe \"x\"", "Which fruits?": "Apple, Plum"}
 def test_the_hook_gives_claude_the_owners_answer(server, tool, tool_input, answer, decision):
     server.poll = lambda count: (200, answer_body(answer if count > 2 else None))
     assert _decision(_done(_start(server.url, _request(tool, tool_input)))) == decision
+    [(path, headers)] = server.confirmed
+    assert path == "/api/terminal/sessions/abc/questions/q_1/taken"
+    assert {k.lower(): v for k, v in headers.items()}["x-eyeball-reply-token"] == "tok"
+
+
+@pytest.mark.parametrize("trouble", ["refused", "gone", "silent"])
+def test_the_answer_is_given_even_if_the_server_does_not_hear_of_it(server, trouble):
+    """It only holds text back for longer. The other way round, the server
+    could hear of it late and believe an answer that was never given."""
+    def confirm():
+        if trouble == "gone":
+            raise ConnectionError
+        if trouble == "silent":
+            server.stalled.wait(30)
+        return 500, b""
+
+    server.confirm = confirm
+    server.poll = lambda count: (200, answer_body({"allow": False}))
+    began = time.monotonic()
+    assert _decision(_done(_start(server.url))) == {"behavior": "deny"}
+    # Soon enough for the seconds that the book gives it.
+    assert time.monotonic() - began < questions.SETTLE
+    assert 2 * ask_hook.CONFIRM_TIMEOUT < questions.SETTLE
 
 
 def test_what_the_hook_posts(server):
@@ -722,6 +846,7 @@ def test_a_question_that_is_not_taken_ends_the_hook(server, opened):
 def test_a_broken_answer_is_no_answer(server, status, body):
     server.poll = lambda count: (status, body)
     assert _done(_start(server.url)) == b""
+    assert server.confirmed == []
 
 
 @pytest.mark.parametrize("answer", [
@@ -730,6 +855,15 @@ def test_a_broken_answer_is_no_answer(server, status, body):
 def test_a_broken_answer_to_options_is_no_answer(server, answer):
     server.poll = lambda count: (200, answer_body(answer))
     assert _done(_start(server.url, _request("AskUserQuestion", CHOICE))) == b""
+    assert server.confirmed == []
+
+
+def test_an_answer_that_the_hook_cannot_use_is_not_confirmed(server):
+    """Half of a surrogate pair cannot be sent, so the texts differ."""
+    server.poll = lambda count: (200, answer_body({"answers": {"Pick ? one": "A"}}))
+    assert _done(_start(server.url, _request("AskUserQuestion", {"questions": [{"question": "Pick \ud83d one"}]}))) == b""
+    assert server.calls[0][2]["input"] == {"questions": [{"question": "Pick ? one"}]}
+    assert server.confirmed == []
 
 
 def test_the_hook_does_not_allow_what_was_cut(server):

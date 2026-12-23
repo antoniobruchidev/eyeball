@@ -2286,7 +2286,8 @@ def create_app(
                 conn = with_conn()
                 try:
                     store.add_reply_item(
-                        conn, reply["id"], session_id, reply["markdown"], reply["segments"]
+                        conn, reply["id"], session_id, reply["markdown"], reply["segments"],
+                        keep=questions.helper_items(session),
                     )
                 finally:
                     conn.close()
@@ -2320,15 +2321,16 @@ def create_app(
             # A question that `eyeball ask` reported has buzzed already.
             if not news or not message.strip():
                 return Response(status_code=204)
-            return {"id": _keep_permission(session_id, message)}
+            return {"id": _keep_permission(session, message)}
 
-        def _keep_permission(session_id: str, message: str) -> str | None:
+        def _keep_permission(session: terminal_mod.Session, message: str) -> str | None:
             """An inbox item, and the buzz if that is on."""
             item_id = None
             try:
                 conn = with_conn()
                 try:
-                    item_id = store.add_permission_item(conn, session_id, message)["id"]
+                    item_id = store.add_permission_item(
+                        conn, session.id, message, keep=questions.helper_items(session))["id"]
                 finally:
                     conn.close()
             except Exception:
@@ -2419,7 +2421,7 @@ def create_app(
                 session, raw = await _from_the_requester(
                     session_id, request, questions_mod.MAX_BODY_BYTES, "question")
             except _BodyTooLarge:
-                questions.notice(terminals.get(session_id), {})  # as below
+                questions.refused(terminals.get(session_id), None)
                 raise
             try:
                 body = json.loads(raw)
@@ -2436,17 +2438,23 @@ def create_app(
                     raise ValidationError("not a question")
                 question = questions.open(session, body)
             except ValidationError:
-                # There is a question all the same, so nothing may be typed.
-                questions.notice(session, {})
+                questions.refused(session, body)
                 raise
             if question is not None:
-                _keep_permission(session_id, questions_mod.message(body["tool"]))
+                questions.keep_item(
+                    session, question, _keep_permission(session, questions_mod.message(body["tool"])))
             return {"id": question}
 
         @app.get("/api/terminal/sessions/{session_id}/questions/{question_id}")
         async def poll_question(session_id: str, question_id: str, request: Request):
             session, _ = await _from_the_requester(session_id, request, 0, "request")
             return questions.poll(session, question_id)
+
+        @app.post("/api/terminal/sessions/{session_id}/questions/{question_id}/taken")
+        async def confirm_answer(session_id: str, question_id: str, request: Request):
+            session, _ = await _from_the_requester(session_id, request, 0, "request")
+            questions.taken(session, question_id)
+            return {}
 
         def _may_answer(
             request: Request, unlock: str | None = Depends(_action_unlock_required),

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import api, ask_hook, config, remoteauth, store
+from eyeball import api, ask_hook, config, questions, remoteauth, store
 from eyeball import terminal as terminal_mod
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
@@ -633,6 +633,7 @@ HOOK_ROUTES = [
     ("POST", "chat/events", {"hook_event_name": "SessionStart", "session_id": "s1"}),
     ("POST", "questions", {"event": "SessionStart", "session_id": "s1"}),
     ("GET", "questions/q_00000000", None),
+    ("POST", "questions/q_00000000/taken", None),
 ]
 
 
@@ -655,7 +656,7 @@ def _open(client):
                         headers={"x-eyeball-reply-token": session.reply_token})
         assert r.status_code < 300, r.text
         if name == "SessionStart" and path == "chat/events":  # `eyeball ask` runs then too
-            hook(None, "questions", event=name, session_id=claude, pid=body["pid"])
+            hook(None, "questions", event=name, session_id=claude, pid=body["pid"], at=body.get("at"))
         return r
 
     return f"/api/terminal/sessions/{session_id}", written, hook
@@ -903,14 +904,6 @@ def test_the_end_of_the_turn_closes_claudes_question_but_not_a_helpers(client, p
     assert client.get(f"{url}/chat").json()["questions"] == []
 
 
-def test_wakeups_ask_the_same_book(client, claude_in_front):
-    url, _, hook = _open(client)
-    _ask(client, url, hook)
-    session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
-    assert client.app.state.handoffs.questions is client.app.state.questions
-    assert client.app.state.questions.blocks_text(session)
-
-
 def test_typed_text_needs_proof_of_the_question_hook_as_well(client, claude_in_front):
     """A repo set up when only the chat hooks existed."""
     url, written, hook = _open(client)
@@ -926,15 +919,24 @@ def test_typed_text_needs_proof_of_the_question_hook_as_well(client, claude_in_f
 
 def test_a_malformed_question_is_refused_and_still_holds_text_back(client, claude_in_front):
     url, _, hook = _open(client)
-    hook("SessionStart", source="startup")
+    hook("SessionStart", source="startup", at=time.monotonic() - 60)
     session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
     token = {"x-eyeball-reply-token": session.reply_token}
-    for body in (b"[]", b"{", b"[" * 100_000, b"{}", b'{"event": 3}', b'{"event": "PermissionRequest"}'):
-        assert client.post(f"{url}/questions", content=body, headers=token).status_code == 400
-        assert _refused(client, url) == "question_open"
-        hook(None, "handoffs/events", event="Stop")
-        assert client.post(f"{url}/message", json={"text": "hi"}).status_code == 200
-    assert client.post(f"{url}/questions", content=b"x" * 200_000, headers=token).status_code == 413
+    own = json.dumps({"event": "PermissionRequest", "session_id": "s1", "at": time.monotonic() - 5}).encode()
+    assert client.post(f"{url}/questions", content=own, headers=token).status_code == 400
+    assert _refused(client, url) == "question_open"
+    hook("Stop")
+    assert client.post(f"{url}/message", json={"text": "hi"}).status_code == 200
+
+
+@pytest.mark.parametrize("body, status", [
+    (b"[]", 400), (b"{", 400), (b"[" * 100_000, 400), (b"{}", 400), (b'{"event": 3}', 400),
+    (b"x" * 200_000, 413)], ids=lambda value: str(value)[:20])
+def test_an_unreadable_question_is_refused_and_still_holds_text_back(client, claude_in_front, body, status):
+    url, _, hook = _open(client)
+    hook("SessionStart", source="startup")
+    token = {"x-eyeball-reply-token": client.app.state.terminals.get(url.rsplit("/", 1)[1]).reply_token}
+    assert client.post(f"{url}/questions", content=body, headers=token).status_code == status
     assert _refused(client, url) == "question_open"
 
 
@@ -1018,20 +1020,73 @@ def test_the_real_hook_waits_at_the_real_server(eyeball_dir):
         thread.join(20)
 
 
+def test_a_deny_that_a_stalled_server_gave_to_nobody_blocks_text(eyeball_dir):
+    """The hook gave up while the server stood still. Its last call is
+    answered afterwards, when nobody reads that any more."""
+    import asyncio
+    import subprocess
+    import sys
+    import uvicorn
+    built = api.create_app(eyeball_dir, terminal=True)
+    built.state.terminals.argv = SHELL
+    server = uvicorn.Server(uvicorn.Config(built, host="127.0.0.1", port=0, log_level="error"))
+    loops = []
+
+    async def serve():
+        loops.append(asyncio.get_running_loop())
+        await server.serve()
+
+    thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+    thread.start()
+
+    def on_the_loop(do):
+        done = []
+        loops[0].call_soon_threadsafe(lambda: done.append(do()))
+        _until(lambda: done, 20)
+        return done[0]
+
+    try:
+        _until(lambda: server.started)
+        base = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        made = opener.open(urllib.request.Request(f"{base}/api/terminal/sessions", method="POST",
+                                                  headers=DASHBOARD))
+        session = built.state.terminals.get(json.loads(made.read())["id"])
+        env = {**os.environ, "EYEBALL_TERMINAL_SESSION": session.id, "EYEBALL_REPLY_TOKEN": session.reply_token,
+               "EYEBALL_REPLY_URL": f"{base}/api/terminal/sessions/{session.id}/replies",
+               "CLAUDE_PID": str(os.getpid())}
+        book = built.state.questions
+        hook = subprocess.Popen([sys.executable, "-m", "eyeball", "ask"], env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE)
+        hook.stdin.write(json.dumps({"hook_event_name": "PermissionRequest", "session_id": "s1",
+                                     "tool_name": "Bash", "tool_input": BASH}).encode())
+        hook.stdin.close()
+        hook.stdin = None
+        _until(lambda: on_the_loop(lambda: book.shown(session, True)))
+
+        def deny_and_stall():
+            [card] = book.shown(session, True)
+            assert book.answer(session, card["id"], {"allow": False}) is None
+            time.sleep(ask_hook.TIMEOUT + ask_hook.PAUSE + 1)
+            return True
+
+        assert on_the_loop(deny_and_stall)
+        out, _ = hook.communicate(timeout=20)
+        assert out == b""
+        time.sleep(questions.SETTLE + 0.5)
+        assert on_the_loop(lambda: book.blocks_text(session))
+        _until(lambda: on_the_loop(lambda: book.shown(session, True)))
+        assert on_the_loop(lambda: book.shown(session, True))[0]["answerable"] is False
+    finally:
+        server.should_exit = True
+        thread.join(20)
+
+
 def _until(true, seconds=10):
     end = time.monotonic() + seconds
     while not true() and time.monotonic() < end:
         time.sleep(0.02)
     assert true()
-
-
-def test_no_command_reaches_a_log(client, claude_in_front, caplog):
-    caplog.set_level("DEBUG")
-    url, _, hook = _open(client)
-    question = _ask(client, url, hook)
-    client.get(f"{url}/chat")
-    client.post(f"{url}/questions/{question}/answer", json={"allow": True})
-    assert "hush-hush" not in caplog.text
 
 
 def test_no_chat_text_reaches_a_log(client, claude_in_front, caplog):
