@@ -644,7 +644,7 @@ def _open(client):
     session.write = written.append
 
     def hook(name, path="chat/events", claude="s1", **fields):
-        body = {"hook_event_name": name, "session_id": claude, **fields} if name else fields
+        body = {"hook_event_name": name, "session_id": claude, "pid": session.pid, **fields} if name else fields
         r = client.post(f"/api/terminal/sessions/{session_id}/{path}", json=body,
                         headers={"x-eyeball-reply-token": session.reply_token})
         assert r.status_code < 300, r.text
@@ -698,7 +698,7 @@ def test_a_malformed_or_huge_chat_event_is_refused(client):
     url, _, _ = _open(client)
     session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
     token = {"x-eyeball-reply-token": session.reply_token}
-    for body in (b"[]", b"{", b"{}", b"\xff"):
+    for body in (b"[]", b"{", b"{}", b"\xff", b"[" * 200_000):
         assert client.post(f"{url}/chat/events", content=body, headers=token).status_code == 400
     big = b"x" * (2 * 1024 * 1024 + 1)
     assert client.post(f"{url}/chat/events", content=big, headers=token).status_code == 413
@@ -772,7 +772,7 @@ def test_a_typed_message_is_cleaned_pasted_and_submitted(client, claude_in_front
 
 @pytest.mark.parametrize("content, status", [
     (b'{"text": ""}', 400), (b'{"text": " \\u0007 "}', 400), (b'{"text": 3}', 400), (b"[]", 400),
-    (b'"x"', 400), (b"{", 400), (b'{"text": "\\ud800"}', 400),
+    (b'"x"', 400), (b"{", 400), (b"[" * 60_000, 400), (b'{"text": "\\ud800"}', 400),
     (b'{"text": "' + b"x" * 65536 + b'"}', 413)])
 def test_a_message_that_cannot_be_typed_is_refused(client, claude_in_front, content, status):
     url, written, hook = _open(client)
@@ -799,6 +799,15 @@ def test_a_typed_message_is_refused_when_it_could_do_harm(client, monkeypatch, c
     monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: None)
     assert _refused(client, url) == "not_foreground"
     assert written == []
+
+
+def test_a_claude_that_does_not_name_itself_gets_no_typed_text(client, claude_in_front):
+    """Before 2.1.214: its reports could be of any Claude in that terminal."""
+    url, written, hook = _open(client)
+    hook("SessionStart", source="startup", pid=None)
+    r = client.post(f"{url}/message", json={"text": "hi"})
+    assert r.status_code == 409 and r.json()["reason"] == "hooks_old"
+    assert "update Claude Code" in r.json()["detail"] and written == []
 
 
 def test_a_claude_without_the_hooks_makes_the_chat_incomplete(client, claude_in_front, monkeypatch):

@@ -258,7 +258,8 @@ def test_a_typed_message_requires_unlock_and_reading_the_chat_does_not(
     headers = _unlocked(client, owner)
     session_id = _new_session(client, headers)
     session = client.app.state.terminals.get(session_id)
-    session.chat.event({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+    session.chat.event({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup",
+                        "pid": session.pid},
                        terminal_mod.foreground_group(session))
     written = []
     session.write = written.append

@@ -113,6 +113,10 @@ The server keeps the chat in memory, for the owner token only: the last 200
 messages of a session, at most 2 MB, until the terminal ends. A repo set up
 before this needs `eyeball init` run again and Claude restarted.
 
+The chat needs Claude Code 2.1.152 or later; older versions warn at every
+start that they don't know the MessageDisplay hook. Typing to Claude from the
+chat needs 2.1.214 or later.
+
 If you stop Claude with Esc, the chat still says that Claude is working, until
 its next turn ends: Claude Code reports a stop only since version 2.1.335, and
 older versions warn about a hook for it at every start.

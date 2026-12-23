@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -40,7 +41,12 @@ def texts(talk, after=0):
 
 
 def event(name, at, session="s1", **fields):
-    return {"hook_event_name": name, "session_id": session, "at": at, **fields}
+    return {"hook_event_name": name, "session_id": session, "at": at, "pid": os.getpid(), **fields}
+
+
+def without_pid(one):
+    """As Claude Code before 2.1.214 reports it."""
+    return {key: value for key, value in one.items() if key != "pid"}
 
 
 def send(talk, *events, foreground=GROUP):
@@ -216,6 +222,31 @@ def test_state_follows_the_turns_whatever_comes_late(talk):
     assert talk.state == "working"
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0), (2, 0, 1)])
+def test_a_stop_does_not_end_the_turn_of_a_queued_prompt(talk, order):
+    """Two processes, started at almost the same moment."""
+    events = [prompt("one", 2, prompt_id="p1"), stop("ok", 5.01, prompt_id="p1"),
+              prompt("two", 5.00, prompt_id="p2")]
+    send(talk, start(1), *(events[n] for n in order))
+    assert texts(talk) == [("owner", "one"), ("claude", "ok"), ("owner", "two")]
+    shown = talk.messages(0)
+    assert [m["at"] for m in shown] == sorted({m["at"] for m in shown})
+    assert talk.state == "working"
+    send(talk, stop("done", 9, prompt_id="p2"))
+    assert talk.state == "idle"
+
+
+def test_a_message_first_shown_after_a_sleep_has_the_time_it_came(clock, talk, monkeypatch):
+    wall = [1_800_000_000.0]
+    monkeypatch.setattr(chat.time, "time", lambda: wall[0])
+    talk.add_owner("before")
+    wall[0] += 3600  # the computer slept: the hooks' clock stood still
+    clock.now += 1
+    talk.add_owner("after")
+    first, second = (datetime.fromisoformat(m["at"]).timestamp() for m in talk.messages(0))
+    assert (first, second) == (1_800_000_000.0, 1_800_003_600.0)
+
+
 def test_claude_going_on_after_a_stop_is_working_again(talk):
     """A Stop hook of the person's own can send Claude back to work."""
     send(talk, start(1), prompt("go", 2), stop("ok", 5), part("n", 0, "And\n", 9))
@@ -300,6 +331,61 @@ def test_a_claude_that_claude_started_stays_out(talk):
     assert talk.complete is True
 
 
+def test_a_report_without_a_pid_proves_nothing(talk):
+    send(talk, *map(without_pid, (start(1), prompt("go", 2), stop("ok", 3))))
+    assert texts(talk) == [("owner", "go"), ("claude", "ok")] and talk.complete is True
+    assert talk.heard_from(GROUP) is False
+
+
+def test_a_nested_claude_without_a_pid_is_no_proof_for_the_one_in_front(talk):
+    with subprocess.Popen(["sleep", "60"], start_new_session=True) as known:
+        send(talk, start(1, pid=known.pid), foreground=known.pid)
+        send(talk, without_pid(start(2, "s2")), without_pid(prompt("inner", 3, "s2")))
+        assert talk.heard_from(GROUP) is False and talk.heard_from(known.pid) is True
+        assert talk.messages(0) == []
+        known.kill()
+
+
+@pytest.mark.parametrize("change", [without_pid, dict], ids=["no pid", "pid"])
+def test_a_late_stop_after_the_end_does_not_restore_the_proof(talk, change):
+    send(talk, start(1), prompt("go", 2), event("SessionEnd", 4, reason="logout"),
+         change(stop("ok", 3)))
+    assert talk.heard_from(GROUP) is False and texts(talk)[-1] == ("claude", "ok")
+
+
+def test_a_suspended_claude_brought_back_is_taken_back(talk):
+    """Claude, Ctrl-Z, another Claude, and `fg` to the first."""
+    with (subprocess.Popen(["sleep", "60"], start_new_session=True) as a,
+          subprocess.Popen(["sleep", "60"], start_new_session=True) as b):
+        try:
+            send(talk, start(1, pid=a.pid), prompt("one", 2, pid=a.pid), foreground=a.pid)
+            send(talk, start(3, "s2", pid=b.pid), prompt("two", 4, "s2", pid=b.pid), foreground=b.pid)
+            send(talk, stop("late", 2.5, pid=a.pid), foreground=b.pid)
+            assert texts(talk) == [("owner", "two")]
+            send(talk, event("SessionEnd", 5, "s2", pid=b.pid), foreground=b.pid)
+            send(talk, prompt("three", 6, pid=a.pid), foreground=a.pid)
+            assert texts(talk) == [("owner", "three")]
+            assert talk.complete is False and talk.heard_from(a.pid) is True
+        finally:
+            a.kill()
+            b.kill()
+
+
+@pytest.mark.parametrize("source", ["startup", "clear"])
+@pytest.mark.parametrize("late", [True, False])
+def test_a_first_prompt_stamped_before_the_start_is_kept(talk, source, late):
+    events = [prompt("go", 5.00, "s2"), start(5.02, "s2", source)]
+    send(talk, start(1), *(reversed(events) if late else events))
+    assert texts(talk) == [("owner", "go")] and talk.complete is True and talk.state == "working"
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_a_prompt_stamped_just_before_a_resume_is_kept(talk, late):
+    events = [prompt("new", 9.98), start(10, source="resume")]
+    send(talk, start(1), prompt("old", 2), stop("ok", 3), *(reversed(events) if late else events))
+    assert texts(talk) == [("owner", "new")] and talk.complete is False and talk.state == "working"
+
+
 def test_a_claude_that_never_reported_is_told_apart(talk):
     """One started later in the same terminal, in a repo without the hooks."""
     with subprocess.Popen(["sleep", "60"], start_new_session=True) as other:
@@ -370,6 +456,23 @@ def test_a_chat_has_a_limit_as_a_whole(talk):
     assert talk.complete is False
 
 
+def test_a_message_has_a_limit_of_parts(talk):
+    for n in range(chat.MAX_PARTS + 50):
+        talk.add_delta("m", n, "x", False)
+    [message] = talk.messages(0)
+    assert message["markdown"] == chat.CUT_NOTE + "x" * chat.MAX_PARTS
+    talk.finish("x" * (chat.MAX_PARTS + 50))  # Stop still has all of it
+    [message] = talk.messages(0)
+    assert message["markdown"] == "x" * (chat.MAX_PARTS + 50)
+
+
+def test_empty_parts_count_towards_the_limit_of_the_chat(talk, monkeypatch):
+    monkeypatch.setattr(chat, "MAX_CHAT_BYTES", 10_000)
+    for n in range(500):
+        talk.add_delta(f"m{n % 5}", n // 5, "", False)
+    assert sum(len(m.parts) for m in talk._entries) < 200
+
+
 def test_half_a_character_does_not_spoil_the_chat(talk):
     talk.add_owner("a\ud800b")
     talk.add_delta("m", 0, "\udfff", True)
@@ -378,7 +481,8 @@ def test_half_a_character_does_not_spoil_the_chat(talk):
 
 @pytest.mark.parametrize("bad", [
     {}, event("MessageDisplay", 2), part("m", -1, "x", 2), part("m", True, "x", 2), part(3, 0, "x", 2),
-    part("m", 0, None, 2), prompt(None, 2), {"hook_event_name": "Stop"},
+    part("m", 0, None, 2), prompt(None, 2), prompt("x", 2, "s" * 201),
+    prompt("x", 2, prompt_id="p" * 201), part("m" * 201, 0, "x", 2), {"hook_event_name": "Stop"},
 ])
 def test_a_malformed_event_is_refused_and_changes_nothing(talk, bad):
     send(talk, start(1))

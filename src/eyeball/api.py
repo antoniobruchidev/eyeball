@@ -2390,7 +2390,7 @@ def create_app(
                 session_id, request, chat_mod.MAX_EVENT_BYTES, "event")
             try:
                 body = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):  # the second: nested too deeply
                 body = None
             if not isinstance(body, dict):
                 raise ValidationError("the body is a JSON object")
@@ -2409,13 +2409,15 @@ def create_app(
             chat = session.chat
             unheard = _claude_in_front(session) and not chat.heard_from(
                 terminal_mod.foreground_group(session))
-            return {
+            answer = {
                 "chat": chat.id,
-                "messages": chat.messages(after),
+                "messages": chat.changed(after),
                 "state": chat.state,
                 "questions": [],  # Claude's open permission questions go here
                 "complete": chat.complete and not unheard,
             }
+            await asyncio.to_thread(chat_mod.with_segments, answer["messages"])
+            return answer
 
         def _gone(session) -> bool:
             return session is None or session.exit_status is not None or session.master_fd < 0
@@ -2439,8 +2441,9 @@ def create_app(
             "reason": "question_open",
         }
         hooks_old = {
-            "detail": "Claude in that terminal does not report its questions to Eyeball, so "
-                      "nothing was sent; run `eyeball init` in the repo, then start Claude again",
+            "detail": "Eyeball cannot tell whether Claude in that terminal is asking something, "
+                      "so nothing was sent; update Claude Code if it is older than 2.1.214, run "
+                      "`eyeball init` in the repo, then start Claude again",
             "reason": "hooks_old",
         }
 
@@ -2488,7 +2491,7 @@ def create_app(
                 text = json.loads(raw)["text"]
                 text = voice_mod.clean_transcript(text)
                 text.encode()
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 raise ValidationError('the body is {"text": "..."}') from None
             if not text:
                 raise ValidationError("the message is empty")
