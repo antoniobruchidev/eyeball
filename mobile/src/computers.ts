@@ -66,7 +66,8 @@ export type ComputerView = Computer & { status: ServerStatus | undefined; termin
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SERVER_ID = /^[A-Za-z0-9._-]{1,64}$/;
-const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** Far longer than any real one, as one refused row makes the whole list unreadable; it still fits a storage entry. */
+const SLUG = /^[a-z0-9][a-z0-9_-]{0,999}$/;
 const HOST = /^[A-Za-z0-9._:-]{1,253}$/;
 const NAME_MAX = 60;
 /** The server refuses a longer one, and with it the whole request. */
@@ -78,7 +79,7 @@ export const validMachineId = (id: unknown): id is string => typeof id === 'stri
 export const plainHost = (host: string): boolean => HOST.test(host);
 const plainPort = (p: unknown): p is number => typeof p === 'number' && Number.isInteger(p) && p > 0 && p < 65536;
 const sameHost = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const sameSpot = (a: Connection, b: Connection) => sameHost(a.host, b.host) && a.port === b.port;
+export const sameSpot = (a: Connection, b: Connection) => sameHost(a.host, b.host) && a.port === b.port;
 
 /** A name from outside as one short line: no line breaks, and nothing that turns the text around it. */
 export function cleanName(name: unknown, fallback: string): string {
@@ -141,8 +142,10 @@ function absorb(state: State, id: string, proven?: string): State {
   const old = [...c.old];
   for (const s of moves) {
     const secret = s.conn.device;
-    if (!secret || secret === c.conn.device || secret.length > SECRET_MAX || old.some((o) => o.secret === secret)) continue;
-    old.push({ serverId: s.id!, secret, host: s.conn.host });
+    if (!secret || secret === c.conn.device || secret.length > SECRET_MAX) continue;
+    // Two repos may have shared one secret; it is done with only when both are.
+    const o = { serverId: s.id!, secret, host: s.conn.host };
+    if (!old.some((x) => oldKey(x) === oldKey(o))) old.push(o);
   }
   const buzzes = [...new Set([...c.buzzes, ...moves.map((s) => s.id!)])];
   return replaceComputer({ ...state, singles: state.singles.filter((s) => !moves.includes(s)) }, { ...c, old, buzzes });
@@ -192,6 +195,16 @@ export function scanKind(computers: Computer[], id: string, conn: Connection): S
   if (!known) return 'new';
   if (!sameHost(known.conn.host, conn.host)) return 'moved';
   return known.conn.secure && !conn.secure ? 'downgrade' : 'again';
+}
+
+/** What adding a scanned computer does. `replaces`: the id of the one known at that very address, which has
+ * another identity by now. The address decides that and never an id, as anyone can claim one. */
+export interface ScanPlan { kind: ScanKind; replaces: string | null }
+
+export function scanPlan(computers: Computer[], id: string, conn: Connection): ScanPlan {
+  const there = computers.find((c) => c.id !== id && !isWaitingId(c.id) && sameSpot(c.conn, conn));
+  const kind = losesHttps(computers, conn) ? 'downgrade' : scanKind(computers, id, conn);
+  return { kind, replaces: there?.id ?? null };
 }
 
 /** Whether a link would take a computer known by https to http, as far as its address tells before anyone is asked. */
@@ -263,12 +276,39 @@ export function changedKeys(before: Server[], after: Server[]): { gone: string[]
   return { gone, off };
 }
 
+/** Which repo of which computer a key belongs to. */
+export type KeyHolders = ReadonlyMap<string, string>;
+const holder = (computer: string, slug: string) => `${computer} ${slug}`;
+
+/** The holders after `servers` were listed. Those of a computer that is gone are free again. */
+export function keyHolders(before: KeyHolders, computers: Computer[], servers: Server[]): KeyHolders {
+  const next = new Map([...before].filter(([, h]) => computers.some((c) => h.startsWith(`${c.id} `))));
+  for (const s of servers) if (s.computer) next.set(serverKey(s), holder(s.computer, s.slug!));
+  return next;
+}
+
+/** The key for a single repo at `conn` that says it is `id`: undefined for the id itself, else one by its address.
+ * An id proves nothing, so it gives no one the place of another entry, in this launch or, being stored, the next. */
+export function singleKey(state: State, holders: KeyHolders, conn: Connection, id: string): string | undefined {
+  const own = state.singles.find((s) => s.id === id);
+  const others = new Set(state.singles.filter((s) => s !== own && !(s.id === null && sameSpot(s.conn, conn))).map(serverKey));
+  if (own && own.key === undefined) return undefined;
+  const claimed = holders.has(id) || others.has(id) || state.computers.some((c) => c.repos.some((r) => r.server_id === id));
+  // An id that looks like a key of another kind could be the key of an entry to come.
+  if (!claimed && SERVER_ID.test(id)) return undefined;
+  let key = `${conn.host}:${conn.port}`;
+  while (others.has(key) || holders.has(key)) key += '~';
+  return key;
+}
+
 /** Every repo with an address: the single ones, then each computer's. `prev` is the last such list; what did not
  * change is the same object as there, because the screens compare connections by identity.
  *
  * Each has a key of its own, as two can have one server id. A single repo keeps the key it has. A computer's repo
- * keeps the key it had this launch, or takes over that of the single repo it was; a new one gets its id if that is free. */
-export function listServers(state: State, access: Record<string, Access>, prev: Server[]): Server[] {
+ * keeps the key it had this launch, or takes over that of the single repo it was; a new one gets its id if that is
+ * free. `holders` are the keys that repos of computers had this launch: none goes to another, even while its repo is
+ * off the list, or an open page would send what is typed there to someone else. */
+export function listServers(state: State, access: Record<string, Access>, prev: Server[], holders: KeyHolders = new Map()): Server[] {
   const taken = new Set(state.singles.map(serverKey));
   const left = prev.filter((p) => !p.computer && p.id !== null && !taken.has(serverKey(p)));
   const rows = state.computers.flatMap((c) => c.repos.flatMap((r) => {
@@ -277,10 +317,11 @@ export function listServers(state: State, access: Record<string, Access>, prev: 
   }));
   const keys = new Map<(typeof rows)[number], string>();
   const give = (row: (typeof rows)[number], key: string) => {
-    if (keys.has(row) || taken.has(key)) return;
+    if (keys.has(row) || taken.has(key) || (holders.get(key) ?? holder(row.c.id, row.r.slug)) !== holder(row.c.id, row.r.slug)) return;
     keys.set(row, key);
     taken.add(key);
   };
+  for (const x of rows) if (holders.has(x.id)) give(x, x.id);
   for (const p of left) {
     const here = rows.filter((x) => x.id === p.id && sameHost(x.conn.host, p.conn.host));
     const heir = here.find((x) => x.conn.port === p.conn.port) ?? here[0];
@@ -325,55 +366,60 @@ export function repoOwner(state: State, servers: Server[], conn: Connection): Co
   return owner && owner !== 'single' && !owner.manager ? owner.computer : null;
 }
 
-/** Changes the connection `conn` belongs to: `single` does it for a single repo, `change` for a computer, unless a
- * repo of it answered and only the manager's word counts. Null when nothing changes. */
-function change(
-  state: State, servers: Server[], conn: Connection, managerOnly: boolean,
-  single: (list: Server[]) => Server[] | null, computer: (held: Connection) => Connection | null,
-): State | null {
-  const owner = ownerOf(state, servers, conn);
-  if (owner === null) return null;
-  if (owner === 'single') {
-    const singles = single(state.singles);
-    return singles && { ...state, singles };
-  }
-  if (managerOnly && !owner.manager) return null;
-  const next = computer(owner.computer.conn);
-  return next && replaceComputer(state, { ...owner.computer, conn: next });
-}
+const setConnection = (state: State, c: Computer, conn: Connection): State => replaceComputer(state, { ...c, conn });
+const setSingles = (state: State, singles: Server[] | null): State | null => singles && { ...state, singles };
 
-/** Saves a device secret an answer carried, by the rules of `saveDevice`. A computer has one secret, which only its manager gives. */
+/** Saves a device secret an answer carried, by the rules of `saveDevice`. A computer has one secret, which only its
+ * manager gives. Null, here and below, when nothing changes. */
 export function keepDevice(state: State, servers: Server[], conn: Connection, secret: string): State | null {
-  return change(state, servers, conn, true, (l) => saveDevice(l, conn, secret), (held) =>
-    (held.device === secret || (held.device !== undefined && held.device !== conn.device) ? null : { ...held, device: secret }));
+  const owner = ownerOf(state, servers, conn);
+  if (owner === 'single') return setSingles(state, saveDevice(state.singles, conn, secret));
+  if (!owner?.manager) return null;
+  const held = owner.computer.conn;
+  if (held.device === secret || (held.device !== undefined && held.device !== conn.device)) return null;
+  return setConnection(state, owner.computer, { ...held, device: secret });
 }
 
 /** Saves that an http address answers only https by now. Never the other way. A repo of a computer is as the list says. */
 export function keepSecure(state: State, servers: Server[], conn: Connection): State | null {
-  return change(state, servers, conn, true, (l) => saveSecure(l, conn), (held) => (held.secure ? null : { ...held, secure: true }));
+  const owner = ownerOf(state, servers, conn);
+  if (owner === 'single') return setSingles(state, saveSecure(state.singles, conn));
+  if (!owner?.manager || owner.computer.conn.secure) return null;
+  return setConnection(state, owner.computer, { ...owner.computer.conn, secure: true });
 }
 
 /** Saves a rotated owner token. A repo of a computer rotates the computer's. */
 export function keepToken(state: State, servers: Server[], conn: Connection, token: string): State | null {
-  return change(state, servers, conn, false, (l) => saveToken(l, conn, token), (held) => ({ ...held, token }));
+  const owner = ownerOf(state, servers, conn);
+  if (owner === 'single') return setSingles(state, saveToken(state.singles, conn, token));
+  return owner && setConnection(state, owner.computer, { ...owner.computer.conn, token });
 }
 
-/** The old secrets to show the manager now, so it can drop this phone's old records, and those then done with.
- * Null when there is nothing new to say: `sent` are those already shown this launch, and whether their repo ran then.
+/** What tells old secrets apart: two repos may have had the same one. */
+export const oldKey = (o: OldSecret) => `${o.serverId} ${o.secret}`;
+
+/** The old secrets to show the manager now, so it can drop this phone's old records. Null when there is nothing new
+ * to say: `sent` are those already shown this launch by `oldKey`, and whether their repo ran then.
  *
- * Only to the host they were for. A repo brings its old records along when it first runs with an eyeball that knows
- * the computer's devices, so until then its secret is kept, and shown again once it does. */
-export function secretsToSend(c: Computer, sent: ReadonlyMap<string, boolean>): { secrets: string[]; done: OldSecret[] } | null {
+ * Only to the host they were for. A repo that still runs an older eyeball does not know the computer's devices: with
+ * its old record gone it would also drop the phone's push token and fall silent, so its secret waits for the update.
+ * One of a repo that does not run is shown, and again once it does, as the repo brings its records along then. */
+export function secretsToSend(
+  c: Computer, sent: ReadonlyMap<string, boolean>,
+): { secrets: string[]; shown: OldSecret[]; done: OldSecret[] } | null {
   const mine = c.old.filter((o) => sameHost(o.host, c.conn.host));
-  const done = mine.filter((o) => c.repos.some((r) => r.server_id === o.serverId && runsCurrent(r)));
-  if (mine.every((o) => sent.has(o.secret) && (sent.get(o.secret) || !done.includes(o)))) return null;
-  return { secrets: mine.map((o) => o.secret), done };
+  const some = (o: OldSecret, is: (r: RepoRow) => boolean) => c.repos.some((r) => r.server_id === o.serverId && is(r));
+  const held = new Set(mine.filter((o) => some(o, (r) => isRunning(r) && r.outdated)).map((o) => o.secret));
+  const shown = mine.filter((o) => !held.has(o.secret));
+  const done = shown.filter((o) => some(o, runsCurrent));
+  if (shown.every((o) => sent.has(oldKey(o)) && (sent.get(oldKey(o)) || !done.includes(o)))) return null;
+  return { secrets: [...new Set(shown.map((o) => o.secret))], shown, done };
 }
 
 export function dropOld(state: State, id: string, done: OldSecret[]): State {
   const c = state.computers.find((x) => x.id === id);
-  const gone = new Set(done.map((o) => o.secret));
-  return c?.old.some((o) => gone.has(o.secret)) ? replaceComputer(state, { ...c, old: c.old.filter((o) => !gone.has(o.secret)) }) : state;
+  const gone = new Set(done.map(oldKey));
+  return c?.old.some((o) => gone.has(oldKey(o))) ? replaceComputer(state, { ...c, old: c.old.filter((o) => !gone.has(oldKey(o))) }) : state;
 }
 
 /** The repos to ask to forget this phone's push token, now that the computer has it. One with an older eyeball
@@ -392,22 +438,23 @@ export function serverOfBuzz(servers: Server[], id: string): Server | null {
   return servers.find((s) => s.id === id && s.computer) ?? servers.find((s) => s.id === id) ?? null;
 }
 
-/** What one entry of the terminal password opens. `host` is whose password it is. */
-export interface UnlockGroup { host: string; label: string; manager: Connection | null; conns: Connection[] }
+/** What one entry of the terminal password opens. `host` is whose password it is; `away`: the manager is known to be out of reach. */
+export interface UnlockGroup { host: string; label: string; manager: Connection | null; away: boolean; conns: Connection[] }
 
 /** For a computer, its manager and its running repos, also one with an address of its own: the manager vouches for
  * them. Repos known to be silent are left out, except the one that is wanted. For a single repo, those of its host. */
 export function unlockGroup(
-  servers: Server[], computers: Computer[], summaries: Record<string, ServerSummary>, wanted: Connection,
+  servers: Server[], computers: (Computer & { status?: ServerStatus })[], summaries: Record<string, ServerSummary>, wanted: Connection,
 ): UnlockGroup {
   const owner = ownerOf({ singles: [], computers }, servers, wanted);
   if (owner === null || owner === 'single') {
     const conns = servers.filter((s) => !s.computer && s.conn.host === wanted.host).map((s) => s.conn);
-    return { host: wanted.host, label: wanted.host, manager: null, conns };
+    return { host: wanted.host, label: wanted.host, manager: null, away: false, conns };
   }
   const c = owner.computer;
+  const away = computers.find((x) => x.id === c.id)?.status === 'offline';
   const conns = servers
     .filter((s) => s.computer === c.id && !s.off && (summaries[serverKey(s)]?.status !== 'offline' || sameSpot(s.conn, wanted)))
     .map((s) => s.conn);
-  return { host: c.conn.host, label: c.name === c.conn.host ? c.name : `${c.name} · ${c.conn.host}`, manager: c.conn, conns };
+  return { host: c.conn.host, label: c.name === c.conn.host ? c.name : `${c.name} · ${c.conn.host}`, manager: c.conn, away, conns };
 }

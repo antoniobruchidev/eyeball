@@ -172,7 +172,9 @@ describe('a paired computer', () => {
   });
   it('a waiting device opens the devices of a running repo of that computer, else Home', () => {
     expect(routeForNotification({ server: M, kind: 'device' }, both, [{ id: M }])).toBe(`/server/${encodeURIComponent(key)}/devices`);
-    expect(routeForNotification({ server: M, kind: 'device' }, [{ ...repo, off: true }], [{ id: M }])).toBe('/home');
+    // With the app closed until now, nothing has been let in yet.
+    expect(startRoute({ server: M, kind: 'device' }, [{ ...repo, off: true }], [{ id: M }])).toBe(`/server/${encodeURIComponent(key)}/devices`);
+    expect(routeForNotification({ server: M, kind: 'device' }, [{ ...repo, state: 'stopped', off: true }], [{ id: M }])).toBe('/home');
     expect(routeForNotification({ server: M, kind: 'lockout' }, both, [{ id: M }])).toBe('/home');
   });
   it('a computer without repos opens Home, not Connect', () => {

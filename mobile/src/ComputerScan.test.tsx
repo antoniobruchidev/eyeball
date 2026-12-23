@@ -45,7 +45,7 @@ it('asks, adds, and then asks for the terminal password once', async () => {
   expect(text).toContain('No repos yet');
   expect(mockServers.addComputer).not.toHaveBeenCalled();
   await press('Add');
-  expect(mockServers.addComputer).toHaveBeenCalledWith(saved, list(), 'new');
+  expect(mockServers.addComputer).toHaveBeenCalledWith(saved, list(), { kind: 'new', replaces: null });
   expect(mockAsk).toHaveBeenCalledWith(saved);
 });
 it('shows a known computer its device, and names the old and the new address of one that moved', async () => {
@@ -56,6 +56,13 @@ it('shows a known computer its device, and names the old and the new address of 
   openComputer.mockResolvedValue({ conn: { ...saved, host: 'evil.example', device: 'x' }, list: list() });
   expect(await show(params('evil.example'))).toContain(`my-box, so far at ${HOST}, will be reached at evil.example.`);
   expect(openComputer.mock.calls[1][0]).not.toHaveProperty('device');
+});
+it('says that a new identity at a known address replaces the old one', async () => {
+  mockServers.computers = [known];
+  openComputer.mockResolvedValue({ conn: saved, list: list('fresh') });
+  expect(await show(params())).toContain('my-box at this address has a new identity');
+  await press('Add');
+  expect(mockServers.addComputer).toHaveBeenCalledWith(saved, list('fresh'), { kind: 'new', replaces: M });
 });
 it('sends nothing over http to a computer known by https', async () => {
   mockServers.computers = [known];

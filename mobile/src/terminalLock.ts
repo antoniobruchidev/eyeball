@@ -33,6 +33,8 @@ export function rememberKey(host: string): string {
 
 const INTERRUPTED = { kind: 'error', message: 'The app went to the background; unlock again' } as const;
 
+const LATE = 'The computer did not answer in time, and may have counted this as a try. Wait a moment, then try again.';
+
 const messageOf = (e: unknown) => (e instanceof Error && !(e instanceof UnlockRefused) ? e.message : 'could not unlock');
 
 const connKey = (c: Connection) => `${c.host}:${c.port}`;
@@ -153,10 +155,11 @@ export class TerminalLockState {
   }
 
   /** One biometric check, then the whole computer: the password belongs to its manager's host. The manager goes
-   * first, or if it is away the repos one by one, until one takes the password: so a wrong one costs one try and
-   * not one per repo. Then all other `repos` that are not open yet, where one that fails undoes nothing.
+   * first, or if it can't be reached the repos one by one, until one takes the password: so a wrong one costs one try
+   * and not one per repo. No answer in time may have cost a try too, so that ends it, unless the manager is known to
+   * be `away`. Then all other `repos` that are not open yet, where one that fails undoes nothing.
    * Not `ok` when the `wanted` one stayed locked. */
-  async unlockComputer(manager: Connection, repos: Connection[], wanted: Connection, password: string | null, remember: boolean): Promise<UnlockResult> {
+  async unlockComputer(manager: Connection, repos: Connection[], wanted: Connection, password: string | null, remember: boolean, away = false): Promise<UnlockResult> {
     const stale = this.staleness();
     const got = await this.passwordFor(manager.host, password, stale);
     if ('kind' in got) return got;
@@ -172,9 +175,9 @@ export class TerminalLockState {
         if (interrupted) return interrupted;
         taken = true;
       } catch (e) {
-        // A manager that turns this phone away vouches for no repo; one that is away or failing is passed over.
-        const away = isApiError(e, 'unreachable') || isApiError(e, 'server');
-        if (e instanceof UnlockRefused || (conn === manager && !away)) return this.refused(manager.host, e, got.fromStore);
+        if (isApiError(e, 'unreachable') && e.timedOut && !away) return this.refused(manager.host, new Error(LATE), got.fromStore);
+        // A manager that answers anything else vouches for no repo.
+        if (e instanceof UnlockRefused || (conn === manager && !isApiError(e, 'unreachable'))) return this.refused(manager.host, e, got.fromStore);
         failed.set(connKey(conn), e);
         last = e;
       }

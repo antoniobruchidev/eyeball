@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import { serverOfBuzz } from './computers';
+import { isRunning, serverOfBuzz } from './computers';
 import { serverKey, type Server } from './servers';
 import { serverHref } from './serverRoutes';
 import type { Role } from './types';
@@ -18,8 +18,9 @@ export function routeForNotification(data: unknown, servers: Server[], computers
   if (typeof server !== 'string' || server === '') return null;
   const kind = (data as { kind?: unknown }).kind;
   if (computers.some((c) => c.id === server)) {
-    // The computer itself speaks, about a device. Any of its running repos lists the devices.
-    const running = servers.find((s) => s.computer === server && !s.off);
+    // The computer itself speaks, about a device. Any of its running repos lists the devices. By `state`, as `off`
+    // holds for all of them until the manager has answered, which it has not when the tap opens the app.
+    const running = servers.find((s) => s.computer === server && isRunning(s));
     return running && kind === 'device' ? serverHref(serverKey(running), 'devices') : '/home';
   }
   const known = serverOfBuzz(servers, server);

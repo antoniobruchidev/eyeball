@@ -128,6 +128,26 @@ describe('ComputerStore', () => {
     await store.save([]);
     expect(entries.size).toBe(0);
   });
+  it('a full phone can still store a computer under its new id, and a cut leaves the old or the new', async () => {
+    const at = (n: number) => ({ ...conn, port: 7000 + n });
+    const others = Array.from({ length: 15 }, (_, i) => computer({ id: `m${i}`, conn: at(i) }));
+    const waiting = computer({ id: 'waiting.h.7307', repos: [] });
+    const real = computer({ repos: many(12), old: secrets(3) });
+    const base = new Map<string, string>();
+    await new ComputerStore(breaking(base).secure).save([...others, waiting]);
+    for (let cut = 1, done = false; !done; cut += 1) {
+      const entries = new Map(base);
+      const broken = breaking(entries, cut);
+      const store = new ComputerStore(broken.secure);
+      await store.load();
+      const saved = await store.save([...others, real]).then(() => true, () => false);
+      done = broken.steps() < cut;
+      const found = await read(entries);
+      expect(found.slice(0, 15)).toEqual(others);
+      expect([[waiting], [real]]).toContainEqual(found.slice(15));
+      if (done) expect([saved, found[15]]).toEqual([true, real]);
+    }
+  });
   it('a computer added again after its removal failed halfway is stored whole', async () => {
     const entries = new Map<string, string>();
     const io = breaking(entries).secure;

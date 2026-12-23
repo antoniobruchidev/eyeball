@@ -41,7 +41,7 @@ export function summarizeOutcomes(list: PairOutcome[]): string {
 }
 
 interface SaveDeps {
-  add(s: { id: string; project: string; conn: Connection }): Promise<void>;
+  add(s: { id: string; project: string; conn: Connection }): Promise<unknown>;
   addPending(conn: Connection): Promise<unknown>;
   /** Strips the one-time pair code before anything is saved. */
   strip(conn: Connection): Connection;

@@ -4,12 +4,13 @@ import { pickKey } from './roles';
 import type { RepoState } from './computers';
 import type { Connection } from './types';
 
-/** id/project are null until the first /api/config of a migrated entry. The rest is only there for a repo of a
- * computer: see `listServers`, which makes those. */
+/** id/project are null until the first /api/config of a migrated entry. All but `key` of the rest is only there for a
+ * repo of a computer: see `listServers`, which makes those. */
 export interface Server {
   id: string | null;
   project: string | null;
   conn: Connection;
+  /** What it goes by when its id is another entry's key; stored with a single repo, so that it never takes that key later. */
   key?: string;
   /** The computer's id, and the repo's name in its manager's routes. */
   computer?: string;
@@ -32,6 +33,7 @@ function readList(raw: string): Server[] {
       id: typeof e.id === 'string' ? e.id : null,
       project: typeof e.project === 'string' ? e.project : null,
       conn,
+      ...(typeof e.id === 'string' && typeof e.key === 'string' ? { key: e.key } : {}),
     });
   }
   return out;
@@ -69,9 +71,9 @@ export function sameAddress(a: Connection, b: Connection): boolean {
 }
 
 /** Adds or updates the entry with `s.id`. An id-less entry at the same
- * address is the same server under its migrated name: it is replaced. */
-export function upsertServer(list: Server[], s: Server & { id: string }): Server[] {
-  const entry = { id: s.id, project: s.project, conn: s.conn };
+ * address is the same server under its migrated name: it is replaced. `key` when it can't go by its id. */
+export function upsertServer(list: Server[], s: Server & { id: string }, key?: string): Server[] {
+  const entry = { id: s.id, project: s.project, conn: s.conn, ...(key === undefined ? {} : { key }) };
   const stale = (e: Server) => e.id === null && sameAddress(e.conn, s.conn);
   if (list.some((e) => e.id === s.id)) {
     return list.filter((e) => !stale(e)).map((e) => (e.id === s.id ? entry : e));
@@ -121,14 +123,14 @@ export function removeServer(list: Server[], key: string): Server[] {
 
 /** Fills the migrated (id-less) entry for `conn`; if another entry already
  * has that id, the two become one, keeping that entry's connection: it was
- * added after the migration, so it is the fresher one. */
-export function adoptIdentity(list: Server[], conn: Connection, id: string, project: string): Server[] {
+ * added after the migration, so it is the fresher one. `key` when it can't go by its id. */
+export function adoptIdentity(list: Server[], conn: Connection, id: string, project: string, key?: string): Server[] {
   const idx = list.findIndex((e) => e.id === null && sameAddress(e.conn, conn));
   if (idx < 0) return list;
   const existing = list.findIndex((e) => e.id === id);
-  if (existing < 0) return list.map((e, i) => (i === idx ? { id, project, conn: list[idx].conn } : e));
+  if (existing < 0) return list.map((e, i) => (i === idx ? { id, project, conn: list[idx].conn, ...(key === undefined ? {} : { key }) } : e));
   return list
-    .map((e, i) => (i === existing ? { id, project, conn: e.conn } : e))
+    .map((e, i) => (i === existing ? { ...e, project } : e))
     .filter((_, i) => i !== idx);
 }
 

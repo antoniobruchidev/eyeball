@@ -1,4 +1,4 @@
-import type { ComputerView, Computer, RepoList, RepoState, ScanKind } from './computers';
+import type { ComputerView, Computer, RepoList, RepoState, ScanPlan } from './computers';
 import { relativeTime } from './devices';
 import type { ServerStatus } from './serverStatus';
 import type { Connection } from './types';
@@ -12,14 +12,20 @@ export const LOSES_HTTPS = 'This computer was reached over https so far, and thi
 
 /** What Connect asks before a scanned computer is added. */
 export function scanQuestion(
-  kind: ScanKind, computers: Computer[], conn: Connection, list: RepoList,
+  { kind, replaces }: ScanPlan, computers: Computer[], conn: Connection, list: RepoList,
 ): { title: string; lines: string[]; button: string } {
   const lines = [`${conn.host}:${conn.port}`, repoCount(list.repos.length)];
+  const former = computers.find((c) => c.id === replaces);
+  if (former) lines.unshift(`${former.name} at this address has a new identity. This replaces the one you have.`);
   const known = computers.find((c) => c.id === list.machine.id);
   if (kind === 'moved' && known) {
     return {
       title: `${known.name}, so far at ${known.conn.host}, will be reached at ${conn.host}.`,
-      lines: ['Go on only if you know that its address changed. Anyone can claim to be a computer you know.', ...lines],
+      lines: [
+        'Go on only if you know that its address changed. Anyone can claim to be a computer you know.',
+        ...(known.conn.secure && !conn.secure ? ['It was reached over https so far. The new address does not have that protection.'] : []),
+        ...lines,
+      ],
       button: 'Use the new address',
     };
   }

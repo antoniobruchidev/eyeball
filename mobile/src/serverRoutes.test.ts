@@ -1,4 +1,4 @@
-import { allowedTab, keyFromParam, serverHref, tabsFor, type TabName } from './serverRoutes';
+import { allowedTab, keyFromParam, serverHref, tabsFor, type TabName, unreadYet } from './serverRoutes';
 
 describe('tabsFor', () => {
   it('gives the owner all six tabs in order', () => {
@@ -45,5 +45,17 @@ describe('allowedTab', () => {
   });
   it('refuses a name that is no tab', () => {
     expect(allowedTab('owner', 'nope')).toBe(false);
+  });
+});
+
+describe('unreadYet', () => {
+  it('a tab a buzz opened waits for the role of a computer\'s repo, as the queue would take its place', () => {
+    expect(unreadYet(undefined, true, undefined)).toBe(true);
+    expect(unreadYet(undefined, true, 'ok')).toBe(true);
+  });
+  it('waits for nothing that may never come', () => {
+    expect(unreadYet(undefined, true, 'offline')).toBe(false);
+    expect(unreadYet(undefined, false, undefined)).toBe(false);
+    expect(unreadYet('tester', true, 'ok')).toBe(false);
   });
 });

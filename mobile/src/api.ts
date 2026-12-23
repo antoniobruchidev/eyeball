@@ -22,6 +22,8 @@ export class ApiError extends Error {
   readonly kind: ApiErrorKind;
   /** Set by `connect` on a pending refusal: the connection that reached the server, device included, so the caller can keep it. */
   conn?: Connection;
+  /** Set on `unreachable` when there was no answer in time: the request may have been carried out all the same. */
+  timedOut?: true;
   /** Set on `locked` errors raised from the server's lock refusals. */
   readonly lockReason?: LockReason;
 
@@ -104,7 +106,6 @@ const upgradeTried = new Map<string, number>();
 const upgraded = new Set<string>();
 // A timeout says the host is down, not that it changed scheme: a TLS port
 // refuses plain http at once. Only a refusal is worth an https retry.
-const timedOut = new WeakSet<ApiError>();
 
 /** Test hook: forget what was minted. */
 export function resetDeviceGate(): void {
@@ -153,7 +154,7 @@ export async function send(conn: Connection, path: string, init: RequestInit, ti
     return await sendAs(conn, path, init, timeoutMs);
   } catch (e) {
     const last = upgradeTried.get(plain);
-    if (!isApiError(e, 'unreachable') || timedOut.has(e) || (last !== undefined && Date.now() - last < UPGRADE_RETRY_MS)) throw e;
+    if (!isApiError(e, 'unreachable') || e.timedOut || (last !== undefined && Date.now() - last < UPGRADE_RETRY_MS)) throw e;
     upgradeTried.set(plain, Date.now());
     let res: Response;
     try {
@@ -216,7 +217,7 @@ async function sendAs(conn: Connection, path: string, init: RequestInit, timeout
     return res;
   } catch {
     const err = new ApiError('unreachable', `Can't reach ${conn.host}:${conn.port}`);
-    if (controller.signal.aborted) timedOut.add(err);
+    if (controller.signal.aborted) err.timedOut = true;
     throw err;
   } finally {
     clearTimeout(timer);
@@ -809,7 +810,10 @@ export async function unlockTerminal(conn: Connection, password: string): Promis
     body: JSON.stringify({ password }),
   });
   if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
-  let body: { token?: unknown; remaining?: unknown; locked_out?: unknown; no_password?: unknown } = {};
+  // A phone that is not let in says nothing about the password.
+  const refusal = await deviceRefusal(res);
+  if (refusal) throw refusal;
+  let body: { detail?: unknown; token?: unknown; remaining?: unknown; locked_out?: unknown; no_password?: unknown } = {};
   try {
     body = await res.json();
   } catch {
@@ -818,8 +822,10 @@ export async function unlockTerminal(conn: Connection, password: string): Promis
   if (res.status === 423 || body.locked_out === true) throw new UnlockRefused('locked_out');
   if (res.status === 429) throw new UnlockRefused('too_many');
   if (body.no_password === true) throw new UnlockRefused('no_password');
-  if (res.status === 403) throw new UnlockRefused('wrong', typeof body.remaining === 'number' ? body.remaining : null);
-  if (!res.ok) throw new ApiError('server', `Server error (HTTP ${res.status})`);
+  if (res.status === 403 && (typeof body.remaining === 'number' || body.detail === 'wrong password')) {
+    throw new UnlockRefused('wrong', typeof body.remaining === 'number' ? body.remaining : null);
+  }
+  if (!res.ok) throw new ApiError('server', typeof body.detail === 'string' ? body.detail : `Server error (HTTP ${res.status})`);
   if (typeof body.token !== 'string') throw new ApiError('server', 'The server did not issue an unlock token');
   return body.token;
 }

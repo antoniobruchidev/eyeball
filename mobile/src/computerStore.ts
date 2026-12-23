@@ -1,6 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { validConnection } from './connection';
-import { cleanName, isWaitingId, rowOf, validMachineId, type Computer, type OldSecret, type State } from './computers';
+import { cleanName, isWaitingId, rowOf, sameSpot, validMachineId, type Computer, type OldSecret, type State } from './computers';
 import { loadServers, saveServers } from './servers';
 
 export interface Secure {
@@ -148,21 +148,30 @@ export class ComputerStore {
   async save(computers: Computer[]): Promise<void> {
     let failure: unknown = null;
     const each = async (work: () => Promise<void>) => { try { await work(); } catch (e) { failure ??= e; } };
-    for (const c of computers) await each(() => this.write(c));
+    const kept = new Set(computers.map((c) => c.id));
+    for (const c of computers) await each(() => this.write(c, kept));
     for (const [id, slot] of [...this.slots]) {
-      if (!computers.some((c) => c.id === id)) await each(() => this.erase(id, slot));
+      if (!kept.has(id)) await each(() => this.erase(id, slot));
     }
     if (failure !== null) throw failure;
   }
 
-  private freeSlot(): number {
+  /** The place for a new id. One that takes over from a computer at the same address, as when that has said who it
+   * is, takes over its place: its lists go to the other side and the head changes last, so there is always one of the
+   * two, also on a phone with no place left. */
+  private slotFor(c: Computer, kept: Set<string>): number {
+    for (const [id, slot] of this.slots) {
+      const head = parsed(this.written.get(slot)?.head ?? null) as { conn?: unknown } | null;
+      const conn = validConnection(head?.conn);
+      if (!kept.has(id) && conn && sameSpot(conn, c.conn)) return slot;
+    }
     const used = new Set([...this.slots.values(), ...this.shut]);
     for (let slot = 0; slot < MAX_COMPUTERS; slot += 1) if (!used.has(slot)) return slot;
     throw new Error('no room for another computer');
   }
 
-  private async write(c: Computer): Promise<void> {
-    const slot = this.slots.get(c.id) ?? this.freeSlot();
+  private async write(c: Computer, kept: Set<string>): Promise<void> {
+    const slot = this.slots.get(c.id) ?? this.slotFor(c, kept);
     const was = this.written.get(slot);
     const pieces = piecesOf(c);
     const same = !!was?.pieces && KINDS.every((k) => was.pieces![k].join('\n') === pieces[k].join('\n'));
@@ -175,6 +184,7 @@ export class ComputerStore {
     const counts = KINDS.map((k) => pieces[k].length);
     const head = JSON.stringify({ id: c.id, name: c.name, conn: validConnection(c.conn), seenAt: c.seenAt, side, pieces: counts });
     if (head !== was?.head) await this.secure.set(headKey(slot), head);
+    for (const [id, at] of [...this.slots]) if (at === slot) this.slots.delete(id);
     this.slots.set(c.id, slot);
     this.written.set(slot, { head, side, pieces });
     if (!same) await this.sweep(slot, side, counts).catch(() => {});

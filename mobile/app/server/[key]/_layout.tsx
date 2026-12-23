@@ -2,7 +2,7 @@ import { Redirect, router, Stack, Tabs, useFocusEffect, useLocalSearchParams, us
 import { useCallback, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { repoLine } from '@/computerText';
-import { allowedTab, keyFromParam, serverHref, tabsFor, type TabName } from '@/serverRoutes';
+import { allowedTab, keyFromParam, serverHref, tabsFor, unreadYet, type TabName } from '@/serverRoutes';
 import { serverKey } from '@/servers';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
@@ -41,22 +41,21 @@ export default function ServerLayout() {
   if (!ready) return null;
   if (!key || !server) return <Redirect href="/home" />;
 
+  const instead = (text: string) => (
+    <>
+      <Stack.Screen options={{ title: server.project ?? server.conn.host, headerRight: undefined }} />
+      <Text style={[styles.off, { color: colors.muted }]}>{text}</Text>
+    </>
+  );
   // None of its tabs may ask it anything now.
-  if (server.off) {
-    return (
-      <>
-        <Stack.Screen options={{ title: server.project ?? server.conn.host, headerRight: undefined }} />
-        <Text style={[styles.off, { color: colors.muted }]}>
-          {repoLine(server.state, computers.find((c) => c.id === server.computer)?.status)}
-        </Text>
-      </>
-    );
-  }
+  if (server.off) return instead(repoLine(server.state, computers.find((c) => c.id === server.computer)?.status));
 
   // Unknown role (config not read yet, or an id-less entry) is treated as the restricted set.
   const role = roles[key];
   // `href: null` only hides the button; a deep link would still mount the tab, so a tab this role may not have goes to the queue.
   const tab = segments[0] === 'server' ? segments[2] : undefined;
+  // On a cold start a buzz may open one before the role is known.
+  if (tab && !allowedTab(role, tab) && unreadYet(role, !!server.computer, summaries[key]?.status)) return instead('Connecting…');
   if (tab && !allowedTab(role, tab)) return <Redirect href={serverHref(key, 'queue') as never} />;
   const shown = new Set(tabsFor(role));
   const room = summaries[key]?.room ?? 0;

@@ -258,6 +258,29 @@ describe('a whole computer', () => {
     await expect(wrong.state.unlockComputer(manager, [a1, a2, far], a1, 'typo', false)).resolves.toEqual({ kind: 'wrong', remaining: 2 });
     expect(unlockServer).toHaveBeenCalledTimes(2);
   });
+  it('a manager that does not answer in time may have counted the try, so no repo is tried', async () => {
+    const late = Object.assign(new ApiError('unreachable', "Can't reach"), { timedOut: true });
+    const unlockServer = answers({ 7307: late, 7317: new UnlockRefused('wrong', 2) });
+    const { state } = make({ unlockServer });
+    const result = await state.unlockComputer(manager, [a1, a2], a1, 'pw', false);
+    expect(result).toMatchObject({ kind: 'error', message: expect.stringMatching(/did not answer in time.*try again/i) });
+    expect(unlockServer).toHaveBeenCalledTimes(1);
+    // One that is known to be away is passed over.
+    const away = make({ unlockServer: answers({ 7307: late }) });
+    await expect(away.state.unlockComputer(manager, [a1], a1, 'pw', false, true)).resolves.toEqual({ kind: 'ok' });
+  });
+  it('nor when the manager answers with a fault', async () => {
+    const unlockServer = answers({ 7307: new ApiError('server', 'Server error (HTTP 500)') });
+    const { state } = make({ unlockServer });
+    expect((await state.unlockComputer(manager, [a1], a1, 'pw', false)).kind).toBe('error');
+    expect(unlockServer).toHaveBeenCalledTimes(1);
+  });
+  it('a phone that is turned away keeps its remembered password', async () => {
+    const { state, store } = make({ unlockServer: answers({ 7307: new ApiError('pending', 'Waiting for approval') }) });
+    store.set(rememberKey(manager.host), 'pw');
+    await expect(state.unlockComputer(manager, [a1], a1, null, false)).resolves.toEqual({ kind: 'error', message: 'Waiting for approval' });
+    expect(store.get(rememberKey(manager.host))).toBe('pw');
+  });
   it('sends the password to no repo when the manager refuses the phone', async () => {
     const unlockServer = answers({ 7307: new ApiError('unauthorized', 'Token rejected') });
     const { state } = make({ unlockServer });

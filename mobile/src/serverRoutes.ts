@@ -1,3 +1,4 @@
+import type { ServerStatus } from './serverStatus';
 import type { Role } from './types';
 
 /** The tabs of one server's screen. */
@@ -14,6 +15,12 @@ export function tabsFor(role: Role | undefined): TabName[] {
 /** Whether `role` may open the tab named `tab`; an unknown role counts as restricted and a name that is no tab is refused. */
 export function allowedTab(role: Role | undefined, tab: string): boolean {
   return (tabsFor(role) as string[]).includes(tab);
+}
+
+/** Whether the role of a server is still on its way, so that a tab it may not have yet should wait. Not for a single
+ * repo, which may be too old to ever say, nor for one that does not answer. */
+export function unreadYet(role: Role | undefined, ofComputer: boolean, status: ServerStatus | undefined): boolean {
+  return role === undefined && ofComputer && (status === undefined || status === 'ok');
 }
 
 /** One server's screen (`key` is its `serverKey`), opened on `tab` when given. */

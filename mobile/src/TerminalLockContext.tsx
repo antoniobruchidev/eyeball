@@ -38,7 +38,7 @@ export function TerminalLockProvider({ children }: { children: ReactNode }) {
   }, [state]);
   const unlock = useCallback(
     (group: UnlockGroup, wanted: Connection, password: string | null, remember: boolean) => (group.manager
-      ? state.unlockComputer(group.manager, group.conns, wanted, password, remember)
+      ? state.unlockComputer(group.manager, group.conns, wanted, password, remember, group.away)
       : state.unlockHost(group.host, group.conns, password, remember)),
     [state],
   );

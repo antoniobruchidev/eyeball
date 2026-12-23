@@ -1,6 +1,6 @@
 import {
   addWaiting, changedKeys, cleanName, dropBuzz, dropOld, keepDevice, keepSecure, keepToken, knownDevice, listServers,
-  mergeComputer, moveProven, nextAccess, removeComputer, repoConnection, rowOf, scanKind, secretsToSend,
+  mergeComputer, moveProven, nextAccess, oldKey, removeComputer, repoConnection, rowOf, scanPlan, secretsToSend,
   serverOfBuzz, takeList, unlockGroup, type Access, type Computer, type RepoList, type RepoRow, type State,
 } from './computers';
 import { computerLine, repoLine, scanQuestion } from './computerText';
@@ -44,6 +44,9 @@ describe('rowOf', () => {
   });
   it('refuses a slug that could change the address it is put in', () => {
     for (const slug of ['..', '.', 'a/b', '', 7, undefined]) expect(rowOf({ ...row(), slug })).toBeNull();
+  });
+  it('takes a long slug: one refused row would make the whole list unreadable', () => {
+    expect(rowOf({ ...row(), slug: 'a'.repeat(300) })!.slug).toHaveLength(300);
   });
   it('takes nothing for an address that is not a plain host and port', () => {
     for (const host of ['evil.example/x', 'user@evil.example', 'a b', 'x#y', 'http://x', '']) {
@@ -127,21 +130,37 @@ describe('a second scan', () => {
     expect(knownDevice(two, { ...conn, port: 7500 })).toBeUndefined();
   });
   it('tells a new computer, the same one, one that moved and one that would lose https apart', () => {
-    expect(scanKind(known, 'other', conn)).toBe('new');
-    expect(scanKind(known, M, { ...conn, port: 7308 })).toBe('again');
-    expect(scanKind(known, M, { ...conn, host: 'evil.example' })).toBe('moved');
-    expect(scanKind(known, M, { ...conn, secure: false })).toBe('downgrade');
-    expect(scanKind([computer({ conn: { ...conn, secure: false } })], M, conn)).toBe('again');
+    const kind = (computers: Computer[], id: string, c: Connection) => scanPlan(computers, id, c).kind;
+    expect(kind(known, 'other', { ...conn, port: 7308 })).toBe('new');
+    expect(kind(known, M, { ...conn, port: 7308 })).toBe('again');
+    expect(kind(known, M, { ...conn, host: 'evil.example' })).toBe('moved');
+    expect(kind(known, M, { ...conn, secure: false })).toBe('downgrade');
+    expect(kind(known, 'other', { ...conn, secure: false })).toBe('downgrade');
+    expect(kind([computer({ conn: { ...conn, secure: false } })], M, conn)).toBe('again');
+  });
+  it('one with another identity replaces the one at that very address, and only there', () => {
+    expect(scanPlan(known, 'other', conn)).toEqual({ kind: 'new', replaces: M });
+    expect(scanPlan(known, M, conn).replaces).toBeNull();
+    expect(scanPlan(known, 'other', { ...conn, port: 7308 }).replaces).toBeNull();
+    expect(scanPlan(addWaiting(state(), conn).computers, M, conn).replaces).toBeNull();
+    const q = scanQuestion({ kind: 'new', replaces: M }, known, conn, list([], 'other', 'fresh'));
+    expect(q.title).toBe('Add fresh?');
+    expect(q.lines.join(' ')).toMatch(/my-box at this address has a new identity.*replaces/);
+  });
+  it('says so when a known computer would also lose https by moving', () => {
+    const to = (secure: boolean) => scanQuestion({ kind: 'moved', replaces: null }, known, { ...conn, host: 'evil.example', secure }, list([])).lines.join(' ');
+    expect(to(false)).toMatch(/https/);
+    expect(to(true)).not.toMatch(/https/);
   });
   it('says plainly where a known computer will be reached from now on', () => {
-    const q = scanQuestion('moved', known, { ...conn, host: 'evil.example' }, list([row()], M, 'nice name'));
+    const q = scanQuestion({ kind: 'moved', replaces: null }, known, { ...conn, host: 'evil.example' }, list([row()], M, 'nice name'));
     expect(q.title).toBe(`my-box, so far at ${HOST}, will be reached at evil.example.`);
   });
   it('asks with the number of repos and the address, also for a computer without repos', () => {
-    expect(scanQuestion('new', [], conn, list([row(), row({ slug: 'b' })]))).toMatchObject({
+    expect(scanQuestion({ kind: 'new', replaces: null }, [], conn, list([row(), row({ slug: 'b' })]))).toMatchObject({
       title: 'Add my-box?', lines: [`${HOST}:7307`, '2 repos'], button: 'Add',
     });
-    expect(scanQuestion('new', [], conn, list([])).lines[1]).toMatch(/^No repos yet\. Add one /);
+    expect(scanQuestion({ kind: 'new', replaces: null }, [], conn, list([])).lines[1]).toMatch(/^No repos yet\. Add one /);
   });
 });
 
@@ -300,19 +319,41 @@ describe('old secrets', () => {
   it('go to the same host only', () => {
     expect(secretsToSend(computer({ old: [{ ...old[0], host: '100.64.0.7' }] }), new Map())).toBeNull();
   });
+  const none = new Map<string, boolean>();
+  const after = (plan: ReturnType<typeof secretsToSend>) => new Map(plan!.shown.map((o) => [oldKey(o), plan!.done.includes(o)]));
   it('all go once, and only those of a running repo are done with', () => {
     const c = computer({ old, repos });
-    expect(secretsToSend(c, new Map())).toEqual({ secrets: ['s1', 's2'], done: [old[0]] });
+    const plan = secretsToSend(c, none);
+    expect(plan).toEqual({ secrets: ['s1', 's2'], shown: old, done: [old[0]] });
     const rest = dropOld(state([], [c]), M, [old[0]]).computers[0];
     expect(rest.old).toEqual([old[1]]);
-    expect(secretsToSend(rest, new Map([['s1', true], ['s2', false]]))).toBeNull();
+    expect(secretsToSend(rest, after(plan))).toBeNull();
   });
-  it('go again when their repo is first seen running with this eyeball', () => {
-    const c = computer({ old: [old[1]], repos: [row({ slug: 'b', server_id: 'bbbb', outdated: true })] });
-    expect(secretsToSend(c, new Map([['s2', false]]))).toBeNull();
-    expect(secretsToSend({ ...c, repos: [row({ slug: 'b', server_id: 'bbbb' })] }, new Map([['s2', false]]))).toEqual({ secrets: ['s2'], done: [old[1]] });
+  it('go again when their repo is first seen running', () => {
+    const c = computer({ old: [old[1]], repos });
+    const sent = after(secretsToSend(c, none));
+    const runs = { ...c, repos: [row({ slug: 'b', server_id: 'bbbb' })] };
+    const again = secretsToSend(runs, sent);
+    expect(again).toMatchObject({ secrets: ['s2'], done: [old[1]] });
     // Shown while it ran, and not accepted: once is enough for this launch.
-    expect(secretsToSend({ ...c, repos: [row({ slug: 'b', server_id: 'bbbb' })] }, new Map([['s2', true]]))).toBeNull();
+    expect(secretsToSend(runs, after(again))).toBeNull();
+  });
+  it('are held back while their repo still runs an older eyeball', () => {
+    for (const s of ['running', 'running_elsewhere'] as const) {
+      const c = computer({ old, repos: [row(), row({ slug: 'b', server_id: 'bbbb', state: s, outdated: true })] });
+      expect(secretsToSend(c, none)).toMatchObject({ secrets: ['s1'], shown: [old[0]] });
+      expect(secretsToSend({ ...c, old: [old[1]] }, none)).toBeNull();
+    }
+  });
+  it('one that two repos shared waits for both', () => {
+    const shared = mergeComputer(
+      state([single(), single({ port: 7318 }, 'bbbb')]),
+      computer({ repos: [row(), row({ slug: 'b', server_id: 'bbbb', port: 7318, outdated: true })] }),
+    ).computers[0];
+    expect(shared.old.map((o) => [o.serverId, o.secret])).toEqual([['aaaa', 'old-secret'], ['bbbb', 'old-secret']]);
+    expect(secretsToSend(shared, none)).toBeNull();
+    const updated = { ...shared, repos: [row(), row({ slug: 'b', server_id: 'bbbb', port: 7318 })] };
+    expect(secretsToSend(updated, none)).toMatchObject({ secrets: ['old-secret'], done: shared.old });
   });
   it('dropping what is not there keeps the state', () => {
     const s = state([], [computer({ buzzes: ['aaaa'] })]);
@@ -340,7 +381,12 @@ describe('unlockGroup', () => {
     expect(unlockGroup(all, s.computers, off, by('dddd').conn).conns).toContain(by('dddd').conn);
   });
   it('a single repo unlocks the single repos of its host, never the computer\'s', () => {
-    expect(unlockGroup(all, s.computers, {}, by('lone').conn)).toEqual({ host: HOST, label: HOST, manager: null, conns: [by('lone').conn] });
+    expect(unlockGroup(all, s.computers, {}, by('lone').conn)).toEqual({ host: HOST, label: HOST, manager: null, away: false, conns: [by('lone').conn] });
+  });
+  it('knows whether the manager is away', () => {
+    const view = (status: 'ok' | 'offline') => s.computers.map((c) => ({ ...c, status }));
+    expect(unlockGroup(all, view('offline'), off, by('cccc').conn).away).toBe(true);
+    expect(unlockGroup(all, view('ok'), off, by('cccc').conn).away).toBe(false);
   });
 });
 

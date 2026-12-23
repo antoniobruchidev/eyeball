@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import { describeError, isApiError } from './api';
-import { knownDevice, losesHttps, scanKind, type RepoList, type ScanKind } from './computers';
+import { knownDevice, losesHttps, scanPlan, type RepoList, type ScanPlan } from './computers';
 import { LOSES_HTTPS, scanQuestion } from './computerText';
 import { parseComputerLink } from './connectLink';
 import { openComputer } from './managerApi';
@@ -18,7 +18,7 @@ const EXPIRED = 'This code is no longer valid. Show a new one on the computer, a
 type Scan =
   | { state: 'checking' }
   | { state: 'error'; message: string }
-  | { state: 'ask'; conn: Connection; list: RepoList; kind: ScanKind }
+  | { state: 'ask'; conn: Connection; list: RepoList; plan: ScanPlan }
   /** The token is right, but the owner has not let this phone in: it can only be kept and waited on. */
   | { state: 'waiting'; conn: Connection };
 
@@ -47,8 +47,8 @@ export function ComputerScan({ params }: { params: { host?: string; manager?: st
     openComputer(device ? { ...link, device } : link).then(
       ({ conn, list }) => {
         if (!live) return;
-        const kind = scanKind(computers, list.machine.id, conn);
-        setScan(kind === 'downgrade' ? { state: 'error', message: LOSES_HTTPS } : { state: 'ask', conn, list, kind });
+        const plan = scanPlan(computers, list.machine.id, conn);
+        setScan(plan.kind === 'downgrade' ? { state: 'error', message: LOSES_HTTPS } : { state: 'ask', conn, list, plan });
       },
       (e) => {
         if (!live) return;
@@ -79,13 +79,13 @@ export function ComputerScan({ params }: { params: { host?: string; manager?: st
     }
   }
 
-  const onAdd = ({ conn, list, kind }: Extract<Scan, { state: 'ask' }>) => add(async () => {
-    await addComputer(conn, list, kind);
+  const onAdd = ({ conn, list, plan }: Extract<Scan, { state: 'ask' }>) => add(async () => {
+    await addComputer(conn, list, plan);
     // Closing the sheet is fine: unlock later.
     if (list.machine.terminal_lock === 'required' && needsUnlock(conn)) await unlockPrompt.ask(conn);
   });
 
-  const question = scan.state === 'ask' ? scanQuestion(scan.kind, computers, scan.conn, scan.list)
+  const question = scan.state === 'ask' ? scanQuestion(scan.plan, computers, scan.conn, scan.list)
     : scan.state === 'waiting' ? {
       title: 'This computer has not let this phone in yet.',
       lines: [`${scan.conn.host}:${scan.conn.port}`, 'Add it, and allow this phone on the computer: its repos then appear by themselves.'],

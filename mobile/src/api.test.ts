@@ -777,6 +777,10 @@ describe('terminal lock', () => {
     expect(await reason(423, { locked_out: true })).toEqual(['locked_out', null]);
     expect(await reason(429, { detail: 'slow down' })).toEqual(['too_many', null]);
     expect(await reason(403, { no_password: true })).toEqual(['no_password', null]);
+    // Any other 403 says nothing about the password.
+    expect(await reason(403, { detail: 'device_pending' })).toMatchObject({ kind: 'pending' });
+    expect(await reason(403, { detail: 'device_denied' })).toMatchObject({ kind: 'denied' });
+    expect(await reason(403, { detail: 'the terminal is for the owner only' })).toMatchObject({ kind: 'server', message: 'the terminal is for the owner only' });
   });
 
   it('lockTerminal posts the token', async () => {

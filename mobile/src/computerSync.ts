@@ -1,5 +1,5 @@
 import { isApiError } from './api';
-import { buzzesToDrop, dropBuzz, dropOld, nextAccess, sameLogin, secretsToSend, takeList, type Access, type Computer, type RepoList, type State } from './computers';
+import { buzzesToDrop, dropBuzz, dropOld, nextAccess, oldKey, sameLogin, secretsToSend, takeList, type Access, type Computer, type RepoList, type State } from './computers';
 import { pollFailure } from './serverStatus';
 import type { Server } from './servers';
 import type { Connection } from './types';
@@ -23,15 +23,20 @@ export interface SyncDeps {
   unregisterPush(conn: Connection, token: string): Promise<void>;
 }
 
+/** How long to leave it when the push token could not be had. */
+const TOKEN_RETRY_MS = 60_000;
+
 /** Keeps the paired computers up to date with their managers, and settles what a scan leaves to be done:
  * dropping this phone's old devices, and one place for its buzzes instead of one per repo. */
 export class ComputerSync {
   private asking = new Set<Connection>();
   private settling = new Set<string>();
-  /** Old secrets shown this launch, by computer, and whether their repo ran then. */
+  /** Old secrets shown this launch, by computer and `oldKey`, and whether their repo ran then. */
   private sent = new Map<string, Map<string, boolean>>();
-  /** The push token each manager took this launch; null when there is nothing to register, or it could not. */
+  /** The push token each manager took this launch; null when it did not take it. */
   private registered = new Map<string, string | null>();
+  /** When to ask the phone for its push token again. */
+  private tokenAt = 0;
   /** Repos asked this launch to forget the phone: a failure waits for the next one. */
   private asked = new Set<string>();
 
@@ -113,8 +118,7 @@ export class ComputerSync {
       // Refused: asking every few seconds would change nothing.
     }
     if (!this.find(id)) return;
-    const ran = new Set(plan.done.map((o) => o.secret));
-    this.sent.set(id, new Map([...sent, ...plan.secrets.map((s) => [s, ran.has(s)] as const)]));
+    this.sent.set(id, new Map([...sent, ...plan.shown.map((o) => [oldKey(o), plan.done.includes(o)] as const)]));
     if (!replaced) return;
     const next = dropOld(this.deps.state(), id, plan.done);
     if (next !== this.deps.state()) this.deps.commit(next);
@@ -122,17 +126,22 @@ export class ComputerSync {
 
   private async moveBuzzes(id: string): Promise<void> {
     if (!this.registered.has(id)) {
+      if (this.deps.now() < this.tokenAt) return;
       const token = await this.deps.pushToken();
+      if (token === null) {
+        this.tokenAt = this.deps.now() + TOKEN_RETRY_MS;
+        return;
+      }
       const c = this.find(id);
       if (!c) return;
       let taken = false;
       try {
-        taken = token !== null && await this.deps.registerPush(c.conn, token);
+        taken = await this.deps.registerPush(c.conn, token);
       } catch (e) {
         if (isApiError(e, 'unreachable')) throw e;
       }
       if (!this.find(id)) {
-        if (taken) await this.deps.unregisterPush(c.conn, token!);
+        if (taken) await this.deps.unregisterPush(c.conn, token);
         return;
       }
       this.registered.set(id, taken ? token : null);

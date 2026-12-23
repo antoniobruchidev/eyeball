@@ -2,9 +2,9 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { AppState } from 'react-native';
 import { ApiError, getConfig, identityOf, listDevices, listInbox, listTasks, roomUnread, registerPush, roleOf, setDeviceListener, setSchemeListener, unregisterPush } from './api';
 import {
-  addWaiting, changedKeys, keepDevice, keepSecure, keepToken, listServers, mergeComputer, moveProven, nextAccess, removeComputer as withoutComputer,
-  repoOwner, sameLogin, scanKind, scannedComputer,
-  type Access, type ComputerView, type RepoList, type ScanKind, type State,
+  addWaiting, changedKeys, keepDevice, keepSecure, keepToken, keyHolders, listServers, mergeComputer, moveProven, nextAccess, removeComputer as withoutComputer,
+  repoOwner, sameLogin, scanPlan, scannedComputer, singleKey,
+  type Access, type ComputerView, type KeyHolders, type RepoList, type ScanPlan, type State,
 } from './computers';
 import { MAX_COMPUTERS, StateStore } from './computerStore';
 import { ComputerSync } from './computerSync';
@@ -32,11 +32,12 @@ interface ServersState {
   /** Devices waiting for the owner's answer; owner servers with remote access only. */
   waitingDevices: Record<string, number>;
   select(key: string): void;
-  add(s: Server & { id: string }): Promise<void>;
+  /** Returns the entry's key, which is not its id if another entry goes by that. */
+  add(s: Server & { id: string }): Promise<string>;
   /** A server that has not approved this phone yet: kept as a host:port tab until it can say who it is. Returns the tab's key. */
   addPending(conn: Connection): Promise<string>;
   /** A scanned computer the person said yes to; `asked` is what they were asked. Throws when that no longer holds, or it could not be saved. */
-  addComputer(conn: Connection, list: RepoList, asked: ScanKind): Promise<void>;
+  addComputer(conn: Connection, list: RepoList, asked: ScanPlan): Promise<void>;
   /** A computer that has yet to let this phone in, which cannot say who it is before that. */
   addWaitingComputer(conn: Connection): Promise<void>;
   removeComputer(id: string): Promise<void>;
@@ -57,6 +58,7 @@ interface ServersState {
 }
 
 const POLL_MS = 5000;
+const NO_ROOM = 'Remove a computer first: there is no room for another one.';
 
 const ServersContext = createContext<ServersState | null>(null);
 
@@ -94,6 +96,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   // Refs mirror the state for async callbacks, which must see the list as it is now.
   const heldRef = useRef<Held>(held);
   const selectedRef = useRef<Server | null>(null);
+  const holders = useRef<KeyHolders>(new Map());
   // Bumped on every add and remove, so a poll begun before either is dropped.
   const generation = useRef(0);
   const [store] = useState(() => new StateStore());
@@ -129,7 +132,12 @@ export function ServersProvider({ children }: { children: ReactNode }) {
 
   const apply = useCallback((state: State, access: Record<string, Access>) => {
     const before = heldRef.current.servers;
-    const next = { state, access, servers: listServers(state, access, before) };
+    const free = keyHolders(holders.current, state.computers, []);
+    const next = { state, access, servers: listServers(state, access, before, free) };
+    // A key that is free again may go to another repo, which nobody selected.
+    const freed = [...holders.current.keys()].filter((k) => !free.has(k));
+    if (freed.length > 0) setSelectedKey((k) => (k !== null && freed.includes(k) ? null : k));
+    holders.current = keyHolders(free, state.computers, next.servers);
     heldRef.current = next;
     setHeld(next);
     const { gone, off } = changedKeys(before, next.servers);
@@ -245,14 +253,18 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     };
     if (entry.id !== null) { known(serverKey(entry)); return; }
     void (async () => {
-      // Prefs move first, so the screens that key on the new id find them there.
-      await migratePrefs(conn, identity.id).catch(() => {});
+      // Prefs move first, so the screens that key on the new id find them there. Those of another entry stay as they are.
+      const keyNow = () => singleKey(heldRef.current.state, holders.current, conn, identity.id);
+      if (keyNow() === undefined) await migratePrefs(conn, identity.id).catch(() => {});
       const { state } = heldRef.current;
-      const singles = adoptIdentity(state.singles, conn, identity.id, identity.project);
+      const twin = state.singles.some((s) => s.id === identity.id);
+      const singles = adoptIdentity(state.singles, conn, identity.id, identity.project, keyNow());
       if (singles === state.singles) return;
-      if (selectedRef.current === entry) setSelectedKey(identity.id);
+      const key = serverKey(singles.find((s) => s.id === identity.id)!);
+      setSelectedKey((k) => (k === serverKey(entry) ? key : k));
       const saved = commit({ ...state, singles });
-      known(identity.id);
+      // The entry that had this id already speaks for itself.
+      if (!twin) known(key);
       await saved;
     })();
   }, [commit, registerForBuzzes, setRole]);
@@ -298,60 +310,37 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         polling.current.delete(key);
       }
     };
-    // Only an owner token may read the inbox; a refusal or failure keeps the
-    // last count and never marks the tab offline (the task poll decides that).
-    const pollInbox = async (s: Server) => {
+    /** One count of `s`, unless that is still on its way. A refusal or failure keeps the last one, and never marks the
+     * tab offline (the task poll decides that). */
+    const pollCount = async <T,>(busy: Set<string>, s: Server, read: (conn: Connection) => Promise<T>, take: (key: string, value: T) => void) => {
       const key = serverKey(s);
-      if (s.id === null || rolesRef.current[key] !== 'owner') return;
-      if (inboxPolling.current.has(key)) return;
-      inboxPolling.current.add(key);
+      if (busy.has(key)) return;
+      busy.add(key);
       const started = generation.current;
       try {
-        const count = (await listInbox(s.conn)).length;
-        if (still(s, started)) setSummaries((prev) => ({ ...prev, [key]: withInbox(prev[key], count) }));
+        const value = await read(s.conn);
+        if (still(s, started)) take(key, value);
       } catch {
         // Nothing new is known.
       } finally {
-        inboxPolling.current.delete(key);
+        busy.delete(key);
       }
     };
-    // The unread room count, for every role: testers and probes chat too. A
-    // refusal or failure keeps the last count (an older server has no room).
-    const pollRoom = async (s: Server) => {
-      const key = serverKey(s);
-      if (roomPolling.current.has(key)) return;
-      roomPolling.current.add(key);
-      const started = generation.current;
-      try {
-        const count = await roomUnread(s.conn);
-        if (still(s, started)) {
-          setSummaries((prev) => (prev[key]?.room === count ? prev : { ...prev, [key]: withRoom(prev[key], count) }));
-        }
-      } catch {
-        // Nothing new is known.
-      } finally {
-        roomPolling.current.delete(key);
-      }
-    };
+    const isOwner = (s: Server) => s.id !== null && rolesRef.current[serverKey(s)] === 'owner';
+    // Only an owner token may read the inbox.
+    const pollInbox = async (s: Server) => isOwner(s) && pollCount(inboxPolling.current, s, listInbox, (key, items) => {
+      setSummaries((prev) => ({ ...prev, [key]: withInbox(prev[key], items.length) }));
+    });
+    // The unread room count, for every role: testers and probes chat too. An older server has no room.
+    const pollRoom = (s: Server) => pollCount(roomPolling.current, s, roomUnread, (key, count) => {
+      setSummaries((prev) => (prev[key]?.room === count ? prev : { ...prev, [key]: withRoom(prev[key], count) }));
+    });
     // The owner's waiting devices, for owner servers that have remote access.
-    const pollDevices = async (s: Server) => {
-      const key = serverKey(s);
-      if (s.id === null || rolesRef.current[key] !== 'owner' || noDevices.current.has(key)) return;
-      if (devicePolling.current.has(key)) return;
-      devicePolling.current.add(key);
-      const started = generation.current;
-      try {
-        const list = await listDevices(s.conn);
-        if (!still(s, started)) return;
-        if (list === null) { noDevices.current.add(key); return; }
-        const n = waitingCount(list.devices);
-        setWaitingDevices((prev) => (prev[key] === n ? prev : { ...prev, [key]: n }));
-      } catch {
-        // Nothing new is known.
-      } finally {
-        devicePolling.current.delete(key);
-      }
-    };
+    const pollDevices = async (s: Server) => isOwner(s) && !noDevices.current.has(serverKey(s)) && pollCount(devicePolling.current, s, listDevices, (key, list) => {
+      if (list === null) { noDevices.current.add(key); return; }
+      const n = waitingCount(list.devices);
+      setWaitingDevices((prev) => (prev[key] === n ? prev : { ...prev, [key]: n }));
+    });
     pollServers.current = () => {
       for (const s of heldRef.current.servers) {
         if (s.off) continue;
@@ -391,11 +380,15 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     generation.current += 1;
     // The migrated entry this one replaces, if any, hands over its prefs.
     const replaced = heldRef.current.state.singles.find((e) => e.id === null && sameAddress(e.conn, s.conn));
-    if (replaced) await migratePrefs(replaced.conn, s.id).catch(() => {});
-    // A new token may hold another role: learn it again from a fresh config read.
-    forgetKeys([s.id]);
+    const keyNow = () => singleKey(heldRef.current.state, holders.current, s.conn, s.id);
+    if (replaced && keyNow() === undefined) await migratePrefs(replaced.conn, s.id).catch(() => {});
     const { state } = heldRef.current;
-    await commit({ ...state, singles: upsertServer(state.singles, s) });
+    const singles = upsertServer(state.singles, s, keyNow());
+    const key = serverKey(singles.find((e) => e.id === s.id)!);
+    // A new token may hold another role: learn it again from a fresh config read.
+    forgetKeys([key]);
+    await commit({ ...state, singles });
+    return key;
   }, [commit, forgetKeys]);
 
   const addPending = useCallback(async (conn: Connection) => {
@@ -420,19 +413,25 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     if (!saved) throw new ApiError('server', 'It could not be saved on this phone, so it is only here until you close the app. Scan the code again later.');
   }, [commit, setAccess, sync]);
 
-  const addComputer = useCallback(async (conn: Connection, list: RepoList, asked: ScanKind) => {
+  const addComputer = useCallback(async (conn: Connection, list: RepoList, asked: ScanPlan) => {
     const { state } = heldRef.current;
     const id = list.machine.id;
-    const kind = scanKind(state.computers, id, conn);
-    if (kind !== asked || kind === 'downgrade') throw new ApiError('server', 'Something changed meanwhile. Scan the code again.');
-    if (kind === 'new' && state.computers.length >= MAX_COMPUTERS) throw new ApiError('server', 'Remove a computer first: there is no room for another one.');
-    await enter(mergeComputer(state, scannedComputer(conn, list, Date.now())), id, nextAccess(undefined, 'ok', list.machine.terminal_lock));
-  }, [enter]);
+    const { kind, replaces } = scanPlan(state.computers, id, conn);
+    if (kind !== asked.kind || replaces !== asked.replaces || kind === 'downgrade') {
+      throw new ApiError('server', 'Something changed meanwhile. Scan the code again.');
+    }
+    const former = state.computers.find((c) => c.id === replaces);
+    const next = mergeComputer(former ? withoutComputer(state, former.id) : state, scannedComputer(conn, list, Date.now()));
+    if (next.computers.length > MAX_COMPUTERS) throw new ApiError('server', NO_ROOM);
+    if (former) sync.forget(former.id);
+    await enter(next, id, nextAccess(undefined, 'ok', list.machine.terminal_lock));
+    if (former) await forgetChoices(former.repos.map((r) => r.server_id), heldRef.current.state).catch(() => {});
+  }, [enter, sync]);
 
   const addWaitingComputer = useCallback(async (conn: Connection) => {
     const { state } = heldRef.current;
     const next = addWaiting(state, conn);
-    if (next.computers.length > MAX_COMPUTERS) throw new ApiError('server', 'Remove a computer first: there is no room for another one.');
+    if (next.computers.length > MAX_COMPUTERS) throw new ApiError('server', NO_ROOM);
     await enter(next, next.computers.find((c) => c.conn === conn)!.id, nextAccess(undefined, 'pending'));
   }, [enter]);
 

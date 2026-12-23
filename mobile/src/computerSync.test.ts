@@ -207,12 +207,31 @@ describe('buzzes', () => {
       expect(world.state.computers[0].buzzes).toEqual(moved.buzzes);
     }
   });
-  it('a repo that runs an older eyeball keeps the phone, or it would fall silent', async () => {
-    const { deps, sync } = make([computer(moved)]);
+  it('a repo that runs an older eyeball keeps the phone and its old device, or it would fall silent', async () => {
+    const { world, deps, sync } = make([computer({ ...moved, old })]);
     deps.listRepos.mockResolvedValue(listOf([row({ outdated: true })]));
     await tick(sync);
     expect(deps.registerPush).toHaveBeenCalled();
     expect(deps.unregisterPush).not.toHaveBeenCalled();
+    expect(deps.replaceDevices).not.toHaveBeenCalled();
+    expect(world.state.computers[0].old).toEqual(old);
+    deps.listRepos.mockResolvedValue(listOf([row()]));
+    await tick(sync);
+    expect(deps.replaceDevices.mock.calls.map(([, secrets]) => secrets)).toEqual([['s1']]);
+    expect(deps.unregisterPush).toHaveBeenCalledTimes(1);
+    expect(world.state.computers[0].old).toEqual([]);
+  });
+  it('a push token that could not be had is asked for again, but not at every poll', async () => {
+    let now = 0;
+    const pushToken = jest.fn(async (): Promise<string | null> => 'push').mockResolvedValueOnce(null);
+    const { deps, sync } = make([computer()], { pushToken, now: () => now });
+    await tick(sync);
+    now = 5000;
+    await tick(sync);
+    expect(pushToken).toHaveBeenCalledTimes(1);
+    now = 120_000;
+    await tick(sync);
+    expect(deps.registerPush).toHaveBeenCalledTimes(1);
   });
   it('registers again after the phone was turned away and let in, as the computer forgot it', async () => {
     const { deps, sync } = make([computer()]);

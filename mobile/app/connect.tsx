@@ -184,8 +184,7 @@ function ConnectRepo() {
   async function onAdd(ask: { conn: Connection; id: string; project: string }) {
     setBusy(true);
     try {
-      await add({ id: ask.id, project: ask.project, conn: withoutPair(ask.conn) });
-      select(ask.id);
+      select(await add({ id: ask.id, project: ask.project, conn: withoutPair(ask.conn) }));
       await unlockAfterSignIn([ask.conn]);
       leave();
     } catch (e) {
@@ -222,8 +221,7 @@ function ConnectRepo() {
         setError('Update Eyeball on the computer: it does not say which repo this is');
         return;
       }
-      await add({ ...identity, conn: withoutPair(result.conn) });
-      select(identity.id);
+      select(await add({ ...identity, conn: withoutPair(result.conn) }));
       await unlockAfterSignIn([result.conn]);
       leave();
     } catch (e) {
