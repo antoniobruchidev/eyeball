@@ -2,7 +2,9 @@
 terminal, and what it reads out of the output."""
 
 import importlib.util
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -125,16 +127,38 @@ def test_ctrl_c_can_come_at_a_question():
     assert done.stopped and done.code == 130 and done.asked == []
 
 
+def test_nothing_is_answered_where_ctrl_c_is_to_come():
+    """Not even a question that has an answer; and the next question is not the one meant."""
+    script = """trap 'echo; echo stopped; exit 130' INT
+        read -rsp "[sudo] password for tester: " a; read -rp "Install it? [y/N] " b"""
+    done = shell(script, [Answer(driver.PASSWORD, "hunter2", secret=True), Answer(r"Install it\?", "y")],
+                 stop=driver.press_ctrl_c(driver.PASSWORD, 0.5))
+    assert done.stopped and done.code == 130 and done.asked == []
+    assert done.at == "[sudo] password for tester: " and "Install it" not in done.text
+    assert "stopped" in done.after and "password" not in done.after
+
+
+def test_ctrl_c_does_not_come_at_a_later_question():
+    done = shell('printf "Install it? [y/N] "; sleep 0.2; printf "\\rDone.            \\n"; read -rp "Where? [y/N] " a',
+                 [Answer(r"Where\?", "x")], stop=driver.press_ctrl_c(r"Install it\? \[y/N\] $", 0.6))
+    assert not done.stopped and [one.reply for one in done.asked] == ["x"]
+
+
+def lines(unit, text):
+    return [(unit, line) for line in text.splitlines()]
+
+
 def crash(reason):
-    return f"Traceback (most recent call last):\n  File ...\n{reason}\n"
+    return lines(driver.MANAGER_UNIT, f"Traceback (most recent call last):\n  File ...\n{reason}\n")
 
 
 BROKEN = crash("RuntimeError: scratch: this manager does not start")
 HALF_REPLACED = crash("ModuleNotFoundError: No module named 'eyeball.envfile'")
-WORKS = "Eyeball repo manager on http://127.0.0.1:7307\n"
+WORKS = lines(driver.MANAGER_UNIT, "Eyeball repo manager on http://127.0.0.1:7307\n")
+OF_A_PROJECT = lines("eyeball-repo@my-app.service", "Traceback (most recent call last):\nValueError: x")
 
 
-def test_only_the_crashes_of_the_broken_release_are_expected():
+def test_only_the_crashes_of_the_broken_manager_are_expected():
     assert driver.crashes(WORKS) == 0
     assert driver.crashes(WORKS + BROKEN * 3 + WORKS) == 0
     # systemd tried it again while uv put the version before back.
@@ -142,3 +166,34 @@ def test_only_the_crashes_of_the_broken_release_are_expected():
     assert driver.crashes(WORKS + HALF_REPLACED + WORKS) == 1
     assert driver.crashes(WORKS + HALF_REPLACED + BROKEN + WORKS) == 1
     assert driver.crashes(WORKS + BROKEN + WORKS + HALF_REPLACED) == 1
+    assert driver.crashes(WORKS + BROKEN + OF_A_PROJECT + BROKEN + WORKS) == 1
+    assert driver.crashes(OF_A_PROJECT + lines("", "Traceback (most recent call last):")) == 2
+
+
+def test_a_message_of_the_journal_can_be_bytes():
+    assert driver._message([72, 195, 168]) == "H\u00e8"
+    assert driver._message(None) == "" and driver._message("x") == "x"
+
+
+def test_a_machine_that_was_kept_holds_its_place(tmp_path):
+    """Its script has ended, so there is no lock any more."""
+    functions = (SCRIPTS / "vm-test.sh").read_text().replace('main "$@"; exit', "")
+    assert "take_a_place()" in functions and "main \"$@\"" not in functions
+    script = tmp_path / "functions.sh"
+    script.write_text(functions + """
+NEEDED_MEMORY_MB=0 NEEDED_DISK_GB=0
+take() { (take_a_place && echo "${PLACE##*.}") 2>&1; }
+sleep 30 7>&- & first=$!
+sleep 30 7>&- & second=$!
+take
+echo "$first $(start_of "$first")" >"$STORE/place.1"; take
+echo "$second $(start_of "$second")" >"$STORE/place.2"; take || true
+echo "$first 1" >"$STORE/place.1"; take
+kill "$second"; wait "$second" 2>/dev/null || true
+echo "$first $(start_of "$first")" >"$STORE/place.1"; take
+kill "$first"
+""")
+    done = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30,
+                          env={"PATH": os.environ["PATH"], "VM_TEST_DIR": str(tmp_path)})
+    assert done.stdout.splitlines() == [
+        "1", "2", "vm-test: two machines of this script are running already", "1", "2"], done.stderr

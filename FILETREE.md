@@ -25,7 +25,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `docs-strip.md` — Explains the docs strip above the queue, which lists the CLAUDE.md and project memory files a coding agent reads, and how to open them. <!--hash:505503e2-->
 - `files.md` — Owner-only guide to the dashboard Files window for browsing the repo, the file viewer, and files Claude sends for review. <!--hash:36af8bba-->
 - `hosted-previews.md` — Guide to hosted previews, where an agent publishes a complete HTML document for review when no URL exists, plus versions and verdicts. <!--hash:c76a901f-->
-- `installing.md` — Guide to the install command: supported systems, each question of setup, upgrading, going back (also to 0.1.0), uninstalling, what is written where, and how safe it is. <!--hash:c48bac23-->
+- `installing.md` — Guide to the install command: supported systems, each question of setup, upgrading, going back (also to 0.1.0), uninstalling, what is written where, and how safe it is. <!--hash:398de648-->
 - `interactive-commands.md` — Guide to interactive commands such as sudo or ssh prompts that Claude hands to the owner's dashboard terminal instead of printing them. <!--hash:32ebb7c1-->
 - `manager.md` — Guide to the repo manager: installing it, adding and running repos, machine and repo settings, access from other devices, and moving existing services. <!--hash:b6db4d7e-->
 - `mobile-app.md` — Guide to the Expo mobile app: connecting, Home cards, per-token server tabs, services, phone shells, tablets, terminal unlock and builds. <!--hash:cb51bd98-->
@@ -264,9 +264,9 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## scripts/
 
 - `build-release.sh` — Builds the files of a release from the checked-out commit: wheel, constraints, checksums and release notes; prints the commands that publish them. <!--hash:0c36211b-->
-- `install.sh` — The one-command installer: checks the computer, gets uv, downloads and verifies the release, installs or upgrades Eyeball, and hands over to eyeball setup. <!--hash:ca377542-->
-- `vm-test.sh` — Tries the installer in throwaway virtual machines: checks the cloud image, builds scratch releases of the commit, fences the machine off from this computer and its network, and keeps the results. <!--hash:0d0e5eb7-->
-- `vm_test_driver.py` — Answers the installer on a terminal as a person would, and checks the machine after each scenario: install, restart, Ctrl-C, upgrade, uninstall, Tailscale only and more. <!--hash:5df0ffcb-->
+- `install.sh` — The one-command installer: checks the computer, gets uv, downloads and verifies the release, installs or upgrades Eyeball, and hands over to eyeball setup. <!--hash:2132aad9-->
+- `vm-test.sh` — Tries the installer in throwaway virtual machines: checks the cloud image, builds scratch releases of the commit, fences the machine off from this computer and its network, and keeps the results. <!--hash:3d7df6ee-->
+- `vm_test_driver.py` — Answers the installer on a terminal as a person would, and checks the machine after each scenario: install, restart, Ctrl-C, upgrade, uninstall, Tailscale only and more. <!--hash:5ccd5963-->
 - `vm_test_server.py` — Runs inside the test machine in the place of GitHub and the site: serves the scratch releases, slowly on request, and passes on and keeps what uv downloads. <!--hash:0e10f2f2-->
 
 ## src/eyeball/
@@ -293,7 +293,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `hostservers.py` — Registry of running serve processes in a per-user config directory, so host-side code can find sibling servers and skip dead pids. <!--hash:cbc7b8ad-->
 - `machine.py` — Machine-wide state in the per-user config directory: one owner token and one owner device store, safe for many processes at once. <!--hash:b12f0a56-->
 - `machinegate.py` — Device gate for a machine with several repos: owner devices come from the machine's store, tester and probe devices from the repo's. <!--hash:d731c3ef-->
-- `manager.py` — The repo manager's process and its commands: run, install, uninstall and reset-network; always answers on loopback. <!--hash:4322bc15-->
+- `manager.py` — The repo manager's process and its commands: run, install, uninstall and reset-network; always answers on loopback. <!--hash:abac9a00-->
 - `manager_app.py` — FastAPI application of the repo manager: add, set up, start, stop and configure repos, machine settings, phone links and moving services. <!--hash:46eb8af8-->
 - `manifest.py` — Parses FILETREE.md into one-line file summaries and flags entries whose file blob hash has changed. <!--hash:12f0a1dd-->
 - `mcp_server.py` — MCP tools coding agents use to file, update and read eyeball tasks and to hand interactive commands to the owner, deliberately offering no way to pass a task. <!--hash:c8ddc457-->
@@ -319,7 +319,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction, and a reattach replay without past clipboard writes. <!--hash:21c3fb47-->
 - `termlock.py` — Terminal lock core: scrypt password file, in-memory unlock tokens with idle expiry, and the shared failure ledger for per-device and global lockouts. <!--hash:efd2d613-->
 - `transcribe_client.py` — Client for the local transcribe service: sends a clip from memory without proxies, probes its health and whether eyeball's token is accepted, and maps failures to the voice statuses with a reason. <!--hash:cdb48d16-->
-- `userunits.py` — Read-only view of the user's systemd: units over D-Bus, and how to read unit files and command lines. <!--hash:3ae84d44-->
+- `userunits.py` — Read-only view of the user's systemd: units over D-Bus, and how to read unit files and command lines. <!--hash:df80b4d3-->
 - `voice.py` — Voice input helpers: the clip size cap, transcript cleaning, the bracketed-paste bytes and the transcription error type. <!--hash:cd908ab7-->
 - `voice_setup.py` — The `eyeball voice-setup` flow: finds transcribe, gets a token for eyeball and saves the shared settings. <!--hash:29897749-->
 
@@ -352,7 +352,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `manager_fakes.py` — Stand-ins shared by the repo manager's tests. <!--hash:5082ce8c-->
 - `test_access_lock.py` — Tests the terminal lock on access routes of a remote server without a terminal, and machine-wide. <!--hash:b3d8da81-->
 - `test_adoption_move.py` — Tests moving services to the repo manager and back after a failure, on a made-up systemd. <!--hash:6ef92e71-->
-- `test_adoption_plan.py` — Tests the plans made for units that run eyeball serve, read from a made-up systemd. <!--hash:441b609f-->
+- `test_adoption_plan.py` — Tests the plans made for units that run eyeball serve, read from a made-up systemd. <!--hash:89238c18-->
 - `test_api.py` — Tests the dashboard API: task listing, verdicts, the dashboard guard header and related routes. <!--hash:5eb516e7-->
 - `test_api_env.py` — Tests the env file API: listing, duplicate-key handling, single-line writes and creating the file on first write. <!--hash:fd8eb22c-->
 - `test_api_phone_link.py` — Tests the owner-only phone-link API route: loopback refusal, host ordering, loopback host exclusion, and tester denial. <!--hash:91e58508-->
@@ -390,11 +390,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_hostservers.py` — Tests the server registry: registering and removing entries, dead pids skipped, and XDG_CONFIG_HOME handling. <!--hash:74f063d7-->
 - `test_inbox_api.py` — Tests the inbox API routes, including session handling, push notifications and threaded access over the test client. <!--hash:74641708-->
 - `test_install.py` — Tests setting up a repo and taking Eyeball out again: database, config, skill, MCP server, hooks and gitignore line. <!--hash:017c5cef-->
-- `test_install_sh.py` — Tests the install script on a made-up computer with a pseudo-terminal: checks, questions, downloads, upgrades and interruptions. <!--hash:4366dc0f-->
+- `test_install_sh.py` — Tests the install script on a made-up computer with a pseudo-terminal: checks, questions, downloads, upgrades and interruptions. <!--hash:2bf1abd4-->
 - `test_keyring.py` — Tests the token keyring: role resolution for owners, 0600 file rotation, rejection of disabled kinds, and middleware following rotation. <!--hash:00e95daa-->
 - `test_machine.py` — Tests the machine-wide state shared by every eyeball process. <!--hash:e1b89e4f-->
 - `test_machinegate.py` — Tests that owner devices are approved once per machine, with separate processes modelled as separate gates. <!--hash:3355bf6b-->
-- `test_manager.py` — Tests the repo manager's process: where it listens, and its commands. <!--hash:abc431fc-->
+- `test_manager.py` — Tests the repo manager's process: where it listens, and its commands. <!--hash:e304c6fa-->
 - `test_manager_api.py` — Tests the repo manager's API: who may call each route, and what each call does. <!--hash:7b5da9fd-->
 - `test_manifest.py` — Tests parsing of FILETREE.md summaries and hashes, including malformed and duplicate lines. <!--hash:acc3c56d-->
 - `test_mcp_server.py` — Tests the MCP server: exposes exactly the expected tools and verifies no tool can set the passed verdict. <!--hash:3b3605da-->
@@ -446,7 +446,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:a7b2700c-->
 - `test_tester_access.py` — Tests tester access control: every API route must be classified as allowed or refused for tester tokens. <!--hash:f666b31e-->
 - `test_transcribe_client.py` — Tests the transcribe client against a fake service: requests, errors, health and token probing, statuses and reasons, and ignoring proxy settings. <!--hash:9974e1ae-->
-- `test_vm_test_driver.py` — Tests the terminal driver of the virtual machine test: questions and answers, Ctrl-C, passwords kept out of the results, printed commands and listeners. <!--hash:4284d31b-->
+- `test_vm_test_driver.py` — Tests the terminal driver of the virtual machine test: questions and answers, Ctrl-C, passwords kept out of the results, printed commands and listeners. <!--hash:ac7859d2-->
 - `test_voice.py` — Tests the voice helpers: transcript cleaning and the bracketed paste sent to the terminal. <!--hash:176a3219-->
 - `test_voice_api.py` — Tests the voice API: transcripts pasted into terminal sessions and submitted, and the voice status and reason in the config, using a fake transcribe client. <!--hash:4e88bc29-->
 - `test_voice_setup.py` — Tests the voice-setup flow with injected stand-ins for transcribe and the prompts. <!--hash:89c30554-->
@@ -463,7 +463,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_person.py` — Tests the setup's questions, commands run for the person, official installers and the private log. <!--hash:42ce0048-->
 - `test_phone.py` — Tests the setup step that lets other devices in, against the manager's own app. <!--hash:f753cd0d-->
 - `test_project.py` — Tests the setup step that starts a first project, against the manager's own app. <!--hash:0d2f83c1-->
-- `test_service.py` — Tests the setup step that installs the repo manager. <!--hash:e208573b-->
+- `test_service.py` — Tests the setup step that installs the repo manager. <!--hash:6fd1a81f-->
 - `test_uninstall.py` — Tests eyeball uninstall on a made-up computer: what it removes, keeps and refuses, and interruptions. <!--hash:1eac4c15-->
 - `test_voice.py` — Tests the setup step that turns on voice, with stand-ins for transcribe, uv and git. <!--hash:46cdac7a-->
 

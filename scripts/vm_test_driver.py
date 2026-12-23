@@ -42,6 +42,8 @@ CONFIG = f"{HOME}/.config/eyeball"
 UNITS = f"{HOME}/.config/systemd/user"
 TOOL = f"{HOME}/.local/share/uv/tools/eyeball"
 MANAGER = 7307
+MANAGER_UNIT = "eyeball-manager.service"
+TRACEBACK = "Traceback (most recent"
 OTHER_ADDRESS = "10.0.2.15"  # the machine's own on QEMU's network
 
 
@@ -69,9 +71,11 @@ class Asked:
 
 @dataclass(frozen=True)
 class Stop:
-    """What happens to a program at work, once."""
-    when: Callable[[str], bool]  # from what was shown since the last answer
+    """What happens to a program at work, once: a moment after a text is there. The delay is for a program that
+    shows it before it waits. Until then no question is answered, so that it happens at that text."""
+    pattern: str  # searched like an Answer's
     act: Callable[[Callable[[bytes], object]], object]  # it can type
+    delay: float = 0.5
 
 
 @dataclass
@@ -80,6 +84,8 @@ class Finished:
     text: str  # without escape sequences
     asked: list[Asked] = field(default_factory=list)
     stopped: bool = False  # whether the Stop came to act
+    at: str = ""  # what was shown then, since the last answer
+    after: str = ""  # and what came after it
 
 
 def use_terminal(command: list[str], answers: list[Answer], raw_log: Path | None = None, *,
@@ -100,15 +106,19 @@ def use_terminal(command: list[str], answers: list[Answer], raw_log: Path | None
     began = heard = time.monotonic()
     log = raw_log.open("wb") if raw_log else None
     ended = stopped = False
+    since, at, acted = None, "", 0
     try:
         while True:
             ready, _, _ = select.select([terminal], [], [], 0.1)
             now = time.monotonic()
-            if stop and not stopped and stop.when(_plain(shown[start:])):
-                stopped = True
-                stop.act(lambda keys: os.write(terminal, keys))
-                heard = time.monotonic()
-                continue
+            if stop and not stopped:
+                new = _plain(shown[start:])
+                since = (since or now) if re.search(stop.pattern, new) else None
+                if since and now - since >= stop.delay:
+                    stopped, at, start, acted = True, new, len(shown), len(shown)
+                    stop.act(lambda keys: os.write(terminal, keys))
+                    heard = time.monotonic()
+                    continue
             if ready:
                 try:
                     data = os.read(terminal, 65536)
@@ -116,11 +126,13 @@ def use_terminal(command: list[str], answers: list[Answer], raw_log: Path | None
                     data = b""
                 if not data:
                     ended = True
-                    return Finished(_code(pid), _plain(shown), asked, stopped)
+                    return Finished(_code(pid), _plain(shown), asked, stopped, at, _plain(shown[acted:]) if stopped else "")
                 if log:
                     log.write(data)
                     log.flush()
                 shown, heard = shown + decode(data), now
+                continue
+            if since and not stopped:
                 continue
             new = _plain(shown[start:])
             if SURE.search(new) or (QUESTION.search(new) and now - heard > SETTLE_S):
@@ -128,8 +140,7 @@ def use_terminal(command: list[str], answers: list[Answer], raw_log: Path | None
                 fitting = [a for a in answers if re.search(a.question, new)]
                 answer = next((a for a in fitting if used.get(a, 0) < a.limit), fitting[0] if fitting else None)
                 if answer is None:
-                    # A program may print "...:" and then work, and `stop` may be about to act on this question.
-                    if (SURE.search(new) and (stopped or not stop)) or now - heard > 60:
+                    if SURE.search(new) or now - heard > 60:  # a program may print "...:" and then work
                         raise Unexpected(f"no answer to this question:\n{new[-2000:]}", asked)
                     continue
                 used[answer] = used.get(answer, 0) + 1
@@ -188,19 +199,8 @@ def not_loopback(listeners: str) -> list[str]:
     return [one for one in addresses if not one.startswith(("127.", "[::1]:"))]
 
 
-def once(pattern: str, act: Callable[[Callable[[bytes], object]], object], delay: float = 0.5) -> Stop:
-    """Acts a moment after the text is there. The delay is for a program that shows it before it waits."""
-    since: list[float] = []
-
-    def when(shown: str) -> bool:
-        if not since and re.search(pattern, shown):
-            since.append(time.monotonic())
-        return bool(since) and time.monotonic() - since[0] >= delay
-    return Stop(when, act)
-
-
 def press_ctrl_c(pattern: str, delay: float = 0.5) -> Stop:
-    return once(pattern, lambda type_: type_(CTRL_C), delay)
+    return Stop(pattern, lambda type_: type_(CTRL_C), delay)
 
 
 class Machine:
@@ -445,14 +445,43 @@ def look_at_leftovers(m: Machine, when: str) -> None:
     m.check(f"no temporary folder and no program of the installer is left {when}", not found, found.replace("\n", " | "))
 
 
-def crashes(journal: str) -> int:
-    """Without those of the broken release, if it was tried on this machine: from its first crash until a manager
-    starts well again. systemd tries it every 15 seconds, also just when uv puts the version before back."""
-    found = 0
-    for part in journal.split("Eyeball repo manager on "):
+def journal_of(m: Machine) -> list[tuple[str, str]]:
+    """What tester's programs wrote, each line with the service it came from, if any."""
+    lines = m.root("journalctl --no-pager -o json --output-fields=MESSAGE,_SYSTEMD_USER_UNIT _UID=1000", timeout=300)
+    return [(one.get("_SYSTEMD_USER_UNIT") or "", _message(one.get("MESSAGE"))) for one in map(json.loads, lines.splitlines())]
+
+
+def _message(value: object) -> str:
+    if isinstance(value, list):  # bytes, where it is more than plain text
+        return bytes(value).decode(errors="replace")
+    return str(value or "")
+
+
+def crashes(journal: list[tuple[str, str]]) -> int:
+    """Without those of the broken release's manager, if it was tried on this machine: from its first crash until a
+    manager starts well again. systemd tries it every 15 seconds, also just when uv puts the version before back."""
+    found = sum(TRACEBACK in text for unit, text in journal if unit != MANAGER_UNIT)
+    manager = "\n".join(text for unit, text in journal if unit == MANAGER_UNIT)
+    for part in manager.split("Eyeball repo manager on "):
         before, broken, _ = part.partition("RuntimeError: scratch: this manager does not start")
-        found += before.count("Traceback (most recent") - bool(broken)
+        found += before.count(TRACEBACK) - bool(broken)
     return found
+
+
+def look_for_crashes(m: Machine, when: str) -> None:
+    """In the journal, in the logs of what runs without systemd, and on the terminals."""
+    journal = journal_of(m)
+    text = "\n".join(f"{unit}: {line}" for unit, line in journal)
+    (m.run / f"{m.scenario}-journal.txt").write_text(text + "\n")
+    m.check(f"the journal can be read {when}", bool(journal), f"{len(journal)} lines")
+    m.check(f"no service of tester crashed {when}", not crashes(journal), f"{crashes(journal)} crashes")
+    m.check(f"no restart of the manager is called a failure {when}", "did not restart the repo manager" not in text)
+    logs = m.root(f"find {HOME} -path {HOME}/.cache -prune -o -name '*.log' -path '*eyeball*' -print")
+    if logs:
+        found = m.root("grep -l 'Traceback (most recent' " + " ".join(map(shlex.quote, logs.splitlines())) + "; [ $? -lt 2 ]")
+        m.check(f"no crash is in a log {when}", not found, found or f"{len(logs.splitlines())} logs")
+    shown = [file.name for file in m.run.glob(f"{m.scenario}-*.terminal.txt") if TRACEBACK in file.read_text(errors="replace")]
+    m.check(f"no crash was shown on a terminal {when}", not shown, ", ".join(shown))
 
 
 def look_for_secrets(m: Machine, when: str) -> None:
@@ -463,12 +492,43 @@ def look_for_secrets(m: Machine, when: str) -> None:
     values = [one for one in values if len(one) >= 12] + [m.password, "a password for the terminal"]
     log = m.root(f"cat {CONFIG}/setup.log")
     (m.run / f"{m.scenario}-setup.log").write_text(log + "\n")
-    journal = m.root("journalctl --no-pager -o cat _UID=1000", timeout=300)
-    (m.run / f"{m.scenario}-journal.txt").write_text(journal + "\n")
+    journal = "\n".join(text for _, text in journal_of(m))
     for name, text in (("the log of setup", log), ("the journal", journal)):
         leaked = sum(value in text for value in values) + len(re.findall(r"token=(?!\*)[\w-]{8,}", text))
-        m.check(f"no secret is in {name} {when}", not leaked, f"{leaked} found, of {len(values)} looked for")
-    m.check(f"no program of tester crashed {when}", not crashes(journal), f"{crashes(journal)} crashes")
+        m.check(f"no secret is in {name} {when}", bool(text) and not leaked, f"{leaked} found, of {len(values)} looked for")
+
+
+def restart_from_the_page(m: Machine, when: str) -> None:
+    """With the button on the manager's page."""
+    asked = "systemctl --user show -p MainPID --value eyeball-manager.service"
+    before = m.tester(asked)
+    m.api("POST", "restart")
+    after = m.tester(f"for i in $(seq 60); do now=$({asked}); [ $now != {before} ] && [ $now != 0 ] && break; sleep 1; done; echo $now")
+    m.check(f"systemd restarts the manager from its page {when}", before not in ("", "0", after) and after != "0", f"process {before}, then {after}")
+
+
+def files_in(m: Machine, folder: str) -> set[str]:
+    return set(m.root(f"ls -A {folder}").split())
+
+
+def own_files(m: Machine) -> set[str]:
+    """What make_project put into the project."""
+    return {"README.md", ".git"} if m.root("command -v git; true") else {"README.md"}
+
+
+def look_at_files(m: Machine, what: str, folder: str, expected: set[str]) -> None:
+    found = files_in(m, folder)
+    m.check(what, found == expected, " ".join(sorted(found)))
+
+
+def libraries(m: Machine) -> list[str]:
+    """Of the installed Eyeball, with their versions, and its Python."""
+    return m.root(f"""{TOOL}/bin/python - <<'PY'
+import sys
+from importlib.metadata import distributions
+print("python", *sys.version_info[:3])
+print(*sorted(f"{{one.metadata['Name']}}=={{one.version}}" for one in distributions()), sep="\\n")
+PY""").splitlines()
 
 
 def be_installed(m: Machine) -> dict:
@@ -509,9 +569,11 @@ def install(m: Machine) -> None:
         for left in ("Claude Code", "Starting with the computer", "from your phone or another computer", "by voice"):
             m.check(f"the summary says that this was left out: {left}", left in done.text.partition("What was left out:")[2])
         m.check("a new terminal finds the command", m.tester("command -v eyeball") == f"{HOME}/.local/bin/eyeball")
-        files = m.root(f"cd {PROJECT} && ls -a . .claude && cat .gitignore .mcp.json")
-        m.fact("the project", files)
-        m.check("the project is set up", all(one in files for one in (".eyeball", ".mcp.json", "settings.json", "skills")))
+        m.fact("the project", m.root(f"cd {PROJECT} && cat .gitignore .mcp.json .claude/settings.json"))
+        look_at_files(m, "the project is set up", PROJECT, own_files(m) | {".claude", ".eyeball", ".gitignore", ".mcp.json"})
+        look_at_files(m, "Claude Code gets the skill and the hooks", f"{PROJECT}/.claude", {"settings.json", "skills"})
+        restart_from_the_page(m, "after the install")
+        ready(m, "after a restart from the page")
         again = m.terminal("2-again", COMMAND, [*DECLINED, Answer(LINGER, "")])
         m.check("the same command again finds Eyeball, and asks only about what was left out", again.code == 0
                 and f"Eyeball {VERSION} is installed already" in again.text and not {FOLDER, SET_UP, UV} & asked_of(again),
@@ -541,27 +603,37 @@ def reboot(m: Machine) -> None:
   sleep 1
 done
 echo "page: $page, project: $project, up: $(cut -d' ' -f1 /proc/uptime) s"
-echo "logged in: $(loginctl list-sessions --no-legend | grep -v manager | grep -c .)" """)
+if sessions="$(loginctl list-sessions --no-legend)"; then echo "logged in: $(grep -v manager <<<"$sessions" | grep -c .)"
+else echo "loginctl failed"; fi""")
     m.fact("after the restart, before anybody logs in", booted)
     m.check("after a restart both answer with nobody logged in", "page: 200, project: 200" in booted
             and "logged in: 0" in booted, booted.replace("\n", ", "))
     ready(m, "after the restart")
 
 
+def lingers(m: Machine) -> str:
+    """logind keeps it as a file, also for somebody who is not logged in."""
+    return m.root("[ -d /var/lib/systemd ] && if [ -e /var/lib/systemd/linger/tester ]; then echo yes; else echo no; fi")
+
+
 def interrupt(m: Machine) -> None:
     """Ctrl-C at one place after the other, each time with the same command, and then a run to the end."""
     make_project(m)
 
-    def stop(name: str, answers: list[Answer], pattern: str, *, delay: float = 0.5, changed: bool = True) -> None:
+    def stop(name: str, answers: list[Answer], pattern: str, *, delay: float = 0.5, changed: bool = True) -> Finished:
         done = m.terminal(f"at-{name}", COMMAND, answers, press_ctrl_c(pattern, delay))
         end = done.text[-700:]
-        m.check(f"Ctrl-C at {name} ends it with 130", done.stopped and done.code == 130, f"exit {done.code}, stopped {done.stopped}")
+        asked_after = re.findall(r"[^\n]*(?:\[y/N\]|\[sudo|\? ?$)[^\n]*", done.after, re.MULTILINE)
+        m.check(f"Ctrl-C came at {name}, and nothing was asked after it", done.stopped and not asked_after,
+                f"{done.at.strip().splitlines()[-1:]}, then {asked_after}")
+        m.check(f"Ctrl-C at {name} ends it with 130", done.code == 130, f"exit {done.code}")
         says = (COMMAND in end or "To go on, run: eyeball setup" in end) if changed else "Nothing was changed." in end
         m.check(f"Ctrl-C at {name} says how to go on" if changed else f"Ctrl-C at {name} says that nothing changed", says,
                 "" if says else end)
         m.check(f"Ctrl-C at {name} shows no error of a program", "Traceback" not in done.text)
         time.sleep(1)
         look_at_leftovers(m, f"after Ctrl-C at {name}")
+        return done
 
     with m.logged_in():
         stop("the question about uv", [], UV, changed=False)
@@ -577,7 +649,9 @@ def interrupt(m: Machine) -> None:
         no = [Answer(CLAUDE, "")]
         stop("the question about Claude Code", [], CLAUDE)
         stop("the question about starting with the computer", no, LINGER)
-        stop("sudo's password", [*no, Answer(LINGER, "y")], PASSWORD)
+        done = stop("sudo's password", [*no, Answer(LINGER, "y")], PASSWORD)
+        m.check("sudo did not get the password", "(the password)" not in [one.reply for one in done.asked])
+        m.check("and nothing starts without a login", lingers(m) == "no", lingers(m))
         no.append(Answer(LINGER, ""))
         stop("the question about the folder", no, FOLDER)
         stop("the question about the project", [*no, WITH_PROJECT[0]], SET_UP)
@@ -610,6 +684,8 @@ def upgrade(m: Machine) -> None:
     look_at_leftovers(m, "after the upgrade")
     m.check("the note of the upgrade is gone", not m.root(f"ls {CONFIG}/upgrade-unfinished 2>/dev/null; true"))
 
+    before = m.fact("the libraries before", "\n".join(libraries(m)))
+
     m.publish(BROKEN)
     done = m.terminal("3-broken", COMMAND, [Answer(UPGRADE, "y"), Answer(RESTART, "y")])
     m.check(f"the upgrade to {BROKEN} says that it failed", done.code not in (0, 130) and "does not answer" in done.text,
@@ -621,6 +697,9 @@ def upgrade(m: Machine) -> None:
     if len(back) != 1:
         return
     m.need("the printed command ends well", m.terminal("4-back", back[0], []))
+    after = m.fact("the libraries after the way back", "\n".join(libraries(m)))
+    changed = sorted(set(before.split("\n")) ^ set(after.split("\n")))
+    m.check("the way back brings the same libraries", before == after, f"{len(after.splitlines())} lines, different: {changed}")
     row = ready(m, "after the way back", NEWER, seconds=60)
     look_at_belongings(m, row, "after the way back")
     m.publish(NEWER)
@@ -653,12 +732,12 @@ def uninstall(m: Machine) -> None:
     m.check("only the settings are left", left == [CONFIG], ", ".join(left))
     m.check("the tool is gone", not m.root(f"ls -d {TOOL} {HOME}/.local/bin/eyeball 2>/dev/null; true"))
     refused(m, "127.0.0.1", [MANAGER, row["port"], row["preview_port"]], "after the uninstall")
-    files = m.root(f"cd {PROJECT} && ls -A . .claude .eyeball 2>&1; cat .gitignore")
-    m.fact("the project", files)
-    m.check("the project keeps its history, and nothing else of Eyeball", "eyeball.db" in files or ".sqlite" in files,
-            files.replace("\n", " "))
-    m.check("Claude Code is told nothing of Eyeball any more", not m.root(
-        f"grep -rl eyeball {PROJECT}/.mcp.json {PROJECT}/.claude 2>/dev/null; true"))
+    look_at_files(m, "the project keeps its history, and nothing else of Eyeball", PROJECT,
+                  own_files(m) | {".eyeball", ".gitignore"})
+    look_at_files(m, "the history is whole", f"{PROJECT}/.eyeball",
+                  {"config.json", "config.json.lock", "db.sqlite", "server_id", "services.json", "uninstalled"})
+    ignored = m.root(f"cat {PROJECT}/.gitignore")
+    m.check("the history stays out of git", ignored == ".eyeball/", ignored)
 
 
 def versions_now(m: Machine) -> str:
@@ -685,8 +764,8 @@ def uninstall_all(m: Machine) -> None:
     m.need("the uninstall with delete ends well", done)
     left = m.fact("what is left", what_is_left(m))
     m.check("nothing of Eyeball is left", not left, left.replace("\n", ", "))
-    files = m.root(f"cd {PROJECT} && ls -A")
-    m.check("the project is as it was", set(files.split()) <= {".git", "README.md"}, files.replace("\n", " "))
+    look_at_files(m, "the project has the files that it had", PROJECT, own_files(m))
+    m.check("and they are as they were", m.root(f"cat {PROJECT}/README.md") == "# my app")
 
 
 TAILSCALE = """#!/bin/bash
@@ -739,7 +818,7 @@ def tailscale_only(m: Machine) -> None:
         Answer(CLAUDE, ""), Answer(PHONE, "y"), Answer(r"New terminal password: ?$", TERMINAL_PASSWORD, secret=True),
         Answer(r"Repeat it: ?$", TERMINAL_PASSWORD, secret=True), Answer(r"Turn on the terminal in your projects\?" + YES_NO, "y"),
         Answer(VOICE, ""), Answer(RESTART, "y"), Answer(r"Let it in\?" + YES_NO, "y")],
-        once(r"login\?token=", other_computer, 2))
+        Stop(r"login\?token=", other_computer, 2))
     m.need("the phone step ends well", done)
     m.check("the device that asked was let in", "It was let in." in done.text)
     look_for_secrets(m, "after the phone step")
@@ -825,7 +904,14 @@ def folder(m: Machine) -> None:
     m.check("it says to turn on a service of one's own again", "systemctl --user enable --now eyeball@my-app.service" in done.text)
     for number, command in enumerate([*first, *back], 2):
         m.need(f"this printed command ends well: {command}", m.terminal(f"{number}-back", command, []))
-    m.need("the person's own service is started again", m.terminal("8-own", "systemctl --user restart eyeball@my-app.service", []))
+    own = printed_commands(done.text, "If the repo manager took over a service of your own")
+    m.check("the last printed command is one", len(own) == 1, str(own))
+    # As the manager leaves a service that it took over. Here it still ran.
+    m.tester("systemctl --user disable -q --now eyeball@my-app.service")
+    for command in own:
+        m.need(f"this printed command ends well: {command}", m.terminal("8-own", command, []))
+    state = m.tester("systemctl --user is-active eyeball@my-app.service; systemctl --user is-enabled eyeball@my-app.service", check=False)
+    m.check("the person's own service runs again, also from the next start", state == "active\nenabled", state.replace("\n", ", "))
     time.sleep(35)  # twice as long as systemd waits before it starts a service again
     old_one_works("after the way back")
     units = m.tester("systemctl --user list-units --all --plain --no-legend '*eyeball*'")
@@ -862,9 +948,11 @@ def no_systemd(m: Machine) -> None:
     row = ready(m, "without systemd")
     look_at_listeners(m, "without systemd", [MANAGER, row["port"], row["preview_port"]])
     m.check("no service was made", not m.root(f"ls {UNITS} 2>/dev/null; true"))
+    look_for_crashes(m, "without systemd")
     m.publish(NEWER)
     m.need("the upgrade without systemd ends well", run("2-upgrade", COMMAND, [Answer(UPGRADE, "y"), Answer(RESTART, "y")]))
     ready(m, "after the upgrade without systemd", NEWER)
+    look_for_crashes(m, "after the upgrade without systemd")
     done = run("3-uninstall", "eyeball uninstall", [Answer(REMOVE, "y"), Answer(KEEP, "delete")])
     m.need("the uninstall without systemd ends well", done)
     left = m.fact("what is left", what_is_left(m))
@@ -944,6 +1032,7 @@ def main() -> int:
             machine.scenario = name
             machine.note(f"=== {name}")
             SCENARIOS[name](machine)
+            look_for_crashes(machine, "at the end")
     except (Unexpected, RuntimeError, subprocess.TimeoutExpired, LookupError, ValueError) as problem:
         machine.check("the scenario runs to its end", False, f"{type(problem).__name__}: {problem}")
     except KeyboardInterrupt:

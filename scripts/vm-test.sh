@@ -22,7 +22,9 @@
 # made by pasta, with a filter. No step here needs sudo or changes this computer.
 #
 # Everything is kept in VM_TEST_DIR (~/.cache/eyeball-vm); the results of a run are in its folder runs/.
-# The machine's disk is deleted at the end. At most two run at a time: each takes 4 GB of memory.
+# The machine's disk is deleted at the end. The images, releases, downloads and results stay, and nothing deletes
+# them: when no machine runs, delete what you like of that folder, or all of it. At most two machines run at a time:
+# each takes 4 GB of memory.
 #
 # Needs qemu-system-x86, qemu-utils, cloud-image-utils, passt, nftables, openssl, and what
 # scripts/build-release.sh needs.
@@ -115,7 +117,7 @@ make_releases() {
     if [ "$version" = "$BROKEN" ]; then break_manager "$work/repo"; fi
     git -C "$work/repo" tag -l "v$version" | xargs -r git -C "$work/repo" tag -d >/dev/null
     commit_version "$work/repo" "$version"
-    npm_config_cache="$STORE/npm" "$work/repo/scripts/build-release.sh" "$version" >"$RELEASE/build-$version.log" 2>&1 ||
+    npm_config_cache="$STORE/npm" UV_CACHE_DIR="$STORE/uv" "$work/repo/scripts/build-release.sh" "$version" >"$RELEASE/build-$version.log" 2>&1 ||
       die "the release $version could not be built: $RELEASE/build-$version.log"
     mkdir -p "$served/v$version"
     cp -- "$work/repo/dist-release/eyeball-$version-py3-none-any.whl" "$work/repo/dist-release/constraints.txt" \
@@ -146,12 +148,23 @@ make_certificate() {
 
 # --- the machine ---
 
-# Holds one of two places as long as a machine runs, also one that was kept: pasta inherits the lock.
+# When a process started, which tells it from a later one with its number.
+start_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+
+# Whether the machine that is noted in a place still runs, as one that was kept.
+is_taken() {
+  local process="" start=""
+  read -r process start <"$1" || true
+  [ -n "$start" ] && [ "$(start_of "$process")" = "$start" ]
+}
+
+# Takes one of two places, with a lock while this script runs and a note about the machine for as long as that runs.
 take_a_place() {
   local place free
   for place in 1 2; do
-    exec 7>"$STORE/place.$place"
-    if flock -n 7; then break; fi
+    PLACE="$STORE/place.$place"
+    exec 7>>"$PLACE"
+    if flock -n 7 && ! is_taken "$PLACE"; then break; fi
     exec 7>&-
     [ "$place" = 1 ] || die "two machines of this script are running already"
   done
@@ -224,6 +237,7 @@ start_machine() {
     --tcp-ports "127.0.0.1/$PORT" --udp-ports none --tcp-ns none --udp-ns none \
     -- bash -c "$IN_NAMESPACE" >"$RUN/machine.log" 2>&1 </dev/null &
   MACHINE=$!
+  printf '%s %s\n' "$MACHINE" "$(start_of "$MACHINE")" >"$PLACE"
   say "Machine started: process $MACHINE, SSH on 127.0.0.1:$PORT"
 }
 
