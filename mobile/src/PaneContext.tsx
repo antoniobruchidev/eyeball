@@ -57,7 +57,7 @@ export function useOpenFromList(): (route: string) => void {
     leaveThen(() => {
       router.dismissAll();
       router.navigate(route as never);
-    });
+    }, 'page');
   }, [router, wide]);
 }
 

@@ -19,7 +19,7 @@ export function NotificationTaps() {
       if (!claimTap(response)) return;
       const { servers: s, computers: c, roles: r } = now.current;
       const route = routeForNotification(response.notification.request.content.data, s, c, r);
-      if (route) leaveThen(() => openFromOutside(router, route));
+      if (route) leaveThen(() => openFromOutside(router, route), 'buzz');
     };
     // A sent file opens by itself when it arrives with the app in front; it was not shown as a banner. What was open
     // stays under it.

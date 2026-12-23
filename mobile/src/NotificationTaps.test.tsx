@@ -7,7 +7,7 @@ const mockServers = { ready: false, servers: [] as unknown[], computers: [] as u
 const mockPush: { tap?: (r: unknown) => void; arrive?: (n: unknown) => void; last: unknown } = { last: null };
 jest.mock('expo-router', () => ({ useRouter: () => mockRouter }));
 const mockUnsent = { held: false };
-jest.mock('./unsent', () => ({ holdsRecording: () => mockUnsent.held, leaveThen: (go: () => void) => { if (!mockUnsent.held) go(); } }));
+jest.mock('./unsent', () => ({ holdsRecording: () => mockUnsent.held, leaveThen: (go: () => void, _from: string) => { if (!mockUnsent.held) go(); } }));
 jest.mock('./ServersContext', () => ({ useServers: () => mockServers }));
 jest.mock('expo-notifications', () => ({
   setNotificationHandler: jest.fn(),

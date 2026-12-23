@@ -137,8 +137,8 @@ export function useVoiceMessage(
   const discard = useCallback(() => dispatch({ type: 'discard' }), []);
   /** Throw away a take in progress or under review (its controls left the screen); one being sent goes on. */
   const abandon = useCallback(() => dispatch({ type: 'abandon' }), []);
-  // Nothing here is sent by itself, so there is nothing to hold back while the person is asked.
-  useUnsent(state.kind === 'recording' || state.kind === 'stopping' || state.kind === 'review', abandon);
+  // Nothing here is sent by itself, so nothing has to be held while the person is asked.
+  useUnsent(state.kind === 'recording' || state.kind === 'stopping' || state.kind === 'review', { drop: abandon });
   const uri = state.kind === 'review' ? state.take.uri : null;
   const replaying = uri !== null && playerStatus.playing;
   const replay = useCallback(() => {

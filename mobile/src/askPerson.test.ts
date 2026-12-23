@@ -13,7 +13,7 @@ beforeEach(() => {
   app.listeners.clear();
   app.go('active');
   jest.replaceProperty(Platform, 'OS', 'android');
-  jest.spyOn(Alert, 'alert').mockImplementation((_t, _b, buttons, o) => { put.push({ buttons: buttons as Buttons, dismiss: o!.onDismiss! }); });
+  jest.spyOn(Alert, 'alert').mockImplementation((_t, _b, buttons, o) => { if (buttons) put.push({ buttons: buttons as Buttons, dismiss: o!.onDismiss! }); });
   jest.spyOn(AppState, 'addEventListener').mockImplementation((_t, f) => { app.listeners.add(f as never); return { remove: () => app.listeners.delete(f as never) } as never; });
 });
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
@@ -41,7 +41,7 @@ it('with the app away it asks once the app is back', async () => {
 
 it('asks nothing that has no point any more once the app is back', async () => {
   app.go('background');
-  const p = askPerson(Q, () => false);
+  const p = askPerson(Q, { still: () => false });
   app.go('active');
   expect(put).toHaveLength(0);
   expect(await answer(p)).toBe(false);
@@ -78,4 +78,18 @@ it('an answer that never comes is a no, and one after that is nothing', async ()
   expect(await answer(p)).toBe(false);
   put[0].buttons[1].onPress();
   expect(await answer(p)).toBe(false);
+  expect((Alert.alert as jest.Mock).mock.calls[1]).toEqual(['That took too long', 'Nothing was changed.']);
+  // A late no needs no words.
+  put[0].buttons[0].onPress();
+  expect(Alert.alert).toHaveBeenCalledTimes(2);
+});
+
+it('without a limit it waits for as long as it takes', async () => {
+  const p = askPerson(Q, { limit: false });
+  await jest.advanceTimersByTimeAsync(600_000);
+  app.go('background');
+  app.go('active');
+  await jest.advanceTimersByTimeAsync(600_000);
+  put[0].buttons[1].onPress();
+  expect(await answer(p)).toBe(true);
 });

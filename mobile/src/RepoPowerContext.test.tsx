@@ -23,7 +23,7 @@ jest.mock('./TerminalLockContext', () => ({ useTerminalLock: () => ({ state: { t
 const mockSheet = { ask: jest.fn(), close: jest.fn() };
 jest.mock('./UnlockSheet', () => ({ useUnlockPrompt: () => ({ ...mockSheet, sheet: null }) }));
 const mockAsk = jest.fn();
-jest.mock('./askPerson', () => ({ askPerson: (q: unknown, still: () => boolean) => mockAsk(q, still) }));
+jest.mock('./askPerson', () => ({ askPerson: (q: unknown, o: { still: () => boolean }) => mockAsk(q, o.still) }));
 const mockManager = { restartRepo: jest.fn(), stopRepo: jest.fn(), startRepo: jest.fn() };
 jest.mock('./managerApi', () => ({
   restartRepo: (...a: unknown[]) => mockManager.restartRepo(...a), stopRepo: (...a: unknown[]) => mockManager.stopRepo(...a), startRepo: (...a: unknown[]) => mockManager.startRepo(...a),
@@ -150,23 +150,25 @@ it('a question that could not be put soon after the tap is a no', async () => {
   const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation((_t, f) => { change = f as never; return { remove: () => {} } as never; });
   const time = jest.spyOn(Date, 'now');
   const start = Date.parse('2026-12-23T12:00:00Z');
-  const put = async (away: boolean, ms: number) => {
+  const put = async (away: string | null, ms: number) => {
     time.mockReturnValue(start);
     const count = later();
     mockSessions.mockReturnValue(count.p);
     mockAsk.mockClear().mockImplementation(async (_q, still) => still());
     mockManager.stopRepo.mockReset().mockResolvedValue({ done: true });
     await press('Stop my-app');
-    if (away) act(() => { change('background'); change('active'); });
+    if (away) act(() => { change(away); change('active'); });
     time.mockReturnValue(start + ms);
     await act(async () => count.ok([]));
     expect(power()).toEqual(['Restart', 'Stop']);
     return mockManager.stopRepo.mock.calls.length;
   };
-  expect(await put(true, 180_000)).toBe(0);
-  expect(await put(true, 3000)).toBe(1);
+  expect(await put('background', 180_000)).toBe(0);
+  expect(await put('background', 3000)).toBe(1);
+  // Control Centre over the app is not away.
+  expect(await put('inactive', 30_000)).toBe(1);
   // One who waited in front of a slow computer is asked all the same.
-  expect(await put(false, 30_000)).toBe(1);
+  expect(await put(null, 30_000)).toBe(1);
   spy.mockRestore();
   time.mockRestore();
 });

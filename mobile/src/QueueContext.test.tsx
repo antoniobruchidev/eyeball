@@ -92,3 +92,20 @@ it('a check that left the list takes its half-written note along', async () => {
   await pass(5000);
   expect(readDraft('aaaa', checkField({ id: 5 }), '')).toBe('');
 });
+
+it('a refresh during a poll asks once more after it, as the poll may be older than what was just done', async () => {
+  const answers: ((v: unknown) => void)[] = [];
+  mockTasks.mockImplementation(() => new Promise((r) => { answers.push(r); }));
+  await act(async () => { tree = create(<QueueProvider><Probe /></QueueProvider>); });
+  let done = 0;
+  void queue.refresh().then(() => { done += 1; });
+  void queue.refresh().then(() => { done += 1; });
+  // The poll itself does not queue up behind a slow answer.
+  await pass(20_000);
+  expect(answers).toHaveLength(1);
+  await act(async () => answers[0]({ tasks: [{ id: 5 }], counts: {} }));
+  expect([answers.length, done]).toEqual([2, 0]);
+  await act(async () => answers[1]({ tasks: [], counts: {} }));
+  expect([answers.length, done]).toEqual([2, 2]);
+  expect(queue.list?.tasks).toEqual([]);
+});

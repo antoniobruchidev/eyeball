@@ -10,6 +10,7 @@ import { readDraft, sendOnce, useDraft, useSending } from '@/drafts';
 import { startPolling } from '@/polling';
 import { COUNTER_FROM, canDelete, formatElapsed, linkify, MAX_CHARS, roomView, senderLabel, syncRoom } from '@/room';
 import { Icon } from '@/Icon';
+import { Button } from '@/parts';
 import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
@@ -115,7 +116,7 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   };
 
   const recording = voice.state === 'recording';
-  const recordBusy = voice.state === 'asking' || voice.state === 'sending' || busy;
+  const recordBusy = voice.state === 'asking' || voice.state === 'review' || voice.state === 'sending' || busy;
 
   const renderText = (text: string) => (
     <Text style={[styles.text, { color: colors.text }]}>
@@ -200,6 +201,13 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
           accessibilityLabel="Message"
           style={[styles.input, { color: colors.text, borderColor: colors.border }]}
         />
+        {voice.state === 'review' && (
+          <View style={styles.actions}>
+            <Text style={[styles.waits, { color: colors.text }]}>Your recording was not sent</Text>
+            <Button title="Discard" label="Discard your recording" onPress={voice.discard} />
+            <Button title="Send" label="Send your recording" tone="go" onPress={() => voice.send(secret)} />
+          </View>
+        )}
         <View style={styles.actions}>
           <View style={styles.secretRow}>
             <Switch value={secret} onValueChange={setSecret} accessibilityLabel="Secret" />
@@ -250,6 +258,7 @@ const styles = StyleSheet.create({
   composer: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, gap: 8 },
   input: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, minHeight: 44, maxHeight: 120, fontSize: 15 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  waits: { flex: 1, fontSize: 15 },
   secretRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
   button: { borderWidth: 1, borderRadius: 20, paddingVertical: 10, paddingHorizontal: 16, minHeight: 44, justifyContent: 'center' },
 });

@@ -22,7 +22,8 @@ jest.mock('./RepoStatusContext', () => ({ useRepoStatus: () => ({ statuses: [{ k
 jest.mock('./RepoState', () => ({ RepoOff: () => 'off' }));
 jest.mock('./Markdown', () => ({ Markdown: () => null }));
 jest.mock('./TaskFiles', () => ({ TaskFiles: () => null }));
-jest.mock('./useVoiceNote', () => ({ useVoiceNote: () => ({ state: 'idle', start: jest.fn() }), useNotePlayer: () => ({}) }));
+jest.mock('./useVoiceNote', () => ({ useVoiceNote: () => mockVoice, useNotePlayer: () => ({}) }));
+const mockVoice = { state: 'idle', start: jest.fn(), send: jest.fn(), discard: jest.fn() };
 const mockVerdict = jest.fn();
 const mockSend = jest.fn();
 jest.mock('./api', () => ({
@@ -142,4 +143,16 @@ it('says so when the browser can not be opened', async () => {
   await show(() => <DeviceAsk device={{ id: '1', name: 'Pixel 8', kind: 'owner', state: 'pending', created_at: '' } as Device} repo={conn} manager={conn} />);
   await press('Open in the browser');
   expect(JSON.stringify(tree.toJSON())).toContain('The browser could not be opened');
+});
+
+it('a recording that waits has its own Send and Discard', async () => {
+  mockVoice.state = 'review';
+  await show(RoomScreen);
+  act(() => tree.root.findByType(Switch).props.onValueChange(true));
+  const button = (label: string) => tree.root.findAll((n) => n.props.accessibilityLabel === label && n.props.onPress)[0];
+  act(() => button('Send your recording').props.onPress());
+  expect(mockVoice.send).toHaveBeenCalledWith(true);
+  act(() => button('Discard your recording').props.onPress());
+  expect(mockVoice.discard).toHaveBeenCalledTimes(1);
+  mockVoice.state = 'idle';
 });

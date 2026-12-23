@@ -73,7 +73,7 @@ export function RepoPowerProvider({ children }: { children: ReactNode }) {
     // One who switched to another app meanwhile is not asked minutes later about a button long forgotten.
     const tapped = Date.now();
     let away = false;
-    const app = AppState.addEventListener('change', (s) => { if (s !== 'active') away = true; });
+    const app = AppState.addEventListener('change', (s) => { if (s === 'background') away = true; });
     const soon = () => !away || Date.now() - tapped < SOON_MS;
     const gated = <T,>(call: (unlock?: string) => Promise<T>) => runGated(call, {
       token: () => lock.tokenFor(conn),
@@ -88,7 +88,7 @@ export function RepoPowerProvider({ children }: { children: ReactNode }) {
       await runPower(action, {
         count: async () => (repo ? openTerminals(repo.conn) : null),
         ask: async (sessions) => await askPerson(
-          endsText(action === 'stop' ? 'stop' : 'restart', row.name, sessions), () => here.inFront() && still() && soon(),
+          endsText(action === 'stop' ? 'stop' : 'restart', row.name, sessions), { still: () => here.inFront() && still() && soon() },
         ) && still(),
         start: () => gated((u) => startRepo(conn, row.slug, u)),
         stop: (confirm) => gated((u) => stopRepo(conn, row.slug, confirm, u)),

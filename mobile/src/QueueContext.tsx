@@ -47,7 +47,9 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   // Updated during render, so a reply landing after a tab switch already sees the new connection.
   const current = useRef<Connection | null>(conn);
   current.current = conn;
-  const inFlight = useRef(false);
+  // The read under way, and the one that waits for it.
+  const running = useRef<Promise<void> | null>(null);
+  const following = useRef<Promise<void> | null>(null);
 
   // Its config says whose token this is, and is read once. A failed read waits until the repo answers for its checks.
   const config = useRef<'unread' | 'asked' | 'read' | 'failed'>('unread');
@@ -58,7 +60,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
 
   // One that ran again may have another config.
   useEffect(() => {
-    inFlight.current = false;
+    running.current = null;
+    following.current = null;
     config.current = 'unread';
   }, [conn, off]);
 
@@ -76,9 +79,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     }, () => { if (current.current === conn) config.current = 'failed'; });
   }, [conn, identify, take]);
 
-  const refresh = useCallback(async () => {
-    if (!conn || off || inFlight.current) return;
-    inFlight.current = true;
+  const read = useCallback(async () => {
+    if (!conn) return;
     if (config.current === 'unread') readConfig();
     try {
       const next = await listTasks(conn);
@@ -97,17 +99,37 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         take({ access: e.kind as 'pending' | 'denied', error: null, declaration: NO_DECLARATION, appUrl: '' });
       } else take({ error: describeError(e) });
       report(conn, pollFailure(e));
-    } finally {
-      if (current.current === conn) inFlight.current = false;
     }
-  }, [conn, key, off, report, take, readConfig]);
+  }, [conn, key, report, take, readConfig]);
+
+  /** One read at a time: a tick finds the one before it still under way when the repo is slow. */
+  const poll = useCallback((): Promise<void> => {
+    if (off) return Promise.resolve();
+    if (running.current) return running.current;
+    const mine = read().finally(() => { if (running.current === mine) running.current = null; });
+    running.current = mine;
+    return mine;
+  }, [off, read]);
+
+  /** Settles with a list read from now on: one that is under way may be older than what was just done. */
+  const refresh = useCallback((): Promise<void> => {
+    if (!running.current) return poll();
+    following.current ??= running.current.then(() => {
+      // Another repo by now, or this one stopped.
+      if (following.current !== mine) return undefined;
+      following.current = null;
+      return poll();
+    });
+    const mine = following.current;
+    return mine;
+  }, [poll]);
 
   // Polls on every screen, not just the queue: an open check has to notice
   // when a verdict given elsewhere takes it out of the queue.
   useEffect(() => {
     if (!conn || off) return;
-    return startPolling(refresh, POLL_MS, AppState);
-  }, [conn, off, refresh]);
+    return startPolling(() => { void poll(); }, POLL_MS, AppState);
+  }, [conn, off, poll]);
 
   const markRejected = useCallback(() => {
     take({ rejected: true });

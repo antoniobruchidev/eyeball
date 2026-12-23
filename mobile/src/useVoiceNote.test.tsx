@@ -14,7 +14,8 @@ jest.mock('expo-router/react-navigation', () => ({ usePreventRemove: () => {} })
 let mockSettle: (yes: boolean) => void = () => {};
 jest.mock('./askPerson', () => ({ askPerson: () => new Promise((r) => { mockSettle = r; }) }));
 
-const send = jest.fn(async () => {});
+const send = jest.fn(async (..._a: unknown[]) => {});
+let app = (_: string) => {};
 let voice: ReturnType<typeof useVoiceNote>;
 function Probe() { voice = useVoiceNote(send); return null; }
 let tree: ReactTestRenderer;
@@ -24,7 +25,7 @@ const go = jest.fn();
 beforeEach(async () => {
   jest.useFakeTimers();
   jest.clearAllMocks();
-  jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: () => {} } as never);
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_t, f) => { app = f as never; return { remove: () => {} } as never; });
   (globalThis as { fetch: unknown }).fetch = async () => ({ blob: async () => ({}) });
   await act(async () => { tree = create(<Probe />); });
   await act(async () => voice.start(false));
@@ -37,27 +38,43 @@ it('sends itself at the limit', async () => {
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it('sends nothing while the person is asked whether to throw it away, nor after a yes', async () => {
+const ask = async (answer: boolean) => {
   await pass(119_000);
-  act(() => leaveThen(go));
-  await pass(10_000);
+  await act(async () => leaveThen(go, 'page'));
+  await pass(500_000);
   expect(send).not.toHaveBeenCalled();
-  // No longer than what may be sent.
-  expect(mockRecorder.pause).toHaveBeenCalledTimes(1);
-  await act(async () => mockSettle(true));
+  await act(async () => mockSettle(answer));
+};
+
+it('once asked about it is never sent by itself, and a yes throws it away however late', async () => {
+  await ask(true);
   expect(go).toHaveBeenCalledTimes(1);
   expect(voice.state).toBe('idle');
-  await pass(10_000);
+  await pass(500_000);
   expect(send).not.toHaveBeenCalled();
 });
 
-it('goes on after a no: at the limit it is sent', async () => {
-  await pass(119_000);
-  act(() => leaveThen(go));
-  await pass(10_000);
-  await act(async () => mockSettle(false));
-  await pass(500);
+it('after a no it waits, with the microphone off, until the person sends it', async () => {
+  await ask(false);
   expect(go).not.toHaveBeenCalled();
-  expect(send).toHaveBeenCalledTimes(1);
-  expect((send.mock.calls[0] as unknown[])[1]).toBe(120_000);
+  expect(voice.state).toBe('review');
+  expect(mockRecorder.stop).toHaveBeenCalledTimes(1);
+  await act(async () => app('background'));
+  await act(async () => app('active'));
+  await pass(500_000);
+  expect(voice.state).toBe('review');
+  expect(send).not.toHaveBeenCalled();
+  await act(async () => voice.send(true));
+  expect(send.mock.calls).toEqual([[expect.anything(), expect.any(Number), true]]);
+  expect(Math.round((send.mock.calls[0] as unknown as number[])[1] / 1000)).toBe(119);
+  expect(voice.state).toBe('idle');
+});
+
+it('one that could not be sent waits too, and can be thrown away', async () => {
+  await ask(false);
+  send.mockRejectedValueOnce(new Error('no answer'));
+  await act(async () => voice.send(false));
+  expect([voice.state, voice.error]).toEqual(['review', 'no answer']);
+  act(() => voice.discard());
+  expect(voice.state).toBe('idle');
 });
