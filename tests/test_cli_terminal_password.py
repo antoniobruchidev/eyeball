@@ -107,3 +107,22 @@ def test_clear_help_and_message_name_more_than_the_terminal(capsys):
     description, clear_help = capsys.readouterr().out.rsplit("--clear", 1)
     assert "open environment files" in " ".join(description.split())
     assert "approve devices" in " ".join(clear_help.split())
+
+
+def test_a_short_password_is_not_asked_for_again(monkeypatch):
+    asked = []
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": asked.append(prompt) or "short")
+    assert cli.main(["terminal-password"]) == 1
+    assert asked == ["New terminal password: "]
+
+
+def test_changing_it_locks_the_devices_that_were_let_in(monkeypatch):
+    _password_file().set("longenough")
+    book = termlock.UnlockBook(_password_file())
+    token = book.issue("device")
+    _answers(monkeypatch, "short")
+    cli.main(["terminal-password"])
+    assert book.valid(token, "device")
+    _answers(monkeypatch, "longenough", "longenough")
+    assert cli.main(["terminal-password"]) == 0
+    assert not book.valid(token, "device")

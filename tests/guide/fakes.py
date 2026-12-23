@@ -6,6 +6,7 @@ import json
 import os
 import pty
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,11 +16,14 @@ import time
 from pathlib import Path
 
 import pytest
+import uvicorn
 
 from eyeball.guide.person import Person
 from eyeball.guide.state import Setup
+from eyeball.machine import Machine
+from eyeball.manager_app import create_manager_app
 from eyeball.repobook import RepoBook
-from manager_fakes import FakeRunner
+from manager_fakes import FakeRunner, Server
 
 
 class Commands:
@@ -204,3 +208,52 @@ def program(path: Path, body: str = "exit 0") -> Path:
 def setup_with(talk: Talk, runner=None, **settings) -> Setup:
     """What a step gets, with this talk's person."""
     return Setup(talk.person, runner or FakeRunner(), RepoBook(), **settings)
+
+
+class ServingRunner(FakeRunner):
+    """What it starts is a real process that the registry lists."""
+
+    def __init__(self):
+        super().__init__()
+        self.does_not_serve = False
+        self.all = []
+
+    def start(self, slug):
+        super().start(slug)
+        if not self.does_not_serve:
+            [repo] = [r for r in RepoBook().read().repos if r.slug == slug]
+            server = Server(Path(repo.path), slug=slug)
+            self.all.append(server)
+            self.runs(slug, server)
+
+
+class Running:
+    """The manager's app on a free port of loopback."""
+
+    def __init__(self):
+        self.runner = ServingRunner()
+        self.book = RepoBook()
+        self.app = create_manager_app(
+            Machine(), self.book, self.runner, keyring=None, gate=None, lock=None,
+            bind_host="127.0.0.1", allowed_hosts=[], on_restart=lambda: None,
+            address=lambda: None)
+        self._socket = socket.create_server(("127.0.0.1", 0))
+        self.port = self._socket.getsockname()[1]
+        self._server = uvicorn.Server(uvicorn.Config(self.app, log_level="critical"))
+        self._thread = threading.Thread(
+            target=self._server.run, kwargs={"sockets": [self._socket]}, daemon=True)
+        self._thread.start()
+        deadline = time.monotonic() + 10
+        while not self._server.started:
+            assert time.monotonic() < deadline, "the manager did not start"
+            time.sleep(0.01)
+
+    def close(self):
+        self._server.should_exit = True
+        self._thread.join(10)
+        for server in self.runner.all:
+            server.close()
+
+    @property
+    def page(self):
+        return f"http://127.0.0.1:{self.port}"

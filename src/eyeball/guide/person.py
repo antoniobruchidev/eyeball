@@ -310,6 +310,11 @@ def find_program(name: str) -> str | None:
     return shutil.which(name, path=str(Path.home() / ".local" / "bin")) or shutil.which(name)
 
 
+def has_screen() -> bool:
+    """Whether a browser can open here, where setup runs."""
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def _prompt(question: str, suggestion: str) -> str:
     return f"{question} [{suggestion}] " if suggestion else f"{question} "
 

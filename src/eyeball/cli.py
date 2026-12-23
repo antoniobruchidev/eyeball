@@ -115,8 +115,9 @@ worked, or to this computer only, and says so on the page."""
 
 _SETUP_DESCRIPTION = """\
 Set up Eyeball on this computer, one question at a time: Claude Code, the
-repo manager, then a first project. Pressing Enter is always the safe answer.
-Safe to run again: it leaves what is set up and asks about what is not."""
+repo manager, a first project, then your phone. Pressing Enter is always the
+safe answer. Safe to run again: it leaves what is set up and asks about what
+is not."""
 
 
 # What a remote device needs the terminal password for (see access.py).
@@ -1814,15 +1815,12 @@ def cmd_terminal_password(args: argparse.Namespace) -> int:
         else:
             print("no terminal password was set")
         return 0
-    first = getpass.getpass("New terminal password: ")
-    if len(first) < termlock.MIN_LENGTH:
-        print(f"error: the password must be at least {termlock.MIN_LENGTH} characters",
-              file=sys.stderr)
+    try:
+        pw.set_typed(getpass.getpass("New terminal password: "),
+                     lambda: getpass.getpass("Repeat it: "))
+    except termlock.NotAccepted as why:
+        print(f"error: {why}", file=sys.stderr)
         return 1
-    if getpass.getpass("Repeat it: ") != first:
-        print("error: the two passwords differ; nothing changed", file=sys.stderr)
-        return 1
-    pw.set(first)
     print("terminal password set")
     return 0
 

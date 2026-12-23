@@ -49,6 +49,10 @@ def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     )
 
 
+class NotAccepted(Exception):
+    """A new password that was not saved. str() says why, never what it was."""
+
+
 class PasswordFile:
     """One line: `scrypt$<n>$<r>$<p>$<salt-hex>$<hash-hex>`."""
 
@@ -68,6 +72,15 @@ class PasswordFile:
     def stamp(self) -> str | None:
         """The stored hash line; differs after every `set` (fresh salt)."""
         return self._read()
+
+    def set_typed(self, first: str, repeat: Callable[[], str]) -> None:
+        """Saves what a person typed, once they typed the same again; `repeat`
+        asks for that. NotAccepted if it is too short or differs."""
+        if len(first) < MIN_LENGTH:
+            raise NotAccepted(f"the password must be at least {MIN_LENGTH} characters")
+        if repeat() != first:
+            raise NotAccepted("the two passwords differ; nothing changed")
+        self.set(first)
 
     def set(self, password: str) -> None:
         if len(password) < MIN_LENGTH:
