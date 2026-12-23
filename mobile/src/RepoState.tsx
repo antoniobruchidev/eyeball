@@ -54,6 +54,17 @@ export function PowerButtons({ computer, row }: { computer: ComputerView; row: R
   );
 }
 
+/** For a repo that went on running through an update: what it lacks, and the way to it. */
+export function BeforeUpdate({ computer, row }: { computer: ComputerView; row: RepoRow }) {
+  const colors = useColors();
+  return (
+    <Card>
+      <Text style={[styles.text, { color: colors.text }]}>This repo still runs the Eyeball from before the update. Restart it for the chat and its buzzes.</Text>
+      <PowerButtons computer={computer} row={row} />
+    </Card>
+  );
+}
+
 /** In place of any page of a repo that is not contacted now: why, how it ended, and Start. */
 export function RepoOff({ repo: { name, computer, row } }: { repo: OpenRepo }) {
   const colors = useColors();

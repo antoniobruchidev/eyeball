@@ -4,11 +4,13 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { describeError, type InboxItem } from './api';
 import { voiceOffReason } from './claudeButton';
 import { ClaudeVoiceCard } from './ClaudeVoiceCard';
+import { runsOld } from './computers';
 import { InboxItemCard } from './InboxItemCard';
 import { itemRoute, sortInbox } from './inbox';
 import { Button, Heading } from './parts';
 import { PlayerPanel, useStayAwake } from './PlayerPanel';
 import type { OpenRepo } from './RepoScreen';
+import { BeforeUpdate } from './RepoState';
 import { stateLine } from './repoStatus';
 import { repoHref } from './serverRoutes';
 import { useServers } from './ServersContext';
@@ -24,7 +26,7 @@ export function ClaudeBeforeChat({ repo }: { repo: OpenRepo }) {
   const colors = useColors();
   const router = useRouter();
   const { dismiss } = useServers();
-  const { key, status } = repo;
+  const { key, status, computer, row } = repo;
   useWatch(key);
   const flags = useTerminalFlags(repo);
   const { voice, sheet, locked, unlock } = useClaudeVoice(repo);
@@ -59,6 +61,7 @@ export function ClaudeBeforeChat({ repo }: { repo: OpenRepo }) {
     <View style={styles.fill}>
       <ScrollView contentContainerStyle={styles.page}>
         {status.status !== 'ok' && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.error }]}>{stateLine(status)}</Text>}
+        {computer && row && runsOld(row) && <BeforeUpdate computer={computer} row={row} />}
         {questions.map(card)}
         {flags && !flags.terminal ? (
           <Text style={[styles.text, { color: colors.muted }]}>The terminal is off here. On the computer, start this repo with --terminal to talk to Claude.</Text>

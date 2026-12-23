@@ -100,6 +100,9 @@ Checks and Room. A repo that isn't running shows why, and Start. A failed one sh
 Stop and Restart first say what ends: the open terminals, and Claude in them. Start, stop and restart need the
 terminal password, by the app's existing unlock. Without a password on the computer the app says how to set one.
 
+A repo that the manager lists as `outdated` says at the top of its page, and of its old replies page: "This repo still
+runs the Eyeball from before the update. Restart it for the chat and its buzzes.", with Restart below.
+
 On tablets the list stays on the left and the page is on the right. Words and look follow the approved draft:
 "repo" and "computer", never "server".
 

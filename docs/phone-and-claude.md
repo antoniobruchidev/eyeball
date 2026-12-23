@@ -47,8 +47,9 @@ the steps below.
 
 Do this once after an update to a version with the chat:
 
-1. Restart every repo, on [the repo manager's page](manager.md#after-an-upgrade).
-   This ends the terminals open in them.
+1. Restart every repo, on [the repo manager's page](manager.md#after-an-upgrade)
+   or in the app, which says so on the page of a repo that still needs it. This
+   ends the terminals open in them.
 2. In each repo you had set up before, click **Update for the phone chat** in its
    row. Without the repo manager, run `eyeball init` in the repo. Both add to
    `.claude/settings.json` what Claude Code needs to report to Eyeball.

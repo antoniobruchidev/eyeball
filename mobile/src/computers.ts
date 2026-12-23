@@ -117,6 +117,8 @@ const isRunning = (r: { state?: RepoState }) => r.state === 'running' || r.state
 
 /** Running, and with an eyeball that knows the computer's devices. */
 const runsCurrent = (r: RepoRow) => isRunning(r) && !r.outdated;
+/** Running, with the eyeball from before the computer's update. */
+export const runsOld = (r: RepoRow) => isRunning(r) && r.outdated;
 
 /** How to reach a repo of a computer: the list says where, the computer says with what. Null when it has no address. */
 export function repoConnection(c: Computer, r: RepoRow): Connection | null {
@@ -402,7 +404,7 @@ export function secretsToSend(
 ): { secrets: string[]; shown: OldSecret[]; done: OldSecret[] } | null {
   const mine = c.old.filter((o) => sameHost(o.host, c.conn.host));
   const some = (o: OldSecret, is: (r: RepoRow) => boolean) => c.repos.some((r) => r.server_id === o.serverId && is(r));
-  const held = new Set(mine.filter((o) => some(o, (r) => isRunning(r) && r.outdated)).map((o) => o.secret));
+  const held = new Set(mine.filter((o) => some(o, runsOld)).map((o) => o.secret));
   const shown = mine.filter((o) => !held.has(o.secret));
   const done = shown.filter((o) => some(o, runsCurrent));
   if (shown.every((o) => sent.has(oldKey(o)) && (sent.get(oldKey(o)) || !done.includes(o)))) return null;

@@ -1,9 +1,10 @@
 import { router } from 'expo-router';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { askPerson } from '@/askPerson';
+import { runsOld } from '@/computers';
 import { asking, askText, ofRepo } from '@/devices';
 import { Button, Heading, Row } from '@/parts';
-import { PowerButtons } from '@/RepoState';
+import { BeforeUpdate, PowerButtons } from '@/RepoState';
 import { removeRepoText } from '@/repoPower';
 import { claudeLine, messages, stateLine } from '@/repoStatus';
 import { repoScreen, type OpenRepo } from '@/RepoScreen';
@@ -22,6 +23,7 @@ function RepoHome({ repo }: { repo: OpenRepo }) {
   const may = (page: RepoPage) => mayOpen(role, page);
   const waiting = may('device') ? ofRepo(asking(devices[key] ?? []), computer !== null) : [];
   const claude = claudeLine(status) ?? (status.sessions ? 'Not running' : 'Replies, questions and your voice');
+  const old = computer !== null && row !== null && role === 'owner' && runsOld(row);
   const edit = `/connect?mode=edit&key=${encodeURIComponent(key)}`;
 
   const onRemove = async () => {
@@ -34,6 +36,7 @@ function RepoHome({ repo }: { repo: OpenRepo }) {
       {status.status === 'rejected' && (computer
         ? <Button title={`Connect ${computer.name} again`} onPress={() => router.push(computerHref(computer.id) as never)} />
         : <Button title="Enter its new token" onPress={() => router.push(`${edit}&reason=rejected` as never)} />)}
+      {old && <BeforeUpdate computer={computer} row={row} />}
       {waiting.map((d) => <Row key={d.id} title={askText(d).title} detail={askText(d).detail} onPress={go('device')} />)}
       {may('claude') && <Row title="Claude" detail={claude} count={status.items.length} onPress={go('claude')} />}
       <Row title="Checks" detail={status.pending > 0 ? `${status.pending} to check` : 'Nothing to check'} count={status.pending} onPress={go('checks')} />
@@ -49,7 +52,8 @@ function RepoHome({ repo }: { repo: OpenRepo }) {
       <Heading>This repo</Heading>
       {computer ? (
         <>
-          {row && role === 'owner' && <PowerButtons computer={computer} row={row} />}
+          {/* Not twice on one page. */}
+          {row && role === 'owner' && !old && <PowerButtons computer={computer} row={row} />}
           <Row title={computer.name} detail="Its computer" onPress={() => router.push(computerHref(computer.id) as never)} />
         </>
       ) : (

@@ -25,6 +25,7 @@ own store version numbers; each release says which app versions it pairs with.
   computer and keep their settings.
 - The phone app starts, stops and restarts the repos of a paired computer. It
   first says what ends, and shows the end of the log when a repo could not start.
+  It also says when a repo still runs the Eyeball from before an update.
 - The phone app keeps a half-written note or message while its repo stops or
   restarts, and asks before it throws away a recording you have not sent.
 - In the phone app you talk to Claude as in a chat: its replies and your messages
