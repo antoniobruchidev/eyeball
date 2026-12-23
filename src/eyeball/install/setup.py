@@ -254,9 +254,9 @@ def _install_handoff_hooks(root: Path, actions: list[str]) -> None:
 
 
 def run_init(root: Path) -> list[str]:
+    """Set up the repo at `root`, or complete it; what was done, to be shown."""
     root = Path(root)
     actions: list[str] = []
-    _install_state(root, actions)
     _install_skill(root, actions)
     _install_mcp(root, actions)
     _install_hook(root, actions)
@@ -264,4 +264,8 @@ def run_init(root: Path) -> list[str]:
     _install_notify_hook(root, actions)
     _install_handoff_hooks(root, actions)
     _install_gitignore(root, actions)
-    return actions
+    # Last, because .eyeball/ is what makes a repo count as set up: one where
+    # a step above failed must not.
+    state: list[str] = []
+    _install_state(root, state)
+    return state + actions

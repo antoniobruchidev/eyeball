@@ -14,6 +14,7 @@ from eyeball import config, hostservers, repobook
 from eyeball.guide import project
 from eyeball.guide.managerapi import ManagerApi
 from eyeball.guide.person import GaveUp
+from eyeball.install.setup import run_init
 from eyeball.machine import Machine
 from eyeball.manager_app import create_manager_app
 from eyeball.repobook import RepoBook
@@ -158,7 +159,7 @@ def test_a_folder_without_git_is_said_before_the_yes(tmp_path, m, folder):
     (folder / ".git").rmdir()
     talk = Talk(tmp_path, str(folder), "")
     gives_up(m, talk)
-    assert "no git repository" in talk.shown
+    assert "no git repository" in talk.shown and "Eyeball works without one" in talk.shown
 
 
 def test_warnings_are_said_once(tmp_path, m, folder):
@@ -268,6 +269,7 @@ def test_a_folder_that_is_gone_is_no_problem(tmp_path, m, monkeypatch):
 
 def test_with_a_repo_in_the_list_nothing_is_asked(tmp_path, m, folder):
     set_up(folder)
+    run_init(folder)
     m.book.add(folder)
     m.runner.start("my-app")
     m.runner.calls.clear()
@@ -284,8 +286,40 @@ def test_a_project_left_half_done_is_said_on_the_next_run(tmp_path, m, folder):
     s = go(m, talk)
     assert "?" not in talk.shown and s.works == []
     [(what, how)] = s.skipped
-    assert "running" in what and m.page in how
+    assert what == "Setting up my-app" and m.page in how and "to set it up and start it" in how
     assert sorted(p.name for p in folder.iterdir()) == [".git"]
+
+
+def test_those_that_run_and_those_that_failed_are_both_named(tmp_path, m, folder):
+    for name in ("my-app", "broken", "new", "resting"):
+        other = Path.home() / name
+        other.mkdir(exist_ok=True)
+        if name != "new":
+            set_up(other)
+            run_init(other)
+        m.book.add(other)
+    m.runner.start("my-app")
+    m.runner.states["broken"] = "failed"
+    s = go(m, Talk(tmp_path))
+    assert s.works == ["Running projects: my-app"]
+    assert [what for what, _ in s.skipped] == ["Starting broken, which failed", "Setting up new"]
+    assert all(m.page in how for _, how in s.skipped)
+
+
+def test_a_listed_project_that_claude_code_cannot_use_is_told(tmp_path, m, folder):
+    set_up(folder)
+    m.book.add(folder)
+    m.runner.start("my-app")
+    for content in (None, "{}", '{"mcpServers": []}', "[]"):
+        if content is not None:
+            (folder / ".mcp.json").write_text(content)
+        [(what, how)] = go(m, Talk(tmp_path)).skipped
+        assert ".mcp.json of my-app" in what and how == f"run eyeball init in {folder}"
+    (folder / ".mcp.json").write_bytes(b"\xe9")
+    assert "repair" in go(m, Talk(tmp_path)).skipped[0][1]
+    (folder / ".mcp.json").unlink()
+    run_init(folder)
+    assert go(m, Talk(tmp_path)).skipped == []
 
 
 def test_an_upgrade_asks_nothing(tmp_path, m):
@@ -327,6 +361,17 @@ def test_one_that_runs_outside_the_manager_is_not_added(tmp_path, m, folder):
     assert m.book.read().repos == ()  # listed, its own service could not be moved here
 
 
+def test_one_that_the_manager_itself_started_is_not_refused(tmp_path, m, folder):
+    """It can run and not be in the list, such as after the list was lost."""
+    set_up(folder)
+    server = Server(folder, slug="my-app")
+    m.runner.all.append(server)
+    m.runner.runs("my-app", server)
+    s = go(m, Talk(tmp_path, str(folder), "y"))
+    assert any("my-app" in line for line in s.works) and m.book.read().repos[0].at_boot
+    assert s.started_here == set()  # it may have open terminals from before
+
+
 # -- what can go wrong -------------------------------------------------------------
 
 
@@ -342,15 +387,37 @@ def test_a_file_that_setup_had_to_leave_alone_is_told(tmp_path, m, folder):
     assert all("eyeball init" in how for _, how in s.skipped)
     assert talk.shown.count("settings.json was left") == 1 and "not valid JSON" in talk.shown
 
+    again = go(m, Talk(tmp_path))
+    assert any("my-app" in line for line in again.works)
+    [(what, how)] = again.skipped
+    assert ".mcp.json of my-app" in what and "repair" in how and f"eyeball init in {folder}" in how
+
+
+def _boot_is_left(m, s, why):
+    """They agreed to it, so they are told that it is still to be done."""
+    assert not any(call[0] == "set_boot" for call in m.runner.calls)
+    assert "start with the computer" in why
+    [how] = [how for what, how in s.skipped if what == "Starting my-app with the computer"]
+    assert m.page in how and "at boot" in how
+
 
 def test_setup_that_fails_leaves_the_project_in_the_list(tmp_path, m, folder):
     (folder / ".claude").write_text("a file in the way")
     s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
     assert "could not be set up" in why and "cannot set up" in why
     assert len(m.book.read().repos) == 1 and m.runner.calls == []
-    [(what, how)] = s.skipped
-    assert "my-app" in what and "eyeball init" in how and m.page in how
+    what, how = s.skipped[0]
+    assert what == "Setting up my-app" and "to set it up and start it" in how and m.page in how
     assert s.started_here == set() and s.works == []
+    _boot_is_left(m, s, why)
+
+    again = go(m, Talk(tmp_path))
+    assert again.works == [] and again.skipped == [(what, how)]
+    (folder / ".claude").unlink()  # the page offers Set up, which finishes it
+    [row] = s.api.call("GET", "/api/repos")["repos"]
+    assert row["state"] == "not_set_up"
+    s.api.call("POST", "/api/repos/my-app/setup")
+    assert (folder / ".mcp.json").exists()
 
 
 def test_a_refused_start_is_passed_on(tmp_path, m, folder):
@@ -358,8 +425,9 @@ def test_a_refused_start_is_passed_on(tmp_path, m, folder):
     s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
     assert "Failed to connect to bus" in why and "manager's list" in why
     assert len(m.book.read().repos) == 1
-    [(what, how)] = s.skipped
+    what, how = s.skipped[0]
     assert "my-app" in what and m.page in how
+    _boot_is_left(m, s, why)
 
 
 def test_one_that_does_not_come_up_shows_its_log(tmp_path, m, folder, monkeypatch):
@@ -377,8 +445,29 @@ def test_one_that_does_not_come_up_shows_its_log(tmp_path, m, folder, monkeypatc
     s, why = gives_up(m, talk)
     assert "did not start" in why and "the port is taken" in why and "abcd" not in why
     assert len(m.book.read().repos) == 1 and s.started_here == set() and s.works == []
-    assert ("set_boot", "my-app", True) not in m.runner.calls
-    assert len(s.skipped) == 1 and m.page in s.skipped[0][1]
+    assert len(s.skipped) == 2 and m.page in s.skipped[0][1]
+    _boot_is_left(m, s, why)
+
+
+def test_without_a_service_manager_a_failed_start_is_final(tmp_path, m, folder, monkeypatch):
+    monkeypatch.setattr(project, "_START_SECONDS", 60.0)
+    m.runner.boot_supported = False
+    m.runner.start = lambda slug: m.runner.states.update({slug: "failed"})
+    started = time.monotonic()
+    s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
+    assert time.monotonic() - started < 30
+    assert "did not start" in why and "computer" not in why and len(s.skipped) == 1
+
+
+def test_with_one_a_failed_start_may_still_come_up(tmp_path, m, folder):
+    start = m.runner.start
+
+    def second_try(slug):
+        m.runner.states[slug] = "failed"
+        threading.Timer(1.0, start, [slug]).start()
+
+    m.runner.start = second_try
+    assert go(m, Talk(tmp_path, str(folder), "y")).started_here == {"my-app"}
 
 
 def test_one_that_is_slow_is_not_called_failed(tmp_path, m, folder, monkeypatch):
@@ -386,6 +475,8 @@ def test_one_that_is_slow_is_not_called_failed(tmp_path, m, folder, monkeypatch)
     m.runner.does_not_serve = True
     s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
     assert "did not start" not in why and "still" in why and s.works == []
+    assert m.runner.calls[-1] == ("set_boot", "my-app", True) and m.book.read().repos[0].at_boot
+    assert "computer" not in why and len(s.skipped) == 1
 
 
 def test_a_manager_that_refuses_the_folder(tmp_path, folder):

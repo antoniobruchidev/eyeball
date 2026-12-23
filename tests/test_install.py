@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from eyeball import config
 from eyeball.install import setup
 
@@ -323,3 +325,14 @@ def test_init_handoffs_hook_is_idempotent(tmp_path):
     setup.run_init(tmp_path)
     setup.run_init(tmp_path)
     assert all(len(v) == 1 for v in _handoff_entries(tmp_path).values())
+
+
+def test_a_failed_init_does_not_count_as_set_up(tmp_path):
+    (tmp_path / ".claude").write_text("a file in the way")
+    with pytest.raises(OSError):
+        setup.run_init(tmp_path)
+    assert not (tmp_path / ".eyeball").exists()
+    (tmp_path / ".claude").unlink()
+    actions = setup.run_init(tmp_path)
+    assert actions[0] == "created .eyeball/db.sqlite"  # it tells them in the old order
+    assert actions[-1] == "gitignored .eyeball/"

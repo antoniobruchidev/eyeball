@@ -306,7 +306,8 @@ class RepoBook:
                 raise ValidationError(f"you cannot write to {resolved}")
             warnings = []
             if not (resolved / ".git").exists():
-                warnings.append("There is no git repository in this folder.")
+                warnings.append(
+                    "There is no git repository in this folder. Eyeball works without one.")
             outer = config.find_dir(resolved.parent)
             if outer is not None:
                 warnings.append(

@@ -488,7 +488,8 @@ def test_adding_a_folder(m):
     r = m.local.post("/api/repos", json={"path": "~/New Thing"})
     assert r.status_code == 201
     assert r.json() == {
-        "slug": "new-thing", "warnings": ["There is no git repository in this folder."],
+        "slug": "new-thing", "warnings": ["There is no git repository in this folder. "
+            "Eyeball works without one."],
         "ports_changed": None}
     assert not (m.home / "New Thing/.eyeball").exists()
     assert m.state("new-thing") == "not_set_up"

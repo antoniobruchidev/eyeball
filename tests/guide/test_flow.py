@@ -157,9 +157,11 @@ chmod +x "$HOME/.local/bin/claude\""""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv(manager._PORT_VARIABLE, str(free_port()))
     yield home
-    DetachedRunner().stop("my-app")
-    process = DetachedManager()
-    process.stop(process.NAME)
+    try:
+        DetachedRunner().stop("my-app")
+    finally:
+        process = DetachedManager()
+        process.stop(process.NAME)
     assert hostservers.manager() is None and hostservers.live() == []
 
 
