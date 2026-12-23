@@ -831,6 +831,46 @@ def test_install_refuses_beside_a_manager_run_by_hand_or_a_taken_port(monkeypatc
     assert not _unit_file().exists()
 
 
+def test_bringing_it_up_tells_what_is_missing_and_prints_nothing(monkeypatch, capsys):
+    run = _systemd(monkeypatch, show_user=(0, "Linger=no\n", ""), enable_linger=(1, "", "no"))
+    found = manager.bring_up(run)
+    assert found.port == manager._port() and UNIT in found.log
+    assert found.boot_command == 'loginctl enable-linger "$USER"'
+    assert run.said("enable", UNIT) and run.said("start", UNIT)
+    assert capsys.readouterr() == ("", "")
+
+
+def test_bringing_it_up_keeps_a_saved_path(monkeypatch):
+    run = _systemd(monkeypatch)
+    monkeypatch.setenv("PATH", "/one")
+    manager.bring_up(run)
+    monkeypatch.setenv("PATH", "/two")
+    manager.bring_up(run)
+    assert runner.read_service_env()["PATH"] == "/one"
+
+
+def test_why_it_was_not_brought_up_is_told_and_not_printed(monkeypatch, capsys):
+    run = _systemd(monkeypatch)
+    with _running(port=7399), pytest.raises(manager.Refused, match="by hand.* 7399"):
+        manager.bring_up(run)
+    with (socket.create_server(("127.0.0.1", manager._port())),
+          pytest.raises(manager.Refused, match="in use by another program")):
+        manager.bring_up(run)
+    run.answers["start"] = (1, "", "no such\nthing")
+    with pytest.raises(manager.Refused, match="no such thing"):
+        manager.bring_up(run)
+    release = adoption.claim()
+    try:
+        with pytest.raises(manager.Refused, match="being moved"):
+            manager.bring_up(run)
+    finally:
+        release()
+    RepoBook().path.write_text("{")
+    with pytest.raises(manager.Refused, match="manager.json"):
+        manager.bring_up(run)
+    assert capsys.readouterr() == ("", "")
+
+
 def test_uninstall_leaves_repos_and_state(monkeypatch, tmp_path, capsys):
     run = _systemd(monkeypatch)
     folder = tmp_path / "my-app"

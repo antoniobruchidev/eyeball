@@ -1,5 +1,6 @@
 import json
 import os
+import pwd
 import shlex
 import signal
 import stat
@@ -357,6 +358,31 @@ def test_boot_without_linger_returns_the_command(tmp_path, refusal):
     repos, run = systemd(tmp_path, show_user=(0, "Linger=no\n", ""), enable_linger=refusal)
     assert repos.set_boot("my-app", True) == 'loginctl enable-linger "$USER"'
     assert run.said("enable", UNIT)
+
+
+def test_no_boot_problem_when_services_start_before_a_login(tmp_path):
+    repos, run = systemd(tmp_path, show_user=(0, "Linger=yes\n", ""))
+    assert repos.boot_problem() is None
+    assert not run.said("enable-linger")
+
+
+@pytest.mark.parametrize("shown", [(0, "Linger=no\n", ""), (1, "", "no such user")])
+def test_a_boot_problem_names_the_command_and_changes_nothing(tmp_path, monkeypatch, shown):
+    account = pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setenv("USER", "somebody-else")
+    repos, run = systemd(tmp_path, show_user=shown)
+    why, command = repos.boot_problem()
+    assert "logs in" in why and command == ["loginctl", "enable-linger", account]
+    assert not run.said("enable-linger")
+
+
+def test_a_boot_problem_of_an_account_without_a_name(tmp_path, monkeypatch):
+    def nobody(uid):
+        raise KeyError(uid)
+
+    monkeypatch.setattr(pwd, "getpwuid", nobody)
+    repos, _ = systemd(tmp_path, show_user=(0, "Linger=no\n", ""))
+    assert repos.boot_problem()[1][-1] == str(os.getuid())
 
 
 def test_boot_off_never_changes_linger(tmp_path):
@@ -827,6 +853,8 @@ def test_detached_has_no_boot(detached):
     for on in (True, False):
         with pytest.raises(RunnerError):
             repos.set_boot("my-app", on)
+    why, command = repos.boot_problem()
+    assert why and command is None
 
 
 def test_detached_start_failure_is_said_plainly(tmp_path):

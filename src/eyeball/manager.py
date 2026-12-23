@@ -14,8 +14,9 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 
 import uvicorn
 
@@ -53,8 +54,8 @@ def _fail(why: object) -> int:
     return 1
 
 
-def _taken(port: int) -> int:
-    return _fail(
+def _taken(port: int) -> str:
+    return (
         f"port {port} is in use by another program; the repo manager needs that port, "
         "so stop the other program first"
     )
@@ -224,7 +225,7 @@ def run() -> int:
             if getattr(exc, "errno", None) == errno.EADDRINUSE:
                 # Perhaps by a manager started just before, not on record yet.
                 _wait_for_manager(_RACE_WAIT)
-                return _already_running() or _taken(port)
+                return _already_running() or _fail(_taken(port))
             why = getattr(exc, "strerror", None) or exc
             if chosen == LOOPBACK:
                 return _fail(f"cannot listen on port {port} of this computer: {why}")
@@ -408,16 +409,41 @@ def _announce(
 # -- install, uninstall, reset-network -------------------------------------
 
 
-def _not_while_moving(command: Callable[[], int]) -> int:
-    """Run `command`, and have no service moved until it is done; a move must
-    not be cut short, so the command is refused while there is one."""
+class Refused(Exception):
+    """Why the manager was not installed, for its owner."""
+
+
+@dataclass(frozen=True)
+class Installed:
+    """The installed manager. It was started, but may not answer yet."""
+
+    port: int
+    log: str  # the command that shows its log
+    boot_command: str | None  # what its owner must run for it to start before a login
+    as_service: bool  # else a detached process, which nothing starts again
+    settings: MachineSettings
+
+
+@contextmanager
+def _no_move() -> Iterator[None]:
+    """No service is moved during the block; a move must not be cut short, so
+    Refused while there is one."""
     release = adoption.claim()
     if release is None:
-        return _fail("a service is being moved to the repo manager; try again in a few minutes")
+        raise Refused(
+            "a service is being moved to the repo manager; try again in a few minutes")
     try:
-        return command()
+        yield
     finally:
         release()
+
+
+def _not_while_moving(command: Callable[[], int]) -> int:
+    try:
+        with _no_move():
+            return command()
+    except Refused as exc:
+        return _fail(exc)
 
 
 def install(run=subprocess.run) -> int:
@@ -426,59 +452,66 @@ def install(run=subprocess.run) -> int:
     return _not_while_moving(lambda: _install(run))
 
 
-def _install(run) -> int:
-    port = _port()
+def bring_up(run=subprocess.run) -> Installed:
+    """`install` for a caller that talks to the owner itself: prints nothing,
+    raises Refused with the reason, and never replaces a saved PATH, which may
+    have been edited in Settings."""
     try:
-        settings = RepoBook().read().settings
-        if isinstance(runner_mod.detect(run), SystemdRunner):
-            return _install_unit(SystemdManager(run=run), settings, port)
-        return _install_detached(DetachedManager(), settings, port)
+        with _no_move():
+            return _bring_up(run, replace_path=False, say=lambda _: None)
+    except (repobook.Corrupt, RunnerError, OSError) as exc:
+        raise Refused(" ".join(str(exc).splitlines())) from exc
+
+
+def _install(run) -> int:
+    try:
+        done = _bring_up(run, replace_path=True, say=print)
+        if done.as_service:
+            print("The repo manager is installed and starts with this machine.")
+            if done.boot_command is not None:
+                print("To have it start before anybody logs in, run this once:")
+                print(f"  {done.boot_command}")
+            _wait_for_manager(_START_WAIT)
+        else:
+            print("The repo manager is running. This system has no user systemd, so it will not "
+                  "start at boot:")
+            print("run `eyeball manager install` again after a restart of the machine.")
+        _say_where(done.settings, done.port, done.log)
+        return 0
     except (repobook.Corrupt, RunnerError, OSError) as exc:
         return _fail(exc)
 
 
-def _install_unit(unit: SystemdManager, settings: MachineSettings, port: int) -> int:
-    repeated, pid = unit.installed(), unit.pid()
-    refused = _in_the_way(pid, port)
-    if refused:
-        return refused
-    _save_path(repeated)
-    changed = unit.install()
-    command = unit.start(again=changed and pid is not None)
-    print("The repo manager is installed and starts with this machine.")
-    if command is not None:
-        print("To have it start before anybody logs in, run this once:")
-        print(f"  {command}")
-    _wait_for_manager(_START_WAIT)
-    _say_where(settings, port, f"journalctl --user -u {MANAGER_UNIT}")
-    return 0
-
-
-def _install_detached(process: DetachedManager, settings: MachineSettings, port: int) -> int:
+def _bring_up(run, replace_path: bool, say: Callable[[str], None]) -> Installed:
+    port = _port()
+    settings = RepoBook().read().settings
+    if isinstance(runner_mod.detect(run), SystemdRunner):
+        unit = SystemdManager(run=run)
+        repeated, pid = unit.installed(), unit.pid()
+        _check_nothing_in_the_way(pid, port)
+        _save_path(repeated and replace_path, say)
+        changed = unit.install()
+        command = unit.start(again=changed and pid is not None)
+        return Installed(port, f"journalctl --user -u {MANAGER_UNIT}", command, True, settings)
+    process = DetachedManager()
     pid = process.pid(process.NAME)
-    refused = _in_the_way(pid, port)
-    if refused:
-        return refused
-    _save_path(repeated=pid is not None)
+    _check_nothing_in_the_way(pid, port)
+    _save_path(pid is not None and replace_path, say)
     process.start(process.NAME)
     _wait_for_manager(_START_WAIT, lambda: process.pid(process.NAME) is not None)
     if process.pid(process.NAME) is None:
-        return _fail(f"the repo manager did not start; see {process.log_path()}")
-    print("The repo manager is running. This system has no user systemd, so it will not "
-          "start at boot:")
-    print("run `eyeball manager install` again after a restart of the machine.")
-    _say_where(settings, port, f"less {process.log_path()}")
-    return 0
+        raise Refused(f"the repo manager did not start; see {process.log_path()}")
+    return Installed(port, f"less {process.log_path()}", None, False, settings)
 
 
-def _in_the_way(own_pid: int | None, port: int) -> int:
-    """Refuse, with the exit code, when something other than the installed
-    manager would keep it from starting; else 0."""
+def _check_nothing_in_the_way(own_pid: int | None, port: int) -> None:
+    """Refused when something other than the installed manager would keep it
+    from starting."""
     running = hostservers.manager()
     if running is not None:
         if running.pid == own_pid:
-            return 0
-        return _fail(
+            return
+        raise Refused(
             f"a repo manager started by hand is running on port {running.port}; "
             "stop it, then install"
         )
@@ -487,25 +520,24 @@ def _in_the_way(own_pid: int | None, port: int) -> int:
             network.listening_socket(_HERE, port).close()
         except OSError as exc:
             if exc.errno == errno.EADDRINUSE:
-                return _taken(port)
+                raise Refused(_taken(port)) from None
             raise
-    return 0
 
 
-def _save_path(repeated: bool) -> None:
-    """Give the servers this terminal's PATH. One saved already, which may
-    have been edited in Settings, is replaced only by a repeated install."""
+def _save_path(replace_saved: bool, say: Callable[[str], None]) -> None:
+    """Give the servers this terminal's PATH. One saved already may have been
+    edited in Settings, so only a repeated install replaces it."""
     path = os.environ.get("PATH")
     before = runner_mod.read_service_env().get("PATH")
-    if not path or path == before or (before and not repeated):
+    if not path or path == before or (before and not replace_saved):
         return
     runner_mod.write_service_env(path)
     if before:
-        print("Replaced the PATH your repos start with, and any change made to it in "
-              "Settings, with this terminal's.")
+        say("Replaced the PATH your repos start with, and any change made to it in "
+            "Settings, with this terminal's.")
     else:
-        print("Saved this terminal's PATH, for your repos to find programs such as "
-              "node, docker and claude.")
+        say("Saved this terminal's PATH, for your repos to find programs such as "
+            "node, docker and claude.")
 
 
 def _wait_for_manager(seconds: float, alive=lambda: True) -> None:

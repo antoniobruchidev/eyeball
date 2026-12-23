@@ -1,0 +1,95 @@
+"""The repo manager: installed, answering, and started with the computer."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+
+from .. import adoption, cli, hostservers, manager
+from ..runner import RunnerError, read_service_env, write_service_env
+from .managerapi import ManagerApi
+from .person import GaveUp, Stop
+from .state import ADD_LATER, GO_ON, Setup
+
+_ANSWER_SECONDS = 60.0
+_AT_BOOT = "Starting with the computer, before anybody logs in"
+
+
+def run(s: Setup) -> None:
+    s.person.say("Starting the repo manager, the page where you add, start and open your "
+                 "projects.")
+    try:
+        installed = manager.bring_up()
+        _let_projects_find_claude(s)
+    except (manager.Refused, RunnerError) as why:
+        raise Stop(f"The repo manager could not be set up: {why}\n{GO_ON}") from why
+    api = ManagerApi(installed.port)
+    if api.wait_for(lambda _: True, _ANSWER_SECONDS) is None:
+        raise _no_answer(s, installed.log)
+    s.api = api
+    address = f"http://127.0.0.1:{installed.port}"
+    s.person.say(f"The repo manager answers on {address}")
+    s.works.append(f"The repo manager answers on {address}")
+    # Installing starts a manager, but leaves one that runs already as it is.
+    running = hostservers.manager()
+    if s.upgraded or (running is not None and running.version != cli.eyeball_version()):
+        s.restart_manager = True
+    _start_with_the_computer(s)
+    _name_their_own_services(s)
+
+
+def _no_answer(s: Setup, log: str) -> Stop:
+    if s.upgraded and s.previous:
+        s.person.say("To go back to the version you had before, run:")
+        s.person.show(f"    {s.previous}")  # an address in it may hold a password
+    return Stop(f"The repo manager does not answer yet. To see why, run: {log}\n{GO_ON}")
+
+
+def _let_projects_find_claude(s: Setup) -> None:
+    """A PATH saved earlier may be from before Claude Code was installed. The
+    rest of it stays: the person may have edited it in Settings."""
+    found, saved = shutil.which("claude"), read_service_env().get("PATH")
+    if found is None or not saved or shutil.which("claude", path=saved):
+        return
+    write_service_env(f"{os.path.dirname(found)}{os.pathsep}{saved}")
+    s.person.say("Your projects can now find Claude Code. Those that run already need a "
+                 "restart for that.")
+
+
+def _start_with_the_computer(s: Setup) -> None:
+    problem = s.runner.boot_problem()
+    if problem is not None:
+        why, command = problem
+        if command is None:
+            s.skipped.append((f"{_AT_BOOT}: {why}",
+                              "after each restart of the computer, run eyeball manager install"))
+            return
+        if s.upgraded or not _allow_it(s, command):
+            s.skipped.append((_AT_BOOT, ADD_LATER))
+            return
+    s.works.append("Eyeball starts with the computer, before anybody logs in")
+
+
+def _allow_it(s: Setup, command: list[str]) -> bool:
+    try:
+        s.person.sudo(
+            "This lets Eyeball start with the computer, before anybody logs in.", command)
+    except GaveUp as why:
+        s.person.say(str(why))
+        return False
+    if s.runner.boot_problem() is not None:  # its exit code alone proves little
+        s.person.say("That did not work, so Eyeball starts once you log in.")
+        return False
+    return True
+
+
+def _name_their_own_services(s: Setup) -> None:
+    try:
+        count = len(adoption.find_units(subprocess.run))
+    except RunnerError:
+        return  # the manager's page looks for them too, and says what is wrong
+    if count:
+        services, them = ("service", "it") if count == 1 else ("services", "them")
+        s.person.say(f"You already run {count} Eyeball {services} of your own. "
+                     f"The manager's page offers to move {them}.")

@@ -1,0 +1,36 @@
+"""What the steps of the guided setup share."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from ..repobook import RepoBook
+from ..runner import Runner
+from .managerapi import ManagerApi
+from .person import Person
+
+GO_ON = "To go on, run: eyeball setup"
+ADD_LATER = "to add it, run eyeball setup"
+
+
+@dataclass
+class Setup:
+    """Each step is a module with `run(s: Setup) -> None`. It raises GaveUp to
+    end only itself, after noting in `skipped` what is missing, or Stop to end
+    setup."""
+
+    person: Person
+    runner: Runner
+    book: RepoBook
+    api: ManagerApi | None = None  # from the manager's step on
+    # From the install script: it replaced an earlier version, and the command
+    # that brings that one back. An upgrade asks nothing about what was never
+    # set up.
+    upgraded: bool = False
+    previous: str | None = None
+    restart_manager: bool = False
+    restart_repos: set[str] = field(default_factory=set)
+    started_here: set[str] = field(default_factory=set)  # repos started in this run
+    works: list[str] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)  # what, how to add it
+    in_eyeball_terminal: bool = False  # restarting its repo would end setup itself

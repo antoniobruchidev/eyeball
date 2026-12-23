@@ -8,12 +8,18 @@ import pty
 import select
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from eyeball.guide.person import Person
+from eyeball.guide.state import Setup
+from eyeball.repobook import RepoBook
+from manager_fakes import FakeRunner
 
 
 class Commands:
@@ -160,3 +166,39 @@ class FakeManager:
         self._server.shutdown()
         self._thread.join()
         self._server.server_close()
+
+
+FORBIDDEN = {"systemctl", "loginctl", "journalctl", "busctl", "tailscale", "sudo", "uv",
+             "claude", "curl"}
+
+
+@pytest.fixture
+def nothing_real(monkeypatch):
+    """No real system command. A test file asks for it with `pytestmark`."""
+    real = subprocess.Popen
+
+    class Popen(real):
+        def __init__(self, args, *rest, **kwargs):
+            name = args if isinstance(args, (str, bytes)) else args[0]
+            if Path(os.fsdecode(name)).name in FORBIDDEN:
+                pytest.fail(f"a test reached the real {name}")
+            super().__init__(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    monkeypatch.delenv("EYEBALL_TERMINAL_SESSION", raising=False)
+
+
+def program(path: Path, body: str = "exit 0") -> Path:
+    """A shell script in a program's place, only ever in a temporary folder: a
+    real program may be a link, and writing would go through it."""
+    temporary = Path(tempfile.gettempdir()).resolve()
+    assert path.resolve().is_relative_to(temporary) and not path.is_symlink(), path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+def setup_with(talk: Talk, runner=None, **settings) -> Setup:
+    """What a step gets, with this talk's person."""
+    return Setup(talk.person, runner or FakeRunner(), RepoBook(), **settings)

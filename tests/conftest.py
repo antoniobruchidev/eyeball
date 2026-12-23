@@ -14,6 +14,14 @@ os.environ["PYTHONPATH"] = os.pathsep.join(
 
 
 @pytest.fixture(autouse=True)
+def _isolated_home(tmp_path_factory, monkeypatch):
+    """No test reads or writes the real home folder. Here and not beside the
+    tests that need it most: pytest skips the fixtures of a conftest.py in a
+    subfolder when that folder's files are given in between others."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_config_home(tmp_path_factory, monkeypatch):
     """No test reads or writes the real ~/.config/eyeball."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg")))

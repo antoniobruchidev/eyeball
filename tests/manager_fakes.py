@@ -47,6 +47,7 @@ class FakeRunner:
         self.pids = {}
         self.servers = {}
         self.boot_command = None
+        self.boot_missing = None  # what boot_problem answers
 
     def _did(self, name, *args):
         if name in self.broken:
@@ -80,6 +81,9 @@ class FakeRunner:
     def set_boot(self, slug, on):
         self._did("set_boot", slug, on)
         return self.boot_command
+
+    def boot_problem(self):
+        return self.boot_missing
 
     def state(self, slug):
         self._did("state", slug)

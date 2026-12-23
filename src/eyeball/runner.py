@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import shutil
 import signal
@@ -84,6 +85,11 @@ class Runner(Protocol):
     def set_boot(self, slug: str, on: bool) -> str | None:
         """Start the repo with the machine, or not; a command the user must
         run for it to work, or None."""
+
+    def boot_problem(self) -> tuple[str, list[str] | None] | None:
+        """Why what is set to start with the machine would not start before
+        anybody logs in, and the command, for an administrator, that changes
+        it, or None where nothing can. None when it does. Changes nothing."""
 
     def state(self, slug: str) -> str:
         """ "active", "starting", "stopping", "failing", "failed" or "inactive".
@@ -505,6 +511,15 @@ class SystemdRunner(_Systemd, Runner):
         self._systemctl("enable", unit)
         return None if self._linger() else _LINGER
 
+    def boot_problem(self) -> tuple[str, list[str] | None] | None:
+        if self._lingers():
+            return None
+        try:
+            account = pwd.getpwuid(os.getuid()).pw_name
+        except KeyError:  # loginctl takes the number too
+            account = str(os.getuid())
+        return "it starts only once somebody logs in", ["loginctl", "enable-linger", account]
+
     def state(self, slug: str) -> str:
         shown = self._systemctl(
             "show", "-p", "ActiveState", "-p", "SubState", "-p", "NRestarts",
@@ -784,6 +799,9 @@ class DetachedRunner(Runner):
     def set_boot(self, slug: str, on: bool) -> str | None:
         self._check(slug)
         raise RunnerError("starting with the machine needs systemd, which is not available here")
+
+    def boot_problem(self) -> tuple[str, list[str] | None] | None:
+        return "this needs systemd, which is not available here", None
 
     @_plain_errors()
     def state(self, slug: str) -> str:

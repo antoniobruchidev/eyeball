@@ -113,6 +113,11 @@ It listens on this computer only until its Settings say otherwise. If the
 saved address settings cannot be used, it goes back to the last ones that
 worked, or to this computer only, and says so on the page."""
 
+_SETUP_DESCRIPTION = """\
+Set up Eyeball on this computer, one question at a time: Claude Code, then
+the repo manager. Pressing Enter is always the safe answer. Safe to run
+again: it leaves what is set up and asks about what is not."""
+
 
 # What a remote device needs the terminal password for (see access.py).
 _PASSWORD_COVERS = (
@@ -379,6 +384,16 @@ def build_parser() -> argparse.ArgumentParser:
             "(default: run it here until Ctrl+C)"
         ),
     )
+    setup = sub.add_parser(
+        "setup",
+        help="set up Eyeball step by step; run it again to add what you skipped",
+        description=_SETUP_DESCRIPTION,
+        formatter_class=_RAW,
+    )
+    # For the install script: it has just replaced an earlier version, and this
+    # command would bring that one back.
+    setup.add_argument("--upgraded", action="store_true", help=argparse.SUPPRESS)
+    setup.add_argument("--previous", metavar="COMMAND", help=argparse.SUPPRESS)
     # The top-level help lists every command's options too, built from the
     # subparsers themselves so the overview can never drift from them.
     summaries = {a.dest: a.help for a in sub._choices_actions}
@@ -1896,6 +1911,12 @@ def cmd_manager(args: argparse.Namespace) -> int:
     return manager.run()
 
 
+def cmd_setup(args: argparse.Namespace) -> int:
+    from .guide import flow
+
+    return flow.main(args.upgraded, args.previous)
+
+
 def cmd_init(_: argparse.Namespace) -> int:
     from .install import setup
 
@@ -1929,6 +1950,7 @@ def main(argv: list[str] | None = None) -> int:
         "pair-all": cmd_pair_all,
         "voice-setup": cmd_voice_setup,
         "manager": cmd_manager,
+        "setup": cmd_setup,
     }
     handler = handlers.get(args.command)
     if handler is None:
