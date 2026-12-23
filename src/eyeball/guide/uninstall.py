@@ -63,7 +63,9 @@ class _Project:
 
 @dataclass(frozen=True)
 class _Voice:
-    program: str | None  # makes and revokes tokens; None: the token stays
+    # What makes and revokes tokens. None: the token stays, and so does the file
+    # that holds it, as it cannot be read again elsewhere.
+    program: str | None
     left: str = ""  # what the person may still have to do
 
 
@@ -306,9 +308,9 @@ class _Uninstall:
                 "Take the line .eyeball/ out of .gitignore, and delete the file, if nothing else "
                 "is in it, in these projects, which have no history:",
                 *(f"      {_where(project)}" for project in ignored)]))
-        if self.voice:
-            steps.append(("Take back Eyeball's token for transcribe, and delete "
-                          if self.voice.program else "Delete ") + str(voice_setup.saved_path()))
+        if self.voice and self.voice.program:
+            steps.append("Take back Eyeball's token for transcribe, and delete "
+                         f"{voice_setup.saved_path()}")
         if self.tool.command and not self.tool.uv_missing:
             steps.append(f"Remove the program: {' '.join(self.tool.command)}")
         self.person.say("\n".join(["This removes Eyeball from this computer:",
@@ -544,18 +546,17 @@ class _Uninstall:
                 for repo in book.repos)))
 
     def _disconnect_voice(self) -> None:
-        if self.voice is None:
-            return
+        if self.voice is None or not self.voice.program:
+            return  # that file goes with the settings, if they go
         path = voice_setup.saved_path()
-        if self.voice.program:
-            how = f"To go on without that, delete {path}"
-            listed = self.person.run([self.voice.program, "token", "list"], private=True)
-            if listed.code:
-                raise RunnerError(f"transcribe does not say which tokens it has. {how}")
-            # None is left where a run ended between this and the next line.
-            if voice_setup.APP in listed.out.split() and self.person.run(
-                    [self.voice.program, "token", "revoke", voice_setup.APP]).code:
-                raise RunnerError(f"transcribe did not take back Eyeball's token. {how}")
+        how = f"To go on without that, delete {path}"
+        listed = self.person.run([self.voice.program, "token", "list"], private=True)
+        if listed.code:
+            raise RunnerError(f"transcribe does not say which tokens it has. {how}")
+        # None is left where a run ended between this and the next line.
+        if voice_setup.APP in listed.out.split() and self.person.run(
+                [self.voice.program, "token", "revoke", voice_setup.APP]).code:
+            raise RunnerError(f"transcribe did not take back Eyeball's token. {how}")
         path.unlink(missing_ok=True)
         self.person.say("Eyeball is disconnected from transcribe.")
 
@@ -630,6 +631,9 @@ class _Uninstall:
         if not deleted and self.had_config:
             yield ("Your settings, the list of projects and the terminal password, in "
                    f"{config_dir()}")
+        if not deleted and self.voice and not self.voice.program:
+            yield (f"Eyeball's settings for transcribe, in {voice_setup.saved_path()}. After a "
+                   "new install, eyeball setup finds them")
         for folder in self.still_there:
             yield f"{plain(str(folder))}, for the reason above"
         for told, owned in self._programs():

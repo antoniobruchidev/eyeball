@@ -341,7 +341,7 @@ It lists what it will do and asks. Until your yes, nothing changes.
 - Eyeball's own entries in each project: the skill, its hooks and its entry in
   `.mcp.json`. The rest of those files stays. A file with nothing else in it
   goes.
-- Eyeball's access to transcribe
+- Eyeball's access to the transcribe on this computer
 - the program itself
 
 It moves a skill file that you changed, or that comes from another version,
@@ -355,6 +355,8 @@ named.
   history, that line goes.
 - **Your settings**, in `~/.config/eyeball/`, also the list of projects, the
   terminal password and the devices you let in
+- Eyeball's access to a transcribe on **another computer**, in the same folder.
+  To take that back, run `transcribe token revoke eyeball` on that computer.
 - logs in `~/.local/state/eyeball/`, on a system without systemd
 - Claude Code, Tailscale, transcribe and uv, which has
   [its own steps](https://docs.astral.sh/uv/getting-started/installation/#uninstallation)

@@ -15,7 +15,7 @@ import pytest
 
 from eyeball import (
     adoption, cli, config, hostservers, manager, runner, supervisor, voice_setup)
-from eyeball.guide import uninstall, upgrade
+from eyeball.guide import uninstall, upgrade, voice
 from eyeball.guide.person import Person
 from eyeball.install import setup
 from eyeball.repobook import Repo, RepoBook
@@ -685,9 +685,44 @@ def test_a_list_that_changed_after_the_question_stops_it(box):
 def test_a_token_from_elsewhere_is_not_revoked_here(box):
     box.connect("http://me:pw@gpu.example:7390", token="tok")
     assert box.go() == 0
-    assert "eyeball" in box.apps and not voice_setup.saved_path().exists()
+    assert "eyeball" in box.apps
     assert "at gpu.example:7390" in box.shown and "pw" not in box.shown.replace("pwd", "")
     assert not [c for c in box.calls if c.startswith("transcribe")]
+
+
+@pytest.mark.parametrize("typed", ["", "delete"])
+@pytest.mark.parametrize("how", [
+    {"url": "http://gpu.example:7390", "token": "tok"},
+    {"token_file": "/somewhere/token"}, "no transcribe here", "unreadable"])
+def test_access_that_is_not_taken_back_stays_with_the_settings(box, how, typed):
+    """Its token cannot be read again where it came from, so it goes only on `delete`."""
+    file = voice_setup.saved_path()
+    if how == "unreadable":
+        file.write_text("{")
+    elif how == "no transcribe here":
+        (box.home / ".local" / "bin" / "transcribe").unlink()
+    else:
+        box.connect(**how)
+    before = file.read_bytes()
+    box.answers[DELETE] = [typed]
+    assert box.go() == 0
+    assert "eyeball" in box.apps
+    asked, _, after = box.shown.partition(REMOVE)
+    assert f"elete {file}" not in asked and "is disconnected from transcribe" not in after
+    stays = after.split("What stays on this computer:")[1]
+    if typed:
+        assert not file.exists() and str(file) not in stays
+    else:
+        assert file.read_bytes() == before and str(file) in stays
+
+
+def test_a_new_install_finds_that_access(box, monkeypatch):
+    box.connect("http://gpu.example:7390", token="tok")
+    assert box.go() == 0
+    monkeypatch.setattr(voice_setup, "health", lambda url: "ready")
+    monkeypatch.setattr(voice_setup, "check_token", lambda url, token: "ok")
+    assert voice.as_projects_see_it() == ("ready", None)
+    assert voice._locate() == ("http://gpu.example:7390", "ready")
 
 
 def test_no_connection_to_transcribe_is_no_matter(box):
