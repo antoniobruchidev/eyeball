@@ -49,6 +49,7 @@ class FakeRunner:
         self.boot_command = None
         self.boot_missing = None  # what boot_problem answers
         self.own_services = {}  # one of the person's -> what starting it does
+        self.service_boot_command = None  # what start_service answers
 
     def _did(self, name, *args):
         if name in self.broken:
@@ -94,6 +95,7 @@ class FakeRunner:
     def start_service(self, name):
         self._did("start_service", name)
         self.own_services[name]()
+        return self.service_boot_command
 
     def state(self, slug):
         self._did("state", slug)

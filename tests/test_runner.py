@@ -395,11 +395,20 @@ def test_a_service_of_the_persons_own_is_looked_for(tmp_path, shown, found):
         ["systemctl", "--user", "show", "-p", "LoadState", "transcribe.service"]]
 
 
-def test_a_service_of_the_persons_own_is_started_and_its_file_left_alone(tmp_path):
-    repos, run = systemd(tmp_path)
-    repos.start_service("transcribe")
-    assert run.calls == [["systemctl", "--user", "reset-failed", "transcribe.service"],
-                         ["systemctl", "--user", "restart", "transcribe.service"]]
+@pytest.mark.parametrize("shown,command", [
+    ((0, "UnitFileState=enabled\n", ""), None),
+    ((0, "UnitFileState=static\n", ""), None),
+    ((0, "UnitFileState=disabled\n", ""), "systemctl --user enable transcribe"),
+    ((0, "UnitFileState=linked\n", ""), "systemctl --user enable transcribe"),
+    ((1, "", "no bus"), None)])  # it was started all the same
+def test_a_service_of_the_persons_own_is_started_and_its_file_left_alone(
+        tmp_path, shown, command):
+    repos, run = systemd(tmp_path, show=shown)
+    assert repos.start_service("transcribe") == command
+    assert run.calls == [
+        ["systemctl", "--user", "reset-failed", "transcribe.service"],
+        ["systemctl", "--user", "restart", "transcribe.service"],
+        ["systemctl", "--user", "show", "-p", "UnitFileState", "transcribe.service"]]
     assert not (tmp_path / "units").exists()
 
 

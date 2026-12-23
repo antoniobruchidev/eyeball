@@ -690,31 +690,104 @@ def test_a_tunnel_that_is_down_is_not_replaced_by_an_install(tmp_path, m, comput
     left_off(m, s, TERMINAL)
 
 
+def moved(computer, token):
+    """transcribe.json has an address where nothing answers, such as a tunnel
+    that is down; the transcribe of this computer has another."""
+    dead = f"http://127.0.0.1:{free_port()}"
+    token_file().parent.mkdir(parents=True, exist_ok=True)
+    token_file().write_text(json.dumps({"url": dead, **token}))
+    own_settings(port=computer.port)
+    return dead
+
+
+def first(before):
+    """The answer to the voice question, where it is asked."""
+    return ["y"] if before == TERMINAL else []
+
+
 @pytest.mark.parametrize("before", [TERMINAL, ON])
-def test_an_address_that_transcribe_left_is_corrected(tmp_path, m, computer, before):
+@pytest.mark.parametrize("runs", [True, False])
+@pytest.mark.parametrize("token", [{"token": "remote-token"}, {}])
+def test_a_saved_address_is_kept_by_enter(tmp_path, m, computer, before, runs, token):
+    save(m, before)
+    dead = moved(computer, token)
+    held, stamp = token_file().read_bytes(), token_file().stat().st_mtime_ns
+    computer.has("uv", "transcribe")
+    if runs:
+        computer.serve()
+    m.runner.own_services["transcribe"] = lambda: pytest.fail("started before a yes")
+    talk = Talk(tmp_path, *first(before), "", commands=computer)
+    s, why = gives_up(m, talk)
+    [question] = [line for line in talk.shown.splitlines() if "from now on" in line]
+    assert dead in question and f"http://127.0.0.1:{computer.port}" in question
+    assert ("replace" in talk.shown.split("from now on")[0]) is bool(token)
+    assert (token_file().read_bytes(), token_file().stat().st_mtime_ns) == (held, stamp)
+    assert computer.calls == [] and [service.tokens for service in computer.services] in ([], [[]])
+    assert dead in why and str(token_file()) in why
+    assert saved(m) == before and s.works == [] and len(s.skipped) == 1
+    assert talk.shown.count("[y/N]") == len(first(before)) + 1
+
+
+@pytest.mark.parametrize("before", [TERMINAL, ON])
+def test_a_saved_address_is_replaced_after_a_yes(tmp_path, m, computer, before):
     a_running_project(m)
     save(m, before)
     (tmp_path / "own").write_text(TOKEN)
-    token_file().parent.mkdir(parents=True, exist_ok=True)
-    token_file().write_text(json.dumps(
-        {"url": f"http://127.0.0.1:{free_port()}", "token_file": str(tmp_path / "own")}))
-    own_settings(port=computer.port)
+    moved(computer, {"token_file": str(tmp_path / "own")})
     computer.has("transcribe").serve()
-    talk = Talk(tmp_path, "y", commands=computer)
+    talk = Talk(tmp_path, *first(before), "y", commands=computer)
     s = go(m, talk)
     assert json.loads(token_file().read_text()) == {
         "url": f"http://127.0.0.1:{computer.port}", "token_file": str(tmp_path / "own")}
     assert computer.calls == [] and saved(m) == ON and s.restart_repos == {"my-app"}
-    assert str(computer.port) in talk.shown and talk.shown.count("[y/N]") == 1
+    assert talk.unused == "" and talk.shown.count("[y/N]") == len(first(before)) + 1
 
 
-def test_an_address_that_transcribe_left_is_corrected_after_its_setup(tmp_path, m, computer):
+@pytest.mark.parametrize("before", [TERMINAL, ON])
+def test_a_token_that_the_other_one_refuses_is_replaced_after_that_yes(
+        tmp_path, m, computer, before):
+    save(m, before)
+    moved(computer, {"token": "remote-token"})
+    computer.has("transcribe").serve()
+    go(m, Talk(tmp_path, *first(before), "y", commands=computer))
+    assert json.loads(token_file().read_text()) == {
+        "url": f"http://127.0.0.1:{computer.port}", "token": TOKEN}
+
+
+def test_a_saved_address_stays_when_its_token_does(tmp_path, m, computer):
+    """The person would not replace the token that the other one refuses."""
     save(m, TERMINAL)
-    config.save_voice_user(f"http://127.0.0.1:{free_port()}", TOKEN)
-    own_settings(port=computer.port)
-    go(m, Talk(tmp_path, "y", "y", commands=computer.has("transcribe")))
+    dead = moved(computer, {"token": "remote-token"})
+    computer.has("transcribe").serve()
+    computer.apps = ["eyeball"]
+    s, _ = gives_up(m, Talk(tmp_path, "y", "y", "", commands=computer))
+    assert json.loads(token_file().read_text()) == {"url": dead, "token": "remote-token"}
+    left_off(m, s, TERMINAL)
+
+
+def test_a_saved_address_is_replaced_only_once_the_other_one_works(tmp_path, m, computer):
+    save(m, TERMINAL)
+    moved(computer, {"token": TOKEN})
+    held = token_file().read_text()
+    computer.has("transcribe")
+    gives_up(m, Talk(tmp_path, "y", "y", "", commands=computer))  # no to its setup
+    assert token_file().read_text() == held
+    go(m, Talk(tmp_path, "y", "y", "y", commands=computer))
     assert json.loads(token_file().read_text())["url"] == f"http://127.0.0.1:{computer.port}"
     assert saved(m) == ON
+
+
+@pytest.mark.parametrize("before", [TERMINAL, ON])
+def test_a_saved_address_that_is_none_is_explained(tmp_path, m, computer, before):
+    save(m, before)
+    token_file().parent.mkdir(parents=True, exist_ok=True)
+    token_file().write_text('{"url": "my-box.example.ts.net:7390"}')
+    computer.has("uv", "transcribe").serve()
+    talk = Talk(tmp_path, *first(before), commands=computer)
+    s, why = gives_up(m, talk)
+    assert "http://" in why and str(token_file()) in why and "my-box" not in why
+    assert token_file().read_text() == '{"url": "my-box.example.ts.net:7390"}'
+    assert computer.calls == [] and saved(m) == before
 
 
 @pytest.mark.parametrize("port", ["abc", "7390", 0, 70000, True, None, 1.5])
@@ -740,6 +813,18 @@ def test_one_that_is_stopped_is_only_started(tmp_path, m, computer, before):
     s = go(m, talk)
     assert ("start_service", "transcribe") in m.runner.calls and computer.calls == []
     assert saved(m) == ON and len(s.works) == 1 and talk.unused == ""
+
+
+@pytest.mark.parametrize("command", [None, "turn-it-on transcribe"])
+def test_one_that_does_not_start_with_the_computer_is_said(tmp_path, m, computer, command):
+    save(m, TERMINAL)
+    m.runner.own_services["transcribe"] = computer.serve
+    m.runner.service_boot_command = command
+    talk = Talk(tmp_path, "y", "y", commands=computer.has("transcribe"))
+    s = go(m, talk)
+    assert saved(m) == ON and ("start with the computer" in talk.shown) is bool(command)
+    assert [how for _, how in s.skipped] == ([f"run {command}"] if command else [])
+    assert command is None or command in talk.shown
 
 
 def test_enter_does_not_start_it(tmp_path, m, computer):

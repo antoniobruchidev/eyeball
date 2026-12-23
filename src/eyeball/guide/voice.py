@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import shutil
 import time
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -95,10 +96,10 @@ def _as_projects_see_it() -> tuple[str, str | None]:
 
 
 def _repair(s: Setup) -> str:
-    # Where the service itself is the problem, _service asks. For one on another
+    # Where the service itself or its address is the problem, _service asks. For one on another
     # computer there is only something to say.
     url, found = _locate()
-    if (found in _WORKING and voice_setup.is_here(url)
+    if (found in _WORKING and voice_setup.is_here(url) and not _would_move(url)
             and not s.person.yes("Connect Eyeball to transcribe again?")):
         raise GaveUp("Voice does not work until then.")
     return _connect(s)
@@ -212,7 +213,10 @@ def _is_own(url: str) -> bool:
 
 def _saved_address() -> str | None:
     saved = _saved()  # GaveUp for a damaged file
-    return saved.url if saved is not None else voice_setup.saved_address()
+    try:
+        return saved.url if saved is not None else voice_setup.saved_address()
+    except ValidationError as why:
+        raise GaveUp(f"{why} Then run eyeball setup.") from why
 
 
 def _locate() -> tuple[str, str]:
@@ -228,15 +232,35 @@ def _locate() -> tuple[str, str]:
     return own, voice_setup.health(own)
 
 
+def _would_move(url: str) -> bool:
+    saved = _saved_address()
+    return saved is not None and not _same(saved, url)
+
+
+def _agree_to_move(s: Setup, url: str) -> None:
+    """What does not answer at the saved address may also be a tunnel to
+    another computer that is down. Its token cannot be had back once it is
+    replaced, and is no business of the transcribe here."""
+    parts = urlsplit(_saved_address())  # shown without a name and password in it
+    before = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+    s.person.say(f"Eyeball is set to use transcribe at {before}, which does not answer as it "
+                 f"should. The transcribe of this computer has the address {url}.")
+    if _saved() is not None:
+        s.person.say("If that one refuses the token that Eyeball has saved, a new token replaces "
+                     "it, and the saved one is lost.")
+    if not s.person.yes(f"Use {url} from now on, instead of {before}?"):
+        raise GaveUp(f"Eyeball keeps {before}. If that leads to another computer, connect to it "
+                     f"again. If it is wrong, correct it in {voice_setup.saved_path()}. Then run "
+                     "eyeball setup.")
+
+
 def _connect(s: Setup) -> str:
     """"ready" or "loading", with a token saved; else GaveUp."""
     url = _service(s)
-    saved = _saved_address()
+    saved, moves, status = _saved_address(), _would_move(url), "failed"
     try:
-        if saved is not None and not _same(saved, url):
+        if moves:  # _service asked
             config.save_voice_address(url)
-            s.person.say(f"The settings of transcribe have another address than Eyeball had. "
-                         f"Eyeball uses {url} from now on.")
         status = voice_setup.connect(
             program=find_program("transcribe") or _in_uvs_folder(s) or "transcribe",
             run=lambda argv: s.person.run(argv).code,
@@ -246,6 +270,10 @@ def _connect(s: Setup) -> str:
     except OSError as error:
         raise GaveUp("Voice is not ready yet: the settings for transcribe could not be saved: "
                      f"{error.strerror}.") from error
+    finally:
+        if moves and status == "failed":  # the token that is kept belongs to the old one
+            with suppress(OSError):
+                config.save_voice_address(saved)
     if status in _WORKING:
         return status
     raise GaveUp("Voice is not ready yet: " + {
@@ -265,6 +293,8 @@ def _service(s: Setup) -> str:
     and set up, each after a yes."""
     url, found = _locate()
     if found in _WORKING:
+        if _would_move(url):
+            _agree_to_move(s, url)
         return url
     if not voice_setup.is_here(url) or not (voice_setup.transcribe_config() or _is_own(url)):
         where = ("at an address of its own" if voice_setup.is_here(url) else "on another computer")
@@ -274,6 +304,8 @@ def _service(s: Setup) -> str:
     if found == "other":
         raise GaveUp(f"Another program seems to use port {urlsplit(url).port or 80}, which "
                      "transcribe needs. Stop that program, then run eyeball setup.")
+    if _would_move(url):
+        _agree_to_move(s, url)
     program = find_program("transcribe")
     if not s.runner.boot_supported:
         _leave_it_to_the_person(program is not None)
@@ -327,11 +359,15 @@ def _start_again(s: Setup, url: str, found: str) -> bool:
     if not s.person.yes("Start it again, as it is?"):
         raise GaveUp("transcribe was not started. Voice is not ready yet.")
     try:
-        s.runner.start_service("transcribe")
+        at_boot = s.runner.start_service("transcribe")
     except RunnerError as why:
         s.person.say(f"It could not be started: {why}")
         return False
     if _comes_up(url):
+        if at_boot is not None:
+            s.person.say(f"It does not start with the computer. To turn that on, run: {at_boot}")
+            s.skipped.append(("Starting transcribe, which voice needs, with the computer",
+                              f"run {at_boot}"))
         return True
     s.person.say(f"It was started, but does not work. {_LOG}")
     return False

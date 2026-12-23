@@ -271,6 +271,7 @@ def test_no_token_of_this_computer_is_made_for_another_one(tdir, token):
     assert f.captured == [] and f.ran == [] and saved_path().read_text() == before
     said = "\n".join(f.said)
     assert "transcribe token add eyeball" in said and str(saved_path()) in said
+    assert "stops working" in said.split("transcribe token revoke eyeball")[1]
     assert "old" not in said.replace("older", "")
 
 
@@ -317,3 +318,33 @@ def test_a_timeout_is_no_answer(monkeypatch):
 
     monkeypatch.setattr(httpx, "get", slow)
     assert voice_setup.health("http://127.0.0.1:1") == "unreachable"
+
+
+@pytest.mark.parametrize("url", ["my-box.example.ts.net:7390", "", None, 5, "http://a:b"])
+def test_a_saved_address_that_is_none_is_explained(tdir, url):
+    set_up(tdir)
+    before = _save(url=url)
+    f = Fake(verdict="rejected")
+    assert f.go() == 1
+    said = "\n".join(f.said)
+    assert "http://" in said and str(saved_path()) in said
+    assert f.captured == [] and saved_path().read_text() == before
+
+
+@pytest.mark.parametrize("health,sent", [
+    ("ready", True), ("loading", True), ("error", True), ("other", False), ("unreachable", False)])
+def test_only_transcribe_is_sent_the_token(monkeypatch, health, sent):
+    import httpx
+
+    from eyeball import voice_setup
+
+    asked = []
+
+    def get(url, **_):
+        asked.append(url)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(voice_setup, "health", lambda url: health)
+    monkeypatch.setattr(httpx, "get", get)
+    verdict = voice_setup.check_token("http://127.0.0.1:1", "old")
+    assert (verdict, bool(asked)) == (("accepted", True) if sent else ("unknown", False))

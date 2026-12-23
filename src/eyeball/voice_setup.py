@@ -59,11 +59,17 @@ def _saved_data() -> dict:
 
 
 def saved_address() -> str | None:
-    """Where transcribe.json says that transcribe is, with a token or without."""
-    try:
-        return _url(_saved_data().get("url"), "url").rstrip("/")
-    except ValidationError:
+    """Where transcribe.json says that transcribe is, with a token or without;
+    None where it does not. ValidationError, fit to be shown, if that is no address."""
+    data = _saved_data()
+    if "url" not in data:
         return None
+    try:
+        return _url(data["url"], "url").rstrip("/")
+    except ValidationError:
+        raise ValidationError(
+            f"The address of transcribe in {saved_path()} cannot be used: it has to start with "
+            "http:// or https://, and may end with a port. Correct it there.") from None
 
 
 def is_here(url: str) -> bool:
@@ -115,6 +121,9 @@ def probe(url: str, token: str = "") -> str:
 
 
 def check_token(url: str, token: str) -> str:
+    """"accepted", "rejected" or "unknown". Only transcribe is sent the token."""
+    if health(url) in ("other", "unreachable"):
+        return "unknown"
     try:
         response = httpx.get(
             f"{url}/v1/models",
@@ -158,7 +167,11 @@ def connect(
         # Only a plain refusal replaces the token; a 503 or a dead service is "unknown".
         verdict = check_token(url, saved[1])
     else:
-        url = saved_address() or url
+        try:
+            url = saved_address() or url
+        except ValidationError as why:
+            say(str(why))
+            return "failed"
     if verdict != "rejected":
         if verdict == "accepted":
             say("Keeping the transcribe token eyeball already has.")
@@ -173,7 +186,9 @@ def connect(
             + ("refuses eyeball's token. " if saved else "needs a token. ")
             + "Only the computer that it runs on can make a new one. There, run "
             "`transcribe token revoke eyeball`, then `transcribe token add eyeball`, and put "
-            f"what the second one prints in {token_file or f'{saved_path()}, as token'}."
+            f"what the second one prints in {token_file or f'{saved_path()}, as token'}. "
+            "The first one revokes the token that eyeball has there, so any other eyeball "
+            "using it stops working until it gets the new one."
         )
         return "failed"
     if token_file is not None:
