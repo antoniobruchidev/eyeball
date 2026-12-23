@@ -13,7 +13,7 @@ from .state import ADD_LATER, Setup
 _INSTALLER = "https://tailscale.com/install.sh"
 _ADDRESS_SECONDS = 5.0
 _NOT_SET_UP = ("Using Eyeball from your phone or another computer", ADD_LATER)
-_TERMINAL_OFF = ("The terminal in your projects, to talk to Claude from the phone", ADD_LATER)
+TERMINAL_OFF = ("The terminal in your projects, to talk to Claude from the phone", ADD_LATER)
 _CLOSED = "Nothing was opened to other devices."
 
 
@@ -24,13 +24,13 @@ def done(s: Setup) -> bool:
         settings = s.api.call("GET", "/api/settings")
     except ApiError:
         return False
-    return _is_open(settings) and settings["terminal_password"]
+    return is_open(settings) and settings["terminal_password"]
 
 
 def run(s: Setup) -> None:
     try:
         settings = s.api.call("GET", "/api/settings")
-        if not _is_open(settings):
+        if not is_open(settings):
             if not s.upgraded:
                 _set_up(s, settings)
         elif settings["terminal_password"] or not s.upgraded:
@@ -42,7 +42,7 @@ def run(s: Setup) -> None:
         raise GaveUp(f"The settings could not be read or saved: {why.detail}") from why
 
 
-def _is_open(settings: dict) -> bool:
+def is_open(settings: dict) -> bool:
     return not cli.is_loopback(settings["network"]["host"])
 
 
@@ -254,14 +254,14 @@ def _choose_password(s: Setup, without: str) -> None:
 
 def _open_over_tailscale(s: Setup, names: list[str]) -> list[dict]:
     rows = s.api.call("GET", "/api/repos")["repos"]  # first: nothing is saved if it fails
-    _save(s, {"network": {
+    save(s, {"network": {
         "host": cli.TAILSCALE, "allowed_hosts": names, "tls_cert": None, "tls_key": None}})
     s.restart_manager = True
-    _restart_projects(s, rows)
+    s.restart_repos |= running(rows)
     return rows
 
 
-def _save(s: Setup, changes: dict) -> None:
+def save(s: Setup, changes: dict) -> None:
     try:
         s.api.call("PUT", "/api/settings", changes)
     except ApiError as why:
@@ -273,24 +273,23 @@ def _save(s: Setup, changes: dict) -> None:
             raise
 
 
-def _restart_projects(s: Setup, rows: list[dict]) -> None:
-    """They read the settings when they start, and one that is starting may have
-    done so."""
-    s.restart_repos.update(
-        row["slug"] for row in rows if row["state"] in ("running", "starting"))
+def running(rows: list[dict]) -> set[str]:
+    """The projects that need a restart to follow changed settings: they read
+    them when they start, and one that is starting may have done so."""
+    return {row["slug"] for row in rows if row["state"] in ("running", "starting")}
 
 
 def _offer_terminal(s: Setup, rows: list[dict]) -> bool:
     """Whether it was turned on."""
     if not s.person.yes("Turn on the terminal in your projects? It is how you talk to Claude from "
                         "the phone, and it runs commands on this computer."):
-        s.skipped.append(_TERMINAL_OFF)
+        s.skipped.append(TERMINAL_OFF)
         return False
     try:
-        _save(s, {"terminal": True})
+        save(s, {"terminal": True})
     except ApiError as why:
         s.person.say(f"The terminal could not be turned on: {why.detail}")
-        s.skipped.append(_TERMINAL_OFF)
+        s.skipped.append(TERMINAL_OFF)
         return False
-    _restart_projects(s, rows)
+    s.restart_repos |= running(rows)
     return True

@@ -115,9 +115,9 @@ worked, or to this computer only, and says so on the page."""
 
 _SETUP_DESCRIPTION = """\
 Set up Eyeball on this computer, one question at a time: Claude Code, the
-repo manager, a first project, then your phone. Pressing Enter is always the
-safe answer. Safe to run again: it leaves what is set up and asks about what
-is not."""
+repo manager, a first project, your phone, then talking to Claude by voice.
+Pressing Enter is always the safe answer. Safe to run again: it leaves what is
+set up and asks about what is not."""
 
 
 # What a remote device needs the terminal password for (see access.py).
@@ -1848,52 +1848,23 @@ def cmd_pair_all(args: argparse.Namespace) -> int:
 
 
 def cmd_voice_setup(_: argparse.Namespace) -> int:
-    import asyncio
     import shutil
     import subprocess
 
-    import httpx
-
     from . import voice_setup
-    from .transcribe_client import TranscribeClient
-
-    def probe(url: str) -> str:
-        async def go() -> str:
-            client = TranscribeClient(url, "")
-            try:
-                return await client.probe()
-            finally:
-                await client.aclose()
-
-        return asyncio.run(go())
 
     def capture(cmd: list[str]) -> tuple[int, str]:
         done = subprocess.run(cmd, capture_output=True, text=True)
         return done.returncode, done.stdout
 
-    def check_token(url: str, token: str) -> str:
-        try:
-            response = httpx.get(
-                f"{url}/v1/models",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=5.0,
-                trust_env=False,
-            )
-        except httpx.HTTPError:
-            return "unknown"
-        if response.status_code == 200:
-            return "accepted"
-        # Only a plain refusal means the token is bad; 503 while loading is not.
-        return "rejected" if response.status_code in (401, 403) else "unknown"
-
     return voice_setup.run_voice_setup(
         which=shutil.which,
         run=lambda cmd: subprocess.run(cmd).returncode,
         capture=capture,
-        probe=probe,
+        probe=voice_setup.probe,
         say=print,
         ask=input,
-        check_token=check_token,
+        check_token=voice_setup.check_token,
     )
 
 

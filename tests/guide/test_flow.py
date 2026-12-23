@@ -167,6 +167,7 @@ chmod +x "$HOME/.local/bin/claude\""""
 
 _SETUP = "from eyeball import cli; sys.exit(cli.main(['setup']))"
 _PHONE = "Will you use Eyeball from your phone or another computer?"
+_VOICE = "Do you want to talk to Claude by voice"
 
 
 def _ended(terminal) -> int:
@@ -189,6 +190,8 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
         terminal.wait_for("Eyeball is running for my-app", 60)
         terminal.wait_for(_PHONE, 60)
         terminal.type("\n")  # Enter leaves it
+        terminal.wait_for(_VOICE)
+        terminal.type("\n")
         shown = terminal.wait_for("eyeball manager install", 60)
         assert _ended(terminal) == 0
     port = manager._port()
@@ -204,9 +207,11 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
     with Terminal(tmp_path / "unused", _SETUP) as terminal:
         terminal.wait_for(_PHONE, 60)
         terminal.type("\n")
+        terminal.wait_for(_VOICE)
+        terminal.type("\n")
         shown = terminal.wait_for("eyeball manager install", 60)
         assert _ended(terminal) == 0
-    assert shown.count("[y/N]") == 1 and "Which" not in shown and "my-app" in shown
+    assert shown.count("[y/N]") == 2 and "Which" not in shown and "my-app" in shown
     assert hostservers.manager().pid == pid and hostservers.live() == [project]
 
 

@@ -23,8 +23,9 @@ own store version numbers; each release says which app versions it pairs with.
 - The manager can take over Eyeball services you set up by hand, keeping their
   ports and settings, and puts the old one back if the new one doesn't start.
 - `eyeball setup` walks you through installing Claude Code and the repo
-  manager, starts your first project, and lets your phone and other computers in
-  over Tailscale. Run it again to add what you skipped.
+  manager, starts your first project, lets your phone and other computers in over
+  Tailscale, and sets up talking to Claude by voice. Run it again to add what
+  you skipped.
 - `eyeball serve --host tailscale` listens on Tailscale and on the computer
   itself, and on nothing else. It works on the computer while Tailscale is off.
 - In the manager's Settings you can let other devices in over Tailscale only,

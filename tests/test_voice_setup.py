@@ -214,3 +214,43 @@ def test_error_status_gets_its_own_hint(tdir):
     assert f.go() == 0
     text = "\n".join(f.said)
     assert "reports a problem" in text and "not reachable" not in text
+
+
+def _connect(f, **more):
+    from eyeball.voice_setup import connect
+
+    return connect(
+        run=f.run, capture=f.capture, probe=lambda url: f.status, say=f.said.append,
+        confirm=lambda question: f.answer == "y", check_token=lambda u, t: f.verdict,
+        url="http://127.0.0.1:7390", **more)
+
+
+@pytest.mark.parametrize("status", ["ready", "loading", "error", "unreachable"])
+def test_connect_gives_what_transcribe_says_of_itself(status):
+    f = Fake(status=status)
+    assert _connect(f) == status
+    assert json.loads(saved_path().read_text())["token"] == TOKEN
+    assert f.said == ["Saved a transcribe token for eyeball."]
+
+
+def test_connect_without_a_token_failed():
+    f = Fake(has_token_app=True, answer="n")
+    assert _connect(f) == "failed"
+    assert not saved_path().exists()
+
+
+def test_connect_uses_the_program_it_is_told():
+    f = Fake(has_token_app=True)
+    assert _connect(f, program="/opt/bin/transcribe") == "ready"
+    assert {cmd[0] for cmd in f.ran + f.captured} == {"/opt/bin/transcribe"}
+
+
+def test_a_token_in_a_file_of_its_own_is_kept(tdir, tmp_path):
+    set_up(tdir)
+    (tmp_path / "own").write_text("old\n")
+    user_config_dir().mkdir(parents=True, exist_ok=True)
+    saved_path().write_text(json.dumps({"token_file": str(tmp_path / "own")}))
+    before = saved_path().read_text()
+    f = Fake(verdict="accepted")
+    assert f.go() == 0
+    assert f.captured == [] and saved_path().read_text() == before
