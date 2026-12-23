@@ -1,6 +1,7 @@
 import { AppState } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { ApiError } from './api';
+import { checkField, readDraft, writeDraft } from './drafts';
 import { QueueProvider, useQueue } from './QueueContext';
 import type { Server } from './servers';
 
@@ -80,4 +81,14 @@ it('the checks of one repo are never shown for the next, not even for one render
   seen.length = 0;
   await act(async () => { tree.update(<QueueProvider><Look /></QueueProvider>); });
   expect(new Set(seen)).toEqual(new Set(['other -']));
+});
+
+it('a check that left the list takes its half-written note along', async () => {
+  writeDraft('aaaa', checkField({ id: 5 }), 'half a note', '');
+  mockTasks.mockResolvedValue({ tasks: [{ id: 5 }], counts: {} });
+  await act(async () => { tree = create(<QueueProvider><Probe /></QueueProvider>); });
+  expect(readDraft('aaaa', checkField({ id: 5 }), '')).toBe('half a note');
+  mockTasks.mockResolvedValue({ tasks: [], counts: {} });
+  await pass(5000);
+  expect(readDraft('aaaa', checkField({ id: 5 }), '')).toBe('');
 });

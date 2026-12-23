@@ -1,8 +1,10 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { describeError, appUrlOf, getConfig, isApiError, listTasks, declarationOf, type TaskList } from './api';
+import { keepChecks } from './drafts';
 import type { Declaration } from './groups';
 import { startPolling } from './polling';
+import { serverKey } from './servers';
 import { pollFailure, pollSuccess } from './serverStatus';
 import { useServers } from './ServersContext';
 import type { Connection } from './types';
@@ -36,6 +38,7 @@ const QueueContext = createContext<QueueState | null>(null);
 export function QueueProvider({ children }: { children: ReactNode }) {
   const { ready, selected, report, identify } = useServers();
   const conn = selected?.conn ?? null;
+  const key = selected ? serverKey(selected) : null;
   // A repo that does not run, or whose computer has not let this phone in, is not asked anything.
   const off = selected?.off === true;
   // What one repo said must not show under the next, so it is kept with its connection.
@@ -81,6 +84,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       const next = await listTasks(conn);
       // A reply for a connection the user has since replaced is dropped.
       if (current.current !== conn) return;
+      if (key !== null) keepChecks(key, next.tasks);
       take({ list: next, error: null, access: null });
       report(conn, pollSuccess(next));
       if (config.current === 'failed') readConfig();
@@ -96,7 +100,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     } finally {
       if (current.current === conn) inFlight.current = false;
     }
-  }, [conn, off, report, take, readConfig]);
+  }, [conn, key, off, report, take, readConfig]);
 
   // Polls on every screen, not just the queue: an open check has to notice
   // when a verdict given elsewhere takes it out of the queue.

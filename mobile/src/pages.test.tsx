@@ -2,7 +2,7 @@ import { Linking, Switch, TextInput } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { ApiError, type Device } from './api';
 import { DeviceAsk } from './DeviceAsk';
-import { forgetDrafts, readDraft } from './drafts';
+import { checkField, forgetDrafts, readDraft } from './drafts';
 import CheckScreen from '../app/repo/[key]/check/[id]';
 import RoomScreen from '../app/repo/[key]/room';
 
@@ -57,7 +57,7 @@ it('a half-written note is there again after the repo stopped for a moment, and 
   expect(field().value).toBe('half a note');
   await press('Fail');
   expect(mockVerdict.mock.calls[0].slice(1)).toEqual([5, 'fail', 'half a note']);
-  expect(readDraft('a', 'check 5', '')).toBe('');
+  expect(readDraft('a', checkField({ id: 5 }), '')).toBe('');
   expect(mockNav.back).toHaveBeenCalledTimes(1);
 });
 
@@ -78,15 +78,50 @@ it('a verdict goes back only from its own check, not from what was opened meanwh
   expect(mockNav.back).not.toHaveBeenCalled();
 });
 
-it('a verdict given elsewhere takes the note away, the list of another repo does not', async () => {
+it('the list of another repo leaves the note alone, and a new round starts without it', async () => {
   await show(CheckScreen);
   type('half a note');
   queue({ ...conn, host: 'other' }, []);
   await redraw();
-  expect(readDraft('a', 'check 5', '')).toBe('half a note');
-  queue(conn, []);
+  queue(conn, [5]);
   await redraw();
-  expect(readDraft('a', 'check 5', '')).toBe('');
+  expect(field().value).toBe('half a note');
+  (mockState.queue.list as { tasks: object[] }).tasks[0] = { ...(mockState.queue.list as { tasks: object[] }).tasks[0], note: 'reopened: fixed' };
+  await redraw();
+  expect(field().value).toBe('');
+});
+
+it('a verdict on its way is not given twice from the page as it comes back', async () => {
+  let ok!: (v: unknown) => void;
+  mockVerdict.mockReturnValue(new Promise((r) => { ok = r; }));
+  await show(CheckScreen);
+  type('half a note');
+  await press('Fail');
+  await blink();
+  await press('Fail');
+  await press('Fail');
+  expect(mockVerdict).toHaveBeenCalledTimes(1);
+  await act(async () => ok({}));
+  expect(mockNav.back).toHaveBeenCalledTimes(1);
+});
+
+it('a message on its way is not sent twice from the Room opened again, which shows why it failed', async () => {
+  let no!: (e: Error) => void;
+  mockSend.mockReturnValue(new Promise((_r, j) => { no = j; }));
+  await show(RoomScreen);
+  type('hello');
+  await press('Send');
+  await act(async () => tree.unmount());
+  await show(RoomScreen);
+  expect(field().value).toBe('hello');
+  await press('Send');
+  expect(mockSend).toHaveBeenCalledTimes(1);
+  await act(async () => no(new ApiError('server', 'the disk is full')));
+  expect(JSON.stringify(tree.toJSON())).toContain('the disk is full');
+  mockSend.mockResolvedValue({});
+  await press('Send');
+  expect(mockSend).toHaveBeenCalledTimes(2);
+  expect(field().value).toBe('');
 });
 
 it('a message for the room stays as it was, secret too, until it is sent', async () => {

@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { ApiError } from './api';
 import { RepoPowerProvider } from './RepoPowerContext';
@@ -22,7 +23,7 @@ jest.mock('./TerminalLockContext', () => ({ useTerminalLock: () => ({ state: { t
 const mockSheet = { ask: jest.fn(), close: jest.fn() };
 jest.mock('./UnlockSheet', () => ({ useUnlockPrompt: () => ({ ...mockSheet, sheet: null }) }));
 const mockAsk = jest.fn();
-jest.mock('./askPerson', () => ({ askPerson: (q: unknown) => mockAsk(q) }));
+jest.mock('./askPerson', () => ({ askPerson: (q: unknown, still: () => boolean) => mockAsk(q, still) }));
 const mockManager = { restartRepo: jest.fn(), stopRepo: jest.fn(), startRepo: jest.fn() };
 jest.mock('./managerApi', () => ({
   restartRepo: (...a: unknown[]) => mockManager.restartRepo(...a), stopRepo: (...a: unknown[]) => mockManager.stopRepo(...a), startRepo: (...a: unknown[]) => mockManager.startRepo(...a),
@@ -55,7 +56,7 @@ beforeEach(async () => {
   jest.clearAllMocks();
   mockS.front = true;
   Page = RepoHome;
-  mockAsk.mockResolvedValue(true);
+  mockAsk.mockReset().mockImplementation(async (_q, still) => still());
   mockSessions.mockResolvedValue([{ id: 's', exited: false }, { id: 'old', exited: true }]);
   list('running');
   await act(async () => { tree = create(app()); });
@@ -124,7 +125,8 @@ it('the question does not come up over another page', async () => {
   mockS.front = false;
   await redraw();
   await act(async () => count.ok([]));
-  expect(mockAsk).not.toHaveBeenCalled();
+  // The question is only put if this still holds.
+  expect(mockAsk.mock.calls[0][1]()).toBe(false);
   expect(mockManager.stopRepo).not.toHaveBeenCalled();
   mockS.front = true;
   await redraw();
@@ -141,4 +143,30 @@ it('nor does the unlock sheet, and the page says that nothing was done', async (
   await act(async () => locked.no(new ApiError('locked', 'locked')));
   expect(mockSheet.ask).not.toHaveBeenCalled();
   expect(words()).toMatch(/Nothing was done/);
+});
+
+it('a question that could not be put soon after the tap is a no', async () => {
+  let change = (_: string) => {};
+  const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation((_t, f) => { change = f as never; return { remove: () => {} } as never; });
+  const time = jest.spyOn(Date, 'now');
+  const start = Date.parse('2026-12-23T12:00:00Z');
+  const put = async (away: boolean, ms: number) => {
+    time.mockReturnValue(start);
+    const count = later();
+    mockSessions.mockReturnValue(count.p);
+    mockAsk.mockClear().mockImplementation(async (_q, still) => still());
+    mockManager.stopRepo.mockReset().mockResolvedValue({ done: true });
+    await press('Stop my-app');
+    if (away) act(() => { change('background'); change('active'); });
+    time.mockReturnValue(start + ms);
+    await act(async () => count.ok([]));
+    expect(power()).toEqual(['Restart', 'Stop']);
+    return mockManager.stopRepo.mock.calls.length;
+  };
+  expect(await put(true, 180_000)).toBe(0);
+  expect(await put(true, 3000)).toBe(1);
+  // One who waited in front of a slow computer is asked all the same.
+  expect(await put(false, 30_000)).toBe(1);
+  spy.mockRestore();
+  time.mockRestore();
 });

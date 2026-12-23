@@ -33,8 +33,6 @@ export function useVoiceMessage(
   const lockedRef = useRef(onLocked);
   lockedRef.current = onLocked;
 
-  useUnsent(state.kind === 'recording' || state.kind === 'stopping' || state.kind === 'review');
-
   // Only pause what is playing: on iOS a pause deactivates the shared audio session
   // ~100ms later, which silently cuts off a recording that has just started.
   const stopPlayback = useCallback(() => {
@@ -139,6 +137,8 @@ export function useVoiceMessage(
   const discard = useCallback(() => dispatch({ type: 'discard' }), []);
   /** Throw away a take in progress or under review (its controls left the screen); one being sent goes on. */
   const abandon = useCallback(() => dispatch({ type: 'abandon' }), []);
+  // Nothing here is sent by itself, so there is nothing to hold back while the person is asked.
+  useUnsent(state.kind === 'recording' || state.kind === 'stopping' || state.kind === 'review', abandon);
   const uri = state.kind === 'review' ? state.take.uri : null;
   const replaying = uri !== null && playerStatus.playing;
   const replay = useCallback(() => {

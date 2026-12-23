@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AppState } from 'react-native';
 import { getConfig, listTerminalSessions, terminalFlagsOf } from './api';
 import { askPerson } from './askPerson';
 import type { ComputerView, RepoRow } from './computers';
@@ -24,6 +25,8 @@ interface RepoPowerState {
   run(computer: ComputerView, row: RepoRow, action: PowerAction, here: Here): Promise<void>;
   dismiss(computer: string, slug: string): void;
 }
+
+const SOON_MS = 10_000;
 
 const Context = createContext<RepoPowerState | null>(null);
 const idOf = (computer: string, slug: string) => `${computer} ${slug}`;
@@ -67,6 +70,11 @@ export function RepoPowerProvider({ children }: { children: ReactNode }) {
     const still = () => latest.current[id] === mine;
     const end = (error: string | null) => { if (still()) put(id, error === null ? null : { action, busy: false, error }); };
     let left = false;
+    // One who switched to another app meanwhile is not asked minutes later about a button long forgotten.
+    const tapped = Date.now();
+    let away = false;
+    const app = AppState.addEventListener('change', (s) => { if (s !== 'active') away = true; });
+    const soon = () => !away || Date.now() - tapped < SOON_MS;
     const gated = <T,>(call: (unlock?: string) => Promise<T>) => runGated(call, {
       token: () => lock.tokenFor(conn),
       forget: () => lock.forget(conn),
@@ -79,8 +87,9 @@ export function RepoPowerProvider({ children }: { children: ReactNode }) {
     try {
       await runPower(action, {
         count: async () => (repo ? openTerminals(repo.conn) : null),
-        ask: async (sessions) => here.inFront() && still()
-          && await askPerson(endsText(action === 'stop' ? 'stop' : 'restart', row.name, sessions)) && still(),
+        ask: async (sessions) => await askPerson(
+          endsText(action === 'stop' ? 'stop' : 'restart', row.name, sessions), () => here.inFront() && still() && soon(),
+        ) && still(),
         start: () => gated((u) => startRepo(conn, row.slug, u)),
         stop: (confirm) => gated((u) => stopRepo(conn, row.slug, confirm, u)),
         restart: (confirm) => gated((u) => restartRepo(conn, row.slug, confirm, u)),
@@ -90,6 +99,8 @@ export function RepoPowerProvider({ children }: { children: ReactNode }) {
       end(left ? leftText(action) : null);
     } catch (e) {
       end(failureText(e));
+    } finally {
+      app.remove();
     }
   }, [servers, refresh, lock, put]);
 

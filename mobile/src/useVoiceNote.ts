@@ -37,8 +37,6 @@ export function useVoiceNote(send: (clip: Blob, durationMs: number, secret: bool
     setRecording(next === 'asking' || next === 'recording');
   }, []);
 
-  useUnsent(state === 'recording');
-
   const discard = useCallback(() => {
     generation.current += 1;
     if (phase.current === 'recording' || phase.current === 'asking') {
@@ -47,6 +45,8 @@ export function useVoiceNote(send: (clip: Blob, durationMs: number, secret: bool
       move('idle');
     }
   }, [recorder, move]);
+
+  const maySend = useUnsent(state === 'recording', discard);
 
   const start = useCallback((asSecret: boolean) => {
     if (phase.current !== 'idle') return;
@@ -81,7 +81,7 @@ export function useVoiceNote(send: (clip: Blob, durationMs: number, secret: bool
   }, [recorder, move]);
 
   const stop = useCallback(() => {
-    if (phase.current !== 'recording') return;
+    if (phase.current !== 'recording' || !maySend()) return;
     const durationMs = clampDuration(Date.now() - startedAt.current);
     const mine = ++generation.current;
     move('sending');
@@ -98,18 +98,23 @@ export function useVoiceNote(send: (clip: Blob, durationMs: number, secret: bool
     }).finally(() => {
       if (generation.current === mine) move('idle');
     });
-  }, [recorder, move]);
+  }, [recorder, move, maySend]);
 
-  // The clock, and the limit: at 120 s the note is sent as it stands.
+  // The clock, and the limit: at 120 s the note is sent as it stands, or, while the person is asked whether to throw it
+  // away, waits for the answer.
   useEffect(() => {
     if (state !== 'recording') return;
+    let full = false;
     const timer = setInterval(() => {
-      const ms = Date.now() - startedAt.current;
+      const ms = Math.min(Date.now() - startedAt.current, MAX_NOTE_MS);
       setElapsed(ms);
-      if (ms >= MAX_NOTE_MS) stop();
+      if (ms < MAX_NOTE_MS) return;
+      if (!full && !maySend()) recorder.pause();
+      full = true;
+      stop();
     }, 250);
     return () => clearInterval(timer);
-  }, [state, stop]);
+  }, [state, stop, maySend, recorder]);
 
   useEffect(() => {
     // Android reports 'background' while its permission dialog is up, so only a recording is discarded here.

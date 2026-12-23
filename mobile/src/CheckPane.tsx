@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -12,8 +11,8 @@ import {
   View,
 } from 'react-native';
 import { Markdown } from './Markdown';
-import { describeError, isApiError, setVerdict } from '@/api';
-import { useDraft, writeDraft } from '@/drafts';
+import { isApiError, setVerdict } from '@/api';
+import { checkField, sendOnce, useDraft, useSending, writeDraft } from '@/drafts';
 import { useQueue } from '@/QueueContext';
 import type { OpenRepo } from '@/RepoScreen';
 import { openLink } from '@/openLink';
@@ -39,37 +38,28 @@ export function CheckPane({ repo, id, onDone, leaveLabel }: Props) {
   const list = conn === repo.conn ? selectedList : null;
   const filesOk = useCanSeeFiles();
   const task = list ? findTask(list, id) : undefined;
-  const field = `check ${id}`;
+  // The page may go and come back while the verdict is on its way.
+  const field = checkField(task ?? { id });
   const [note, setNote] = useDraft(repo.key, field, '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const sending = useRef(false);
-  // Given elsewhere: the note was for that round.
-  const over = list !== null && !task;
-  useEffect(() => { if (over) writeDraft(repo.key, field, '', ''); }, [over, repo.key, field]);
+  const { busy, error } = useSending(repo.key, field);
   const buttons = verdictButtons({ note, busy });
 
   async function submit(verdict: Verdict) {
-    if (!conn || !task || sending.current) return;
-    sending.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await setVerdict(conn, task.id, verdict, notePayload(note));
-      writeDraft(repo.key, field, '', '');
-      onDone();
-      refresh();
-    } catch (e) {
-      if (isApiError(e, 'unauthorized')) {
+    if (!conn || !task) return;
+    await sendOnce(repo.key, field, async () => {
+      try {
+        await setVerdict(conn, task.id, verdict, notePayload(note));
+      } catch (e) {
+        if (!isApiError(e, 'unauthorized')) throw e;
         markRejected();
         onDone();
         return;
       }
-      setError(describeError(e));
-    } finally {
-      sending.current = false;
-      setBusy(false);
-    }
+      writeDraft(repo.key, field, '', '');
+      onDone();
+      // Until the list has dropped it, it could be given a second one.
+      await refresh();
+    });
   }
 
   if (!list) return <ActivityIndicator style={{ marginTop: 32 }} />;

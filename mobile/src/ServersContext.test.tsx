@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { resetDeviceGate } from './api';
 import { scanPlan, serverOfBuzz, type RepoRow } from './computers';
-import { readDraft, writeDraft } from './drafts';
+import { checkField, readDraft, writeDraft } from './drafts';
 import { openComputer } from './managerApi';
 import { serverKey } from './servers';
 import { ServersProvider, useServers } from './ServersContext';
@@ -402,4 +402,15 @@ it('what was typed for a repo goes when the repo is removed, not when it moves t
   await act(async () => { await app.removeComputer(M); });
   expect(app.servers).toEqual([]);
   expect(readDraft('aaaa', 'room', '')).toBe('');
+});
+
+it('also in a repo that is not the selected one a note goes with the round of its check', async () => {
+  net.repos = [repo(), repo({ slug: 'b', server_id: 'bbbb', port: 7318 })];
+  await start();
+  await scan();
+  await act(async () => { app.select('aaaa'); });
+  for (const id of [1, 2]) writeDraft('bbbb', checkField({ id }), 'half a note', '');
+  await refresh();
+  expect(readDraft('bbbb', checkField({ id: 1 }), '')).toBe('half a note');
+  expect(readDraft('bbbb', checkField({ id: 2 }), '')).toBe('');
 });

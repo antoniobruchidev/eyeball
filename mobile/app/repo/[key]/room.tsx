@@ -6,7 +6,7 @@ import {
   clearRoom, deleteRoomMessage, describeError, getRoom, markRoomRead, roomAudioSource, sendRoomMessage, sendRoomVoice,
 } from '@/api';
 import { relativeTime } from '@/devices';
-import { readDraft, useDraft } from '@/drafts';
+import { readDraft, sendOnce, useDraft, useSending } from '@/drafts';
 import { startPolling } from '@/polling';
 import { COUNTER_FROM, canDelete, formatElapsed, linkify, MAX_CHARS, roomView, senderLabel, syncRoom } from '@/room';
 import { Icon } from '@/Icon';
@@ -33,7 +33,7 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   const [draft, setDraft] = useDraft(key, 'room', '');
   const [secret, setSecret] = useDraft(key, 'room secret', false);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, error: sendError } = useSending(key, 'room');
   const cache = useRef<RoomMessage[]>([]);
   const lastRead = useRef(0);
   const loadSeq = useRef(0);
@@ -84,19 +84,16 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
 
   async function send() {
     const body = draft.trim();
-    if (!body || busy) return;
-    setBusy(true);
+    if (!body) return;
     setError(null);
-    try {
+    const sent = await sendOnce(key, 'room', async () => {
       await sendRoomMessage(conn, body, secret);
       if (readDraft(key, 'room', '') === draft) {
         setDraft('');
         setSecret(false);
       }
-      void load();
-    } catch (e) { fail(e); } finally {
-      if (alive.current) setBusy(false);
-    }
+    });
+    if (sent) void load();
   }
 
   const remove = (m: RoomMessage) => {
@@ -189,8 +186,8 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingVertical: 8 }}
       />
-      {(error || voice.error) && (
-        <Text style={[styles.error, { color: colors.error }]} accessibilityLiveRegion="polite">{error ?? voice.error}</Text>
+      {(error || sendError || voice.error) && (
+        <Text style={[styles.error, { color: colors.error }]} accessibilityLiveRegion="polite">{error ?? sendError ?? voice.error}</Text>
       )}
       <View style={[styles.composer, { borderColor: colors.border }]}>
         <TextInput

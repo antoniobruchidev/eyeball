@@ -12,7 +12,7 @@ import {
 import { MAX_COMPUTERS, StateStore } from './computerStore';
 import { ComputerSync } from './computerSync';
 import { asking } from './devices';
-import { forgetDrafts } from './drafts';
+import { forgetDrafts, keepChecks } from './drafts';
 import * as managerApi from './managerApi';
 import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
@@ -317,7 +317,9 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         }
         let result: PollResult;
         try {
-          result = pollSuccess(await listTasks(s.conn));
+          const list = await listTasks(s.conn);
+          if (still(s, started)) keepChecks(key, list.tasks);
+          result = pollSuccess(list);
           configFailed.current.delete(key);
         } catch (e) {
           result = pollFailure(e);

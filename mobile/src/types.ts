@@ -10,6 +10,8 @@ export interface Task {
   path: string;
   what_to_check: string;
   status: Status;
+  /** What the last verdict and any reopening since said. */
+  note?: string | null;
   feature: string | null;
   priority: Priority;
   /** The app role this check is judged as; null or absent is "any role". */
