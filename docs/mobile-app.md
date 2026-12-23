@@ -119,6 +119,11 @@ you type a repo in, enter the `https://` name, for example
 itself. If you turn it off, remove the computer in the app, then scan its code
 again.
 
+A repo with https of its own, on a computer that otherwise uses plain http, is
+listed by its address if it has no
+[allowed host name](remote-access.md#allowed-host-names). Its certificate may not
+hold for the address, and then the app can't open the repo until you add the name.
+
 ## Using the app
 
 The app has two tabs, **For you** and **Repos**. **+** at the top connects

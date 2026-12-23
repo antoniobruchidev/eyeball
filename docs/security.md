@@ -179,7 +179,8 @@ use the app, and any browser on the phone in which you signed in.
 **They can do:**
 
 - pass, fail and archive checks, and show them to
-  [testers](sharing.md) or hide them
+  [testers](sharing.md) or hide them. Claude reads the note of a failed check, at
+  the latest when it next starts in that repo
 - start a [screening](screener.md), which
   [can start a service](#starting-a-service-is-your-click) that it needs
 - write in the room, and delete messages or all of it
@@ -194,6 +195,11 @@ press Start or Stop for a service, read or change a service's env file, add, set
 up or remove repos and change their settings, let a device in, connect another
 phone, or change the token.
 
+The note of a failed check needs no password, so with it a finder can tell Claude
+something in your name, and Claude may act on it. It still asks you before anything
+that needs your permission. If you noticed the loss late, look through the failed
+checks.
+
 If you ticked **Remember on this phone**, the phone holds that password too. It
 gives it out only for a fingerprint or face it knows, not for the passcode.
 
@@ -202,8 +208,9 @@ to:
 
 1. Open the repo manager and click **Devices**.
 2. Click **Forget** beside the phone. If you ever signed in to Eyeball in the
-   phone's browser, that is an entry of its own: forget it too. Without the repo
-   manager, use **Devices** in a repo's dashboard.
+   phone's browser, that is an entry of its own: forget it too. If the
+   manager shows no list, or you don't use it, use **Devices** in a repo's
+   dashboard.
 3. Click **Rotate owner token**, always. It shuts out whatever you overlooked in
    step 2, and the token on the phone no longer opens anything. All your other
    phones and browsers then have to
