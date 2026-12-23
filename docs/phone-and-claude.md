@@ -63,9 +63,9 @@ answered only at the computer.
 
 | Version | What works |
 |---|---|
-| 2.1.214 or later | Everything on this page |
-| 2.1.152 or later | Reading the chat, speaking and answering. Typed messages are refused, and the app says so. |
-| Older | Claude Code warns at every start that it doesn't know the MessageDisplay hook |
+| 2.1.214 or later | Everything on this page. It was tried with 2.1.357. |
+| 2.1.152 or later | The same, except that typed messages are refused, and the app says so. Not tried. |
+| Older | Claude's texts don't appear while it writes, and typed messages are refused. Claude Code warns at every start that it doesn't know the MessageDisplay hook. What else works was not tried: update Claude Code. |
 
 ## The chat
 
@@ -151,7 +151,11 @@ in the terminal.
 
 ### Answering at the computer
 
-If you answer **Yes** in the terminal, the card and its notice go from the phone.
+If you answer **Yes** in the terminal, the card and its notice go from the phone
+once Claude has done it. For a command that runs for ten minutes that is ten
+minutes later. Until then the card still has its buttons, but **Deny** there stops
+nothing: the command is running already. To stop it, press Esc in the terminal.
+
 Claude Code doesn't report a **No** or an Esc there. The card and its notice then
 may stay, and messages from the phone are held back, until you write Claude a new
 message in the terminal itself.

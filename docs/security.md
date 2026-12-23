@@ -94,7 +94,7 @@ terminal, let another device in, or start and stop repos and services.
 There is one exception: an approved device can still dispatch a screening
 without an unlock, and the screener may start a declared service for it. See
 [Starting a service is your click](#starting-a-service-is-your-click). If you
-lose a device, [Forget it](remote-access.md#approving-devices).
+lose a device, see [If you lose the phone](#if-you-lose-the-phone).
 
 ### What it does not
 
@@ -157,24 +157,60 @@ what Claude wrote, a command, a token or an address of your computer. See
 The app itself has no lock. What stands between a finder and your computer is the
 phone's screen lock and your [terminal password](terminal.md#the-remote-lock).
 
-| Somebody who can open the phone | |
-|---|---|
-| **can read** | your checks, the chat with Claude and its replies, the files git tracks in your repos (not `.env` and keys), the room, and the list and logs of your services |
-| **can do** | pass or fail checks, write in the room, start a [screening](screener.md), and deny or forget your devices |
-| **needs the terminal password for** | the terminal, writing or speaking to Claude, seeing or answering its permission questions, starting and stopping repos and services, letting a device in, and changing the token |
+Somebody who can open the phone, but doesn't know the terminal password, can
+use the app, and any browser on the phone in which you signed in.
+
+**They can read:**
+
+- your checks, with their pages, pictures and history
+- the chat with Claude, its replies, the files it sent you, and the
+  [commands it handed to you](interactive-commands.md)
+- the files git tracks in your repos, except `.env`, keys and the like
+- the `CLAUDE.md` files and Claude's memory files that the
+  [docs strip](docs-strip.md) shows
+- the room, with its voice messages
+- the list and logs of your services, the list of your repos with the end of the
+  log of one that failed, and the list of your devices
+
+**They can do:**
+
+- pass, fail and archive checks, and show them to
+  [testers](sharing.md) or hide them
+- start a [screening](screener.md), which
+  [can start a service](#starting-a-service-is-your-click) that it needs
+- write in the room, and delete messages or all of it
+- dismiss what Claude left for you, turn the buzzes of a repo off, and have
+  another phone buzz
+- change a repo's base address and its list of roles
+- deny or forget your devices, which shuts those out
+
+**They need the terminal password** to use the terminal, write or speak to Claude,
+see what a permission question is about or answer it, start or stop repos and
+press Start or Stop for a service, read or change a service's env file, add, set
+up or remove repos and change their settings, let a device in, connect another
+phone, or change the token.
 
 If you ticked **Remember on this phone**, the phone holds that password too. It
 gives it out only for a fingerprint or face it knows, not for the passcode.
 
-What to do, on the computer:
+Do this as soon as you miss the phone, **on each computer** the app was connected
+to:
 
-1. Open the repo manager, click **Devices**, and click **Forget** beside the
-   phone. It is shut out of all repos at once, and gets no more buzzes. For a
-   single repo without the manager, do it under **Devices** in the dashboard.
-2. If somebody may have copied the token from the phone, also click **Rotate owner
-   token**. Your other phones and browsers then have to
+1. Open the repo manager and click **Devices**.
+2. Click **Forget** beside the phone. If you ever signed in to Eyeball in the
+   phone's browser, that is an entry of its own: forget it too. Without the repo
+   manager, use **Devices** in a repo's dashboard.
+3. Click **Rotate owner token**, always. It shuts out whatever you overlooked in
+   step 2, and the token on the phone no longer opens anything. All your other
+   phones and browsers then have to
    [connect again](remote-access.md#rotating-the-token).
-3. If the password may be known, set a new one with `eyeball terminal-password`.
+4. If somebody may know the terminal password, set a new one with
+   `eyeball terminal-password`.
+
+Then remove the phone from Tailscale as well, on the **Machines** page of
+[its website](https://login.tailscale.com/admin/machines). The phone is signed in
+to your account there, so until then it can still reach your other devices, not
+only Eyeball.
 
 ## The repo manager
 

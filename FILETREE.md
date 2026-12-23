@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.gitignore` — Git ignore rules for Python caches, virtualenvs, eyeball state, built dashboard assets and generated agent skills. <!--hash:c1fd2541-->
 - `.mcp.json` — Project MCP config; registers the eyeball MCP server, launched through the eyeball mcp command. <!--hash:bd1fb24d-->
 - `.python-version` — Pins the Python version (3.14.4) used by this project's tooling. <!--hash:0104088a-->
-- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:a3f117b2-->
+- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:48da772f-->
 - `CLAUDE.md` — Instructions for agents working in this repo: every user-visible change adds one plain line to CHANGELOG.md under Unreleased, in the same commit. <!--hash:ab563511-->
 - `LICENSE` — GNU Affero General Public License version 3 text, covering the server, the dashboard and everything outside mobile/. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — AGPL section 7(b) additional term: every copy with a user interface keeps a visible "Built on Eyeball by Antonio Bruchi" link. <!--hash:4fdf0ff4-->
@@ -25,14 +25,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `docs-strip.md` — Explains the docs strip above the queue, which lists the CLAUDE.md and project memory files a coding agent reads, and how to open them. <!--hash:505503e2-->
 - `files.md` — Owner-only guide to the dashboard Files window for browsing the repo, the file viewer, and files Claude sends for review, also on the phone. <!--hash:9bdec1f8-->
 - `hosted-previews.md` — Guide to hosted previews, where an agent publishes a complete HTML document for review when no URL exists, plus versions and verdicts. <!--hash:c76a901f-->
-- `installing.md` — Guide to the install command: supported systems, each question of setup, upgrading, going back (also to 0.1.0), uninstalling, what is written where, and how safe it is. <!--hash:f6c1ff71-->
+- `installing.md` — Guide to the install command: supported systems, each question of setup, upgrading, going back (also to 0.1.0), uninstalling, what is written where, and how safe it is. <!--hash:9f24bf40-->
 - `interactive-commands.md` — Guide to interactive commands such as sudo or ssh prompts that Claude hands to the owner's dashboard terminal instead of printing them. <!--hash:32ebb7c1-->
 - `manager.md` — Guide to the repo manager: installing it, adding and running repos, machine and repo settings, access from other devices, and moving existing services. <!--hash:ca86a055-->
 - `mobile-app.md` — Guide to the phone app: connecting a computer with one scan or a single repo, For you and Repos, starting and stopping repos, terminal, tablets, the unlock, coming from 1.0, and builds. <!--hash:e5205100-->
-- `phone-and-claude.md` — Guide to following Claude from the phone: what it needs after an update, the chat, permission questions, replies read aloud, buzzes, and the hooks behind them. <!--hash:acf83ba8-->
+- `phone-and-claude.md` — Guide to following Claude from the phone: what it needs after an update, the chat, permission questions, replies read aloud, buzzes, and the hooks behind them. <!--hash:7d1622da-->
 - `remote-access.md` — Guide to remote access: binding beyond loopback, the machine's one owner token, approving devices, allowed host names, pairing phones and tunnels. <!--hash:d2590674-->
 - `screener.md` — Guide to the screener, a Claude session that pre-checks selected tasks by opening their URLs and reporting results, including batch order and statuses. <!--hash:74f798b1-->
-- `security.md` — Security model guide: what enforces that agents cannot mark their own work verified, the limits the project does not claim, who can answer Claude, and what a push or a lost phone gives away. <!--hash:864be74d-->
+- `security.md` — Security model guide: what enforces that agents cannot mark their own work verified, the limits the project does not claim, who can answer Claude, and what a push or a lost phone gives away. <!--hash:797f6b92-->
 - `services.md` — Guide to declaring the repo's services in services.json, including Docker containers, and starting or stopping them from the dashboard services strip. <!--hash:47bd759b-->
 - `serving.md` — Guide to eyeball serve: ports, busy-port handling, the owned browser window, every flag, and running it at boot as a systemd user unit. <!--hash:f3596388-->
 - `sharing.md` — Guide to sharing with testers via restricted tester and probe tokens, what each can do and read, and how to turn them on. <!--hash:52d62d93-->
@@ -132,7 +132,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `+not-found.tsx` — Leads an address that is no page, such as one of app 1.0.0 in an old notification, to what took its place. <!--hash:c8d2046d-->
 - `_layout.tsx` — Root layout wiring the providers, tapped buzzes, the phone orientation lock, and the pages with the lists beside them on a tablet. <!--hash:e320161d-->
-- `connect.tsx` — Connect screen: a scanned computer, an older link to its repos, the form for a single repo, or how to connect a computer. <!--hash:61691258-->
+- `connect.tsx` — Connect screen: a scanned computer, an older link to its repos, the form for a single repo, or how to connect a computer. <!--hash:7eb094f2-->
 
 ## mobile/app/(tabs)/
 

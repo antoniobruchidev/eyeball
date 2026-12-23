@@ -359,7 +359,7 @@ function ConnectRepo() {
           style={input}
           value={token}
           onChangeText={setToken}
-          placeholder="from .eyeball/remote_token"
+          placeholder="from ~/.config/eyeball/remote_token"
           placeholderTextColor={colors.disabled}
           autoCapitalize="none"
           autoCorrect={false}

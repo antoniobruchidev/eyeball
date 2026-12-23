@@ -38,9 +38,8 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Changed
 
-- Version 1.1.0 of the phone app has to be installed, over the old one; it doesn't
-  arrive as an update inside 1.0.0. Your connected repos stay. Version 1.0.0 keeps
-  working with this Eyeball, without the chat and without answering Claude.
+- To get what is new in the phone app, install version 1.1.0 over the old one; your
+  connected repos stay. If you stay on 1.0.0, it goes on working as before.
 - The phone app opens on **For you**: what waits for you in all repos, with
   Claude's questions first. **Repos**, the second tab, lists every repo by
   computer, and each repo has one plain page. On a tablet the list stays beside

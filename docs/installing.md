@@ -278,6 +278,12 @@ tested with. If one of the two can't be reached, uv says so and changes nothing.
 This works for 0.2.0 and later. Then restart what runs, with
 [these steps](manager.md#after-an-upgrade).
 
+0.2.0 and 0.2.1 don't know the commands `eyeball chat` and `eyeball ask`. If you
+clicked **Update for the phone chat** or ran `eyeball init` with a newer version,
+Claude Code may show errors from them. They decide nothing. To get rid of them,
+delete the entries with those two commands from `.claude/settings.json` in each
+repo.
+
 If your Eyeball came from a folder, the command installs what the folder holds
 now. If that is 0.1.0, take the steps below instead.
 
