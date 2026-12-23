@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from eyeball import adoption, cli, hostservers, manager_app
+from eyeball import adoption, cli, hostservers, manager_app, pairall
 from eyeball.guide import finish, phone, voice
 from eyeball.guide.managerapi import ManagerApi
 from eyeball.guide.person import Stop
@@ -22,9 +22,11 @@ pytestmark = pytest.mark.usefixtures("nothing_real")
 LINK = "http://my-box.example.ts.net:7307/login?token=tok-secret-123"
 ASK = "Restart them now? Their open terminals end. [y/N]"
 PAIR = "eyeball://connect?host=my-box.example.ts.net&manager=c2VjcmV0"
-SCAN = "scan this code with its camera"
+SCAN = "Scan it with your phone's camera"
 SHOW = "Show a code to connect a phone now? [y/N]"
 GO = "Press Enter to go on."
+SMALL = "This window is too small to show the code"
+LARGER = "Press Enter when the window is larger."
 CODE = "\u2580"  # what the code is drawn with
 OUTSIDE = "In a terminal outside Eyeball, run: eyeball setup"
 OPEN = "Eyeball is open to your other devices, over Tailscale only"
@@ -32,7 +34,7 @@ SECRETS = ("tok-secret", "/login")
 
 
 class Window(Talk):
-    """A Talk whose output is a terminal, `columns` wide."""
+    """A Talk whose output is a terminal; `w` gives it a large window."""
 
     def __init__(self, folder, *lines):
         super().__init__(folder, *lines)
@@ -141,6 +143,8 @@ def w(monkeypatch, tmp_path):
     monkeypatch.setattr(finish, "_ANSWER_SECONDS", 0.6)
     monkeypatch.setattr(finish, "_START_SECONDS", 0.6)
     monkeypatch.setattr(finish, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(finish, "_size", lambda stream: (100, 50))
+    monkeypatch.setenv("TERM", "xterm")
     with World() as world:
         monkeypatch.setattr(hostservers, "manager", lambda: world.running)
         monkeypatch.setattr(
@@ -939,9 +943,9 @@ def test_setup_ends_with_the_code_with_and_without_a_project(tmp_path, w, rows):
     talk = Window(tmp_path, "")
     go(w, talk, opened_now=True)
     assert SCAN in talk.shown and CODE in talk.shown and GO in talk.shown
-    assert "version 1.1.0 of the app" in talk.shown
+    assert "the app, 1.1.0 or newer" in talk.shown
     assert "works once, for 10 minutes" in talk.shown
-    assert f"click Connect phone: http://127.0.0.1:{w.port}" in talk.shown
+    assert "Connect phone on the repo manager's page" in talk.shown
     assert talk.unused == ""  # it waited for Enter
     assert "What works:" in talk.shown.split(GO)[1]
     assert "add your first project" not in talk.shown
@@ -987,22 +991,111 @@ def test_output_that_is_no_terminal_never_gets_the_link(tmp_path, w, opened_now)
     assert "shown only on a terminal" in talk.shown and "click Connect phone" in talk.shown
 
 
-def test_too_narrow_a_window_gets_the_way_to_the_page(tmp_path, w, monkeypatch):
-    w.opened()
-    monkeypatch.setattr(finish, "_columns", lambda stream: 30)
-    talk = Window(tmp_path)
-    go(w, talk, opened_now=True)
-    assert CODE not in talk.shown and GO not in talk.shown and PAIR not in talk.shown
-    assert "too narrow" in talk.shown and "click Connect phone" in talk.shown
+def _sizes(monkeypatch, *sizes):
+    """What the window measures, look after look; the last one stays."""
+    left = list(sizes)
+    monkeypatch.setattr(
+        finish, "_size", lambda stream: left.pop(0) if len(left) > 1 else left[0])
 
 
-def test_a_terminal_that_cannot_write_the_blocks_gets_the_way_to_the_page(
-        tmp_path, w, monkeypatch):
+@pytest.mark.parametrize("size", [(64, 50), (100, 36), (80, 24)])
+def test_a_small_window_is_asked_to_grow_before_any_code_is_made(tmp_path, w, monkeypatch, size):
     w.opened()
-    talk = Window(tmp_path)
-    monkeypatch.setattr(finish, "_can_write", lambda stream, text: False)
+    _sizes(monkeypatch, size, (65, 37))
+    talk = Window(tmp_path, "", "")
     go(w, talk, opened_now=True)
-    assert CODE not in talk.shown and "click Connect phone" in talk.shown
+    before, after = talk.shown.split(LARGER)
+    assert SMALL in before and "65 characters wide and 37 lines high" in before
+    assert CODE not in before and CODE in after and len(_links(w)) == 1
+    assert talk.unused == ""
+
+
+def test_a_window_that_stays_small_gets_the_way_to_the_page(
+        tmp_path, w, monkeypatch, no_screen):
+    w.opened()
+    w.devices.append(device("Mine", "allowed"))
+    _sizes(monkeypatch, (80, 24))
+    talk = Window(tmp_path, "")
+    go(w, talk, opened_now=True)
+    assert not _links(w) and CODE not in talk.shown and GO not in talk.shown
+    assert "still too small" in talk.shown and "click Connect phone" in talk.shown
+    assert "asks for your terminal password" in talk.shown
+    assert talk.unused == "" and "What works:" in talk.shown
+
+
+def test_the_code_and_the_text_around_it_fit_in_the_window_asked_for(tmp_path, w, monkeypatch):
+    w.opened()
+    w.answers["GET /api/phone-link"] = (200, {"link": _a_long_link(), "app": "1.1.0"})
+    _sizes(monkeypatch, (65, 37))
+    talk = Window(tmp_path, "")
+    go(w, talk, opened_now=True)
+    screen = talk.shown.split(GO)[0].split("\n")
+    first = next(n for n, line in enumerate(screen) if "Scan it" in line)
+    seen = screen[first:]  # the last line is where the question is
+    assert len(seen) <= 37 and CODE in talk.shown
+    assert all(len(line) <= 65 for line in seen if CODE not in line)
+
+
+def _a_long_link():
+    return pairall.computer_link(
+        "a-rather-long-computer-name.tail1234abcd.ts.net", 7307, True, "t" * 43, "p" * 43)
+
+
+def test_a_code_larger_than_the_window_is_not_cut_off(tmp_path, w, monkeypatch):
+    w.opened()
+    w.answers["GET /api/phone-link"] = (200, {"link": _a_long_link() * 2, "app": "1.1.0"})
+    _sizes(monkeypatch, (65, 37))
+    talk = Window(tmp_path)
+    go(w, talk, opened_now=True)
+    assert CODE not in talk.shown and "too small" in talk.shown
+    assert "click Connect phone" in talk.shown
+
+
+@pytest.mark.parametrize("why", ["dumb", "character set"])
+def test_a_terminal_that_cannot_show_it_gets_no_code_made(tmp_path, w, monkeypatch, why):
+    w.opened()
+    if why == "dumb":
+        monkeypatch.setenv("TERM", "dumb")
+    else:
+        monkeypatch.setattr(finish, "_can_write", lambda stream, text: False)
+    talk = Window(tmp_path)
+    go(w, talk, opened_now=True)
+    assert not _links(w) and "\x1b" not in talk.shown and CODE not in talk.shown
+    assert "not able to show the code" in talk.shown and "click Connect phone" in talk.shown
+
+
+@pytest.mark.parametrize("found,size", [
+    ((0, 0), (80, 24)), ((0, 50), (80, 50)), ((120, 0), (120, 24)), (OSError(), (80, 24))])
+def test_a_terminal_that_does_not_say_its_size_counts_as_80_by_24(monkeypatch, found, size):
+    def measure(fd):
+        if isinstance(found, OSError):
+            raise found
+        return os.terminal_size(found)
+
+    monkeypatch.setattr(finish.os, "get_terminal_size", measure)
+    assert finish._size(SimpleNamespace(fileno=lambda: 1)) == size
+
+
+def test_the_code_comes_before_the_browser(tmp_path, w):
+    """The browser may cover the terminal."""
+    w.opened()
+    seen = tmp_path / "seen"
+    _xdg_open(tmp_path, f'echo "$1" > {seen}')
+    talk = Window(tmp_path, "")
+    ask, opened = talk.person.ask, []
+    talk.person.ask = lambda *a: (opened.append(seen.exists()), ask(*a))[1]
+    go(w, talk, opened_now=True)
+    assert opened == [False] and seen.exists()
+    assert talk.shown.index(GO) < talk.shown.index("opens in your browser")
+
+
+def test_a_manager_that_dies_before_the_code_is_not_summed_up_as_working(tmp_path, w):
+    w.opened()
+    w.answers["GET /api/phone-link"] = lambda _: _gone()
+    w._server.handle_error = lambda *_: None
+    talk = Window(tmp_path)
+    _, why = stops(w, talk, opened_now=True)
+    assert "does not answer" in why and "What works:" not in talk.shown
 
 
 def test_a_refused_code_is_said_and_setup_goes_on(tmp_path, w):
@@ -1021,7 +1114,6 @@ def test_without_a_screen_the_code_comes_after_the_first_device(tmp_path, w, no_
     talk = Window(tmp_path, "")
     go(w, talk, opened_now=True)
     assert talk.shown.index(LINK) < talk.shown.index(SCAN)
-    assert "asks for your terminal password" in talk.shown
 
 
 def test_an_upgrade_does_not_explain_the_phone_again(tmp_path, w):

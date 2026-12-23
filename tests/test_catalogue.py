@@ -547,3 +547,26 @@ def test_something_else_in_place_of_the_settings_does_not_hang_the_list(
     (folder / ".claude").mkdir()
     make(folder / ".claude" / "settings.json")
     assert _hooks_of(book, runner, folder) == "old"
+
+
+@pytest.mark.parametrize("kind", ["folder", "pipe", "broken", "normal"])
+def test_looking_at_the_settings_leaks_no_descriptor(tmp_path, kind):
+    """The list is polled every few seconds, for as long as the manager runs."""
+    path = tmp_path / setup.SETTINGS
+    path.parent.mkdir()
+    if kind == "folder":
+        path.mkdir()
+    elif kind == "pipe":
+        os.mkfifo(path)
+    else:
+        path.write_text("{ broken" if kind == "broken" else '{"hooks": {}}')
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(200):
+        assert setup.has_every_hook(tmp_path) is False
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_number_thousands_of_digits_long_is_old(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / setup.SETTINGS).write_text('{"n": ' + "1" * 10_000 + "}")
+    assert setup.has_every_hook(tmp_path) is False

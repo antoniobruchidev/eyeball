@@ -404,6 +404,8 @@ class House:
         monkeypatch.setattr(voice, "_START_SECONDS", 0.3)
         monkeypatch.setattr(managerapi, "_POLL_SECONDS", 0.02)
         monkeypatch.setattr(finish, "_POLL_SECONDS", 0.02)
+        monkeypatch.setattr(finish, "_size", lambda stream: (100, 50))
+        monkeypatch.setenv("TERM", "xterm")
         monkeypatch.setenv("PATH", str(tmp_path / "no-programs"))
         monkeypatch.delenv("TRANSCRIBE_CONFIG_DIR", raising=False)
         monkeypatch.setattr(sys, "stdin", _Tty())
@@ -563,7 +565,7 @@ IN_ORDER = [(step, point) for step, points in POINTS.items() for point in points
 def test_every_yes_in_one_run(house):
     assert flow.main(False, None) == 0
     assert house.end == _expected(house)
-    assert "scan this code with its camera" in house.shown and "\u2580" in house.shown
+    assert "Scan it with your phone's camera" in house.shown and "\u2580" in house.shown
     assert "eyeball://" not in house.shown
     assert "eyeball://" not in (config_dir() / "setup.log").read_text()
     assert house.keys.passed == [point for _, point in IN_ORDER]

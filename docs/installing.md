@@ -197,15 +197,16 @@ just started by itself. For projects that ran before, it shows how many
 terminals are open in them and asks **"Restart them now?"**, because those
 terminals end.
 
+If you let your phone in, setup then shows a QR code in the terminal. Scan it
+with the phone's camera, then press Enter. It needs version 1.1.0 of the
+[phone app](mobile-app.md), works once and for ten minutes, and holds your
+sign-in token, so keep it to yourself. The window has to be at least 65
+characters wide and 37 lines high; setup asks you to make it larger if it
+isn't. When you run setup again, it asks before it shows a code. You can also
+get one from **Connect phone** on the repo manager's page.
+
 Then the repo manager opens in your browser, at <http://127.0.0.1:7307>. In the
 terminal you see what works, what was left out and how to add it.
-
-If you let your phone in, setup shows a QR code in the terminal before that
-summary. Scan it with the phone's camera, then press Enter. It needs version
-1.1.0 of the [phone app](mobile-app.md), works once and for ten minutes, and
-holds your sign-in token, so keep it to yourself. When you run setup again, it
-asks before it shows one. You can also get a code from **Connect phone** on the
-manager's page.
 
 **On a computer without a screen**, setup prints a link to open on another
 computer. When that browser asks to come in, setup shows its name and asks

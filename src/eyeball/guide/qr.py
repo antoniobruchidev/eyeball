@@ -9,7 +9,7 @@ _BORDER = 4  # light modules on every side, without which a camera finds nothing
 # Black and white of the 256 colours. A theme may change the first sixteen, and
 # its "white" and "black" may be two greys.
 _DARK, _LIGHT = 16, 231
-_UPPER_HALF = "\u2580"  # in the text's colour; the lower half has the background's
+BLOCK = "\u2580"  # the upper half, in the text's colour; the rest has the background's
 _RESET = "\x1b[0m"
 
 
@@ -25,7 +25,7 @@ def draw(text: str, width: int) -> str | None:
     return "\n".join(
         "".join(
             f"\x1b[38;5;{_DARK if upper else _LIGHT};48;5;{_DARK if lower else _LIGHT}m"
-            f"{_UPPER_HALF}"
+            f"{BLOCK}"
             for upper, lower in zip(top, bottom)
         ) + _RESET
         for top, bottom in zip(rows[::2], rows[1::2])

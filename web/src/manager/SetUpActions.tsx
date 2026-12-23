@@ -4,8 +4,9 @@ export function SetUpActions({ actions, label = 'What Set up did' }: { actions: 
   const ordered = [...actions.filter(skipped), ...actions.filter(a => !skipped(a))]
   return (
     <ul className="setup-actions" aria-label={label}>
-      {ordered.map(action => (
-        <li key={action} className={skipped(action) ? 'setup-skipped' : undefined}>{action}</li>
+      {/* By place: the same line can come twice, and the list never changes. */}
+      {ordered.map((action, at) => (
+        <li key={at} className={skipped(action) ? 'setup-skipped' : undefined}>{action}</li>
       ))}
     </ul>
   )

@@ -33,6 +33,14 @@ _SILENT_SECONDS = 30.0  # without an answer, before the wait for a device ends
 _TOO_OLD = (0, 404, 405)  # it is not answering, or doesn't know the request
 _NOT_LET_IN = ("Letting in another computer, to see the page there", ADD_LATER)
 _SEE_THE_END = "see the end"
+# The code of a computer's link, in characters; a very long name makes a larger one.
+_CODE_WIDTH, _CODE_LINES = 65, 33
+# Above the code, and no wider than it, so that both fit in the same window.
+_ABOVE_THE_CODE = """\
+Scan it with your phone's camera. Needs the app, {app} or newer.
+It works once, for {minutes} minutes. Keep it private, also as a photo.
+For a new one: Connect phone on the repo manager's page."""
+_AROUND_THE_CODE = _ABOVE_THE_CODE.count("\n") + 2  # and the question under it
 
 
 def run(s: Setup) -> None:
@@ -69,9 +77,16 @@ def _finish(s: Setup, unchecked: list[str]) -> list[str]:
         _look_at_the_projects_ports(s, settings, listed)
     _look_at_voice(s, settings, listed["repos"], waiting)
     unchecked.clear()
-    _open_the_page(s, listed, reached)
-    if reached and not s.upgraded:
+    explain_the_phone = reached and not s.upgraded
+    # A browser that opens may cover the terminal, so the code comes first. Without
+    # a screen nothing opens, and the browser over there has to be let in first: a
+    # phone let in by the code would end that wait.
+    if explain_the_phone and has_screen():
         _show_the_phones_code(s)
+    _open_the_page(s, listed, reached)
+    if explain_the_phone:
+        if not has_screen():
+            _show_the_phones_code(s)
         if settings["voice"] and not settings["network"]["tls_cert"]:
             s.person.say("The microphone works in the phone app. In a phone's browser it needs "
                          f"https as well: {_TLS_DOCS}")
@@ -547,35 +562,61 @@ def _show_the_phones_code(s: Setup) -> None:
     if not s.opened_now and not s.person.yes("Show a code to connect a phone now?"):
         s.person.say(f"For a code later, {page}")
         return
+    cannot = f"This terminal is not able to show the code for your phone. To get it, {page}"
+    # Before the link is asked for: no code is made that nobody gets to see.
+    if os.environ.get("TERM") == "dumb" or not _can_write(s.person.stdout, qr.BLOCK):
+        s.person.say(cannot)
+        return
+    if not _make_room(s):
+        s.person.say(f"The window is still too small for the code. To get it, {page}")
+        return
     try:
         answer = s.api.call("GET", "/api/phone-link")
     except ApiError as why:
+        if why.status == 0:
+            raise
         s.person.say(f"No code for your phone could be made: {why.detail}")
         s.skipped.append(("Connecting your phone",
                           f"open {s.api.page} and click Connect phone"))
         return
-    code = qr.draw(answer["link"], _columns(s.person.stdout))
-    if code is None or not _can_write(s.person.stdout, code):
-        why = "This window is too narrow" if code is None else "This terminal is not able"
-        s.person.say(f"{why} to show the code for your phone. To get it, {page}")
+    columns, lines = _size(s.person.stdout)
+    code = qr.draw(answer["link"], columns)
+    if code is None or code.count("\n") + 1 + _AROUND_THE_CODE > lines:
+        s.person.say(f"This window is too small for the code for your phone. To get it, {page}")
         return
     s.person.gap()
-    s.person.say("To connect your phone, scan this code with its camera and confirm in the "
-                 f"Eyeball app. You need version {answer['app']} of the app or newer.")
+    s.person.say(_ABOVE_THE_CODE.format(app=answer["app"], minutes=PAIR_TTL_SECONDS // 60))
     s.person.show(code)
-    s.person.say(f"The code works once, for {PAIR_TTL_SECONDS // 60} minutes. Keep it to "
-                 "yourself, also as a picture: it holds your sign-in token for Eyeball. If you "
-                 "cannot see all of it, make the window taller or the text smaller. For a new "
-                 f"code, {page}")
     s.person.forget_typed()  # or an Enter from during the restarts takes the code away
     s.person.ask("Press Enter to go on.")
 
 
-def _columns(stream) -> int:
+def _make_room(s: Setup) -> bool:
+    """Whether the window holds the code, after one request to make it larger."""
+    height = _CODE_LINES + _AROUND_THE_CODE
+
+    def fits() -> bool:
+        columns, lines = _size(s.person.stdout)
+        return columns >= _CODE_WIDTH and lines >= height
+
+    if fits():
+        return True
+    s.person.say("This window is too small to show the code for your phone. Make it larger, at "
+                 f"least {_CODE_WIDTH} characters wide and {height} lines high, or make its "
+                 "text smaller.")
+    s.person.forget_typed()
+    s.person.ask("Press Enter when the window is larger.")
+    return fits()
+
+
+def _size(stream) -> tuple[int, int]:
+    """Columns and lines. A terminal that does not say, such as a serial
+    console that answers 0, counts as 80 by 24."""
     try:
-        return os.get_terminal_size(stream.fileno()).columns
+        columns, lines = os.get_terminal_size(stream.fileno())
     except (OSError, ValueError):
-        return 80
+        columns, lines = 0, 0
+    return columns or 80, lines or 24
 
 
 def _can_write(stream, text: str) -> bool:

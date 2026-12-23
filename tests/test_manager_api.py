@@ -576,6 +576,60 @@ def test_settings_that_cannot_be_parsed_are_left_alone(m):
     assert settings.read_text() == '{"env": {},}'
 
 
+def _as_0_2_1_left_it(settings):
+    """The hooks an earlier eyeball installed."""
+    def one(command, **more):
+        return [{"hooks": [{"type": "command", "command": command, **more}]}]
+
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"hooks": {
+        "SessionStart": one("eyeball digest", timeout=5),
+        "Stop": one("eyeball reply", **{"async": True}) + one("eyeball handoffs"),
+        "Notification": one("eyeball notify", **{"async": True}),
+        "UserPromptSubmit": one("eyeball handoffs", timeout=5),
+        "PostToolUse": one("eyeball handoffs", timeout=5),
+        "PostToolUseFailure": one("eyeball handoffs", timeout=5),
+    }}))
+
+
+def test_the_update_tells_only_what_it_added(m):
+    folder, slug = m.repo()
+    _as_0_2_1_left_it(folder / ".claude" / "settings.json")
+    actions = m.local.post(f"/api/repos/{slug}/hooks").json()["actions"]
+    assert len(actions) == len(set(actions)) == 9
+    assert all(action.startswith("added the ") for action in actions)
+    assert _row(m, slug)["hooks"] == "ok"
+
+
+@pytest.mark.parametrize("make,why", [
+    (os.mkfifo, "not an ordinary file"),
+    (os.mkdir, "not an ordinary file"),
+    (lambda path: path.write_text('{"n": ' + "1" * 10_000 + "}"), "cannot be read"),
+    (lambda path: path.write_text("{}" + " " * 2_000_000), "larger than 1 MB"),
+    (lambda path: path.write_bytes(b"[" * 100_000), "nested too deeply"),
+], ids=["pipe", "folder", "long number", "too large", "too deep"])
+def test_settings_the_update_cannot_take_are_refused_in_plain_words(m, make, why):
+    folder, slug = m.repo()
+    settings = folder / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    make(settings)
+    before = settings.stat()
+
+    def stuck(*_):
+        raise AssertionError("the update waits for a writer of the pipe")
+
+    old = signal.signal(signal.SIGALRM, stuck)
+    signal.alarm(10)
+    try:
+        r = m.local.post(f"/api/repos/{slug}/hooks")
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert r.status_code == 409 and why in r.json()["detail"], r.text
+    assert (settings.stat().st_size, settings.stat().st_mtime_ns) == (
+        before.st_size, before.st_mtime_ns)
+
+
 @pytest.mark.parametrize("gone", [False, True])
 def test_hooks_are_only_updated_in_a_repo_that_is_set_up(m, gone):
     folder = m.home / "app"

@@ -7,6 +7,7 @@ import pwd
 import re
 import shutil
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +44,7 @@ _IGNORED = f"{config.DIRNAME}/"
 SKILL = Path(".claude", "skills", "eyeball", "SKILL.md")
 SETTINGS = Path(".claude", "settings.json")
 _SETTINGS_MAX = 1_000_000  # bytes; a person's settings are a few thousand
+_PRESENT = " hook already present"
 _KEPT_SKILL = "SKILL.md.kept"
 NOT_A_FOLDER = "it is not a folder, so Eyeball did not make it"
 _MOUNTINFO = Path("/proc/self/mountinfo")
@@ -62,14 +64,41 @@ def _read_json(path: Path) -> dict:
     — with ours, exactly when they can least afford it. A trailing comma is
     enough to trigger it. Unreadable raises; the caller skips its step.
     """
+    return _parsed(path.read_text)
+
+
+def _read_settings(path: Path) -> dict:
+    """`_read_json` for the manager, which looks every few seconds at files it
+    does not control: only an ordinary file of a sensible size is read, so a
+    pipe cannot hold it up and a huge one is not taken in."""
+    return _parsed(lambda: _ordinary_text(path))
+
+
+def _ordinary_text(path: Path) -> str:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # a pipe: no wait for a writer
     try:
-        data = json.loads(path.read_text())
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Unreadable("it is not an ordinary file")
+        with open(fd, "rb", closefd=False) as file:
+            raw = file.read(_SETTINGS_MAX + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > _SETTINGS_MAX:
+        raise Unreadable("it is larger than 1 MB")
+    return raw.decode()
+
+
+def _parsed(read: Callable[[], str]) -> dict:
+    try:
+        data = json.loads(read())
     except (FileNotFoundError, NotADirectoryError):
         return {}
     except json.JSONDecodeError as exc:
         raise Unreadable(f"it is not valid JSON ({exc.msg}, line {exc.lineno})") from exc
     except UnicodeDecodeError as exc:
         raise Unreadable("it is not UTF-8 text") from exc
+    except ValueError as exc:  # such as a number thousands of digits long
+        raise Unreadable("it holds a value that cannot be read") from exc
     except RecursionError as exc:
         raise Unreadable("it is nested too deeply to be read") from exc
     except OSError as exc:
@@ -281,7 +310,7 @@ def _install_hook_entry(root: Path, actions: list[str], wanted: _Hook) -> None:
     hooks[event] = entries
 
     if _has_hook(entries, wanted.command):
-        actions.append(f"{event} hook already present")
+        actions.append(f"{event}{_PRESENT}")
         return
 
     entry: dict = {"hooks": [wanted.hook]}
@@ -298,31 +327,21 @@ def _install_hooks(root: Path, actions: list[str]) -> None:
 
 
 def run_hooks(root: Path) -> list[str]:
-    """Only the hooks of `run_init`, for a repo set up earlier. Unreadable, and
-    nothing written, if the settings cannot be parsed."""
+    """Only the hooks of `run_init`, for a repo set up earlier; what was added.
+    Unreadable, and nothing written, if the settings cannot be taken."""
     root = Path(root)
-    _read_json(root / SETTINGS)
+    _read_settings(root / SETTINGS)
     actions: list[str] = []
     _install_hooks(root, actions)
-    return actions
+    return [action for action in actions if not action.endswith(_PRESENT)]
 
 
 def has_every_hook(root: Path) -> bool:
-    """Whether the repo's settings have all the hooks of today. The manager
-    asks every few seconds about repos whose files it does not control, so a
-    huge file, or a pipe in its place, is never read through."""
+    """Whether the repo's settings have all the hooks of today."""
     try:
-        # Not to wait for a writer, should it be a pipe.
-        fd = os.open(Path(root) / SETTINGS, os.O_RDONLY | os.O_NONBLOCK)
-        with open(fd, "rb") as file:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return False
-            raw = file.read(_SETTINGS_MAX + 1)
-        if len(raw) > _SETTINGS_MAX:
-            return False
-        hooks = json.loads(raw.decode())["hooks"]
+        hooks = _read_settings(Path(root) / SETTINGS)["hooks"]
         return all(_has_hook(hooks[w.event], w.command) for w in _wanted_hooks())
-    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+    except (Unreadable, LookupError, TypeError):
         return False
 
 

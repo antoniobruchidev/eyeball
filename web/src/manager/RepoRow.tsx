@@ -225,7 +225,7 @@ export function RepoRow({ repo, bootSupported, tailscale, onChanged, page = wind
           </Confirm>
         )}
         {askingHooks && (
-          <Confirm title={`Update ${name}?`} yes="Update" yesLabel={`Update ${name} for the phone chat`}
+          <Confirm title={`Update ${name}?`} harmless yes="Update" yesLabel={`Update ${name} for the phone chat`}
             onYes={updateHooks} onNo={() => setAskingHooks(false)}>
             <p>
               The file .claude/settings.json in {repo.path} changes: Eyeball's hooks are added to it,

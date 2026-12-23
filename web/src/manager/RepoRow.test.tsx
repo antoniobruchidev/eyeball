@@ -307,6 +307,31 @@ describe('a repo set up before the phone chat', () => {
     expect(screen.queryByRole('list', { name: 'What the update did' })).toBeNull()
   })
 
+  it('its Update is not dressed as something that destroys', () => {
+    show({ hooks: 'old' })
+    fireEvent.click(button(UPDATE))
+    const yes = within(screen.getByRole('group')).getByRole('button', { name: UPDATE })
+    expect(yes.className).toBe('button')
+  })
+
+  it('lists what was added for a repo set up by an older version, each line once', async () => {
+    const added = [
+      'added the SessionStart chat hook (the phone app shows the chat with Claude)',
+      'added the SessionStart question hook (Claude\'s permission questions reach the phone)',
+    ]
+    // Were a line there twice, React would warn about its key.
+    const actions = [...added, added[0]]
+    const warned = vi.spyOn(console, 'error')
+    serve({ 'POST /api/repos/my-app/hooks': () => answer(200, { actions }) })
+    show({ hooks: 'old' })
+    fireEvent.click(button(UPDATE))
+    letSettle()
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: UPDATE }))
+    const done = await screen.findByRole('list', { name: 'What the update did' })
+    expect(within(done).getAllByRole('listitem').map(li => li.textContent)).toEqual(actions)
+    expect(warned).not.toHaveBeenCalled()
+  })
+
   it('the question goes when something else is done with the row', () => {
     serve({ 'POST /api/repos/my-app/stop': () => answer(202, { ok: true }) })
     show({ hooks: 'old' })
