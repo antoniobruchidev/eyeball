@@ -148,6 +148,22 @@ describe('ComputerStore', () => {
       if (done) expect([saved, found[15]]).toEqual([true, real]);
     }
   });
+  it('a write that fails while deletes work costs neither the old computer nor its old secrets', async () => {
+    const entries = new Map<string, string>();
+    const io = breaking(entries).secure;
+    const old = computer({ repos: many(3), old: secrets(3) });
+    let full = false;
+    const store = new ComputerStore({ ...io, set: async (k, v) => { if (full) throw new Error('full'); await io.set(k, v); } });
+    await store.save([old]);
+    full = true;
+    await expect(store.save([computer({ id: 'fresh', conn: { ...conn, host: 'other.example' } })])).rejects.toThrow('full');
+    expect(await read(entries)).toEqual([old]);
+    // Once there is room again, the same store settles it.
+    full = false;
+    const fresh = computer({ id: 'fresh', conn: { ...conn, host: 'other.example' } });
+    await store.save([fresh]);
+    expect(await read(entries)).toEqual([fresh]);
+  });
   it('a computer added again after its removal failed halfway is stored whole', async () => {
     const entries = new Map<string, string>();
     const io = breaking(entries).secure;

@@ -27,6 +27,8 @@ interface QueueState {
 const NO_DECLARATION: Declaration = { tiers: [], roles: [], duties: {} };
 
 const POLL_MS = 5000;
+/** How long after a failed config read the next one: until it is read, nobody knows whose token this is. */
+const CONFIG_RETRY_MS = 10_000;
 
 const QueueContext = createContext<QueueState | null>(null);
 
@@ -88,7 +90,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     return startPolling(refresh, POLL_MS, AppState);
   }, [conn, off, refresh]);
 
-  // Once per connection: the token's role does not change while it is held.
+  // Once per connection, or until it is read: the token's role does not change while it is held.
   // The declaration (tiers, roles, duties) is read here too, so an edit to it on the server
   // shows up after reconnecting or restarting the app, which is acceptable
   // for a setting that rarely changes.
@@ -99,17 +101,18 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     // A phone the owner has not let in is told nothing: read again once it is.
     if (!conn || off || access) return;
     let live = true;
-    getConfig(conn)
-      .then((c) => {
-        if (live && current.current === conn) {
-          identify(conn, c);
-          setRole(roleOf(c));
-          setDeclaration(declarationOf(c));
-          setAppUrl(appUrlOf(c));
-        }
-      })
-      .catch(() => {});
-    return () => { live = false; };
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const read = () => {
+      getConfig(conn).then((c) => {
+        if (!live || current.current !== conn) return;
+        identify(conn, c);
+        setRole(roleOf(c));
+        setDeclaration(declarationOf(c));
+        setAppUrl(appUrlOf(c));
+      }, () => { if (live) retry = setTimeout(read, CONFIG_RETRY_MS); });
+    };
+    read();
+    return () => { live = false; clearTimeout(retry); };
   }, [conn, off, identify, access]);
 
   const markRejected = useCallback(() => {

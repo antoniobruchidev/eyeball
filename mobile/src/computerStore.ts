@@ -144,14 +144,15 @@ export class ComputerStore {
     }
   }
 
-  /** Stores `computers` and nothing else: what is new or changed first, then what is gone. Throws when any of it failed. */
+  /** Stores `computers` and nothing else: what is new or changed first, then what is gone. Throws when any of it
+   * failed, and then nothing is erased: the old entry may be all there is of what could not be written. */
   async save(computers: Computer[]): Promise<void> {
     let failure: unknown = null;
     const each = async (work: () => Promise<void>) => { try { await work(); } catch (e) { failure ??= e; } };
     const kept = new Set(computers.map((c) => c.id));
     for (const c of computers) await each(() => this.write(c, kept));
     for (const [id, slot] of [...this.slots]) {
-      if (!kept.has(id)) await each(() => this.erase(id, slot));
+      if (failure === null && !kept.has(id)) await each(() => this.erase(id, slot));
     }
     if (failure !== null) throw failure;
   }
