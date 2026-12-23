@@ -275,11 +275,14 @@ def _serve(
         gate = MachineGate(machine, None)
         lock = termlock.TerminalLock.default(machine.id)
     again = False
+    refused = None  # why systemd did not do the restart
 
     def restart() -> None:
-        nonlocal again
-        if isinstance(runner, SystemdRunner) and _ask_systemd_to_restart():
-            return
+        nonlocal again, refused
+        if isinstance(runner, SystemdRunner):
+            asked, refused = _ask_systemd_to_restart()
+            if asked:
+                return
         again = True
         for server, _ in servers:
             server.should_exit = True
@@ -325,23 +328,28 @@ def _serve(
     finally:
         hostservers.unregister_manager()
         serving.restore_signals(previous)
-    # Whoever told the process to stop meanwhile wins over a restart.
-    signalled = serving.stop_signalled() or any(server.signalled for server, _ in servers)
-    return 0, again and not signalled
+    # Whoever told the process to stop meanwhile wins over a restart. That can be the restart by
+    # systemd: it ends the `systemctl` that asked for it too, which then looks as if it had failed.
+    again = again and not (
+        serving.stop_signalled() or any(server.signalled for server, _ in servers))
+    if again and refused is not None:
+        logger.warning(
+            "systemd did not restart the repo manager, so it does it itself: %s", refused)
+    return 0, again
 
 
-def _ask_systemd_to_restart() -> bool:
+def _ask_systemd_to_restart() -> tuple[bool, RunnerError | None]:
     """Have systemd restart this process, if it is the one it runs. False
-    means that the process must do it itself, which works either way."""
+    means that the process must do it itself, which works either way; with
+    what went wrong, if something did."""
     unit = SystemdManager()
     try:
         if unit.pid() != os.getpid():
-            return False
+            return False, None
         unit.request_restart()
-        return True
+        return True, None
     except RunnerError as exc:
-        logger.warning("systemd did not restart the repo manager, so it does it itself: %s", exc)
-        return False
+        return False, exc
 
 
 async def _serve_all(

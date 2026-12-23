@@ -638,6 +638,33 @@ def test_systemd_restarts_only_the_manager_it_runs(monkeypatch, answers, by_syst
         assert run.calls[-1] == ["systemctl", "--user", "restart", "--no-block", UNIT]
 
 
+_IS_THIS_ONE = (0, f"MainPID={os.getpid()}\n", "")
+_DOES_IT_ITSELF = "systemd did not restart the repo manager, so it does it itself: "
+
+
+def test_a_restart_that_systemd_refused_is_done_here_and_said(monkeypatch, caplog):
+    run = _systemd(monkeypatch, show=_IS_THIS_ONE, restart=(1, "", "no"))
+    assert len(_restarting(monkeypatch, SystemdRunner(run=run))) == 1
+    assert _DOES_IT_ITSELF + "no" in caplog.text
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_systemctl_ended_by_the_restart_it_asked_for_is_no_failure(monkeypatch, caplog, stopped):
+    """systemd ends all of the service at once, so also the `systemctl` that
+    waits for its answer. One that something else ended has restarted nothing."""
+    run = _systemd(monkeypatch, show=_IS_THIS_ONE, restart=(-signal.SIGTERM, "", ""))
+
+    def restart(argv, **options):
+        if stopped and "restart" in argv:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return run(argv, **options)
+
+    monkeypatch.setattr(manager, "SystemdManager",
+                        lambda: runner.SystemdManager(run=restart, exe="/opt/bin/eyeball"))
+    assert bool(_restarting(monkeypatch, SystemdRunner(run=run))) is not stopped
+    assert (_DOES_IT_ITSELF in caplog.text) is not stopped
+
+
 # -- install and uninstall -------------------------------------------------
 
 
