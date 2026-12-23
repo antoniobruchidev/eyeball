@@ -9,6 +9,7 @@
 #
 # Everything is in functions, called on the last line: a download cut short runs nothing.
 # Questions use the terminal, because the pipe takes standard input.
+set +o posix # with POSIXLY_CORRECT set, bash would end without a word where a file cannot be opened
 set -euo pipefail
 
 VERSION="0.2.0"
@@ -17,6 +18,7 @@ COMMAND="curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash"
 UV_INSTALLER="https://astral.sh/uv/install.sh"
 WHEEL="eyeball-$VERSION-py3-none-any.whl"
 NEEDED_GB=1
+UPDATE_UV="To update it, run uv self update, or update it the way you installed it."
 KEPT="Your checks, their history and your settings stay."
 
 CHANGED=no # yes from the first step that changes the computer
@@ -27,8 +29,11 @@ say() { printf '%s\n' "$*"; }
 die() { printf '\n%s\n' "$*" >&2; exit 1; }
 
 # Before the first change.
-refuse() { die "$1
-Nothing was changed."; }
+refuse() {
+  if [ "$CHANGED" = yes ]; then die_resumable "$1"; fi # a check that is made again after uv was installed
+  die "$1
+Nothing was changed."
+}
 
 # From the first change on, or where the person can put something right: how to go on.
 die_resumable() { die "$1
@@ -151,13 +156,14 @@ say_if_untested() {
   say "Eyeball isn't tested on $name. It will probably work, so the install goes on."
 }
 
-# Sets UV to one that runs, or to nothing. pyenv can put a `uv` on the PATH that only fails.
+# Sets UV to one that runs, or to nothing. pyenv can put a `uv` on the PATH that only fails, or that
+# runs only in a folder with a .python-version. So it is tried from another one.
 find_uv() {
   local candidate
   UV=""
   while IFS= read -r candidate; do
     case "$candidate" in /*) ;; *) continue ;; esac
-    if [ -x "$candidate" ] && "$candidate" --version </dev/null >/dev/null 2>&1 9<&-; then
+    if [ -x "$candidate" ] && (cd / && exec "$candidate" --version) </dev/null >/dev/null 2>&1 9<&-; then
       UV="$candidate"
       return 0
     fi
@@ -171,18 +177,27 @@ $HOME/.cargo/bin/uv
 EOF_CANDIDATES
 }
 
+# ask_uv WORD...: for what this script reads. uv colours that too where these variables are set.
+ask_uv() { (unset FORCE_COLOR CLICOLOR_FORCE && cd / && exec "$UV" "$@") 9<&-; }
+
+is_path() { case "$1" in *[[:cntrl:]]*) return 1 ;; /*) return 0 ;; *) return 1 ;; esac; }
+
 # Sets TOOL, uv's folder for Eyeball, and BIN, where the command goes. Without uv, its defaults.
 find_places() {
   local tools
   if [ -n "$UV" ]; then
-    { tools="$("$UV" tool dir 2>/dev/null 9<&-)" && BIN="$("$UV" tool dir --bin 2>/dev/null 9<&-)"; } ||
-      die_resumable "The uv on this computer, $UV, cannot install programs. It may be too old. To update it, run: uv self update"
+    { tools="$(ask_uv tool dir 2>/dev/null)" && BIN="$(ask_uv tool dir --bin 2>/dev/null)"; } ||
+      die_resumable "The uv on this computer, $UV, cannot install programs. It may be too old. $UPDATE_UV"
   else
     tools="${UV_TOOL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/tools}"
     BIN="${UV_TOOL_BIN_DIR:-${XDG_BIN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/../bin}}"
     if [ "$BIN" = "$HOME/.local/share/../bin" ]; then BIN="$HOME/.local/bin"; fi
   fi
-  TOOL="$tools/eyeball"
+  # With a wrong folder, an Eyeball that is here would not be seen, and replaced without a question.
+  { is_path "$tools" && is_path "$BIN"; } ||
+    refuse "This installer could not find out where uv keeps its programs and where it puts programs for your shell. ${UV:+To see what uv says, run: $(quote "$UV") tool dir}"
+  BIN="${BIN%/}"
+  TOOL="${tools%/}/eyeball"
   UNFINISHED="${XDG_CONFIG_HOME:-$HOME/.config}/eyeball/upgrade-unfinished"
 }
 
@@ -479,7 +494,8 @@ install_eyeball() {
   fi
   download
   CHANGED=yes
-  if [ "$PLAN" = upgrade ]; then
+  # After a repair too: what still runs has lost its files, so setup has to restart it.
+  if [ "$PLAN" != fresh ]; then
     note_upgrade
     UPGRADED=yes
   fi
@@ -488,20 +504,22 @@ install_eyeball() {
   # would otherwise tell the person to do what add_to_path does.
   (cd "$TEMPORARY" && PATH="$PATH:$BIN" exec "$UV" tool install --force ${again:+"$again"} --python 3.13 \
     --constraints constraints.txt "$TEMPORARY/$WHEEL" 9<&-) ||
-    die_resumable "Eyeball could not be installed. The reason is above. If it is about an option that uv does not know, update uv: uv self update
+    die_resumable "Eyeball could not be installed. The reason is above. If it is about an option that uv does not know, uv is too old. $UPDATE_UV
 $(way_back)"
   works || die_resumable "Eyeball was installed, but it does not run. To see why, run: $(quote "$BIN/eyeball") setup --help
 $(way_back)"
   say "Eyeball $VERSION is installed."
 }
 
+is_on_path() { case ":$PATH:" in *":$BIN:"* | *":$BIN/:"*) return 0 ;; *) return 1 ;; esac; }
+
 add_to_path() {
   local output
-  case ":$PATH:" in *":$BIN:"*) return 0 ;; esac
+  if is_on_path; then return 0; fi
   say "The command eyeball is in $BIN, where your shell does not look yet. Adding that folder to the PATH in your shell's settings."
   if [ -z "$UV" ]; then
     say "That needs uv, which was not found. So instead of eyeball, always use $(quote "$BIN/eyeball")"
-  elif output="$("$UV" tool update-shell 2>&1 9<&-)" || [[ "$output" = *"already up-to-date"* ]]; then
+  elif output="$(ask_uv tool update-shell 2>&1)" || [[ "$output" = *"already up-to-date"* ]]; then
     say "Terminals that you open from now on know the command eyeball. In this one, use $(quote "$BIN/eyeball") instead."
   else
     say "That did not work: $output"
@@ -520,7 +538,7 @@ hand_over() {
     if [ -n "$PREVIOUS" ]; then set -- "$@" --previous "$PREVIOUS"; fi
   fi
   # eyeball manager saves this PATH for the projects, whose hooks run eyeball.
-  case ":$PATH:" in *":$BIN:"*) ;; *) PATH="$PATH:$BIN" ;; esac
+  if ! is_on_path; then PATH="$PATH:$BIN"; fi
   export PATH
   say ""
   trap : INT # setup answers Ctrl-C itself

@@ -671,13 +671,22 @@ def _has_history(root: Path) -> bool:
     return folder.is_symlink() or folder.is_dir()
 
 
+def _skill_moves(root: Path) -> bool:
+    """Whether `_remove_skill` keeps a copy in .eyeball/. It takes only the link
+    of a linked skill, or leaves that alone."""
+    target = root / SKILL
+    linked = (target.is_symlink() or target.parent.is_symlink()
+              or not _without_links(target.parent))
+    return not linked and bool(_changed_skill(target))
+
+
 def ignored_goes(root: Path) -> bool:
     """Whether `run_remove` takes the line out of .gitignore also where the data
     is kept: there is none, and no changed skill that would be moved there."""
     try:
         lines = (root / ".gitignore").read_bytes().decode("utf-8").split("\n")
         return (_IGNORED in map(str.strip, lines) and not _has_history(root)
-                and (os.path.lexists(root / config.DIRNAME) or not _changed_skill(root / SKILL)))
+                and (os.path.lexists(root / config.DIRNAME) or not _skill_moves(root)))
     except (OSError, UnicodeDecodeError):
         return False
 

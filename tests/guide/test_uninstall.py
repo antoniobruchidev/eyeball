@@ -924,6 +924,20 @@ def test_the_line_in_gitignore_is_not_named_where_it_stays(box, why):
     assert (box.projects[0] / ".gitignore").read_text() == kept
 
 
+@pytest.mark.parametrize("linked", [
+    ".claude", ".claude/skills", ".claude/skills/eyeball", ".claude/skills/eyeball/SKILL.md"])
+def test_the_line_in_gitignore_is_named_where_a_changed_skill_is_linked(box, tmp_path, linked):
+    """Such a skill is not moved to .eyeball, so nothing keeps the line."""
+    project = box.projects[0]
+    shutil.rmtree(project / ".eyeball")
+    (project / setup.SKILL).write_text("mine")
+    (project / linked).rename(tmp_path / "elsewhere")
+    (project / linked).symlink_to(tmp_path / "elsewhere")
+    assert box.go() == 0
+    assert "out of .gitignore" in box.shown.split(REMOVE)[0]
+    assert not (project / ".gitignore").exists() and not (project / ".eyeball").exists()
+
+
 @pytest.mark.parametrize("typed", ["", "delete"])
 def test_an_eyeball_that_is_a_file_is_told_before_the_question(box, typed):
     file = box.projects[0] / ".eyeball"

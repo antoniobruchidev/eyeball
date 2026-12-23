@@ -46,7 +46,9 @@ case "$*" in
   --version) echo "uv 0.12.3" ;;
   "tool dir") echo "$tools" ;;
   "tool dir --bin") echo "$HOME/.local/bin" ;;
-  "tool update-shell") echo "# uv" >>"$HOME/.bashrc" ;;
+  "tool update-shell")
+    [ -e "$FAKE/said-before-update-shell" ] || cp "$FAKE/out" "$FAKE/said-before-update-shell"
+    echo "# uv" >>"$HOME/.bashrc" ;;
   "tool install "*)
     [ ! -e "$FAKE/uv-fails" ] || { echo "error: no space" >&2; exit 2; }
     for wheel; do :; done
@@ -181,7 +183,7 @@ class Machine:
                 for top in (self.root, self.home) for p in top.rglob("*")}
 
     def run(self, answers: str = "", terminal: bool = True, press: str = "") -> Result:
-        """With `press`, Ctrl-C is typed once that file is there."""
+        """With `press`, Ctrl-C is typed once that file is there, or that was asked."""
         env = self.environment()
         main, side = pty.openpty()
         modes = termios.tcgetattr(side)
@@ -207,7 +209,7 @@ class Machine:
         done = threading.Event()
 
         def press_it() -> None:
-            while not (self.fake / press).exists():
+            while not (self.fake / press).exists() and press.encode() not in b"".join(asked):
                 if done.wait(0.02):
                     return
             os.write(main, b"\x03")
@@ -218,17 +220,18 @@ class Machine:
         for thread in threads:
             thread.start()
         try:
-            r = subprocess.run(
-                ["/bin/bash"], input=SCRIPT.read_text(), text=True, env=env, cwd=self.work,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
-                preexec_fn=own_terminal, timeout=60)
+            with (self.fake / "out").open("w") as out:
+                r = subprocess.run(
+                    ["/bin/bash"], input=SCRIPT.read_text(), text=True, env=env, cwd=self.work,
+                    stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                    preexec_fn=own_terminal, timeout=60)
         finally:
             done.set()
             os.close(side)
             for thread in threads:
                 thread.join(10)
             os.close(main)
-        result = Result(r.returncode, r.stdout, b"".join(asked).decode().replace("\r\n", "\n"),
+        result = Result(r.returncode, (self.fake / "out").read_text(), b"".join(asked).decode().replace("\r\n", "\n"),
                         self.log.read_text().splitlines())
         print(result.out, result.asked, *result.calls, sep="\n")  # for a test that fails
         for wrong in ("command not found", "unbound variable", "syntax error"):
@@ -299,8 +302,21 @@ def test_a_computer_that_does_not_fit_is_refused(machine, name, body, says):
     machine.refused(says)
 
 
-def test_without_a_terminal_it_is_refused(machine):
+@pytest.mark.parametrize("env", [{}, {"POSIXLY_CORRECT": "1"}])
+def test_without_a_terminal_it_is_refused(machine, env):
+    machine.env = env
     machine.refused("needs a terminal", terminal=False)
+
+
+def test_a_home_folder_that_cannot_be_read_is_said(machine):
+    """In posix mode bash would end there without a word."""
+    machine.env = {"POSIXLY_CORRECT": "1"}
+    machine.home.chmod(0o300)
+    try:
+        r = machine.run()
+    finally:
+        machine.home.chmod(0o700)
+    assert r.code == 1 and "cannot be read" in r.out
 
 
 @pytest.mark.parametrize("tool", ["curl", "flock"])
@@ -361,6 +377,58 @@ def test_a_uv_that_only_fails_is_no_uv(machine):
     assert r.code == 0 and "uv-installer" in r.calls and machine.handed_over() == ["setup"]
 
 
+def test_a_uv_that_works_in_the_present_folder_only_is_no_uv(machine):
+    """A shim of pyenv does, where the folder has a .python-version. The install
+    runs in another one."""
+    machine.without_uv()
+    machine.stubs["uv"] = (f'[ "$PWD" = "{machine.work}" ] || {{ echo "uv: command not found, '
+                           f'says pyenv" >&2; exit 127; }}' + WORLD["uv"])
+    r = machine.run("y\n")
+    assert r.code == 0 and "uv-installer" in r.calls and machine.handed_over() == ["setup"]
+
+
+COLOURED = r"""
+if [ -n "${FORCE_COLOR:-}${CLICOLOR_FORCE:-}" ]; then
+  case "$*" in "tool dir"*|"tool update-shell") printf '\033[36m%s\033[39m\n' "$HOME/.local/x"; exit ;; esac
+fi"""
+
+
+@pytest.mark.parametrize("name", ["FORCE_COLOR", "CLICOLOR_FORCE"])
+def test_a_uv_that_colours_what_it_prints_still_finds_the_present_one(machine, name):
+    machine.env = {name: "1"}
+    machine.stubs["uv"] = COLOURED + WORLD["uv"]
+    machine.has(', directory = "/home/me/eyeball"')
+    before = machine.files()
+    r = machine.run("\n")
+    assert "Eyeball is installed here from the folder /home/me/eyeball." in r.out
+    assert r.code == 0 and machine.files() == before
+
+
+@pytest.mark.parametrize("which", ["tool dir", "tool dir --bin"])
+@pytest.mark.parametrize("prints", ["\\033[36m/x\\033[39m", "x/y", "", "/x\\n/y"])
+def test_a_folder_of_uv_that_is_no_path_stops_it(machine, which, prints):
+    machine.stubs["uv"] = (f'[ "$*" != "{which}" ] || {{ printf \'{prints}\\n\'; exit; }}'
+                           + WORLD["uv"])
+    machine.has(', directory = "/home/me/eyeball"')
+    machine.refused("where it puts programs")
+
+
+def test_after_uv_was_installed_it_does_not_say_that_nothing_changed(machine):
+    machine.stubs["uv"] = '[ "$*" != "tool dir" ] || { echo x/y; exit; }' + WORLD["uv"]
+    machine.without_uv()
+    r = machine.run("y\n")
+    assert r.code == 1 and "where it puts programs" in r.out
+    assert "Nothing was changed" not in r.out and r.out.endswith(f"\n  {AGAIN}\n")
+
+
+def test_a_uv_that_is_too_old_says_how_to_update_it(machine):
+    machine.stubs["uv"] = '[ "$1" = --version ]'
+    before = machine.files()
+    r = machine.run()
+    assert r.code == 1 and machine.files() == before
+    assert "uv self update" in r.out and "the way you installed it" in r.out
+
+
 @pytest.mark.parametrize("installer,says", [
     ("exit 3", "uv could not be installed"), ("true", "uv was not found"), ("", "arrived empty")])
 def test_an_installer_of_uv_that_fails(machine, installer, says):
@@ -388,7 +456,9 @@ def test_a_fresh_install(machine):
         "uv tool update-shell", "eyeball setup"]
     assert "can take a few minutes" in r.out and not machine.note.exists()
     # What it does to the shell is said before, and what follows from it after.
-    assert "Adding that folder to the PATH" in r.out and "open from now on" in r.out
+    before = (machine.fake / "said-before-update-shell").read_text()
+    assert "Adding that folder to the PATH in your shell's settings" in before
+    assert "open from now on" in r.out and "open from now on" not in before
     assert (machine.fake / "setup-stdin").read_text() == "/dev/tty\n"
     assert (machine.fake / "setup-folder").read_text() == f"{machine.work}\n"
     assert (machine.fake / "setup-temporary").read_text() == f"{machine.fake}/tmp/*\n"
@@ -396,10 +466,12 @@ def test_a_fresh_install(machine):
     assert (machine.fake / "setup-path").read_text().endswith(f":{machine.command.parent}\n")
 
 
-def test_the_shell_is_left_alone_where_it_knows_the_folder(machine):
-    machine.path = [machine.command.parent]
+@pytest.mark.parametrize("slash", ["", "/"])
+def test_the_shell_is_left_alone_where_it_knows_the_folder(machine, slash):
+    machine.env = {"PATH": f"{machine.bin}:{machine.command.parent}{slash}"}
     r = machine.run()
     assert r.code == 0 and "uv tool update-shell" not in r.calls and "PATH" not in r.out
+    assert (machine.fake / "setup-path").read_text().count(str(machine.command.parent)) == 1
 
 
 @pytest.mark.parametrize("output,says", [
@@ -472,6 +544,15 @@ def test_ctrl_c(machine, where):
         assert r.out.endswith(f"\n  {AGAIN}\n")
 
 
+@pytest.mark.parametrize("asks", ["uv", "folder"])
+def test_ctrl_c_at_a_question(machine, asks):
+    machine.without_uv() if asks == "uv" else machine.has(', directory = "/home/me/eyeball"')
+    before = machine.files()
+    r = machine.run(press="[y/N]")
+    assert r.code == 130 and r.out.endswith("Stopped. Nothing was changed.\n")
+    assert machine.files() == before and not r.called("curl")
+
+
 def test_ctrl_c_that_setup_deals_with_is_no_failure(machine):
     """It ends the wait for another device, for example."""
     machine.stub(machine.fake / "eyeball", '[ "$*" = "setup --help" ] && exit\ntrap "exit 0" INT\n'
@@ -500,9 +581,19 @@ def test_the_same_release_needs_no_uv(machine):
 def test_the_same_release_that_does_not_run_is_installed_again(machine):
     machine.has_release(VERSION)
     machine.command.unlink()
+    (machine.fake / "setup-code").write_text("1")  # so that the note stays
     r = machine.run()
-    assert r.code == 0 and machine.handed_over() == ["setup"]
+    # What runs has lost its files, so setup must restart it as after an upgrade.
+    assert machine.handed_over() == ["setup", "--upgraded"]
+    assert machine.note.read_text() == f"{VERSION}\n\n"
     assert "--force --reinstall --python" in _installs(r)[0]
+
+
+def test_an_upgrade_cut_short_that_does_not_run_keeps_its_way_back(machine):
+    machine.has_release(VERSION)
+    machine.command.unlink()
+    machine.cut_short(VERSION, BACK[1])
+    assert machine.run().code == 0 and machine.handed_over() == ["setup", "--upgraded", *BACK]
 
 
 def test_a_newer_release_stops(machine):
