@@ -1,0 +1,62 @@
+import type { ComputerView, Computer, RepoList, RepoState, ScanKind } from './computers';
+import { relativeTime } from './devices';
+import type { ServerStatus } from './serverStatus';
+import type { Connection } from './types';
+
+const NO_REPOS = 'No repos yet. Add one in the repo manager on the computer, and it appears here.';
+
+const repoCount = (n: number) => (n === 0 ? NO_REPOS : `${n} ${n === 1 ? 'repo' : 'repos'}`);
+
+export const LOSES_HTTPS = 'This computer was reached over https so far, and this code would drop that protection. '
+  + 'If you turned https off yourself, remove the computer here first, then scan again.';
+
+/** What Connect asks before a scanned computer is added. */
+export function scanQuestion(
+  kind: ScanKind, computers: Computer[], conn: Connection, list: RepoList,
+): { title: string; lines: string[]; button: string } {
+  const lines = [`${conn.host}:${conn.port}`, repoCount(list.repos.length)];
+  const known = computers.find((c) => c.id === list.machine.id);
+  if (kind === 'moved' && known) {
+    return {
+      title: `${known.name}, so far at ${known.conn.host}, will be reached at ${conn.host}.`,
+      lines: ['Go on only if you know that its address changed. Anyone can claim to be a computer you know.', ...lines],
+      button: 'Use the new address',
+    };
+  }
+  if (kind === 'again') return { title: `Connect ${list.machine.name} again?`, lines, button: 'Connect' };
+  return { title: `Add ${list.machine.name}?`, lines, button: 'Add' };
+}
+
+/** The line under a computer's name. */
+export function computerLine(c: ComputerView, now: number = Date.now()): string {
+  switch (c.status) {
+    case undefined: return 'Connecting…';
+    case 'rejected': return 'Scan its code again: Connect phone in the repo manager on the computer';
+    case 'waiting': return 'Waiting for approval';
+    case 'denied': return 'This phone is not allowed';
+    case 'offline':
+      return c.seenAt === 0 ? 'Not reachable' : `Not reachable, last seen ${relativeTime(new Date(c.seenAt).toISOString(), now)}`;
+    case 'ok': return repoCount(c.repos.length);
+  }
+}
+
+const STATE_LINES: Record<RepoState, string> = {
+  running: 'Connecting…',
+  running_elsewhere: 'Connecting…',
+  starting: 'Starting…',
+  stopped: 'Not running',
+  failed: 'Failed to start',
+  missing: 'Its folder is missing',
+  not_set_up: 'Not set up yet',
+};
+
+/** Why a computer's repo is not contacted now. */
+export function repoLine(state: RepoState | undefined, computer: ServerStatus | undefined): string {
+  switch (computer) {
+    case undefined: return 'Connecting…';
+    case 'rejected': return 'Scan the computer’s code again';
+    case 'waiting': return 'Waiting for approval on the computer';
+    case 'denied': return 'This phone is not allowed on the computer';
+    default: return STATE_LINES[state ?? 'stopped'];
+  }
+}

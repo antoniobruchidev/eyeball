@@ -1,4 +1,5 @@
 import { decodeBase64 } from './base64';
+import { plainHost } from './computers';
 import { DEFAULT_PORT, parseConnection } from './connection';
 import type { Connection } from './types';
 
@@ -25,18 +26,38 @@ function utf8(bytes: Uint8Array): string {
   return decodeURIComponent(pct);
 }
 
+/** The JSON value a link carries as base64url; undefined when it is none. */
+function packed(value: string): unknown {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return undefined;
+  try {
+    const std = value.replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(utf8(decodeBase64(std + '='.repeat((4 - (std.length % 4)) % 4))));
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a cookie or a header can carry. */
+const plainSecret = (s: unknown): s is string => typeof s === 'string' && /^[\x21-\x7e]{1,200}$/.test(s) && !/[;,]/.test(s);
+
+/** The repo manager an `eyeball://connect?host=H&manager=<base64url JSON>` link leads to, or null when it is
+ * malformed. The link names no repos: the manager tells them. Its `pair` code is never saved. */
+export function parseComputerLink(params: Params): Connection | null {
+  const { host, manager } = params;
+  if (typeof host !== 'string' || !plainHost(host) || typeof manager !== 'string') return null;
+  const { port, secure, token, pair } = (packed(manager) ?? {}) as Record<string, unknown>;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (typeof secure !== 'boolean' || !plainSecret(token)) return null;
+  if (pair !== undefined && !plainSecret(pair)) return null;
+  return { host, port, token, secure, ...(pair ? { pair } : {}) };
+}
+
 /** The repos an `eyeball://connect?host=H&all=<base64url JSON list>` link carries, all on one host, or null
  * when nothing usable is in it. Each entry goes through `parseConnectLink`, so a bad one is dropped alone. */
 export function parsePairAllLink(params: Params): { host: string; entries: (Connection & { repo: string })[] } | null {
   const { host, all } = params;
-  if (typeof host !== 'string' || typeof all !== 'string' || !/^[A-Za-z0-9_-]+$/.test(all)) return null;
-  let list: unknown;
-  try {
-    const std = all.replace(/-/g, '+').replace(/_/g, '/');
-    list = JSON.parse(utf8(decodeBase64(std + '='.repeat((4 - (std.length % 4)) % 4))));
-  } catch {
-    return null;
-  }
+  if (typeof host !== 'string' || typeof all !== 'string') return null;
+  const list = packed(all);
   if (!Array.isArray(list)) return null;
   const entries: (Connection & { repo: string })[] = [];
   for (const item of list) {

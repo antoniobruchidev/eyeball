@@ -118,7 +118,7 @@ export default function ShellsScreen() {
     return {
       token: () => lockRef.current.state.tokenFor(c),
       forget: () => lockRef.current.state.forget(c),
-      ask: () => ask(c.host),
+      ask: () => ask(c),
     };
   }, [ask]);
 
@@ -177,7 +177,7 @@ export default function ShellsScreen() {
     // The take stays in review; once unlocked it is sent again, once.
     const c = connRef.current;
     if (!c) return;
-    void ask(c.host).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
+    void ask(c).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
   }, [ask]));
   voiceRef.current = voice;
 
@@ -278,7 +278,7 @@ export default function ShellsScreen() {
         shell.current?.type(START_CLAUDE);
         return;
       case 'record':
-        if (lock.needsUnlock(conn)) void ask(conn.host).then((ok) => { if (ok) voice.record(here); });
+        if (lock.needsUnlock(conn)) void ask(conn).then((ok) => { if (ok) voice.record(here); });
         else voice.record(here);
         return;
       case 'busy':
@@ -329,7 +329,7 @@ export default function ShellsScreen() {
           conn={conn}
           session={session.id}
           unlockToken={lock.state.tokenFor(conn)}
-          onLocked={() => ask(conn.host)}
+          onLocked={() => ask(conn)}
           onEnded={() => { void load(); }}
         />
         <View style={styles.edge} pointerEvents="box-none">

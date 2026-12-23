@@ -1,16 +1,20 @@
 import { ReactElement, useCallback, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { unlockGroup } from './computers';
 import { useServers } from './ServersContext';
 import { useTerminalLock } from './TerminalLockContext';
 import { useColors } from './theme';
+import type { Connection } from './types';
 import { unlockErrorText } from './unlockText';
 
-/** A sheet that unlocks the terminal for one host: fingerprint first, then (only after it succeeds) the password.
+/** A sheet that unlocks the terminal of `wanted`, and with it its whole computer, or its host for a single repo:
+ * fingerprint first, then (only after it succeeds) the password.
  * A remembered password skips the field: the fingerprint alone unlocks. */
-export function UnlockSheet({ host, onDone }: { host: string; onDone: (unlocked: boolean) => void }) {
+export function UnlockSheet({ wanted, onDone }: { wanted: Connection; onDone: (unlocked: boolean) => void }) {
   const colors = useColors();
-  const { servers } = useServers();
-  const { unlockHost } = useTerminalLock();
+  const { servers, computers, summaries } = useServers();
+  const { unlock } = useTerminalLock();
+  const group = unlockGroup(servers, computers, summaries, wanted);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
@@ -20,8 +24,7 @@ export function UnlockSheet({ host, onDone }: { host: string; onDone: (unlocked:
   const attempt = async (typed: string | null) => {
     setBusy(true);
     setError(null);
-    const conns = servers.map((s) => s.conn).filter((c) => c.host === host);
-    const result = await unlockHost(host, conns, typed, remember).catch(
+    const result = await unlock(group, wanted, typed, remember).catch(
       (e): { kind: 'error'; message: string } => ({ kind: 'error', message: e instanceof Error ? e.message : 'could not unlock' }),
     );
     setBusy(false);
@@ -39,7 +42,7 @@ export function UnlockSheet({ host, onDone }: { host: string; onDone: (unlocked:
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={[styles.sheet, { backgroundColor: colors.page, borderColor: colors.border }]}>
         <Text style={[styles.title, { color: colors.text }]}>Unlock the terminal</Text>
-        <Text style={{ color: colors.muted }}>{host}</Text>
+        <Text style={{ color: colors.muted }}>{group.label}</Text>
         <Pressable onPress={() => void attempt(null)} disabled={busy} accessibilityRole="button"
           style={[styles.button, { backgroundColor: colors.pass }, busy && { opacity: 0.5 }]}>
           <Text style={{ color: colors.onAccent, fontWeight: '600' }}>Unlock with fingerprint</Text>
@@ -72,22 +75,22 @@ export function UnlockSheet({ host, onDone }: { host: string; onDone: (unlocked:
   );
 }
 
-/** `ask(host)` shows the sheet and settles true once that host is unlocked, false if it was closed. Render `sheet`. */
-export function useUnlockPrompt(): { ask: (host: string) => Promise<boolean>; sheet: ReactElement | null } {
-  const [host, setHost] = useState<string | null>(null);
+/** `ask(conn)` shows the sheet and settles true once that connection is unlocked, false if it was closed. Render `sheet`. */
+export function useUnlockPrompt(): { ask: (conn: Connection) => Promise<boolean>; sheet: ReactElement | null } {
+  const [wanted, setWanted] = useState<Connection | null>(null);
   const pending = useRef<((unlocked: boolean) => void) | null>(null);
-  const ask = useCallback((h: string) => new Promise<boolean>((resolve) => {
+  const ask = useCallback((conn: Connection) => new Promise<boolean>((resolve) => {
     pending.current?.(false);
     pending.current = resolve;
-    setHost(h);
+    setWanted(conn);
   }), []);
   const done = useCallback((unlocked: boolean) => {
     pending.current?.(unlocked);
     pending.current = null;
-    setHost(null);
+    setWanted(null);
   }, []);
   // Keyed so every opening starts with a fresh fingerprint-first sheet.
-  return { ask, sheet: host === null ? null : <UnlockSheet key={host} host={host} onDone={done} /> };
+  return { ask, sheet: wanted === null ? null : <UnlockSheet key={`${wanted.host}:${wanted.port}`} wanted={wanted} onDone={done} /> };
 }
 
 const styles = StyleSheet.create({

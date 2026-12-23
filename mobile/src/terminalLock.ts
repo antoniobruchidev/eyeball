@@ -1,5 +1,5 @@
 import type { AppStateStatus } from 'react-native';
-import { UnlockRefused } from './api';
+import { isApiError, UnlockRefused } from './api';
 import type { Connection } from './types';
 
 export type UnlockResult =
@@ -30,6 +30,10 @@ export interface LockDeps {
 export function rememberKey(host: string): string {
   return `terminalpw_${host.replace(/[^A-Za-z0-9._-]/g, '_')}`;
 }
+
+const INTERRUPTED = { kind: 'error', message: 'The app went to the background; unlock again' } as const;
+
+const messageOf = (e: unknown) => (e instanceof Error && !(e instanceof UnlockRefused) ? e.message : 'could not unlock');
 
 const connKey = (c: Connection) => `${c.host}:${c.port}`;
 
@@ -73,59 +77,116 @@ export class TerminalLockState {
     }
   }
 
-  /** One biometric check, then one unlock per connection on `host`. `password` null uses the typed or remembered one.
-   * A background that lands mid-unlock wins: whatever the server issued after it is locked again and nothing is kept. */
-  async unlockHost(host: string, conns: Connection[], password: string | null, remember: boolean): Promise<UnlockResult> {
-    const epoch = this.epoch;
-    const stale = () => this.epoch !== epoch;
-    const interrupted: UnlockResult = { kind: 'error', message: 'The app went to the background; unlock again' };
+  /** The phone's own lock, then the password: typed now, still in memory, or remembered. Or why there is none. */
+  private async passwordFor(host: string, password: string | null, stale: () => boolean): Promise<{ pw: string; fromStore: boolean } | UnlockResult> {
     if (!(await this.deps.hasScreenLock())) return { kind: 'no_screen_lock' };
-    if (stale()) return interrupted;
+    if (stale()) return INTERRUPTED;
     const authed = await this.prompted(() => this.deps.authenticate()).catch(() => false);
     if (!authed) return { kind: 'biometric_failed' };
-    if (stale()) return interrupted;
+    if (stale()) return INTERRUPTED;
 
-    const key = rememberKey(host);
     let fromStore = false;
     let pw = password;
     if (pw === null) pw = this.typed.get(host) ?? null;
     if (pw === null) {
-      pw = await this.prompted(() => this.deps.secure.get(key)).catch(() => null);
+      pw = await this.prompted(() => this.deps.secure.get(rememberKey(host))).catch(() => null);
       fromStore = pw !== null;
-      if (stale()) return interrupted;
+      if (stale()) return INTERRUPTED;
     }
-    if (pw === null) return { kind: 'need_password' };
+    return pw === null ? { kind: 'need_password' } : { pw, fromStore };
+  }
 
-    for (const conn of conns.filter((c) => c.host === host)) {
-      try {
-        const token = await this.deps.unlockServer(conn, pw);
-        if (stale()) {
-          this.deps.lockServer(conn, token).catch(() => {});
-          return interrupted;
-        }
-        this.tokens.set(connKey(conn), { conn, token });
-      } catch (e) {
-        if (e instanceof UnlockRefused) {
-          this.typed.delete(host);
-          if (e.reason === 'wrong') {
-            if (fromStore) await this.deps.secure.del(key).catch(() => {});
-            this.changed();
-            return { kind: 'wrong', remaining: e.remaining };
-          }
-          this.changed();
-          return { kind: e.reason };
-        }
-        this.changed();
-        return { kind: 'error', message: e instanceof Error ? e.message : 'could not unlock' };
-      }
+  /** Unlocks one server. A token that arrives after a background is locked again, and `INTERRUPTED` returned. */
+  private async open(conn: Connection, pw: string, stale: () => boolean): Promise<typeof INTERRUPTED | null> {
+    const token = await this.deps.unlockServer(conn, pw);
+    if (stale()) {
+      this.deps.lockServer(conn, token).catch(() => {});
+      return INTERRUPTED;
     }
-    this.typed.set(host, pw);
-    if (password !== null) {
-      if (remember) await this.prompted(() => this.deps.secure.set(key, pw)).catch(() => {});
-      else await this.deps.secure.del(key).catch(() => {});
+    this.tokens.set(connKey(conn), { conn, token });
+    return null;
+  }
+
+  /** What a failed unlock means; a refused password is not kept. */
+  private async refused(host: string, e: unknown, fromStore: boolean): Promise<UnlockResult> {
+    let result: UnlockResult = { kind: 'error', message: messageOf(e) };
+    if (e instanceof UnlockRefused) {
+      this.typed.delete(host);
+      result = e.reason === 'wrong' ? { kind: 'wrong', remaining: e.remaining } : { kind: e.reason };
+      if (e.reason === 'wrong' && fromStore) await this.deps.secure.del(rememberKey(host)).catch(() => {});
     }
     this.changed();
-    return stale() ? interrupted : { kind: 'ok' };
+    return result;
+  }
+
+  /** Keeps the password that worked: in memory, and in the secure store if it was typed with "Remember" on. */
+  private async keep(host: string, pw: string, typedNow: boolean, remember: boolean): Promise<void> {
+    this.typed.set(host, pw);
+    if (typedNow) {
+      if (remember) await this.prompted(() => this.deps.secure.set(rememberKey(host), pw)).catch(() => {});
+      else await this.deps.secure.del(rememberKey(host)).catch(() => {});
+    }
+    this.changed();
+  }
+
+  private staleness(): () => boolean {
+    const epoch = this.epoch;
+    return () => this.epoch !== epoch;
+  }
+
+  /** One biometric check, then one unlock per connection on `host`. `password` null uses the typed or remembered one.
+   * A background that lands mid-unlock wins: whatever the server issued after it is locked again and nothing is kept. */
+  async unlockHost(host: string, conns: Connection[], password: string | null, remember: boolean): Promise<UnlockResult> {
+    const stale = this.staleness();
+    const got = await this.passwordFor(host, password, stale);
+    if ('kind' in got) return got;
+    for (const conn of conns.filter((c) => c.host === host)) {
+      try {
+        const interrupted = await this.open(conn, got.pw, stale);
+        if (interrupted) return interrupted;
+      } catch (e) {
+        return this.refused(host, e, got.fromStore);
+      }
+    }
+    await this.keep(host, got.pw, password !== null, remember);
+    return stale() ? INTERRUPTED : { kind: 'ok' };
+  }
+
+  /** One biometric check, then the whole computer: the password belongs to its manager's host. The manager goes
+   * first, or if it is away the repos one by one, until one takes the password: so a wrong one costs one try and
+   * not one per repo. Then all other `repos` that are not open yet, where one that fails undoes nothing.
+   * Not `ok` when the `wanted` one stayed locked. */
+  async unlockComputer(manager: Connection, repos: Connection[], wanted: Connection, password: string | null, remember: boolean): Promise<UnlockResult> {
+    const stale = this.staleness();
+    const got = await this.passwordFor(manager.host, password, stale);
+    if ('kind' in got) return got;
+    const { pw } = got;
+    const failed = new Map<string, unknown>();
+    const left = [manager, ...repos.filter((c) => this.tokenFor(c) === undefined || connKey(c) === connKey(wanted))];
+    let taken = false;
+    let last: unknown = null;
+    while (!taken && left.length > 0) {
+      const conn = left.shift()!;
+      try {
+        const interrupted = await this.open(conn, pw, stale);
+        if (interrupted) return interrupted;
+        taken = true;
+      } catch (e) {
+        // A manager that turns this phone away vouches for no repo; one that is away or failing is passed over.
+        const away = isApiError(e, 'unreachable') || isApiError(e, 'server');
+        if (e instanceof UnlockRefused || (conn === manager && !away)) return this.refused(manager.host, e, got.fromStore);
+        failed.set(connKey(conn), e);
+        last = e;
+      }
+      if (stale()) return INTERRUPTED;
+    }
+    if (!taken) return this.refused(manager.host, last, got.fromStore);
+    await Promise.all(left.map((conn) => this.open(conn, pw, stale).catch((e) => { failed.set(connKey(conn), e); })));
+    if (stale()) return INTERRUPTED;
+    await this.keep(manager.host, pw, password !== null, remember);
+    if (stale()) return INTERRUPTED;
+    const missed = failed.get(connKey(wanted));
+    return missed !== undefined ? { kind: 'error', message: messageOf(missed) } : { kind: 'ok' };
   }
 
   /** Background locks the terminal again. `inactive` is Face ID or a control-centre pull, and Android reports `background`

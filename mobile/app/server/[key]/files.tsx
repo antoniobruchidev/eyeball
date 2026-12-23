@@ -26,7 +26,7 @@ export default function FilesScreen() {
   const server: Server | null = params.server ? servers.find((s) => serverKey(s) === params.server) ?? null : selected;
   const serverId = server ? serverKey(server) : '';
   // Only the owner has a tree: nothing is asked of a connection whose role is not (yet) known to be the owner's.
-  const role = server?.id ? roles[server.id] : undefined;
+  const role = server ? roles[serverKey(server)] : undefined;
   const allowed = role !== undefined && canSeeFiles(role);
   const [tree, setTree] = useState<FileTree | null>(null);
   const [error, setError] = useState<string | null>(null);

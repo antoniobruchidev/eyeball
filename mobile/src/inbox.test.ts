@@ -227,6 +227,9 @@ describe('unreachableNames', () => {
   it('names only the owner servers once roles are known', () => {
     expect(unreachableNames([a, b], { alpha: 'owner', beta: 'tester' }, { alpha: off, beta: ok })).toEqual(['alpha']);
   });
+  it('leaves out the repos that do not run', () => {
+    expect(unreachableNames([a, { ...b, off: true }], {}, { alpha: off })).toEqual(['alpha']);
+  });
   it('is null with no servers at all', () => {
     expect(unreachableNames([], {}, {})).toBeNull();
   });

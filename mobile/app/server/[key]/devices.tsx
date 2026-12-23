@@ -4,6 +4,7 @@ import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, Vi
 import { allowDevice, denyDevice, describeError, forgetDevice, isApiError, listDevices, type Device, type DeviceList, type TokenKind } from '@/api';
 import { relativeTime, rotate, rotateConfirm, waitingCount } from '@/devices';
 import { startPolling } from '@/polling';
+import { serverKey } from '@/servers';
 import type { Connection } from '@/types';
 import { useServers } from '@/ServersContext';
 import { useTerminalLock } from '@/TerminalLockContext';
@@ -18,10 +19,10 @@ export default function DevicesScreen() {
   const colors = useColors();
   const { server: focus } = useLocalSearchParams<{ server?: string }>();
   const { servers, selected, updateToken, setWaiting } = useServers();
-  const server = servers.find((s) => s.id === focus) ?? selected;
+  const server = servers.find((s) => serverKey(s) === focus) ?? selected;
   const serverRef = useRef(server);
   serverRef.current = server;
-  const id = server?.id ?? null;
+  const id = server ? serverKey(server) : null;
   const [list, setList] = useState<DeviceList | null>(null);
   const [none, setNone] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +41,7 @@ export default function DevicesScreen() {
       if (!alive.current) return;
       if (next === null) { setNone(true); return; }
       setList(next);
-      if (s.id) setWaiting(s.id, waitingCount(next.devices));
+      if (s.id) setWaiting(serverKey(s), waitingCount(next.devices));
     } catch (e) {
       if (alive.current) setError(describeError(e));
     }
@@ -70,7 +71,7 @@ export default function DevicesScreen() {
       if (!isApiError(e, 'locked')) throw e;
       // The server ended the token, so the phone must not keep it, even if the owner cancels the sheet.
       lock.state.forget(conn);
-      if (!(await ask(conn.host))) throw e;
+      if (!(await ask(conn))) throw e;
       return call(lock.state.tokenFor(conn));
     }
   };

@@ -19,6 +19,10 @@ own store version numbers; each release says which app versions it pairs with.
 - A phone paired with the whole computer buzzes for every repo, also one you add
   later, and for a new device at the repo manager even before there is a repo.
   It needs version 1.1.0 of the phone app.
+- One scan in the phone app pairs the whole computer. Its repos appear by
+  themselves, also stopped ones and those you add later, and one entry of the
+  terminal password unlocks them all. Repos the app already had move under their
+  computer and keep their settings.
 
 ### Changed
 

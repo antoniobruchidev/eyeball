@@ -43,9 +43,9 @@ export function unreachableNames(
   roles: Record<string, Role>,
   summaries: Record<string, ServerSummary>,
 ): string[] | null {
-  const owners = servers.filter((s) => s.id !== null && roles[s.id] === 'owner');
-  const anyRoleKnown = servers.some((s) => s.id !== null && roles[s.id] !== undefined);
-  const watched = anyRoleKnown ? owners : servers;
+  const owners = servers.filter((s) => s.id !== null && !s.off && roles[serverKey(s)] === 'owner');
+  const anyRoleKnown = servers.some((s) => roles[serverKey(s)] !== undefined);
+  const watched = anyRoleKnown ? owners : servers.filter((s) => !s.off);
   if (watched.length === 0) return null;
   const statuses = watched.map((s) => summaries[serverKey(s)]?.status);
   if (statuses.some((st) => st === undefined || st === 'ok')) return null;

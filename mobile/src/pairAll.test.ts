@@ -27,7 +27,7 @@ describe('checkEntry', () => {
   });
   it('asks for an update when the config has no identity', async () => {
     const out = await checkEntry(conn, { connect: async () => ({ conn, list: {} as never }), getConfig: async () => ({}) });
-    expect(out).toMatchObject({ state: 'error', message: expect.stringMatching(/^Update eyeball on the computer/) });
+    expect(out).toMatchObject({ state: 'error', message: expect.stringMatching(/^Update Eyeball on the computer/) });
   });
 });
 

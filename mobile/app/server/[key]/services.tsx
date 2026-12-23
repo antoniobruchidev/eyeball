@@ -71,7 +71,7 @@ export default function ServicesScreen() {
       await runGated((unlock) => call(c, row.name, unlock), {
         token: () => lock.state.tokenFor(c),
         forget: () => lock.state.forget(c),
-        ask: () => ask(c.host),
+        ask: () => ask(c),
       });
       await load();
     } catch (e) {

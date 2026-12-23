@@ -116,13 +116,24 @@ export function resetDeviceGate(): void {
   upgraded.clear();
 }
 
+/** `conn` as its requests go out by now, to be saved: with the scheme and the device secret found since it was made,
+ * and without the one-time pairing code. An answer carries a new secret only once, so a second try at the same
+ * address must not lose it. */
+export function settledConnection(conn: Connection): Connection {
+  const { pair: _pair, ...kept } = conn;
+  if (kept.secure === false && upgraded.has(baseUrl(kept))) kept.secure = true;
+  const key = baseUrl(kept);
+  const known = lastMinted.get(key);
+  return known && (!kept.device || staleSecrets.has(`${key} ${kept.device}`)) ? { ...kept, device: known } : kept;
+}
+
 async function isDeviceRefusal(res: Response): Promise<boolean> {
   if (res.status !== 403) return false;
   const detail = await detailOf(res);
   return detail === 'device_pending' || detail === 'device_denied';
 }
 
-function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
+export function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
   const headers: Record<string, string> = {
     cookie: cookieFor(conn),
     'x-eyeball-dashboard': '1',
@@ -133,7 +144,7 @@ function apiHeaders(conn: Connection, json: boolean): Record<string, string> {
   return headers;
 }
 
-async function send(conn: Connection, path: string, init: RequestInit, timeoutMs: number = TIMEOUT_MS): Promise<Response> {
+export async function send(conn: Connection, path: string, init: RequestInit, timeoutMs: number = TIMEOUT_MS): Promise<Response> {
   if (conn.secure !== false) return sendAs(conn, path, init, timeoutMs);
   const plain = baseUrl(conn);
   const secure = { ...conn, secure: true };
@@ -214,7 +225,7 @@ async function sendAs(conn: Connection, path: string, init: RequestInit, timeout
 }
 
 // RN's URL polyfill doesn't implement `pathname`, so match the string.
-function landedOnLogin(url: string | undefined): boolean {
+export function landedOnLogin(url: string | undefined): boolean {
   return !!url && /^[a-z]+:\/\/[^/]+\/login(?:[?#]|$)/i.test(url);
 }
 
@@ -260,11 +271,11 @@ async function lockRefusal(res: Response): Promise<ApiError | null> {
 /** The header a gated request carries once the terminal is unlocked. */
 const UNLOCK_HEADER = 'x-eyeball-terminal-unlock';
 
-function withUnlock(headers: Record<string, string>, unlock?: string): Record<string, string> {
+export function withUnlock(headers: Record<string, string>, unlock?: string): Record<string, string> {
   return unlock ? { ...headers, [UNLOCK_HEADER]: unlock } : headers;
 }
 
-async function parse<T>(res: Response): Promise<T> {
+export async function parse<T>(res: Response): Promise<T> {
   if (res.status === 401 || landedOnLogin(res.url)) {
     throw new ApiError('unauthorized', 'Token rejected');
   }
@@ -311,12 +322,12 @@ export async function getConfig(conn: Connection): Promise<unknown> {
 }
 
 /** A 2xx with no body expected; the same refusals as `parse`. */
-async function expectOk(res: Response): Promise<void> {
+export async function expectOk(res: Response): Promise<void> {
   if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
   if (!res.ok) await parse<unknown>(res);
 }
 
-function pushTokens(conn: Connection, method: 'POST' | 'DELETE', token: string): Promise<Response> {
+export function pushTokens(conn: Connection, method: 'POST' | 'DELETE', token: string): Promise<Response> {
   return send(conn, '/api/push/tokens', {
     method,
     headers: apiHeaders(conn, true),

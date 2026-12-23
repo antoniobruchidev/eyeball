@@ -22,13 +22,13 @@ export default function RoomScreen() {
   const colors = useColors();
   const { server: focus } = useLocalSearchParams<{ server?: string }>();
   const { servers, selected, roles, setRoom } = useServers();
-  const server = servers.find((s) => s.id === focus) ?? selected;
+  const server = servers.find((s) => serverKey(s) === focus) ?? selected;
   const serverRef = useRef(server);
   serverRef.current = server;
   const key = server ? serverKey(server) : null;
   const conn = server?.conn ?? null;
   // This server's own role (a buzz can open a room that is not the selected server's); unknown is not the owner.
-  const { owner: isOwnerView, role: viewRole } = roomView(roles, server?.id ?? null);
+  const { owner: isOwnerView, role: viewRole } = roomView(roles, server ? serverKey(server) : null);
 
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [loaded, setLoaded] = useState(false);

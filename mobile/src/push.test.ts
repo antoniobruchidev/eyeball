@@ -159,6 +159,27 @@ describe('quietForeground', () => {
   });
 });
 
+describe('a paired computer', () => {
+  const { routeForNotification, opensOnArrival, startRoute } = freshPush();
+  const M = 'abcdef0123456789';
+  const key = `${ID_A}@${M}.my-app`;
+  const repo: Server = { id: ID_A, project: 'proj', conn: { ...conn, port: 7400 }, key, computer: M, slug: 'my-app', state: 'running' };
+  const both = [...servers, repo];
+  it('a buzz means its repo rather than a single one with the same id', () => {
+    expect(routeForNotification({ server: ID_A, kind: 'reply' }, both)).toBe(`/inbox?server=${encodeURIComponent(key)}`);
+    expect(routeForNotification({ server: ID_A, kind: 'message' }, both)).toBe(`/server/${encodeURIComponent(key)}/room`);
+    expect(opensOnArrival({ server: ID_A, kind: 'file' }, both)).toBe(`/file?server=${encodeURIComponent(key)}&latest=1`);
+  });
+  it('a waiting device opens the devices of a running repo of that computer, else Home', () => {
+    expect(routeForNotification({ server: M, kind: 'device' }, both, [{ id: M }])).toBe(`/server/${encodeURIComponent(key)}/devices`);
+    expect(routeForNotification({ server: M, kind: 'device' }, [{ ...repo, off: true }], [{ id: M }])).toBe('/home');
+    expect(routeForNotification({ server: M, kind: 'lockout' }, both, [{ id: M }])).toBe('/home');
+  });
+  it('a computer without repos opens Home, not Connect', () => {
+    expect(startRoute(undefined, [], [{ id: M }])).toBe('/home');
+  });
+});
+
 describe('startRoute', () => {
   const { startRoute } = freshPush();
   it('opens Home, or Connect with no servers, when no tap started the app', () => {

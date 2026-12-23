@@ -32,7 +32,7 @@ export default function InboxScreen() {
   const router = useRouter();
   const { server: focus } = useLocalSearchParams<{ server?: string }>();
   const { servers, roles, summaries } = useServers();
-  const owners = useMemo(() => servers.filter((s) => s.id !== null && roles[s.id] === 'owner'), [servers, roles]);
+  const owners = useMemo(() => servers.filter((s) => s.id !== null && !s.off && roles[serverKey(s)] === 'owner'), [servers, roles]);
   const ownersRef = useRef(owners);
   ownersRef.current = owners;
   // Each owner server's items by id; a server that did not answer is absent.
@@ -52,12 +52,12 @@ export default function InboxScreen() {
   const loadClaude = useCallback(async () => {
     const answers = await Promise.all(ownersRef.current.map(async (s) => {
       try {
-        if (!voiceOn.current.has(s.id!)) {
+        if (!voiceOn.current.has(serverKey(s))) {
           const flags = terminalFlagsOf(await getConfig(s.conn));
-          voiceOn.current.set(s.id!, flags.terminal && flags.voice);
+          voiceOn.current.set(serverKey(s), flags.terminal && flags.voice);
         }
-        if (!voiceOn.current.get(s.id!)) return null;
-        return [s.id!, agentSessions(await listTerminalSessions(s.conn))] as const;
+        if (!voiceOn.current.get(serverKey(s))) return null;
+        return [serverKey(s), agentSessions(await listTerminalSessions(s.conn))] as const;
       } catch {
         return null;
       }
@@ -86,7 +86,7 @@ export default function InboxScreen() {
     // The take stays in review; once unlocked it is sent again, once.
     const server = ownersRef.current.find((s) => serverKey(s) === target.server);
     if (!server) return;
-    void ask(server.conn.host).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
+    void ask(server.conn).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
   }, [ask]));
   voiceRef.current = voice;
 
@@ -94,7 +94,7 @@ export default function InboxScreen() {
     const started = dismissals.current;
     const answers = await Promise.all(ownersRef.current.map(async (s) => {
       try {
-        return [s.id!, await listInbox(s.conn)] as const;
+        return [serverKey(s), await listInbox(s.conn)] as const;
       } catch {
         return null;
       }
@@ -104,13 +104,13 @@ export default function InboxScreen() {
     setLoaded(true);
   }, []);
 
-  const ownerIds = owners.map((s) => s.id).join(' ');
+  const ownerIds = owners.map(serverKey).join(' ');
   useEffect(() => {
     setLoaded(false);
     return startPolling(() => { void load(); void loadClaude(); }, POLL_MS, AppState);
   }, [ownerIds, load, loadClaude]);
   // Until some server's role is known (its config read on launch), an empty list proves nothing.
-  const anyRoleKnown = servers.some((s) => s.id !== null && roles[s.id] !== undefined);
+  const anyRoleKnown = servers.some((s) => roles[serverKey(s)] !== undefined);
   const settled = loaded && anyRoleKnown;
   // Every server's first poll failed (a buzz tapped with the laptop asleep):
   // say so rather than load forever. Polling goes on, so it recovers.
@@ -119,7 +119,7 @@ export default function InboxScreen() {
     ? `Can't reach ${unreachable.join(', ')}. Is it awake and on the network?`
     : settled ? 'Nothing to catch up on.' : 'Loading…';
 
-  const groups = groupInbox(owners.filter((s) => byId[s.id!]).map((s) => ({ server: s, items: byId[s.id!] })));
+  const groups = groupInbox(owners.filter((s) => byId[serverKey(s)]).map((s) => ({ server: s, items: byId[serverKey(s)] })));
 
   // Which server each reply on the player came from, to dismiss it there.
   const playedFrom = useRef(new Map<string, Server>());
@@ -166,7 +166,7 @@ export default function InboxScreen() {
 
   const remove = (server: Server, item: InboxItem) => {
     if (state.reply?.id === item.id) dispatch({ type: 'close' });
-    setById((prev) => ({ ...prev, [server.id!]: (prev[server.id!] ?? []).filter((i) => i.id !== item.id) }));
+    setById((prev) => ({ ...prev, [serverKey(server)]: (prev[serverKey(server)] ?? []).filter((i) => i.id !== item.id) }));
     dismiss(server, item.id);
   };
 
@@ -174,7 +174,7 @@ export default function InboxScreen() {
   const scroll = useRef<ScrollView>(null);
   const scrolled = useRef(false);
   const onGroupLayout = (server: Server, y: number) => {
-    if (scrolled.current || !focus || server.id !== focus) return;
+    if (scrolled.current || !focus || serverKey(server) !== focus) return;
     scrolled.current = true;
     scroll.current?.scrollTo({ y, animated: false });
   };
@@ -183,22 +183,22 @@ export default function InboxScreen() {
   return (
     <View style={{ flex: 1 }}>
       <ScrollView ref={scroll} contentContainerStyle={styles.list}>
-        {owners.filter((s) => claude[s.id!] || ('target' in voice.state && voice.state.target?.server === serverKey(s)))
+        {owners.filter((s) => claude[serverKey(s)] || ('target' in voice.state && voice.state.target?.server === serverKey(s)))
           .map((s) => {
-            const sessions = claude[s.id!] ?? [];
-            const session = sessions.some((x) => x.id === picked[s.id!]) ? picked[s.id!] : sessions[0]?.id;
+            const sessions = claude[serverKey(s)] ?? [];
+            const session = sessions.some((x) => x.id === picked[serverKey(s)]) ? picked[serverKey(s)] : sessions[0]?.id;
             return (
-              <ClaudeVoiceCard key={`claude-${s.id}`} serverKey={serverKey(s)}
+              <ClaudeVoiceCard key={`claude-${serverKey(s)}`} serverKey={serverKey(s)}
                 title={`Claude · ${s.project ?? s.conn.host}`} sessions={sessions}
-                session={session ?? ''} onSession={(id) => setPicked((prev) => ({ ...prev, [s.id!]: id }))}
-                voice={voice} locked={lock.needsUnlock(s.conn)} onUnlock={() => void ask(s.conn.host)} />
+                session={session ?? ''} onSession={(id) => setPicked((prev) => ({ ...prev, [serverKey(s)]: id }))}
+                voice={voice} locked={lock.needsUnlock(s.conn)} onUnlock={() => void ask(s.conn)} />
             );
           })}
         {groups.length === 0 && (
           <Text style={[styles.empty, { color: colors.muted }]}>{emptyText}</Text>
         )}
         {groups.map(({ server, items }) => (
-          <View key={server.id!} onLayout={(e) => onGroupLayout(server, e.nativeEvent.layout.y)} style={styles.group}>
+          <View key={serverKey(server)} onLayout={(e) => onGroupLayout(server, e.nativeEvent.layout.y)} style={styles.group}>
             <Text style={[styles.heading, { color: colors.text }]}>{server.project ?? server.conn.host}</Text>
             {items.map((item) => {
               const permission = item.kind === 'permission';

@@ -1,6 +1,7 @@
 import { Redirect, router, Stack, Tabs, useFocusEffect, useLocalSearchParams, useSegments } from 'expo-router';
 import { useCallback, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { repoLine } from '@/computerText';
 import { allowedTab, keyFromParam, serverHref, tabsFor, type TabName } from '@/serverRoutes';
 import { serverKey } from '@/servers';
 import { useServers } from '@/ServersContext';
@@ -23,7 +24,7 @@ export default function ServerLayout() {
   const colors = useColors();
   const { key: param } = useLocalSearchParams<{ key: string }>();
   const key = keyFromParam(param);
-  const { ready, servers, selected, roles, summaries, waitingDevices, select } = useServers();
+  const { ready, servers, computers, selected, roles, summaries, waitingDevices, select } = useServers();
   const server = servers.find((s) => serverKey(s) === key) ?? null;
   const segments = useSegments() as string[];
   const selectedKey = selected ? serverKey(selected) : null;
@@ -40,14 +41,26 @@ export default function ServerLayout() {
   if (!ready) return null;
   if (!key || !server) return <Redirect href="/home" />;
 
+  // None of its tabs may ask it anything now.
+  if (server.off) {
+    return (
+      <>
+        <Stack.Screen options={{ title: server.project ?? server.conn.host, headerRight: undefined }} />
+        <Text style={[styles.off, { color: colors.muted }]}>
+          {repoLine(server.state, computers.find((c) => c.id === server.computer)?.status)}
+        </Text>
+      </>
+    );
+  }
+
   // Unknown role (config not read yet, or an id-less entry) is treated as the restricted set.
-  const role = server.id ? roles[server.id] : undefined;
+  const role = roles[key];
   // `href: null` only hides the button; a deep link would still mount the tab, so a tab this role may not have goes to the queue.
   const tab = segments[0] === 'server' ? segments[2] : undefined;
   if (tab && !allowedTab(role, tab)) return <Redirect href={serverHref(key, 'queue') as never} />;
   const shown = new Set(tabsFor(role));
   const room = summaries[key]?.room ?? 0;
-  const devices = server.id && role === 'owner' ? waitingDevices[server.id] ?? 0 : 0;
+  const devices = role === 'owner' ? waitingDevices[key] ?? 0 : 0;
 
   const header = (
     <Stack.Screen
@@ -109,6 +122,7 @@ export default function ServerLayout() {
 }
 
 const styles = StyleSheet.create({
+  off: { padding: 32, textAlign: 'center', fontSize: 15 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   pill: { fontSize: 12, fontWeight: '600', borderWidth: 1, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
 });

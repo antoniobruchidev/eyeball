@@ -1,4 +1,4 @@
-import { parseConnectLink, parsePairAllLink } from './connectLink';
+import { parseComputerLink, parseConnectLink, parsePairAllLink } from './connectLink';
 
 describe('parseConnectLink', () => {
   it('keeps the pairing code, apart from the saved fields', () => {
@@ -74,5 +74,33 @@ describe('parsePairAllLink', () => {
   });
   it('accepts an IPv6 host', () => {
     expect(parsePairAllLink(link(list, 'fd7a::1'))?.entries[0].host).toBe('fd7a::1');
+  });
+});
+
+describe('parseComputerLink', () => {
+  const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const manager = { port: 7307, secure: true, token: 'tok-_1', pair: 'p1' };
+  const link = (value: unknown, host: unknown = 'my-box.example.ts.net') => ({ host: host as string, manager: b64url(JSON.stringify(value)) });
+
+  it('reads the manager, with the pairing code apart', () => {
+    expect(parseComputerLink(link(manager))).toEqual({ host: 'my-box.example.ts.net', ...manager });
+    expect(parseComputerLink(link({ ...manager, secure: false }, 'fd7a::7'))).toMatchObject({ host: 'fd7a::7', secure: false });
+  });
+  it('is null for a broken or partial code', () => {
+    for (const value of [null, [], 'x', {}, { ...manager, port: 0 }, { ...manager, port: '7307' }, { ...manager, secure: undefined },
+      { ...manager, token: '' }, { ...manager, token: 'a; eyeball_device=x' }, { ...manager, token: 'a\nb' }, { ...manager, pair: 7 }]) {
+      expect(parseComputerLink(link(value))).toBeNull();
+    }
+    expect(parseComputerLink({ host: 'my-box', manager: '!!' })).toBeNull();
+    expect(parseComputerLink({ host: 'my-box' })).toBeNull();
+    expect(parseComputerLink({ manager: link(manager).manager })).toBeNull();
+  });
+  it('is null for a host that is more than a host', () => {
+    for (const host of ['good@evil.example', 'evil.example/x', 'a b', '', ['a', 'b']]) expect(parseComputerLink(link(manager, host))).toBeNull();
+  });
+  it('is not mistaken for one of the older links, nor they for it', () => {
+    expect(parseConnectLink(link(manager))).toBeNull();
+    expect(parsePairAllLink(link(manager))).toBeNull();
+    expect(parseComputerLink({ host: 'my-box', all: link([]).manager })).toBeNull();
   });
 });

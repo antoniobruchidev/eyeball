@@ -16,14 +16,16 @@ quietForeground();
 /** A buzz tapped while the app runs opens the catch-up screen, and only that: nothing starts playing. The cold-start tap is index's. */
 function NotificationTaps() {
   const router = useRouter();
-  const { ready, servers } = useServers();
+  const { ready, servers, computers } = useServers();
+  const computersRef = useRef(computers);
+  computersRef.current = computers;
   const serversRef = useRef(servers);
   serversRef.current = servers;
   useEffect(() => {
     if (!ready) return;
     const open = (response: Notifications.NotificationResponse) => {
       if (!claimTap(response)) return;
-      const route = routeForNotification(response.notification.request.content.data, serversRef.current);
+      const route = routeForNotification(response.notification.request.content.data, serversRef.current, computersRef.current);
       if (route) router.push(route);
     };
     // A sent file opens by itself when it arrives with the app in front; it was not shown as a banner.

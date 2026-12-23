@@ -1,7 +1,8 @@
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import type { Server } from './servers';
+import { serverOfBuzz } from './computers';
+import { serverKey, type Server } from './servers';
 import { serverHref } from './serverRoutes';
 import type { Role } from './types';
 
@@ -10,26 +11,34 @@ export function shouldRegister(role: Role): boolean {
   return role === 'owner';
 }
 
-/** Where a tapped buzz opens: that server's catch-up list, all of them for an unknown server, nowhere for anything else. */
-export function routeForNotification(data: unknown, servers: Server[]): string | null {
+/** Where a tapped buzz opens: that server's catch-up list, all of them for an unknown server, nowhere for anything else.
+ * A buzz names a server id, the routes a `serverKey`. */
+export function routeForNotification(data: unknown, servers: Server[], computers: { id: string }[] = []): string | null {
   const server = (data as { server?: unknown } | null | undefined)?.server;
   if (typeof server !== 'string' || server === '') return null;
-  const known = servers.some((s) => s.id === server);
   const kind = (data as { kind?: unknown }).kind;
+  if (computers.some((c) => c.id === server)) {
+    // The computer itself speaks, about a device. Any of its running repos lists the devices.
+    const running = servers.find((s) => s.computer === server && !s.off);
+    return running && kind === 'device' ? serverHref(serverKey(running), 'devices') : '/home';
+  }
+  const known = serverOfBuzz(servers, server);
+  if (!known) return '/inbox';
+  const key = serverKey(known);
   // A device knocking, or a room message: both belong to one server, so an unknown server falls back to the catch-up list.
-  if (known && kind === 'device') return serverHref(server, 'devices');
-  if (known && kind === 'file') return fileRoute(server);
-  if (known && kind === 'message') return serverHref(server, 'room');
-  return known ? `/inbox?server=${encodeURIComponent(server)}` : '/inbox';
+  if (kind === 'device') return serverHref(key, 'devices');
+  if (kind === 'file') return fileRoute(key);
+  if (kind === 'message') return serverHref(key, 'room');
+  return `/inbox?server=${encodeURIComponent(key)}`;
 }
 
-const fileRoute = (server: string) => `/file?server=${encodeURIComponent(server)}&latest=1`;
+const fileRoute = (key: string) => `/file?server=${encodeURIComponent(key)}&latest=1`;
 
 /** Where a buzz opens by itself, as it arrives with the app open: a sent file, for a known server, and nothing else. */
 export function opensOnArrival(data: unknown, servers: Server[]): string | null {
   const server = (data as { server?: unknown } | null | undefined)?.server;
-  if (typeof server !== 'string' || !servers.some((s) => s.id === server)) return null;
-  return (data as { kind?: unknown }).kind === 'file' ? fileRoute(server) : null;
+  const known = typeof server === 'string' ? serverOfBuzz(servers, server) : null;
+  return known && (data as { kind?: unknown }).kind === 'file' ? fileRoute(serverKey(known)) : null;
 }
 
 /** A buzz arriving while the app is open shows nothing: the app is already on screen. */
@@ -55,10 +64,10 @@ export function claimTap(response: { notification: { request: { identifier: stri
   return true;
 }
 
-/** Where the app opens: the server a cold-start tap names, else Home, or Connect with no servers at all. */
-export function startRoute(tapData: unknown | undefined, servers: Server[]): string {
-  if (servers.length === 0) return '/connect';
-  return (tapData !== undefined && routeForNotification(tapData, servers)) || '/home';
+/** Where the app opens: the server a cold-start tap names, else Home, or Connect with nothing paired at all. */
+export function startRoute(tapData: unknown | undefined, servers: Server[], computers: { id: string }[] = []): string {
+  if (servers.length === 0 && computers.length === 0) return '/connect';
+  return (tapData !== undefined && routeForNotification(tapData, servers, computers)) || '/home';
 }
 
 /** Null when permission is refused; throws when the token can't be had (a simulator, no network). */

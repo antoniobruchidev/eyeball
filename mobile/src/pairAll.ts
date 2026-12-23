@@ -18,7 +18,7 @@ export async function checkEntry(entry: Connection & { repo: string }, deps: Dep
     const result = await deps.connect(conn);
     const identity = identityOf(await deps.getConfig(result.conn));
     if (!identity) {
-      return { repo, state: 'error', message: 'Update eyeball on the computer: this server does not say which repo it serves' };
+      return { repo, state: 'error', message: 'Update Eyeball on the computer: it does not say which repo this is' };
     }
     return { repo, state: 'ready', conn: result.conn, ...identity };
   } catch (e) {

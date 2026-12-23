@@ -1,4 +1,4 @@
-import { UnlockRefused } from './api';
+import { ApiError, UnlockRefused } from './api';
 import { rememberKey, TerminalLockState, type LockDeps } from './terminalLock';
 import type { Connection } from './types';
 
@@ -207,5 +207,89 @@ describe('TerminalLockState', () => {
     store.set(rememberKey(a1.host), 'saved');
     await state.forgetRemembered(a1.host);
     expect(store.size).toBe(0);
+  });
+});
+
+describe('a whole computer', () => {
+  const manager: Connection = { host: '10.0.0.2', port: 7307, token: 't', secure: false };
+  const far: Connection = { host: '100.64.0.7', port: 7319, token: 't', secure: false };
+  const silent = () => new ApiError('unreachable', "Can't reach 10.0.0.2:7318");
+  const answers = (by: Record<number, unknown>) => jest.fn(async (c: Connection, _pw: string) => {
+    const a = by[c.port];
+    if (a instanceof Error) throw a;
+    return `tok-${c.port}`;
+  });
+
+  it('one password opens the manager first, then every running repo, also one with its own address', async () => {
+    const { deps, state } = make();
+    await expect(state.unlockComputer(manager, [a1, a2, far], a1, 'pw', false)).resolves.toEqual({ kind: 'ok' });
+    expect((deps.unlockServer as jest.Mock).mock.calls.map(([c]) => c.port)).toEqual([7307, 7317, 7318, 7319]);
+    expect([manager, a1, a2, far].map((c) => state.tokenFor(c))).toEqual(['tok-7307', 'tok-7317', 'tok-7318', 'tok-7319']);
+    expect(deps.authenticate).toHaveBeenCalledTimes(1);
+  });
+  it('a silent repo is skipped and undoes nothing', async () => {
+    const { state } = make({ unlockServer: answers({ 7318: silent() }) });
+    await expect(state.unlockComputer(manager, [a2, a1], a1, 'pw', false)).resolves.toEqual({ kind: 'ok' });
+    expect(state.tokenFor(a1)).toBe('tok-7317');
+    expect(state.tokenFor(a2)).toBeUndefined();
+  });
+  it('says so when it is the wanted repo that is silent, and keeps the rest open', async () => {
+    const { state } = make({ unlockServer: answers({ 7318: silent() }) });
+    await expect(state.unlockComputer(manager, [a1, a2], a2, 'pw', false)).resolves.toEqual({ kind: 'error', message: "Can't reach 10.0.0.2:7318" });
+    expect(state.tokenFor(a1)).toBe('tok-7317');
+  });
+  it('says so when it is the manager that is wanted and away', async () => {
+    const { state } = make({ unlockServer: answers({ 7307: silent() }) });
+    expect((await state.unlockComputer(manager, [a1], manager, 'pw', false)).kind).toBe('error');
+    expect(state.tokenFor(a1)).toBe('tok-7317');
+  });
+  it('a wrong password costs one try, not one per repo', async () => {
+    const unlockServer = jest.fn(async () => { throw new UnlockRefused('wrong', 3); });
+    const { state } = make({ unlockServer });
+    await expect(state.unlockComputer(manager, [a1, a2], a1, 'typo', false)).resolves.toEqual({ kind: 'wrong', remaining: 3 });
+    expect(unlockServer).toHaveBeenCalledTimes(1);
+  });
+  it('with the manager away the repos that answer open, and a wrong password still costs one try', async () => {
+    const away = make({ unlockServer: answers({ 7307: silent(), 7317: silent() }) });
+    await expect(away.state.unlockComputer(manager, [a1, a2, far], a2, 'pw', false)).resolves.toEqual({ kind: 'ok' });
+    expect([a1, a2, far].map((c) => away.state.tokenFor(c))).toEqual([undefined, 'tok-7318', 'tok-7319']);
+    const unlockServer = answers({ 7307: silent(), 7317: new UnlockRefused('wrong', 2) });
+    const wrong = make({ unlockServer });
+    await expect(wrong.state.unlockComputer(manager, [a1, a2, far], a1, 'typo', false)).resolves.toEqual({ kind: 'wrong', remaining: 2 });
+    expect(unlockServer).toHaveBeenCalledTimes(2);
+  });
+  it('sends the password to no repo when the manager refuses the phone', async () => {
+    const unlockServer = answers({ 7307: new ApiError('unauthorized', 'Token rejected') });
+    const { state } = make({ unlockServer });
+    await expect(state.unlockComputer(manager, [a1], a1, 'pw', false)).resolves.toEqual({ kind: 'error', message: 'Token rejected' });
+    expect(unlockServer).toHaveBeenCalledTimes(1);
+  });
+  it('a repo that refuses what the manager took does not undo the rest', async () => {
+    const { state, store } = make({ unlockServer: answers({ 7318: new UnlockRefused('wrong', 1) }) });
+    await expect(state.unlockComputer(manager, [a1, a2], a1, 'pw', true)).resolves.toEqual({ kind: 'ok' });
+    expect(store.get(rememberKey(manager.host))).toBe('pw');
+  });
+  it('a repo started later opens by the phone\'s own lock, with the password still in memory', async () => {
+    const { deps, state } = make();
+    await state.unlockComputer(manager, [a1], a1, 'pw', false);
+    await expect(state.unlockComputer(manager, [a1, a2], a2, null, false)).resolves.toEqual({ kind: 'ok' });
+    expect(deps.authenticate).toHaveBeenCalledTimes(2);
+    expect(state.tokenFor(a2)).toBe('tok-7318');
+    // What is open already is not opened again.
+    expect((deps.unlockServer as jest.Mock).mock.calls.map(([c]) => c.port)).toEqual([7307, 7317, 7307, 7318]);
+  });
+  it('a background while the repos open locks all of them again', async () => {
+    const held: Array<() => void> = [];
+    const { deps, state } = make({
+      unlockServer: jest.fn((c: Connection) => (c.port === 7307 ? Promise.resolve('m') : new Promise<string>((r) => { held.push(() => r(`late-${c.port}`)); }))),
+    });
+    const pending = state.unlockComputer(manager, [a1, a2], a1, 'pw', true);
+    await new Promise((r) => setImmediate(r));
+    state.onAppState('background');
+    held.forEach((r) => r());
+    expect((await pending).kind).toBe('error');
+    expect([manager, a1, a2].map((c) => state.tokenFor(c))).toEqual([undefined, undefined, undefined]);
+    expect((deps.lockServer as jest.Mock).mock.calls.map(([, t]) => t).sort()).toEqual(['late-7317', 'late-7318', 'm']);
+    expect(deps.secure.set).not.toHaveBeenCalled();
   });
 });

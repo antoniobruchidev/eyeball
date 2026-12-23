@@ -1,10 +1,23 @@
 import * as SecureStore from 'expo-secure-store';
 import { LEGACY_KEY, validConnection } from './connection';
 import { pickKey } from './roles';
+import type { RepoState } from './computers';
 import type { Connection } from './types';
 
-/** id/project are null until the first /api/config of a migrated entry. */
-export interface Server { id: string | null; project: string | null; conn: Connection }
+/** id/project are null until the first /api/config of a migrated entry. The rest is only there for a repo of a
+ * computer: see `listServers`, which makes those. */
+export interface Server {
+  id: string | null;
+  project: string | null;
+  conn: Connection;
+  key?: string;
+  /** The computer's id, and the repo's name in its manager's routes. */
+  computer?: string;
+  slug?: string;
+  state?: RepoState;
+  /** Not to be contacted now: it does not run, or its computer has not let this phone in. */
+  off?: true;
+}
 
 const LIST_KEY = 'eyeball.connections';
 
@@ -45,9 +58,10 @@ export async function loadServers(): Promise<Server[]> {
   }
 }
 
-/** A tab's identity: the server id, or host:port while a migrated entry has none. */
+/** A tab's identity: the server id, or host:port while a migrated entry has none. A computer's repo may have
+ * another, as two entries can have one id. */
 export function serverKey(s: Server): string {
-  return s.id ?? `${s.conn.host}:${s.conn.port}`;
+  return s.key ?? s.id ?? `${s.conn.host}:${s.conn.port}`;
 }
 
 export function sameAddress(a: Connection, b: Connection): boolean {

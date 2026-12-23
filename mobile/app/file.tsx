@@ -6,6 +6,7 @@ import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { setAudioModeAsync } from 'expo-audio';
 import { fetchFile, rawFileSource } from '@/api';
 import { CodeView } from '@/CodeView';
+import { repoLine } from '@/computerText';
 import { resolveTarget, type Target } from '@/fileTarget';
 import { CATEGORY_LABEL, filesRoute, headLabel, languageOf } from '@/files';
 import { highlightLines, shouldHighlight } from '@/highlight';
@@ -27,14 +28,15 @@ function sizeLabel(n: number): string {
 export default function FileScreen() {
   const colors = useColors();
   const params = useLocalSearchParams<{ server?: string; item?: string; latest?: string; path?: string; checkout?: string }>();
-  const { servers, selected } = useServers();
+  const { servers, computers, selected } = useServers();
   // A named server that is gone is an error, not a reason to read another server's files.
   const server: Server | null = params.server ? servers.find((s) => serverKey(s) === params.server) ?? null : selected;
   const router = useRouter();
   const [target, setTarget] = useState<Target | null>(null);
   const [file, setFile] = useState<FileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const conn = server?.conn ?? null;
+  // A repo that does not run is not asked.
+  const conn = server && !server.off ? server.conn : null;
   const { item, latest, path, checkout } = params;
 
   useEffect(() => {
@@ -63,7 +65,7 @@ export default function FileScreen() {
     <>
       <Stack.Screen options={{ title: name }} />
       {!conn ? (
-        <Text style={[styles.note, { color: colors.error }]}>{params.server ? 'Server not found.' : 'No server connected.'}</Text>
+        <Text style={[styles.note, { color: colors.error }]}>{server ? repoLine(server.state, computers.find((c) => c.id === server.computer)?.status) : params.server ? 'Repo not found.' : 'No repo connected.'}</Text>
       ) : error ? (
         <Text style={[styles.note, { color: colors.error }]}>{error}</Text>
       ) : !target || !file ? (

@@ -108,7 +108,7 @@ export default function QueueScreen() {
   );
 
   // Owner servers only: the poll never counts devices for any other role.
-  const waiting = serverId && role === 'owner' ? waitingDevices[serverId] ?? 0 : 0;
+  const waiting = serverId && role === 'owner' ? waitingDevices[serverKey(server!)] ?? 0 : 0;
   const deviceBanner = waiting > 0 ? (
     <Pressable
       onPress={() => router.navigate(serverHref(serverKey(server!), 'devices') as never)}

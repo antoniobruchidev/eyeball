@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
 import { lockTerminal, unlockTerminal } from './api';
+import type { UnlockGroup } from './computers';
 import { TerminalLockState, type LockDeps, type UnlockResult } from './terminalLock';
 import type { Connection } from './types';
 
@@ -20,7 +21,7 @@ const realDeps: LockDeps = {
 
 interface TerminalLock {
   state: TerminalLockState;
-  unlockHost(host: string, conns: Connection[], password: string | null, remember: boolean): Promise<UnlockResult>;
+  unlock(group: UnlockGroup, wanted: Connection, password: string | null, remember: boolean): Promise<UnlockResult>;
   /** True while this server has no unlock token. */
   needsUnlock(conn: Connection): boolean;
 }
@@ -35,15 +36,17 @@ export function TerminalLockProvider({ children }: { children: ReactNode }) {
     const sub = AppState.addEventListener('change', (s) => state.onAppState(s));
     return () => sub.remove();
   }, [state]);
-  const unlockHost = useCallback(
-    (host: string, conns: Connection[], password: string | null, remember: boolean) => state.unlockHost(host, conns, password, remember),
+  const unlock = useCallback(
+    (group: UnlockGroup, wanted: Connection, password: string | null, remember: boolean) => (group.manager
+      ? state.unlockComputer(group.manager, group.conns, wanted, password, remember)
+      : state.unlockHost(group.host, group.conns, password, remember)),
     [state],
   );
   // A new value each time a token changes, so consumers re-read `needsUnlock`.
   const value = useMemo<TerminalLock>(
-    () => ({ state, unlockHost, needsUnlock: (conn) => state.tokenFor(conn) === undefined }),
+    () => ({ state, unlock, needsUnlock: (conn) => state.tokenFor(conn) === undefined }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, unlockHost, version],
+    [state, unlock, version],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

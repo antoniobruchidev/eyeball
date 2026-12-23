@@ -11,6 +11,7 @@ import {
   TextInput,
 } from 'react-native';
 import { connect, describeError, getConfig, identityOf, isApiError, terminalLockOf } from '@/api';
+import { ComputerScan } from '@/ComputerScan';
 import { parseConnectLink, parsePairAllLink } from '@/connectLink';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
 import { checkEntry, failureLines, saveOutcomes, summarizeOutcomes, type PairOutcome } from '@/pairAll';
@@ -28,10 +29,18 @@ function withoutPair(conn: Connection): Connection {
   return kept;
 }
 
+/** A computer's code, one of the older links to its repos, or the form for a single repo. */
 export default function ConnectScreen() {
+  const params = useLocalSearchParams<{ host?: string; manager?: string }>();
+  return params.manager === undefined
+    ? <ConnectRepo />
+    : <ComputerScan key={`${params.host} ${params.manager}`} params={params} />;
+}
+
+function ConnectRepo() {
   const colors = useColors();
   const { conn } = useQueue();
-  const { add, addPending, select, servers } = useServers();
+  const { add, addPending, select, servers, computers } = useServers();
   const { needsUnlock } = useTerminalLock();
   const unlockPrompt = useUnlockPrompt();
   const params = useLocalSearchParams();
@@ -71,7 +80,9 @@ export default function ConnectScreen() {
 
   // A server already listed keeps its device: a new one would need approving all over again.
   const withKnownDevice = <T extends Connection>(c: T): T => {
-    const device = servers.find((s) => sameAddress(s.conn, c))?.conn.device;
+    const known = servers.find((s) => sameAddress(s.conn, c));
+    // A computer's secret holds for all its repos: it never goes out over http where https is known.
+    const device = known?.computer && known.conn.secure && c.secure === false ? undefined : known?.conn.device;
     return device && !c.device ? { ...c, device } : c;
   };
 
@@ -106,7 +117,7 @@ export default function ConnectScreen() {
         setPending(
           identity
             ? { state: 'ask', conn: result.conn, ...identity }
-            : { state: 'error', message: 'Update eyeball on the computer: this server does not say which repo it serves' },
+            : { state: 'error', message: 'Update Eyeball on the computer: it does not say which repo this is' },
         );
       } catch (e) {
         if (!live) return;
@@ -126,7 +137,7 @@ export default function ConnectScreen() {
 
   function cancelLink() {
     if (router.canGoBack()) router.back();
-    else if (servers.length > 0) router.replace('/home');
+    else if (servers.length > 0 || computers.length > 0) router.replace('/home');
     else router.replace({ pathname: '/connect' });
   }
 
@@ -141,7 +152,7 @@ export default function ConnectScreen() {
         continue;
       }
       asked.add(c.host);
-      await unlockPrompt.ask(c.host);
+      await unlockPrompt.ask(c);
     }
   }
 
@@ -208,7 +219,7 @@ export default function ConnectScreen() {
       const result = await connect(withKnownDevice(parsed.conn));
       const identity = identityOf(await getConfig(result.conn));
       if (!identity) {
-        setError('Update eyeball on the computer: this server does not say which repo it serves');
+        setError('Update Eyeball on the computer: it does not say which repo this is');
         return;
       }
       await add({ ...identity, conn: withoutPair(result.conn) });

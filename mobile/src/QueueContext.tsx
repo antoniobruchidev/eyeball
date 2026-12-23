@@ -34,6 +34,8 @@ const QueueContext = createContext<QueueState | null>(null);
 export function QueueProvider({ children }: { children: ReactNode }) {
   const { ready, selected, report, identify } = useServers();
   const conn = selected?.conn ?? null;
+  // A repo that does not run, or whose computer has not let this phone in, is not asked anything.
+  const off = selected?.off === true;
   const [list, setList] = useState<TaskList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rejected, setRejected] = useState(false);
@@ -56,7 +58,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   }, [conn]);
 
   const refresh = useCallback(async () => {
-    if (!conn || inFlight.current) return;
+    if (!conn || off || inFlight.current) return;
     inFlight.current = true;
     try {
       const next = await listTasks(conn);
@@ -77,14 +79,14 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     } finally {
       if (current.current === conn) inFlight.current = false;
     }
-  }, [conn, report]);
+  }, [conn, off, report]);
 
   // Polls on every screen, not just the queue: an open check has to notice
   // when a verdict given elsewhere takes it out of the queue.
   useEffect(() => {
-    if (!conn) return;
+    if (!conn || off) return;
     return startPolling(refresh, POLL_MS, AppState);
-  }, [conn, refresh]);
+  }, [conn, off, refresh]);
 
   // Once per connection: the token's role does not change while it is held.
   // The declaration (tiers, roles, duties) is read here too, so an edit to it on the server
@@ -95,7 +97,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     setDeclaration(NO_DECLARATION);
     setAppUrl('');
     // A phone the owner has not let in is told nothing: read again once it is.
-    if (!conn || access) return;
+    if (!conn || off || access) return;
     let live = true;
     getConfig(conn)
       .then((c) => {
@@ -108,7 +110,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
     return () => { live = false; };
-  }, [conn, identify, access]);
+  }, [conn, off, identify, access]);
 
   const markRejected = useCallback(() => {
     setRejected(true);
