@@ -33,11 +33,10 @@ def run(s: Setup) -> None:
         if not _is_open(settings):
             if not s.upgraded:
                 _set_up(s, settings)
-        elif settings["terminal_password"]:
-            _tell_how_it_is(s, settings, ask=not s.upgraded)
-        elif not s.upgraded:
-            _add_a_password(s)
-            _tell_how_it_is(s, settings, ask=False)
+        elif settings["terminal_password"] or not s.upgraded:
+            if not settings["terminal_password"]:
+                _add_a_password(s)
+            _tell_how_it_is(s, settings)
     except ApiError as why:
         s.skipped.append(_NOT_SET_UP)
         raise GaveUp(f"The settings could not be read or saved: {why.detail}") from why
@@ -64,20 +63,21 @@ def _add_a_password(s: Setup) -> None:
         raise
 
 
-def _tell_how_it_is(s: Setup, settings: dict, ask: bool) -> None:
-    """For settings that let other devices in: where they listen stays as it is.
-    `ask`: about a terminal that is off."""
+def _tell_how_it_is(s: Setup, settings: dict) -> None:
+    """For settings that let other devices in: where they listen stays as it is."""
     host = settings["network"]["host"]
     listed = s.api.call("GET", "/api/repos")
     machine = listed["machine"]
     if not s.upgraded:
         # Such as after a setup that was interrupted once these were saved.
         s.restart_repos.update(row["slug"] for row in listed["repos"] if row["restart_needed"])
-        if ask and not settings["terminal"]:
-            _offer_terminal(s, listed["repos"])
+        if not settings["terminal"]:
+            if _offer_terminal(s, listed["repos"]):
+                s.person.say(
+                    "The terminal works in your running projects once they have restarted."
+                    if s.restart_repos else
+                    "The terminal is on for the projects you start from now on.")
             _tell_the_phones_part(s, host)
-        elif not settings["terminal"]:
-            s.skipped.append(_TERMINAL_OFF)
         _name_projects_only_here(s, listed["repos"])
     problem = machine["network_error"]
     # Where it could not listen as saved, it listens elsewhere; a restart helps
@@ -280,15 +280,17 @@ def _restart_projects(s: Setup, rows: list[dict]) -> None:
         row["slug"] for row in rows if row["state"] in ("running", "starting"))
 
 
-def _offer_terminal(s: Setup, rows: list[dict]) -> None:
+def _offer_terminal(s: Setup, rows: list[dict]) -> bool:
+    """Whether it was turned on."""
     if not s.person.yes("Turn on the terminal in your projects? It is how you talk to Claude from "
                         "the phone, and it runs commands on this computer."):
         s.skipped.append(_TERMINAL_OFF)
-        return
+        return False
     try:
         _save(s, {"terminal": True})
     except ApiError as why:
         s.person.say(f"The terminal could not be turned on: {why.detail}")
         s.skipped.append(_TERMINAL_OFF)
-        return
+        return False
     _restart_projects(s, rows)
+    return True

@@ -229,14 +229,25 @@ def test_what_is_open_with_a_password_is_left_alone(tmp_path, m, value):
 
 
 @pytest.mark.parametrize("value", OPEN)
-def test_what_is_open_without_a_password_only_gets_one(tmp_path, m, value):
+@pytest.mark.parametrize("answer", ["", "y"])
+def test_what_is_open_without_a_password_gets_one_and_the_terminal_is_asked_about(
+        tmp_path, m, value, answer):
     save(m, value, terminal=False)
+    talk = Talk(tmp_path, PASSWORD, PASSWORD, answer)
+    s = go(m, talk)
+    assert QUESTION not in talk.shown and talk.commands.calls == [] and talk.unused == ""
+    assert password_file().verify(PASSWORD) and phone.done(s)
+    assert talk.shown.count(TERMINAL) == 1
+    assert saved(m) == MachineSettings(value, terminal=answer == "y")
+    assert ["terminal" in what for what, _ in s.skipped] == [True] * (answer == "")
+
+
+def test_a_terminal_that_is_on_is_not_asked_about_after_a_new_password(tmp_path, m):
+    save(m, Network("0.0.0.0"))
     before = m.book.read()
     talk = Talk(tmp_path, PASSWORD, PASSWORD)
     s = go(m, talk)
-    assert QUESTION not in talk.shown and talk.commands.calls == []
-    assert password_file().verify(PASSWORD) and m.book.read() == before and phone.done(s)
-    assert ["terminal" in what for what, _ in s.skipped] == [True]
+    assert TERMINAL not in talk.shown and m.book.read() == before and s.skipped == []
 
 
 def test_open_without_a_password_and_enter(tmp_path, m):
@@ -280,6 +291,21 @@ def test_a_terminal_that_is_off_is_asked_about_again(tmp_path, m, value, answer)
     assert "ask Antonio for a TestFlight invite, at antoniobruchi.dev" in talk.shown
     # Whoever is not on Tailscale does not need it.
     assert ("same account" in talk.shown) is (value.host == "tailscale")
+
+
+@pytest.mark.parametrize("answer,projects,says", [
+    ("y", True, "The terminal works in your running projects once they have restarted."),
+    ("y", False, "The terminal is on for the projects you start from now on."),
+    ("", True, None)])
+def test_when_the_terminal_works_is_said(tmp_path, m, answer, projects, says):
+    if projects:
+        a_running_project(m)
+    save(m, Network("0.0.0.0"), terminal=False)
+    password_file().set(PASSWORD)
+    talk = Talk(tmp_path, answer)
+    go(m, talk)
+    said = [line for line in talk.shown.splitlines() if "The terminal " in line]
+    assert [line.split("[y/N] ")[-1] for line in said] == ([says] if says else [])
 
 
 def test_tailscale_that_is_off_is_not_called_working(tmp_path, m, monkeypatch):
