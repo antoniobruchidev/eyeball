@@ -21,12 +21,16 @@ HANDOFF_HOOK_COMMAND = "eyeball handoffs"
 # Busy events run it synchronously so a finished result lands in Claude's context
 # before its next step; Stop only reports idle, so it is async.
 HANDOFF_BUSY_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
+ASK_HOOK_COMMAND = "eyeball ask"
+ASK_HOOK_TIMEOUT = 600  # it waits for the owner; `ask_hook.LIMIT` ends it before that
 CHAT_HOOK_COMMAND = "eyeball chat"
 # Not `Interrupt`: Claude Code before 2.1.335 opens each session with a warning
 # about a hook event that it does not know.
 CHAT_HOOK_EVENTS = (
     "SessionStart", "UserPromptSubmit", "MessageDisplay", "Stop", "StopFailure", "SessionEnd",
 )
+# What says that this Claude asks here, and that a helper with its questions ended.
+ASK_REPORT_EVENTS = ("SessionStart", "SubagentStop")
 # Installed for a while, for these events. `eyeball init` leaves it where it is.
 _OLD_HOOK_COMMAND = "eyeball command-done"
 _OLD_HOOK_EVENTS = ("PostToolUse", "PostToolUseFailure")
@@ -301,6 +305,26 @@ def _install_chat_hooks(root: Path, actions: list[str]) -> None:
         )
 
 
+def _install_ask_hooks(root: Path, actions: list[str]) -> None:
+    for event in ("PermissionRequest", *ASK_REPORT_EVENTS):
+        hook: dict = {"type": "command", "command": ASK_HOOK_COMMAND}
+        if event == "PermissionRequest":
+            # Claude's question stays usable in the terminal while it waits.
+            hook["timeout"] = ASK_HOOK_TIMEOUT
+        else:
+            hook["async"] = True
+        _install_hook_entry(
+            root,
+            actions,
+            event,
+            ASK_HOOK_COMMAND,
+            hook,
+            f"{event} question hook (Claude's permission questions reach the phone)",
+            "the question hooks are NOT installed, so you cannot answer Claude's "
+            "permission questions or type to Claude from the phone.",
+        )
+
+
 def run_init(root: Path) -> list[str]:
     """Set up the repo at `root`, or complete it; what was done, to be shown."""
     root = Path(root)
@@ -312,6 +336,7 @@ def run_init(root: Path) -> list[str]:
     _install_notify_hook(root, actions)
     _install_handoff_hooks(root, actions)
     _install_chat_hooks(root, actions)
+    _install_ask_hooks(root, actions)
     _install_gitignore(root, actions)
     # Last, because .eyeball/ is what makes a repo count as set up: one where
     # a step above failed must not.
@@ -534,6 +559,8 @@ def _is_our_hook(event: str, hook: object) -> bool:
     }.get(event, ())
     if event in CHAT_HOOK_EVENTS:
         commands += (CHAT_HOOK_COMMAND,)
+    if event in ("PermissionRequest", *ASK_REPORT_EVENTS):
+        commands += (ASK_HOOK_COMMAND,)
     if event in _OLD_HOOK_EVENTS:
         commands += (_OLD_HOOK_COMMAND,)
     return isinstance(hook, dict) and hook.get("command") in commands

@@ -1,13 +1,14 @@
 """The remote terminal lock: unlock routes and the gate on terminal routes."""
 
 import logging
+import threading
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import access, api, config, remoteauth, store, termlock
+from eyeball import access, api, ask_hook, config, questions, remoteauth, store, termlock
 from eyeball import terminal as terminal_mod
 from eyeball.devices import DeviceGate
 from voice_fakes import FakeTranscribeClient
@@ -261,6 +262,7 @@ def test_a_typed_message_requires_unlock_and_reading_the_chat_does_not(
     session.chat.event({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup",
                         "pid": session.pid},
                        terminal_mod.foreground_group(session))
+    client.app.state.questions.announce(session, {"pid": session.pid})
     written = []
     session.write = written.append
     url = f"/api/terminal/sessions/{session_id}"
@@ -272,6 +274,187 @@ def test_a_typed_message_requires_unlock_and_reading_the_chat_does_not(
     r = client.post(f"{url}/message", json={"text": "go on"}, headers=headers)
     assert r.status_code == 200 and r.json() == {"injected": True}
     assert written == [b"\x1b[200~go on\x1b[201~\r"]
+
+
+# -- Claude's permission questions ------------------------------------------------
+
+BASH = {"command": "make deploy"}
+
+
+def _ask(client, session_id, tool="Bash", tool_input=None, cut=False):
+    """A question, as `eyeball ask` reports it from this computer."""
+    session = client.app.state.terminals.get(session_id)
+    tool_input = tool_input or BASH
+    return client.app.state.questions.open(session, {
+        "session_id": "s1", "pid": session.pid, "at": time.monotonic(), "tool": tool, "input": tool_input,
+        "cut": cut, "call": ask_hook.fingerprint(tool, tool_input)})
+
+
+def _fetched(client, session_id, question):
+    return client.app.state.questions.poll(client.app.state.terminals.get(session_id), question)["answer"]
+
+
+@pytest.fixture
+def asking(client, gate, admit):
+    """An approved device, its headers with an unlock, and an open question."""
+    owner, device_id = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    question = _ask(client, session_id)
+    return owner, headers, session_id, question, f"/api/terminal/sessions/{session_id}"
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_an_approved_unlocked_device_answers_once(client, asking, allow):
+    owner, headers, session_id, question, url = asking
+    r = client.post(f"{url}/questions/{question}/answer", json={"allow": allow}, headers=headers)
+    assert r.status_code == 200 and r.json() == {"answered": True}
+    assert client.get(f"{url}/chat", headers=headers).json()["questions"] == []
+    r = client.post(f"{url}/questions/{question}/answer", json={"allow": not allow}, headers=headers)
+    assert r.status_code == 409 and r.json()["reason"] == "already_answered"
+    assert _fetched(client, session_id, question) == {"allow": allow}
+    r = client.post(f"{url}/questions/q_unknown/answer", json={"allow": True}, headers=headers)
+    assert r.status_code == 409 and r.json()["reason"] == "already_answered"
+
+
+@pytest.mark.parametrize("path", ["answer", "hide"])
+def test_answering_needs_the_unlock_of_this_very_device(client, gate, admit, asking, lock, path):
+    owner, headers, session_id, question, url = asking
+    other, _ = admit(client, gate, OWNER_TOK)
+    stolen = {**other, api.UNLOCK_HEADER: headers[api.UNLOCK_HEADER]}
+    for wrong in (owner, {**owner, api.UNLOCK_HEADER: "nonsense"}, stolen):
+        r = client.post(f"{url}/questions/{question}/{path}", json={"allow": True}, headers=wrong)
+        assert r.status_code == 403 and r.json() == LOCKED
+    assert _fetched(client, session_id, question) is None
+    assert client.get(f"{url}/chat", headers=owner).json()["questions"][0]["hidden"] is False
+
+
+@pytest.mark.parametrize("path", ["answer", "hide"])
+def test_without_a_terminal_password_nobody_answers(client, asking, lock, path):
+    owner, headers, session_id, question, url = asking
+    lock.password.clear()
+    r = client.post(f"{url}/questions/{question}/{path}", json={"allow": True}, headers=headers)
+    assert r.status_code == 403 and r.json()["detail"] == NO_PASSWORD
+    assert _fetched(client, session_id, question) is None
+    [card] = client.get(f"{url}/chat", headers=headers).json()["questions"]
+    assert card["input"] is None
+
+
+@pytest.mark.parametrize("path", ["answer", "hide"])
+@pytest.mark.parametrize("who", ["tester", "pending", "denied", "loopback", "no header"])
+def test_who_may_not_answer(client, app, gate, admit, asking, who, path):
+    owner, headers, session_id, question, url = asking
+    unlock = {api.UNLOCK_HEADER: headers[api.UNLOCK_HEADER]}
+    caller = client
+    if who == "tester":
+        wrong, _ = admit(client, gate, TESTER_TOK)
+    elif who == "pending":
+        wrong = {"cookie": owner["cookie"].split(";")[0]}
+    elif who == "denied":
+        wrong, device_id = admit(client, gate, OWNER_TOK)
+        gate.deny(device_id)
+    elif who == "loopback":
+        caller, wrong = TestClient(app, base_url=f"http://{HOST}", client=("127.0.0.1", 5000)), {
+            **DASHBOARD, **headers}
+    else:
+        caller, wrong = TestClient(app, base_url=f"http://{HOST}"), headers
+    r = caller.post(f"{url}/questions/{question}/{path}", json={"allow": True}, headers={**unlock, **wrong})
+    assert r.status_code in (401, 403)
+    assert _fetched(client, session_id, question) is None
+    assert client.get(f"{url}/chat", headers=headers).json()["questions"][0]["hidden"] is False
+
+
+def test_the_answer_handler_checks_the_role_itself(client, asking, monkeypatch):
+    owner, headers, session_id, question, url = asking
+    monkeypatch.setattr(remoteauth, "may_chat", lambda role: False)
+    assert client.post(f"{url}/questions/{question}/answer", json={"allow": True}, headers=headers).status_code == 403
+    assert _fetched(client, session_id, question) is None
+
+
+def test_an_unlock_that_ends_while_the_answer_is_sent_takes_nothing(client, asking, lock, monkeypatch):
+    owner, headers, session_id, question, url = asking
+
+    def body():
+        yield b'{"allow": '
+        lock.book.revoke(headers[api.UNLOCK_HEADER])
+        yield b"true}"
+
+    r = client.post(f"{url}/questions/{question}/answer", content=body(), headers=headers)
+    assert r.status_code == 403 and r.json() == LOCKED
+    assert _fetched(client, session_id, question) is None
+
+
+def test_two_phones_answer_at_once_and_one_counts(client, gate, admit, asking):
+    owner, headers, session_id, _, url = asking
+    second = _unlocked(client, admit(client, gate, OWNER_TOK)[0])
+    for _ in range(10):
+        question = _ask(client, session_id)
+        both, results = threading.Barrier(2), []
+
+        def one(who, allow):
+            both.wait()
+            r = client.post(f"{url}/questions/{question}/answer", json={"allow": allow}, headers=who)
+            results.append((r.status_code, allow))
+
+        threads = [threading.Thread(target=one, args=args) for args in ((headers, True), (second, False))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(status for status, _ in results) == [200, 409]
+        [winner] = [allow for status, allow in results if status == 200]
+        assert _fetched(client, session_id, question) == {"allow": winner}
+
+
+@pytest.mark.parametrize("tool, tool_input", [
+    ("Bash", BASH), ("ExitPlanMode", {"plan": "All of it"}),
+    ("AskUserQuestion", {"questions": [{"question": "Which?"}]})])
+def test_a_locked_phone_sees_only_the_tool(client, asking, tool, tool_input):
+    owner, headers, session_id, _, url = asking
+    question = _ask(client, session_id, tool, tool_input)
+    locked = client.get(f"{url}/chat", headers=owner).json()["questions"][-1]
+    assert (locked["id"], locked["tool"], locked["input"]) == (question, tool, None)
+    assert client.get(f"{url}/chat", headers=headers).json()["questions"][-1]["input"] == tool_input
+
+
+def test_options_are_answered_with_their_answers(client, asking):
+    owner, headers, session_id, _, url = asking
+    question = _ask(client, session_id, "AskUserQuestion", {"questions": [{"question": "Which?"}]})
+    answer = f"{url}/questions/{question}/answer"
+    assert client.post(answer, json={"allow": True}, headers=headers).status_code == 400
+    assert client.post(answer, json={"answers": {"Which?": "Red"}}, headers=headers).status_code == 200
+    assert _fetched(client, session_id, question) == {"answers": {"Which?": "Red"}}
+
+
+@pytest.mark.parametrize("content, status", [
+    (b"", 400), (b"[]", 400), (b"{", 400), (b'{"allow": 1}', 400), (b"[" * 60_000, 400),
+    (b'{"allow": true, "x": 1}', 400), (b"x" * 70_000, 413)])
+def test_a_broken_answer_is_refused(client, asking, content, status):
+    owner, headers, session_id, question, url = asking
+    r = client.post(f"{url}/questions/{question}/answer", content=content, headers=headers)
+    assert r.status_code == status
+    assert _fetched(client, session_id, question) is None
+
+
+def test_the_reasons_why_only_the_terminal_can_answer(client, asking, monkeypatch):
+    owner, headers, session_id, _, url = asking
+    question = _ask(client, session_id, cut=True)
+    r = client.post(f"{url}/questions/{question}/answer", json={"allow": True}, headers=headers)
+    assert r.status_code == 409 and r.json()["reason"] == "cut"
+    monkeypatch.setattr(questions, "WAITING", -1)
+    r = client.post(f"{url}/questions/{question}/answer", json={"allow": False}, headers=headers)
+    assert r.status_code == 409 and r.json()["reason"] == "terminal_only"
+    assert client.get(f"{url}/chat", headers=headers).json()["questions"][-1]["answerable"] is False
+
+
+def test_a_card_put_away_stays_a_question(client, asking):
+    owner, headers, session_id, question, url = asking
+    r = client.post(f"{url}/questions/{question}/hide", headers=headers)
+    assert r.status_code == 200 and r.json() == {"hidden": True}
+    assert client.get(f"{url}/chat", headers=headers).json()["questions"][0]["hidden"] is True
+    assert client.app.state.questions.blocks_text(client.app.state.terminals.get(session_id))
+    r = client.post(f"{url}/questions/q_unknown/hide", headers=headers)
+    assert r.status_code == 409 and r.json()["reason"] == "already_answered"
 
 
 def test_voice_revoked_while_transcribing_writes_nothing(

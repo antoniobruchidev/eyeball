@@ -15,6 +15,8 @@ Back to the [README](../README.md).
   - [Setup](#setup)
   - [Listening](#listening)
   - [Where replies are kept](#where-replies-are-kept)
+- [The chat hooks](#the-chat-hooks)
+  - [Permission questions](#permission-questions)
 - [Phone buzzes](#phone-buzzes)
   - [When it buzzes](#when-it-buzzes)
   - [What the push carries](#what-the-push-carries)
@@ -123,13 +125,36 @@ older versions warn about a hook for it at every start.
 
 All of Claude's hooks are taken from this computer only.
 
+### Permission questions
+
+`eyeball init` also installs `eyeball ask`. It tells the terminal session at
+once that Claude asks for permission, and waits up to ten minutes for an answer
+from your phone. The question stays usable in the terminal all that time, and
+the first answer counts. After ten minutes, or if anything fails, only the
+terminal can answer. Nothing is ever allowed by default.
+[Who can answer](security.md#who-can-answer-claude) is in the security page.
+
+- The phone shows all of what Claude wants to do, up to 64 KB. Something longer
+  can be denied from the phone, but only the terminal can allow it. Until you
+  enter the terminal password it shows only the kind of tool.
+- While a question may be open, nothing is typed for you in that terminal,
+  spoken or written: the Enter after it would answer "Yes".
+- Claude Code doesn't report a No or an Esc in the terminal, so the question
+  stays open here. A new message to Claude, typed in the terminal itself, ends
+  that. For a question from one of Claude's helpers it lasts until that helper
+  or the session ends. Putting the question away on the phone only hides it.
+- A question that Claude Code reports only by its own notice, such as whether a
+  sandboxed command may use the network, holds text back some seconds late and
+  until Claude's turn ends. So do all questions in a repo without this hook.
+
 ## Phone buzzes
 
 ### When it buzzes
 
 - `Reply from <repo>` when Claude finishes in an eyeball terminal session
-- `Permission asked from <repo>` when Claude has waited on a permission
-  prompt for about 6 seconds or more (Claude Code's own delay)
+- `Permission asked from <repo>` as soon as Claude asks for permission. In a
+  repo without the [question hook](#permission-questions) it comes after about 6
+  seconds or more (Claude Code's own delay)
 - `File from <repo>` when Claude [sends you a file](files.md#files-claude-sends-you)
 - `Message from <project>` when a tester posts in the [room](sharing.md#the-room)
 - a new device waiting for [approval](remote-access.md#a-new-device). One

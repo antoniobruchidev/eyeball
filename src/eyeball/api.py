@@ -41,6 +41,7 @@ from . import (
     hostservers,
     manifest as manifest_mod,
     push as push_mod,
+    questions as questions_mod,
     remoteauth,
     room as room_mod,
     screener as screener_mod,
@@ -56,6 +57,7 @@ from .access import (
     UNLOCK_HEADER,  # noqa: F401 - likewise
     _action_unlock_required,
     _from_the_dashboard,
+    _is_unlocked,
     _owner_only,
     _touch_unlock,
     _unlock_key,
@@ -888,9 +890,11 @@ def create_app(
         if terminal
         else None
     )
+    app.state.questions = questions_mod.Book() if terminal else None
     # Handoffs open terminal tabs, so they exist only alongside the registry.
     app.state.handoffs = (
-        handoff_mod.Handoffs(app.state.terminals, eyeball_dir, clock=app.state.terminals.clock)
+        handoff_mod.Handoffs(app.state.terminals, eyeball_dir, app.state.questions,
+                             clock=app.state.terminals.clock)
         if terminal
         else None
     )
@@ -1845,6 +1849,7 @@ def create_app(
         terminals = app.state.terminals
         tickets = app.state.tickets
         handoffs = app.state.handoffs
+        questions = app.state.questions
         lock = app.state.terminal_lock
         def _handoff_row(h) -> dict | None:
             """What the tab strip needs of a handoff session, and no more:
@@ -2298,20 +2303,27 @@ def create_app(
         @app.post("/api/terminal/sessions/{session_id}/notices")
         async def post_notice(session_id: str, request: Request):
             # Called by the Notification hook on loopback; same lock as replies.
-            _, body = await _from_the_requester(session_id, request, MAX_NOTICE_BYTES, "notice")
+            session, raw = await _from_the_requester(
+                session_id, request, MAX_NOTICE_BYTES, "notice")
+            try:
+                body = json.loads(raw)
+            except (ValueError, RecursionError):
+                body = None
             # The owner is now being asked something in that tab, whether or
             # not the buzz is on: no wake-up may be typed over the prompt.
             # Before the body is validated on purpose: a malformed notice
             # still means a prompt may be on screen, and holding is the safe side.
-            handoffs.permission_prompt(session_id)
-            try:
-                message = json.loads(body)["message"]
-            except (ValueError, KeyError, TypeError):
-                raise ValidationError('the body is {"message": "..."}') from None
+            news = questions.notice(session, body if isinstance(body, dict) else {})
+            message = body.get("message") if isinstance(body, dict) else None
             if not isinstance(message, str):
                 raise ValidationError('the body is {"message": "..."}')
-            if not message.strip():
+            # A question that `eyeball ask` reported has buzzed already.
+            if not news or not message.strip():
                 return Response(status_code=204)
+            return {"id": _keep_permission(session_id, message)}
+
+        def _keep_permission(session_id: str, message: str) -> str | None:
+            """An inbox item, and the buzz if that is on."""
             item_id = None
             try:
                 conn = with_conn()
@@ -2324,7 +2336,7 @@ def create_app(
             else:
                 if config.load(eyeball_dir)["buzz"]:
                     buzz("permission")
-            return {"id": item_id}
+            return item_id
 
         MAX_HANDOFF_BYTES = 16 * 1024
 
@@ -2357,10 +2369,12 @@ def create_app(
 
         @app.post("/api/terminal/sessions/{requester}/handoffs/events")
         async def post_handoff_event(requester: str, request: Request):
-            _, raw = await _from_the_requester(requester, request, MAX_HANDOFF_BYTES, "event")
-            name = _handoff_body(raw).get("event")
+            session, raw = await _from_the_requester(requester, request, MAX_HANDOFF_BYTES, "event")
+            body = _handoff_body(raw)
+            name = body.get("event")
             if not isinstance(name, str):
                 raise HTTPException(status_code=422, detail='the body is {"event": str}')
+            questions.event(session, name, body)
             return {"context": handoffs.event(requester, name)}
 
         @app.get("/api/terminal/sessions/{requester}/handoffs/{handoff_id}")
@@ -2395,12 +2409,110 @@ def create_app(
             if not isinstance(body, dict):
                 raise ValidationError("the body is a JSON object")
             session.chat.event(body, terminal_mod.foreground_group(session))
+            questions.event(session, body["hook_event_name"], body)
+
+        @app.post("/api/terminal/sessions/{session_id}/questions")
+        async def post_question(session_id: str, request: Request):
+            """From `eyeball ask`: a permission question of Claude's, or an
+            event that it is run for beside them."""
+            try:
+                session, raw = await _from_the_requester(
+                    session_id, request, questions_mod.MAX_BODY_BYTES, "question")
+            except _BodyTooLarge:
+                questions.notice(terminals.get(session_id), {})  # as below
+                raise
+            try:
+                body = json.loads(raw)
+            except (ValueError, RecursionError):
+                body = None
+            name = body.get("event") if isinstance(body, dict) else None
+            if name in ("SessionStart", "SubagentStop"):
+                if name == "SessionStart":
+                    questions.announce(session, body)
+                questions.event(session, name, body)
+                return {"id": None}
+            try:
+                if name != "PermissionRequest":
+                    raise ValidationError("not a question")
+                question = questions.open(session, body)
+            except ValidationError:
+                # There is a question all the same, so nothing may be typed.
+                questions.notice(session, {})
+                raise
+            if question is not None:
+                _keep_permission(session_id, questions_mod.message(body["tool"]))
+            return {"id": question}
+
+        @app.get("/api/terminal/sessions/{session_id}/questions/{question_id}")
+        async def poll_question(session_id: str, question_id: str, request: Request):
+            session, _ = await _from_the_requester(session_id, request, 0, "request")
+            return questions.poll(session, question_id)
+
+        def _may_answer(
+            request: Request, unlock: str | None = Depends(_action_unlock_required),
+        ) -> str:
+            """Only a device that was let in and has entered the terminal
+            password. Never this computer: Claude's own commands run here and
+            must not approve themselves."""
+            if (not remoteauth.may_chat(remoteauth.role_of(request.scope))
+                    or not remoteauth.is_remote(request.scope)
+                    or remoteauth.device_of(request.scope) is None or unlock is None):
+                raise PermissionDenied(
+                    "Claude's questions are answered in the terminal or on a device you approved")
+            return unlock
+
+        not_answered = {
+            "already_answered": "that question is answered already",
+            "terminal_only": "only the terminal can answer that question now",
+            "cut": "that is too long to show here, so allow it in the terminal; you can deny it here",
+        }
+
+        def _still_unlocked(unlock: str, request: Request) -> None:
+            if not lock.book.valid(unlock, _unlock_key(lock, request.scope)):
+                raise TerminalLocked("locked")
+
+        @app.post(
+            "/api/terminal/sessions/{session_id}/questions/{question_id}/answer",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def answer_question(
+            session_id: str, question_id: str, request: Request, unlock: str = Depends(_may_answer),
+        ):
+            raw = await _read_capped(request, MAX_MESSAGE_BYTES, "answer")
+            try:
+                body = json.loads(raw)
+            except (ValueError, RecursionError):
+                body = None
+            # Nothing waits from here on: the unlock, that the question is
+            # open and the answer are one step.
+            session = _require_session(session_id)
+            _still_unlocked(unlock, request)
+            reason = questions.answer(session, question_id, body)
+            if reason is not None:
+                return JSONResponse(
+                    status_code=409, content={"detail": not_answered[reason], "reason": reason})
+            lock.book.touch(unlock)
+            return {"answered": True}
+
+        @app.post(
+            "/api/terminal/sessions/{session_id}/questions/{question_id}/hide",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def hide_question(
+            session_id: str, question_id: str, unlock: str = Depends(_may_answer),
+        ):
+            if not questions.hide(_require_session(session_id), question_id):
+                return JSONResponse(status_code=409, content={
+                    "detail": not_answered["already_answered"], "reason": "already_answered"})
+            return {"hidden": True}
 
         @app.get(
             "/api/terminal/sessions/{session_id}/chat",
             dependencies=[Depends(_from_the_dashboard)],
         )
-        async def get_chat(session_id: str, request: Request, after: int = 0):
+        async def get_chat(
+            session_id: str, request: Request, after: int = 0, unlocked: bool = Depends(_is_unlocked),
+        ):
             """What is new or changed since `after`. Another `chat` than before
             means a new conversation, so what the caller has of it goes."""
             if not remoteauth.may_chat(remoteauth.role_of(request.scope)):
@@ -2413,7 +2525,7 @@ def create_app(
                 "chat": chat.id,
                 "messages": chat.changed(after),
                 "state": chat.state,
-                "questions": [],  # Claude's open permission questions go here
+                "questions": questions.shown(session, unlocked),
                 "complete": chat.complete and not unheard,
             }
             await asyncio.to_thread(chat_mod.with_segments, answer["messages"])
@@ -2464,10 +2576,12 @@ def create_app(
             # Claude may have been suspended, or have exited to the shell.
             if not _claude_in_front(session):
                 return JSONResponse(status_code=409, content={**not_foreground, **said})
-            if typed and not session.chat.heard_from(terminal_mod.foreground_group(session)):
+            foreground = terminal_mod.foreground_group(session)
+            if typed and not (session.chat.heard_from(foreground)
+                              and questions.heard_from(session, foreground)):
                 return JSONResponse(status_code=409, content={**hooks_old, **said})
             # Asked last: Claude may have put a question up just now.
-            if handoffs.asking(session.id):
+            if questions.blocks_text(session):
                 return JSONResponse(status_code=409, content={**question_open, **said})
             session.write(voice_mod.paste_bytes(text))
             return None
@@ -2540,7 +2654,7 @@ def create_app(
                         status_code=409,
                         content=not_foreground,
                     )
-                if handoffs.asking(session_id):
+                if questions.blocks_text(terminals.get(session_id)):
                     return JSONResponse(status_code=409, content=question_open)
                 too_large = JSONResponse(
                     status_code=413,

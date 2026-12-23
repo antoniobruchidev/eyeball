@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import handoff, terminal, voice
+from eyeball import handoff, questions, terminal, voice
 from eyeball.errors import ValidationError
 
 
@@ -64,7 +64,7 @@ def setup(tmp_path, now=None):
     eyeball_dir.mkdir(exist_ok=True)
     registry = FakeRegistry(tmp_path)
     clock = now if now is not None else [1000.0]
-    hs = handoff.Handoffs(registry, eyeball_dir, clock=lambda: clock[0])
+    hs = handoff.Handoffs(registry, eyeball_dir, questions.Book(lambda: clock[0]), clock=lambda: clock[0])
     # The requester: the Claude session that asked for the handoff.
     requester = FakeSession("req")
     registry.sessions["req"] = requester
@@ -237,7 +237,7 @@ def test_outcome_exit_cancelled_closed(tmp_path):
         eyeball_dir = tmp_path / ".eyeball"
         eyeball_dir.mkdir()
         registry = terminal.Registry(eyeball_dir)
-        hs = handoff.Handoffs(registry, eyeball_dir)
+        hs = handoff.Handoffs(registry, eyeball_dir, questions.Book())
         try:
             ran = hs.open("req", "echo it-ran; exit 4", None, str(tmp_path))
             cancelled = hs.open("req", "echo never", None, str(tmp_path))
@@ -392,13 +392,14 @@ def test_wake_holds_while_owner_typed_recently(tmp_path):
 
 def test_wake_holds_while_permission_prompt_open(tmp_path):
     async def go():
-        hs, registry, requester, _ = setup(tmp_path)
+        hs, registry, requester, clock = setup(tmp_path)
         hs.event("req", "Stop")
         await finished(hs, registry, tmp_path)
-        hs.permission_prompt("req")
+        hs.questions.notice(requester, {})
         hs.tick()
         assert requester.writes == []
-        hs.event("req", "Stop")
+        clock[0] += 1
+        hs.questions.event(requester, "Stop", {})
         hs.tick()
         assert len(requester.writes) == 1
 

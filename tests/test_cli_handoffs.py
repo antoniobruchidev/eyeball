@@ -1,10 +1,11 @@
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from eyeball import cli
+from eyeball import ask_hook, cli
 
 
 class _Events(BaseHTTPRequestHandler):
@@ -49,7 +50,22 @@ def test_posts_the_event_name_with_the_token(server):
     (path, headers, body), = _Events.received
     assert path == "/api/terminal/sessions/abc/handoffs/events"
     assert {k.lower(): v for k, v in headers.items()}["x-eyeball-reply-token"] == "tok"
-    assert json.loads(body) == {"event": "PostToolUse"}
+    sent = json.loads(body)
+    assert abs(sent.pop("at") - time.monotonic()) < 5
+    assert sent == {"event": "PostToolUse", "pid": None}
+
+
+@pytest.mark.parametrize("tool, extra", [("Write", {}), ("AskUserQuestion", {"answers": {"a": "b"}})])
+def test_a_finished_tool_is_named_by_its_fingerprint(server, tool, extra):
+    huge = {"file_path": "/srv/my-app/a", "content": "x" * 5_000_000}
+    env = {**_env(server), "CLAUDE_PID": "77"}
+    cli._handoff_hook(json.dumps({"hook_event_name": "PostToolUse", "tool_name": tool, "agent_id": "a1",
+                                  "tool_input": {**huge, **extra}, "session_id": "s1", "cwd": "/x"}), env)
+    (_, _, body), = _Events.received
+    sent = json.loads(body)
+    del sent["at"]
+    assert sent == {"event": "PostToolUse", "pid": 77, "session_id": "s1", "agent_id": "a1",
+                    "call": ask_hook.fingerprint(tool, huge)}
 
 
 @pytest.mark.parametrize("drop", ["EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_URL", "EYEBALL_REPLY_TOKEN"])
@@ -86,7 +102,7 @@ def test_nothing_printed_for_empty_context(server):
 def test_stop_posts_but_prints_nothing(server):
     _Events.reply = b'{"context": "ignored"}'
     assert cli._handoff_hook(_input("Stop"), _env(server)) is None
-    assert json.loads(_Events.received[0][2]) == {"event": "Stop"}
+    assert json.loads(_Events.received[0][2])["event"] == "Stop"
 
 
 def test_cmd_handoffs_prints_one_line_and_exits_zero(server, monkeypatch, capsys):

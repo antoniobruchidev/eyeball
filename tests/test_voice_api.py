@@ -495,7 +495,8 @@ def test_a_question_that_opens_while_transcribing_keeps_the_words(eyeball_dir):
     holder = {}
 
     async def ask():
-        holder["app"].state.handoffs.permission_prompt(holder["id"])
+        state = holder["app"].state
+        state.questions.notice(state.terminals.get(holder["id"]), {})
 
     app = _app(eyeball_dir, FakeTranscribeClient(text="run the tests", during=ask))
     holder["app"] = app

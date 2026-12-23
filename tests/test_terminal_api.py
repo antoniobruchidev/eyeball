@@ -1,11 +1,15 @@
 import asyncio
 import json
+import os
+import threading
+import time
+import urllib.request
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import api, config, remoteauth, store
+from eyeball import api, ask_hook, config, remoteauth, store
 from eyeball import terminal as terminal_mod
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
@@ -627,6 +631,8 @@ HOOK_ROUTES = [
     ("POST", "handoffs/events", {"event": "Stop"}),
     ("GET", "handoffs/h_00000000", None),
     ("POST", "chat/events", {"hook_event_name": "SessionStart", "session_id": "s1"}),
+    ("POST", "questions", {"event": "SessionStart", "session_id": "s1"}),
+    ("GET", "questions/q_00000000", None),
 ]
 
 
@@ -648,6 +654,8 @@ def _open(client):
         r = client.post(f"/api/terminal/sessions/{session_id}/{path}", json=body,
                         headers={"x-eyeball-reply-token": session.reply_token})
         assert r.status_code < 300, r.text
+        if name == "SessionStart" and path == "chat/events":  # `eyeball ask` runs then too
+            hook(None, "questions", event=name, session_id=claude, pid=body["pid"])
         return r
 
     return f"/api/terminal/sessions/{session_id}", written, hook
@@ -688,7 +696,8 @@ def test_hook_routes_refuse_another_computer_even_with_the_token(shared_app, met
 
 
 @pytest.mark.parametrize("path, headers, status", [
-    ("chat/events", {}, 403), ("chat/events", {"x-eyeball-reply-token": "wrong"}, 403)])
+    ("chat/events", {}, 403), ("chat/events", {"x-eyeball-reply-token": "wrong"}, 403),
+    ("questions", {}, 403), ("questions", {"x-eyeball-reply-token": "wrong"}, 403)])
 def test_a_chat_event_needs_the_sessions_token(client, path, headers, status):
     url, _, _ = _open(client)
     assert client.post(f"{url}/{path}", json={}, headers=headers).status_code == status
@@ -836,6 +845,193 @@ def test_the_hooks_reach_every_kind_of_server_over_loopback(bind, tls, eyeball_d
     assert built.state.terminals.reply_base_url == "http://127.0.0.1:7317"
     assert any(one.app == "dashboard" and not one.tls and one.host in ("127.0.0.1", "0.0.0.0")
                for one in cli._listeners(bind, 7317, 7318, tls if bind != "tailscale" else None))
+
+
+# -- Claude's permission questions ------------------------------------------------
+
+BASH = {"command": "make deploy # hush-hush"}
+
+
+def _ask(client, url, hook, ago=0.0, tool="Bash", tool_input=None, **fields):
+    session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
+    tool_input = BASH if tool_input is None else tool_input
+    r = hook(None, "questions", event="PermissionRequest", session_id="s1", pid=session.pid,
+             at=time.monotonic() - ago, tool=tool, input=tool_input, cut=False,
+             call=ask_hook.fingerprint(tool, tool_input), **fields)
+    return r.json()["id"]
+
+
+def _poll(client, url, question):
+    token = client.app.state.terminals.get(url.rsplit("/", 1)[1]).reply_token
+    return client.get(f"{url}/questions/{question}", headers={"x-eyeball-reply-token": token}).json()
+
+
+def test_a_question_holds_text_back_until_its_tool_ran(client, claude_in_front):
+    url, written, hook = _open(client)
+    hook("SessionStart", source="startup")
+    question = _ask(client, url, hook)
+    [card] = client.get(f"{url}/chat").json()["questions"]
+    assert card["id"] == question and card["input"] == BASH and card["answerable"] is True
+    assert _poll(client, url, question) == {"id": question, "open": True, "answer": None}
+    assert _refused(client, url) == "question_open"
+    pid = client.app.state.terminals.get(url.rsplit("/", 1)[1]).pid
+    report = {"event": "PostToolUse", "session_id": "s1", "pid": pid}
+    hook(None, "handoffs/events", **report, call=ask_hook.fingerprint("Bash", {"command": "ls"}))
+    assert _refused(client, url) == "question_open"
+    hook(None, "handoffs/events", **report, call=ask_hook.fingerprint("Bash", BASH))
+    assert client.get(f"{url}/chat").json()["questions"] == []
+    assert _poll(client, url, question)["open"] is False
+    assert client.post(f"{url}/message", json={"text": "hi"}).json() == {"injected": True}
+    assert len(written) == 1
+
+
+@pytest.mark.parametrize("path, name", [
+    ("chat/events", "UserPromptSubmit"), ("chat/events", "Stop"), ("chat/events", "StopFailure"),
+    ("chat/events", "SessionEnd"), ("handoffs/events", "Stop"), ("handoffs/events", "UserPromptSubmit")])
+def test_the_end_of_the_turn_closes_claudes_question_but_not_a_helpers(client, path, name):
+    url, _, hook = _open(client)
+    pid = client.app.state.terminals.get(url.rsplit("/", 1)[1]).pid
+    _ask(client, url, hook, ago=5)
+    helper = _ask(client, url, hook, ago=5, agent_id="a1")
+    if path == "chat/events":
+        hook(name, prompt="go on")
+    else:
+        hook(None, path, event=name, session_id="s1", pid=pid)
+    left = [q["id"] for q in client.get(f"{url}/chat").json()["questions"]]
+    assert left == ([] if name == "SessionEnd" else [helper])
+    hook(None, "questions", event="SubagentStop", session_id="s1", pid=pid, agent_id="a1")
+    assert client.get(f"{url}/chat").json()["questions"] == []
+
+
+def test_wakeups_ask_the_same_book(client, claude_in_front):
+    url, _, hook = _open(client)
+    _ask(client, url, hook)
+    session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
+    assert client.app.state.handoffs.questions is client.app.state.questions
+    assert client.app.state.questions.blocks_text(session)
+
+
+def test_typed_text_needs_proof_of_the_question_hook_as_well(client, claude_in_front):
+    """A repo set up when only the chat hooks existed."""
+    url, written, hook = _open(client)
+    pid = client.app.state.terminals.get(url.rsplit("/", 1)[1]).pid
+    session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
+    client.post(f"{url}/chat/events", headers={"x-eyeball-reply-token": session.reply_token},
+                json={"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup", "pid": pid})
+    assert _refused(client, url) == "hooks_old"
+    hook(None, "questions", event="SessionStart", session_id="s1", pid=pid)
+    assert client.post(f"{url}/message", json={"text": "hi"}).status_code == 200
+    assert len(written) == 1
+
+
+def test_a_malformed_question_is_refused_and_still_holds_text_back(client, claude_in_front):
+    url, _, hook = _open(client)
+    hook("SessionStart", source="startup")
+    session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
+    token = {"x-eyeball-reply-token": session.reply_token}
+    for body in (b"[]", b"{", b"[" * 100_000, b"{}", b'{"event": 3}', b'{"event": "PermissionRequest"}'):
+        assert client.post(f"{url}/questions", content=body, headers=token).status_code == 400
+        assert _refused(client, url) == "question_open"
+        hook(None, "handoffs/events", event="Stop")
+        assert client.post(f"{url}/message", json={"text": "hi"}).status_code == 200
+    assert client.post(f"{url}/questions", content=b"x" * 200_000, headers=token).status_code == 413
+    assert _refused(client, url) == "question_open"
+
+
+@pytest.mark.parametrize("path", ["answer", "hide"])
+def test_a_program_on_this_computer_cannot_answer(client, shared_app, path):
+    """Claude's own commands run here."""
+    body = {"allow": True}
+    url, _, hook = _open(client)
+    question = _ask(client, url, hook)
+    r = client.post(f"{url}/questions/{question}/{path}", json=body)
+    assert r.status_code == 403
+    assert _poll(client, url, question)["answer"] is None
+    with _here(shared_app) as here:
+        url, _, hook = _open(here)
+        question = _ask(here, url, hook)
+        assert here.post(f"{url}/questions/{question}/{path}", json=body).status_code == 403
+        # Nor a token without a device that was let in, whoever holds it.
+        for token in ("owner-tok", "tester-tok", "probe-tok"):
+            away = _remote(shared_app, token)
+            assert away.post(f"{url}/questions/{question}/{path}", json=body).status_code == 403
+        assert _poll(here, url, question)["answer"] is None
+        assert here.get(f"{url}/chat").json()["questions"][0]["hidden"] is False
+
+
+def test_an_unlock_without_an_approved_device_does_not_answer(shared_app, unlock_header):
+    """A server that lets no device in by hand has none to trust."""
+    with _here(shared_app) as here:
+        url, _, hook = _open(here)
+        question = _ask(here, url, hook)
+        away = _remote(shared_app, "owner-tok")
+        unlocked = unlock_header(shared_app)
+        assert away.get(f"{url}/chat", headers=unlocked).json()["questions"][0]["input"] == BASH
+        r = away.post(f"{url}/questions/{question}/answer", json={"allow": True}, headers=unlocked)
+        assert r.status_code == 403
+        assert _poll(here, url, question)["answer"] is None
+
+
+def test_the_real_hook_waits_at_the_real_server(eyeball_dir):
+    """`eyeball ask` as a process, against the app on a port of its own."""
+    import subprocess
+    import sys
+    import uvicorn
+    built = api.create_app(eyeball_dir, terminal=True)
+    built.state.terminals.argv = SHELL
+    server = uvicorn.Server(uvicorn.Config(built, host="127.0.0.1", port=0, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        _until(lambda: server.started)
+        base = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        made = opener.open(urllib.request.Request(f"{base}/api/terminal/sessions", method="POST",
+                                                  headers=DASHBOARD))
+        session = built.state.terminals.get(json.loads(made.read())["id"])
+        env = {**os.environ, "EYEBALL_TERMINAL_SESSION": session.id, "EYEBALL_REPLY_TOKEN": session.reply_token,
+               "EYEBALL_REPLY_URL": f"{base}/api/terminal/sessions/{session.id}/replies",
+               "CLAUDE_PID": str(os.getpid())}
+        book = built.state.questions
+        for answer, behavior in (({"allow": True}, "allow"), ({"allow": False}, "deny"), (None, None)):
+            hook = subprocess.Popen([sys.executable, "-m", "eyeball", "ask"], env=env, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            hook.stdin.write(json.dumps({"hook_event_name": "PermissionRequest", "session_id": "s1",
+                                         "tool_name": "Bash", "tool_input": BASH}).encode())
+            hook.stdin.close()
+            hook.stdin = None
+            _until(lambda: book.shown(session, True))
+            [card] = book.shown(session, True)
+            if answer is not None:
+                assert book.answer(session, card["id"], answer) is None
+            else:
+                server.should_exit = True  # a restart of the server
+            out, err = hook.communicate(timeout=20)
+            assert (hook.returncode, err) == (0, b"")
+            if behavior is None:
+                assert out == b""
+            else:
+                assert json.loads(out) == {"hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest", "decision": {"behavior": behavior}}}
+    finally:
+        server.should_exit = True
+        thread.join(20)
+
+
+def _until(true, seconds=10):
+    end = time.monotonic() + seconds
+    while not true() and time.monotonic() < end:
+        time.sleep(0.02)
+    assert true()
+
+
+def test_no_command_reaches_a_log(client, claude_in_front, caplog):
+    caplog.set_level("DEBUG")
+    url, _, hook = _open(client)
+    question = _ask(client, url, hook)
+    client.get(f"{url}/chat")
+    client.post(f"{url}/questions/{question}/answer", json={"allow": True})
+    assert "hush-hush" not in caplog.text
 
 
 def test_no_chat_text_reaches_a_log(client, claude_in_front, caplog):

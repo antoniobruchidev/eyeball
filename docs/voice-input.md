@@ -142,9 +142,10 @@ refused with 409 and nothing is typed. See
 
 Nothing is typed while Claude may be asking for permission either, since the
 Enter after your words would answer "Yes". Voice is refused with 409 from the
-moment Claude Code reports the question, about six seconds after it appears,
-until Claude finishes its turn or you type a new message in the terminal. A
-clip sent within those first seconds is still typed.
+moment the question appears until [it is over](phone-and-claude.md#permission-questions).
+In a repo set up before the question hook, run `eyeball init` again and restart
+Claude; until then a question is known only about six seconds after it appears,
+and a clip sent before that is still typed.
 
 ### Sizes and timeouts
 

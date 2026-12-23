@@ -37,7 +37,7 @@ _GAP = "[...]\n"  # in place of parts that have not come
 
 # Two processes started together may note their times the wrong way round, so
 # times closer than this say nothing about what came first.
-_JITTER = 1.0
+JITTER = 1.0
 
 # Claude Code submits these as prompts too, and so does `handoff.wake_text`.
 _FROM_A_PROGRAM = re.compile(
@@ -181,10 +181,10 @@ class Chat:
         (asked, turn), (stopped, stopped_turn) = self._asked, self._stopped
         # The next prompt may be stamped before the Stop of the turn before it.
         others = None not in (turn, stopped_turn) and turn != stopped_turn
-        waiting = asked > self._ended_at and asked > (stopped - _JITTER if others else stopped)
+        waiting = asked > self._ended_at and asked > (stopped - JITTER if others else stopped)
         # A Stop hook of the person's own can send Claude back to work.
-        went_on = self._spoke_at > max(stopped, self._ended_at) + _JITTER
-        gone = self._pid is not None and not _alive(self._pid)
+        went_on = self._spoke_at > max(stopped, self._ended_at) + JITTER
+        gone = self._pid is not None and not alive(self._pid)
         return "working" if (waiting or went_on) and not gone else "idle"
 
     @property
@@ -196,7 +196,7 @@ class Chat:
     def heard_from(self, foreground: int | None) -> bool:
         """Whether the Claude in front has reported itself, which proves that
         it has the hooks. `foreground` is the terminal's foreground group."""
-        return self._named_at > self._ended_at and _in_group(self._pid, foreground)
+        return self._named_at > self._ended_at and in_group(self._pid, foreground)
 
     def messages(self, after: int = 0) -> list[dict]:
         """Those that are new or changed since `after`, oldest first."""
@@ -232,10 +232,9 @@ class Chat:
         if len(session) > MAX_ID_CHARS or len(turn or "") > MAX_ID_CHARS:
             raise ValidationError("not a hook event")
         at = event_time(body.get("at"), self._clock())
-        pid = body.get("pid")
         # Claude Code before 2.1.214 does not say. Then it can fill the chat,
         # but it does not prove that the Claude in front has the hooks.
-        pid = pid if type(pid) is int and 0 < pid < 2**31 else None
+        pid = event_pid(body.get("pid"))
         act = self._read(name, body, at, turn)
         starts = name == "SessionStart"
         if not self._is_ours(session, name, at, pid, foreground):
@@ -271,13 +270,13 @@ class Chat:
         """Whether the event is of the conversation shown here, which another
         one replaces when it starts."""
         if session == self._claude:
-            return not self._resumed or at >= self._began - _JITTER
+            return not self._resumed or at >= self._began - JITTER
         if at < self._began or name == "SessionEnd":
             return False  # late, and from before this one, or the end of another
-        another = pid != self._pid and _in_group(pid, foreground)
+        another = pid != self._pid and in_group(pid, foreground)
         if session in self._others and name != "SessionStart" and not another:
             return False  # late too, unless `fg` has brought that Claude back
-        if self._pid is not None and pid != self._pid and _alive(self._pid) and not another:
+        if self._pid is not None and pid != self._pid and alive(self._pid) and not another:
             # Beside the one we know and not in front: a `claude -p` that
             # Claude itself runs has this terminal's variables as well.
             self._put_aside(session)
@@ -302,7 +301,7 @@ class Chat:
         self._resumed = not self._from_start
         if self._from_start:
             return  # its id is new, so there is nothing older under it
-        at -= _JITTER
+        at -= JITTER
         self._ended_at = max(self._ended_at, at)
         later = [m for m in self._entries if m.at >= at]
         if len(later) < len(self._entries):  # the same one, taken up again
@@ -419,7 +418,7 @@ class Chat:
             if m.who == OWNER:
                 asked = m
             elif (asked is not None and None not in (asked.turn, m.turn) and asked.turn != m.turn
-                    and m.at < asked.at + _JITTER):
+                    and m.at < asked.at + JITTER):
                 # The end of the turn before, stamped after this next prompt.
                 m.at = asked.at - 0.001
                 self._touch(m)
@@ -459,6 +458,11 @@ def event_time(at: object, now: float) -> float:
     return min(float(at), now)
 
 
+def event_pid(pid: object) -> int | None:
+    """The Claude an event is of, if its hook says so."""
+    return pid if type(pid) is int and 0 < pid < 2**31 else None
+
+
 def _str(body: dict, key: str) -> str:
     value = body.get(key)
     if not isinstance(value, str):
@@ -466,7 +470,7 @@ def _str(body: dict, key: str) -> str:
     return value
 
 
-def _alive(pid: int) -> bool:
+def alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -476,7 +480,7 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def _in_group(pid: int | None, group: int | None) -> bool:
+def in_group(pid: int | None, group: int | None) -> bool:
     try:
         return pid is not None and group is not None and os.getpgid(pid) == group
     except OSError:

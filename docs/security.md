@@ -17,6 +17,7 @@ claim. Back to the [README](../README.md).
   - [What it does not](#what-it-does-not)
   - [Pairing all repos at once](#pairing-all-repos-at-once)
   - [Voice goes only to Claude](#voice-goes-only-to-claude)
+  - [Who can answer Claude](#who-can-answer-claude)
 - [The repo manager](#the-repo-manager)
   - [What reaches it can run commands](#what-reaches-it-can-run-commands)
   - [One token for every repo](#one-token-for-every-repo)
@@ -122,6 +123,20 @@ refused unless Claude is the program in front in that session. A suspended
 Claude, a shell prompt or a handoff command tab would otherwise receive
 the words as shell input. The check runs before the clip is read and again
 after it is transcribed, since the foreground can change in between.
+
+### Who can answer Claude
+
+Claude's [permission questions](phone-and-claude.md#permission-questions) can be
+answered in the terminal, or from a remote device of yours that you approved and
+that has entered the terminal password. Without a terminal password on the host,
+only the terminal can answer. Testers, probes and anything on this computer
+itself are refused, the local dashboard included: Claude's own commands run here
+and must not approve themselves with one call. That is a hurdle and not a wall,
+because a program running as you can reach the terminal anyway.
+
+An answer names one question and counts once. It carries only yes, no or your
+choices, never a command: Claude runs what it asked for. Commands never go into
+a push or a log.
 
 ## The repo manager
 

@@ -1,5 +1,6 @@
 import io
 import json
+import time
 
 import pytest
 
@@ -18,11 +19,14 @@ def _env(url):
 
 
 def test_posts_a_permission_prompt_to_the_notices_url(server):  # noqa: F811
-    cli._send_notice(_input(), _env(server))
+    before = time.monotonic()
+    cli._send_notice(json.dumps({**json.loads(_input()), "session_id": "s1"}), {**_env(server), "CLAUDE_PID": "77"})
     (path, headers, body), = _Recorder.received
     assert path == "/api/terminal/sessions/abc/notices"
     assert {k.lower(): v for k, v in headers.items()}["x-eyeball-reply-token"] == "tok"
-    assert json.loads(body) == {"message": "Claude needs your permission to use Bash"}
+    sent = json.loads(body)
+    assert before <= sent.pop("at") <= time.monotonic()
+    assert sent == {"message": "Claude needs your permission to use Bash", "session_id": "s1", "pid": 77}
 
 
 @pytest.mark.parametrize("stdin", [_input("idle_prompt"), _input(message="  "), "", "{{{", "[]",

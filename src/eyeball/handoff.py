@@ -22,7 +22,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Literal
 
-from . import files, terminal, voice
+from . import files, questions, terminal, voice
 from .errors import ValidationError
 
 log = logging.getLogger(__name__)
@@ -40,9 +40,6 @@ WAKE_TICK_SECONDS = 1.0
 # Events from the requester's Claude Code hooks that mean "a turn is under
 # way": a result can go out as context on the spot, and nobody may paste.
 _BUSY_EVENTS = frozenset({"UserPromptSubmit", "PostToolUse", "PostToolUseFailure"})
-# The only events that say no question is left on screen. A finished tool does
-# not: another one, or a subagent's, may end while a dialog is still up.
-_ANSWERED_EVENTS = frozenset({"UserPromptSubmit", "Stop"})
 
 _ESCAPES = re.compile(
     rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC: titles, hyperlinks
@@ -206,15 +203,16 @@ class _Requester:
     # Unknown until a hook says otherwise, and unknown is not idle: only a
     # `Stop` with no busy event after it allows a paste.
     idle: bool = False
-    permission_open: bool = False
 
 
 class Handoffs:
     """Every handoff this `serve` has opened, and the rules for telling each
     requester how its handoffs ended."""
 
-    def __init__(self, registry: terminal.Registry, eyeball_dir: Path, clock=time.monotonic):
+    def __init__(self, registry: terminal.Registry, eyeball_dir: Path, book: questions.Book,
+                 clock=time.monotonic):
         self.registry = registry
+        self.questions = book  # says when nothing may be typed
         self.dir = Path(eyeball_dir) / "handoffs"
         # The same clock as the registry's sessions, since the quiet window
         # compares it against `Session.last_input_at`.
@@ -351,23 +349,12 @@ class Handoffs:
             return None
         state = self._requesters.setdefault(requester, _Requester())
         state.idle = name == "Stop"
-        if name in _ANSWERED_EVENTS:
-            state.permission_open = False
         pending = self._pending().get(requester)
         if state.idle or not pending:
             return None
         for h in pending:
             h.delivered = True
         return context_text(pending)
-
-    def permission_prompt(self, requester: str) -> None:
-        self._requesters.setdefault(requester, _Requester()).permission_open = True
-
-    def asking(self, session_id: str) -> bool:
-        """Whether Claude may have a question open in this session, where
-        pasted text and its Enter would answer it."""
-        state = self._requesters.get(session_id)
-        return state is not None and state.permission_open
 
     def tick(self) -> None:
         """Wake each idle requester that has results waiting, with one paste."""
@@ -381,7 +368,7 @@ class Handoffs:
 
     def _wake(self, requester: str, pending: list[Handoff], now: float) -> None:
         state = self._requesters.get(requester)
-        if state is None or not state.idle or state.permission_open:
+        if state is None or not state.idle:
             return
         session = self.registry.get(requester)
         # Gone or exited: nobody to tell. The results stay visible in
@@ -396,6 +383,8 @@ class Handoffs:
             return
         last = session.last_input_at
         if last is not None and now - last < WAKE_QUIET_SECONDS:
+            return
+        if self.questions.blocks_text(session):
             return
         session.write(voice.paste_bytes(wake_text(pending)))
         # Busy from here: the paste's own UserPromptSubmit says so too, but

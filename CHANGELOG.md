@@ -28,9 +28,12 @@ own store version numbers; each release says which app versions it pairs with.
 
 - A phone you denied no longer gets a repo's buzzes.
 - A voice message no longer answers "Yes" to a permission question Claude has
-  been waiting on. From a few seconds after the question appears, voice messages
-  are not sent until Claude finishes its turn or you type a new message in the
-  terminal.
+  been waiting on. From the moment the question appears, voice messages are not
+  sent until it is answered, and you can speak again as soon as Claude goes on.
+  Run `eyeball init` again in each repo and restart Claude there; without that it
+  works only from some seconds after the question until Claude's turn ends.
+- Your phone buzzes as soon as Claude asks for permission, no longer about six
+  seconds later. This too needs `eyeball init` run again in each repo.
 - The repo manager page, opened from another device, now tells you that existing
   Eyeball services may be there and lets you unlock to see them.
 

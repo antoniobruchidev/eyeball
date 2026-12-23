@@ -120,6 +120,19 @@ def _unlock_required(
     return x_eyeball_terminal_unlock
 
 
+def _is_unlocked(
+    request: Request,
+    x_eyeball_terminal_unlock: str | None = Header(default=None),
+) -> bool:
+    """Whether `_unlock_required` would let the caller in, for a route that
+    then shows less instead of refusing."""
+    try:
+        _unlock_required(request, x_eyeball_terminal_unlock)
+    except TerminalLocked:
+        return False
+    return True
+
+
 def _action_unlock_required(
     request: Request,
     x_eyeball_terminal_unlock: str | None = Header(default=None),

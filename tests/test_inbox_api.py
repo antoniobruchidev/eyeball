@@ -72,6 +72,56 @@ def test_a_reply_and_a_notice_each_notify_once(eyeball_dir):
     assert pusher.kinds == ["reply", "permission"]
 
 
+def _ask(client, sid, session, **fields):
+    from eyeball import ask_hook
+    body = {"event": "PermissionRequest", "session_id": "s1", "pid": session.pid, "at": time.monotonic(),
+            "tool": "Bash", "input": {"command": "hush-hush"}, "cut": False,
+            "call": ask_hook.fingerprint("Bash", {"command": "hush-hush"}), **fields}
+    return client.post(f"/api/terminal/sessions/{sid}/questions",
+                       headers={"x-eyeball-reply-token": session.reply_token}, json=body)
+
+
+def test_a_question_buzzes_at_once_and_its_late_notice_does_not(eyeball_dir):
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        assert _ask(client, sid, session).status_code == 200
+        assert pusher.kinds == ["permission"]
+        [item] = _waiting(client)
+        r = client.post(f"/api/terminal/sessions/{sid}/notices",
+                        headers={"x-eyeball-reply-token": session.reply_token},
+                        json={"message": "Claude needs your permission", "session_id": "s1",
+                              "pid": session.pid, "at": time.monotonic()})
+        assert r.status_code == 204
+        assert _waiting(client) == [item] and pusher.kinds == ["permission"]
+        assert item["kind"] == "permission" and item["session_id"] == sid
+        assert item["message"] == "Claude needs your permission to use Bash"
+        assert "hush" not in str(client.get(f"/api/inbox/{item['id']}", headers=DASHBOARD).json())
+        # As before, the reply at the end of the turn takes it away.
+        _reply(client, sid, session.reply_token)
+        assert [i["kind"] for i in _waiting(client)] == ["reply"]
+
+
+def test_a_question_that_is_over_already_does_not_buzz(eyeball_dir):
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        client.post(f"/api/terminal/sessions/{sid}/handoffs/events",
+                    headers={"x-eyeball-reply-token": session.reply_token},
+                    json={"event": "Stop", "session_id": "s1", "pid": session.pid, "at": time.monotonic()})
+        assert _ask(client, sid, session, at=time.monotonic() - 5).json() == {"id": None}
+        assert _waiting(client) == [] and pusher.kinds == []
+
+
+def test_a_question_with_buzz_off_is_kept_and_silent(eyeball_dir):
+    config.save(eyeball_dir, {"buzz": False})
+    pusher = RecordingPusher()
+    with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session)
+        assert len(_waiting(client)) == 1 and pusher.kinds == []
+
+
 def _waiting(client):
     return client.get("/api/inbox", headers=DASHBOARD).json()["items"]
 

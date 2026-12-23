@@ -307,6 +307,19 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=_RAW,
     )
     sub.add_parser(
+        "ask",
+        help="bring Claude's permission questions to your phone (run by Claude Code hooks)",
+        description=(
+            "Reads a Claude Code hook's JSON on stdin (PermissionRequest, "
+            "SessionStart or SubagentStop) and posts it to the eyeball terminal "
+            "session it ran in. For a PermissionRequest it then waits up to ten "
+            "minutes and prints the answer you gave on your phone. If anything "
+            "fails it prints nothing, and the question stays in the terminal. "
+            "Does nothing outside an eyeball terminal. Always exits 0."
+        ),
+        formatter_class=_RAW,
+    )
+    sub.add_parser(
         "chat",
         help="report what is said in Claude's session to eyeball (run by Claude Code hooks)",
         description=(
@@ -911,6 +924,14 @@ def cmd_reply(_: argparse.Namespace) -> int:
     return 0
 
 
+def _hook_facts(payload: dict, env) -> dict:
+    """What `questions.Book` needs of any hook: when it was, and of which Claude."""
+    from .ask_hook import claude_pid
+
+    facts = {key: payload[key] for key in ("session_id", "agent_id") if key in payload}
+    return {"at": time.monotonic(), "pid": claude_pid(env), **facts}
+
+
 def _send_notice(stdin_text: str, env) -> None:
     """Post a Notification hook's permission prompt to its eyeball session;
     quiet when there is nothing to do."""
@@ -931,7 +952,7 @@ def _send_notice(stdin_text: str, env) -> None:
         return
     request = urllib.request.Request(
         url[: -len("/replies")] + "/notices",
-        data=json.dumps({"message": message}).encode(),
+        data=json.dumps({"message": message, **_hook_facts(payload, env)}).encode(),
         method="POST",
         headers={"content-type": "application/json", "x-eyeball-reply-token": token},
     )
@@ -971,9 +992,16 @@ def _handoff_hook(stdin_text: str, env) -> str | None:
     event = payload.get("hook_event_name") if isinstance(payload, dict) else None
     if not isinstance(event, str) or not url.endswith("/replies"):
         return None
+    sent = {"event": event, **_hook_facts(payload, env)}
+    if isinstance(payload.get("tool_name"), str):
+        from .ask_hook import fingerprint
+
+        # The tool ran, so if it was a question, that is answered. Only the
+        # fingerprint, as the input can be a whole file.
+        sent["call"] = fingerprint(payload["tool_name"], payload.get("tool_input"))
     request = urllib.request.Request(
         url[: -len("/replies")] + "/handoffs/events",
-        data=json.dumps({"event": event}).encode(),
+        data=json.dumps(sent).encode(),
         method="POST",
         headers={"content-type": "application/json", "x-eyeball-reply-token": token},
     )
@@ -1009,6 +1037,13 @@ def cmd_chat(_: argparse.Namespace) -> int:
     from . import chat_hook
 
     return chat_hook.main()
+
+
+def cmd_ask(_: argparse.Namespace) -> int:
+    """Run by the question hooks, though `__main__` answers them without this module."""
+    from . import ask_hook
+
+    return ask_hook.main()
 
 
 def cmd_command_done(_: argparse.Namespace) -> int:
@@ -1955,6 +1990,7 @@ def main(argv: list[str] | None = None) -> int:
         "notify": cmd_notify,
         "handoffs": cmd_handoffs,
         "chat": cmd_chat,
+        "ask": cmd_ask,
         "command-done": cmd_command_done,
         "handoff-run": cmd_handoff_run,
         "init": cmd_init,

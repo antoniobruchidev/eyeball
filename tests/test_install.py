@@ -364,6 +364,22 @@ def test_init_adds_the_chat_hooks_to_a_repo_that_has_the_older_ones(tmp_path, mo
     assert json.loads(path.read_text()) == {"hooks": {"Stop": [mine], "MessageDisplay": [mine]}}
 
 
+def test_init_installs_the_question_hook_and_remove_takes_it_out(tmp_path):
+    setup.run_init(tmp_path)
+    path = tmp_path / ".claude" / "settings.json"
+    before = path.read_text()
+    hooks = json.loads(before)["hooks"]
+    found = {event: h for event in hooks for e in hooks[event] for h in e["hooks"] if h["command"] == "eyeball ask"}
+    background = {"type": "command", "command": "eyeball ask", "async": True}
+    assert found == {"PermissionRequest": {"type": "command", "command": "eyeball ask", "timeout": 600},
+                     "SessionStart": background, "SubagentStop": background}
+    assert all("matcher" not in e for e in hooks["PermissionRequest"])  # every tool, also Monitor
+    setup.run_init(tmp_path)
+    assert path.read_text() == before
+    setup.run_remove(tmp_path)
+    assert not path.exists() or "eyeball" not in path.read_text()
+
+
 def test_a_failed_init_does_not_count_as_set_up(tmp_path):
     (tmp_path / ".claude").write_text("a file in the way")
     with pytest.raises(OSError):

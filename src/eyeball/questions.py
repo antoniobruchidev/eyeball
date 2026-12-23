@@ -1,0 +1,334 @@
+"""Claude's open permission questions, and with them whether text may be typed
+into a terminal: its Enter would press "Yes" in an open question.
+
+`eyeball ask` (ask_hook.py) reports each question and waits for the answer from
+the phone. Nobody reports an answer given in the terminal, so a question counts
+as open until something shows that it cannot be: its tool ran, or the turn or
+the session it is of went on or ended. In doubt it is open. That costs the owner
+a message that is not sent; the other mistake would approve a command.
+
+The hooks are processes of their own, so their reports arrive in any order. As
+in `chat`, everything goes by the time an event happened. All of this runs on
+the server's event loop, so each call is one step for everybody else.
+Nothing here logs: an input can hold a secret.
+"""
+from __future__ import annotations
+
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from secrets import token_hex
+from weakref import WeakKeyDictionary
+
+from .ask_hook import question_texts
+from .chat import JITTER, MAX_ID_CHARS, alive, event_pid, event_time, in_group
+from .errors import ValidationError
+
+# Seconds that a question may stay on the screen after its hook has fetched the
+# answer. Claude Code took about one.
+SETTLE = 3.0
+# A hook that has not asked for the answer for so long is not waiting any more.
+WAITING = 5.0
+MAX_QUESTIONS = 50  # open at once in one terminal
+MAX_ANSWER_CHARS = 4000
+# What `eyeball ask` may post: 64 KB of input and a few short fields.
+MAX_BODY_BYTES = 128 * 1024
+
+_TOOL_EVENTS = ("PostToolUse", "PostToolUseFailure")
+_TURN_EVENTS = ("UserPromptSubmit", "Stop", "StopFailure")
+_EVENTS = (*_TOOL_EVENTS, *_TURN_EVENTS, "SubagentStop", "SessionStart", "SessionEnd")
+
+_MESSAGES = {
+    "AskUserQuestion": "Claude has a question for you",
+    "ExitPlanMode": "Claude has a plan for you to approve",
+}
+
+
+def message(tool: str) -> str:
+    """For the inbox, which is read without the terminal password."""
+    return _MESSAGES.get(tool, f"Claude needs your permission to use {tool}")
+
+
+@dataclass(eq=False)
+class _Question:
+    session: str | None  # Claude Code's id of the conversation
+    pid: int | None
+    agent: str | None  # the helper of Claude's that asks, or None for Claude
+    at: float
+    # None for one that is known only from Claude Code's late notice.
+    call: str | None = None
+    tool: str = ""
+    input: dict = field(default_factory=dict)
+    cut: bool = False
+    id: str = field(default_factory=lambda: f"q_{token_hex(8)}")
+    # `at` for people, taken on receipt: the hooks' clock stands still while the
+    # computer sleeps.
+    asked_at: str = ""
+    seen: float = 0.0  # when its hook last asked for the answer
+    hidden: bool = False
+    answer: dict | None = None
+    fetched: float | None = None  # when the hook got the answer
+
+    def waiting(self, now: float) -> bool:
+        return now - self.seen <= WAITING
+
+    def blocks(self, now: float) -> bool:
+        return self.fetched is None or now <= self.fetched + SETTLE
+
+    def answered(self, now: float) -> bool:
+        """Not so if the hook went away before it got the answer: then the
+        question is still in the terminal."""
+        return self.answer is not None and (self.fetched is not None or self.waiting(now))
+
+    @property
+    def denied(self) -> bool:
+        return self.fetched is not None and self.answer == {"allow": False}
+
+
+@dataclass(eq=False)
+class _Event:
+    name: str
+    session: str | None
+    pid: int | None
+    agent: str | None
+    at: float
+    call: str | None
+    source: str | None
+
+    def same_claude(self, q: _Question) -> bool:
+        """A `claude -p` that Claude itself runs reports to this terminal too."""
+        if None not in (self.pid, q.pid) and self.pid != q.pid:
+            return False
+        if q.session in (None, self.session):  # None: a notice that does not say
+            return True
+        # After /clear or /resume the same process has another conversation.
+        # It starts up only once, so a "startup" is of another Claude.
+        return self.name == "SessionStart" and self.source != "startup" and self.pid is not None \
+            and self.pid == q.pid
+
+    def closes(self, q: _Question) -> bool:
+        if not self.same_claude(q):
+            return False
+        if self.name in _TOOL_EVENTS:
+            # Claude waits for this report, so it cannot be stamped too late.
+            return q.call is not None and self.call == q.call and self.agent == q.agent and self.at >= q.at
+        if self.at <= q.at + JITTER:
+            return False
+        if self.name == "SubagentStop":
+            return q.agent is not None and self.agent == q.agent
+        if self.agent is not None:
+            return False
+        if self.name == "SessionEnd":
+            return True
+        if self.name == "SessionStart":
+            return self.source in ("startup", "resume", "clear") or (
+                q.agent is None and self.source != "compact")
+        # Helpers run in the background: Claude's turns go on beside them.
+        return q.agent is None
+
+
+class _Terminal:
+    def __init__(self):
+        self.asked: list[_Question] = []
+        # What may turn out to be about a question that is still on its way.
+        self.events: deque[_Event] = deque(maxlen=200)
+        # Of questions that are over: whose, and from when until when. For a
+        # notice that comes after that.
+        self.over: deque[tuple[str | None, float, float]] = deque(maxlen=MAX_QUESTIONS)
+        self.hooked: set[int] = set()  # the Claudes that have `eyeball ask`
+
+    def close(self, q: _Question, at: float) -> None:
+        if q in self.asked:
+            self.asked.remove(q)
+        if q.call is not None:
+            self.over.append((q.session, q.at, at))
+
+    def tidy(self, now: float) -> None:
+        for q in list(self.asked):
+            if q.pid is not None and not alive(q.pid):
+                self.asked.remove(q)
+            elif q.denied and not q.blocks(now):
+                self.close(q, q.fetched + SETTLE)
+
+
+class Book:
+    """The questions of all terminals of this server. `tab` is a terminal
+    session; what is kept of it goes with it."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock  # the hooks' own, as in `chat`
+        self._terminals: WeakKeyDictionary[object, _Terminal] = WeakKeyDictionary()
+
+    def _of(self, tab) -> _Terminal:
+        terminal = self._terminals.get(tab)
+        if terminal is None:
+            terminal = self._terminals[tab] = _Terminal()
+        terminal.tidy(self._clock())
+        return terminal
+
+    # -- may text be typed? ----------------------------------------------------
+
+    def blocks_text(self, tab) -> bool:
+        """Whether a question may be on the screen, where Enter would answer it.
+        Everything that types into a terminal by itself asks this."""
+        now = self._clock()
+        return any(q.blocks(now) for q in self._of(tab).asked)
+
+    def heard_from(self, tab, foreground: int | None) -> bool:
+        """Whether the Claude in front has shown that it reports its questions.
+        `foreground` is the terminal's foreground group."""
+        return any(in_group(pid, foreground) for pid in self._of(tab).hooked)
+
+    # -- what the hooks report -------------------------------------------------
+
+    def announce(self, tab, body: dict) -> None:
+        """A Claude that has the hook for questions, by its own report."""
+        pid = event_pid(body.get("pid"))
+        if pid is not None:
+            terminal = self._of(tab)
+            terminal.hooked = {one for one in terminal.hooked if alive(one)} | {pid}
+
+    def open(self, tab, body: dict) -> str | None:
+        """A new question: its id, or None if it is over already."""
+        session, tool, call = (_short(body, key) for key in ("session_id", "tool", "call"))
+        agent = _short(body, "agent_id") if body.get("agent_id") is not None else None
+        tool_input, cut = body.get("input"), body.get("cut")
+        if len(call) != 64 or not isinstance(tool_input, dict) or type(cut) is not bool:
+            raise ValidationError("not a question")
+        terminal, now = self._of(tab), self._clock()
+        if len(terminal.asked) >= MAX_QUESTIONS:
+            raise ValidationError("too many questions")
+        self.announce(tab, body)
+        at = event_time(body.get("at"), now)
+        asked_at = datetime.fromtimestamp(time.time() - (now - at), timezone.utc).isoformat()
+        q = _Question(session, event_pid(body.get("pid")), agent, at, call, tool, tool_input, cut,
+                      asked_at=asked_at, seen=now)
+        # A tool report is used up by its question; the others may close more.
+        closers = sorted((e for e in terminal.events if e.closes(q)), key=lambda e: e.name in _TOOL_EVENTS)
+        if closers:
+            if closers[0].name in _TOOL_EVENTS:
+                terminal.events.remove(closers[0])
+            terminal.close(q, closers[0].at)
+            return None
+        terminal.asked.append(q)
+        return q.id
+
+    def event(self, tab, name: str, body: dict) -> None:
+        """Anything else that a hook reports, which may close questions."""
+        if name not in _EVENTS:
+            return
+        try:
+            session, agent, call, source = (
+                _short(body, key) if body.get(key) is not None else None
+                for key in ("session_id", "agent_id", "call", "source"))
+        except ValidationError:
+            return
+        event = _Event(name, session, event_pid(body.get("pid")), agent,
+                       event_time(body.get("at"), self._clock()), call, source)
+        terminal = self._of(tab)
+        closed = [q for q in terminal.asked if event.closes(q)]
+        if name in _TOOL_EVENTS:
+            # One report, one question. Of two alike it is the one that the
+            # phone allowed, or else the older, which the terminal shows first.
+            closed = sorted((q for q in closed if not q.denied), key=lambda q: (q.answer is None, q.at))[:1]
+        for q in closed:
+            terminal.close(q, event.at)
+        if not (closed and name in _TOOL_EVENTS):
+            terminal.events.append(event)
+
+    def notice(self, tab, body: dict) -> bool:
+        """Claude Code's own notice that a question waits. It comes late and
+        does not say which. False if that question is known here; otherwise it
+        blocks text until the turn is over. Anything malformed blocks too."""
+        terminal, now = self._of(tab), self._clock()
+        session, at = body.get("session_id"), event_time(body.get("at"), now)
+        known = [(q.session, q.at, now) for q in terminal.asked if q.call is not None and q.answer is None]
+        known += [(q.session, q.at, (q.fetched or now) + SETTLE) for q in terminal.asked if q.answer is not None]
+        if any(whose == session and since <= at <= until + JITTER for whose, since, until in (*known, *terminal.over)):
+            return False
+        # The question came some seconds before its notice, so nothing that is
+        # stamped after the notice is too close to it.
+        q = _Question(session, event_pid(body.get("pid")), None, at - JITTER)
+        if any(e.closes(q) for e in terminal.events):
+            return True
+        same = [one for one in terminal.asked if one.call is None and one.session == session and one.pid == q.pid]
+        if any(one.at >= q.at for one in same):
+            return True
+        terminal.asked = [one for one in terminal.asked if one not in same] + [q]
+        return True
+
+    def poll(self, tab, question_id: str) -> dict:
+        """The waiting hook asks for the answer."""
+        now = self._clock()
+        q = next((q for q in self._of(tab).asked if q.id == question_id), None)
+        if q is not None:
+            q.seen = now
+            if q.answer is not None and q.fetched is None:
+                q.fetched = now
+        return {"id": question_id, "open": q is not None, "answer": q.answer if q is not None else None}
+
+    # -- the owner -------------------------------------------------------------
+
+    def _shown(self, tab) -> list[_Question]:
+        now = self._clock()
+        return sorted((q for q in self._of(tab).asked if q.call is not None and not q.answered(now)),
+                      key=lambda q: q.at)
+
+    def shown(self, tab, unlocked: bool) -> list[dict]:
+        """The open questions, oldest first. What Claude wants to do can hold a
+        secret, so without the terminal password there is only the tool."""
+        now = self._clock()
+        return [{
+            "id": q.id, "tool": q.tool, "input": q.input if unlocked else None, "cut": q.cut,
+            "answerable": q.answer is None and q.waiting(now), "hidden": q.hidden,
+            "at": q.asked_at,
+        } for q in self._shown(tab)]
+
+    def hide(self, tab, question_id: str) -> bool:
+        """Put the card away. The question stays open for all that matters."""
+        q = next((q for q in self._shown(tab) if q.id == question_id), None)
+        if q is not None:
+            q.hidden = True
+        return q is not None
+
+    def answer(self, tab, question_id: str, body: object) -> str | None:
+        """Take the owner's answer for the hook to fetch, or say why not."""
+        if not isinstance(body, dict) or len(body) != 1 or not (
+                type(body.get("allow")) is bool or isinstance(body.get("answers"), dict)):
+            raise ValidationError('the body is {"allow": true or false} or {"answers": {question: answer}}')
+        q = next((q for q in self._shown(tab) if q.id == question_id), None)
+        if q is None:
+            return "already_answered"
+        if q.answer is not None or not q.waiting(self._clock()):
+            return "terminal_only"
+        if body.get("allow") is not False:
+            if q.cut:
+                return "cut"
+            if ("answers" in body) != (q.tool == "AskUserQuestion"):
+                raise ValidationError("a question with options takes answers, and no other does")
+            if "answers" in body:
+                _check_answers(body["answers"], question_texts(q.input))
+        q.answer = body
+        return None
+
+
+def _short(body: dict, key: str) -> str:
+    value = body.get(key)
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_ID_CHARS:
+        raise ValidationError("not a question")
+    return value
+
+
+def _check_answers(answers: dict, texts: list[str] | None) -> None:
+    if texts is None or set(answers) != set(texts):
+        raise ValidationError("every question needs its answer")
+    for text in answers.values():
+        if not isinstance(text, str) or not text.strip():
+            raise ValidationError("every question needs its answer")
+        if len(text) > MAX_ANSWER_CHARS:
+            raise ValidationError(f"an answer is longer than {MAX_ANSWER_CHARS} characters")
+        try:
+            text.encode()
+        except UnicodeEncodeError:
+            raise ValidationError("an answer has characters that cannot be sent") from None
