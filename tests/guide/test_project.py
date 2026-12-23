@@ -338,6 +338,24 @@ def test_one_that_is_set_up_is_only_started(tmp_path, m, folder):
     assert not (folder / ".mcp.json").exists() and CHANGES not in talk.shown
     assert "already set up" in talk.shown and s.started_here == {"my-app"}
 
+@pytest.mark.parametrize("content,how", [
+    (None, "run eyeball init"), ("{,}", "repair that file")])
+def test_one_that_is_set_up_but_claude_code_cannot_use_is_told(tmp_path, m, folder, content, how):
+    set_up(folder)
+    if content is not None:
+        (folder / ".mcp.json").write_text(content)
+    s = go(m, Talk(tmp_path, str(folder), "y"))
+    [(what, said)] = s.skipped
+    assert ".mcp.json of my-app" in what and how in said
+    assert any("running" in line for line in s.works)
+
+
+def test_one_that_is_set_up_completely_has_nothing_left_out(tmp_path, m, folder):
+    set_up(folder)
+    run_init(folder)
+    assert go(m, Talk(tmp_path, str(folder), "y")).skipped == []
+
+
 
 def test_changed_ports_are_told(tmp_path, m, folder, monkeypatch):
     set_up(folder, 7407)
@@ -418,6 +436,22 @@ def test_setup_that_fails_leaves_the_project_in_the_list(tmp_path, m, folder):
     assert row["state"] == "not_set_up"
     s.api.call("POST", "/api/repos/my-app/setup")
     assert (folder / ".mcp.json").exists()
+
+
+def test_ports_that_fail_after_the_setup_are_not_called_a_missing_setup(
+        tmp_path, m, folder, monkeypatch):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(RepoBook, "assign_ports", full)
+    s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
+    assert "No space left on device" in why and "to set it up" not in why
+    what, how = s.skipped[0]
+    assert what == "Starting Eyeball for my-app"
+    assert m.page in how and "start it" in how and "set it up" not in how
+    [row] = s.api.call("GET", "/api/repos")["repos"]
+    assert row["state"] == "stopped"  # the page offers Start for it
+    _boot_is_left(m, s, why)
 
 
 def test_a_refused_start_is_passed_on(tmp_path, m, folder):

@@ -222,7 +222,9 @@ def _add(s: Setup, folder: Path, warnings: list[str], at_boot: bool) -> str:
         if warning not in warnings:
             s.person.say(warning)
     _tell_ports(s, slug, added["ports_changed"])
-    if not is_set_up:
+    if is_set_up:
+        _tell_if_claude_cannot_use(s, slug, folder)
+    else:
         _set_up(s, slug, folder, at_boot)
     return slug
 
@@ -231,6 +233,9 @@ def _set_up(s: Setup, slug: str, folder: Path, at_boot: bool) -> None:
     try:
         done = s.api.call("POST", f"/api/repos/{slug}/setup")
     except ApiError as why:
+        if catalogue.is_set_up(str(folder)):  # only its ports are left
+            raise _not_started(
+                s, slug, f"it was not started: {why.detail}", at_boot) from why
         s.skipped.append((f"Setting up {slug}", _set_up_there(s)))
         raise _left(s, slug, f"it could not be set up: {why.detail}", _set_up_there(s),
                     at_boot) from why
