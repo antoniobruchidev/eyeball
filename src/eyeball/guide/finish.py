@@ -16,7 +16,7 @@ from ..repobook import Repo
 from ..runner import DetachedManager, RunnerError, SystemdManager, SystemdRunner
 from . import phone, project, voice
 from .managerapi import ApiError
-from .person import Stop, has_screen
+from .person import Stop, has_screen, plain
 from .service import ANSWERS_ON, answers, show_the_way_back
 from .state import ADD_LATER, GO_ON, Setup
 
@@ -518,8 +518,8 @@ def _tell_the_refused(s: Setup, computer: str) -> None:
 def _ask_about(s: Setup, device: dict) -> bool | None:
     """Whether it was let in; None if the answer did not count."""
     # Both are what the device says or shows of itself; neither goes in the log.
-    s.person.show(f"A device asks to come in: {_plain(device['name'])}, "
-                  f"from {_plain(device['last_ip'])}")
+    s.person.show(f"A device asks to come in: {plain(device['name'])}, "
+                  f"from {plain(device['last_ip'])}")
     s.person.say("A device that is let in can see your projects, and with your terminal password "
                  "it can also run commands here. Say yes only if it is yours.")
     s.person.forget_typed()
@@ -537,11 +537,6 @@ def _ask_about(s: Setup, device: dict) -> bool | None:
         return None
     s.person.say("It was let in." if allowed else "It was not let in.")
     return allowed
-
-
-def _plain(text: str | None) -> str:
-    """Without what a terminal would act on."""
-    return "".join(c if c.isprintable() else "?" for c in text or "unknown")
 
 
 # -- the summary -------------------------------------------------------------------

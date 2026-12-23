@@ -14,7 +14,7 @@ from ..errors import ValidationError
 from ..runner import RunnerError
 from . import phone
 from .managerapi import ApiError
-from .person import GaveUp, find_program
+from .person import GaveUp, Person, find_program
 from .state import ADD_LATER, Setup
 
 _VERSION = "v0.2.0"
@@ -205,7 +205,7 @@ def _same(one: str, other: str) -> bool:
     return one.replace("//localhost", "//127.0.0.1") == other.replace("//localhost", "//127.0.0.1")
 
 
-def _is_own(url: str) -> bool:
+def is_own(url: str) -> bool:
     try:
         return _same(url, _own_address())
     except GaveUp:
@@ -260,10 +260,10 @@ def _connect(s: Setup) -> str:
     url = _service(s)
     try:
         status = voice_setup.connect(
-            program=find_program("transcribe") or _in_uvs_folder(s) or "transcribe",
+            program=find_program("transcribe") or in_uvs_folder(s.person) or "transcribe",
             run=lambda argv: s.person.run(argv).code,
             capture=lambda argv: _captured(s, argv),
-            ours=_is_own(url), move=_would_move(url),  # _service asked about a move
+            ours=is_own(url), move=_would_move(url),  # _service asked about a move
             probe=voice_setup.health, check_token=voice_setup.check_token,
             say=s.person.say, confirm=s.person.yes, url=url)
     except OSError as error:
@@ -291,7 +291,7 @@ def _service(s: Setup) -> str:
         if _would_move(url):
             _agree_to_move(s, url)
         return url
-    if not voice_setup.is_here(url) or not (voice_setup.transcribe_config() or _is_own(url)):
+    if not voice_setup.is_here(url) or not (voice_setup.transcribe_config() or is_own(url)):
         where = ("at an address of its own" if voice_setup.is_here(url) else "on another computer")
         raise GaveUp(f"Eyeball is set to use transcribe {where}, which does not answer as it "
                      "should. Start it there. To use the one of this computer instead, delete "
@@ -442,17 +442,17 @@ def _install(s: Setup, uv: str, env: dict[str, str]) -> str:
     if code:
         raise GaveUp(f"transcribe could not be installed (exit code {code}). Voice is not ready "
                      "yet.")
-    program = find_program("transcribe") or _in_uvs_folder(s)
+    program = find_program("transcribe") or in_uvs_folder(s.person)
     if program is None:
         raise GaveUp("uv installed transcribe, but the program cannot be found. Voice is not "
                      "ready yet.")
     return program
 
 
-def _in_uvs_folder(s: Setup) -> str | None:
+def in_uvs_folder(person: Person) -> str | None:
     """uv can be told to put programs in a folder that is not on the PATH."""
     uv = find_program("uv")
-    folder = s.person.run([uv, "tool", "dir", "--bin"]).out.strip() if uv else ""
+    folder = person.run([uv, "tool", "dir", "--bin"]).out.strip() if uv else ""
     return shutil.which("transcribe", path=folder) if folder else None
 
 

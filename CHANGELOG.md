@@ -27,6 +27,8 @@ own store version numbers; each release says which app versions it pairs with.
   Tailscale, and sets up talking to Claude by voice. At the end it opens the
   manager's page and says what works. Run it again to add what you skipped, or
   to finish a setup or an upgrade that was interrupted.
+- `eyeball uninstall` removes Eyeball from the computer and from the projects in
+  the manager. Your checks and history stay unless you type `delete`.
 - `eyeball serve --host tailscale` listens on Tailscale and on the computer
   itself, and on nothing else. It works on the computer while Tailscale is off.
 - In the manager's Settings you can let other devices in over Tailscale only,

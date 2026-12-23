@@ -13,7 +13,7 @@ from eyeball import config, hostservers, repobook
 from eyeball.guide import project
 from eyeball.guide.managerapi import ManagerApi
 from eyeball.guide.person import GaveUp
-from eyeball.install.setup import run_init
+from eyeball.install.setup import run_init, run_remove
 from eyeball.repobook import RepoBook
 from manager_fakes import FakeRunner, Server, set_up
 
@@ -323,6 +323,18 @@ def test_a_listed_project_that_claude_code_cannot_use_is_told(tmp_path, m, folde
     (folder / ".mcp.json").unlink()
     run_init(folder)
     assert go(m, Talk(tmp_path)).skipped == []
+
+
+def test_one_that_was_uninstalled_is_set_up_again_with_its_history(tmp_path, m, folder):
+    set_up(folder)
+    run_init(folder)
+    m.book.add(folder)
+    server_id = config.server_id(folder / ".eyeball")
+    run_remove(folder)
+    s = go(m, Talk(tmp_path, "y"))
+    assert (folder / ".mcp.json").exists() and s.started_here == {"my-app"}
+    assert config.server_id(folder / ".eyeball") == server_id
+    assert not any("eyeball init" in how for _, how in s.skipped)
 
 
 def test_an_upgrade_asks_nothing(tmp_path, m):

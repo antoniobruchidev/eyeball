@@ -45,6 +45,7 @@ _TAIL_BYTES = 256 * 1024
 _MESSAGE_MAX = 500
 
 _LINGER = 'loginctl enable-linger "$USER"'
+LINGER_OFF = "loginctl disable-linger"
 _TEMPLATE_NAME = "eyeball-repo@.service"
 MANAGER_UNIT = "eyeball-manager.service"
 MARKER = "# Written by Eyeball, which replaces any change made here."
@@ -404,6 +405,16 @@ class _Systemd:
             raise RunnerError(f"{path} was not written by Eyeball; move it away first")
 
     @_plain_errors()
+    def _is_theirs(self, name: str) -> bool:
+        """Whether somebody else put a unit file of this name there."""
+        path = self._unit_dir / name
+        try:
+            self._need_own(path, self._unit_text(path))
+        except RunnerError:
+            return True
+        return False
+
+    @_plain_errors()
     def _write_unit(self, name: str, description: str, arguments: str, extra: str = "") -> bool:
         """Write a unit that runs `eyeball <arguments>`, if it is missing or
         different; whether it did."""
@@ -491,6 +502,34 @@ class SystemdRunner(_Systemd, Runner):
             _TEMPLATE_NAME, "Eyeball dashboard for %i", "serve --managed %i",
             extra="KillMode=process\n",
         )
+
+    @property
+    def template_path(self) -> Path:
+        return self._unit_dir / _TEMPLATE_NAME
+
+    def template_is_theirs(self) -> bool:
+        """Whether the units of this name are the person's own, not ours."""
+        return self._is_theirs(_TEMPLATE_NAME)
+
+    @_plain_errors()
+    def remove_template(self) -> bool:
+        """Stop and disable whatever is left of our units and delete their
+        template; False if there is none of ours."""
+        path = self.template_path
+        with self._unit_files() as pending:
+            if not path.exists() or self.template_is_theirs():
+                return False
+            instances = _TEMPLATE_NAME.replace("@", "@*")
+            for link in sorted(self._unit_dir.glob(f"*.wants/{instances}")):
+                self._systemctl("disable", link.name)
+            listed = self._systemctl(
+                "list-units", "--all", "--plain", "--no-legend", instances, timeout=_QUERY)
+            for unit in [line.split()[0] for line in listed.splitlines() if line.strip()]:
+                self._systemctl("stop", unit)
+                self._forget_failures(unit)
+            _replace(pending, "")
+            path.unlink()
+        return True
 
     def start(self, slug: str) -> None:
         unit = self._unit(slug)
@@ -600,6 +639,14 @@ class SystemdManager(_Systemd):
     def uninstall(self) -> bool:
         """Stop it for good and delete its unit file; False if there is none."""
         return self._remove_unit(MANAGER_UNIT)
+
+    @property
+    def unit_path(self) -> Path:
+        return self._unit_dir / MANAGER_UNIT
+
+    def is_theirs(self) -> bool:
+        """Whether the unit of this name is the person's own, not ours."""
+        return self._is_theirs(MANAGER_UNIT)
 
     def installed(self) -> bool:
         """Whether our unit file is there; RunnerError if somebody else's is."""
@@ -919,6 +966,11 @@ class DetachedManager(DetachedRunner):
 
     def log_path(self) -> Path:
         return self._log_path(self.NAME)
+
+    @property
+    def log_dir(self) -> Path:
+        """With the logs of the repos too."""
+        return self._log_dir
 
 
 def detect(run=subprocess.run, booted: Path = Path("/run/systemd/system")) -> Runner:

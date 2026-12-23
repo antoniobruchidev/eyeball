@@ -120,6 +120,12 @@ At the end it opens the manager's page and says what works.
 Pressing Enter is always the safe answer. Safe to run again: it leaves what is
 set up and asks about what is not."""
 
+_UNINSTALL_DESCRIPTION = """\
+Remove Eyeball from this computer and from the projects in the repo manager.
+It lists what it will do and asks before it changes anything. Your checks,
+their history and your settings stay, unless you type delete when it asks.
+Safe to run again: it finishes one that was interrupted."""
+
 
 # What a remote device needs the terminal password for (see access.py).
 _PASSWORD_COVERS = (
@@ -396,6 +402,12 @@ def build_parser() -> argparse.ArgumentParser:
     # command would bring that one back.
     setup.add_argument("--upgraded", action="store_true", help=argparse.SUPPRESS)
     setup.add_argument("--previous", metavar="COMMAND", help=argparse.SUPPRESS)
+    sub.add_parser(
+        "uninstall",
+        help="remove Eyeball from this computer; your checks stay unless you say otherwise",
+        description=_UNINSTALL_DESCRIPTION,
+        formatter_class=_RAW,
+    )
     # The top-level help lists every command's options too, built from the
     # subparsers themselves so the overview can never drift from them.
     summaries = {a.dest: a.help for a in sub._choices_actions}
@@ -1887,6 +1899,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return flow.main(args.upgraded, args.previous)
 
 
+def cmd_uninstall(_: argparse.Namespace) -> int:
+    from .guide import uninstall
+
+    return uninstall.main()
+
+
 def cmd_init(_: argparse.Namespace) -> int:
     from .install import setup
 
@@ -1921,6 +1939,7 @@ def main(argv: list[str] | None = None) -> int:
         "voice-setup": cmd_voice_setup,
         "manager": cmd_manager,
         "setup": cmd_setup,
+        "uninstall": cmd_uninstall,
     }
     handler = handlers.get(args.command)
     if handler is None:

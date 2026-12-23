@@ -596,6 +596,18 @@ def uninstall(run=subprocess.run) -> int:
     return _not_while_moving(lambda: _uninstall(run))
 
 
+def take_down(run=subprocess.run) -> bool:
+    """Stop the installed manager and remove its service; whether there was
+    one. For a caller that holds `adoption.claim` and knows that no move is
+    unfinished."""
+    if isinstance(runner_mod.detect(run), SystemdRunner):
+        return SystemdManager(run=run).uninstall()
+    process = DetachedManager()
+    found = process.pid(process.NAME) is not None
+    process.stop(process.NAME)
+    return found
+
+
 def _uninstall(run) -> int:
     if os.path.lexists(adoption.record_path()):  # only a manager puts this right
         return _fail(
@@ -605,12 +617,7 @@ def _uninstall(run) -> int:
             "uninstall it"
         )
     try:
-        if isinstance(runner_mod.detect(run), SystemdRunner):
-            found = SystemdManager(run=run).uninstall()
-        else:
-            process = DetachedManager()
-            found = process.pid(process.NAME) is not None
-            process.stop(process.NAME)
+        found = take_down(run)
     except (RunnerError, OSError) as exc:
         return _fail(exc)
     print("The repo manager is stopped and uninstalled." if found

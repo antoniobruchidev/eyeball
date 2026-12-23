@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
+import pwd
+import re
+import shutil
 from pathlib import Path
 
 from .. import config, services as services_mod, store
+from ..atomic import replace_text
 
 HOOK_COMMAND = "eyeball digest"
 HOOK_TIMEOUT = 5
@@ -13,6 +18,13 @@ HANDOFF_HOOK_COMMAND = "eyeball handoffs"
 # Busy events run it synchronously so a finished result lands in Claude's context
 # before its next step; Stop only reports idle, so it is async.
 HANDOFF_BUSY_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
+
+
+# What `eyeball init` writes in .mcp.json, and what it wrote at first.
+MCP_SERVER = {"command": "eyeball", "args": ["mcp"]}
+_MCP_SERVERS = (MCP_SERVER, {"command": "uv", "args": ["run", "eyeball", "mcp"]})
+_IGNORED = f"{config.DIRNAME}/"
+SKILL = Path(".claude", "skills", "eyeball", "SKILL.md")
 
 
 class Unreadable(Exception):
@@ -35,6 +47,8 @@ def _read_json(path: Path) -> dict:
         data = json.loads(path.read_text())
     except json.JSONDecodeError as exc:
         raise Unreadable(f"it is not valid JSON ({exc.msg}, line {exc.lineno})") from exc
+    except UnicodeDecodeError as exc:
+        raise Unreadable("it is not UTF-8 text") from exc
     except OSError as exc:
         raise Unreadable(f"it could not be read ({exc.strerror or exc})") from exc
     return data if isinstance(data, dict) else {}
@@ -65,13 +79,17 @@ def _install_state(root: Path, actions: list[str]) -> None:
     if not services_file.exists():
         services_file.write_text(json.dumps({"services": []}, indent=2) + "\n")
         actions.append("wrote .eyeball/services.json")
+    config.uninstalled_path(eyeball_dir).unlink(missing_ok=True)
+
+
+def _skill_source() -> Path:
+    return Path(__file__).parent / "SKILL.md"
 
 
 def _install_skill(root: Path, actions: list[str]) -> None:
-    source = Path(__file__).parent / "SKILL.md"
-    target = root / ".claude" / "skills" / "eyeball" / "SKILL.md"
+    target = root / SKILL
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(source.read_text())
+    target.write_text(_skill_source().read_text())
     actions.append("installed .claude/skills/eyeball/SKILL.md")
 
 
@@ -98,7 +116,7 @@ def _install_mcp(root: Path, actions: list[str]) -> None:
     # eyeball, which it does not and should not — most of them are not even
     # Python projects. eyeball is installed once per machine with
     # `uv tool install`, so the command agents run is the bare executable.
-    desired = {"command": "eyeball", "args": ["mcp"]}
+    desired = MCP_SERVER
     if servers.get("eyeball") == desired:
         actions.append("eyeball MCP server already registered in .mcp.json")
         return
@@ -269,3 +287,266 @@ def run_init(root: Path) -> list[str]:
     state: list[str] = []
     _install_state(root, state)
     return state + actions
+
+
+# -- taking it out again -----------------------------------------------------
+
+
+class NotAProject(Exception):
+    """Why nothing in a folder may be touched."""
+
+
+def project_root(path: str | Path) -> Path:
+    """The folder `path` leads to. FileNotFoundError if there is none, and
+    NotAProject for one that no project is: a list can be damaged, and what is
+    removed from a project must never be removed from somebody's home."""
+    path = Path(path)
+    if not path.is_absolute():
+        raise NotAProject("it is not a full path")
+    try:
+        root = path.resolve(strict=True)
+    except (ValueError, RuntimeError) as exc:
+        raise NotAProject("it is not a usable path") from exc
+    if not root.is_dir():
+        raise NotAProject("it is not a folder")
+    homes = [Path.home()]
+    try:
+        homes.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    except KeyError:
+        pass
+    if any(home.resolve().is_relative_to(root) for home in homes):
+        raise NotAProject("it is your home folder, or a folder that your home folder is in")
+    return root
+
+
+def run_remove(root: Path, keep_data: bool = True) -> list[str]:
+    """Undo `run_init`: take out what it wrote and nothing else. What was done,
+    to be shown. Safe to repeat, also after one that was cut short.
+
+    With `keep_data`, .eyeball/ stays, and with it the line that keeps it out of
+    git. `run_init` then finds the history again."""
+    root = project_root(root)
+    actions: list[str] = []
+    eyeball_dir = root / config.DIRNAME
+    if eyeball_dir.is_dir() and not eyeball_dir.is_symlink():  # that may be shared
+        # First: one that is half taken out must not count as set up.
+        config.uninstalled_path(eyeball_dir).touch()
+    _remove_mcp(root, actions)
+    _remove_hooks(root, actions)
+    _remove_skill(root, actions, keep_data)
+    if not keep_data:
+        _remove_state(root, actions)
+    _remove_gitignore(root, actions)
+    return actions
+
+
+def unreadable(root: Path) -> list[tuple[str, str]]:
+    """The files that `run_remove` would have to leave as they are, and why."""
+    found = []
+    for label in (".mcp.json", ".claude/settings.json"):
+        try:
+            _read_json(root / label)
+        except Unreadable as exc:
+            found.append((label, str(exc)))
+    return found
+
+
+def changed_skill(root: Path) -> bool:
+    """Whether the skill file there is another than this version installs."""
+    target = root / SKILL
+    try:
+        return target.is_file() and target.read_bytes() != _skill_source().read_bytes()
+    except OSError:
+        return True
+
+
+def _left_alone(label: str, exc: Unreadable, still_there: str) -> str:
+    return (f"SKIPPED {label}: {exc}. Left it untouched, so {still_there} may still be in it. "
+            "Remove that by hand.")
+
+
+def _without_links(path: Path) -> bool:
+    """Whether `path` is really in its project: what a link on the way leads to
+    belongs to others too."""
+    return path.parent.resolve() == path.parent
+
+
+def _put_back(path: Path, data: dict) -> None:
+    """Write what is left, or delete a file that held nothing else."""
+    if data or path.is_symlink() or not _without_links(path):
+        replace_text(path, json.dumps(data, indent=2) + "\n")
+    else:
+        path.unlink()
+
+
+def _remove_mcp(root: Path, actions: list[str]) -> None:
+    path = root / ".mcp.json"
+    try:
+        data = _read_json(path)
+    except Unreadable as exc:
+        actions.append(_left_alone(".mcp.json", exc, "the eyeball MCP server"))
+        return
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict) or "eyeball" not in servers:
+        return
+    if servers["eyeball"] not in _MCP_SERVERS:
+        actions.append("kept 'eyeball' in .mcp.json, which is not as `eyeball init` wrote it; "
+                       "if it needs Eyeball, remove it by hand")
+        return
+    del servers["eyeball"]
+    if not servers:
+        del data["mcpServers"]
+    _put_back(path, data)
+    actions.append("removed the eyeball MCP server from .mcp.json")
+
+
+def _is_our_hook(event: str, hook: object) -> bool:
+    commands = {
+        "SessionStart": (HOOK_COMMAND,), "Notification": (NOTIFY_HOOK_COMMAND,),
+        "Stop": (REPLY_HOOK_COMMAND, HANDOFF_HOOK_COMMAND),
+        **{busy: (HANDOFF_HOOK_COMMAND,) for busy in HANDOFF_BUSY_EVENTS},
+    }.get(event, ())
+    return isinstance(hook, dict) and hook.get("command") in commands
+
+
+def _remove_hooks(root: Path, actions: list[str]) -> None:
+    label = ".claude/settings.json"
+    path = root / label
+    try:
+        data = _read_json(path)
+    except Unreadable as exc:
+        actions.append(_left_alone(label, exc, "Eyeball's hooks"))
+        return
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return
+    removed, kept = 0, []
+    for event, entries in list(hooks.items()):
+        if not isinstance(entries, list):
+            continue
+        left = []
+        for entry in entries:
+            inner = entry.get("hooks") if isinstance(entry, dict) else None
+            if not isinstance(inner, list):
+                left.append(entry)
+                continue
+            theirs = [hook for hook in inner if not _is_our_hook(event, hook)]
+            kept += [(event, hook["command"]) for hook in theirs if _mentions_eyeball(hook)]
+            if len(theirs) == len(inner):
+                left.append(entry)
+                continue
+            removed += len(inner) - len(theirs)
+            if theirs:
+                left.append({**entry, "hooks": theirs})
+        if left != entries:
+            hooks[event] = left
+            if not left:
+                del hooks[event]
+    if removed:
+        if not hooks:
+            del data["hooks"]
+        _put_back(path, data)
+        actions.append(f"removed Eyeball's hooks from {label}")
+    for event, command in kept:
+        actions.append(f"kept a {event} hook of your own in {label}, which will not find "
+                       f"eyeball any more: {command}")
+
+
+def _mentions_eyeball(hook: object) -> bool:
+    command = hook.get("command") if isinstance(hook, dict) else None
+    return isinstance(command, str) and re.search(r"\beyeball\b", command) is not None
+
+
+def _remove_skill(root: Path, actions: list[str], keep_changed: bool) -> None:
+    target = root / SKILL
+    label, folder = str(SKILL), target.parent
+    if not _without_links(folder):
+        if target.is_file():
+            actions.append(f"kept {label}, because a folder on the way to it is a link to "
+                           f"another place: {folder.parent.resolve()}")
+        return
+    if folder.is_symlink():
+        leads_to = os.readlink(folder)
+        folder.unlink()
+        actions.append(f"removed the link {SKILL.parent}; what is in {leads_to} stays")
+    elif target.is_symlink():
+        target.unlink()
+        actions.append(f"removed the link {label}")
+    elif target.is_file():
+        if keep_changed and changed_skill(root):
+            kept = _keep_a_copy(target, root / config.DIRNAME)
+            target.unlink()
+            actions.append(f"moved {label}, which differs from this version's, to "
+                           f"{config.DIRNAME}/{kept}")
+        else:
+            target.unlink()
+            actions.append(f"removed {label}")
+    for empty in (folder, folder.parent, folder.parent.parent):
+        try:
+            empty.rmdir()  # never one that holds something, nor a link
+        except FileNotFoundError:
+            continue
+        except OSError:
+            break
+
+
+def _keep_a_copy(file: Path, folder: Path) -> str:
+    """Copy it under a name that is free; the name. One that was made before a
+    run was cut short counts."""
+    data = file.read_bytes()
+    folder.mkdir(exist_ok=True)
+    number = 1
+    while True:
+        name = "SKILL.md.kept" if number == 1 else f"SKILL.md.kept-{number}"
+        number += 1
+        copy = folder / name
+        try:
+            with copy.open("xb") as out:
+                try:
+                    out.write(data)
+                    out.flush()
+                    os.fsync(out.fileno())
+                except BaseException:
+                    copy.unlink()
+                    raise
+            return name
+        except FileExistsError:
+            if copy.is_file() and copy.read_bytes() == data:
+                return name
+
+
+def _remove_state(root: Path, actions: list[str]) -> None:
+    folder = root / config.DIRNAME
+    if folder.is_symlink():
+        leads_to = os.readlink(folder)
+        folder.unlink()
+        actions.append(f"removed the link {config.DIRNAME}; what is in {leads_to} stays")
+    elif folder.exists():
+        if os.path.ismount(folder):
+            raise OSError(None, "it is a disk of its own; disconnect it first", str(folder))
+        shutil.rmtree(folder)  # it follows no link inside either
+        actions.append(f"deleted {config.DIRNAME}/ with its checks and history")
+
+
+def _remove_gitignore(root: Path, actions: list[str]) -> None:
+    path = root / ".gitignore"
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return
+    except UnicodeDecodeError:
+        actions.append(_left_alone(
+            ".gitignore", Unreadable("it is not UTF-8 text"), f"the line {_IGNORED}"))
+        return
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+    left = [line for line in lines if line.strip() != _IGNORED]
+    if left == lines:
+        return
+    if os.path.lexists(root / config.DIRNAME):
+        actions.append(f"kept {_IGNORED} in .gitignore, so that the history stays out of git")
+        return
+    if left or path.is_symlink():
+        replace_text(path, "".join(left))
+    else:
+        path.unlink()
+    actions.append(f"removed {_IGNORED} from .gitignore")

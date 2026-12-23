@@ -63,6 +63,11 @@ def db_path(eyeball_dir: Path) -> Path:
     return Path(eyeball_dir) / "db.sqlite"
 
 
+def uninstalled_path(eyeball_dir: Path) -> Path:
+    """There while Eyeball is taken out of the repo and its history is kept."""
+    return Path(eyeball_dir) / "uninstalled"
+
+
 def _config_path(eyeball_dir: Path) -> Path:
     return Path(eyeball_dir) / "config.json"
 

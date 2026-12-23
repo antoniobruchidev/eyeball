@@ -206,6 +206,8 @@ def _bindable(port: int, preview: int) -> bool:
 
 
 def _is_set_up(eyeball_dir: Path) -> bool:
+    if config.uninstalled_path(eyeball_dir).exists():
+        return False  # the history is there, but Claude Code is not told of Eyeball
     return (eyeball_dir / "config.json").is_file() or config.db_path(
         eyeball_dir
     ).is_file()

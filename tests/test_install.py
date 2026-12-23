@@ -1,8 +1,9 @@
 import json
+from pathlib import Path
 
 import pytest
 
-from eyeball import config
+from eyeball import catalogue, config
 from eyeball.install import setup
 
 
@@ -336,3 +337,168 @@ def test_a_failed_init_does_not_count_as_set_up(tmp_path):
     actions = setup.run_init(tmp_path)
     assert actions[0] == "created .eyeball/db.sqlite"  # it tells them in the old order
     assert actions[-1] == "gitignored .eyeball/"
+
+
+# -- taking it out again -----------------------------------------------------
+
+
+def _tree(root):
+    """Every path there with what it holds, without .eyeball/ itself."""
+    return {str(p.relative_to(root)): p.read_bytes() if p.is_file() else None
+            for p in root.rglob("*") if ".eyeball" not in p.parts}
+
+
+def _write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+
+
+def test_remove_leaves_nothing_in_a_repo_that_had_nothing(tmp_path):
+    setup.run_init(tmp_path)
+    actions = setup.run_remove(tmp_path)
+    assert _tree(tmp_path) == {".gitignore": b".eyeball/\n"}
+    assert (tmp_path / ".eyeball" / "db.sqlite").exists()
+    assert len(actions) == 4 and any("kept .eyeball/ in .gitignore" in a for a in actions)
+    again = setup.run_remove(tmp_path)
+    assert len(again) == 1 and _tree(tmp_path) == {".gitignore": b".eyeball/\n"}
+
+
+def test_remove_gives_back_what_was_there_before_init(tmp_path):
+    mcp = {"mcpServers": {"other": {"command": "x", "env": {"A": "é"}}}, "more": [1, {}]}
+    mine = {"type": "command", "command": "echo hi"}
+    settings = {
+        "permissions": {"allow": ["Bash(ls)"]}, "env": {"B": "2"},
+        "hooks": {"SessionStart": [{"hooks": [mine]}], "PreToolUse": [], "Stop": [
+            {"matcher": "x", "hooks": [mine]}]},
+    }
+    _write(tmp_path / ".mcp.json", mcp)
+    _write(tmp_path / ".claude" / "settings.json", settings)
+    _write(tmp_path / ".gitignore", "node_modules/\n")
+    (tmp_path / ".mcp.json").chmod(0o640)
+    setup.run_init(tmp_path)
+    setup.run_remove(tmp_path, keep_data=False)
+    assert json.loads((tmp_path / ".mcp.json").read_text()) == mcp
+    assert json.loads((tmp_path / ".claude" / "settings.json").read_text()) == settings
+    assert (tmp_path / ".gitignore").read_text() == "node_modules/\n"
+    assert (tmp_path / ".mcp.json").stat().st_mode & 0o777 == 0o640
+    assert set(_tree(tmp_path)) == {".mcp.json", ".gitignore", ".claude", ".claude/settings.json"}
+    assert not (tmp_path / ".eyeball").exists()
+
+
+def test_remove_keeps_and_names_hooks_of_the_persons_own(tmp_path):
+    setup.run_init(tmp_path)
+    path = tmp_path / ".claude" / "settings.json"
+    data = json.loads(path.read_text())
+    longer = {"type": "command", "command": "eyeball digest | tee log"}
+    data["hooks"]["SessionStart"][0]["hooks"].append(longer)
+    elsewhere = {"hooks": [{"type": "command", "command": "eyeball digest"}]}
+    data["hooks"]["PreCompact"] = [elsewhere, "odd", {"hooks": 3}]
+    path.write_text(json.dumps(data))
+    actions = setup.run_remove(tmp_path)
+    assert json.loads(path.read_text()) == {"hooks": {
+        "SessionStart": [{"hooks": [longer]}], "PreCompact": [elsewhere, "odd", {"hooks": 3}]}}
+    assert any("eyeball digest | tee log" in a and "kept" in a for a in actions)
+    assert any("PreCompact" in a and "kept" in a for a in actions)
+
+
+@pytest.mark.parametrize("entry,goes", [
+    ({"command": "uv", "args": ["run", "eyeball", "mcp"]}, True),  # what the first version wrote
+    ({"command": "eyeball", "args": ["mcp"], "env": {"A": "1"}}, False),
+])
+def test_remove_takes_only_the_server_that_init_wrote(tmp_path, entry, goes):
+    _write(tmp_path / ".mcp.json", {"mcpServers": {"eyeball": entry}})
+    actions = setup.run_remove(tmp_path)
+    assert (tmp_path / ".mcp.json").exists() is not goes
+    assert len(actions) == 1 and actions[0].startswith("removed" if goes else "kept")
+
+
+@pytest.mark.parametrize("content", [b"{,}", b"\xe9"])
+def test_remove_skips_what_it_cannot_read(tmp_path, content):
+    setup.run_init(tmp_path)
+    for name in (".mcp.json", ".claude/settings.json"):
+        (tmp_path / name).write_bytes(content)
+    assert [name for name, _ in setup.unreadable(tmp_path)] == [
+        ".mcp.json", ".claude/settings.json"]
+    actions = setup.run_remove(tmp_path)
+    assert sum(a.startswith("SKIPPED") for a in actions) == 2
+    for name in (".mcp.json", ".claude/settings.json"):
+        assert (tmp_path / name).read_bytes() == content
+
+
+def test_remove_keeps_a_skill_that_differs(tmp_path):
+    setup.run_init(tmp_path)
+    skill = tmp_path / ".claude" / "skills" / "eyeball" / "SKILL.md"
+    kept = tmp_path / ".eyeball" / "SKILL.md.kept"
+    kept.write_text("from before")
+    skill.write_text("mine")
+    (skill.parent / "notes.md").write_text("mine too")
+    actions = setup.run_remove(tmp_path)
+    assert kept.read_text() == "from before"
+    assert (tmp_path / ".eyeball" / "SKILL.md.kept-2").read_text() == "mine"
+    assert not skill.exists() and (skill.parent / "notes.md").read_text() == "mine too"
+    assert any("SKILL.md.kept-2" in a for a in actions)
+    skill.write_text("mine")  # as when it ended before the file was deleted
+    setup.run_remove(tmp_path)
+    assert not (tmp_path / ".eyeball" / "SKILL.md.kept-3").exists() and not skill.exists()
+
+
+def test_remove_follows_no_link(tmp_path):
+    root, other = tmp_path / "repo", tmp_path / "other"
+    setup.run_init(root)
+    for name in (".eyeball", ".claude/skills/eyeball"):
+        there = other / Path(name).name
+        there.parent.mkdir(exist_ok=True)
+        (root / name).rename(there)
+        (root / name).symlink_to(there)
+    before = _tree(other)
+    data = sorted((other / ".eyeball").iterdir())
+    setup.run_remove(root, keep_data=False)
+    assert _tree(root) == {} and not (root / ".eyeball").is_symlink()
+    assert _tree(other) == before and sorted((other / ".eyeball").iterdir()) == data
+
+
+def test_remove_leaves_a_skill_behind_a_linked_folder(tmp_path):
+    root, other = tmp_path / "repo", tmp_path / "other"
+    root.mkdir()
+    other.mkdir()
+    (root / ".claude").symlink_to(other)
+    setup.run_init(root)
+    actions = setup.run_remove(root)
+    assert (other / "skills" / "eyeball" / "SKILL.md").exists()
+    assert json.loads((other / "settings.json").read_text()) == {}
+    assert any("link" in a and "kept" in a for a in actions)
+
+
+def test_a_link_in_eyeballs_folder_is_not_followed(tmp_path):
+    root, other = tmp_path / "repo", tmp_path / "other"
+    setup.run_init(root)
+    _write(other / "file", "precious")
+    (root / ".eyeball" / "out").symlink_to(other)
+    setup.run_remove(root, keep_data=False)
+    assert (other / "file").read_text() == "precious" and not (root / ".eyeball").exists()
+
+
+@pytest.mark.parametrize("path", ["", ".", "~", "/", "/home", "HOME", "HOME/..", "LINK"])
+def test_no_home_nor_what_it_is_in_is_ever_touched(tmp_path, monkeypatch, path):
+    home = tmp_path / "home" / "me"
+    monkeypatch.setenv("HOME", str(home))
+    setup.run_init(home)
+    before = sorted(home.rglob("*"))
+    (tmp_path / "link").symlink_to(home)
+    monkeypatch.chdir(home)
+    named = path.replace("HOME", str(home)).replace("LINK", str(tmp_path / "link"))
+    with pytest.raises(setup.NotAProject):
+        setup.run_remove(named, keep_data=False)
+    assert sorted(home.rglob("*")) == before
+
+
+def test_init_after_remove_is_whole_again_with_the_history(tmp_path):
+    setup.run_init(tmp_path)
+    (tmp_path / ".eyeball" / "history").write_text("x")
+    before = _tree(tmp_path)
+    assert catalogue.is_set_up(str(tmp_path))
+    setup.run_remove(tmp_path)
+    assert not catalogue.is_set_up(str(tmp_path))  # so the manager offers to set it up
+    setup.run_init(tmp_path)
+    assert _tree(tmp_path) == before and catalogue.is_set_up(str(tmp_path))
+    assert (tmp_path / ".eyeball" / "history").read_text() == "x"

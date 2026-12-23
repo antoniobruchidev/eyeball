@@ -52,6 +52,7 @@ _CHANGE_TIME = 120.0  # for an old unit to stop, or to run what comes before its
 _BACK_TIME = 60.0  # for an old service that was started again to answer
 _POLL = 0.25
 _LOG_LINES = 5
+_BATCH_LOCK = "adoption.batch.lock"
 _OWN_NAME = re.compile(r"eyeball-repo@.*\.service|" + re.escape(MANAGER_UNIT))
 
 # The serve flags, by argparse's name for them. A flag in none of these blocks.
@@ -1072,12 +1073,23 @@ def _try_lock(name: str) -> int | None:
         return None
 
 
+def busy() -> bool:
+    """Whether `claim` would be refused now. Leaves no file behind."""
+    if not (config_dir() / _BATCH_LOCK).exists():
+        return False
+    release = claim()
+    if release is None:
+        return True
+    release()
+    return False
+
+
 def claim() -> Callable[[], None] | None:
     """Have it to oneself whether services are moved: the manager for a whole
     batch, the moment between two moves included, and `eyeball manager install`
     and `uninstall` while they work. None if somebody else has it, or is undoing
     a move, which is done without this. The answer gives it back."""
-    fd = _try_lock("adoption.batch.lock")
+    fd = _try_lock(_BATCH_LOCK)
     if fd is None:
         return None
     move = _try_lock(record_path().name + ".lock")
@@ -1214,7 +1226,7 @@ def _check_ports_free(ports: Iterable[int], slug: str, book: Book) -> None:
                            "list; give one of the two another port first")
 
 
-def _state(unit: str, run) -> tuple[str, str]:
+def unit_state(unit: str, run) -> tuple[str, str]:
     """Whether a unit runs and whether it is enabled, in systemd's words."""
     bus = Bus(run)
     found = bus.get(bus.load(unit), "Unit", "ActiveState", "UnitFileState")
@@ -1263,7 +1275,7 @@ def _stop_old(move: Move, run) -> None:
         _change(run, "stop", move.unit)
     if move.was_enabled:
         _change(run, *_enabling("disable", move))
-    active, enabled = _state(move.unit, run)
+    active, enabled = unit_state(move.unit, run)
     if active not in ("inactive", "failed"):
         raise _Failed(f"{move.unit} did not stop: systemd says it is {active}")
     if enabled in _ENABLED:
@@ -1303,7 +1315,7 @@ def _is_done(move: Move, book: RepoBook, runner: Runner, run, healthy, tell) -> 
     """Whether nothing but the record was left to do; deletes it then. Goes by
     what is there now, whatever the move was doing when it was cut short."""
     try:
-        active, enabled = _state(move.unit, run)
+        active, enabled = unit_state(move.unit, run)
         if (
             active in ("inactive", "failed")
             and enabled not in _ENABLED
@@ -1397,10 +1409,10 @@ def _unlist(move: Move, book: RepoBook) -> None:
 
 def _enable_old(move: Move, run) -> None:
     wanted = "enabled-runtime" if move.runtime_only else "enabled"
-    if _state(move.unit, run)[1] == wanted:
+    if unit_state(move.unit, run)[1] == wanted:
         return
     _change(run, *_enabling("enable", move))
-    if (now := _state(move.unit, run)[1]) != wanted:
+    if (now := unit_state(move.unit, run)[1]) != wanted:
         raise _Failed(f"{move.unit} is not enabled again: systemd says {now or 'nothing'}")
 
 
@@ -1415,7 +1427,7 @@ def _start_old(move: Move, run, serving: Serving) -> None:
     while True:
         now = "unknown"
         try:
-            now = _state(move.unit, run)[0]
+            now = unit_state(move.unit, run)[0]
             port = _answers_on(move, run, serving) if now in _UP else None
             if port is not None and (
                 not move.fixed_ports or port in (move.served_on, move.ports[0])

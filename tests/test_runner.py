@@ -1016,3 +1016,47 @@ def test_a_new_process_that_cannot_be_identified_is_stopped(detached, processes,
         detached().start("my-app")
     assert _servers(processes)[0].returncode == -signal.SIGKILL
     assert not _record().exists()
+
+
+# -- removing the template ---------------------------------------------------
+
+
+def test_the_template_goes_with_whatever_is_left_of_its_units(tmp_path):
+    repos, run = systemd(
+        tmp_path, list_units=(0, "eyeball-repo@old.service loaded active running x\n", ""))
+    repos.install_template()
+    wants = tmp_path / "units" / "default.target.wants"
+    wants.mkdir()
+    (wants / UNIT).symlink_to(template(tmp_path))
+    (wants / "eyeball@mine.service").symlink_to("/nowhere")
+    run.calls.clear()
+    assert repos.remove_template() is True
+    assert not template(tmp_path).exists()
+    assert [c[2:] for c in run.calls if "list-units" not in c] == [
+        ["disable", UNIT], ["stop", "eyeball-repo@old.service"],
+        ["reset-failed", "eyeball-repo@old.service"], ["daemon-reload"]]
+    run.calls.clear()
+    assert repos.remove_template() is False and run.calls == []
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_a_template_of_somebody_else_stays(tmp_path, link):
+    path = template(tmp_path)
+    path.parent.mkdir()
+    if link:
+        (tmp_path / "mine").write_text(runner.MARKER + "\n")
+        path.symlink_to(tmp_path / "mine")
+    else:
+        path.write_text("[Unit]\nDescription=mine\n")
+    repos, run = systemd(tmp_path)
+    assert repos.template_is_theirs() and repos.remove_template() is False
+    assert path.exists() and run.calls == []
+
+
+def test_a_template_whose_unit_does_not_stop_stays(tmp_path):
+    repos, run = systemd(tmp_path, list_units=(0, f"{UNIT} loaded active\n", ""),
+                         stop=(1, "", "Job failed"))
+    repos.install_template()
+    with pytest.raises(RunnerError, match="Job failed"):
+        repos.remove_template()
+    assert template(tmp_path).exists()

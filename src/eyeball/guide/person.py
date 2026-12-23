@@ -44,8 +44,10 @@ class Result:
 
 
 class Person:
-    def __init__(self, log: Path, stdin: TextIO, stdout: TextIO, run=subprocess.run):
-        self.log = log
+    command = "eyeball setup"  # what talks to the person, to be run again
+
+    def __init__(self, log: Path | None, stdin: TextIO, stdout: TextIO, run=subprocess.run):
+        self.log = log  # None: nothing is logged
         self.stdin = stdin
         self.stdout = stdout
         self._run = run
@@ -120,7 +122,7 @@ class Person:
         self._put(prompt)
         line = self.stdin.readline()
         if not line:
-            raise _no_more_input()
+            raise _no_more_input(self.command)
         return line.removesuffix("\n")
 
     @contextmanager
@@ -142,7 +144,7 @@ class Person:
                 return input(prompt)
             except EOFError:
                 self._put("\n")
-                raise _no_more_input() from None
+                raise _no_more_input(self.command) from None
 
         found: list[str] = []
 
@@ -302,6 +304,8 @@ class Person:
 
     def _write_log(self, text: str) -> None:
         """Setup goes on without a log that cannot be written, and says so once."""
+        if self.log is None:
+            return
         text = self._masked(text)
         entry = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {text}\n"
         try:
@@ -330,13 +334,18 @@ def has_screen() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
+def plain(text: str | None) -> str:
+    """Without what a terminal would act on."""
+    return "".join(c if c.isprintable() else "?" for c in text or "unknown")
+
+
 def _prompt(question: str, suggestion: str) -> str:
     return f"{question} [{suggestion}] " if suggestion else f"{question} "
 
 
-def _no_more_input() -> Stop:
-    return Stop("There was no answer to read, so setup stopped. "
-                "Run eyeball setup in a terminal to go on.")
+def _no_more_input(command: str) -> Stop:
+    return Stop(f"There was no answer to read, so {command.split()[-1]} stopped. "
+                f"Run {command} in a terminal to go on.")
 
 
 def _folders(typed: str) -> list[str]:
