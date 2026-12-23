@@ -230,9 +230,8 @@ def _let_them_in(s: Setup, settings: dict) -> tuple[list[str], list[dict]]:
 
 
 def _tell_the_phones_part(s: Setup, host: str) -> None:
-    app = ("On a phone, get the Eyeball app. For Android it is on the Eyeball page at "
-           "antoniobruchi.dev; for an iPhone, ask Antonio for a TestFlight invite, at "
-           "antoniobruchi.dev. Another computer needs only its browser.")
+    app = ("There is no Android download of the Eyeball app yet; for an iPhone, ask Antonio for a "
+           "TestFlight invite, at antoniobruchi.dev. Without the app, use the device's browser.")
     if host != cli.TAILSCALE:
         s.person.say(app)
         return

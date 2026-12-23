@@ -144,7 +144,7 @@ def test_the_phone_is_let_in_over_tailscale(tmp_path, m):
     assert talk.commands.names == ["tailscale"]  # it was connected already
     after = talk.shown.split(TERMINAL)[1]
     assert "same account" in after and "at home too" in after
-    assert "ask Antonio for a TestFlight invite, at antoniobruchi.dev" in after
+    assert "There is no Android download of the Eyeball app yet" in after
 
 
 def test_exactly_these_settings_are_sent_in_this_order(tmp_path):
@@ -306,7 +306,7 @@ def test_a_terminal_that_is_off_is_asked_about_again(tmp_path, m, value, answer)
     assert saved(m) == MachineSettings(value, terminal=answer == "y")
     assert len(s.skipped) == (answer == "")
     assert answer == "" or s.restart_repos == {"my-app"}
-    assert "ask Antonio for a TestFlight invite, at antoniobruchi.dev" in talk.shown
+    assert "There is no Android download of the Eyeball app yet" in talk.shown
     # Whoever is not on Tailscale does not need it.
     assert ("same account" in talk.shown) is (value.host == "tailscale")
 
