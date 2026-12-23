@@ -44,8 +44,8 @@ cp "$FAKE/release/${url##*/}" "$to" """,
 tools="${UV_TOOL_DIR:-$HOME/.local/share/uv/tools}"
 case "$*" in
   --version) echo "uv 0.12.3" ;;
-  "tool dir") echo "$tools" ;;
-  "tool dir --bin") echo "$HOME/.local/bin" ;;
+  "tool dir") case "$tools" in /*) echo "$tools" ;; *) echo "$PWD/$tools" ;; esac ;;
+  "tool dir --bin") echo "${UV_TOOL_BIN_DIR:-$HOME/.local/bin}" ;;
   "tool update-shell")
     [ -e "$FAKE/said-before-update-shell" ] || cp "$FAKE/out" "$FAKE/said-before-update-shell"
     echo "# uv" >>"$HOME/.bashrc" ;;
@@ -152,6 +152,11 @@ class Machine:
         self.command.symlink_to(self.tool / "bin/eyeball")
         (self.tool / "uv-receipt.toml").write_text(
             f'[tool]\nrequirements = [{{ name = "eyeball"{source} }}]\n{more}python = "3.13"\n')
+
+    def was_set_up(self) -> None:
+        """The repo manager's list, which a setup that came that far leaves."""
+        self.note.parent.mkdir(parents=True, exist_ok=True)
+        (self.note.parent / "manager.json").write_text("{}")
 
     def has_release(self, version: str) -> None:
         self.has(f', path = "/tmp/eyeball-install.Ab12xY/eyeball-{version}-py3-none-any.whl"',
@@ -580,6 +585,7 @@ def test_the_same_release_needs_no_uv(machine):
 
 def test_the_same_release_that_does_not_run_is_installed_again(machine):
     machine.has_release(VERSION)
+    machine.was_set_up()
     machine.command.unlink()
     (machine.fake / "setup-code").write_text("1")  # so that the note stays
     r = machine.run()
@@ -589,11 +595,38 @@ def test_the_same_release_that_does_not_run_is_installed_again(machine):
     assert "--force --reinstall --python" in _installs(r)[0]
 
 
+def test_a_first_install_that_does_not_run_is_still_a_first_one(machine):
+    machine.has_release(VERSION)
+    machine.command.unlink()
+    r = machine.run()
+    # Nothing was ever set up, so setup has its first questions to ask.
+    assert r.code == 0 and machine.handed_over() == ["setup"] and not machine.note.exists()
+    assert "--force --reinstall --python" in _installs(r)[0]
+
+
 def test_an_upgrade_cut_short_that_does_not_run_keeps_its_way_back(machine):
     machine.has_release(VERSION)
     machine.command.unlink()
     machine.cut_short(VERSION, BACK[1])
     assert machine.run().code == 0 and machine.handed_over() == ["setup", "--upgraded", *BACK]
+
+
+@pytest.mark.parametrize("name,uv", [
+    ("UV_TOOL_DIR", True), ("UV_TOOL_BIN_DIR", True), ("UV_TOOL_DIR", False),
+    ("UV_TOOL_BIN_DIR", False), ("XDG_DATA_HOME", False), ("XDG_BIN_HOME", False)])
+def test_a_variable_with_half_a_path_is_named(machine, name, uv):
+    if not uv:
+        machine.without_uv()
+    machine.env = {name: "some/folder"}
+    r = machine.refused(f"{name} is set to a path that does not start with /")
+    assert f"Unset {name}, or give it a path that starts with /" in r.out
+    assert "run the same command again" in r.out
+
+
+@pytest.mark.parametrize("name", ["XDG_DATA_HOME", "XDG_BIN_HOME"])
+def test_half_a_path_that_uv_passes_over_stops_nothing(machine, name):
+    machine.env = {name: "some/folder"}
+    assert machine.run().code == 0
 
 
 def test_a_newer_release_stops(machine):

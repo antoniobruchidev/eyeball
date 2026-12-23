@@ -182,9 +182,23 @@ ask_uv() { (unset FORCE_COLOR CLICOLOR_FORCE && cd / && exec "$UV" "$@") 9<&-; }
 
 is_path() { case "$1" in *[[:cntrl:]]*) return 1 ;; /*) return 0 ;; *) return 1 ;; esac; }
 
+# refuse_half_a_path NAME...: the first of these variables that holds a path, but not a full one, stops
+# the script. uv would read it from whatever folder it runs in.
+refuse_half_a_path() {
+  local name
+  for name in "$@"; do
+    case "${!name:-}" in
+      "" | /*) ;;
+      *) refuse "$name is set to a path that does not start with /, so this installer cannot tell where things would go. Unset $name, or give it a path that starts with /, and run the same command again." ;;
+    esac
+  done
+}
+
 # Sets TOOL, uv's folder for Eyeball, and BIN, where the command goes. Without uv, its defaults.
 find_places() {
   local tools
+  # uv makes these full from its own folder, and installs from one that is deleted at the end.
+  refuse_half_a_path UV_TOOL_DIR UV_TOOL_BIN_DIR
   if [ -n "$UV" ]; then
     { tools="$(ask_uv tool dir 2>/dev/null)" && BIN="$(ask_uv tool dir --bin 2>/dev/null)"; } ||
       die_resumable "The uv on this computer, $UV, cannot install programs. It may be too old. $UPDATE_UV"
@@ -194,11 +208,15 @@ find_places() {
     if [ "$BIN" = "$HOME/.local/share/../bin" ]; then BIN="$HOME/.local/bin"; fi
   fi
   # With a wrong folder, an Eyeball that is here would not be seen, and replaced without a question.
-  { is_path "$tools" && is_path "$BIN"; } ||
+  if ! { is_path "$tools" && is_path "$BIN"; }; then
+    refuse_half_a_path XDG_DATA_HOME XDG_BIN_HOME # uv passes over these, so only now
     refuse "This installer could not find out where uv keeps its programs and where it puts programs for your shell. ${UV:+To see what uv says, run: $(quote "$UV") tool dir}"
+  fi
   BIN="${BIN%/}"
   TOOL="${tools%/}/eyeball"
   UNFINISHED="${XDG_CONFIG_HOME:-$HOME/.config}/eyeball/upgrade-unfinished"
+  # The repo manager's list and settings: there once a setup came as far as to run it.
+  SET_UP="${UNFINISHED%/*}/manager.json"
 }
 
 is_from_uv() { # is_from_uv FILE
@@ -494,8 +512,9 @@ install_eyeball() {
   fi
   download
   CHANGED=yes
-  # After a repair too: what still runs has lost its files, so setup has to restart it.
-  if [ "$PLAN" != fresh ]; then
+  # After a repair too: what still runs has lost its files, so setup has to restart it. Not where
+  # nothing was set up, as after a first install that failed: setup has its first questions to ask.
+  if [ "$PLAN" = upgrade ] || { [ "$PLAN" = repair ] && { [ "$UPGRADED" = yes ] || [ -e "$SET_UP" ]; }; }; then
     note_upgrade
     UPGRADED=yes
   fi
