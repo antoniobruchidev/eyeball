@@ -1,3 +1,4 @@
+import subprocess
 import threading
 import time
 
@@ -125,6 +126,96 @@ def test_a_helpers_question_stays_in_the_inbox_past_claudes_reply(eyeball_dir):
                           "at": time.monotonic()})
         _reply(client, sid, session.reply_token)
         assert [i["kind"] for i in _waiting(client)] == ["reply"] * 4
+
+
+def _event(client, sid, session, name, route="handoffs/events", **fields):
+    r = client.post(f"/api/terminal/sessions/{sid}/{route}", headers={"x-eyeball-reply-token": session.reply_token},
+                    json={"event": name, "session_id": "s1", "pid": session.pid, "at": time.monotonic(), **fields})
+    assert r.status_code < 300, r.text
+
+
+def _permissions(client):
+    return [i["message"].split()[-1] for i in _waiting(client) if i["kind"] == "permission"]
+
+
+def test_a_question_answered_in_the_terminal_leaves_the_inbox_at_once(eyeball_dir):
+    from eyeball import ask_hook
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session, at=time.monotonic() - 20, agent_id="a1", tool="Write")
+        _ask(client, sid, session, at=time.monotonic() - 10)
+        assert sorted(_permissions(client)) == ["Bash", "Write"]
+        _event(client, sid, session, "PostToolUse", call=ask_hook.fingerprint("Bash", {"command": "hush-hush"}))
+        assert _permissions(client) == ["Write"]
+        _event(client, sid, session, "SubagentStop", route="questions", agent_id="a1")
+        assert _permissions(client) == []
+
+
+def test_a_question_does_not_take_the_place_of_another_open_one(eyeball_dir):
+    from eyeball import ask_hook
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session, at=time.monotonic() - 10)
+        _ask(client, sid, session, at=time.monotonic() - 9, tool="Edit",
+             call=ask_hook.fingerprint("Edit", {"command": "hush-hush"}))
+        assert sorted(_permissions(client)) == ["Bash", "Edit"]
+        _event(client, sid, session, "PostToolUse", call=ask_hook.fingerprint("Edit", {"command": "hush-hush"}))
+        assert _permissions(client) == ["Bash"]
+        _event(client, sid, session, "Stop")
+        assert _permissions(client) == []
+
+
+def test_a_question_answered_on_the_phone_leaves_the_inbox_when_claude_has_it(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        q = _ask(client, sid, session).json()["id"]
+        client.app.state.questions.answer(session, q, {"allow": True})
+        assert _permissions(client) == ["Bash"]
+        client.post(f"/api/terminal/sessions/{sid}/questions/{q}/taken", headers={"x-eyeball-reply-token": session.reply_token})
+        assert _permissions(client) == []
+
+
+def test_the_item_of_an_unexplained_notice_goes_when_the_owner_goes_on(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _notice(client, sid, session.reply_token)
+        assert _permissions(client) == ["Bash"]
+        _event(client, sid, session, "UserPromptSubmit", at=time.monotonic() + 5)
+        assert _permissions(client) == []
+
+
+@pytest.mark.parametrize("look", ["/api/terminal/sessions", "/api/terminal/sessions/{sid}/chat"])
+def test_the_question_of_a_claude_that_died_leaves_the_inbox(eyeball_dir, look):
+    child = subprocess.Popen(["sleep", "60"])
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session, pid=child.pid)
+        client.get(look.format(sid=sid), headers=DASHBOARD)
+        assert _permissions(client) == ["Bash"]
+        child.kill()
+        child.wait()
+        client.get(look.format(sid=sid), headers=DASHBOARD)
+        assert _permissions(client) == []
+
+
+def test_a_closed_terminal_asks_nothing(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session)
+        _reply(client, sid, session.reply_token)
+        _ask(client, sid, session, tool="Edit")
+        client.delete(f"/api/terminal/sessions/{sid}", headers=DASHBOARD)
+        assert [i["kind"] for i in _waiting(client)] == ["reply"]
+
+
+def test_an_inbox_that_cannot_be_written_does_not_fail_claudes_hook(eyeball_dir, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("disk")
+    monkeypatch.setattr(store, "dismiss_item", boom)
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session, at=time.monotonic() - 10)
+        _event(client, sid, session, "Stop")
 
 
 def test_a_question_that_is_over_already_does_not_buzz(eyeball_dir):

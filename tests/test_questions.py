@@ -597,6 +597,113 @@ def test_many_notices_count_as_one(book, tab, clock):
     assert not book.blocks_text(tab)
 
 
+# -- its item in the inbox ----------------------------------------------------------
+
+def kept(book, tab, item="p_1", **fields):
+    q = book.open(tab, asked(**fields))
+    book.keep_item(tab, q, item)
+    return q
+
+
+@pytest.mark.parametrize("fields, name, event", [
+    ({}, "PostToolUse", ran(1002)), ({}, "PostToolUseFailure", ran(1002)), ({}, "UserPromptSubmit", said(1002)),
+    ({}, "Stop", said(1002)), ({}, "SessionEnd", said(1002)), ({}, "SessionStart", said(1002, source="clear")),
+    ({"agent_id": "a1"}, "SubagentStop", said(1002, agent_id="a1")),
+    ({"agent_id": "a1"}, "PostToolUse", ran(1002, agent_id="a1"))])
+def test_the_item_of_a_closed_question_goes_once(book, tab, clock, fields, name, event):
+    kept(book, tab, **fields)
+    later(clock, 3)
+    assert book.over_items(tab) == []
+    book.event(tab, name, event)
+    assert book.over_items(tab) == ["p_1"]
+    assert book.over_items(tab) == []
+
+
+def test_only_the_item_of_the_closed_question_goes(book, tab, clock):
+    kept(book, tab, "helper", agent_id="a1", tool="Write")
+    kept(book, tab, "first", at=1001)
+    kept(book, tab, "second", at=1002, tool="Edit")
+    assert book.open_items(tab) == ["helper", "first", "second"]
+    later(clock, 5)
+    book.event(tab, "PostToolUse", ran(1003))
+    assert book.over_items(tab) == ["first"]
+    book.event(tab, "Stop", said(1004))
+    assert book.over_items(tab) == ["second"]
+    assert book.open_items(tab) == ["helper"]
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_an_answer_from_the_phone_takes_the_item_when_the_hook_has_it(book, tab, clock, allow):
+    q = kept(book, tab)
+    book.answer(tab, q, {"allow": allow})
+    assert book.over_items(tab) == []
+    book.poll(tab, q)
+    book.taken(tab, q)
+    book.taken(tab, q)
+    assert book.over_items(tab) == ["p_1"]
+    later(clock, 10)
+    book.event(tab, "PostToolUse", ran(1005))
+    assert book.over_items(tab) == []
+
+
+def test_a_question_that_comes_back_still_has_its_item(book, tab, clock):
+    """Nobody took the answer: the question is in the terminal all the same."""
+    q = kept(book, tab)
+    book.answer(tab, q, {"allow": True})
+    assert book.open_items(tab) == ["p_1"]
+    later(clock, questions.WAITING + 1)
+    assert ids(book, tab) == [q]
+    assert book.over_items(tab) == [] and book.open_items(tab) == ["p_1"]
+    book.event(tab, "PostToolUse", ran(1005))
+    assert book.over_items(tab) == ["p_1"]
+
+
+def test_an_allowed_mcp_tool_keeps_its_item_until_it_reports(book, tab, clock):
+    """It may ask the owner again, and then no hook says so."""
+    q = kept(book, tab, tool="mcp__x__do")
+    give(book, tab, q, {"allow": True})
+    later(clock, 20)
+    assert book.over_items(tab) == []
+    book.event(tab, "PostToolUse", ran(1005, tool="mcp__x__do"))
+    assert book.over_items(tab) == ["p_1"]
+
+
+def test_the_items_of_a_claude_that_is_gone_go(book, tab):
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    kept(book, tab, pid=child.pid)
+    child.wait()
+    assert book.over_items(tab) == ["p_1"]
+
+
+def test_the_item_of_an_unexplained_notice_goes_with_its_turn(book, tab, clock):
+    later(clock, 20)
+    assert book.notice(tab, said(1006)) is True
+    book.keep_notice(tab, "p_2")
+    assert book.over_items(tab) == []
+    book.event(tab, "PostToolUse", ran(1007))  # that says nothing about it
+    assert book.over_items(tab) == [] and book.blocks_text(tab)
+    book.event(tab, "UserPromptSubmit", said(1009))
+    assert book.over_items(tab) == ["p_2"]
+
+
+def test_the_item_of_a_notice_whose_turn_is_over_goes_at_once(book, tab, clock):
+    later(clock, 20)
+    book.event(tab, "Stop", said(1009))
+    assert book.notice(tab, said(1006)) is True
+    book.keep_notice(tab, "p_2")
+    assert book.over_items(tab) == ["p_2"]
+
+
+def test_a_refused_question_takes_over_the_item_of_a_notice(book, tab, clock):
+    later(clock, 20)
+    book.notice(tab, said(1006))
+    book.keep_notice(tab, "p_2")
+    book.refused(tab, said(1012))
+    assert book.over_items(tab) == []
+    book.event(tab, "Stop", said(1015))
+    assert book.over_items(tab) == ["p_2"]
+
+
 # -- proof that this Claude would report its questions -----------------------------
 
 def test_the_claude_in_front_has_to_have_named_itself(book, tab):

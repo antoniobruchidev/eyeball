@@ -157,29 +157,54 @@ class _Terminal:
         # Questions that are over, for a notice that comes after that.
         self.over: deque[_Question] = deque(maxlen=MAX_QUESTIONS)
         self.hooked: set[int] = set()  # the Claudes that have `eyeball ask`
+        self.over_items: list[str] = []  # inbox items to put away
+        # What the last unexplained notice is held as; None if its turn was over.
+        self.held: _Question | None = None
+
+    def _put_away(self, q: _Question) -> None:
+        if q.item is not None:
+            self.over_items.append(q.item)
+            q.item = None
+
+    def drop(self, q: _Question) -> None:
+        self.asked.remove(q)
+        self._put_away(q)
+
+    def taken(self, q: _Question, now: float) -> None:
+        q.taken = now
+        # A tool that may ask again keeps its item, as it holds text back.
+        if q.blocks(now + SETTLE + 1):
+            return
+        self._put_away(q)
 
     def close(self, q: _Question, at: float) -> None:
         if q in self.asked:
-            self.asked.remove(q)
+            self.drop(q)
         q.closed, q.input = at, {}
         self.over.append(q)
 
     def tidy(self, now: float) -> None:
         for q in list(self.asked):
             if q.pid is not None and not alive(q.pid):
-                self.asked.remove(q)
+                self.drop(q)
             elif q.denied and not q.blocks(now):
                 self.close(q, q.taken + JITTER)
 
-    def hold(self, q: _Question) -> None:
-        """Adds a question that only holds text back, one for each asker."""
+    def hold(self, q: _Question) -> _Question | None:
+        """Adds a question that only holds text back, one for each asker.
+        Gives the one that does, or None if it is over already."""
         def whose(one: _Question):
             return one.call, one.session, one.pid, one.agent
 
         same = [one for one in self.asked if whose(one) == whose(q)]
-        if any(e.closes(q) for e in self.events) or any(one.at >= q.at for one in same):
-            return
+        if any(e.closes(q) for e in self.events):
+            return None
+        newer = next((one for one in same if one.at >= q.at), None)
+        if newer is not None:
+            return newer
+        q.item = next((one.item for one in same if one.item is not None), None)
         self.asked = [one for one in self.asked if one not in same] + [q]
+        return q
 
 
 class Book:
@@ -291,7 +316,7 @@ class Book:
             return False
         # The question came some seconds before its notice, so nothing that is
         # stamped after the notice is too close to it.
-        terminal.hold(_Question(session, event_pid(body.get("pid")), None, at - JITTER))
+        terminal.held = terminal.hold(_Question(session, event_pid(body.get("pid")), None, at - JITTER))
         return True
 
     def poll(self, tab, question_id: str) -> dict:
@@ -307,7 +332,7 @@ class Book:
         to the hook says nothing: the hook may have given up before."""
         q = next((q for q in self._of(tab).asked if q.id == question_id), None)
         if q is not None and q.answer is not None and q.taken is None:
-            q.taken = self._clock()
+            self._of(tab).taken(q, self._clock())
 
     # -- the inbox -------------------------------------------------------------
 
@@ -316,10 +341,37 @@ class Book:
             if q.id == question_id:
                 q.item = item_id
 
+    def keep_notice(self, tab, item_id: str | None) -> None:
+        """The item of the notice that `notice` could not explain."""
+        terminal = self._of(tab)
+        if terminal.held is not None:
+            terminal.held.item = item_id
+        elif item_id is not None:  # its turn was over before it came
+            terminal.over_items.append(item_id)
+
+    def over_items(self, tab) -> list[str]:
+        """The items to put away now, each given once: their questions are
+        closed, or Claude has the answer."""
+        terminal = self._of(tab)
+        items, terminal.over_items = terminal.over_items, []
+        return items
+
+    def end(self, tab) -> None:
+        """The terminal has ended, and with it all it asked."""
+        terminal = self._of(tab)
+        for q in list(terminal.asked):
+            terminal.drop(q)
+
+    def open_items(self, tab) -> list[str]:
+        """The items of the questions that hooks reported, for a new one that
+        must not take their place. Also if an answer is still on its way: the
+        question comes back if nobody takes it."""
+        return [q.item for q in self._of(tab).asked if q.call is not None and q.item is not None]
+
     def helper_items(self, tab) -> list[str]:
         """The inbox items of helpers' open questions. Claude's own reply says
         that Claude's questions are over, but not these."""
-        return [q.item for q in self._shown(tab) if q.agent is not None and q.item is not None]
+        return [q.item for q in self._of(tab).asked if q.call is not None and q.agent is not None and q.item is not None]
 
     # -- the owner -------------------------------------------------------------
 

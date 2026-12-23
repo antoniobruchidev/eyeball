@@ -1867,13 +1867,41 @@ def create_app(
                 raise NotFound(f"no terminal session {session_id!r}")
             return session
 
+        def _put_away_over(session) -> None:
+            """Takes the questions that are over out of the inbox. Never
+            fails: Claude's hooks wait for the routes that call it."""
+            items = questions.over_items(session)
+            if not items:
+                return
+            try:
+                conn = with_conn()
+                try:
+                    for item_id in items:
+                        try:
+                            store.dismiss_item(conn, item_id)
+                        except NotFound:
+                            pass  # put away long ago
+                finally:
+                    conn.close()
+            except Exception:
+                logger.exception("could not put a question away in the inbox")
+
+        async def _reap() -> None:
+            # Before the terminals go: nobody reports a Claude that was killed.
+            for row in terminals.list():
+                session = terminals.get(row["id"])
+                if row["exited"]:
+                    questions.end(session)
+                _put_away_over(session)
+            await terminals.reap()
+
         @app.post(
             "/api/terminal/sessions",
             status_code=201,
             dependencies=[Depends(_from_the_dashboard), Depends(_unlock_required)],
         )
         async def open_session():
-            await terminals.reap()
+            await _reap()
             session = terminals.create()
             return {
                 "id": session.id,
@@ -1892,7 +1920,7 @@ def create_app(
             dependencies=[Depends(_from_the_dashboard)],
         )
         async def list_sessions():
-            await terminals.reap()
+            await _reap()
             return {
                 "sessions": [
                     {**row, "handoff": _handoff_row(handoffs.for_session(row["id"]))}
@@ -1905,8 +1933,10 @@ def create_app(
             dependencies=[Depends(_from_the_dashboard), Depends(_unlock_required)],
         )
         async def close_session(session_id: str):
-            _require_session(session_id)
+            session = _require_session(session_id)
             await terminals.kill(session_id)
+            questions.end(session)
+            _put_away_over(session)
             return {"ok": True}
 
         @app.post(
@@ -2321,7 +2351,10 @@ def create_app(
             # A question that `eyeball ask` reported has buzzed already.
             if not news or not message.strip():
                 return Response(status_code=204)
-            return {"id": _keep_permission(session, message)}
+            item_id = _keep_permission(session, message)
+            questions.keep_notice(session, item_id)
+            _put_away_over(session)
+            return {"id": item_id}
 
         def _keep_permission(session: terminal_mod.Session, message: str) -> str | None:
             """An inbox item, and the buzz if that is on."""
@@ -2330,7 +2363,7 @@ def create_app(
                 conn = with_conn()
                 try:
                     item_id = store.add_permission_item(
-                        conn, session.id, message, keep=questions.helper_items(session))["id"]
+                        conn, session.id, message, keep=questions.open_items(session))["id"]
                 finally:
                     conn.close()
             except Exception:
@@ -2362,7 +2395,7 @@ def create_app(
                     status_code=422,
                     detail='the body is {"command": str, "reason": str|null, "cwd": str}',
                 )
-            await terminals.reap()
+            await _reap()
             try:
                 h = handoffs.open(requester, command, reason, cwd)
             except ValidationError as exc:
@@ -2377,6 +2410,7 @@ def create_app(
             if not isinstance(name, str):
                 raise HTTPException(status_code=422, detail='the body is {"event": str}')
             questions.event(session, name, body)
+            _put_away_over(session)
             return {"context": handoffs.event(requester, name)}
 
         @app.get("/api/terminal/sessions/{requester}/handoffs/{handoff_id}")
@@ -2412,6 +2446,7 @@ def create_app(
                 raise ValidationError("the body is a JSON object")
             session.chat.event(body, terminal_mod.foreground_group(session))
             questions.event(session, body["hook_event_name"], body)
+            _put_away_over(session)
 
         @app.post("/api/terminal/sessions/{session_id}/questions")
         async def post_question(session_id: str, request: Request):
@@ -2432,6 +2467,7 @@ def create_app(
                 if name == "SessionStart":
                     questions.announce(session, body)
                 questions.event(session, name, body)
+                _put_away_over(session)
                 return {"id": None}
             try:
                 if name != "PermissionRequest":
@@ -2454,6 +2490,7 @@ def create_app(
         async def confirm_answer(session_id: str, question_id: str, request: Request):
             session, _ = await _from_the_requester(session_id, request, 0, "request")
             questions.taken(session, question_id)
+            _put_away_over(session)
             return {}
 
         def _may_answer(
@@ -2536,6 +2573,7 @@ def create_app(
                 "questions": questions.shown(session, unlocked),
                 "complete": chat.complete and not unheard,
             }
+            _put_away_over(session)
             await asyncio.to_thread(chat_mod.with_segments, answer["messages"])
             return answer
 

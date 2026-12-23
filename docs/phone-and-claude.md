@@ -144,6 +144,8 @@ terminal can answer. Nothing is ever allowed by default.
   stays open here. A new message to Claude, typed in the terminal itself, ends
   that. For a question from one of Claude's helpers it lasts until that helper
   or the session ends. Putting the question away on the phone only hides it.
+- The notice of a question leaves the phone's list when the question is over,
+  wherever it was answered.
 - A question that Claude Code reports only by its own notice, such as whether a
   sandboxed command may use the network, holds text back some seconds late and
   until Claude's turn ends. So do all questions in a repo without this hook.
