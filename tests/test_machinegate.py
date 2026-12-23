@@ -485,6 +485,19 @@ def test_the_waiting_list_is_capped_across_processes(a, b):
 # -- push tokens -----------------------------------------------------------
 
 
+@pytest.mark.parametrize("how", ["forget", "deny"])
+def test_a_device_is_turned_away_also_without_the_table_of_push_tokens(a, how):
+    """The upgrade of a database of 0.2.1 only warns when it fails."""
+    phone, secret = admit(a)
+    conn = sqlite3.connect(Machine().db)
+    conn.execute("DROP TABLE push_tokens")
+    conn.commit()
+    conn.close()
+    getattr(a, how)(phone)
+    assert state(a, secret) != "allowed"
+    assert tokens(Machine().db) == set()  # it is there again
+
+
 def test_forget_removes_push_tokens_in_every_repo_after_poll(a, b, repo):
     gone, _ = admit(a)
     kept, _ = admit(a, "Laptop", ip="10.0.0.3")

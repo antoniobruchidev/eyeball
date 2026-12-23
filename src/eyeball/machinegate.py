@@ -25,7 +25,7 @@ from . import store, termlock
 from .devices import (
     ALLOWED, DENIED, PAIR_TTL_SECONDS, Decision, DeviceGate, _epoch, _hash,
 )
-from .machine import Machine, claim_push_token
+from .machine import _PUSH_TABLE, Machine, claim_push_token
 from .remoteauth import OWNER
 
 log = logging.getLogger(__name__)
@@ -54,6 +54,12 @@ class _OwnerGate(DeviceGate):
             (device_id, ALLOWED, ALLOWED),
         )
         return [r["id"] for r in found]
+
+    def _drop_push(self, conn, ids: list[str]) -> None:
+        # Missing if the upgrade of the database failed (`machine._upgrade_db`),
+        # which must not keep a device in.
+        conn.execute(_PUSH_TABLE)
+        super()._drop_push(conn, ids)
 
     def _last_seen(self, remembered: float | None, row) -> float:
         # Another process may have seen it later than this one did.
