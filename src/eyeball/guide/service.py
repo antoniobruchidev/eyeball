@@ -74,7 +74,8 @@ def show_the_way_back(s: Setup) -> None:
     """After an upgrade whose manager does not work."""
     if s.upgraded and s.previous:
         released = "/releases/download/" in s.previous  # each of those has a manager
-        if not released and (commands := s.runner.stop_by_hand()):
+        commands = [] if released else s.runner.stop_by_hand()
+        if commands:
             s.person.say("If the version you had before has no repo manager, as 0.1.0 has none, "
                          "first stop the new services. They would fail with it, and be started "
                          "again and again:")
@@ -84,6 +85,10 @@ def show_the_way_back(s: Setup) -> None:
         if not released:
             s.person.say("This installs what that folder or address holds now, which may have "
                          "changed since.")
+        if commands:
+            s.person.say("If the repo manager took over a service of your own, turn that one on "
+                         "again after that, with its own name in place of my-app:\n"
+                         "    systemctl --user enable --now eyeball@my-app.service")
 
 
 def _let_projects_find_claude(s: Setup) -> None:

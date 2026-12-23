@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from eyeball import runner
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "install.sh"
 VERSION = "0.2.0"
 RELEASES = "https://github.com/antoniobruchidev/eyeball/releases/download"
@@ -790,13 +792,37 @@ def test_the_way_back_stops_the_services_that_an_old_version_cannot_run(
     folder = machine.home / ".config/systemd/user"
     folder.mkdir(parents=True)
     for unit in units:
-        (folder / unit).touch()
+        (folder / unit).write_text(f"{runner.MARKER}\n[Unit]\n")
     (machine.fake / "uv-fails").touch()
     r = machine.run()
     assert r.code == 1 and f"    {previous}\n" in r.out
-    before = r.out.split(previous)[0]
+    before, after = r.out.split(previous)
     assert before.count("    systemctl --user ") == named
     assert ("has no repo manager, as 0.1.0 has none" in before) is bool(named)
+    # One that was moved to the manager is off, and nothing else would start it again.
+    assert ("systemctl --user enable --now eyeball@my-app.service" in after) is bool(named)
+
+
+@pytest.mark.parametrize("kind", ["other", "later line", "link", "link to nowhere", "folder"])
+def test_the_way_back_never_stops_a_service_of_the_persons_own(machine, kind):
+    machine.cut_short(VERSION, BACK[1])
+    folder = machine.home / ".config/systemd/user"
+    folder.mkdir(parents=True)
+    for unit in ("eyeball-manager.service", "eyeball-repo@.service"):
+        file = folder / unit
+        if kind == "folder":
+            file.mkdir()
+        elif kind == "link to nowhere":
+            file.symlink_to(folder / "gone")
+        elif kind == "link":
+            (folder / "mine").write_text(f"{runner.MARKER}\n[Unit]\n")
+            file.symlink_to(folder / "mine")
+        else:
+            file.write_text("[Unit]\n" + (f"{runner.MARKER}\n" if kind == "later line" else ""))
+    (machine.fake / "uv-fails").touch()
+    r = machine.run()
+    assert r.code == 1 and f"    {BACK[1]}\n" in r.out
+    assert "systemctl" not in r.out and "0.1.0" not in r.out
 
 
 @pytest.mark.parametrize("lines,given", [

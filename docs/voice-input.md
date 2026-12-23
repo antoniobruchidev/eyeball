@@ -45,8 +45,8 @@ Other control characters are stripped.
 
 Browsers only allow the microphone on https or on localhost. On the laptop,
 `http://127.0.0.1` works. In the browser of a phone or another computer you need
-[TLS mode](tls.md). The phone app works without it. Over plain http the button
-is disabled, with a tooltip saying HTTPS is needed.
+[TLS mode](tls.md). Over plain http the button is disabled, with a tooltip
+saying HTTPS is needed. The phone app works without it.
 
 ## The transcriber
 

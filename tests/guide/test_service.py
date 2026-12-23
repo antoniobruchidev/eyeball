@@ -129,8 +129,12 @@ def test_the_way_back_to_a_version_without_a_manager_stops_the_services_first(
     with pytest.raises(Stop):
         service.run(s)
     assert ("has no repo manager, as 0.1.0 has none" in talk.shown) is says
+    # One that was moved to the manager is off, and nothing else would start it again.
+    again = "systemctl --user enable --now eyeball@my-app.service"
+    assert (again in talk.shown) is says
     if says:
         assert talk.shown.index("    stop them\n") < talk.shown.index(command)
+        assert talk.shown.index(command) < talk.shown.index(again)
 
 
 @pytest.mark.parametrize("refusal,upgraded,shows", [

@@ -19,6 +19,7 @@ UV_INSTALLER="https://astral.sh/uv/install.sh"
 WHEEL="eyeball-$VERSION-py3-none-any.whl"
 NEEDED_GB=1
 UPDATE_UV="To update it, run uv self update, or update it the way you installed it."
+UNIT_MARKER="# Written by Eyeball, which replaces any change made here." # as in src/eyeball/runner.py
 KEPT="Your checks, their history and your settings stay."
 
 CHANGED=no # yes from the first step that changes the computer
@@ -501,17 +502,23 @@ note_upgrade() {
     die_resumable "The upgrade could not be noted in $folder. If that disk is full, make some space."
 }
 
+# Whether Eyeball wrote this unit file: only then is the service its own.
+is_our_unit() {
+  local first=""
+  [ -f "$1" ] && [ ! -L "$1" ] && { IFS= read -r first <"$1" || true; } 2>/dev/null && [ "$first" = "$UNIT_MARKER" ]
+}
+
 way_back() {
   local units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" commands=""
   # An earlier setup of this upgrade may have made these services. Every release has a repo manager.
   case "$PREVIOUS" in
     "" | *" $RELEASES/"*) ;;
     *)
-      if [ -e "$units/eyeball-manager.service" ]; then
+      if is_our_unit "$units/eyeball-manager.service"; then
         commands="
     systemctl --user disable --now eyeball-manager.service"
       fi
-      if [ -e "$units/eyeball-repo@.service" ]; then
+      if is_our_unit "$units/eyeball-repo@.service"; then
         commands="$commands
     systemctl --user disable eyeball-repo@.service
     systemctl --user stop 'eyeball-repo@*.service'"
@@ -522,6 +529,9 @@ way_back() {
   fi
   if [ -n "$PREVIOUS" ]; then
     printf '\nTo go back to the Eyeball you had before, run:\n    %s\n' "$PREVIOUS"
+  fi
+  if [ -n "$commands" ]; then
+    printf '\nIf the repo manager took over a service of your own, turn that one on again after that, with its own name in place of my-app:\n    systemctl --user enable --now eyeball@my-app.service\n'
   fi
 }
 
