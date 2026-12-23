@@ -32,6 +32,7 @@ _MCP_SERVERS = (MCP_SERVER, {"command": "uv", "args": ["run", "eyeball", "mcp"]}
 _IGNORED = f"{config.DIRNAME}/"
 SKILL = Path(".claude", "skills", "eyeball", "SKILL.md")
 _KEPT_SKILL = "SKILL.md.kept"
+NOT_A_FOLDER = "it is not a folder, so Eyeball did not make it"
 _MOUNTINFO = Path("/proc/self/mountinfo")
 
 
@@ -358,6 +359,8 @@ def deletable(root: Path) -> Deletable:
         which = identity(folder)
         if which is not None and stat.S_ISDIR(which[0]):
             kept, stays = _kept_skills(folder), _why_not_emptied(folder)
+        elif which is not None and not stat.S_ISLNK(which[0]):
+            stays = NOT_A_FOLDER
     except OSError as exc:
         stays = f"it cannot be looked at: {exc.strerror or exc}"
     try:
@@ -467,7 +470,7 @@ def _put_back(path: Path, data: dict) -> str:
     if not data and not path.is_symlink() and _without_links(path):
         path.unlink()
         return _AND_THE_FILE
-    before = path.read_text()
+    before = path.read_bytes().decode()  # read_text() would hide the line endings
     indented = re.match(r"\s*\{\s*\n([ \t]+)", before)
     indent = indented[1] if indented else 2 if "\n" in before.strip() else None
     text = json.dumps(data, indent=indent, ensure_ascii=False)
@@ -475,7 +478,8 @@ def _put_back(path: Path, data: dict) -> str:
         text.encode()
     except UnicodeEncodeError:  # half a character can only be written as an escape
         text = json.dumps(data, indent=indent)
-    replace_text(path, text + "\n" * before.endswith("\n"))
+    text += "\n" * before.endswith("\n")
+    replace_text(path, text.replace("\n", "\r\n") if "\r\n" in before else text)
     return ""
 
 
@@ -581,7 +585,13 @@ def _remove_skill(root: Path, actions: list[str], shown: Deletable | None) -> No
             # That folder is somebody else's too, and its link goes.
             actions.append(f"kept {label}, which was changed after you were asked")
             return
-        if changed and (shown is None or changed != shown.skill):
+        keep = changed and (shown is None or changed != shown.skill)
+        state = root / config.DIRNAME
+        if keep and os.path.lexists(state) and not state.is_dir():
+            actions.append(f"kept {label}, which differs from this version's, because "
+                           f"{config.DIRNAME} is not a folder that it could be moved to")
+            return
+        if keep:
             kept = _keep_a_copy(target, root / config.DIRNAME)
             target.unlink()
             actions.append(f"moved {label}, which differs from this version's, to "
@@ -656,6 +666,22 @@ def _remove_state(root: Path, actions: list[str], shown: Deletable) -> None:
                 "when you were asked" for name in new]
 
 
+def _has_history(root: Path) -> bool:
+    folder = root / config.DIRNAME
+    return folder.is_symlink() or folder.is_dir()
+
+
+def ignored_goes(root: Path) -> bool:
+    """Whether `run_remove` takes the line out of .gitignore also where the data
+    is kept: there is none, and no changed skill that would be moved there."""
+    try:
+        lines = (root / ".gitignore").read_bytes().decode("utf-8").split("\n")
+        return (_IGNORED in map(str.strip, lines) and not _has_history(root)
+                and (os.path.lexists(root / config.DIRNAME) or not _changed_skill(root / SKILL)))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def _remove_gitignore(root: Path, actions: list[str]) -> None:
     path = root / ".gitignore"
     try:
@@ -670,7 +696,7 @@ def _remove_gitignore(root: Path, actions: list[str]) -> None:
     left = [line for line in lines if line.strip() != _IGNORED]
     if left == lines:
         return
-    if os.path.lexists(root / config.DIRNAME):
+    if _has_history(root):
         actions.append(f"kept {_IGNORED} in .gitignore, so that the history stays out of git")
         return
     file = ""

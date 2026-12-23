@@ -881,3 +881,59 @@ def test_the_real_program_ends_the_real_manager_and_project(tmp_path, monkeypatc
         for child in runner._children.values():  # they ended, but nobody has looked
             child.wait(10)
         runner._children.clear()
+
+
+# -- .gitignore, and a .eyeball that is not a folder ------------------------------------
+
+
+def test_the_line_in_gitignore_is_named_where_only_a_link_goes(box, tmp_path):
+    history = box.projects[0] / ".eyeball"
+    history.rename(tmp_path / "outside")
+    history.symlink_to(tmp_path / "outside")
+    box.answers[DELETE] = ["delete"]
+    assert box.go() == 0
+    named = box.shown.split("It deletes:")[1].split(DELETE)[0]
+    [line] = [line for line in named.splitlines() if f"{history} " in line]
+    assert "only the link" in line and "its line in .gitignore, and that file" in line
+    assert not (box.projects[0] / ".gitignore").exists()
+
+
+def test_the_line_in_gitignore_is_named_where_there_is_no_history(box):
+    shutil.rmtree(box.projects[0] / ".eyeball")
+    assert box.go() == 0
+    before = box.shown.split(REMOVE)[0]
+    named = before.split("out of .gitignore")[1].split("\n  ", 1)[1]
+    assert str(box.projects[0]) in named.split("Remove the program")[0]
+    assert "the file, if nothing else is in it" in before.split("out of .gitignore")[1]
+    assert "shop: " not in before.split("out of .gitignore")[1]
+    assert not (box.projects[0] / ".gitignore").exists()
+    assert (box.projects[1] / ".gitignore").exists()
+
+
+@pytest.mark.parametrize("why", ["history", "changed skill", "no line"])
+def test_the_line_in_gitignore_is_not_named_where_it_stays(box, why):
+    if why != "history":
+        shutil.rmtree(box.projects[0] / ".eyeball")
+    if why == "changed skill":  # it is moved to .eyeball, which has to stay out of git
+        (box.projects[0] / setup.SKILL).write_text("mine")
+    if why == "no line":
+        (box.projects[0] / ".gitignore").write_text("other\n")
+    kept = (box.projects[0] / ".gitignore").read_text()
+    assert box.go() == 0
+    assert "out of .gitignore" not in box.shown.split(REMOVE)[0]
+    assert (box.projects[0] / ".gitignore").read_text() == kept
+
+
+@pytest.mark.parametrize("typed", ["", "delete"])
+def test_an_eyeball_that_is_a_file_is_told_before_the_question(box, typed):
+    file = box.projects[0] / ".eyeball"
+    shutil.rmtree(file)
+    file.write_text("mine")
+    (box.projects[0] / setup.SKILL).write_text("changed")
+    box.answers[DELETE] = [typed]
+    assert box.go() == 0
+    before = box.shown.split(REMOVE)[0]
+    assert f"{file} is not a folder" in before and "stays" in before
+    assert file.read_text() == "mine"
+    assert (box.projects[0] / setup.SKILL).exists() == (typed == "")
+    assert "Eyeball is removed." in box.shown

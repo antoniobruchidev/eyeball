@@ -46,6 +46,7 @@ _CONFIG_NAMES = (*(form.format(name) for name in _CONFIG_FILES for form in _BESI
 _LOCK_NAMES = tuple(f"{name}.lock" for name in _CONFIG_FILES)
 _SERVER_NAMES = ("*.json", ".*.json.*.tmp")
 _LOG_NAMES = ("*.log", "*.log.1")
+_AND_IGNORED = ", and its line in .gitignore, and that file, if nothing else is in it"
 
 
 @dataclass
@@ -299,6 +300,11 @@ class _Uninstall:
                 "entry in .mcp.json, and the file, if nothing else is in it; its hooks in "
                 ".claude/settings.json, and the file, if nothing else is in it",
                 *(f"      {_where(project)}" for project in there)]))
+        if ignored := [project for project in there if setup.ignored_goes(project.root)]:
+            steps.append("\n".join([
+                "Take the line .eyeball/ out of .gitignore, and delete the file, if nothing else "
+                "is in it, in these projects, which have no history:",
+                *(f"      {_where(project)}" for project in ignored)]))
         if self.voice:
             steps.append(("Take back Eyeball's token for transcribe, and delete "
                           if self.voice.program else "Delete ") + str(voice_setup.saved_path()))
@@ -323,6 +329,13 @@ class _Uninstall:
             self.person.say("If a folder is on a disk that is not connected, press Enter, connect "
                             "it, and start again.")
         for project in there:
+            shown = setup.deletable(project.root)
+            if shown.stays == setup.NOT_A_FOLDER:
+                self.person.say(f"{plain(str(project.root / config.DIRNAME))} is not a folder, "
+                                "so Eyeball did not make it, and it stays."
+                                + (" The skill in that project was changed, and there is no "
+                                   "place to move it to, so it stays too, unless you type delete "
+                                   "later." if shown.skill else ""))
             for name, why in setup.unreadable(project.root):
                 self.person.say(f"{plain(str(project.root / name))} will stay as it is, because "
                                 f"{why}. To have Eyeball taken out of it, press Enter, repair it, "
@@ -392,10 +405,10 @@ class _Uninstall:
                 self.person.say(f"{plain(str(folder))} stays in any case, because "
                                 f"{plain(shown.stays)}.")
             elif shown.is_link:
-                lines.append(f"{plain(str(folder))} (only the link: what it leads to stays)")
+                lines.append(f"{plain(str(folder))} (only the link: what it leads to stays)"
+                             f"{_AND_IGNORED}")
             elif shown.folder:
-                lines.append(f"{plain(str(folder))}, and its line in .gitignore, and that file, "
-                             "if nothing else is in it")
+                lines.append(f"{plain(str(folder))}{_AND_IGNORED}")
                 lines += [f"{plain(str(folder / name))} (a skill that was changed, kept by an "
                           "earlier uninstall)" for name in shown.kept]
             if shown.skill:

@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -649,3 +650,40 @@ def test_another_folder_than_the_one_shown_is_kept(tmp_path, before):
     actions = setup.run_remove(root, keep_data=False, shown=shown)
     assert (folder / "db.sqlite").exists()
     assert [a for a in actions if a.startswith("kept .eyeball/,")]
+
+
+@pytest.mark.parametrize("indent", [2, "\t"])
+def test_remove_keeps_the_line_endings_of_windows(tmp_path, indent):
+    for name, data in {
+        ".mcp.json": {"mcpServers": {"eyeball": setup.MCP_SERVER, "other": {"command": "x"}}},
+        ".claude/settings.json": {"a": 1, "hooks": {"SessionStart": [
+            {"hooks": [{"type": "command", "command": setup.HOOK_COMMAND}]}]}},
+    }.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        text = json.dumps(data, indent=indent) + "\n"
+        (tmp_path / name).write_bytes(text.replace("\n", "\r\n").encode())
+    setup.run_remove(tmp_path)
+    for name, left in ((".mcp.json", {"mcpServers": {"other": {"command": "x"}}}),
+                       (".claude/settings.json", {"a": 1})):
+        text = json.dumps(left, indent=indent) + "\n"
+        assert (tmp_path / name).read_bytes() == text.replace("\n", "\r\n").encode()
+
+
+@pytest.mark.parametrize("keep_data", [True, False])
+@pytest.mark.parametrize("changed", [True, False])
+def test_remove_where_eyeball_is_a_file(tmp_path, keep_data, changed):
+    """Nothing of ours can be in it, and there is no place for a changed skill."""
+    setup.run_init(tmp_path)
+    shutil.rmtree(tmp_path / ".eyeball")
+    (tmp_path / ".eyeball").write_text("mine")
+    skill = tmp_path / setup.SKILL
+    if changed:
+        skill.write_text("mine too")
+    asked = setup.deletable(tmp_path)
+    assert "not a folder" in asked.stays
+    actions = setup.run_remove(tmp_path, keep_data, asked)
+    assert (tmp_path / ".eyeball").read_text() == "mine"
+    assert not (tmp_path / ".mcp.json").exists() and not (tmp_path / ".gitignore").exists()
+    # Deleted only where the person was asked about it.
+    assert skill.exists() == (changed and keep_data)
+    assert any(a.startswith("kept .claude/skills") for a in actions) == (changed and keep_data)
