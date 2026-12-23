@@ -309,7 +309,7 @@ def test_the_catalogue(home):
     body = m.remote.get("/api/repos", headers=_phone(m)).json()
     assert body["machine"].pop("instance")
     assert body["machine"] == {
-        "id": m.machine.id, "computer_id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
+        "id": m.machine.id, "name": socket.gethostname(), "boot_supported": True,
         "terminal_lock": "no_password", "network_error": "the certificate has expired",
         "restart_needed": False, "remote": True, "network_host": "0.0.0.0", "tailscale": None,
     }
@@ -1252,7 +1252,7 @@ def _alerted(m, *folders, dead=False):
         said = {"status": "error", "details": {"error": "DeviceNotRegistered"}}
         return {"data": [said if dead else {"status": "ok"}] * len(payload)}
 
-    push.notify_machine(m.machine, list(folders), "device", m.gate.owner_ids(), post=post)
+    push.notify_machine(m.machine, list(folders), "device", m.machine.allowed_owners(), post=post)
     return [(p["to"], p["title"], p["data"]["server"]) for p in posted]
 
 
@@ -1273,7 +1273,7 @@ def test_a_new_device_buzzes_the_computers_phone_with_no_repo_at_all(m, monkeypa
     listed = m.local.get("/api/repos").json()["machine"]
     assert posted == [{
         "to": PHONE_A, "title": "Device waiting at my-box", "sound": "default",
-        "data": {"server": listed["computer_id"], "kind": "device"},
+        "data": {"server": listed["id"], "kind": "device"},
     }]
 
 
@@ -1352,6 +1352,13 @@ def test_a_forgotten_phone_is_not_alerted(m, monkeypatch):
     _register_phone(folder, "ExponentPushToken[forgotten]", device_id="no-longer-there")
     _register_phone(folder, PHONE_A, device_id=kept)
     _register_phone(folder, PHONE_B)  # from before devices existed
+    denied, _, _ = _scanned(m)
+    _register_phone(folder, "ExponentPushToken[denied]", device_id=denied)
+    conn = store.connect(m.machine.db)  # as 0.2.1 does it, which leaves the token
+    conn.execute("INSERT INTO push_tokens VALUES ('ExponentPushToken[left]', ?, 'x')", (denied,))
+    conn.execute("UPDATE devices SET state = 'denied' WHERE id = ?", (denied,))
+    conn.commit()
+    conn.close()
     monkeypatch.setattr(push, "notify_machine", notify)
     m.remote.get("/api/repos", headers={"cookie": f"eyeball_remote={m.machine.token()}"})
     assert done.wait(5)

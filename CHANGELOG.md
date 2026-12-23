@@ -26,6 +26,7 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Fixed
 
+- A phone you denied no longer gets a repo's buzzes.
 - A voice message no longer answers "Yes" to a permission question Claude has
   been waiting on. From a few seconds after the question appears, voice messages
   are not sent until Claude finishes its turn or you type a new message in the

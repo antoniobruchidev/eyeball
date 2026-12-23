@@ -17,6 +17,7 @@ import socket
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 from . import config, hostservers, store
@@ -157,8 +158,7 @@ class Pusher:
     def _send(self, kind: str) -> None:
         conn = store.connect(config.db_path(self._eyeball_dir))
         try:
-            # Phones registered with this repo or with the computer, each once.
-            tokens = list(dict.fromkeys(store.push_tokens(conn) + _machine_tokens(self._machine)))
+            tokens = self._tokens(conn)
             if not tokens:
                 return
             msgs = messages(
@@ -167,24 +167,42 @@ class Pusher:
                 config.project_name(self._eyeball_dir),
                 config.server_id(self._eyeball_dir),
             )
-            for token in send(msgs, post=self._post):
-                store.remove_push_token(conn, token)
-                if self._machine is not None:
-                    self._machine.remove_push_token(token)
+            dead = send(msgs, post=self._post)
+            _drop_dead(dead, lambda token: store.remove_push_token(conn, token))
+            if self._machine is not None:
+                _drop_dead(dead, self._machine.remove_push_token)
         finally:
             conn.close()
 
+    def _tokens(self, conn) -> list[str]:
+        """The phones registered with this repo or with the computer, each
+        once. One the owner turned away may still have its token in the
+        repo's table and is skipped, unless the computer's devices cannot be
+        read: then all the repo's own phones buzz."""
+        claims = store.push_claims(conn)
+        if self._machine is not None:
+            try:
+                owners = self._machine.allowed_owners()
+                shared = self._machine.push_tokens(owners)
+            except (OSError, store.DatabaseError) as exc:
+                logger.warning("could not read the phones of this computer: %s", exc)
+            else:
+                return list(dict.fromkeys(_wanted(claims, owners) + shared))
+        return [token for token, _ in claims]
 
-def _machine_tokens(machine: Machine | None) -> list[str]:
-    """The computer's phones. None when that cannot be read: a repo's own
-    phones buzz all the same."""
-    if machine is None:
-        return []
-    try:
-        return machine.push_tokens(machine.allowed_owners())
-    except (OSError, store.DatabaseError) as exc:
-        logger.warning("could not read the phones of this computer: %s", exc)
-        return []
+
+def _wanted(claims: list[tuple[str, str | None]], owners: set[str]) -> list[str]:
+    """The tokens of these devices, and those from before devices existed."""
+    return [token for token, device in claims if device is None or device in owners]
+
+
+def _drop_dead(tokens: list[str], remove: Callable[[str], None]) -> None:
+    """The push went out: a token that stays is only tried again next time."""
+    for token in tokens:
+        try:
+            remove(token)
+        except (OSError, store.DatabaseError) as exc:
+            logger.warning("could not remove a phone that is no longer registered: %s", exc)
 
 
 def notify_machine(
@@ -198,9 +216,9 @@ def notify_machine(
     gets it from the first of them that has Buzz on, so today's app can open
     it.
 
-    `owners` are the ids of the machine's owner devices. A repo that has not
-    run since a phone was forgotten still holds its push token: that phone is
-    skipped. A token from before devices existed names none, and is kept.
+    `owners` are the ids of the machine's allowed owner devices. A repo can
+    still hold the push token of a phone that was denied or forgotten: that
+    phone is skipped. A token from before devices existed names none, and is kept.
 
     The repos' databases are only read: a token Expo no longer knows is left
     there for the repo's own server to drop. Takes as long as the network does
@@ -224,11 +242,15 @@ def notify_machine(
         for msg in found:
             waiting.setdefault(msg["to"], msg)
     if any(switches) or not switches:
-        own = messages(_machine_tokens(machine), kind, socket.gethostname(), machine.id)
+        try:
+            shared = machine.push_tokens(owners)
+        except (OSError, store.DatabaseError) as exc:
+            logger.warning("could not read the phones of this computer: %s", exc)
+            shared = []
+        own = messages(shared, kind, socket.gethostname(), machine.id)
         waiting.update({msg["to"]: msg for msg in own})
     try:
-        for token in send(list(waiting.values()), post=post):
-            machine.remove_push_token(token)
+        _drop_dead(send(list(waiting.values()), post=post), machine.remove_push_token)
     except _NETWORK_ERRORS as exc:
         logger.warning("could not send a %s push: %s", kind, _reason(exc))
     except Exception:
@@ -242,8 +264,7 @@ def _repo_messages(
     if server_id is None:
         return []  # no phone has ever connected to it
     claims = store.peek(config.db_path(eyeball_dir), store.push_claims, live)
-    tokens = [token for token, device in claims if device is None or device in owners]
-    return messages(tokens, kind, config.project_name(eyeball_dir), server_id)
+    return messages(_wanted(claims, owners), kind, config.project_name(eyeball_dir), server_id)
 
 
 def repo_claims(repo_dirs: list[Path]) -> list[tuple[str, str | None]]:

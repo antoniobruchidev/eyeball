@@ -1045,7 +1045,7 @@ def create_manager_app(
         def run() -> None:
             try:
                 folders = [Path(repo.path) for repo in book.read().repos]
-                owners = gate.owner_ids()
+                owners = machine.allowed_owners()
             except (repobook.Corrupt, store.DatabaseError, OSError) as exc:
                 logger.warning("could not send a %s push: %s", kind, exc)
                 return
@@ -1111,8 +1111,7 @@ def create_manager_app(
         own = hostservers.manager()
         return {
             "machine": {
-                "id": machine.id,
-                "computer_id": machine.id,  # what a buzz of the manager's names
+                "id": machine.id,  # what a buzz of the manager's names
                 "instance": instance,
                 "name": socket.gethostname(),
                 "boot_supported": runner.boot_supported,

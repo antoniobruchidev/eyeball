@@ -299,6 +299,28 @@ def test_a_database_of_021_gains_the_table_with_processes_starting_at_once(tmp_p
         assert [r["name"] for r in rows(d / "host.sqlite")] == ["Phone"]
 
 
+def test_a_damaged_database_does_not_stop_the_start(caplog):
+    """A manager only this computer reaches never opens it."""
+    first = Machine()
+    for path in first.dir.glob("host.sqlite*"):
+        path.write_bytes(b"not a database" * 100)
+    damaged = first.db.read_bytes()
+    assert Machine().id == first.id
+    [record] = caplog.records
+    assert record.levelname == "WARNING" and record.exc_info is None
+    assert first.db.read_bytes() == damaged
+
+
+def test_an_upgrade_that_failed_is_made_up_for_at_the_next_start(tmp_path, monkeypatch):
+    d = _made_by_021(tmp_path / "machine")
+    with monkeypatch.context() as mp:
+        mp.setattr("eyeball.machine._PUSH_TABLE", "CREATE TABLE nonsense")
+        m = Machine(d)
+    assert m.allowed_owners() == {"aaa"}
+    Machine(d).add_push_token(PHONE_A, "aaa")
+    assert m.push_tokens({"aaa"}) == [PHONE_A]
+
+
 def _machine_with(*devices):
     m = Machine()
     conn = store.connect(m.db)

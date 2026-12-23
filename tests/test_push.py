@@ -2,6 +2,7 @@ import asyncio
 import http.client
 import logging
 import socket
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -329,6 +330,59 @@ def test_a_phone_that_an_older_eyeball_turned_away_is_not_buzzed(eyeball_dir, ma
     assert _push(push.Pusher(eyeball_dir, machine=machine)) == []
 
 
+def _claim(eyeball_dir, token, device_id):
+    conn = store.connect(config.db_path(eyeball_dir))
+    try:
+        store.add_push_token(conn, token, device_id)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["denied", "forgotten"])
+def test_a_repo_does_not_buzz_its_own_phone_once_turned_away(eyeball_dir, machine, kind):
+    _claim(eyeball_dir, TOKEN_A, machine.phone)
+    _register(eyeball_dir, TOKEN_B)  # from before devices existed
+    pusher = push.Pusher(eyeball_dir, machine=machine)
+    assert sorted(m["to"] for m in _push(pusher)) == [TOKEN_A, TOKEN_B]
+    gate = MachineGate(machine, None)
+    gate.deny(machine.phone) if kind == "denied" else gate.forget(machine.phone)
+    assert [m["to"] for m in _push(pusher)] == [TOKEN_B]
+    assert _tokens(eyeball_dir) == [TOKEN_A, TOKEN_B]
+
+
+def test_a_dead_token_that_cannot_be_removed_does_not_stop_the_others(
+    eyeball_dir, machine, monkeypatch, caplog
+):
+    _register(eyeball_dir, TOKEN_A, TOKEN_B)
+    machine.add_push_token(TOKEN_A, machine.phone)
+    machine.add_push_token(TOKEN_B, machine.phone)
+    dead = {"status": "error", "details": {"error": "DeviceNotRegistered"}}
+    real = machine.remove_push_token
+
+    def locked_once(token):
+        if token == TOKEN_A:
+            raise sqlite3.OperationalError("database is locked")
+        real(token)
+
+    monkeypatch.setattr(machine, "remove_push_token", locked_once)
+
+    def post(url, payload):
+        return {"data": [dead] * len(payload)}
+
+    with caplog.at_level(logging.WARNING, logger="eyeball"):
+        _run(push.Pusher(eyeball_dir, post=post, machine=machine), "reply")
+        assert _tokens(eyeball_dir) == []
+        assert machine.push_tokens({machine.phone}) == [TOKEN_A]
+        machine.add_push_token(TOKEN_B, machine.phone)
+        push.notify_machine(machine, [], "device", {machine.phone}, post=post)
+    assert machine.push_tokens({machine.phone}) == [TOKEN_A]
+    assert len(caplog.records) == 2
+    for record in caplog.records:
+        assert record.levelno == logging.WARNING and record.exc_info is None
+        assert "could not send" not in record.getMessage()
+    assert "ExponentPushToken" not in caplog.text
+
+
 def test_a_dead_token_is_dropped_wherever_it_is_stored(eyeball_dir, machine):
     _register(eyeball_dir, TOKEN_A, TOKEN_B)
     machine.add_push_token(TOKEN_B, machine.phone)
@@ -344,7 +398,7 @@ def test_a_dead_token_is_dropped_wherever_it_is_stored(eyeball_dir, machine):
 
 
 def test_a_damaged_machine_database_does_not_silence_the_repos_phones(eyeball_dir, machine):
-    _register(eyeball_dir, TOKEN_A)
+    _claim(eyeball_dir, TOKEN_A, machine.phone)
     for path in machine.dir.glob("host.sqlite*"):
         path.write_bytes(b"not a database" * 100)
     assert [m["to"] for m in _push(push.Pusher(eyeball_dir, machine=machine))] == [TOKEN_A]

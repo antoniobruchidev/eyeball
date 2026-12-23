@@ -11,6 +11,7 @@ they cannot deadlock.
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 from collections.abc import Callable, Iterator
@@ -22,6 +23,8 @@ from . import config, store
 from .atomic import file_lock, temp_beside
 from .remoteauth import OWNER
 from .termlock import FailureLedger, config_dir
+
+logger = logging.getLogger("eyeball")
 
 # The phones that want a buzz, from every repo and from the manager. Added
 # after 0.2.1, which can still use the database and ignores this.
@@ -99,15 +102,21 @@ def _upgrade_db(path: Path) -> None:
     """Give a database from before the push tokens their table. Whoever comes
     second finds it there. Looked for first, so that a start does not wait for
     the write lock for nothing."""
-    conn = store.connect(path)
     try:
-        if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_tokens'"
-        ).fetchone() is None:
-            conn.execute(_PUSH_TABLE)
-            conn.commit()
-    finally:
-        conn.close()
+        conn = store.connect(path)
+        try:
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_tokens'"
+            ).fetchone() is None:
+                conn.execute(_PUSH_TABLE)
+                conn.commit()
+        finally:
+            conn.close()
+    except store.DatabaseError as exc:
+        # Not the end: a manager only this computer reaches never needs the
+        # database. Whoever reads the tokens copes with the missing table, and
+        # a later start adds it.
+        logger.warning("could not prepare %s for phone notifications: %s", path, exc)
 
 
 def claim_push_token(conn, token: str, device_id: str) -> None:
