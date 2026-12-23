@@ -32,6 +32,7 @@ class Setup:
     restart_manager: bool = False
     restart_repos: set[str] = field(default_factory=set)
     started_here: set[str] = field(default_factory=set)  # repos started in this run
+    opened_now: bool = False  # this run let other devices in
     works: list[str] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)  # what, how to add it
     in_eyeball_terminal: bool = False  # restarting its repo would end setup itself

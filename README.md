@@ -182,9 +182,10 @@ To connect the phone:
    terminal password. If you did this during the install, skip it.
 2. Install Tailscale on the phone too, sign in to the same account, and leave
    it on.
-3. On the repo manager's page, click **Connect phone**.
-4. Scan the QR code with the phone's camera and confirm in the app. One code
-   connects every running repo.
+3. Scan the QR code that setup ends with, with the phone's camera, and confirm
+   in the app. It needs version 1.1.0 of the app. For a new code, click
+   **Connect phone** on the repo manager's page. One code connects the whole
+   computer, also repos you add later.
 
 Without the manager, run `eyeball serve --host tailscale` in the repo and click
 **Connect phone** in its dashboard. To do without Tailscale, see

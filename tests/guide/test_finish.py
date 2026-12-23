@@ -21,10 +21,22 @@ pytestmark = pytest.mark.usefixtures("nothing_real")
 
 LINK = "http://my-box.example.ts.net:7307/login?token=tok-secret-123"
 ASK = "Restart them now? Their open terminals end. [y/N]"
-SCAN = "Click Connect phone and scan the code."
+PAIR = "eyeball://connect?host=my-box.example.ts.net&manager=c2VjcmV0"
+SCAN = "scan this code with its camera"
+SHOW = "Show a code to connect a phone now? [y/N]"
+GO = "Press Enter to go on."
+CODE = "\u2580"  # what the code is drawn with
 OUTSIDE = "In a terminal outside Eyeball, run: eyeball setup"
 OPEN = "Eyeball is open to your other devices, over Tailscale only"
 SECRETS = ("tok-secret", "/login")
+
+
+class Window(Talk):
+    """A Talk whose output is a terminal, `columns` wide."""
+
+    def __init__(self, folder, *lines):
+        super().__init__(folder, *lines)
+        self._stdout.isatty = lambda: True
 
 
 def row(slug, state="running", **more):
@@ -65,6 +77,7 @@ class World(FakeManager):
             "GET /api/settings": lambda _: (200, self.settings),
             "GET /api/devices": lambda _: (200, {"devices": self.devices}),
             "GET /api/login-link": (200, {"url": LINK}),
+            "GET /api/phone-link": (200, {"link": PAIR, "host": "my-box", "app": "1.1.0"}),
             "POST /api/restart": lambda _: (self.restart(), (202, {"ok": True}))[1]})
 
     def restart(self):
@@ -616,8 +629,9 @@ def test_without_an_answer_from_systemd_the_servers_are_named_all_the_same(
 
 def test_remote_access_works_only_once_the_restarted_manager_has_it(tmp_path, w):
     w.opened(restarted=False).add(row("my-app", restart_needed=True))
-    talk = Talk(tmp_path)
-    s = go(w, talk, started_here={"my-app"}, restart_repos={"my-app"}, restart_manager=True)
+    talk = Window(tmp_path, "")
+    s = go(w, talk, started_here={"my-app"}, restart_repos={"my-app"}, restart_manager=True,
+           opened_now=True)
     assert OPEN in s.works and s.skipped == [] and SCAN in talk.shown
 
 
@@ -627,8 +641,8 @@ def test_remote_access_works_only_once_the_restarted_manager_has_it(tmp_path, w)
 def test_what_is_missing_for_it_is_said_before_a_code_is_scanned(tmp_path, w, change, missing):
     w.opened().add(row("my-app", remote=True))
     w.machine.update(change)
-    talk = Talk(tmp_path)
-    s = go(w, talk, works=[OPEN])  # said before the restart
+    talk = Window(tmp_path)
+    s = go(w, talk, works=[OPEN], opened_now=True)  # said before the restart
     assert OPEN not in s.works and SCAN not in talk.shown
     assert [missing in how for _, how in s.skipped] == [True]
 
@@ -638,8 +652,9 @@ def test_a_manager_that_does_not_answer_on_tailscale_is_not_called_open(tmp_path
     """Such as when another program has the port on that address."""
     w.opened().add(row("my-app", remote=True))
     w.silent = {w.port}
-    talk = Talk(tmp_path)
-    s = go(w, talk, works=[OPEN], upgraded=upgraded, started_here={"my-app"})
+    talk = Window(tmp_path)
+    s = go(w, talk, works=[OPEN], upgraded=upgraded, started_here={"my-app"},
+           opened_now=True)
     assert OPEN not in s.works and SCAN not in talk.shown
     assert "does not answer on this computer's Tailscale address" in talk.shown
     assert f"port {w.port}" in talk.shown
@@ -650,20 +665,20 @@ def test_a_project_that_does_not_answer_there_is_named_with_its_log(tmp_path, w)
     w.opened().add(row("my-app", remote=True), row("shop", remote=True, port=7319),
                    row("own", remote=True, port=7321, custom_address=True))
     w.silent = {7317, 7321}  # that one may listen somewhere else
-    talk = Talk(tmp_path)
-    s = go(w, talk)
+    talk = Window(tmp_path, "")
+    s = go(w, talk, opened_now=True)
     assert OPEN in s.works and SCAN in talk.shown
     [(what, how)] = s.skipped
     assert "my-app" in what and "the log command of my-app" in how
     assert "my-app does not answer on this computer's Tailscale address" in talk.shown
 
 
-def test_no_code_to_scan_where_no_project_answers_there(tmp_path, w):
+def test_the_code_leads_to_the_manager_whatever_the_projects_do(tmp_path, w):
     w.opened().add(row("my-app", remote=True))
     w.silent = {7317}
-    talk = Talk(tmp_path)
-    go(w, talk)
-    assert SCAN not in talk.shown and "Restart one first" not in talk.shown
+    talk = Window(tmp_path, "")
+    go(w, talk, opened_now=True)
+    assert SCAN in talk.shown
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "100.64.0.7"])
@@ -678,8 +693,8 @@ def test_other_addresses_were_open_from_the_start(tmp_path, w, host):
 def test_without_a_password_it_is_not_called_working(tmp_path, w):
     w.opened().add(row("my-app", remote=True))
     w.settings["terminal_password"] = False
-    talk = Talk(tmp_path)
-    s = go(w, talk, works=[OPEN])
+    talk = Window(tmp_path)
+    s = go(w, talk, works=[OPEN], opened_now=True)
     assert OPEN not in s.works and SCAN not in talk.shown
 
 
@@ -914,35 +929,113 @@ def test_a_manager_that_ends_meanwhile_ends_the_wait(tmp_path, w, no_screen):
 # -- the phone -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rows,says", [
-    ([], "add your first project"), ([row("my-app", "stopped")], "start a project")])
-def test_without_a_running_project_there_is_nothing_to_scan_yet(tmp_path, w, rows, says):
+def _links(w):
+    return [what for what, _ in w.requests if what == "GET /api/phone-link"]
+
+
+@pytest.mark.parametrize("rows", [[], [row("my-app", remote=True)]], ids=["none", "one"])
+def test_setup_ends_with_the_code_with_and_without_a_project(tmp_path, w, rows):
     w.opened().add(*rows)
+    talk = Window(tmp_path, "")
+    go(w, talk, opened_now=True)
+    assert SCAN in talk.shown and CODE in talk.shown and GO in talk.shown
+    assert "version 1.1.0 of the app" in talk.shown
+    assert "works once, for 10 minutes" in talk.shown
+    assert f"click Connect phone: http://127.0.0.1:{w.port}" in talk.shown
+    assert talk.unused == ""  # it waited for Enter
+    assert "What works:" in talk.shown.split(GO)[1]
+    assert "add your first project" not in talk.shown
+    assert PAIR not in talk.shown and PAIR not in talk.logged and CODE not in talk.logged
+    assert "c2VjcmV0" not in talk.shown + talk.logged
+
+
+def test_ctrl_c_at_the_code_ends_setup_as_elsewhere(tmp_path, w, monkeypatch):
+    w.opened()
+    talk = Window(tmp_path)
+
+    def pressed(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(talk.person, "ask", pressed)
+    with pytest.raises(KeyboardInterrupt):
+        go(w, talk, opened_now=True)
+
+
+@pytest.mark.parametrize("answer", ["", "n"])
+def test_a_later_run_shows_it_only_if_asked(tmp_path, w, answer):
+    w.opened()
+    talk = Window(tmp_path, answer)
+    go(w, talk)
+    assert SHOW in talk.shown and CODE not in talk.shown and not _links(w)
+    assert "click Connect phone" in talk.shown
+
+
+def test_a_later_run_shows_it_after_a_yes(tmp_path, w):
+    w.opened()
+    talk = Window(tmp_path, "y", "")
+    go(w, talk)
+    assert CODE in talk.shown.split(SHOW)[1] and talk.unused == ""
+
+
+@pytest.mark.parametrize("opened_now", [True, False])
+def test_output_that_is_no_terminal_never_gets_the_link(tmp_path, w, opened_now):
+    w.opened()
     talk = Talk(tmp_path)
-    go(w, talk)
-    assert says in talk.shown and "connects to your projects, not to the repo manager" in talk.shown
-    assert SCAN not in talk.shown
+    go(w, talk, opened_now=opened_now)
+    assert not _links(w)  # no code is even made
+    assert CODE not in talk.shown and SHOW not in talk.shown and GO not in talk.shown
+    assert "shown only on a terminal" in talk.shown and "click Connect phone" in talk.shown
 
 
-def test_a_project_that_did_not_restart_cannot_be_scanned_yet(tmp_path, w):
-    w.opened().add(row("my-app", restart_needed=True))
-    talk = Talk(tmp_path, "")
-    go(w, talk)
-    assert SCAN not in talk.shown and "restart" in talk.shown.lower()
+def test_too_narrow_a_window_gets_the_way_to_the_page(tmp_path, w, monkeypatch):
+    w.opened()
+    monkeypatch.setattr(finish, "_columns", lambda stream: 30)
+    talk = Window(tmp_path)
+    go(w, talk, opened_now=True)
+    assert CODE not in talk.shown and GO not in talk.shown and PAIR not in talk.shown
+    assert "too narrow" in talk.shown and "click Connect phone" in talk.shown
+
+
+def test_a_terminal_that_cannot_write_the_blocks_gets_the_way_to_the_page(
+        tmp_path, w, monkeypatch):
+    w.opened()
+    talk = Window(tmp_path)
+    monkeypatch.setattr(finish, "_can_write", lambda stream, text: False)
+    go(w, talk, opened_now=True)
+    assert CODE not in talk.shown and "click Connect phone" in talk.shown
+
+
+def test_a_refused_code_is_said_and_setup_goes_on(tmp_path, w):
+    w.opened()
+    w.answers["GET /api/phone-link"] = (409, {"detail": "Tailscale is not connected."})
+    talk = Window(tmp_path)
+    s = go(w, talk, opened_now=True)
+    assert "No code for your phone could be made: Tailscale is not connected." in talk.shown
+    assert [what for what, _ in s.skipped] == ["Connecting your phone"]
+    assert "What works:" in talk.shown
+
+
+def test_without_a_screen_the_code_comes_after_the_first_device(tmp_path, w, no_screen):
+    w.opened()
+    w.devices.append(device("Mine", "allowed"))
+    talk = Window(tmp_path, "")
+    go(w, talk, opened_now=True)
+    assert talk.shown.index(LINK) < talk.shown.index(SCAN)
+    assert "asks for your terminal password" in talk.shown
 
 
 def test_an_upgrade_does_not_explain_the_phone_again(tmp_path, w):
     w.opened().add(row("my-app", remote=True))
-    talk = Talk(tmp_path, "y")
+    talk = Window(tmp_path, "y")
     s = go(w, talk, upgraded=True)
-    assert SCAN not in talk.shown and OPEN in s.works
+    assert SCAN not in talk.shown and SHOW not in talk.shown and OPEN in s.works
 
 
 def test_a_phone_that_was_not_wanted_is_not_mentioned(tmp_path, w):
     w.add(row("my-app"))
-    talk = Talk(tmp_path)
+    talk = Window(tmp_path)
     go(w, talk)
-    assert "Connect phone" not in talk.shown
+    assert "Connect phone" not in talk.shown and SHOW not in talk.shown
 
 
 # -- the summary -----------------------------------------------------------------

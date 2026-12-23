@@ -194,6 +194,7 @@ def _set_up(s: Setup, settings: dict) -> None:
     except GaveUp:
         s.skipped.append(_NOT_SET_UP)
         raise
+    s.opened_now = True
     if not settings["terminal"]:
         _offer_terminal(s, rows)
     _tell_the_phones_part(s, cli.TAILSCALE)

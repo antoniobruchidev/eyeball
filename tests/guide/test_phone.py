@@ -147,6 +147,16 @@ def test_the_phone_is_let_in_over_tailscale(tmp_path, m):
     assert "There is no Android download of the Eyeball app yet" in after
 
 
+@pytest.mark.parametrize("already", [False, True])
+def test_the_end_hears_whether_this_run_let_other_devices_in(tmp_path, m, already):
+    """A later run asks before it shows the code for the phone."""
+    if already:
+        save(m, Network("tailscale", (NAME,)))
+        password_file().set(PASSWORD)
+    s = go(m, Talk(tmp_path, "y", PASSWORD, PASSWORD, "y", commands=Tailscale()))
+    assert s.opened_now is (not already)
+
+
 def test_exactly_these_settings_are_sent_in_this_order(tmp_path):
     settings = {"network": {"host": "127.0.0.1", "allowed_hosts": [], "tls_cert": None,
                             "tls_key": None},

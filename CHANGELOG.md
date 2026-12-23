@@ -11,6 +11,8 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Added
 
+- `eyeball setup` ends with the code for your phone, right in the terminal, also
+  before you have added a project. It needs version 1.1.0 of the phone app.
 - The repo manager's page offers **Update for the phone chat** for a repo that
   was set up before, which adds the hooks Claude Code needs for it to the repo's
   `.claude/settings.json`. Start Claude there again afterwards.

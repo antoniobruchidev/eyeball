@@ -389,6 +389,8 @@ ANSWERS = {  # by how the question starts
     "Revoke it and create a new one?": "y",
     "Restart them now?": "y",
     "Let it in?": "y",
+    "Press Enter to go on.": "",
+    "Show a code to connect a phone now?": "",
 }
 
 
@@ -432,7 +434,7 @@ class House:
 
         class Speaker(Person):
             def __init__(self, log, stdin, stdout):
-                super().__init__(log, io.StringIO(), io.StringIO(), run=run)
+                super().__init__(log, io.StringIO(), _Tty(), run=run)
 
             def _answer(self, prompt):
                 self._put(prompt)
@@ -552,7 +554,8 @@ POINTS = {
         "Do you want to talk to Claude by voice", "Download and install it",
         *_both("uv tool install", "transcribe setup --service", "transcribe token list",
                "transcribe token add", "PUT /api/settings")],
-    "finish": _both("POST /api/restart", "POST /api/repos/my-app/restart"),
+    "finish": [*_both("POST /api/restart", "POST /api/repos/my-app/restart"),
+               "Press Enter to go on."],
 }
 IN_ORDER = [(step, point) for step, points in POINTS.items() for point in points]
 
@@ -560,7 +563,9 @@ IN_ORDER = [(step, point) for step, points in POINTS.items() for point in points
 def test_every_yes_in_one_run(house):
     assert flow.main(False, None) == 0
     assert house.end == _expected(house)
-    assert "Click Connect phone and scan the code." in house.shown
+    assert "scan this code with its camera" in house.shown and "\u2580" in house.shown
+    assert "eyeball://" not in house.shown
+    assert "eyeball://" not in (config_dir() / "setup.log").read_text()
     assert house.keys.passed == [point for _, point in IN_ORDER]
 
 

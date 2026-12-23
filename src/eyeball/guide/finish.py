@@ -13,9 +13,10 @@ import time
 from pathlib import Path
 
 from .. import adoption, catalogue, cli, hostservers, manager_app
+from ..devices import PAIR_TTL_SECONDS
 from ..repobook import Repo
 from ..runner import DetachedManager, RunnerError, SystemdManager, SystemdRunner
-from . import phone, project, voice
+from . import phone, project, qr, voice
 from .managerapi import ApiError
 from .person import Stop, has_screen, plain
 from .service import ANSWERS_ON, answers, show_the_way_back
@@ -64,12 +65,13 @@ def _finish(s: Setup, unchecked: list[str]) -> list[str]:
     project.look_again(s, listed["repos"])
     restarted_by_hand = _name_what_they_run(s, listed["repos"])
     reached = _look_at_the_phone(s, settings, listed["machine"])
-    silent = _look_at_the_projects_ports(s, settings, listed) if reached else set()
+    if reached:
+        _look_at_the_projects_ports(s, settings, listed)
     _look_at_voice(s, settings, listed["repos"], waiting)
     unchecked.clear()
     _open_the_page(s, listed, reached)
     if reached and not s.upgraded:
-        _tell_how_to_connect_a_phone(s, listed["repos"], silent)
+        _show_the_phones_code(s)
         if settings["voice"] and not settings["network"]["tls_cert"]:
             s.person.say("The microphone works in the phone app. In a phone's browser it needs "
                          f"https as well: {_TLS_DOCS}")
@@ -434,23 +436,20 @@ def _says_nothing_there(what: str, port: int, log: str) -> str:
             f"run: {log}")
 
 
-def _look_at_the_projects_ports(s: Setup, settings: dict, listed: dict) -> set[str]:
-    """Which projects should answer on Tailscale but do not. One with an address
-    of its own may be somewhere else."""
-    silent = set()
+def _look_at_the_projects_ports(s: Setup, settings: dict, listed: dict) -> None:
+    """Says which projects should answer on Tailscale but do not. One with an
+    address of its own may be somewhere else."""
     if settings["network"]["host"] != cli.TAILSCALE:
-        return silent
+        return
     for row in listed["repos"]:
         slug = row["slug"]
         if (row["state"] != "running" or not row["remote"] or row["custom_address"]
                 or row["restart_needed"] or phone.answers_on_tailscale(
                     listed["machine"]["tailscale"], row["port"], row.get("secure", False))):
             continue
-        silent.add(slug)
         log = s.runner.log_command(slug)
         s.person.say(_says_nothing_there(slug, row["port"], log))
         s.skipped.append((f"Reaching {slug} from other devices", f"to see why not, run {log}"))
-    return silent
 
 
 def _look_at_voice(s: Setup, settings: dict, rows: list[dict], waiting: set[str]) -> None:
@@ -533,30 +532,59 @@ def _account() -> str:
         return "you"
 
 
-def _tell_how_to_connect_a_phone(s: Setup, rows: list[dict], silent: set[str]) -> None:
-    """`silent`: those that do not answer other devices, as the person was told."""
-    ready = {row["slug"] for row in rows
-             if row["state"] == "running" and row["remote"] and not row["restart_needed"]}
-    if ready and ready <= silent:
-        s.person.say("A phone can connect once that is put right. Then use Connect phone on the "
-                     "repo manager's page.")
+# -- the phone's code ----------------------------------------------------------------
+
+
+def _show_the_phones_code(s: Setup) -> None:
+    """The code that pairs a phone with this whole computer. The link in it
+    holds the owner token: it is drawn on a terminal and goes nowhere else."""
+    page = "on the repo manager's page, click Connect phone"
+    page += (f": {s.api.page}" if has_screen()
+             else ". There it asks for your terminal password first.")
+    if not s.person.stdout.isatty():
+        s.person.say(f"The code for your phone is shown only on a terminal. To get one, {page}")
         return
-    if ready:
-        password = "" if has_screen() else " There it asks for your terminal password first."
-        s.person.say("To connect a phone, look at the repo manager's page. "
-                     f"Click Connect phone and scan the code.{password}")
+    if not s.opened_now and not s.person.yes("Show a code to connect a phone now?"):
+        s.person.say(f"For a code later, {page}")
         return
-    if not rows:
-        first = "add your first project on the repo manager's page"
-    elif not any(row["state"] == "running" for row in rows):
-        first = "start a project on the repo manager's page"
-    else:
-        s.person.say("A phone cannot connect yet: none of your running projects is open to other "
-                     "devices. Restart one first, or change its address settings, then use "
-                     "Connect phone on the repo manager's page.")
+    try:
+        answer = s.api.call("GET", "/api/phone-link")
+    except ApiError as why:
+        s.person.say(f"No code for your phone could be made: {why.detail}")
+        s.skipped.append(("Connecting your phone",
+                          f"open {s.api.page} and click Connect phone"))
         return
-    s.person.say(f"Before you connect a phone, {first}. The phone app connects to your projects, "
-                 "not to the repo manager. After that, use Connect phone there.")
+    code = qr.draw(answer["link"], _columns(s.person.stdout))
+    if code is None or not _can_write(s.person.stdout, code):
+        why = "This window is too narrow" if code is None else "This terminal is not able"
+        s.person.say(f"{why} to show the code for your phone. To get it, {page}")
+        return
+    s.person.gap()
+    s.person.say("To connect your phone, scan this code with its camera and confirm in the "
+                 f"Eyeball app. You need version {answer['app']} of the app or newer.")
+    s.person.show(code)
+    s.person.say(f"The code works once, for {PAIR_TTL_SECONDS // 60} minutes. Keep it to "
+                 "yourself, also as a picture: it holds your sign-in token for Eyeball. If you "
+                 "cannot see all of it, make the window taller or the text smaller. For a new "
+                 f"code, {page}")
+    s.person.forget_typed()  # or an Enter from during the restarts takes the code away
+    s.person.ask("Press Enter to go on.")
+
+
+def _columns(stream) -> int:
+    try:
+        return os.get_terminal_size(stream.fileno()).columns
+    except (OSError, ValueError):
+        return 80
+
+
+def _can_write(stream, text: str) -> bool:
+    """A terminal set to an old character set has no half blocks."""
+    try:
+        text.encode(getattr(stream, "encoding", None) or "utf-8")
+    except (UnicodeEncodeError, LookupError):
+        return False
+    return True
 
 
 # -- letting a device in -------------------------------------------------------------
