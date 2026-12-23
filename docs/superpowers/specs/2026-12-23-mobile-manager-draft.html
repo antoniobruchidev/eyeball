@@ -1,0 +1,117 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eyeball app: three drafts</title>
+<style>
+:root{--page:#fff;--card:#f3f5f7;--text:#111418;--muted:#5b6470;--line:#d9dde3;--ok:#1f8a4c;--bad:#c0392b;--wait:#9a5b00;--desk:#e6e9ed;--me:#dfeee5;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--page:#0f1215;--card:#1a1f24;--text:#e8ebee;--muted:#9aa3ad;--line:#2c333a;--ok:#2ea164;--bad:#e05545;--wait:#e0a449;--desk:#07090b;--me:#1c3527;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--desk);color:var(--text);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+.desk{display:flex;gap:40px;justify-content:center;align-items:flex-start;padding:24px;flex-wrap:wrap}
+.side{width:320px}.side h1{font-size:20px;margin:0 0 12px}.side p{margin:0 0 12px;color:var(--muted);font-size:15px}
+.pick{display:grid;gap:8px;margin-bottom:18px}
+.pick button{border:1px solid var(--line);border-radius:10px;padding:10px 14px;background:var(--page);min-height:44px;font-weight:600}
+.pick button[aria-pressed=true]{border-color:var(--ok);box-shadow:inset 0 0 0 1px var(--ok)}
+.phone{position:relative;width:390px;height:760px;background:var(--page);border:1px solid var(--line);border-radius:32px;overflow:hidden;display:flex;flex-direction:column}
+.bar{display:flex;align-items:center;gap:4px;min-height:56px;padding:8px 12px 4px 16px;flex:none}
+.bar h2{font-size:20px;margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.icon{width:44px;height:44px;display:grid;place-items:center;flex:none}.icon svg,.tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.switch{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-size:20px;font-weight:700;min-height:44px}
+.body{flex:1;overflow:auto;padding:4px 16px 20px}
+h3{font-size:14px;color:var(--muted);font-weight:600;margin:20px 0 6px}
+.row{display:flex;width:100%;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);min-height:60px}
+.row .t{flex:1;min-width:0}.row b{display:block;font-weight:600}.row small{display:block;color:var(--muted);font-size:14px}
+.n{background:var(--bad);color:#fff;border-radius:11px;min-width:22px;padding:1px 6px;font-size:13px;font-weight:700;text-align:center}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--ok);flex:none}.dot.stopped{background:none;border:2px solid var(--muted)}.dot.failed{background:var(--bad)}.dot.starting{background:var(--wait)}
+.card{background:var(--card);border-radius:14px;padding:14px;margin:10px 0}.card small{color:var(--muted);font-size:14px}.card p{margin:4px 0 12px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}.b{border:1px solid var(--line);border-radius:10px;min-height:44px;padding:8px 16px;font-weight:600;text-align:center;background:var(--page)}
+.b.go{background:var(--ok);border-color:var(--ok);color:#fff}.b.no{background:var(--bad);border-color:var(--bad);color:#fff}.b.wide{flex:1}.b:disabled{opacity:.45;cursor:default}
+.tabs{display:flex;border-top:1px solid var(--line);flex:none;padding-bottom:8px}
+.tabs button{flex:1;display:grid;justify-items:center;gap:2px;padding:8px 0;font-size:12px;color:var(--muted);position:relative;min-height:54px}.tabs button[aria-current=page]{color:var(--text);font-weight:700}
+.tabs .n{position:absolute;top:4px;left:calc(50% + 8px);font-size:11px;min-width:18px;padding:0 5px}
+.msg{max-width:85%;border-radius:14px;padding:10px 14px;margin:8px 0;background:var(--card);overflow-wrap:anywhere}.msg.me{margin-left:auto;background:var(--me)}
+.foot{flex:none;border-top:1px solid var(--line);padding:10px 16px 16px;display:flex;gap:8px;align-items:center}
+input{font:inherit;flex:1;min-width:0;width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:var(--card);color:var(--text)}
+.mic{width:52px;height:52px;border-radius:50%;background:var(--bad);color:#fff}
+pre{background:#0c0f12;color:#d6dde4;border-radius:12px;padding:14px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;min-height:300px;margin:8px 0}
+.shade{position:absolute;inset:0;background:#0008;display:flex;align-items:flex-end}.sheet{background:var(--page);width:100%;border-radius:20px 20px 0 0;padding:20px 16px 24px;max-height:85%;overflow:auto}.sheet h2{font-size:18px;margin:0 0 6px}.sheet p{margin:0 0 14px;color:var(--muted)}.sheet .btns{margin-top:12px}
+.toast{position:absolute;left:16px;right:16px;bottom:84px;background:var(--text);color:var(--page);border-radius:10px;padding:12px 14px}
+.empty{color:var(--muted);padding:28px 0;text-align:center}
+@media(max-width:780px){.desk{padding:0;gap:0;flex-direction:column;flex-wrap:nowrap}.side{width:100%;padding:12px 16px 8px}.side h1,.side .more{display:none}.pick{grid-template-columns:repeat(3,1fr);margin-bottom:8px}.pick button{padding:6px;text-align:center;font-size:14px}.side p{font-size:14px;margin:0}.phone{width:100%;height:calc(100vh - 150px);height:calc(100dvh - 150px);min-height:480px;border-radius:0;border-width:1px 0 0}}
+</style></head><body><div class="desk"><div class="side"><h1>Three drafts of the app</h1><div class="pick" role="group" aria-label="Draft"></div><p id="about"></p>
+<p class="more">All drafts use the same made-up repos. Try to answer Claude in “shop”, pass a check, and start “game”, which is stopped. Any password works.</p><p class="more"><button class="b" data-a="reset">Start over</button></p></div><div class="phone" id="phone"></div></div>
+<script>
+const DRAFTS={A:['A: What needs you','The app opens on one list of everything that waits for you, from every repo. Repos are the second tab. A repo is one plain page, with no tabs of its own.'],
+B:['B: One repo at a time','You are always in one repo, and its name on top switches to another. The tabs belong to that repo.'],
+C:['C: By activity','Tabs for the two things you do most, talking to Claude and checking, each across all repos. The rest is under Repos.']};
+const fresh=()=>({draft:'A',tab:'',stack:[],repo:'shop',sheet:null,toast:'',open:false,
+repos:{shop:{on:'studio',state:'running',claude:'ask',chat:[['me','Add the delivery date to the orders.'],['ai','The code is ready. It needs a new column in the database. May I run the migration?']],room:[['Tester','The basket looks good on my tablet now.']],unread:1},
+website:{on:'studio',state:'running',claude:'busy',chat:[['me','Make the photos load faster.'],['ai','Working on it. I have resized 12 of 30 photos.']],room:[],unread:0},
+notes:{on:'studio',state:'running',claude:'done',chat:[['me','Can the search ignore accents?'],['ai','Done. Searching for “cafe” now finds “café” too. I filed one check for you.']],room:[],unread:0},
+game:{on:'studio',state:'stopped',claude:'',chat:[],room:[],unread:0},
+printer:{on:'laptop',state:'failed',claude:'',chat:[],room:[],unread:0}},
+checks:[{id:41,r:'shop',t:'Pay button stays above the footer',h:['Open the basket with two items.','Scroll to the end.'],e:'The Pay button does not touch the footer.'},{id:42,r:'shop',t:'Delivery date shows on the order',h:['Open any order from today.'],e:'The delivery date is under the address.'},{id:17,r:'notes',t:'Search finds words with accents',h:['Search for cafe.'],e:'The note “café in Rome” is in the results.'}]});
+let S=fresh();
+const P={list:'M4 6h16M4 12h16M4 18h10',repos:'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z',claude:'M5 5h14v10H11l-4 4v-4H5z',check:'M4 12l5 5L20 6',room:'M8 11a3 3 0 100-6 3 3 0 000 6zM2.5 19c.5-3.500 3-5 5.500-5s5 1.500 5.500 5M16 5.500a3 3 0 010 5.500M17 14c2.500.3 4 2 4.500 5',more:'M5 12h.01M12 12h.01M19 12h.01',back:'M15 5l-7 7 7 7',down:'M6 9l6 6 6-6',mic:'M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v4',scan:'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 12h8'};
+const I=n=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+const E=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const R=n=>S.repos[n],of=n=>S.checks.filter(c=>c.r===n),N=n=>n?`<span class="n">${n}</span>`:'';
+const WORD={running:'Running',stopped:'Stopped',failed:'Could not start',starting:'Starting…'};
+const CL={ask:'Claude asks you something',busy:'Claude is working',done:'Claude has finished',idle:'Claude is ready','':'Claude is not running'};
+const last=n=>(R(n).chat.at(-1)||['',''])[1];
+const row=(a,x,b,s,l='',r='')=>`<button class="row" data-a="${a}" data-x="${x}">${l}<span class="t"><b>${E(b)}</b>${s?`<small>${E(s)}</small>`:''}</span>${r}</button>`;
+const dot=n=>`<span class="dot ${R(n).state}"></span>`;
+const waits=n=>of(n).length+(R(n).claude==='ask'?1:0)+R(n).unread;
+const status=n=>{const r=R(n);if(r.state!=='running')return WORD[r.state];const w=[];if(r.claude)w.push(CL[r.claude]);if(of(n).length)w.push(of(n).length+' to check');return w.join(', ')||'Running'};
+const power=n=>{const r=R(n);return r.state==='running'?`<div class="btns"><button class="b wide" data-a="ask" data-x="restart ${n}">Restart</button><button class="b wide" data-a="ask" data-x="stop ${n}">Stop</button></div>`:`<div class="btns"><button class="b go wide" data-a="ask" data-x="start ${n}" ${r.state==='starting'?'disabled':''}>${r.state==='starting'?'Starting…':'Start '+n}</button></div>`};
+const off=n=>`<div class="card"><b>${n} is ${R(n).state==='failed'?'not running: it could not start':R(n).state==='starting'?'starting':'stopped'}</b><p><small>${R(n).state==='failed'?'Its port is used by another program.':'Start it to talk to Claude, check and see its files.'}</small></p>${power(n)}</div>`;
+const askCard=n=>`<div class="card"><small>Claude in ${n} asks</small><p>${E(last(n))}</p><div class="btns"><button class="b go" data-a="say" data-x="${n} Yes">Yes</button><button class="b" data-a="say" data-x="${n} No">No</button><button class="b" data-a="go" data-x="claude ${n}">Open</button></div></div>`;
+const checkRow=(c,w)=>row('go','check '+c.id,c.t,w?c.r:'');
+const byComputer=f=>['studio','laptop'].map(h=>`<h3>${h}</h3>`+Object.keys(S.repos).filter(n=>R(n).on===h).map(f).join('')).join('');
+const repoList=a=>byComputer(n=>row(a,a==='go'?'repo '+n:n,n,status(n),dot(n),N(waits(n))));
+const tools=n=>row('go','terminal '+n,'Terminal','1 open')+row('go','files '+n,'Files','')+row('go','services '+n,'Services','web, database');
+const V={
+foryou(){const q=Object.keys(S.repos),asks=q.filter(n=>R(n).claude==='ask'),done=q.filter(n=>R(n).claude==='done'),room=q.filter(n=>R(n).unread),busy=q.filter(n=>R(n).claude==='busy');
+ const none=!asks.length&&!done.length&&!room.length&&!S.checks.length;
+ return{title:'For you',body:asks.map(askCard).join('')+(S.checks.length?'<h3>To check</h3>'+q.filter(n=>of(n).length).map(n=>row('go','checks '+n,n,of(n).length>1?of(n).length+' checks, first: '+of(n)[0].t:of(n)[0].t,'',N(of(n).length))).join(''):'')+(done.length||room.length?'<h3>New</h3>'+done.map(n=>row('go','claude '+n,n+': Claude has finished',last(n))).join('')+room.map(n=>row('go','room '+n,n+': message from a tester',R(n).room.at(-1)[1])).join(''):'')+(none?'<p class="empty">Nothing waits for you.</p>':'')+(busy.length?'<h3>Going on</h3>'+busy.map(n=>row('go','claude '+n,n+': Claude is working',last(n))).join(''):'')}},
+repos(){return{title:'Repos',right:`<button class="icon" data-a="go" data-x="scan" aria-label="Connect a computer">${I('scan')}</button>`,body:repoList('go')}},
+repo(n){const r=R(n);if(r.state!=='running')return{title:n,body:off(n)};return{title:n,body:row('go','claude '+n,'Claude',r.claude?CL[r.claude]:CL[''],'',N(r.claude==='ask'?1:0))+row('go','checks '+n,'Checks',of(n).length?of(n).length+' to check':'Nothing to check','',N(of(n).length))+row('go','room '+n,'Room',r.unread?r.unread+' new message':'Messages with testers','',N(r.unread))+'<h3>Tools</h3>'+tools(n)+'<h3>This repo</h3>'+power(n)}},
+allclaude(){const q=Object.keys(S.repos).filter(n=>R(n).state==='running'),o={ask:0,done:1,busy:2,idle:3,'':4};q.sort((a,b)=>o[R(a).claude]-o[R(b).claude]);return{title:'Claude',body:q.map(n=>R(n).claude==='ask'?askCard(n):row('go','claude '+n,n,R(n).claude?CL[R(n).claude]+': '+last(n):CL[''])).join('')}},
+allchecks(){return{title:'Checks',body:Object.keys(S.repos).filter(n=>of(n).length).map(n=>`<h3>${n}</h3>`+of(n).map(c=>checkRow(c)).join('')).join('')||'<p class="empty">Nothing to check.</p>'}},
+checks(n){return{title:n+' checks',body:R(n).state!=='running'?off(n):of(n).map(c=>checkRow(c)).join('')||'<p class="empty">Nothing to check.</p>'}},
+check(id){const c=S.checks.find(c=>c.id==id);if(!c)return{title:'Check',body:'<p class="empty">This check is done.</p>'};return{title:c.r,body:`<h2 style="font-size:19px;margin:8px 0">${E(c.t)}</h2><ol style="padding-left:22px">${c.h.map(x=>`<li>${E(x)}</li>`).join('')}</ol><p><b>${E(c.e)}</b></p><p><button class="b" data-a="toast" data-x="Opens the page in the browser">Open the page</button></p><input id="note" aria-label="Note" placeholder="What is wrong? Needed to fail">`,foot:`<button class="b no wide" data-a="fail" data-x="${id}">Fail</button><button class="b go wide" data-a="pass" data-x="${id}">Pass</button>`}},
+claude(n){const r=R(n);if(r.state!=='running')return{title:n,body:off(n)};if(!r.claude)return{title:n+': Claude',body:`<p class="empty">Claude is not running in ${n}.</p><div class="btns"><button class="b go wide" data-a="ask" data-x="claude ${n}">Start Claude</button></div>`};
+ return{title:n+': Claude',end:1,body:r.chat.map(([w,t])=>`<div class="msg ${w==='me'?'me':''}">${E(t)}</div>`).join('')+(r.claude==='ask'?`<div class="btns"><button class="b go" data-a="say" data-x="${n} Yes">Yes</button><button class="b" data-a="say" data-x="${n} No">No</button></div>`:''),foot:`<input id="say" data-n="${n}" aria-label="Message to Claude" placeholder="Write to Claude"><button class="icon mic" data-a="mic" data-x="${n}" aria-label="Speak to Claude">${I('mic')}</button>`}},
+room(n){const r=R(n);if(r.state!=='running')return{title:n,body:off(n)};r.unread=0;return{title:n+': Room',body:r.room.map(([w,t])=>`<div class="msg ${w==='me'?'me':''}"><small style="color:var(--muted)">${w==='me'?'You':w}</small><br>${E(t)}</div>`).join('')||'<p class="empty">No messages yet.</p>',foot:`<input id="post" data-n="${n}" aria-label="Message" placeholder="Write to your testers">`}},
+terminal(n){return{title:n+': Terminal',body:`<pre>~/${n} $ git status\nOn branch main\nnothing to commit\n~/${n} $ </pre>`}},
+files(n){return{title:n+': Files',body:['src','tests','README.md','package.json'].map(f=>row('toast','Opens '+f,f,'')).join('')}},
+services(n){return{title:n+': Services',body:row('toast','Shows its log','web','Running on port 5173','<span class="dot"></span>')+row('toast','Shows its log','database','Running on port 5432','<span class="dot"></span>')}},
+scan(){return{title:'Connect a computer',body:'<div class="card"><b>Scan once for every repo</b><p><small>On the computer, open the repo manager and click Connect phone. All its repos appear here, also the ones you add later.</small></p><button class="b go" data-a="toast" data-x="Opens the camera">Scan the code</button></div>'+row('toast','For testers and computers without the repo manager','Connect to a single repo','With an address and a token')}},
+more(n){return{title:'More',body:(R(n).state==='running'?tools(n):'')+'<h3>This repo</h3>'+(R(n).state==='running'?power(n):off(n))+'<h3>App</h3>'+row('go','scan','Connect a computer','')}}};
+const TABS={A:[['foryou','For you','list'],['repos','Repos','repos']],B:[['claude','Claude','claude'],['checks','Checks','check'],['room','Room','room'],['more','More','more']],C:[['allclaude','Claude','claude'],['allchecks','Checks','check'],['repos','Repos','repos']]};
+const count={foryou:()=>Object.keys(S.repos).filter(n=>of(n).length).length+Object.keys(S.repos).filter(n=>R(n).claude==='ask').length,allclaude:()=>Object.keys(S.repos).filter(n=>R(n).claude==='ask').length,allchecks:()=>S.checks.length,claude:()=>R(S.repo).claude==='ask'?1:0,checks:()=>of(S.repo).length,room:()=>R(S.repo).unread};
+function sheet(){const s=S.sheet;if(!s)return'';let h='';
+ if(s.k==='switch')h='<h2>Switch repo</h2>'+repoList('switch');
+ if(s.k==='lock')h=`<h2>Terminal password</h2><p>Needed once to ${E(s.why)}.</p><input id="pw" type="password" aria-label="Terminal password" autocomplete="off"><div class="btns"><button class="b wide" data-a="close">Cancel</button><button class="b go wide" data-a="unlock">Unlock</button></div>`;
+ if(s.k==='sure')h=`<h2>${s.v==='stop'?'Stop':'Restart'} ${s.n}?</h2><p>Its open terminal ends${R(s.n).claude?', and Claude in it':''}.</p><div class="btns"><button class="b wide" data-a="close">Cancel</button><button class="b no wide" data-a="do" data-x="${s.v} ${s.n}">${s.v==='stop'?'Stop':'Restart'}</button></div>`;
+ return`<div class="shade" data-a="shade"><div class="sheet" role="dialog" aria-modal="true">${h}</div></div>`}
+function draw(){const T=TABS[S.draft];if(!T.some(t=>t[0]===S.tab))S.tab=T[0][0];
+ const top=S.stack.at(-1),[k,x]=top||[S.tab,S.repo],v=V[k](x),sw=S.draft==='B'&&!top;
+ document.querySelector('.pick').innerHTML=Object.entries(DRAFTS).map(([d,t])=>`<button data-a="draft" data-x="${d}" aria-pressed="${d===S.draft}">${t[0]}</button>`).join('');
+ document.getElementById('about').textContent=DRAFTS[S.draft][1];
+ document.getElementById('phone').innerHTML=`<div class="bar">${top?`<button class="icon" style="margin-left:-12px" data-a="back" aria-label="Back">${I('back')}</button>`:''}${sw?`<button class="switch" data-a="switcher" aria-label="${S.repo}, switch repo">${dot(S.repo)}<span>${S.repo}</span><span class="icon" style="width:24px">${I('down')}</span>${N(Object.keys(S.repos).filter(n=>n!==S.repo).reduce((a,n)=>a+waits(n),0))}</button>`:`<h2>${E(v.title)}</h2>`}${v.right||''}</div><div class="body">${v.body}</div>${v.foot?`<div class="foot">${v.foot}</div>`:''}${top?'':`<nav class="tabs" aria-label="App">${T.map(t=>`<button data-a="tab" data-x="${t[0]}" ${t[0]===S.tab?'aria-current="page"':''}>${I(t[2])}${t[1]}${count[t[0]]?N(count[t[0]]()):''}</button>`).join('')}</nav>`}${S.toast?`<div class="toast" role="status">${E(S.toast)}</div>`:''}${sheet()}`;
+ if(v.end){const b=document.querySelector('.body');b.scrollTop=b.scrollHeight}const pw=document.getElementById('pw');if(pw)pw.focus()}
+let tt;const toast=t=>{S.toast=t;clearTimeout(tt);tt=setTimeout(()=>{S.toast='';const e=document.querySelector('.toast');if(e)e.remove()},2600)};
+const locked=(why,f)=>{if(S.open)f();else S.sheet={k:'lock',why,f}};
+function say(n,t){const r=R(n);r.chat.push(['me',t]);r.claude='busy';toast('Sent to Claude in '+n);const now=S;setTimeout(()=>{if(S!==now)return;r.chat.push(['ai',t==='No'?'All right, I leave the database as it is.':'Thank you, going on.']);r.claude='idle';if(!document.activeElement||!document.activeElement.value)draw()},2500)}
+function run(v,n){const r=R(n);if(v==='claude'){r.claude='idle';r.chat.push(['ai','Ready. What shall we do?']);return}
+ r.claude='';if(v==='stop'){r.state='stopped';r.chat=[];toast(n+' is stopped');return}
+ r.state='starting';r.chat=[];const now=S;setTimeout(()=>{if(S!==now)return;r.state='running';toast(n+' is running');draw()},1600)}
+const A={draft(d){S=Object.assign(fresh(),{draft:d})},reset(){S=Object.assign(fresh(),{draft:S.draft})},tab(t){S.tab=t;S.stack=[]},go(x){S.stack.push(x.split(' '))},back(){S.stack.pop()},toast,close(){S.sheet=null},switcher(){S.sheet={k:'switch'}},switch(n){S.repo=n;S.sheet=null;S.stack=[]},
+ say(x){const i=x.indexOf(' ');locked('answer Claude',()=>say(x.slice(0,i),x.slice(i+1)))},mic(n){locked('talk to Claude',()=>say(n,'(your voice message)'))},
+ ask(x){const[v,n]=x.split(' ');locked(v==='claude'?'start Claude':v+' '+n,()=>{if(v==='start'||v==='claude')run(v,n);else S.sheet={k:'sure',v,n}})},do(x){S.sheet=null;run(...x.split(' '))},
+ unlock(){if(!document.getElementById('pw').value)return;const f=S.sheet.f;S.open=true;S.sheet=null;f()},
+ pass(id){S.checks=S.checks.filter(c=>c.id!=id);S.stack.pop();toast('Passed')},fail(id){if(!document.getElementById('note').value.trim()){toast('Write what is wrong first');return}S.checks=S.checks.filter(c=>c.id!=id);S.stack.pop();toast('Failed, Claude will see your note')}};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a;if(a==='shade'){if(e.target===b){S.sheet=null;draw()}return}if(A[a](b.dataset.x)!=='keep')draw()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.sheet){S.sheet=null;draw()}if(e.key!=='Enter')return;const t=e.target;if(t.id==='pw'){A.unlock();draw()}if(t.id==='say'&&t.value.trim()){const n=t.dataset.n,v=t.value.trim();t.value='';locked('talk to Claude',()=>say(n,v));draw()}if(t.id==='post'&&t.value.trim()){R(t.dataset.n).room.push(['me',t.value.trim()]);draw()}});
+draw();
+</script></body></html>
