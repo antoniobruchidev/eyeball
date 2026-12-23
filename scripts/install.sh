@@ -12,7 +12,7 @@
 set +o posix # with POSIXLY_CORRECT set, bash would end without a word where a file cannot be opened
 set -euo pipefail
 
-VERSION="0.2.0"
+VERSION="0.2.1"
 RELEASES="https://github.com/antoniobruchidev/eyeball/releases/download"
 COMMAND="curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash"
 UV_INSTALLER="https://astral.sh/uv/install.sh"

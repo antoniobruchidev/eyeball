@@ -1,6 +1,6 @@
 [project]
 name = "eyeball"
-version = "0.2.0"
+version = "0.2.1"
 description = "Per-repo visual verification tracker for coding agents and their humans"
 requires-python = ">=3.12"
 license = "AGPL-3.0-only"

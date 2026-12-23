@@ -9,6 +9,10 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+Paired with the phone app 1.0.0 (iOS and Android).
+
 ### Fixed
 
 - `eyeball setup` no longer sends you to a download of the Android app that isn't
