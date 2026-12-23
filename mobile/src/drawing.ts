@@ -11,7 +11,8 @@ export interface DrawnChoice { header: Part[]; question: Part[]; more: Block[]; 
 /** `whole` false: something is left out, which is said where it stood. */
 export interface Drawing { ask: Ask; whole: boolean; blocks: Block[]; choices: DrawnChoice[] }
 
-/** The most pieces of one card, marked and not. Each more would only slow the phone down: that many are no honest text. */
+/** The most pieces of one card, marked and not. Each more would only slow the phone down. An
+ * honest file reaches it too: every line end of Windows is two. */
 export const MAX_PIECES = 2000;
 const REST: Part = { text: '[The rest is not shown]', mark: true };
 /** A name that fits its line on every screen and can not be taken for anything else. */

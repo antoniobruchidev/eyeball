@@ -84,7 +84,12 @@ Type under **Write to Claude** and tap **Send**. The first time, the app asks fo
 the [terminal password](mobile-app.md#unlocking-the-terminal).
 
 A message is held back, and stays in the field, while Claude may be asking for
-permission. The Enter after your words would answer "Yes".
+permission. The Enter after your words would answer "Yes". Two cases remain:
+
+- A message sent in the very instant in which a question appears, before Eyeball
+  has heard of it (some hundredths of a second), can reach the question.
+- If somebody has a half-typed line in the terminal at the computer, your message
+  is added to that line and sent with it.
 
 ### Speaking
 
@@ -148,8 +153,9 @@ terminal now**.
 ### When only Deny is possible
 
 Something that the card can't show whole can't be allowed there: more than 64 KB,
-or text with too many hidden characters. You can deny it on the phone, or allow it
-in the terminal.
+or text with too many characters that have to be spelled out because they can't be
+seen, such as a file of over 1000 lines with Windows line ends. You can deny it on
+the phone, or allow it in the terminal.
 
 ### Answering at the computer
 

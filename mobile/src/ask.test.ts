@@ -100,8 +100,10 @@ describe('cardOf: what the card allows', () => {
   it('options that cannot be shown: only Deny', () => {
     expect(cardOf(q({ tool: 'AskUserQuestion', input: {} }), at)).toMatchObject({ allow: false, deny: true, terminal: true });
   });
-  it('more hidden characters than can be marked: only Deny', () => {
-    expect(cardOf(q({ input: { command: 'a\u200b'.repeat(MAX_PIECES) } }), at)).toMatchObject({ allow: false, deny: true, terminal: true, note: 'Too many hidden characters to show here. Deny it, or answer it in the terminal.' });
+  it('more pieces than the card draws: only Deny, and no word of hidden characters, as Windows line ends do it too', () => {
+    expect(cardOf(q({ input: { command: 'a\u200b'.repeat(MAX_PIECES) } }), at)).toMatchObject({ allow: false, deny: true, terminal: true, note: 'Too much to show here, so a part is left out. Deny it, or allow it in the terminal.' });
+    const windows = q({ tool: 'Write', input: { file_path: 'a.txt', content: 'a line\r\n'.repeat(1100) } });
+    expect(cardOf(windows, at)).toMatchObject({ allow: false, deny: true, note: 'Too much to show here, so a part is left out. Deny it, or allow it in the terminal.' });
   });
   it('while an answer is on its way: disabled', () => {
     expect(cardOf(q(), { ...at, given: { kind: 'sending' } })).toMatchObject({ allow: false, deny: false, busy: true });

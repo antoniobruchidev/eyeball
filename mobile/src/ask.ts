@@ -127,7 +127,7 @@ export function cardOf(q: Question, { unlocked, given, readAt, drawing }: { unlo
     : mine?.kind === 'refused' ? mine.text
     : closed ? TERMINAL_ONLY
     : cut ? TOO_LONG
-    : !whole ? 'Too many hidden characters to show here. Deny it, or answer it in the terminal.'
+    : !whole ? 'Too much to show here, so a part is left out. Deny it, or allow it in the terminal.'
     : !ask.allow ? 'This can not be shown here. Answer it in the terminal.'
     : given?.kind === 'unknown' ? 'Your answer may not have arrived: Claude still asks.' : null;
   return { kind: 'open', drawing, allow: still && !cut && shown, deny: still, busy: mine?.kind === 'sending', note, offer: shown && !cut, terminal: closed || cut || !shown };
