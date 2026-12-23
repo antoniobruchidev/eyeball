@@ -4,7 +4,7 @@
     "slug": "eyeball",
     "owner": "antoniobruchidevs-team",
     "scheme": "eyeball",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -17,7 +17,7 @@
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         },
-        "NSLocalNetworkUsageDescription": "Eyeball connects to the eyeball server on your local network to show and review checks."
+        "NSLocalNetworkUsageDescription": "Eyeball connects to your computer on the local network, to show what waits for you there."
       }
     },
     "android": {
