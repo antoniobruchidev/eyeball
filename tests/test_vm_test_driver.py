@@ -123,3 +123,22 @@ def test_ctrl_c_can_come_at_a_question():
     done = shell('trap "echo stopped; exit 130" INT; read -rp "Install it? [y/N] " a',
                  stop=driver.press_ctrl_c(r"Install it\?", 0.5))
     assert done.stopped and done.code == 130 and done.asked == []
+
+
+def crash(reason):
+    return f"Traceback (most recent call last):\n  File ...\n{reason}\n"
+
+
+BROKEN = crash("RuntimeError: scratch: this manager does not start")
+HALF_REPLACED = crash("ModuleNotFoundError: No module named 'eyeball.envfile'")
+WORKS = "Eyeball repo manager on http://127.0.0.1:7307\n"
+
+
+def test_only_the_crashes_of_the_broken_release_are_expected():
+    assert driver.crashes(WORKS) == 0
+    assert driver.crashes(WORKS + BROKEN * 3 + WORKS) == 0
+    # systemd tried it again while uv put the version before back.
+    assert driver.crashes(WORKS + BROKEN * 2 + HALF_REPLACED + WORKS) == 0
+    assert driver.crashes(WORKS + HALF_REPLACED + WORKS) == 1
+    assert driver.crashes(WORKS + HALF_REPLACED + BROKEN + WORKS) == 1
+    assert driver.crashes(WORKS + BROKEN + WORKS + HALF_REPLACED) == 1

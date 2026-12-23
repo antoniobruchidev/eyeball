@@ -266,7 +266,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `build-release.sh` — Builds the files of a release from the checked-out commit: wheel, constraints, checksums and release notes; prints the commands that publish them. <!--hash:0c36211b-->
 - `install.sh` — The one-command installer: checks the computer, gets uv, downloads and verifies the release, installs or upgrades Eyeball, and hands over to eyeball setup. <!--hash:ca377542-->
 - `vm-test.sh` — Tries the installer in throwaway virtual machines: checks the cloud image, builds scratch releases of the commit, fences the machine off from this computer and its network, and keeps the results. <!--hash:0d0e5eb7-->
-- `vm_test_driver.py` — Answers the installer on a terminal as a person would, and checks the machine after each scenario: install, restart, Ctrl-C, upgrade, uninstall, Tailscale only and more. <!--hash:068df738-->
+- `vm_test_driver.py` — Answers the installer on a terminal as a person would, and checks the machine after each scenario: install, restart, Ctrl-C, upgrade, uninstall, Tailscale only and more. <!--hash:5df0ffcb-->
 - `vm_test_server.py` — Runs inside the test machine in the place of GitHub and the site: serves the scratch releases, slowly on request, and passes on and keeps what uv downloads. <!--hash:0e10f2f2-->
 
 ## src/eyeball/
@@ -446,7 +446,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:a7b2700c-->
 - `test_tester_access.py` — Tests tester access control: every API route must be classified as allowed or refused for tester tokens. <!--hash:f666b31e-->
 - `test_transcribe_client.py` — Tests the transcribe client against a fake service: requests, errors, health and token probing, statuses and reasons, and ignoring proxy settings. <!--hash:9974e1ae-->
-- `test_vm_test_driver.py` — Tests the terminal driver of the virtual machine test: questions and answers, Ctrl-C, passwords kept out of the results, printed commands and listeners. <!--hash:8c596b04-->
+- `test_vm_test_driver.py` — Tests the terminal driver of the virtual machine test: questions and answers, Ctrl-C, passwords kept out of the results, printed commands and listeners. <!--hash:4284d31b-->
 - `test_voice.py` — Tests the voice helpers: transcript cleaning and the bracketed paste sent to the terminal. <!--hash:176a3219-->
 - `test_voice_api.py` — Tests the voice API: transcripts pasted into terminal sessions and submitted, and the voice status and reason in the config, using a fake transcribe client. <!--hash:4e88bc29-->
 - `test_voice_setup.py` — Tests the voice-setup flow with injected stand-ins for transcribe and the prompts. <!--hash:89c30554-->

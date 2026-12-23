@@ -445,6 +445,16 @@ def look_at_leftovers(m: Machine, when: str) -> None:
     m.check(f"no temporary folder and no program of the installer is left {when}", not found, found.replace("\n", " | "))
 
 
+def crashes(journal: str) -> int:
+    """Without those of the broken release, if it was tried on this machine: from its first crash until a manager
+    starts well again. systemd tries it every 15 seconds, also just when uv puts the version before back."""
+    found = 0
+    for part in journal.split("Eyeball repo manager on "):
+        before, broken, _ = part.partition("RuntimeError: scratch: this manager does not start")
+        found += before.count("Traceback (most recent") - bool(broken)
+    return found
+
+
 def look_for_secrets(m: Machine, when: str) -> None:
     """In the log of setup and the journal."""
     m.check(f"the log of setup is private {when}", m.root(f"stat -c %a {CONFIG}/setup.log {CONFIG}") == "600\n700",
@@ -458,9 +468,7 @@ def look_for_secrets(m: Machine, when: str) -> None:
     for name, text in (("the log of setup", log), ("the journal", journal)):
         leaked = sum(value in text for value in values) + len(re.findall(r"token=(?!\*)[\w-]{8,}", text))
         m.check(f"no secret is in {name} {when}", not leaked, f"{leaked} found, of {len(values)} looked for")
-    # The manager of the broken release, if it was tried on this machine, crashes at each start.
-    crashes = journal.count("Traceback (most recent") - journal.count("RuntimeError: scratch: this manager does not start")
-    m.check(f"no program of tester crashed {when}", not crashes, f"{crashes} crashes")
+    m.check(f"no program of tester crashed {when}", not crashes(journal), f"{crashes(journal)} crashes")
 
 
 def be_installed(m: Machine) -> dict:
