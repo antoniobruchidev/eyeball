@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from .. import adoption, cli, hostservers, manager
+from ..repobook import Network
 from ..runner import RunnerError, read_service_env, write_service_env
 from .managerapi import ManagerApi
 from .person import GaveUp, Stop
@@ -23,10 +24,14 @@ def run(s: Setup) -> None:
         installed = manager.bring_up()
         _let_projects_find_claude(s)
     except (manager.Refused, RunnerError) as why:
+        if isinstance(why, manager.DidNotStart):
+            _show_the_way_back(s)
         raise Stop(f"The repo manager could not be set up: {why}\n{GO_ON}") from why
     api = ManagerApi(installed.port)
-    if api.wait_for(lambda _: True, _ANSWER_SECONDS) is None:
-        raise _no_answer(s, installed.log)
+    if not _answers(s, api, installed.settings.network):
+        _show_the_way_back(s)
+        raise Stop(
+            f"The repo manager does not answer yet. To see why, run: {installed.log}\n{GO_ON}")
     s.api = api
     address = f"http://127.0.0.1:{installed.port}"
     s.person.say(f"The repo manager answers on {address}")
@@ -39,20 +44,31 @@ def run(s: Setup) -> None:
     _name_their_own_services(s)
 
 
-def _no_answer(s: Setup, log: str) -> Stop:
+def _answers(s: Setup, api: ManagerApi, network: Network) -> bool:
+    if api.wait_for(lambda _: True, _ANSWER_SECONDS) is not None:
+        return True
+    if not cli.needs_tailnet(network.host, bool(network.tls_cert)):
+        return False
+    s.person.say("The repo manager may still be waiting for Tailscale, which its address "
+                 "settings need. That can take 3 minutes.")
+    return api.wait_for(lambda _: True, cli.TAILNET_WAIT) is not None
+
+
+def _show_the_way_back(s: Setup) -> None:
+    """After an upgrade whose manager does not work."""
     if s.upgraded and s.previous:
         s.person.say("To go back to the version you had before, run:")
         s.person.show(f"    {s.previous}")  # an address in it may hold a password
-    return Stop(f"The repo manager does not answer yet. To see why, run: {log}\n{GO_ON}")
 
 
 def _let_projects_find_claude(s: Setup) -> None:
-    """A PATH saved earlier may be from before Claude Code was installed. The
-    rest of it stays: the person may have edited it in Settings."""
+    """A PATH saved earlier may be from before Claude Code was installed. Its
+    folder goes last: other programs in it must not win over the ones that the
+    person may have chosen in Settings."""
     found, saved = shutil.which("claude"), read_service_env().get("PATH")
     if found is None or not saved or shutil.which("claude", path=saved):
         return
-    write_service_env(f"{os.path.dirname(found)}{os.pathsep}{saved}")
+    write_service_env(f"{saved}{os.pathsep}{os.path.dirname(found)}")
     s.person.say("Your projects can now find Claude Code. Those that run already need a "
                  "restart for that.")
 

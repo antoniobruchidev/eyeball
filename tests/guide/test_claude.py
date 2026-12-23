@@ -1,6 +1,7 @@
 """The step that finds or installs Claude Code."""
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -40,20 +41,63 @@ def _installing(signed_in: int = 0, installs: bool = True) -> Commands:
         "curl": download, "bash": install, f"{_own_folder()}/claude auth login": signed_in})
 
 
+def _found(folder: Path, status: object, login: int = 0) -> Commands:
+    """Claude Code in `folder`, with its answer to `auth status`."""
+    claude_ = program(folder / "claude")
+    return Commands({f"{claude_} auth status": status, f"{claude_} auth login": login})
+
+
+SIGNED_IN = (0, '{"loggedIn": true, "email": "me@example.com"}')
+SIGNED_OUT = (1, '{\n  "loggedIn": false,\n  "authMethod": "none"\n}\n')
+
+
 def test_found_is_one_line_and_no_question(tmp_path, empty_path):
-    program(empty_path / "claude")
-    talk = Talk(tmp_path)
+    talk = Talk(tmp_path, commands=_found(empty_path, SIGNED_IN))
     s = setup_with(talk)
     claude.run(s)
     assert talk.shown.count("\n") == 1 and "Claude Code" in talk.shown
-    assert talk.commands.calls == [] and s.skipped == [] and len(s.works) == 1
+    assert talk.commands.calls == [[f"{empty_path}/claude", "auth", "status"]]
+    assert s.skipped == [] and len(s.works) == 1
+    assert "me@example.com" not in talk.logged
     assert os.environ["PATH"] == str(empty_path)
 
 
 def test_found_in_a_folder_that_is_not_on_the_path(tmp_path, empty_path):
-    program(_own_folder() / "claude")
-    claude.run(setup_with(Talk(tmp_path)))
+    claude.run(setup_with(Talk(tmp_path, commands=_found(_own_folder(), SIGNED_IN))))
     assert os.environ["PATH"] == f"{_own_folder()}:{empty_path}"
+
+
+@pytest.mark.parametrize("status", [
+    (1, "error: unknown command 'status'"), (1, ""), (0, "yes"), (1, "[]"), (1, "null"),
+    (1, "{}"), (1, '{"loggedIn": null}'), (1, '{"loggedIn": 0}'),
+    subprocess.TimeoutExpired("claude", 1), OSError(8, "Exec format error")])
+def test_not_knowing_whether_it_is_signed_in_asks_nothing(tmp_path, empty_path, status):
+    talk = Talk(tmp_path, commands=_found(empty_path, status))
+    s = setup_with(talk)
+    claude.run(s)
+    assert talk.shown.count("\n") == 1 and s.skipped == [] and len(s.works) == 1
+
+
+@pytest.mark.parametrize("answer,login,signs_in", [("y", 0, True), ("y", 1, False), ("", 0, False)])
+def test_found_but_signed_out_offers_the_sign_in(tmp_path, empty_path, answer, login, signs_in):
+    talk = Talk(tmp_path, answer, commands=_found(empty_path, SIGNED_OUT, login))
+    s = setup_with(talk)
+    claude.run(s)
+    assert "[y/N]" in talk.shown and len(s.works) == 1
+    asked = [f"{empty_path}/claude", "auth", "login"] in talk.commands.calls
+    assert asked is (answer == "y")
+    assert bool(s.skipped) is not signs_in
+    if s.skipped:
+        [(what, how)] = s.skipped
+        assert "ign" in what and "eyeball setup" in how
+
+
+def test_an_upgrade_does_not_ask_to_sign_in(tmp_path, empty_path):
+    talk = Talk(tmp_path, commands=_found(empty_path, SIGNED_OUT))
+    s = setup_with(talk, upgraded=True)
+    claude.run(s)
+    assert "?" not in talk.shown and len(talk.commands.calls) == 1
+    assert "ign" in s.skipped[0][0]
 
 
 def test_enter_leaves_it_out_and_says_how_to_add_it(tmp_path, empty_path):
@@ -86,13 +130,14 @@ def test_a_failed_sign_in_is_told_and_setup_goes_on(tmp_path):
     claude.run(s)
     assert "did not finish" in talk.shown
     [(what, how)] = s.skipped
-    assert "ign" in what and "claude auth login" in how
+    assert "ign" in what and "eyeball setup" in how
     assert len(s.works) == 1  # it is installed all the same
 
 
-@pytest.mark.parametrize("commands", [
-    _installing(installs=False), Commands({"curl": (6, "no network")})])
-def test_a_failed_install_is_not_called_a_success(tmp_path, commands):
+@pytest.mark.parametrize("downloads", [True, False])
+def test_a_failed_install_is_not_called_a_success(tmp_path, downloads):
+    commands = (_installing(installs=False) if downloads
+                else Commands({"curl": (6, "no network")}))
     s = setup_with(Talk(tmp_path, "y", commands=commands))
     with pytest.raises(GaveUp):
         claude.run(s)

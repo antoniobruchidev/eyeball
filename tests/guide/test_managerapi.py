@@ -5,7 +5,9 @@ import pytest
 from eyeball.access import DASHBOARD_HEADER
 from eyeball.guide.managerapi import ApiError, ManagerApi
 
-from .fakes import FakeManager
+from .fakes import FakeManager, nothing_real  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("nothing_real")
 
 
 @pytest.fixture

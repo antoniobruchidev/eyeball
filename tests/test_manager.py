@@ -849,6 +849,32 @@ def test_bringing_it_up_keeps_a_saved_path(monkeypatch):
     assert runner.read_service_env()["PATH"] == "/one"
 
 
+def test_only_a_manager_that_fails_to_start_did_not_start(monkeypatch, tmp_path):
+    """The caller blames the new version for that, and for nothing else."""
+    run = _systemd(monkeypatch)
+    with _running(port=7399), pytest.raises(manager.Refused) as by_hand:
+        manager.bring_up(run)
+    with (socket.create_server(("127.0.0.1", manager._port())),
+          pytest.raises(manager.Refused) as taken):
+        manager.bring_up(run)
+    release = adoption.claim()
+    try:
+        with pytest.raises(manager.Refused) as moving:
+            manager.bring_up(run)
+    finally:
+        release()
+    for refused in (by_hand, taken, moving):
+        assert not isinstance(refused.value, manager.DidNotStart)
+    exe = tmp_path / "eyeball"
+    exe.write_text("#!/bin/sh\nexit 1\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(runner, "detect", lambda run=None: DetachedRunner())
+    monkeypatch.setattr(manager, "DetachedManager", lambda: DetachedManager(exe=str(exe)))
+    monkeypatch.setattr(manager, "_START_WAIT", 10.0)
+    with pytest.raises(manager.DidNotStart, match="_manager.log"):
+        manager.bring_up()
+
+
 def test_why_it_was_not_brought_up_is_told_and_not_printed(monkeypatch, capsys):
     run = _systemd(monkeypatch)
     with _running(port=7399), pytest.raises(manager.Refused, match="by hand.* 7399"):
@@ -857,7 +883,7 @@ def test_why_it_was_not_brought_up_is_told_and_not_printed(monkeypatch, capsys):
           pytest.raises(manager.Refused, match="in use by another program")):
         manager.bring_up(run)
     run.answers["start"] = (1, "", "no such\nthing")
-    with pytest.raises(manager.Refused, match="no such thing"):
+    with pytest.raises(manager.DidNotStart, match="no such thing"):
         manager.bring_up(run)
     release = adoption.claim()
     try:

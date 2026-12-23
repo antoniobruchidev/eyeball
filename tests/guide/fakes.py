@@ -174,7 +174,9 @@ FORBIDDEN = {"systemctl", "loginctl", "journalctl", "busctl", "tailscale", "sudo
 
 @pytest.fixture
 def nothing_real(monkeypatch):
-    """No real system command. A test file asks for it with `pytestmark`."""
+    """No real system command; a test file asks for it with `pytestmark`. It sees
+    only the first word of a command started in the test's own process: not what
+    a shell or another program runs, nor what a `Terminal` or its program does."""
     real = subprocess.Popen
 
     class Popen(real):

@@ -413,6 +413,18 @@ class Refused(Exception):
     """Why the manager was not installed, for its owner."""
 
 
+class DidNotStart(Refused):
+    """Nothing was in its way, but the installed manager could not be started."""
+
+
+@contextmanager
+def _starting() -> Iterator[None]:
+    try:
+        yield
+    except (RunnerError, OSError) as exc:
+        raise DidNotStart(" ".join(str(exc).splitlines())) from exc
+
+
 @dataclass(frozen=True)
 class Installed:
     """The installed manager. It was started, but may not answer yet."""
@@ -491,16 +503,18 @@ def _bring_up(run, replace_path: bool, say: Callable[[str], None]) -> Installed:
         _check_nothing_in_the_way(pid, port)
         _save_path(repeated and replace_path, say)
         changed = unit.install()
-        command = unit.start(again=changed and pid is not None)
+        with _starting():
+            command = unit.start(again=changed and pid is not None)
         return Installed(port, f"journalctl --user -u {MANAGER_UNIT}", command, True, settings)
     process = DetachedManager()
     pid = process.pid(process.NAME)
     _check_nothing_in_the_way(pid, port)
     _save_path(pid is not None and replace_path, say)
-    process.start(process.NAME)
+    with _starting():
+        process.start(process.NAME)
     _wait_for_manager(_START_WAIT, lambda: process.pid(process.NAME) is not None)
     if process.pid(process.NAME) is None:
-        raise Refused(f"the repo manager did not start; see {process.log_path()}")
+        raise DidNotStart(f"the repo manager did not start; see {process.log_path()}")
     return Installed(port, f"less {process.log_path()}", None, False, settings)
 
 

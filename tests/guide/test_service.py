@@ -1,5 +1,7 @@
 """The step that installs the repo manager."""
 
+import shutil
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +9,7 @@ import pytest
 from eyeball import adoption, cli, hostservers, manager, runner
 from eyeball.guide import service
 from eyeball.guide.person import Stop
+from eyeball.repobook import MachineSettings, Network
 from eyeball.runner import RunnerError
 from manager_fakes import FakeRunner
 
@@ -27,12 +30,14 @@ class Machine:
         self.refusal = None
         self.running = SimpleNamespace(version="2.0", port=port)
         self.units = []
+        self.network = Network()
 
     def bring_up(self):
         self.brought_up += 1
         if self.refusal:
-            raise manager.Refused(self.refusal)
-        return manager.Installed(self.port, LOG, None, True, None)
+            raise self.refusal
+        return manager.Installed(
+            self.port, LOG, None, True, MachineSettings(network=self.network))
 
     def find_units(self, run):
         if isinstance(self.units, Exception):
@@ -66,11 +71,11 @@ def test_the_manager_is_installed_and_answers(tmp_path, machine):
 
 
 def test_a_refusal_stops_with_its_reason_and_how_to_go_on(tmp_path, machine):
-    machine.refusal = "port 7307 is in use by another program"
+    machine.refusal = manager.Refused("port 7307 is in use by another program")
     s = setup_with(Talk(tmp_path))
     with pytest.raises(Stop) as stop:
         service.run(s)
-    assert machine.refusal in str(stop.value) and "eyeball setup" in str(stop.value)
+    assert str(machine.refusal) in str(stop.value) and "eyeball setup" in str(stop.value)
     assert s.api is None and s.works == []
 
 
@@ -91,6 +96,35 @@ def test_an_upgrade_that_does_not_answer_names_the_way_back(tmp_path, machine):
         service.run(setup_with(talk, upgraded=True, previous="the way back"))
     assert "the way back" in talk.shown
     assert "the way back" not in talk.logged  # it may hold an address with a password
+
+
+@pytest.mark.parametrize("refusal,upgraded,shows", [
+    (manager.DidNotStart("the repo manager did not start"), True, True),
+    (manager.DidNotStart("the repo manager did not start"), False, False),
+    (manager.Refused("port 7307 is in use by another program"), True, False),
+])
+def test_the_way_back_is_for_a_new_version_that_did_not_start(
+        tmp_path, machine, refusal, upgraded, shows):
+    machine.refusal = refusal
+    talk = Talk(tmp_path)
+    with pytest.raises(Stop, match=str(refusal)):
+        service.run(setup_with(talk, upgraded=upgraded, previous="the way back"))
+    assert ("the way back" in talk.shown) is shows and "the way back" not in talk.logged
+
+
+@pytest.mark.parametrize("network", [Network("100.64.0.7"), Network("0.0.0.0", (), "/c", "/k")])
+def test_a_manager_that_waits_for_tailscale_gets_the_time(
+        tmp_path, machine, monkeypatch, network):
+    machine.network = network
+    monkeypatch.setattr(cli, "TAILNET_WAIT", 10.0)
+    ready = time.monotonic() + 0.6  # after the usual wait
+    machine.fake.answers["GET /api/repos"] = lambda _: (
+        (200, {"repos": []}) if time.monotonic() > ready else (503, {}))
+    talk = Talk(tmp_path)
+    s = setup_with(talk, upgraded=True, previous="the way back")
+    service.run(s)
+    assert s.api is not None and "Tailscale" in talk.shown and "3 minutes" in talk.shown
+    assert "the way back" not in talk.shown
 
 
 @pytest.mark.parametrize("version,upgraded,restart", [
@@ -188,7 +222,18 @@ def test_claude_is_added_to_a_path_saved_before_it(tmp_path, machine, monkeypatc
     runner.write_service_env("/edited/in/settings")
     for _ in range(2):  # once is enough
         service.run(setup_with(Talk(tmp_path)))
-        assert runner.read_service_env()["PATH"] == f"{tmp_path}/new:/edited/in/settings"
+        assert runner.read_service_env()["PATH"] == f"/edited/in/settings:{tmp_path}/new"
+
+
+def test_programs_beside_claude_do_not_win_over_the_saved_ones(tmp_path, machine, monkeypatch):
+    for folder, name in (("new", "claude"), ("new", "node"), ("chosen", "node")):
+        program(tmp_path / folder / name)
+    monkeypatch.setenv("PATH", f"{tmp_path}/new")
+    runner.write_service_env(f"{tmp_path}/chosen")
+    service.run(setup_with(Talk(tmp_path)))
+    saved = runner.read_service_env()["PATH"]
+    assert shutil.which("node", path=saved) == f"{tmp_path}/chosen/node"
+    assert shutil.which("claude", path=saved) == f"{tmp_path}/new/claude"
 
 
 def test_a_saved_path_is_left_alone_without_claude(tmp_path, machine, monkeypatch):

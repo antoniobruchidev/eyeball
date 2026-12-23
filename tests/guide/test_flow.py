@@ -12,6 +12,7 @@ import pytest
 from eyeball import adoption, cli, hostservers, manager, runner
 from eyeball.guide import flow
 from eyeball.guide.person import GaveUp, Stop
+from eyeball.repobook import MachineSettings
 from eyeball.runner import DetachedManager, RunnerError
 from eyeball.termlock import config_dir
 from manager_fakes import FakeRunner, free_port
@@ -107,13 +108,14 @@ def test_it_refuses_before_any_change(talk, monkeypatch, capsys, stdin, uid, say
 
 
 def test_claude_is_on_the_path_before_the_manager_saves_it(talk, monkeypatch, tmp_path):
-    program(Path.home() / ".local" / "bin" / "claude")
+    found = program(Path.home() / ".local" / "bin" / "claude")
+    talk.commands.answers[f"{found} auth status"] = (0, '{"loggedIn": true}')
     monkeypatch.setenv("PATH", str(tmp_path))
     paths = []
     with FakeManager({"GET /api/repos": (200, {"repos": []})}) as fake:
         def bring_up():
             paths.append(os.environ["PATH"])
-            return manager.Installed(fake.port, "log", None, True, None)
+            return manager.Installed(fake.port, "log", None, True, MachineSettings())
 
         monkeypatch.setattr(manager, "bring_up", bring_up)
         monkeypatch.setattr(adoption, "find_units", lambda run: [])
@@ -136,10 +138,16 @@ def fresh_computer(tmp_path, monkeypatch):
     """No Claude Code, and no systemctl on the PATH, as where there is no
     systemd; curl brings an installer that works."""
     home, bin_ = Path.home(), tmp_path / "bin"
-    installer = (
-        'mkdir -p "$HOME/.local/bin"; '
-        'printf \'#!/bin/sh\\necho "signing in: $*"\\n\' > "$HOME/.local/bin/claude"; '
-        'chmod +x "$HOME/.local/bin/claude"')
+    installer = """mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/claude" <<'CLAUDE'
+#!/bin/sh
+case "$*" in
+"auth login") echo "signing in"; : > "$HOME/signed-in" ;;
+"auth status") test -e "$HOME/signed-in" && echo '{"loggedIn": true}' && exit
+               echo '{"loggedIn": false}'; exit 1 ;;
+esac
+CLAUDE
+chmod +x "$HOME/.local/bin/claude\""""
     program(bin_ / "curl", f"while [ \"$1\" != -o ]; do shift; done\ncat > \"$2\" <<'END'\n"
                            f"{installer}\nEND")
     for name in ("sh", "bash", "cat", "mkdir", "chmod"):
@@ -165,7 +173,7 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
         terminal.wait_for("https://claude.ai/install.sh")
         terminal.wait_for("[y/N] ")
         terminal.type("y\n")
-        terminal.wait_for("signing in: auth login")
+        terminal.wait_for("signing in")
         shown = terminal.wait_for("eyeball manager install", 60)
         assert _ended(terminal) == 0
     port = manager._port()

@@ -19,6 +19,8 @@ def _isolated_home(tmp_path_factory, monkeypatch):
     tests that need it most: pytest skips the fixtures of a conftest.py in a
     subfolder when that folder's files are given in between others."""
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    for name in ("XDG_STATE_HOME", "XDG_DATA_HOME"):  # these would lead back to it
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

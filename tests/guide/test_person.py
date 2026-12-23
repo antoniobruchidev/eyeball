@@ -10,7 +10,9 @@ import pytest
 
 from eyeball.guide.person import GaveUp, Person, Result, Stop, find_program
 
-from .fakes import Commands, Talk, Terminal
+from .fakes import Commands, Talk, Terminal, nothing_real  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("nothing_real")
 
 LINGER = ["loginctl", "enable-linger"]
 URL = "https://example.com/install.sh"
