@@ -54,7 +54,7 @@ date.
 ### Start serve
 
 ```bash
-eyeball serve --host 0.0.0.0 --terminal --voice \
+eyeball serve --host tailscale --terminal --voice \
   --allowed-host <machine>.<tailnet>.ts.net \
   --tls-cert <machine>.<tailnet>.ts.net.crt \
   --tls-key <machine>.<tailnet>.ts.net.key
@@ -82,14 +82,16 @@ manager's Settings give no certificate and other devices can reach the repo.
 
 ### Listeners
 
-- https on the machine's Tailscale address. With `--host 0.0.0.0` the
-  address is looked up for you; pass `--host <ip>` to name one yourself.
+- https on the machine's Tailscale address. With `--host tailscale` it is
+  added when Tailscale connects, and follows a changed address. With
+  `--host 0.0.0.0` it is looked up once, at the start. Pass `--host <ip>` to
+  name an address yourself.
 - plain http on `127.0.0.1` only.
 
 Both apply to the dashboard and the previews. Nothing binds `0.0.0.0`, so
 nothing is reachable on the LAN without Tailscale. The loopback listener is
 why the screener, `ensure_service` and the owned window keep working here,
-where a bare specific `--host` would break them (see
+where a specific address as `--host` without https would break them (see
 [Why not a specific address](remote-access.md#why-not-a-specific-address)).
 
 ### Ports don't move
@@ -100,8 +102,12 @@ port numbers over https in the ACL that you allowed over http.
 
 ### At startup
 
+With `--host tailscale`, or **Tailscale only** in the manager, nothing waits:
+Eyeball answers on this computer at once, and https starts when Tailscale is
+connected.
+
 With `0.0.0.0` or a Tailscale address as the host, https needs the machine's
-Tailscale address. `eyeball serve` by hand fails at once if there is none. The
+Tailscale address at the start. `eyeball serve` by hand fails at once if there is none. The
 manager and its repos wait for it, for up to three minutes, and answer nobody
 meanwhile, this computer included. See
 [Waiting for Tailscale](manager.md#waiting-for-tailscale). With another

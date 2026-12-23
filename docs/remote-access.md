@@ -1,13 +1,14 @@
 # Remote access
 
 `eyeball serve` binds `127.0.0.1` by default. Loopback is trusted and none
-of this page applies. Binding `--host 0.0.0.0` turns on a login token,
-because a dashboard that can clear your queue is now reachable from more
-than the machine it runs on. Back to the [README](../README.md).
+of this page applies. Any other `--host` turns on a login token, because a
+dashboard that can clear your queue is now reachable from more than the
+machine it runs on. Back to the [README](../README.md).
 
 One token and one approval per device cover every repo on the machine. With
 [the repo manager](manager.md#from-other-devices) you turn this on once, in
-its Settings, for all of them; everything below holds there too.
+its Settings, for all of them; everything below holds there too. `eyeball setup`
+[asks about it](installing.md#your-phone-and-other-computers) and does the rest.
 
 ## Contents
 
@@ -38,21 +39,39 @@ its Settings, for all of them; everything below holds there too.
 
 ### The supported setup
 
-Bind `--host 0.0.0.0` behind a private, encrypted path: Tailscale,
-WireGuard or any TLS tunnel. The tunnel provides the encryption, and
-eyeball's token is the lock on the door at the end of it. Reach the
-dashboard over the tunnel at whatever address it gives you (a Tailscale
-box's `100.x.x.x` address, say). The token guards every client that isn't
-loopback, tunnel or not.
+Use [Tailscale](https://tailscale.com/), a private and encrypted network
+between your own devices:
 
-Let your firewall or tailnet ACLs limit who can reach it, not a narrower
-bind address.
+```bash
+eyeball serve --host tailscale
+```
+
+Eyeball then listens on this machine and on its Tailscale address, and nowhere
+else: not on the Wi-Fi, and not on the internet. It answers on this machine at
+once. The Tailscale side is added when Tailscale connects, however late, and
+follows if the address changes. In the repo manager's Settings this is
+**Tailscale only**.
+
+With another private, encrypted path, such as WireGuard or a TLS tunnel, or on a
+Mac, use `--host 0.0.0.0`. **That listens on every network this machine is on**,
+so anyone on the same Wi-Fi sees the login page. Eyeball itself encrypts nothing
+there, so let your firewall limit who can reach it. With a [certificate](tls.md)
+it is different: `--host 0.0.0.0` then listens on Tailscale only.
+
+Either way the token guards every client that isn't loopback. It is the lock on
+the door; the encryption comes from the network.
+
+`--host tailscale` works on Linux only for now, and needs Tailscale's network
+interface to have its usual name, `tailscale0`.
 
 ### Why not a specific address
 
-Binding one non-loopback IP, such as `--host 100.x.x.x`, is not supported
-in plain HTTP mode. It unbinds `127.0.0.1` entirely, and three local
-features need something listening there:
+Binding one non-loopback IP, such as `--host 100.64.0.7`, is not supported in
+plain HTTP mode. **Use `--host tailscale` instead**: it listens on that same
+address and keeps `127.0.0.1` too, and it still works when the address changes.
+
+A specific address unbinds `127.0.0.1` entirely, and three local features need
+something listening there:
 
 - the [screener's](screener.md) browser, which loads preview URLs over
   loopback
@@ -62,9 +81,8 @@ features need something listening there:
   to `--host` directly and would otherwise land on the login page after
   every restart
 
-`--host 0.0.0.0` keeps the loopback listener next to the public one, so all
-three keep working. The supported way to get a specific bind is
-[TLS mode](tls.md), which keeps its own plain HTTP listener on loopback.
+`--host 0.0.0.0` keeps the loopback listener too. With [TLS](tls.md) a specific
+address is fine, because that mode has its own plain HTTP listener on loopback.
 
 ## The login token
 
@@ -77,15 +95,18 @@ byte, reused across restarts). In a terminal it also prints a login URL next to
 the dashboard and preview URLs:
 
 ```
-Eyeball dashboard on http://0.0.0.0:7317
-Previews served on   http://0.0.0.0:7318
-remote login:        http://0.0.0.0:7317/login?token=…
+Eyeball dashboard on http://100.64.0.7:7317
+Previews served on   http://100.64.0.7:7318
+remote login:        http://100.64.0.7:7317/login?token=…
 ```
 
-`0.0.0.0` means "every interface on this machine", not an address anything
-can dial. Use the tailnet or tunnel address instead. When the machine is on
-Tailscale, `serve` prints its `100.x.y.z` address in place of `0.0.0.0` for
-you, and with [`--allowed-host`](#adding-a-name) it prints that name.
+This is the machine's Tailscale address, or the name you gave with
+[`--allowed-host`](#adding-a-name). While Tailscale is off, `--host tailscale`
+prints `127.0.0.1` and says that other devices can't reach it yet.
+
+With `--host 0.0.0.0` on a machine without Tailscale you see `0.0.0.0`. That
+means "every interface on this machine", not an address anything can dial. Use
+the machine's own address instead.
 
 When the output goes anywhere else, such as the journal of a service, your
 login link is left out: a log would keep the token of all your repos for
@@ -171,7 +192,7 @@ your tracked source through the [Files](files.md) routes, and, with
 `--terminal`, run commands.
 
 By default only loopback names, the host you bound to and IP literals are
-accepted. So reach a remote dashboard by IP (`http://100.x.y.z:7317`), not
+accepted. So reach a remote dashboard by IP (`http://100.64.0.7:7317`), not
 by a MagicDNS, tunnel or other DNS name, unless you add it. A name not on
 the list gets `421 Misdirected Request`.
 
@@ -180,7 +201,7 @@ the list gets `421 Misdirected Request`.
 `--allowed-host` (repeatable) adds exact names to the list:
 
 ```bash
-eyeball serve --host 0.0.0.0 --allowed-host yourbox.tailnet.ts.net
+eyeball serve --host tailscale --allowed-host my-box.example.ts.net
 ```
 
 This is no weaker than the IP-only default: rebinding needs a domain the
@@ -188,17 +209,17 @@ attacker controls, and that is never the name you typed on your own
 command line. Matching is exact only, with no wildcards and no `*.ts.net`.
 An empty or wildcard-looking value makes `serve` refuse to start.
 
-The first name also replaces a wildcard bind in the printed URLs, which
-saves rewriting them by hand on a phone:
+The first name is also the one in the printed URLs, which saves rewriting them
+by hand on a phone:
 
 ```
-Eyeball dashboard on http://yourbox.tailnet.ts.net:7317
-Previews served on   http://yourbox.tailnet.ts.net:7318
-remote login:        http://yourbox.tailnet.ts.net:7317/login?token=…
+Eyeball dashboard on http://my-box.example.ts.net:7317
+Previews served on   http://my-box.example.ts.net:7318
+remote login:        http://my-box.example.ts.net:7317/login?token=…
 ```
 
-A specific `--host` is an address you chose and can dial, so it is printed
-as you typed it.
+A specific IP address as `--host` is one you chose and can dial, so without
+https it is printed as you typed it.
 
 ## Approving devices
 

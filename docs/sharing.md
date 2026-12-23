@@ -32,8 +32,11 @@ one repo. Both need a non-loopback `--host` (see
 ### Turning it on
 
 ```bash
-eyeball serve --host 0.0.0.0 --tester
+eyeball serve --host tailscale --tester
 ```
+
+The tester's device has to be on your Tailscale network too. For another private
+network, use [`--host 0.0.0.0`](remote-access.md#the-supported-setup).
 
 `serve` also prints a **tester login** line. The token lives in
 `.eyeball/tester_token` (mode 0600). Delete the file and restart `serve` to
@@ -115,7 +118,7 @@ them.
 ### Turning it on
 
 ```bash
-eyeball serve --host 0.0.0.0 --probe
+eyeball serve --host tailscale --probe
 ```
 
 `serve` also prints a **probe login** line. The token lives in

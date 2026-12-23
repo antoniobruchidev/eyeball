@@ -42,6 +42,9 @@ repos keep running. `eyeball serve` by hand still works without it.
 
 ### Install and open
 
+If you used [the install command](installing.md) or `eyeball setup`, the manager
+is there already. This installs only the manager:
+
 ```bash
 eyeball manager install
 ```
@@ -71,7 +74,11 @@ its page keep running after that. Stop it before you run
 
 ### After an upgrade
 
-After you [upgrade Eyeball](../README.md#upgrade), restart the manager:
+[The install command](installing.md#upgrade) restarts the manager by itself, and
+asks before it restarts your repos.
+
+After an upgrade [from source](../README.md#from-source), or after you went back
+to an older version, restart the manager yourself:
 
 ```bash
 systemctl --user restart eyeball-manager
@@ -88,7 +95,8 @@ copy with the same version number, there is no such button: use **Stop** and
 eyeball manager uninstall
 ```
 
-This stops the manager and removes its service, and nothing else. Running
+This stops the manager and removes its service, and nothing else. To remove all
+of Eyeball, use [`eyeball uninstall`](installing.md#uninstall) instead. Running
 repos keep running, and those set to start at boot still do. The list of
 repos, all settings, the sign-in and every `.eyeball/` folder stay, so a
 later `install` finds everything as it was. To stop the repos as well, do
@@ -136,9 +144,12 @@ at that moment.
 This also applies to a repo that is already set up: if its ports are taken
 when you add it, it gets another pair, and the page shows the old and the new
 ports. Connect your phones to that repo again, and update firewall rules and
-bookmarks that name the old ones. A repo whose own server is running keeps its
-ports, and so does a service you
-[move here](#moving-services-you-set-up-yourself).
+bookmarks that name the old ones. A repo keeps its ports if its own server is
+running on them, unless another repo in the list has the same ones. If you ran
+`eyeball serve` by hand and it had moved to a
+[spare pair](serving.md#when-a-port-is-busy), that pair doesn't count: only the
+ports in `.eyeball/config.json` do. A service you
+[move here](#moving-services-you-set-up-yourself) keeps its ports.
 
 Starting a repo never changes its ports. If one is busy, the start fails and
 the row says which. This can happen with a server you still run in another way.
@@ -218,6 +229,10 @@ for the manager. Restarting the manager doesn't touch the repos.
 
 ### Turn it on
 
+`eyeball setup` does this for you, and
+[sets up Tailscale](installing.md#your-phone-and-other-computers) if you don't
+have it. To do it by hand:
+
 1. On the machine, set the [terminal password](terminal.md#setting-the-password):
    ```bash
    eyeball terminal-password
@@ -270,10 +285,14 @@ is ever asked.
 
 ### Waiting for Tailscale
 
+With **Tailscale only**, nothing waits. The manager and the repos answer on this
+computer at once, and on Tailscale as soon as it is connected, with or without
+https.
+
 With https and **Every network this computer is on**, or with a Tailscale
-address typed under **One address**, the manager and the repos wait at startup
-until this machine has its Tailscale address, for up to three minutes. **Until then they don't answer on
-this computer either.**
+address typed under **One address**, they wait at startup until this machine has
+its Tailscale address, for up to three minutes. **Until then they don't answer
+on this computer either.**
 
 If the address doesn't come:
 
@@ -404,5 +423,6 @@ the background, and the repos you start from its page run the same way.
   `_manager.log`, and one file per repo.
 
 macOS takes the same path, but the manager has not been tried on a real Mac
-yet. The [limits of the terminal](terminal.md#what-is-not-cleaned-up) apply
+yet. **Tailscale only** doesn't work there: Eyeball can't find a Mac's Tailscale
+address yet, so other devices need another choice under **Reachable from**. The [limits of the terminal](terminal.md#what-is-not-cleaned-up) apply
 there too.

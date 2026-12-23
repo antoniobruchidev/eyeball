@@ -20,6 +20,9 @@ claim. Back to the [README](../README.md).
 - [The repo manager](#the-repo-manager)
   - [What reaches it can run commands](#what-reaches-it-can-run-commands)
   - [One token for every repo](#one-token-for-every-repo)
+- [Installing](#installing)
+  - [What you trust when you install](#what-you-trust-when-you-install)
+  - [Where Eyeball listens](#where-eyeball-listens)
 - [The screener](#the-screener)
   - [The screener tops out at screened](#the-screener-tops-out-at-screened)
   - [Its browser can reach the dashboard](#its-browser-can-reach-the-dashboard)
@@ -150,6 +153,30 @@ it](remote-access.md#rotating-the-token).
 An approval counts for every repo too, and so does taking it back. Changes to
 your devices reach the other servers at once for new requests, and within
 about two seconds for connections that are open.
+
+## Installing
+
+### What you trust when you install
+
+[The install command](installing.md) runs a script from antoniobruchi.dev, which
+downloads a release from GitHub. The checksums published next to the release
+catch a damaged download. They don't help against somebody who controls the
+GitHub account or the website, because those could change the checksums or the
+script too. See
+[What the checksums protect against](installing.md#what-the-checksums-protect-against).
+
+The script runs as your user and refuses to run as root. Setup shows each `sudo`
+command and waits for a yes.
+
+### Where Eyeball listens
+
+After an install, Eyeball answers on the computer itself. If you say yes to
+using it from other devices, it also answers on your Tailscale network, and
+setup turns that on only once there is a terminal password. Setup never opens
+Eyeball to the Wi-Fi or the internet, but it keeps address settings that you
+saved before. You can open it more widely yourself, with
+[**Every network this computer is on**](manager.md#for-the-machine) or
+`--host 0.0.0.0`.
 
 ## The screener
 

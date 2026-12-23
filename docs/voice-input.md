@@ -52,9 +52,19 @@ plain http the button is disabled, with a tooltip saying HTTPS is needed.
 Eyeball does not transcribe anything itself. It sends each clip to
 [transcribe](https://github.com/antoniobruchidev/transcribe#readme), a small
 speech service that runs on this machine and can be shared by every repo.
-Install and set it up by following its README, then connect eyeball to it:
 
 ### Setting it up
+
+```bash
+eyeball setup
+```
+
+Say yes when it asks about voice. It installs transcribe if you don't have it,
+connects Eyeball to it, and turns voice on for your repos. See
+[what it asks](installing.md#voice).
+
+If you installed transcribe yourself, by following its README, you can also just
+connect the two:
 
 ```bash
 eyeball voice-setup
@@ -62,8 +72,9 @@ eyeball voice-setup
 
 This checks that transcribe is installed and set up, asks it for a token for
 eyeball, and saves the address and token for you. It never overwrites a token
-that still works, and it asks before replacing one. Then restart your repos,
-on [the repo manager's page](manager.md) or each `eyeball serve`. Once
+that still works, and it asks before replacing one. Then turn on **Voice** for
+your repos if it is off, in the [manager's Settings](manager.md#for-the-machine)
+or with `--voice`, and restart them, on [the repo manager's page](manager.md) or each `eyeball serve`. Once
 transcribe is up you don't need to restart eyeball again: the dashboard turns
 the microphone back on the next time you switch back to its window or reload
 it, and the phone the next time you open a server's shells screen.

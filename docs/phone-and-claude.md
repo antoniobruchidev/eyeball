@@ -68,7 +68,8 @@ set up before this feature needs `eyeball init` run again.
 The hook posts the reply to the eyeball terminal session Claude is running
 in, and does nothing for Claude outside an eyeball terminal. It posts to
 `127.0.0.1`, so a non-TLS bind to a specific address (for example
-`--host ::1`) leaves replies silent. Use `0.0.0.0` or [TLS](tls.md).
+`--host ::1`) leaves replies silent. Use `--host tailscale`, `0.0.0.0` or
+[TLS](tls.md).
 
 Replies need an app build that includes the native modules `expo-speech`
 and `expo-clipboard`; an over-the-air update can't deliver them.

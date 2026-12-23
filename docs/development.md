@@ -11,6 +11,9 @@ How to work on eyeball itself. Back to the [README](../README.md).
   - [Backend](#backend)
   - [Dashboard](#dashboard)
   - [Mobile app](#mobile-app)
+- [Making a release](#making-a-release)
+  - [Before the build](#before-the-build)
+  - [Build and publish](#build-and-publish)
 - [Repository layout](#repository-layout)
   - [Top-level directories](#top-level-directories)
   - [Design history](#design-history)
@@ -28,7 +31,8 @@ uv sync
 ### Running the working tree
 
 `uv run eyeball …` runs the code in your clone instead of the installed
-tool. To update the installed tool, see [Upgrade](../README.md#upgrade).
+tool. To install your clone as the tool, see
+[From source](../README.md#from-source).
 
 ## Tests and builds
 
@@ -59,6 +63,35 @@ cd mobile && npm run typecheck
 Builds and over-the-air updates are covered in
 [Building and updating](mobile-app.md#building-and-updating).
 
+## Making a release
+
+### Before the build
+
+1. Put the new version in `pyproject.toml` and in the `VERSION=` line of
+   `scripts/install.sh`. Run `uv lock`, and in `web/`
+   `npm version --no-git-tag-version X.Y.Z`. That brings both lock files and
+   `web/package.json` along.
+2. In `CHANGELOG.md`, move what is new from `[Unreleased]` to a section for the
+   version, with the date. This becomes the release notes.
+3. Commit. The build refuses a checkout with changes or with files that git
+   doesn't know.
+
+### Build and publish
+
+```bash
+scripts/build-release.sh X.Y.Z
+```
+
+It builds the commit that is checked out and leaves four files in
+`dist-release/`: the wheel with the web page in it, the versions of the
+libraries, the checksums of both, and the release notes. It publishes nothing.
+At the end it prints one command that tags the commit, pushes the tag and makes
+the GitHub release. Run that when you have tried the files.
+
+People get the new version once antoniobruchi.dev serves the `scripts/install.sh`
+of that tag, because the script carries the version it installs. So publish the
+release first.
+
 ## Repository layout
 
 ### Top-level directories
@@ -70,6 +103,7 @@ Builds and over-the-air updates are covered in
 | `web/` | Dashboard source |
 | `mobile/` | Expo app |
 | `tests/` | Backend tests |
+| `scripts/` | The install script, and the one that builds a release |
 | `docs/` | These guides |
 | `docs/superpowers/` | Design specs and implementation plans |
 

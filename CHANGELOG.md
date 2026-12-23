@@ -14,6 +14,15 @@ own store version numbers; each release says which app versions it pairs with.
 - Eyeball is open source: the server and dashboard under the AGPL 3.0, the
   phone app source-available under PolyForm Noncommercial.
 - The dashboard header shows a "Built on Eyeball by Antonio Bruchi" link.
+- Install or upgrade Eyeball with one command from antoniobruchi.dev. You no
+  longer need Node or a copy of the source. Linux only for now:
+  `curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash`
+- `eyeball setup`, which that command starts, walks you through Claude Code, the
+  repo manager, your first project, your phone over Tailscale, and talking to
+  Claude by voice. Run it again to add what you skipped or to finish what was
+  interrupted.
+- `eyeball uninstall` removes Eyeball from the computer and from the projects in
+  the manager. Your checks and history stay unless you type `delete`.
 - `eyeball manager`: one page to add your repos, set them up, start and stop
   them, run them at boot and open each in a new tab. Repo dashboards link back
   to it with "All repos", and `eyeball manager install` keeps it running.
@@ -22,21 +31,10 @@ own store version numbers; each release says which app versions it pairs with.
   or another computer to every repo at once.
 - The manager can take over Eyeball services you set up by hand, keeping their
   ports and settings, and puts the old one back if the new one doesn't start.
-- One command installs Eyeball on Linux, without git, Node or a Python of the
-  right version: `curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash`.
-  It then starts `eyeball setup`. The same command upgrades Eyeball later, or goes
-  on with an install that was interrupted.
-- `eyeball setup` walks you through installing Claude Code and the repo
-  manager, starts your first project, lets your phone and other computers in over
-  Tailscale, and sets up talking to Claude by voice. At the end it opens the
-  manager's page and says what works. Run it again to add what you skipped, or
-  to finish a setup or an upgrade that was interrupted.
-- `eyeball uninstall` removes Eyeball from the computer and from the projects in
-  the manager. Your checks and history stay unless you type `delete`.
-- `eyeball serve --host tailscale` listens on Tailscale and on the computer
-  itself, and on nothing else. It works on the computer while Tailscale is off.
-- In the manager's Settings you can let other devices in over Tailscale only,
-  which is now the first choice. Settings you saved stay as they are.
+- You can open Eyeball to your other devices over Tailscale only, not to the
+  Wi-Fi or the internet: with `eyeball serve --host tailscale`, or in the
+  manager's Settings, where it is the first choice. The computer itself can
+  always open it, also while Tailscale is off.
 
 ### Changed
 
@@ -58,8 +56,7 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Fixed
 
-- Stopping Eyeball in its first moments, or the repo manager while it restarts,
-  is no longer ignored.
+- Stopping Eyeball in its first moments is no longer ignored.
 - Changing a setting in the dashboard no longer deletes a project name you wrote
   in `.eyeball/config.json` by hand.
 - Switching back to a Claude tab no longer replaces what you just copied in

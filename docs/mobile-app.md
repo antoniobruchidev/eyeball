@@ -41,16 +41,20 @@ For voice messages to Claude, spoken replies and push notifications, see
 
 ### Serve on a reachable address
 
-Start `serve` on a non-loopback host, which turns on the token (see
+The simplest way is `eyeball setup`: say yes when it asks about
+[your phone](installing.md#your-phone-and-other-computers). It uses Tailscale,
+so the phone needs Tailscale too, signed in to the same account.
+
+You can also turn on **Reach from other devices** yourself, in the Settings of
+[the repo manager](manager.md#turn-it-on). Or, without the manager, start
+`serve` so that Tailscale devices reach it, which turns on the token (see
 [Remote access](remote-access.md)):
 
 ```bash
-eyeball serve --host 0.0.0.0
+eyeball serve --host tailscale
 ```
 
-With [the repo manager](manager.md#turn-it-on), turn on **Reach from other
-devices** in its Settings instead. The app connects to each repo, not to the
-manager.
+The app connects to each repo, not to the manager.
 
 ### Scan the QR code
 
@@ -97,18 +101,18 @@ has until you rotate.
 
 ### Addresses and encryption
 
-By default the app talks plain HTTP, so the token crosses the network
-unencrypted. Use it on a network you trust, or over Tailscale, which
-encrypts it.
+By default the app talks plain HTTP. Over Tailscale that is fine, because
+Tailscale encrypts everything. On another network the token travels
+unencrypted, so use one you trust.
 
 Any address works on iOS: an IP, a `.local` name, or a tailnet name such as
-`yourbox.tailnet.ts.net`. Builds before 2026-10-13 accepted only an IP or a
+`my-box.example.ts.net`. Builds before 2026-10-13 accepted only an IP or a
 `.local` name on the LAN.
 
 ### https servers
 
 For a server in [TLS mode](tls.md), type `https://<name>` in Host, for
-example `https://yourbox.tailnet.ts.net`. With no scheme, the app tries
+example `https://my-box.example.ts.net`. With no scheme, the app tries
 https first.
 
 The app needs its update before TLS is switched on: a build without it

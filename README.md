@@ -15,12 +15,14 @@ next session.
   - [What it does](#what-it-does)
   - [Where it fits](#where-it-fits)
 - [Installation](#installation)
-  - [Requirements](#requirements)
-  - [Install the tool](#install-the-tool)
+  - [Install Eyeball](#install-eyeball)
+  - [Optional extras](#optional-extras)
   - [Set up a repository](#set-up-a-repository)
   - [Run at startup](#run-at-startup)
   - [Install the phone app](#install-the-phone-app)
   - [Upgrade](#upgrade)
+  - [Uninstall](#uninstall)
+  - [From source](#from-source)
 - [Usage](#usage)
   - [Commands you run](#commands-you-run)
   - [Commands Claude Code runs](#commands-claude-code-runs)
@@ -65,48 +67,54 @@ and why.
 
 ## Installation
 
-These steps take a fresh machine to a running dashboard, wired into one of
-your repos, with the phone app connected if you want it.
+### Install Eyeball
 
-### Requirements
-
-- Linux. macOS should work, with the terminal limits listed in
-  [The terminal](docs/terminal.md). Windows is not supported.
-- Python 3.12 or newer, and [uv](https://docs.astral.sh/uv/) to install it.
-- Node.js 20.19+ or 22.12+ and npm, to build the dashboard once. The built
-  dashboard isn't checked in.
-- [Claude Code](https://claude.com/claude-code), the agent `eyeball init`
-  wires up. Any MCP client can file checks through `eyeball mcp`, but the
-  hooks are Claude Code's.
-- Optional: a Chromium-family browser on `PATH`, for the
-  [owned browser window](docs/serving.md#the-owned-browser-window).
-- Optional: [Tailscale](https://tailscale.com/), to reach the dashboard from
-  your phone away from home. See [Remote access](docs/remote-access.md).
-
-Voice input needs the separate
-[transcribe](https://github.com/antoniobruchidev/transcribe) service on the
-same machine; its README covers the install and connecting it to eyeball.
-Everything else works without it.
-
-### Install the tool
-
-You install eyeball once per machine, not once per project. The repos you
-track don't need to be Python projects, and they don't carry eyeball in
-their dependencies.
+Eyeball runs on Linux; macOS is next. Open a terminal, paste this, and press
+Enter:
 
 ```bash
-git clone https://github.com/antoniobruchidev/eyeball.git
-cd eyeball
-(cd web && npm ci && npm run build)     # build the dashboard
-uv tool install .                       # puts `eyeball` on your PATH
+curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash
 ```
 
-If your shell can't find `eyeball` afterwards, run `uv tool update-shell`
-and open a new shell. `uv` installs tool executables to `~/.local/bin`.
+1. It downloads Eyeball and installs it for your user. You don't need git,
+   Node.js or a particular version of Python.
+2. It asks a few questions, to set up Claude Code, your first project, your
+   phone and voice. Press Enter to skip any of them.
+3. It opens [the repo manager](docs/manager.md), the page where you add, start
+   and open your projects.
+
+You can [read the script first](docs/installing.md#read-it-first).
+[Installing Eyeball](docs/installing.md) explains every question, the
+[supported systems](docs/installing.md#supported-systems) and
+[what is written where](docs/installing.md#what-is-written-where). To add later
+what you skipped, run `eyeball setup`.
+
+You install Eyeball once per machine, not once per project. The repos you track
+don't need to be Python projects, and they don't carry Eyeball in their
+dependencies.
+
+### Optional extras
+
+- [Claude Code](https://claude.com/claude-code), the agent Eyeball is made to
+  work with. Setup offers to install it. Any MCP client can file checks through
+  `eyeball mcp`, but the hooks are Claude Code's.
+- [Tailscale](https://tailscale.com/), to reach Eyeball from your phone or
+  another computer. Setup offers to install it. See
+  [Remote access](docs/remote-access.md).
+- [transcribe](https://github.com/antoniobruchidev/transcribe), to talk to
+  Claude by voice. Setup offers to install it. See
+  [Voice input](docs/voice-input.md).
+- A Chromium-family browser on `PATH`, for the
+  [owned browser window](docs/serving.md#the-owned-browser-window) of
+  `eyeball serve`.
 
 ### Set up a repository
 
-In each repo you want to track:
+`eyeball setup` does this for your first project. For more, use **Add repo** on
+[the repo manager's page](docs/manager.md#add-and-set-up), at
+<http://127.0.0.1:7307>. A repo it runs always keeps its ports.
+
+You can also do it by hand, without the manager:
 
 ```bash
 cd ~/code/my-app
@@ -116,11 +124,6 @@ eyeball serve
 
 Open <http://localhost:7317>. If that port is busy, `serve` moves to a
 spare one and prints the address it chose.
-
-With more than one repo, or to have them start at boot, use
-[the repo manager](docs/manager.md) instead: `eyeball manager install`, then
-add, set up and start each repo from one page. A repo it runs always keeps
-its ports.
 
 Then start Claude Code in the same repo. It picks up the eyeball skill and
 the MCP server, and files a check whenever it changes something it can't see.
@@ -144,17 +147,14 @@ hook.
 
 ### Run at startup
 
-On Linux with systemd, install the repo manager once:
+On Linux with systemd, setup installs the repo manager as a service that starts
+with the machine. If the machine starts your services only once you log in, it
+shows you one `sudo loginctl` command that changes that. On the manager's page, tick **at boot** for each
+repo that should start too.
 
-```bash
-eyeball manager install
-```
-
-It prints the address of its page, <http://127.0.0.1:7307>. Add your repos
-there, start them, and tick **at boot** for the ones that should start with
-the machine. If it prints a `loginctl` command, run that once, so that they
-start before anybody logs in. See [The repo manager](docs/manager.md), also
-for macOS and Linux without systemd, where nothing starts at boot.
+If you skipped setup, `eyeball manager install` does the same for the manager.
+See [The repo manager](docs/manager.md), also for macOS and Linux without
+systemd, where nothing starts at boot.
 
 If you already run repos in systemd services of your own, the manager can
 [take them over](docs/manager.md#moving-services-you-set-up-yourself). You
@@ -173,47 +173,45 @@ Android asks you to allow installs from the app you opened it with (the
 browser or file manager), under **Install unknown apps**. Allow it, then
 install.
 
-There is no preview build for iOS.
+On an iPhone, ask Antonio for a TestFlight invite, through
+[antoniobruchi.dev](https://antoniobruchi.dev).
 
-To connect the phone, the dashboard has to listen on an address the phone
-can reach. That also turns on the access token:
+To connect the phone:
 
-```bash
-eyeball serve --host 0.0.0.0
-```
+1. Run `eyeball setup` and say yes to using Eyeball from your phone. It sets up
+   Tailscale, a private and encrypted network between your devices, and a
+   terminal password. If you did this during the install, skip it.
+2. Install Tailscale on the phone too, sign in to the same account, and leave
+   it on.
+3. On the repo manager's page, click **Connect phone**.
+4. Scan the QR code with the phone's camera and confirm in the app. One code
+   connects every running repo.
 
-1. In the dashboard, click **Connect phone**.
-2. Scan the QR code with the phone's camera and confirm in the app.
-
-With the repo manager, turn on **Reach from other devices** in its Settings
-instead, restart what it asks you to, and click **Connect phone** there: one
-code connects every running repo.
-
-With the phone on the same network as the computer, that's all. To reach
-the dashboard from anywhere, put both on Tailscale. The app talks plain
-HTTP unless you set up [TLS](docs/tls.md), so stay on a network you trust
-or on Tailscale, which encrypts the traffic. The details are in
+Without the manager, run `eyeball serve --host tailscale` in the repo and click
+**Connect phone** in its dashboard. To do without Tailscale, see
+[Remote access](docs/remote-access.md#the-supported-setup). The details are in
 [Mobile app](docs/mobile-app.md#connecting).
 
 ### Upgrade
 
-From your clone, after pulling:
+Run the install command again. It shows both versions and asks first. Your
+checks, history and settings stay.
 
 ```bash
-(cd web && npm ci && npm run build)
-uv tool install . --force
+curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash
 ```
 
-Then restart what runs:
+It restarts the repo manager, and asks before it restarts your repos, because
+that ends their open terminals. Restart anything you started yourself, such as
+an `eyeball serve` in a terminal, the way you started it. See also
+[how to go back](docs/installing.md#go-back-to-the-version-before).
 
-- the repo manager: `systemctl --user restart eyeball-manager`, or see
-  [Without systemd, and macOS](docs/manager.md#without-systemd-and-macos)
-- its repos: from [its page](docs/manager.md#after-an-upgrade)
-- anything else, such as services of your own or an `eyeball serve` in a
-  terminal: the way you started it
+**From 0.1.0.** You installed that one from a folder, so the command asks
+whether to replace it with the release. After that, run `eyeball init` again in
+each repo to get the new hooks and instructions for Claude.
 
-**From 0.1.0.** All repos on a machine now share one login token and one list
-of your devices. Phones that are connected stay connected. Until you rotate
+All repos on a machine now share one login token and one list of your devices.
+Phones that are connected stay connected. Until you rotate
 the token, each repo also accepts its old one; see
 [The old token of each repo](docs/remote-access.md#the-old-token-of-each-repo).
 Read it also before you go back to 0.1.0.
@@ -221,12 +219,50 @@ Other devices now need the
 [terminal password](docs/terminal.md#what-is-gated) for more than the
 terminal, so set one if you have not.
 
+### Uninstall
+
+```bash
+eyeball uninstall
+```
+
+It lists what it will remove and asks first. Your checks, their history and your
+settings stay, unless you type `delete` when it offers that. See
+[Uninstall](docs/installing.md#uninstall).
+
+### From source
+
+For working on Eyeball itself, or to try it on a Mac. macOS should work, but
+hasn't been tested, and has [limits](docs/terminal.md#what-is-not-cleaned-up).
+You need git, [uv](https://docs.astral.sh/uv/), and Node.js 20.19+ or 22.12+
+with npm, because the web page isn't checked in.
+
+```bash
+git clone https://github.com/antoniobruchidev/eyeball.git
+cd eyeball
+(cd web && npm ci && npm run build)     # build the web page
+uv tool install --force .               # puts `eyeball` on your PATH
+eyeball setup
+```
+
+If your shell can't find `eyeball` afterwards, run `uv tool update-shell` and
+open a new shell.
+
+On a Mac, say no to the phone question of setup and don't use
+`--host tailscale`: Eyeball can't find a Mac's Tailscale address yet. See
+[The supported setup](docs/remote-access.md#the-supported-setup).
+
+To upgrade, pull and run the build and install lines again. Then
+[restart what runs](docs/manager.md#after-an-upgrade). The install command at
+the top would replace your copy with the release, after asking.
+
 ## Usage
 
 ### Commands you run
 
 | Command | What it does |
 |---|---|
+| `eyeball setup` | Asks what you want to use and [sets it up](docs/installing.md#what-it-asks). Run it again to add what you skipped. |
+| `eyeball uninstall` | [Removes Eyeball](docs/installing.md#uninstall) from the computer and from the projects in the repo manager. Your history stays unless you type `delete`. |
 | `eyeball init` | Sets up the repo in the current directory. Safe to re-run. |
 | `eyeball serve` | Starts the dashboard and the preview server, and opens the [owned browser window](docs/serving.md#the-owned-browser-window). See [Serving the dashboard](docs/serving.md). |
 | `eyeball manager` | Runs the [repo manager](docs/manager.md), one page for all your repos, in this terminal. |
@@ -254,13 +290,14 @@ You don't run these yourself. Your agent or its hooks call them.
 ### Common serve invocations
 
 ```bash
-eyeball serve                                   # local only, on this machine
-eyeball serve --no-window                       # no owned browser window
-eyeball serve --terminal                        # add a shell window
-eyeball serve --terminal --voice                # plus a microphone button (needs transcribe)
-eyeball serve --host 0.0.0.0                    # reachable over Tailscale/WireGuard, token required
-eyeball serve --host 0.0.0.0 --tester --probe   # also print tester and probe logins
-eyeball serve --host 0.0.0.0 --allowed-host box.tailnet.ts.net
+eyeball serve                                     # local only, on this machine
+eyeball serve --no-window                         # no owned browser window
+eyeball serve --terminal                          # add a shell window
+eyeball serve --terminal --voice                  # plus a microphone button (needs transcribe)
+eyeball serve --host tailscale                    # also from your Tailscale devices, token required
+eyeball serve --host tailscale --tester --probe   # also print tester and probe logins
+eyeball serve --host tailscale --allowed-host my-box.example.ts.net
+eyeball serve --host 0.0.0.0                      # from every network this computer is on
 ```
 
 Each flag is covered in [Serving the dashboard](docs/serving.md),
@@ -287,6 +324,8 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 
 ### Running and reaching eyeball
 
+- [Installing Eyeball](docs/installing.md): what the install command does and
+  asks, upgrading, going back, uninstalling, and what is written where
 - [The repo manager](docs/manager.md): one page to add, set up, start and
   open every repo on a machine
 - [Serving the dashboard](docs/serving.md): ports, the owned window and

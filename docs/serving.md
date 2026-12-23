@@ -93,7 +93,7 @@ The window and `serve` stop together, in both directions:
 
 | Flag | Effect |
 |---|---|
-| `--host HOST` | Address to bind. The default `127.0.0.1` is this machine only. `0.0.0.0` turns on the login token. See [Remote access](remote-access.md). |
+| `--host HOST` | Address to bind. The default `127.0.0.1` is this machine only. `tailscale` is this machine and your Tailscale devices. `0.0.0.0` is every network the machine is on. Both turn on the login token. See [Remote access](remote-access.md#binding). |
 | `--allowed-host NAME` | An extra Host name the dashboard accepts. Repeatable. See [Allowed host names](remote-access.md#allowed-host-names). |
 | `--tester` | Also accept the tester token. See [Sharing with testers](sharing.md#the-tester-token). |
 | `--probe` | Also accept the probe token. See [Probe tasks](sharing.md#the-probe-token). |
@@ -119,9 +119,9 @@ nor erases them, and no HTTP request can change them.
 eyeball manager install
 ```
 
-Then add the repo on the manager's page and tick **at boot**. This is the
-simplest way, and it writes the systemd unit for you. See
-[The repo manager](manager.md).
+[`eyeball setup`](installing.md) does this for you. Then add the repo on the
+manager's page and tick **at boot**. This is the simplest way, and it writes the
+systemd unit for you. See [The repo manager](manager.md).
 
 ### A systemd user unit
 
@@ -147,9 +147,7 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=SHELL=/bin/bash PYTHONUNBUFFERED=1
 Environment=EYEBALL_EXTRA=
 EnvironmentFile=-%h/.config/eyeball/%i.env
-# TLS mode needs the tailnet address, and tailscaled may still be starting
-ExecStartPre=/bin/sh -c 'for i in $(seq 90); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1'
-ExecStart=%h/.local/bin/eyeball serve --no-window --host 0.0.0.0 \
+ExecStart=%h/.local/bin/eyeball serve --no-window --host tailscale \
   --terminal --voice --allowed-host <machine>.<tailnet>.ts.net \
   --tls-cert <path>.crt --tls-key <path>.key $EYEBALL_EXTRA
 # services eyeball started are detached and outlive a restart of serve
@@ -162,6 +160,11 @@ WantedBy=default.target
 ```
 
 - `--no-window`: there is no display at boot.
+- `--host tailscale` needs no wait for Tailscale: the address is added when it is
+  there. A unit from before 0.2.0 with `--host 0.0.0.0` and a certificate does
+  need its `ExecStartPre` line that waits.
+- `--tls-cert` and `--tls-key` are for [https](tls.md). Leave them out if you
+  don't have a certificate.
 - `PATH` must reach `eyeball` and whatever the terminal and services run
   (node, docker, `claude`). The terminal's shell still loads your own
   shell startup files.
