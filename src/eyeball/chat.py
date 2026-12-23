@@ -181,7 +181,7 @@ class Chat:
         (asked, turn), (stopped, stopped_turn) = self._asked, self._stopped
         # The next prompt may be stamped before the Stop of the turn before it.
         others = None not in (turn, stopped_turn) and turn != stopped_turn
-        waiting = asked > self._ended_at and (others or asked > stopped)
+        waiting = asked > self._ended_at and asked > (stopped - _JITTER if others else stopped)
         # A Stop hook of the person's own can send Claude back to work.
         went_on = self._spoke_at > max(stopped, self._ended_at) + _JITTER
         gone = self._pid is not None and not _alive(self._pid)
@@ -235,10 +235,10 @@ class Chat:
         pid = body.get("pid")
         # Claude Code before 2.1.214 does not say. Then it can fill the chat,
         # but it does not prove that the Claude in front has the hooks.
-        pid = pid if type(pid) is int and pid > 0 else None
+        pid = pid if type(pid) is int and 0 < pid < 2**31 else None
         act = self._read(name, body, at, turn)
         starts = name == "SessionStart"
-        if not self._is_ours(session, starts, at, pid, foreground):
+        if not self._is_ours(session, name, at, pid, foreground):
             return
         if starts:
             self._start(body.get("source"), at)
@@ -268,20 +268,20 @@ class Chat:
 
     def _when(self, at: object) -> float:
         now = self._clock()
-        if type(at) not in (int, float) or not math.isfinite(at):
+        if type(at) not in (int, float) or not abs(at) < 1e12:
             return now
         return min(float(at), now)
 
-    def _is_ours(self, session: str, starts: bool, at: float, pid: int | None,
+    def _is_ours(self, session: str, name: str, at: float, pid: int | None,
                  foreground: int | None) -> bool:
         """Whether the event is of the conversation shown here, which another
         one replaces when it starts."""
         if session == self._claude:
             return not self._resumed or at >= self._began - _JITTER
-        if at < self._began:
-            return False  # late, and from before this one
+        if at < self._began or name == "SessionEnd":
+            return False  # late, and from before this one, or the end of another
         another = pid != self._pid and _in_group(pid, foreground)
-        if session in self._others and not starts and not another:
+        if session in self._others and name != "SessionStart" and not another:
             return False  # late too, unless `fg` has brought that Claude back
         if self._pid is not None and pid != self._pid and _alive(self._pid) and not another:
             # Beside the one we know and not in front: a `claude -p` that

@@ -236,6 +236,12 @@ def test_a_stop_does_not_end_the_turn_of_a_queued_prompt(talk, order):
     assert talk.state == "idle"
 
 
+def test_a_much_later_stop_ends_the_turn_whatever_its_id(talk):
+    """The prompt of that later turn was never reported."""
+    send(talk, start(1), prompt("one", 2, prompt_id="p1"), stop("ok", 9, prompt_id="p2"))
+    assert talk.state == "idle"
+
+
 def test_a_message_first_shown_after_a_sleep_has_the_time_it_came(clock, talk, monkeypatch):
     wall = [1_800_000_000.0]
     monkeypatch.setattr(chat.time, "time", lambda: wall[0])
@@ -346,6 +352,12 @@ def test_a_nested_claude_without_a_pid_is_no_proof_for_the_one_in_front(talk):
         known.kill()
 
 
+@pytest.mark.parametrize("pid", [10**30, 2**31, 0, -1, True, "7"])
+def test_an_impossible_pid_counts_as_none(talk, pid):
+    send(talk, start(1, pid=pid), prompt("go", 2, pid=pid))
+    assert texts(talk) == [("owner", "go")] and talk.heard_from(GROUP) is False
+
+
 @pytest.mark.parametrize("change", [without_pid, dict], ids=["no pid", "pid"])
 def test_a_late_stop_after_the_end_does_not_restore_the_proof(talk, change):
     send(talk, start(1), prompt("go", 2), event("SessionEnd", 4, reason="logout"),
@@ -366,6 +378,22 @@ def test_a_suspended_claude_brought_back_is_taken_back(talk):
             send(talk, prompt("three", 6, pid=a.pid), foreground=a.pid)
             assert texts(talk) == [("owner", "three")]
             assert talk.complete is False and talk.heard_from(a.pid) is True
+        finally:
+            a.kill()
+            b.kill()
+
+
+def test_the_end_of_another_claude_does_not_take_over(talk):
+    """Claude, Ctrl-Z, another, Ctrl-Z, `fg` to the first, /exit, `fg` to the other."""
+    with (subprocess.Popen(["sleep", "60"], start_new_session=True) as a,
+          subprocess.Popen(["sleep", "60"], start_new_session=True) as b):
+        try:
+            send(talk, start(1, pid=a.pid), foreground=a.pid)
+            send(talk, start(3, "s2", pid=b.pid), prompt("two", 4, "s2", pid=b.pid), foreground=b.pid)
+            send(talk, event("SessionEnd", 5, pid=a.pid), foreground=a.pid)
+            send(talk, stop("ok", 6, "s2", pid=b.pid), foreground=b.pid)
+            assert texts(talk) == [("owner", "two"), ("claude", "ok")]
+            assert talk.complete is True and talk.heard_from(b.pid) is True
         finally:
             a.kill()
             b.kill()
@@ -491,7 +519,7 @@ def test_a_malformed_event_is_refused_and_changes_nothing(talk, bad):
     assert talk.messages(0) == []
 
 
-@pytest.mark.parametrize("at", [None, "x", True, float("nan"), 1e12])
+@pytest.mark.parametrize("at", [None, "x", True, float("nan"), float("inf"), 1e12, 10**400])
 def test_an_odd_time_counts_as_now(clock, talk, at):
     send(talk, start(1), prompt("a", at))
     clock.now += 1
