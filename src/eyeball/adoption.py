@@ -45,7 +45,7 @@ from .runner import (
     read_env_text, read_service_env,
 )
 from .termlock import config_dir
-from .userunits import Bus, expand, file_text, is_service, pairs, settings_in
+from .userunits import Bus, expand, file_text, is_service, pairs, reader, settings_in
 
 _FIND_TIME = 60.0  # seconds to look at every unit; it takes about one
 _CHANGE_TIME = 120.0  # for an old unit to stop, or to run what comes before its start
@@ -203,7 +203,7 @@ def find_units(run) -> list[str]:
     Also one that cannot be read but seems to be about eyeball: `plan` says
     what is wrong with it. RunnerError if systemd does not answer at all.
     """
-    bus = Bus(run)
+    bus = reader(run)
     loaded, base = bus.units(), bus.environment()
     files = {os.path.basename(path): path for path in bus.unit_files()}
     names = {*loaded, *filter(is_service, files), *_enabled_instances(files.values())}
@@ -1228,7 +1228,7 @@ def _check_ports_free(ports: Iterable[int], slug: str, book: Book) -> None:
 
 def unit_state(unit: str, run) -> tuple[str, str]:
     """Whether a unit runs and whether it is enabled, in systemd's words."""
-    bus = Bus(run)
+    bus = reader(run)
     found = bus.get(bus.load(unit), "Unit", "ActiveState", "UnitFileState")
     return found["ActiveState"], found["UnitFileState"]
 

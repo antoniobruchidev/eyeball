@@ -539,6 +539,98 @@ def test_no_busctl_blocks():
         adoption.find_units(run)
 
 
+# -- a system without a bus of the user's own ---------------------------------
+
+
+class NoBus(Bus):
+    """Debian without the package dbus-user-session: busctl reaches nothing,
+    systemctl has a way of its own. In the words of systemd 257."""
+
+    @staticmethod
+    def quoted(words):
+        return " ".join(w if w.isascii() and not set(" \t\"'$\\") & set(w) else '"' + "".join(
+            f"\\{c}" if c in '"$\\' else c for c in w) + '"' for w in words)
+
+    def __call__(self, argv, **options):
+        self.calls.append(argv)
+        assert options["timeout"]
+        if argv[0] == "busctl":
+            return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to user scope "
+                                               "bus via local transport: No such file or directory")
+        assert argv[:2] == ["systemctl", "--user"]
+        if argv[2] == "list-units":
+            assert "--all" in argv and "--plain" in argv and "--type=service" in argv
+            lines = [f"{name}   loaded active running  Some words"
+                     for name in self.units if name not in self.unloaded]
+        else:
+            assert argv[2] == "show"
+            asked = [argv[i + 1] for i, word in enumerate(argv) if word == "-p"]
+            if argv[-1] in ("UnitPath", "Environment"):
+                values = {"Environment": self.quoted(self.environment),
+                          "UnitPath": f"/nowhere {self.dir}"}
+                lines = [f"{key}={values[key]}" for key in asked]
+            else:
+                lines = self._shown(argv[-1], asked)
+        return subprocess.CompletedProcess(argv, 0, "\n".join(lines) + "\n", "")
+
+    def _shown(self, name, asked):
+        if name in self.broken:
+            raise self.broken[name]
+        unit, lines = self.units[name], []
+        for key in asked:
+            if key == "ExecStart":
+                lines += [f"ExecStart={{ path={c[0]} ; argv[]={' '.join(c[1])} ; ignore_errors=no "
+                          "; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+                          for c in unit[key]]
+            elif key == "EnvironmentFiles":
+                lines += [f"{key}={path} (ignore_errors={'yes' if optional else 'no'})"
+                          for path, optional in unit[key]]
+            elif key in ("Environment", "UnsetEnvironment"):
+                lines += [f"{key}={self.quoted(unit[key])}"] if unit[key] else []
+            else:  # an empty one is left out
+                lines += [f"{key}={unit[key]}"] if unit[key] else []
+        return lines
+
+
+@pytest.mark.parametrize("kind", [Bus, NoBus])
+def test_services_are_found_with_and_without_a_bus(tmp_path, folder, kind):
+    bus = kind(tmp_path)
+    values = folder.parent / "words.env"
+    values.write_text("WHAT=serve\n")
+    bus.add("plain.service", EXE, "serve", "--no-window")
+    bus.add("shell.service", "/bin/bash", "-c", f"cd '/a b' && {EXE} serve")
+    bus.add("words.service", EXE, "$WHAT", EnvironmentFiles=[["/nowhere", True], [str(values), False]])
+    bus.add("own.service", EXE, "$WHAT", Environment=['A=two "words" $x', "WHAT=serve"])
+    bus.add("unset.service", EXE, "$WHAT", Environment=["WHAT=serve"], UnsetEnvironment=["WHAT"])
+    bus.add("sleeping.service", EXE, "serve", ActiveState="inactive", UnitFileState="disabled")
+    bus.unloaded.add("sleeping.service")
+    bus.add("faulty.service", LoadState="bad-setting", text="[Service]\nExecStart=eyeball\n")
+    bus.add("other.service", "/usr/bin/other", "serve")
+    bus.add(runner.MANAGER_UNIT, EXE, "manager", text=f"{runner.MARKER}\n[Service]\n")
+    bus.add("eyeball-strange.service", EXE, "serve")
+    bus.broken["eyeball-strange.service"] = subprocess.TimeoutExpired("x", 10)
+    assert adoption.find_units(bus) == [
+        "eyeball-strange.service", "faulty.service", "own.service", "plain.service",
+        "shell.service", "sleeping.service", "words.service"]
+    assert adoption.unit_state("plain.service", bus) == ("active", "enabled")
+    assert adoption.unit_state("sleeping.service", bus) == ("inactive", "disabled")
+
+
+def test_moving_a_service_needs_the_bus_and_says_how_to_get_it(tmp_path, folder):
+    """systemctl does not show where one argument ends and the next begins."""
+    bus = NoBus(tmp_path)
+    bus.add("my-app.service", EXE, "serve", WorkingDirectory=str(folder))
+    blocked = adoption.plan("my-app.service", bus, BOOK).blocked
+    assert "sudo apt install dbus-user-session" in blocked and "restart the computer" in blocked
+
+
+def test_a_state_that_systemctl_does_not_tell_is_an_error(tmp_path):
+    bus = NoBus(tmp_path)
+    bus.add("plain.service", EXE, "serve", ActiveState="")
+    with pytest.raises(runner.RunnerError):
+        adoption.unit_state("plain.service", bus)
+
+
 # -- variables in the command -----------------------------------------------
 
 

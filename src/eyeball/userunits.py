@@ -29,7 +29,15 @@ class Bus:
         self._run = run
 
     def _read(self, *words: str) -> list:
-        out = ask(self._run, "busctl", "--user", "--json=short", *words)
+        try:
+            out = ask(self._run, "busctl", "--user", "--json=short", *words)
+        except RunnerError as exc:
+            if "bus via local transport" not in str(exc):
+                raise
+            raise RunnerError(  # as on a Debian without a desktop
+                f"{exc}. Your user has no message bus of its own. On Debian and Ubuntu, this adds "
+                "one: sudo apt install dbus-user-session. After that, restart the computer"
+            ) from exc
         try:
             # Not splitlines(): a value may hold what that takes for a line's end.
             return [json.loads(line)["data"] for line in out.split("\n") if line]
@@ -60,6 +68,85 @@ class Bus:
     def environment(self) -> dict[str, str]:
         """What systemd gives every service of this user."""
         return pairs(self.get(_ROOT, "Manager", "Environment")["Environment"])
+
+
+class Shown(Bus):
+    """The same from `systemctl`, which reaches systemd where the user has no
+    bus. Enough to find services and tell their state, not to move one: where
+    an argument of a command ends is lost. An object is the unit's name here."""
+
+    _LISTS = ("Environment", "UnsetEnvironment")
+    _MAY_BE_EMPTY = ("FragmentPath", "UnitFileState")
+    _COMMAND = re.compile(r"\{ path=(.*?) ; argv\[\]=(.*) ; ignore_errors=(?:yes|no) ;", re.DOTALL)
+
+    def _systemctl(self, *words: str) -> str:
+        return ask(self._run, "systemctl", "--user", *words)
+
+    def _show(self, names: tuple[str, ...], *unit: str) -> dict[str, list[str]]:
+        """The lines of each property; a value may go on over several."""
+        asked = [word for name in names for word in ("-p", name)]
+        found: dict[str, list[str]] = {name: [] for name in names}
+        last = None
+        for line in self._systemctl("show", *asked, *unit).removesuffix("\n").split("\n"):
+            name, equals, value = line.partition("=")
+            if equals and name in found:
+                last = found[name]
+                last.append(value)
+            elif last:
+                last[-1] += f"\n{line}"
+        return found
+
+    def load(self, unit: str) -> str:
+        return unit
+
+    def units(self) -> dict[str, str]:
+        out = self._systemctl("list-units", "--all", "--plain", "--no-legend", "--full",
+                              "--type=service")
+        names = (line.split()[0] for line in out.split("\n") if line.strip())
+        return {name: name for name in names if is_service(name)}
+
+    def unit_files(self) -> list[str]:
+        found: dict[str, str] = {}
+        for folder in " ".join(self._show(("UnitPath",))["UnitPath"]).split():
+            for path in sorted(Path(folder).glob("*.service")):
+                found.setdefault(path.name, str(path))  # the first folder wins
+        return list(found.values())
+
+    def get(self, path: str, interface: str, *names: str) -> dict:
+        shown = self._show(names, "--", path)
+        return {name: self._value(name, shown[name]) for name in names}
+
+    def _value(self, name: str, lines: list[str]):
+        if name in self._LISTS:
+            return [word for line in lines for word in _words(line)]
+        if name == "EnvironmentFiles":
+            return [(line.rpartition(" (")[0], line.endswith("=yes)")) for line in lines]
+        if name == "ExecStart":
+            commands = [self._COMMAND.match(line) for line in lines if line]
+            if not all(commands):
+                raise RunnerError("systemd gave an answer that cannot be read")
+            return [(command[1], command[2].split()) for command in commands]
+        if not any(lines) and name not in self._MAY_BE_EMPTY:
+            raise RunnerError("systemd gave an answer that cannot be read")
+        return "".join(lines)
+
+    def environment(self) -> dict[str, str]:
+        return pairs(self._value("Environment", self._show(("Environment",))["Environment"]))
+
+
+def reader(run) -> Bus:
+    """What can be asked to find services and tell their state."""
+    bus = Bus(run)
+    try:
+        bus.environment()
+        return bus
+    except RunnerError as why:
+        shown = Shown(run)
+        try:
+            shown.environment()
+        except RunnerError:
+            raise why from None
+        return shown
 
 
 def pairs(lines: Iterable[str]) -> dict[str, str]:
