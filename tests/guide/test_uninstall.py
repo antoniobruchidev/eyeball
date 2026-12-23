@@ -4,6 +4,7 @@ change files in a temporary home and nothing else."""
 import io
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import adoption, cli, config, hostservers, manager, runner, voice_setup
+from eyeball import (
+    adoption, cli, config, hostservers, manager, runner, supervisor, voice_setup)
 from eyeball.guide import uninstall
 from eyeball.guide.person import Person
 from eyeball.install import setup
@@ -467,6 +469,165 @@ def test_open_terminals_are_told_and_new_ones_asked_about(box):
             one.close()
 
 
+# -- what happens while a question is open -------------------------------------------
+
+
+def test_a_server_started_by_hand_meanwhile_stops_it(box):
+    started = []
+
+    def start():
+        started.append(Server(box.projects[0]))
+        return "delete"
+
+    before = box.end()[0]
+    box.answers[DELETE] = [start]
+    try:
+        assert box.go() == 1
+        assert "Nothing was changed" in box.shown and f"port {started[0].port}" in box.shown
+        assert box.end()[0].items() >= before.items() and len(box.active) == 3
+    finally:
+        for server in started:
+            server.close()
+
+
+def test_a_service_turned_on_meanwhile_stops_it(box):
+    def turn_on():
+        box.own_units["mine.service"] = ("active", "enabled")
+        return "delete"
+
+    before = box.end()
+    box.answers[DELETE] = [turn_on]
+    assert box.go() == 1
+    assert "systemctl --user disable --now mine.service" in box.shown
+    _unchanged(box, before)
+
+
+def test_a_move_that_broke_off_meanwhile_stops_it(box):
+    def broke_off():
+        adoption.record_path().write_text("{")
+        return "delete"
+
+    box.answers[DELETE] = [broke_off]
+    assert box.go() == 1
+    assert "eyeball manager install" in box.shown
+    assert adoption.record_path().read_text() == "{" and len(box.active) == 3
+
+
+@pytest.mark.parametrize("where", ["", ".eyeball/inner"])
+def test_a_server_started_during_the_work_keeps_its_project(box, where):
+    """After all was checked: when the project itself is stopped."""
+    started = []
+    folder = box.projects[0] / where
+    (folder / ".eyeball").mkdir(parents=True, exist_ok=True)
+
+    def point(name):
+        if name == "after systemctl --user stop eyeball-repo@my-app.service" and not started:
+            started.append(Server(folder))
+
+    box.point = point
+    box.answers[DELETE] = ["delete"]
+    try:
+        assert box.go() == 1
+        assert f"port {started[0].port}" in box.shown and box.tool.exists()
+        assert (box.projects[0] / ".mcp.json").exists()
+        assert (box.projects[0] / ".eyeball" / "db.sqlite").exists()
+        assert not (box.projects[1] / ".eyeball").exists() and RepoBook().path.exists()
+    finally:
+        for server in started:
+            server.close()
+
+
+def test_a_skill_edited_meanwhile_is_kept(box):
+    skill = box.projects[0] / setup.SKILL
+
+    def edit():
+        skill.write_text("mine")
+        return "delete"
+
+    box.answers[DELETE] = [edit]
+    assert box.go() == 0
+    kept = box.projects[0] / ".eyeball" / "SKILL.md.kept"
+    assert [p.name for p in kept.parent.iterdir()] == [kept.name] and kept.read_text() == "mine"
+    assert str(kept.parent) in box.shown.split("What stays on this computer:")[1]
+
+
+def test_kept_skills_are_named_in_the_question(box):
+    kept = box.projects[0] / ".eyeball" / "SKILL.md.kept-2"
+    kept.write_text("mine")
+    box.answers[DELETE] = ["delete"]
+    assert box.go() == 0
+    assert str(kept) in box.shown.split("It deletes:")[1].split(DELETE)[0]
+    assert not kept.parent.exists()
+
+
+def test_settings_that_were_not_shown_are_kept(box):
+    real = box.home / "real"
+    config_dir().rename(real)
+    config_dir().symlink_to(real)
+
+    def swap():
+        config_dir().unlink()
+        real.rename(config_dir())
+        return "delete"
+
+    box.answers[DELETE] = [swap]
+    assert box.go() == 0
+    assert (config_dir() / "terminal_password").exists()
+    assert f"{config_dir()} stays" in box.shown
+
+
+def test_a_disk_in_eyeballs_folder_is_told_before_the_question(box, monkeypatch):
+    folder = box.projects[0] / ".eyeball"
+    listed = box.home.parent / "mountinfo"
+    listed.write_text(f"40 33 8:1 /data {folder}/logs rw - ext4 /dev/sda1 rw\n")
+    monkeypatch.setattr(setup, "_MOUNTINFO", listed)
+    box.answers[DELETE] = ["delete"]
+    assert box.go() == 0
+    before = box.shown.split(DELETE)[0]
+    assert f"{folder}/logs" in before and "stays" in before
+    assert str(folder) not in before.split("It deletes:")[1]
+    assert (folder / "db.sqlite").exists() and not (box.projects[1] / ".eyeball").exists()
+
+
+@pytest.mark.parametrize("typed", ["", "delete"])
+def test_dev_servers_that_go_on_are_told(box, typed):
+    """They outlive the server of their project on purpose."""
+    process = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        record = {"name": "web", "pid": process.pid, "pgid": process.pid, "started_at": "",
+                  "signature": supervisor.process_signature(process.pid), "command": "npm run dev"}
+        (box.projects[0] / ".eyeball" / "services.state.json").write_text(
+            json.dumps({"web": record, "gone": {**record, "name": "gone", "signature": "1"}}))
+        box.answers[DELETE] = [typed]
+        assert box.go() == 0
+        for part in (box.shown.split(REMOVE)[0], box.shown.split("What stays on this")[1]):
+            assert f"my-app: web (process {process.pid})" in part and "gone" not in part
+        assert process.poll() is None
+    finally:
+        process.communicate()
+
+
+def test_the_list_says_that_empty_files_go(box):
+    box.answers[REMOVE] = [""]
+    box.go()
+    assert "and the file, if nothing else is in it" in box.shown
+
+
+@pytest.mark.parametrize("what", ["project", "history", "logs", "settings"])
+def test_what_it_may_not_look_at_is_explained(box, what):
+    folder = {"project": box.projects[0], "history": box.projects[0] / ".eyeball",
+              "logs": box.home / ".local" / "state" / "eyeball", "settings": config_dir()}[what]
+    box.answers[DELETE] = ["delete"]
+    folder.chmod(0)
+    try:
+        code = box.go()
+        assert "Permission denied" in box.shown and str(folder) in box.shown
+        assert code == (0 if what == "logs" else 1)
+    finally:
+        folder.chmod(0o700)
+    assert any(folder.iterdir())
+
+
 # -- failures ------------------------------------------------------------------------
 
 
@@ -549,14 +710,16 @@ def test_the_folder_it_was_installed_from_is_named_and_stays(tmp_path, monkeypat
 def test_without_uv_tool_it_says_what_to_do(box, monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv"))
     assert box.go() == 0
-    assert "the way you installed it" in box.shown and box.tool.exists()
+    assert box.shown.split(REMOVE)[0].count("the way you installed it") == 1
+    assert "the way you installed it" in box.shown.split(REMOVE)[1] and box.tool.exists()
     assert not [c for c in box.calls if c.endswith("uninstall eyeball")]
 
 
 def test_a_uv_that_is_gone_is_told(box):
     (box.home / ".local" / "bin" / "uv").unlink()
     assert box.go() == 1
-    assert "uv tool uninstall eyeball" in box.shown.split("not found")[1]
+    assert "was not found" in box.shown.split(REMOVE)[0]
+    assert "uv tool uninstall eyeball" in box.shown.split("not found")[-1]
 
 
 def test_without_systemd_there_is_no_service_to_remove(box, monkeypatch):
@@ -659,6 +822,11 @@ def test_ctrl_c_anywhere_and_a_second_run_end_the_same(tmp_path, monkeypatch, ty
 # -- the real process ----------------------------------------------------------------------
 
 
+def _waits(terminal):
+    """Whether it shows nothing more by itself."""
+    return not select.select([terminal._master], [], [], 1.5)[0] and terminal.process.poll() is None
+
+
 def test_the_real_program_ends_the_real_manager_and_project(tmp_path, monkeypatch):
     """Where there is no systemd. Only uv is a stand-in."""
     home, bin_ = Path.home(), tmp_path / "bin"
@@ -693,9 +861,13 @@ def test_the_real_program_ends_the_real_manager_and_project(tmp_path, monkeypatc
         assert hostservers.manager() and hostservers.live() and tool.joinpath(
             "uv-receipt.toml").exists()
         with Terminal(tmp_path / "unused", code) as terminal:
+            terminal.type("y\n")  # before there is a question: it must not answer one
             terminal.wait_for(f"{REMOVE} [y/N] ", 30)
-            terminal.type("y\n")
-            terminal.wait_for(DELETE)
+            assert _waits(terminal)
+            terminal.type("y\ndelete\n")
+            terminal.wait_for("or press Enter to keep them: ")
+            assert _waits(terminal) and hostservers.manager() and hostservers.live()
+            assert (folder / ".eyeball" / "db.sqlite").exists()
             terminal.type("delete\n")
             shown = terminal.wait_for("Eyeball is removed.", 90)
             assert terminal.process.wait(20) == 0

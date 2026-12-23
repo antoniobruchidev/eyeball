@@ -359,7 +359,7 @@ class Supervisor:
     def _read_state(self) -> dict[str, Owned]:
         try:
             raw = json.loads(self.state_path.read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):  # also what is not UTF-8
             return {}
         if not isinstance(raw, dict):
             return {}
@@ -460,15 +460,18 @@ class Supervisor:
         reports `down` — or `up` with `ours: false`, if a probe still
         answers on its url — rather than pretending we can control it.
         """
-        records = self._read_state()
-        kept = {
-            name: record
-            for name, record in records.items()
-            if process_signature(record.pid) == record.signature
-        }
-        if kept != records:
+        kept = self.still_running()
+        if kept != self._read_state():
             self._write_state(kept)
         return sorted(kept)
+
+    def still_running(self) -> dict[str, Owned]:
+        """The records whose process is still the one we started. Writes nothing."""
+        return {
+            name: record
+            for name, record in self._read_state().items()
+            if record.signature and process_signature(record.pid) == record.signature
+        }
 
     # ---- lifecycle ---------------------------------------------------
 

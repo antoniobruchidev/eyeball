@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -401,6 +402,28 @@ def test_remove_keeps_and_names_hooks_of_the_persons_own(tmp_path):
     assert any("PreCompact" in a and "kept" in a for a in actions)
 
 
+def test_remove_does_not_say_that_a_path_needs_eyeball(tmp_path):
+    hook = {"type": "command", "command": "/srv/eyeball/lint.sh"}
+    _write(tmp_path / ".claude" / "settings.json", {"hooks": {"Stop": [{"hooks": [hook]}]}})
+    [told] = setup.run_remove(tmp_path)
+    assert "mentions eyeball" in told and "/srv/eyeball/lint.sh" in told
+    assert "will not find" not in told
+
+
+def test_remove_takes_the_hooks_that_older_versions_wrote(tmp_path):
+    """Those of 85ef534 to ba8ab3b. Without the program each Bash call would fail."""
+    old = {"matcher": "Bash", "hooks": [
+        {"type": "command", "command": "eyeball command-done", "async": True}]}
+    events = {"PostToolUse": [old], "PostToolUseFailure": [old]}
+    path = tmp_path / ".claude" / "settings.json"
+    _write(path, {"hooks": events, "env": {}})
+    setup.run_init(tmp_path)
+    assert all(old in json.loads(path.read_text())["hooks"][event] for event in events)
+    actions = setup.run_remove(tmp_path)
+    assert json.loads(path.read_text()) == {"env": {}}
+    assert not [a for a in actions if "command-done" in a]
+
+
 @pytest.mark.parametrize("entry,goes", [
     ({"command": "uv", "args": ["run", "eyeball", "mcp"]}, True),  # what the first version wrote
     ({"command": "eyeball", "args": ["mcp"], "env": {"A": "1"}}, False),
@@ -502,3 +525,127 @@ def test_init_after_remove_is_whole_again_with_the_history(tmp_path):
     setup.run_init(tmp_path)
     assert _tree(tmp_path) == before and catalogue.is_set_up(str(tmp_path))
     assert (tmp_path / ".eyeball" / "history").read_text() == "x"
+
+
+@pytest.mark.parametrize("before", [
+    '{\n    "name": "caffè 日本",\n    "more": []\n}',
+    '{\n\t"name": "caffè"\n}\n',
+    '{"name": "caffè", "more": [1, 2]}\n',
+    '{\n  "name": "\\ud800"\n}\n',  # half a character: it can only be written like this
+])
+def test_remove_writes_json_the_way_it_was(tmp_path, before):
+    data = {**json.loads(before), "mcpServers": {"eyeball": setup.MCP_SERVER}}
+    indent = 4 if "    " in before else "\t" if "\t" in before else 2 if "\n " in before else None
+    text = json.dumps(data, indent=indent, ensure_ascii="ud800" in before)
+    (tmp_path / ".mcp.json").write_text(text + "\n" * before.endswith("\n"))
+    setup.run_remove(tmp_path)
+    assert (tmp_path / ".mcp.json").read_text() == before
+
+
+def test_remove_says_which_files_went(tmp_path):
+    setup.run_init(tmp_path)
+    actions = setup.run_remove(tmp_path, keep_data=False)
+    for name in (".mcp.json", ".claude/settings.json", ".gitignore"):
+        assert [a for a in actions if name in a and "and the file" in a], name
+    _write(tmp_path / ".gitignore", "node_modules/\n.eyeball/\n")
+    _write(tmp_path / ".mcp.json", {"mcpServers": {"eyeball": setup.MCP_SERVER, "other": {}}})
+    actions = setup.run_remove(tmp_path)
+    assert len(actions) == 2 and not [a for a in actions if "and the file" in a]
+
+
+def test_remove_warns_where_eyeballs_folder_is_in_git(tmp_path):
+    setup.run_init(tmp_path)
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    assert not [a for a in setup.run_remove(tmp_path) if "commit" in a]
+    subprocess.run([*git, "add", "-f", ".eyeball/config.json"], check=True)
+    [told] = [a for a in setup.run_remove(tmp_path) if "commit" in a]
+    assert ".eyeball/uninstalled" in told
+    assert not [a for a in setup.run_remove(tmp_path, keep_data=False) if "commit" in a]
+
+
+def test_what_cannot_be_looked_at_is_not_taken_for_absent(tmp_path):
+    setup.run_init(tmp_path)
+    folder = tmp_path / ".claude"
+    folder.chmod(0)
+    try:
+        assert [name for name, why in setup.unreadable(tmp_path)] == [".claude/settings.json"]
+        with pytest.raises(PermissionError):  # for the skill: it is not known what is there
+            setup.run_remove(tmp_path)
+    finally:
+        folder.chmod(0o700)
+    assert (tmp_path / ".claude" / "settings.json").exists()
+
+
+# -- only what was shown is deleted --------------------------------------------
+
+
+def _mounts(*points):
+    return "".join(f"40 33 8:1 /some/where {point} rw,relatime shared:9 - ext4 /dev/sda1 rw\n"
+                   for point in points)
+
+
+def test_mounts_are_found_by_what_the_system_lists(tmp_path):
+    folder = tmp_path / "a b" / ".eyeball"
+    here = str(folder).replace(" ", "\\040")
+    text = _mounts("/", tmp_path, f"{here}-other", f"{here}/logs/x\\134y", here)
+    assert setup.mounts_in(folder, text) == [str(folder), f"{folder}/logs/x\\y"]
+    assert setup.mounts_in(folder, _mounts("/", f"{here}2")) == []
+    assert setup.mounts_in(tmp_path) == []  # what the system really says
+
+
+def test_a_folder_with_a_disk_in_it_is_not_emptied(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    setup.run_init(root)
+    inner = root / ".eyeball" / "uploads"
+    inner.mkdir()
+    (inner / "precious").write_text("x")
+    listed = tmp_path / "mountinfo"
+    listed.write_text(_mounts("/"))
+    monkeypatch.setattr(setup, "_MOUNTINFO", listed)
+    shown = setup.deletable(root)
+    assert shown.stays == ""
+    listed.write_text(_mounts("/", inner))  # connected while the question was open
+    assert str(inner) in setup.deletable(root).stays
+    actions = setup.run_remove(root, keep_data=False, shown=shown)
+    assert (inner / "precious").exists() and (root / ".eyeball" / "db.sqlite").exists()
+    assert [a for a in actions if "kept .eyeball/" in a and str(inner) in a]
+    assert (root / ".gitignore").read_text() == ".eyeball/\n"
+
+
+def test_a_skill_that_was_not_shown_is_kept(tmp_path):
+    setup.run_init(tmp_path)
+    skill, folder = tmp_path / setup.SKILL, tmp_path / ".eyeball"
+    (folder / "SKILL.md.kept").write_text("shown")
+    (folder / "SKILL.md.kept-2").write_text("shown, then changed")
+    shown = setup.deletable(tmp_path)
+    assert sorted(shown.kept) == ["SKILL.md.kept", "SKILL.md.kept-2"]
+    skill.write_text("mine")
+    (folder / "SKILL.md.kept-2").write_text("newer")
+    (folder / "SKILL.md.kept-3").write_text("new")
+    actions = setup.run_remove(tmp_path, keep_data=False, shown=shown)
+    assert {p.name: p.read_text() for p in folder.iterdir()} == {
+        "SKILL.md.kept-2": "newer", "SKILL.md.kept-3": "new", "SKILL.md.kept-4": "mine"}
+    assert not skill.exists() and (tmp_path / ".gitignore").exists()
+    for name in ("SKILL.md.kept-2", "SKILL.md.kept-3", "SKILL.md.kept-4"):
+        assert [a for a in actions if name in a], name
+
+
+@pytest.mark.parametrize("before", ["nothing", "a link", "another folder"])
+def test_another_folder_than_the_one_shown_is_kept(tmp_path, before):
+    root, folder = tmp_path / "repo", tmp_path / "repo" / ".eyeball"
+    setup.run_init(root)
+    folder.rename(tmp_path / "real")
+    if before == "a link":
+        folder.symlink_to(tmp_path / "real")
+    elif before == "another folder":
+        folder.mkdir()
+    shown = setup.deletable(root)
+    if before == "a link":
+        folder.unlink()
+    elif before == "another folder":
+        folder.rename(tmp_path / "old")
+    (tmp_path / "real").rename(folder)
+    actions = setup.run_remove(root, keep_data=False, shown=shown)
+    assert (folder / "db.sqlite").exists()
+    assert [a for a in actions if a.startswith("kept .eyeball/,")]

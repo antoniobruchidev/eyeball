@@ -30,6 +30,11 @@ def repo_root(start: Path) -> Path | None:
     return Path(out) if out else None
 
 
+def tracks(root: Path, name: str) -> bool:
+    """Whether git has something under `name`; False also when nobody knows."""
+    return _git(root, "ls-files", "--", name) is not None
+
+
 def capture(start: Path) -> tuple[str | None, str | None]:
     """Return (branch, commit_sha); either may be None."""
     start = Path(start)

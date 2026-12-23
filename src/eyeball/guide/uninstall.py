@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -25,6 +25,7 @@ from ..errors import ValidationError
 from ..install import setup
 from ..repobook import Repo, RepoBook
 from ..runner import LINGER_OFF, DetachedManager, RunnerError, SystemdManager, SystemdRunner
+from ..supervisor import Owned, Supervisor, process_signature
 from ..termlock import config_dir
 from . import voice
 from .person import Person, Stop, find_program, plain
@@ -42,6 +43,7 @@ _CONFIG_FILES = (
 _BESIDE_THEM = ("{}", "{}.lock", "{}-wal", "{}-shm", "{}-journal", ".{}.*.tmp")
 _CONFIG_NAMES = (*(form.format(name) for name in _CONFIG_FILES for form in _BESIDE_THEM),
                  ".transcribe-*.tmp")
+_LOCK_NAMES = tuple(f"{name}.lock" for name in _CONFIG_FILES)
 _SERVER_NAMES = ("*.json", ".*.json.*.tmp")
 _LOG_NAMES = ("*.log", "*.log.1")
 
@@ -53,6 +55,8 @@ class _Project:
     root: Path | None = None  # what it leads to; None: nothing there is touched
     why_not: str = ""
     terminals: int | None = 0  # None: nobody knows
+    programs: dict[int, Owned] = field(default_factory=dict)  # started here, and outlive it
+    shown: setup.Deletable = setup.Deletable()  # what the person was asked about
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,9 @@ def main(run=subprocess.run) -> int:
         job.person.show("")  # after the ^C
         job.person.say(job.if_interrupted)
         return 130
+    except OSError as why:
+        job.person.say(f"{_reason(why)}\n{job.if_interrupted}")
+        return 1
 
 
 def _refuse(why: str) -> int:
@@ -106,6 +113,8 @@ class _Uninstall:
         self.person = person
         self.run = run
         self.if_interrupted = "Nothing was changed."
+        self.logs_were = None  # which folder of logs the person was asked about
+        self.still_there: list[Path] = []  # folders that "delete" did not delete
 
     def walk(self) -> int:
         self._look()
@@ -124,11 +133,7 @@ class _Uninstall:
     # -- looking: nothing is changed, and all reasons to refuse are here -------
 
     def _look(self) -> None:
-        if os.path.lexists(adoption.record_path()):  # only a manager puts this right
-            raise Stop(
-                "A service was being moved to the repo manager, and that was not brought to an "
-                "end. To put the service back, run: eyeball manager install\nThe manager's page "
-                "says if something is left to do. After that, run eyeball uninstall again.")
+        self._refuse_an_unfinished_move()
         try:
             if adoption.busy():
                 raise Stop("A service is being moved to the repo manager. Try again in a few "
@@ -139,6 +144,7 @@ class _Uninstall:
             self.live = hostservers.live()
             self.off_units = self._refuse_what_is_theirs()
             self.template_is_theirs = self.systemd and self.runner.template_is_theirs()
+            self.config_was = setup.identity(config_dir())
         except (RunnerError, repobook.Corrupt, OSError) as why:
             raise Stop(f"Nothing was changed, because Eyeball could not look at everything: "
                        f"{_reason(why)}") from why
@@ -149,9 +155,41 @@ class _Uninstall:
         self.orphans = {entry.slug: _Project(entry.slug, entry.path)
                         for entry in self.live if entry.slug not in listed}
         self._count_terminals()
-        self.had_config = os.path.lexists(config_dir())
+        self.had_config = self.config_was is not None
+        for project in self.projects:
+            self._find_programs(project)
         self.voice = self._look_at_voice()
         self.tool = _tool()
+
+    def _look_again(self) -> None:
+        """The questions can stay open for long. From here on no service is moved."""
+        self._refuse_an_unfinished_move()
+        try:
+            self.live = hostservers.live()
+            self._refuse_what_is_theirs()
+        except (RunnerError, OSError) as why:
+            raise Stop(f"Nothing was changed, because Eyeball could not look at everything: "
+                       f"{_reason(why)}") from why
+
+    def _refuse_an_unfinished_move(self) -> None:
+        if os.path.lexists(adoption.record_path()):  # only a manager puts this right
+            raise Stop(
+                "A service was being moved to the repo manager, and that was not brought to an "
+                "end. To put the service back, run: eyeball manager install\nThe manager's page "
+                "says if something is left to do. After that, run eyeball uninstall again.")
+
+    def _find_programs(self, project: _Project) -> None:
+        """What was started from the page of the project, such as a dev server."""
+        if project.root:
+            running = Supervisor(project.root / config.DIRNAME).still_running()
+            project.programs.update({owned.pid: owned for owned in running.values()})
+
+    def _programs(self) -> Iterable[tuple[str, Owned]]:
+        for project in self.projects:
+            for owned in project.programs.values():
+                if process_signature(owned.pid) == owned.signature:
+                    yield (f"{project.slug}: {plain(str(owned.name))} (process {owned.pid})",
+                           owned)
 
     def _refuse_what_is_theirs(self) -> list[str]:
         """Stop where something runs Eyeball that Eyeball did not start: it
@@ -257,16 +295,27 @@ class _Uninstall:
             steps.append(f"Remove the service of the projects, {self.runner.template_path}")
         if there:
             steps.append("\n".join([
-                "Take Eyeball out of these projects: its entry in .mcp.json, its hooks in "
-                ".claude/settings.json, and its skill in .claude/skills/eyeball",
+                "Take Eyeball out of these projects: its skill in .claude/skills/eyeball; its "
+                "entry in .mcp.json, and the file, if nothing else is in it; its hooks in "
+                ".claude/settings.json, and the file, if nothing else is in it",
                 *(f"      {_where(project)}" for project in there)]))
         if self.voice:
             steps.append(("Take back Eyeball's token for transcribe, and delete "
                           if self.voice.program else "Delete ") + str(voice_setup.saved_path()))
-        if self.tool.command:
+        if self.tool.command and not self.tool.uv_missing:
             steps.append(f"Remove the program: {' '.join(self.tool.command)}")
         self.person.say("\n".join(["This removes Eyeball from this computer:",
                                    *(f"  {step}" for step in steps)]))
+        if self.tool.command is None:
+            self.person.say(
+                f"The program itself stays, in {sys.prefix}, because it was not installed with "
+                "uv tool install. Remove it afterwards, the way you installed it.")
+        elif self.tool.uv_missing:
+            self.person.say("The program itself stays for now, because uv, which installed it, "
+                            "was not found.")
+        if there:
+            self.person.say("If .mcp.json or .claude/settings.json was there before Eyeball with "
+                            "nothing in it, that cannot be told any more, and it goes too.")
         for project in not_there:
             self.person.say(f"In {project.slug} ({plain(project.path)}) nothing is changed: "
                             f"{project.why_not}.")
@@ -294,6 +343,10 @@ class _Uninstall:
             "cannot be found. To have Eyeball taken out of those too, press Enter and add them "
             "on the manager's page first.")
         self._tell_terminals()
+        if programs := [f"  {told}" for told, _ in self._programs()]:
+            self.person.say("\n".join([
+                "These programs were started from a project's page and go on running. To stop "
+                "them there, press Enter first:", *programs]))
 
     def _tell_terminals(self) -> None:
         lines = []
@@ -331,14 +384,21 @@ class _Uninstall:
             if project.root is None:
                 continue
             folder = project.root / config.DIRNAME
+            shown = setup.deletable(project.root)
             if self._holds_a_project(folder):
-                self.person.say(f"{plain(str(folder))} stays in any case: a project of the list "
-                                "is in it.")
-            elif folder.is_symlink():
+                shown = replace(shown, stays="a project of the list is in it")
+            project.shown = shown
+            if shown.stays:
+                self.person.say(f"{plain(str(folder))} stays in any case, because "
+                                f"{plain(shown.stays)}.")
+            elif shown.is_link:
                 lines.append(f"{plain(str(folder))} (only the link: what it leads to stays)")
-            elif folder.exists():
-                lines.append(plain(str(folder)))
-            if setup.changed_skill(project.root):
+            elif shown.folder:
+                lines.append(f"{plain(str(folder))}, and its line in .gitignore, and that file, "
+                             "if nothing else is in it")
+                lines += [f"{plain(str(folder / name))} (a skill that was changed, kept by an "
+                          "earlier uninstall)" for name in shown.kept]
+            if shown.skill:
                 lines.append(f"{plain(str(project.root / setup.SKILL))} (it was changed, or is "
                              "from another version)")
         if config_dir().is_symlink():
@@ -347,8 +407,13 @@ class _Uninstall:
             lines.append(f"{config_dir()} (the list of projects, all settings, the terminal "
                          "password, and the devices you let in)")
         logs = DetachedManager().log_dir
-        if _names_in(logs, _LOG_NAMES):
-            lines.append(f"{logs} (logs)")
+        try:
+            if _names_in(logs, _LOG_NAMES):
+                self.logs_were = setup.identity(logs)
+                lines.append(f"{logs} (logs)")
+        except OSError as why:
+            self.person.say(f"{logs} stays in any case, because it cannot be looked at: "
+                            f"{why.strerror}.")
         if not lines:
             return False
         self.person.gap()
@@ -366,7 +431,6 @@ class _Uninstall:
     # -- acting ----------------------------------------------------------------
 
     def _act(self, delete: bool) -> None:
-        self.if_interrupted = f"Eyeball is only partly removed. {_AGAIN}"
         try:
             release = adoption.claim()
         except OSError as why:
@@ -375,6 +439,8 @@ class _Uninstall:
             raise Stop("Nothing was changed, because a service is being moved to the repo "
                        "manager. Try again in a few minutes.")
         try:
+            self._look_again()
+            self.if_interrupted = f"Eyeball is only partly removed. {_AGAIN}"
             if self.had_config:
                 self.person.log = config_dir() / "setup.log"
             self.person.gap()
@@ -390,10 +456,10 @@ class _Uninstall:
                     self.person.say("The service of the projects is removed.")
                 self._disconnect_voice()
                 if delete:
-                    _delete_files(DetachedManager().log_dir, _LOG_NAMES)
-                if delete or not self.had_config:  # then its lock files made it just now
+                    self._delete_logs()
+                if delete or not self.had_config:
                     self.person.log = None
-                    self._delete_config(tell=delete)
+                    self._delete_config(delete)
             except (RunnerError, OSError) as why:
                 raise Stop(f"Eyeball is only partly removed: {_reason(why)}\nPut that right "
                            f"first. {_AGAIN}") from why
@@ -422,13 +488,29 @@ class _Uninstall:
                 return None
             if setup.project_root(project.path) != project.root:
                 return "its folder is another one than a moment ago"
-            keep = not delete or self._holds_a_project(project.root / config.DIRNAME)
+            if why := self._served_by(project.root):
+                return why
+            self._find_programs(project)
             self.person.say(f"Taking Eyeball out of {project.slug}.")
-            for action in setup.run_remove(project.root, keep_data=keep):
+            for action in setup.run_remove(project.root, not delete, project.shown):
                 # Not logged: it can hold a command of the person's own.
                 self.person.show(f"  {plain(action)}")
+            folder = project.root / config.DIRNAME
+            if delete and os.path.lexists(folder):
+                self.still_there.append(folder)
         except (RunnerError, OSError, setup.NotAProject, repobook.Corrupt) as why:
             return _reason(why)
+        return None
+
+    def _served_by(self, root: Path) -> str | None:
+        """Why the folder is in use, if a server was started there meanwhile."""
+        inside = root / config.DIRNAME
+        for entry in hostservers.live():
+            # An older version did not record the folder, only its name.
+            at = Path(os.path.realpath(entry.path)) if entry.path else None
+            if at == root or at and at.is_relative_to(inside) or not at and entry.repo == root.name:
+                return (f"Eyeball was started there meanwhile, on port {entry.port} (process "
+                        f"{entry.pid}). Stop it where you started it, with Ctrl-C in its terminal")
         return None
 
     def _switch_off(self, project: _Project) -> None:
@@ -462,8 +544,29 @@ class _Uninstall:
         path.unlink(missing_ok=True)
         self.person.say("Eyeball is disconnected from transcribe.")
 
+    def _delete_logs(self) -> None:
+        logs = DetachedManager().log_dir
+        if self.logs_were is not None and setup.identity(logs) == self.logs_were:
+            _delete_files(logs, _LOG_NAMES)
+            return
+        try:
+            _delete_files(logs, ())  # empty, where an earlier run was cut short
+        except OSError:
+            pass  # the person was told
+        if os.path.lexists(logs):
+            self.person.say(f"{logs} stays.")
+
     def _delete_config(self, tell: bool) -> None:
         folder = config_dir()
+        if not self.had_config:  # made by the lock files of this run, unless more is in it
+            _delete_files(folder, _LOCK_NAMES)
+            if not os.path.lexists(folder):
+                return
+        if setup.identity(folder) != self.config_was:
+            if tell:
+                self.person.say(f"{folder} stays, because it was not there, or was another one, "
+                                "when you were asked.")
+            return
         if folder.is_symlink():
             folder.unlink()
         else:
@@ -512,6 +615,11 @@ class _Uninstall:
         if not deleted and self.had_config:
             yield ("Your settings, the list of projects and the terminal password, in "
                    f"{config_dir()}")
+        for folder in self.still_there:
+            yield f"{plain(str(folder))}, for the reason above"
+        for told, owned in self._programs():
+            yield (f"{told}, which was started from the project's page and still runs. To stop "
+                   f"it, run: kill -- -{owned.pgid}")
         if self.tool.source:
             yield f"The folder that Eyeball was installed from: {plain(self.tool.source)}"
         yield "Claude Code, Tailscale and uv, if you have them"
