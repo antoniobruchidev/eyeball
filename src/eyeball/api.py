@@ -2386,6 +2386,12 @@ def create_app(
             def _claude_in_front(session) -> bool:
                 return terminal_mod.foreground_agent(session) == "claude"
 
+            # The Enter after the words would press "Yes" in an open dialog.
+            question_open = {
+                "detail": "Claude is asking for permission in that terminal; answer it first",
+                "reason": "question_open",
+            }
+
             @app.post(
                 "/api/terminal/sessions/{session_id}/voice",
                 dependencies=[Depends(_from_the_dashboard)],
@@ -2418,6 +2424,8 @@ def create_app(
                         status_code=409,
                         content={"detail": not_claude, "reason": "not_foreground"},
                     )
+                if handoffs.asking(session_id):
+                    return JSONResponse(status_code=409, content=question_open)
                 too_large = JSONResponse(
                     status_code=413,
                     content={"detail": "that recording is over 10 MB; keep clips under about 5 minutes"},
@@ -2475,6 +2483,10 @@ def create_app(
                             "text": text,
                         },
                     )
+                # Asked last, with nothing awaited before the write: Claude
+                # may have put a question up while transcribe ran.
+                if handoffs.asking(session_id):
+                    return JSONResponse(status_code=409, content={**question_open, "text": text})
                 session.write(voice_mod.paste_bytes(text))
                 return {"text": text, "injected": True}
 

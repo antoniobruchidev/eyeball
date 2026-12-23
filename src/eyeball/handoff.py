@@ -40,6 +40,9 @@ WAKE_TICK_SECONDS = 1.0
 # Events from the requester's Claude Code hooks that mean "a turn is under
 # way": a result can go out as context on the spot, and nobody may paste.
 _BUSY_EVENTS = frozenset({"UserPromptSubmit", "PostToolUse", "PostToolUseFailure"})
+# The only events that say no question is left on screen. A finished tool does
+# not: another one, or a subagent's, may end while a dialog is still up.
+_ANSWERED_EVENTS = frozenset({"UserPromptSubmit", "Stop"})
 
 _ESCAPES = re.compile(
     rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC: titles, hyperlinks
@@ -348,8 +351,8 @@ class Handoffs:
             return None
         state = self._requesters.setdefault(requester, _Requester())
         state.idle = name == "Stop"
-        # Whatever prompt was open has been answered, or a turn ended.
-        state.permission_open = False
+        if name in _ANSWERED_EVENTS:
+            state.permission_open = False
         pending = self._pending().get(requester)
         if state.idle or not pending:
             return None
@@ -359,6 +362,12 @@ class Handoffs:
 
     def permission_prompt(self, requester: str) -> None:
         self._requesters.setdefault(requester, _Requester()).permission_open = True
+
+    def asking(self, session_id: str) -> bool:
+        """Whether Claude may have a question open in this session, where
+        pasted text and its Enter would answer it."""
+        state = self._requesters.get(session_id)
+        return state is not None and state.permission_open
 
     def tick(self) -> None:
         """Wake each idle requester that has results waiting, with one paste."""

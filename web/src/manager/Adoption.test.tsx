@@ -639,6 +639,34 @@ describe('behind the terminal lock', () => {
     expect(screen.queryByLabelText('terminal password')).toBeNull()
   })
 
+  const MAYBE = 'Existing Eyeball services may be here. Unlock to see them.'
+
+  it('from another device, says that services may be here, and unlocks', async () => {
+    vi.stubGlobal('location', new URL('https://my-box.example.ts.net:7307/'))
+    const { routes } = gated([aService()])
+    await open({}, routes)
+    expect(screen.getByText(MAYBE)).toBeTruthy()
+    noButton('Not now')
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    await click('Unlock')
+    // Submitted as a form: the banner under the dialog has an Unlock too.
+    fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+    fireEvent.submit(screen.getByLabelText('terminal password'))
+    await pass(0)
+    expect(service('my-app')).toBeTruthy()
+    await click('Close')
+    expect(screen.getByText('1 existing Eyeball service found')).toBeTruthy()
+    expect(screen.queryByText(MAYBE)).toBeNull()
+  })
+
+  it.each(['127.0.0.1', '[::1]'])('on this computer (%s), says nothing of what it has not read', async host => {
+    vi.stubGlobal('location', new URL(`http://${host}:7307/`))
+    const { routes } = gated([aService()])
+    await open({}, routes)
+    expect(screen.queryByText(MAYBE)).toBeNull()
+    noButton('Unlock')
+  })
+
   it('the dialog asks for the password, then shows the services', async () => {
     const { door, routes } = gated([aService()])
     await open({}, routes)

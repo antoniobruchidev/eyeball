@@ -23,6 +23,8 @@ function progress({ batch, running, waiting }: Adoption) {
 /** A batch that has not begun, or was refused before it did. */
 const CHECKING = 'Checking Eyeball services…'
 const WERE_MOVING = 'Eyeball services were being moved. Unlock to see how it went.'
+/** On another device, before the password: nothing has been read yet. */
+const MAY_BE_HERE = 'Existing Eyeball services may be here. Unlock to see them.'
 
 // -- on the page ---------------------------------------------------------------
 
@@ -43,8 +45,14 @@ export function AdoptionNotice({ adoption: { value, locked, moving }, reviewing,
   let says: string | null = null
   let review = 'Review'
   let mayDismiss = false
-  if (value === null || problem !== null) {
-    // Nothing is known, or the problem says it all.
+  if (value === null) {
+    // Nothing is known. On this computer the owner has the settings to look in.
+    if (locked && !api.isLoopback(window.location.hostname)) {
+      says = MAY_BE_HERE
+      review = 'Unlock'
+    }
+  } else if (problem !== null) {
+    // The problem says it all.
   } else if (moving && locked) {
     says = WERE_MOVING
     review = 'Unlock'

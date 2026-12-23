@@ -140,6 +140,12 @@ is suspended or the terminal sits at a shell prompt, the request is
 refused with 409 and nothing is typed. See
 [the session list](terminal.md#what-the-session-list-says).
 
+Nothing is typed while Claude may be asking for permission either, since the
+Enter after your words would answer "Yes". Voice is refused with 409 from the
+moment Claude Code reports the question, about six seconds after it appears,
+until Claude finishes its turn or you type a new message in the terminal. A
+clip sent within those first seconds is still typed.
+
 ### Sizes and timeouts
 
 - A clip is capped at 10 MB.

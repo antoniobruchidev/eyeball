@@ -9,6 +9,15 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Fixed
+
+- A voice message no longer answers "Yes" to a permission question Claude has
+  been waiting on. From a few seconds after the question appears, voice messages
+  are not sent until Claude finishes its turn or you type a new message in the
+  terminal.
+- The repo manager page, opened from another device, now tells you that existing
+  Eyeball services may be there and lets you unlock to see them.
+
 ## [0.2.1] - 2026-12-23
 
 Paired with the phone app 1.0.0 (iOS and Android).

@@ -455,3 +455,89 @@ def test_a_refused_token_reaches_the_config_without_the_token(eyeball_dir):
     assert values["voice_status"] == "error" and values["voice"] is False
     assert values["voice_reason"] == TOKEN_REFUSED
     assert secret not in r.text
+
+
+QUESTION = {
+    "detail": "Claude is asking for permission in that terminal; answer it first",
+    "reason": "question_open",
+}
+
+
+def _hook(client, session_id, path, body):
+    """Post what a Claude Code hook would, with the session's own token."""
+    token = client.app.state.terminals.get(session_id).reply_token
+    r = client.post(f"/api/terminal/sessions/{session_id}/{path}", json=body,
+                    headers={"x-eyeball-reply-token": token})
+    assert r.status_code < 300
+
+
+def _ask_permission(client, session_id):
+    _hook(client, session_id, "notices", {"message": "Claude needs your permission to use Bash"})
+
+
+def _event(client, session_id, name):
+    _hook(client, session_id, "handoffs/events", {"event": name})
+
+
+def test_voice_is_refused_while_claude_asks_for_permission(eyeball_dir):
+    fake = FakeTranscribeClient(text="run the tests")
+    with TestClient(_app(eyeball_dir, fake), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        _ask_permission(client, session_id)
+        r = _voice(client, session_id)
+    assert r.status_code == 409
+    assert r.json() == QUESTION
+    assert fake.clips == []  # refused before any transcription
+    assert written == []
+
+
+def test_a_question_that_opens_while_transcribing_keeps_the_words(eyeball_dir):
+    holder = {}
+
+    async def ask():
+        holder["app"].state.handoffs.permission_prompt(holder["id"])
+
+    app = _app(eyeball_dir, FakeTranscribeClient(text="run the tests", during=ask))
+    holder["app"] = app
+    with TestClient(app, base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        holder["id"] = session_id
+        r = _voice(client, session_id)
+    assert r.status_code == 409
+    assert r.json() == {**QUESTION, "text": "run the tests"}
+    assert written == []
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "Stop"])
+def test_voice_is_written_again_once_the_question_is_over(eyeball_dir, event):
+    with TestClient(_app(eyeball_dir, FakeTranscribeClient(text="go on")), base_url=LOOPBACK_URL,
+                    headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        _ask_permission(client, session_id)
+        _event(client, session_id, event)
+        r = _voice(client, session_id)
+    assert r.json() == {"text": "go on", "injected": True}
+    assert written == [b"\x1b[200~go on\x1b[201~\r"]
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure"])
+def test_a_finished_tool_does_not_say_the_question_is_over(eyeball_dir, event):
+    # Another tool, or a subagent's, may finish while the dialog is still up.
+    with TestClient(_app(eyeball_dir, FakeTranscribeClient()), base_url=LOOPBACK_URL,
+                    headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        _ask_permission(client, session_id)
+        _event(client, session_id, event)
+        r = _voice(client, session_id)
+    assert r.json() == QUESTION
+    assert written == []
+
+
+def test_a_question_in_one_terminal_does_not_hold_another(eyeball_dir):
+    with TestClient(_app(eyeball_dir, FakeTranscribeClient()), base_url=LOOPBACK_URL,
+                    headers=DASHBOARD) as client:
+        asking, _ = _open_session(client)
+        other, written = _open_session(client)
+        _ask_permission(client, asking)
+        assert _voice(client, other).json()["injected"] is True
+    assert len(written) == 1
