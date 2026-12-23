@@ -568,7 +568,7 @@ class NoBus(Bus):
             asked = [argv[i + 1] for i, word in enumerate(argv) if word == "-p"]
             if argv[-1] in ("UnitPath", "Environment"):
                 values = {"Environment": self.quoted(self.environment),
-                          "UnitPath": f"/nowhere {self.dir}"}
+                          "UnitPath": self.quoted(["/nowhere", str(self.dir)])}
                 lines = [f"{key}={values[key]}" for key in asked]
             else:
                 lines = self._shown(argv[-1], asked)
@@ -593,9 +593,11 @@ class NoBus(Bus):
         return lines
 
 
+@pytest.mark.parametrize("home", ["me", "my home"])
 @pytest.mark.parametrize("kind", [Bus, NoBus])
-def test_services_are_found_with_and_without_a_bus(tmp_path, folder, kind):
-    bus = kind(tmp_path)
+def test_services_are_found_with_and_without_a_bus(tmp_path, folder, kind, home):
+    (tmp_path / home).mkdir()
+    bus = kind(tmp_path / home)
     values = folder.parent / "words.env"
     values.write_text("WHAT=serve\n")
     bus.add("plain.service", EXE, "serve", "--no-window")

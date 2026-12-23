@@ -76,7 +76,7 @@ class Shown(Bus):
     bus. Enough to find services and tell their state, not to move one: where
     an argument of a command ends is lost. An object is the unit's name here."""
 
-    _LISTS = ("Environment", "UnsetEnvironment")
+    _LISTS = ("Environment", "UnsetEnvironment", "UnitPath")
     _MAY_BE_EMPTY = ("FragmentPath", "UnitFileState")
     _COMMAND = re.compile(r"\{ path=(.*?) ; argv\[\]=(.*) ; ignore_errors=(?:yes|no) ;", re.DOTALL)
 
@@ -108,7 +108,7 @@ class Shown(Bus):
 
     def unit_files(self) -> list[str]:
         found: dict[str, str] = {}
-        for folder in " ".join(self._show(("UnitPath",))["UnitPath"]).split():
+        for folder in self._value("UnitPath", self._show(("UnitPath",))["UnitPath"]):
             for path in sorted(Path(folder).glob("*.service")):
                 found.setdefault(path.name, str(path))  # the first folder wins
         return list(found.values())
