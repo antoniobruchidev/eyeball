@@ -117,6 +117,10 @@ class Session:
             pass
         os.waitpid(self.pid, 0)
         # Not left behind, or `claude --continue` in that folder would take it up.
+        for x in read(self.folder):
+            plan_file = (x["body"].get("tool_input") or {}).get("planFilePath")
+            if plan_file:
+                Path(plan_file).unlink(missing_ok=True)
         for path in {x["body"].get("transcript_path") for x in read(self.folder)} - {None}:
             Path(path).unlink(missing_ok=True)
             shutil.rmtree(Path(path).with_suffix(""), ignore_errors=True)
@@ -273,15 +277,96 @@ def pace(s: Session, say) -> None:
     say("SessionEnd arrived", len(s.events("SessionEnd")))
 
 
-SCENARIOS = {"late": late, "helper": helper, "typed": typed, "escape": escape, "options": options,
-             "several": several, "plan": plan, "pace": pace}
+def denied(s: Session, say) -> None:
+    """How long the question stays on the screen after a Deny from the hook."""
+    f = s.folder
+    s.type(f"Use the Bash tool to run exactly `touch {f}/deny`. If that is refused, only say no.")
+    s.wait("PermissionRequest")
+    s.wait("Notification", seconds=20)
+    say("CLAUDE_PID in the notice's hook", s.events("Notification")[0]["claude_pid"] == s.events("PermissionRequest")[0]["claude_pid"])
+    time.sleep(1)
+    size, at = len(s.screen), time.monotonic()
+    say("screen quiet while the question is open", (time.sleep(1.5), len(s.screen) - size)[1])
+    size, at = len(s.screen), time.monotonic()
+    s.answer(1, {"behavior": "deny"})
+    until(lambda: len(s.screen) > size + 200, 10)
+    say("seconds until the screen changed", round(time.monotonic() - at, 2))
+    s.wait("Stop")
+    say("file made", (f / "deny").exists())
+
+
+def plan_here(s: Session, say) -> None:
+    """A plan and options, both answered in the terminal: what is reported."""
+    s.type("Plan, in one short line, to create an empty file called x in the temporary folder. Do not "
+           "explore and do not ask me anything. Then ask for approval with the ExitPlanMode tool.")
+    asked = s.wait("PermissionRequest", seconds=60)["body"]
+    time.sleep(2)
+    s.type("\r", paste=False)
+    until(lambda: any(x["body"]["tool_name"] == "ExitPlanMode" for x in s.events("PostToolUse")), 20)
+    done = [x["body"] for x in s.events("PostToolUse") if x["body"]["tool_name"] == "ExitPlanMode"]
+    say("plan reported with the same input", [x["tool_input"] == asked["tool_input"] for x in done])
+    say("keys", (sorted(asked["tool_input"]), [sorted(x["tool_input"]) for x in done]))
+
+
+def options_here(s: Session, say) -> None:
+    """Options answered in the terminal."""
+    s.type("Use the AskUserQuestion tool to ask me one question: which colour, with the options Red "
+           "and Blue. Then say in one word which I chose.")
+    asked = s.wait("PermissionRequest")["body"]
+    time.sleep(2)
+    s.type("\r", paste=False)
+    s.wait("PostToolUse", 1, 20)
+    done = s.events("PostToolUse")[-1]["body"]
+    say("keys", (sorted(asked["tool_input"]), sorted(done["tool_input"])))
+    say("same questions", done["tool_input"].get("questions") == asked["tool_input"]["questions"])
+
+
+def files_here(s: Session, say) -> None:
+    """A file written, then changed, both allowed in the terminal."""
+    f = s.folder
+    s.type(f"Use the Write tool to create {f}/note.txt with the text `one`. Then use the Edit tool to replace "
+           "`one` by `two` in it. Then use the WebFetch tool on https://example.com and tell me its title.")
+    for n in (1, 2, 3):
+        s.wait("PermissionRequest", n, 60)
+        time.sleep(2)
+        s.type("\r", paste=False)
+        until(lambda: len([x for x in s.events("PostToolUse") if x["at"] > s.events("PermissionRequest")[n - 1]["at"]]) > 0, 30)
+    for q in s.events("PermissionRequest"):
+        q = q["body"]
+        same = [x["body"]["tool_input"] == q["tool_input"] for x in s.events("PostToolUse") if x["body"]["tool_name"] == q["tool_name"]]
+        say(q["tool_name"], (same, sorted(q["tool_input"]), [sorted(x["body"]["tool_input"]) for x in s.events("PostToolUse") if x["body"]["tool_name"] == q["tool_name"]]))
+
+
+def parallel(s: Session, say) -> None:
+    """Two commands asked for at once."""
+    f = s.folder
+    s.type(f"In one single response, make two parallel Bash tool calls: `mkdir {f}/p1` and `mkdir {f}/p2`.")
+    s.wait("PermissionRequest")
+    time.sleep(3)
+    say("questions reported at once", len(s.events("PermissionRequest")))
+    s.type("\r", paste=False)
+    s.wait("PermissionRequest", 2, 20)
+    time.sleep(1.5)
+    say("first command ran before the second was answered", ((f / "p1").exists(), (f / "p2").exists()))
+    say("reports by then", [(x["body"]["hook_event_name"], x["body"].get("tool_input", {}).get("command", "")[-2:]) for x in read(f)][2:])
+    s.type("\r", paste=False)
+    s.wait("Stop")
+    say("order", [(x["body"]["hook_event_name"], x["body"].get("tool_input", {}).get("command", "")[-2:]) for x in read(f)
+                  if x["body"]["hook_event_name"] != "MessageDisplay"][2:])
+
+
+SCENARIOS = {
+    one.__name__: one for one in (
+        late, helper, typed, escape, denied, parallel, files_here, options, several, options_here,
+        plan, plan_here, pace)
+}
 
 
 def run(name: str, base: Path, cwd: str) -> list[str]:
     folder = base / name
     folder.mkdir()
     lines = [f"== {name}: {SCENARIOS[name].__doc__}"]
-    session = Session(folder, cwd, "plan" if name == "plan" else "default")
+    session = Session(folder, cwd, "plan" if name.startswith("plan") else "default")
     try:
         session.wait("SessionStart")
         time.sleep(1.5)

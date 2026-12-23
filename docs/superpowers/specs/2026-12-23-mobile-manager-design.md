@@ -182,7 +182,9 @@ Tried with 2.1.357 on 2026-12-23 by `scripts/claude-hooks-check.py`, which repea
 | Can the hook answer when Claude offers options? | Yes, now documented: `updatedInput` with `answers`, several joined by commas, own words too. A plan needs `updatedInput` with the same input. |
 | Do Claude's texts still appear without delay with the hook in the background? | Yes, in several parts; all parts together are the text of Stop. |
 | What is reported after Esc on a question? | Nothing. |
-| Does a question carry the id of its tool call? | No. The later report has the same input; for options it has the answers as well. |
+| Does a question carry the id of its tool call? | No. The later report has the same input. **Not so when answered in the terminal: options come back with `answers` and `annotations` added, a plan with no input at all.** |
+| Are several questions asked at once? | No, the next is reported once the one before is answered. |
+| How long is a question on the screen after a Deny from the hook? | About 0.1 seconds. |
 
 ## Testing
 
