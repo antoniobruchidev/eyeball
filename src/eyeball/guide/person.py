@@ -17,7 +17,7 @@ import sys
 import tempfile
 import termios
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +25,7 @@ from typing import TextIO
 
 NOT_STARTED, TIMED_OUT, INTERRUPTED = 127, 124, 128 + signal.SIGINT  # as a shell has them
 _DOWNLOAD_SECONDS = 120
+_SHORT_SECRET = 4  # characters
 
 
 class Stop(Exception):
@@ -160,7 +161,8 @@ class Person:
                 termios.tcsetattr(fd, termios.TCSADRAIN, quiet)
             yield
         finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, before)
+            with suppress(termios.error):  # the terminal itself may be gone
+                termios.tcsetattr(fd, termios.TCSADRAIN, before)
 
     # -- commands ----------------------------------------------------------
 
@@ -183,25 +185,51 @@ class Person:
 
     def attach(self, argv: list[str], env: dict[str, str] | None = None) -> int:
         """Runs a command that talks to the person itself: it gets the terminal,
-        and `env` on top of the environment. What it prints is not logged."""
+        and `env` on top of the environment. What it prints is not logged.
+
+        Ctrl-C reaches the command too, which may need time to clean up. So it
+        becomes a KeyboardInterrupt here only once the command has ended; a
+        second one doesn't wait for that."""
+        program = os.path.basename(argv[0])
+        presses = 0
+
+        def pressed(*_) -> None:
+            nonlocal presses
+            presses += 1
+            self._put("\n")  # after the ^C
+            if presses == 1:
+                self.say(f"Waiting for {program} to stop. "
+                         "If it does not, press Ctrl-C again to end it.")
+                return
+            if presses == 2:  # subprocess.run now kills it, which root's refuse
+                self.say(f"Ending {program}. "
+                         "If that fails, press Ctrl-C again to leave it running.")
+            raise KeyboardInterrupt
+
         self.stdout.flush()
+        # A function, not SIG_IGN: the command would inherit that one.
+        before = signal.signal(signal.SIGINT, pressed)
+        failure = None
         try:
             with self._terminal_kept():
                 code = _code(self._run(
                     argv, stdin=_own_file(self.stdin), stdout=_own_file(self.stdout),
                     env={**os.environ, **(env or {})}).returncode)
-            if code == INTERRUPTED:  # sudo may keep Ctrl-C to its command alone
-                raise KeyboardInterrupt
         except KeyboardInterrupt:
-            self._log_command(argv, "ended by Ctrl-C")
-            raise
+            code = INTERRUPTED
         except OSError as error:
-            # On Ctrl-C a command that goes on is killed, which root's refuses.
-            if isinstance(error.__context__, KeyboardInterrupt):
-                self._log_command(argv, "ended by Ctrl-C")
-                raise KeyboardInterrupt from None
-            code = NOT_STARTED
-            self.say(f"{argv[0]} could not be started: {error.strerror or error}.")
+            code, failure = NOT_STARTED, error
+        finally:
+            signal.signal(signal.SIGINT, before)
+        # sudo may keep Ctrl-C to its command alone: then only the code tells.
+        if presses or code == INTERRUPTED:
+            self._log_command(argv, "ended by Ctrl-C")
+            if presses > 1:
+                self.say(f"{program} was not given the time to finish. "
+                         "Parts of it may still be running.")
+            raise KeyboardInterrupt
+        if failure is not None:
+            self.say(f"{argv[0]} could not be started: {failure.strerror or failure}.")
         self._log_command(argv, f"exit {code}")
         return code
 
@@ -243,12 +271,23 @@ class Person:
         lines = [f"$ {shlex.join(argv)}", ended, *printed.splitlines()]
         self._write_log("\n".join(line for line in lines if line.strip()))
 
+    def _masked(self, text: str) -> str:
+        """Without the secrets, also as shlex quotes them in a logged command. A
+        short one takes its whole line along: the gaps it left in ordinary words
+        would tell what it is."""
+        short = [secret for secret in self._secrets if len(secret) < _SHORT_SECRET]
+        text = "\n".join(
+            "***" if any(secret in line for secret in short) else line
+            for line in text.split("\n"))
+        long = self._secrets.difference(short)
+        long |= {secret.replace("'", "'\"'\"'") for secret in long}
+        for form in sorted(long, key=len, reverse=True):
+            text = text.replace(form, "***")
+        return text
+
     def _write_log(self, text: str) -> None:
         """Setup goes on without a log that cannot be written, and says so once."""
-        # As shlex quotes it, too: that is how a command is written here.
-        forms = self._secrets | {secret.replace("'", "'\"'\"'") for secret in self._secrets}
-        for form in sorted(forms, key=len, reverse=True):
-            text = text.replace(form, "***")
+        text = self._masked(text)
         entry = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {text}\n"
         try:
             self.log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

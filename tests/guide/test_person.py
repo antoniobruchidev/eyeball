@@ -1,7 +1,9 @@
 import errno
 import io
 import os
+import signal
 import stat
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -90,6 +92,15 @@ def test_a_secret_is_nowhere_but_in_the_answer(tmp_path):
     assert "refused: ***" in talk.logged and "s3cret" not in talk.logged
 
 
+@pytest.mark.parametrize("secret", ["e", "it'", " ab"])
+def test_a_short_secret_takes_its_whole_line_out_of_the_log(tmp_path, secret):
+    """Replaced alone, the gaps in ordinary words would tell what it is."""
+    talk = Talk(tmp_path, secret)
+    talk.person.ask_secret("Password?")
+    talk.person.say(f"The word {secret} here\nis blank")
+    assert talk.logged.split(" ", 1)[1] == "***\nis blank\n"
+
+
 def test_what_was_typed_is_not_logged_but_a_yes_is(tmp_path):
     talk = Talk(tmp_path, "pasted-token", "pasted-token", "y")
     talk.person.ask("Which name?")
@@ -175,16 +186,34 @@ def test_a_command_that_ctrl_c_ended_ends_the_question_too(tmp_path, ended):
         _real(tmp_path).attach(["sh", "-c", ended])
 
 
-def test_ctrl_c_is_not_lost_when_the_command_may_not_be_killed(tmp_path):
-    """subprocess.run kills what is still running, and root's commands refuse."""
+def test_ctrl_c_that_root_does_not_let_through_is_not_lost(tmp_path):
+    """Pressed twice, it kills what still runs, and root's commands refuse."""
     def refuse(argv):
+        signal.raise_signal(signal.SIGINT)
         try:
-            raise KeyboardInterrupt
+            signal.raise_signal(signal.SIGINT)
         except KeyboardInterrupt:
             raise PermissionError(errno.EPERM, "Operation not permitted")
 
+    before = signal.getsignal(signal.SIGINT)
+    talk = Talk(tmp_path, commands=Commands({"sudo": refuse}))
     with pytest.raises(KeyboardInterrupt):
-        Talk(tmp_path, commands=Commands({"sudo": refuse})).person.attach(["sudo", "true"])
+        talk.person.attach(["sudo", "true"])
+    assert "press Ctrl-C again to leave it running" in talk.shown
+    assert "could not be started" not in talk.shown
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_terminal_that_is_gone_does_not_hide_how_a_command_ended(tmp_path):
+    master, slave = os.openpty()
+
+    def hang_up(argv):
+        os.close(master)
+        return 3
+
+    with open(slave) as stdin:
+        person = Person(tmp_path / "log", stdin, io.StringIO(), run=Commands({"tool": hang_up}))
+        assert person.attach(["tool"]) == 3
 
 
 # -- sudo -------------------------------------------------------------------
@@ -277,10 +306,10 @@ def test_an_installer_that_fails_ends_the_step(tmp_path):
 # -- find_program -----------------------------------------------------------
 
 
-def _program(folder, name="claude"):
+def _program(folder, name="claude", text="#!/bin/sh\n"):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
-    path.write_text("#!/bin/sh\n")
+    path.write_text(text)
     path.chmod(0o755)
     return str(path)
 
@@ -335,6 +364,89 @@ except KeyboardInterrupt:
         terminal.type("\x03")
         terminal.wait_for("interrupted")
     assert "Ctrl-C" in (tmp_path / "log").read_text()
+
+
+_ATTACH = """
+import os, time
+try:
+    print("code", person.{call})
+except KeyboardInterrupt:
+    print("interrupted")
+"""
+_SLOW = "trap 'sleep 1; echo CLEAN; exit 1' INT; echo started; while :; do sleep 0.1; done"
+_FINE = "trap 'sleep 0.5; echo CLEAN; exit 0' INT; echo started; while :; do sleep 0.1; done"
+_DEAF = "trap '' INT; echo started $$; while :; do sleep 0.1; done"
+
+
+@pytest.mark.parametrize("script", [_SLOW, _FINE])
+def test_a_command_may_clean_up_after_ctrl_c(tmp_path, script):
+    """Setup says that it stopped only once the command has, whatever its code."""
+    program = _ATTACH.format(call=f"attach(['bash', '-c', {script!r}])")
+    with Terminal(tmp_path / "log", program) as terminal:
+        terminal.wait_for("started")
+        terminal.type("\x03")
+        terminal.wait_for("Waiting for bash to stop")
+        terminal.wait_for("CLEAN")
+        terminal.wait_for("interrupted")
+
+
+@pytest.mark.parametrize("call", [
+    "sudo('why', ['-c', {script!r}])",
+    "official_installer('uv', 'https://example.com/x', 'bash', calls_sudo=False)",
+])
+def test_sudo_and_installers_may_clean_up_too(tmp_path, call):
+    """With stand-ins for sudo and curl first on the PATH."""
+    for name, text in (
+        ("sudo", '#!/bin/sh\nexec bash "$@"\n'),
+        ("curl", f'#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncat > "$2" <<"X"\n{_SLOW}\nX\n'),
+    ):
+        _program(tmp_path / "bin", name, text)
+    program = _ATTACH.format(call=call.format(script=_SLOW))
+    path = f"{tmp_path / 'bin'}:{os.environ['PATH']}"
+    with Terminal(tmp_path / "log", program, PATH=path) as terminal:
+        terminal.wait_for("[y/N] ")
+        terminal.type("y\n")
+        terminal.wait_for("started")
+        terminal.type("\x03")
+        terminal.wait_for("CLEAN")
+        terminal.wait_for("interrupted")
+
+
+def test_a_command_that_ignores_ctrl_c_is_ended_by_the_second(tmp_path):
+    program = _ATTACH.format(call=f"attach(['bash', '-c', {_DEAF!r}])")
+    with Terminal(tmp_path / "log", program) as terminal:
+        terminal.wait_for("started ")
+        pid = int(terminal.wait_for("\n").split("started ")[1].split()[0])
+        terminal.type("\x03")
+        terminal.wait_for("press Ctrl-C again")
+        terminal.type("\x03")
+        terminal.wait_for("may still be running")
+        terminal.wait_for("interrupted")
+        state = Path(f"/proc/{pid}/stat")  # killed, and gone or not yet collected
+        assert not state.exists() or state.read_text().rpartition(")")[2].split()[0] == "Z"
+
+
+def test_a_command_that_cannot_be_ended_is_left_by_the_third(tmp_path):
+    """As one of root's: killing it is refused."""
+    program = """
+import os
+def refuse(*_):
+    print("refused")
+    raise PermissionError(1, "Operation not permitted")
+os.kill = refuse
+""" + _ATTACH.format(call=f"attach(['bash', '-c', {_DEAF!r}])")
+    with Terminal(tmp_path / "log", program) as terminal:
+        terminal.wait_for("started ")
+        pid = int(terminal.wait_for("\n").split("started ")[1].split()[0])
+        try:
+            # A third one before the refusal, 0.25 s later, would not count.
+            for said in ("Waiting for bash", "refused", "may still be running"):
+                terminal.type("\x03")
+                terminal.wait_for(said)
+            terminal.wait_for("interrupted")
+        finally:
+            with suppress(ProcessLookupError):  # the closed terminal may end it
+                os.kill(pid, signal.SIGKILL)
 
 
 def test_an_attached_command_has_the_terminal_and_leaves_it_as_it_was(tmp_path):

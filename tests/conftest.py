@@ -7,7 +7,8 @@ from startup import sitecustomize
 from eyeball import store
 
 # `cli.tailscale_address` finds nothing unless a test gives it a stand-in: in
-# this process since the import above, and in every Python that a test starts.
+# this process since the import above, and in a Python that a test starts, but
+# not one started with -I or -E, or with an environment not made from os.environ.
 os.environ["PYTHONPATH"] = os.pathsep.join(
     filter(None, [os.path.dirname(sitecustomize.__file__), os.environ.get("PYTHONPATH")]))
 
