@@ -23,7 +23,7 @@ from eyeball import api, config, preview_app, remoteauth, store
 from eyeball.devices import DeviceGate
 from eyeball.machine import Machine
 from eyeball.remoteauth import Keyring, RemoteAuthMiddleware
-from test_cli_tls import _free_port, _lan_address
+from test_cli_tls import _free_port, _is_up, _lan_address
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
 PASSWORD = "correct horse"
@@ -597,14 +597,10 @@ def _serving(repo):
     )
     try:
         deadline = time.monotonic() + 15
-        while True:
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=1).close()
-                break
-            except OSError:
-                if proc.poll() is not None or time.monotonic() > deadline:
-                    raise AssertionError(proc.stderr.read() if proc.poll() is not None else "timeout")
-                time.sleep(0.05)
+        while not _is_up(port):
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError(proc.stderr.read() if proc.poll() is not None else "timeout")
+            time.sleep(0.05)
         yield port
     finally:
         proc.terminate()

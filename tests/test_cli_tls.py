@@ -135,6 +135,20 @@ def _free_port(host):
         return s.getsockname()[1]
 
 
+def _is_up(port):
+    """Whether the dashboard answers on loopback. Until serve has bound the
+    port, another test's server may hold it for a moment: its 404 is an open
+    response, and left unclosed it fails whatever test runs next."""
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=1).close()
+        return True
+    except urllib.error.HTTPError as answer:
+        answer.close()
+        return False
+    except OSError:
+        return False
+
+
 def _start_tls_serve(tmp_path):
     """A real `eyeball serve` in TLS mode, answering on loopback http.
 
@@ -167,14 +181,10 @@ def _start_tls_serve(tmp_path):
     )
     try:
         deadline = time.monotonic() + 15
-        while True:
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=1).close()
-                break
-            except OSError:
-                if time.monotonic() > deadline or proc.poll() is not None:
-                    raise AssertionError(proc.stderr.read() if proc.poll() is not None else "timeout")
-                time.sleep(0.1)
+        while not _is_up(port):
+            if time.monotonic() > deadline or proc.poll() is not None:
+                raise AssertionError(proc.stderr.read() if proc.poll() is not None else "timeout")
+            time.sleep(0.1)
     except BaseException:
         proc.terminate()
         proc.communicate(timeout=15)
