@@ -26,6 +26,8 @@ export class ApiError extends Error {
   timedOut?: true;
   /** Set on `locked` errors raised from the server's lock refusals. */
   readonly lockReason?: LockReason;
+  /** Set on `server`: which of its refusals it is, where it says. */
+  reason?: string;
 
   constructor(kind: ApiErrorKind, message: string, lockReason?: LockReason) {
     super(message);
@@ -145,11 +147,13 @@ export function apiHeaders(conn: Connection, json: boolean): Record<string, stri
   return headers;
 }
 
-export async function send(conn: Connection, path: string, init: RequestInit, timeoutMs: number = TIMEOUT_MS): Promise<Response> {
+/** `once`: what must not go out twice is never tried over https as well; the next reading finds that out. */
+export async function send(conn: Connection, path: string, init: RequestInit, timeoutMs: number = TIMEOUT_MS, once = false): Promise<Response> {
   if (conn.secure !== false) return sendAs(conn, path, init, timeoutMs);
   const plain = baseUrl(conn);
   const secure = { ...conn, secure: true };
   if (upgraded.has(plain)) return sendAs(secure, path, init, timeoutMs);
+  if (once) return sendAs(conn, path, init, timeoutMs);
   try {
     return await sendAs(conn, path, init, timeoutMs);
   } catch (e) {
@@ -230,12 +234,16 @@ export function landedOnLogin(url: string | undefined): boolean {
   return !!url && /^[a-z]+:\/\/[^/]+\/login(?:[?#]|$)/i.test(url);
 }
 
-async function detailOf(res: Response): Promise<unknown> {
+async function bodyOf(res: Response): Promise<{ detail?: unknown; reason?: unknown } | null> {
   try {
-    return (await res.clone().json())?.detail;
+    return await res.clone().json();
   } catch {
-    return undefined;
+    return null;
   }
+}
+
+async function detailOf(res: Response): Promise<unknown> {
+  return (await bodyOf(res))?.detail;
 }
 
 /** The device refusals, which are 403s with their own detail; anything else is not one. */
@@ -285,8 +293,10 @@ export async function parse<T>(res: Response): Promise<T> {
     if (locked) throw locked;
     const refusal = await deviceRefusal(res);
     if (refusal) throw refusal;
-    const detail = await detailOf(res);
-    throw new ApiError('server', typeof detail === 'string' ? detail : `Something went wrong on the computer (HTTP ${res.status})`);
+    const body = await bodyOf(res);
+    const err = new ApiError('server', typeof body?.detail === 'string' ? body.detail : `Something went wrong on the computer (HTTP ${res.status})`);
+    if (typeof body?.reason === 'string') err.reason = body.reason;
+    throw err;
   }
   try {
     return (await res.json()) as T;
@@ -556,10 +566,12 @@ export const VOICE_TIMEOUT_MS = 200_000;
 
 export class VoiceUploadError extends Error {
   readonly transcript: string | null;
-  constructor(message: string, transcript: string | null) {
+  readonly reason: string | null;
+  constructor(message: string, transcript: string | null, reason: string | null = null) {
     super(message);
     this.name = 'VoiceUploadError';
     this.transcript = transcript;
+    this.reason = reason;
   }
 }
 
@@ -573,11 +585,11 @@ export async function sendVoiceClip(
     method: 'POST',
     headers: withUnlock({ ...apiHeaders(conn, false), 'content-type': 'application/octet-stream' }, unlock),
     body: clip,
-  }, VOICE_TIMEOUT_MS);
+  }, VOICE_TIMEOUT_MS, true);
   if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
   const locked = await lockRefusal(res);
   if (locked) throw locked;
-  let body: { detail?: unknown; text?: unknown; injected?: unknown } = {};
+  let body: { detail?: unknown; text?: unknown; injected?: unknown; reason?: unknown } = {};
   try {
     body = await res.json();
   } catch {
@@ -587,6 +599,7 @@ export async function sendVoiceClip(
     throw new VoiceUploadError(
       typeof body.detail === 'string' ? body.detail : `Something went wrong on the computer (HTTP ${res.status})`,
       typeof body.text === 'string' ? body.text : null,
+      typeof body.reason === 'string' ? body.reason : null,
     );
   }
   return { text: typeof body.text === 'string' ? body.text : '', injected: body.injected === true };
@@ -602,6 +615,68 @@ export interface Reply {
   created_at: string;
   segments: ReplySegment[];
   markdown: string;
+}
+
+/** One message of the chat with Claude in a terminal. `segments` are there once a text of Claude's is `final`. */
+export interface ChatMessage { seq: number; id: string; who: 'owner' | 'claude'; markdown: string; at: string; final: boolean; segments: ReplySegment[] }
+
+/** What Claude asks permission for. `input` is null without the terminal's unlock. `cut`: `input` is not all of it.
+ * `answerable`: false when only the terminal can answer. `hidden`: the owner put the card away. */
+export interface Question {
+  id: string;
+  tool: string;
+  input: Record<string, unknown> | null;
+  cut: boolean;
+  answerable: boolean;
+  hidden: boolean;
+  at: string;
+}
+
+export interface ChatPage { chat: string; messages: ChatMessage[]; state: 'working' | 'idle'; questions: Question[]; complete: boolean }
+
+/** In doubt a question is one that cannot be allowed from here. */
+function questionOf(q: Partial<Question>): Question {
+  return {
+    id: q.id!, tool: typeof q.tool === 'string' ? q.tool : '', at: q.at ?? '', hidden: q.hidden === true, cut: q.cut !== false, answerable: q.answerable === true,
+    input: typeof q.input === 'object' && q.input !== null && !Array.isArray(q.input) ? q.input : null,
+  };
+}
+
+/** Beyond every message: such a reading brings the questions only. */
+export const ONLY_QUESTIONS = Number.MAX_SAFE_INTEGER;
+
+/** What is new in the chat of a terminal since `after`. `old`: that Eyeball has no chat yet. `gone`: it has not got that terminal. */
+export async function getChat(conn: Connection, id: string, after: number, unlock?: string): Promise<ChatPage | 'old' | 'gone'> {
+  const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(id)}/chat?after=${after}`, { headers: withUnlock(apiHeaders(conn, false), unlock) });
+  if (res.status === 404) return String(await detailOf(res)).startsWith('no terminal session') ? 'gone' : 'old';
+  const page = await parse<ChatPage>(res);
+  return { ...page, questions: page.questions.map(questionOf) };
+}
+
+/** What a tap sends is waited for longer: a train is slow, and not to know is worse. */
+const TAP_TIMEOUT_MS = 15_000;
+
+async function tap(conn: Connection, path: string, body: object, unlock: string | undefined): Promise<void> {
+  await expectOk(await send(conn, path, {
+    method: 'POST', headers: withUnlock(apiHeaders(conn, true), unlock), body: JSON.stringify(body),
+  }, TAP_TIMEOUT_MS, true));
+}
+
+/** Types a message into Claude in that terminal. */
+export function sendText(conn: Connection, id: string, text: string, unlock?: string): Promise<void> {
+  return tap(conn, `/api/terminal/sessions/${encodeURIComponent(id)}/message`, { text }, unlock);
+}
+
+export type Answer = { allow: boolean } | { answers: Record<string, string> };
+
+/** Answers one question of Claude's, and no other. */
+export function answerQuestion(conn: Connection, id: string, question: string, answer: Answer, unlock: string): Promise<void> {
+  return tap(conn, `/api/terminal/sessions/${encodeURIComponent(id)}/questions/${encodeURIComponent(question)}/answer`, answer, unlock);
+}
+
+/** Puts a question's card away on every phone. The question stays open. */
+export function hideQuestion(conn: Connection, id: string, question: string, unlock: string): Promise<void> {
+  return tap(conn, `/api/terminal/sessions/${encodeURIComponent(id)}/questions/${encodeURIComponent(question)}/hide`, {}, unlock);
 }
 
 /** Something Claude left for the owner: a finished reply, or a permission prompt waiting in a session. */

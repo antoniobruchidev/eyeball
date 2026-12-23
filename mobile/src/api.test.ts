@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, sameFlags, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused, openTerminalSession, closeTerminalSession, terminalTicket, terminalSocketUrl, terminalSocketHeaders, terminalLockOf, listServices, startService, stopService, serviceLogs } from './api';
+import { answerQuestion, getChat, hideQuestion, sendText, ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, sameFlags, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused, openTerminalSession, closeTerminalSession, terminalTicket, terminalSocketUrl, terminalSocketHeaders, terminalLockOf, listServices, startService, stopService, serviceLogs } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -870,5 +870,52 @@ describe('shells, services and the lock state', () => {
     expect(terminalLockOf({})).toBe('none');
     expect(terminalLockOf({ terminal_lock: 'bogus' })).toBe('none');
     expect(terminalLockOf(null)).toBe('none');
+  });
+});
+
+describe('the chat with Claude', () => {
+  const page = { chat: 'A', messages: [], state: 'idle', complete: true, questions: [] };
+  it('asks for what is new, with the unlock only where there is one', async () => {
+    fetchMock.mockResolvedValue(respond(200, JSON.stringify(page)));
+    await expect(getChat(conn, 'a b', 7)).resolves.toEqual(page);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/terminal/sessions/a%20b/chat?after=7');
+    expect(fetchMock.mock.calls[0][1].headers).not.toHaveProperty('x-eyeball-terminal-unlock');
+    await getChat(conn, 'a', 0, 'U');
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'U' });
+  });
+  it('tells a terminal that has gone from an Eyeball without the chat', async () => {
+    fetchMock.mockResolvedValueOnce(respond(404, JSON.stringify({ detail: "no terminal session 'a'" })));
+    expect(await getChat(conn, 'a', 0)).toBe('gone');
+    fetchMock.mockResolvedValueOnce(respond(404, JSON.stringify({ detail: 'Not Found' })));
+    expect(await getChat(conn, 'a', 0)).toBe('old');
+  });
+  it('a question that does not say it can be answered here can not', async () => {
+    fetchMock.mockResolvedValue(respond(200, JSON.stringify({ ...page, questions: [{ id: 'q', tool: 'Bash', input: { command: 'x' } }, { id: 'r', tool: 'Bash', input: 'x', cut: false, answerable: true }] })));
+    expect(await getChat(conn, 'a', 0)).toMatchObject({ questions: [{ cut: true, answerable: false, hidden: false }, { input: null, cut: false, answerable: true }] });
+  });
+  it('an answer names its question, and nothing of it stands in the address', async () => {
+    fetchMock.mockResolvedValue(respond(200, '{}'));
+    await answerQuestion(conn, 'a', 'q_1', { allow: true }, 'U');
+    await answerQuestion(conn, 'a', 'q_2', { answers: { 'Which?': 'Blue' } }, 'U');
+    await hideQuestion(conn, 'a', 'q_3', 'U');
+    await sendText(conn, 'a', 'hello', 'U');
+    expect(fetchMock.mock.calls.map(([url, init]) => [url.slice(33), init.method, init.body])).toEqual([
+      ['/sessions/a/questions/q_1/answer', 'POST', '{"allow":true}'],
+      ['/sessions/a/questions/q_2/answer', 'POST', '{"answers":{"Which?":"Blue"}}'],
+      ['/sessions/a/questions/q_3/hide', 'POST', '{}'],
+      ['/sessions/a/message', 'POST', '{"text":"hello"}'],
+    ]);
+    for (const [, init] of fetchMock.mock.calls) expect(init.headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'U' });
+  });
+  it('goes out once: not over https as well when nobody answers', async () => {
+    fetchMock.mockRejectedValue(new TypeError('network'));
+    expect(await kindOf(answerQuestion(conn, 'a', 'q', { allow: true }, 'U'))).toBe('unreachable');
+    expect(await kindOf(sendText(conn, 'a', 'x', 'U'))).toBe('unreachable');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('a refusal says which one it is, for a clip too', async () => {
+    fetchMock.mockResolvedValue(respond(409, JSON.stringify({ detail: 'answer it first', reason: 'question_open' })));
+    await expect(sendText(conn, 'a', 'x')).rejects.toMatchObject({ kind: 'server', reason: 'question_open', message: 'answer it first' });
+    await expect(sendVoiceClip(conn, 'a', {} as Blob)).rejects.toMatchObject({ reason: 'question_open' });
   });
 });
