@@ -23,8 +23,7 @@ def _write_memory(home, root, files):
 
 
 def test_slug_maps_every_non_alphanumeric_to_dash():
-    assert docsources.slug(Path("/media/dev/eyeball_tracker")) == \
-        "-media-dev-eyeball-tracker"
+    assert docsources.slug(Path("/srv/code/my_app")) == "-srv-code-my-app"
 
 
 def test_repo_toplevel_promotes_a_subdir(repo):

@@ -28,8 +28,8 @@ MEMORY_INDEX = "MEMORY.md"
 def slug(root: Path) -> str:
     """Claude Code's project-directory scheme: everything outside
     [A-Za-z0-9] becomes a dash (verified against a real layout —
-    /media/dev/eyeball_tracker keeps its memories under
-    ~/.claude/projects/-media-dev-eyeball-tracker)."""
+    /srv/code/my_app keeps its memories under
+    ~/.claude/projects/-srv-code-my-app)."""
     return "".join(
         c if c.isascii() and c.isalnum() else "-" for c in str(root)
     )

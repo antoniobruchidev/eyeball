@@ -613,7 +613,8 @@ def test_an_upgrade_cut_short_that_does_not_run_keeps_its_way_back(machine):
 
 @pytest.mark.parametrize("name,uv", [
     ("UV_TOOL_DIR", True), ("UV_TOOL_BIN_DIR", True), ("UV_TOOL_DIR", False),
-    ("UV_TOOL_BIN_DIR", False), ("XDG_DATA_HOME", False), ("XDG_BIN_HOME", False)])
+    ("UV_TOOL_BIN_DIR", False), ("XDG_DATA_HOME", False), ("XDG_BIN_HOME", False),
+    ("XDG_CONFIG_HOME", True), ("XDG_CONFIG_HOME", False)])
 def test_a_variable_with_half_a_path_is_named(machine, name, uv):
     if not uv:
         machine.without_uv()

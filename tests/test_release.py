@@ -15,7 +15,23 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.2.3"
 WHEEL = f"eyeball-{VERSION}-py3-none-any.whl"
-FILES = ["SHA256SUMS", "constraints.txt", WHEEL]
+FILES = ["SHA256SUMS", "constraints.txt", WHEEL, "release-notes.md"]
+NOTES = "### Added\n\n- The new thing.\n\n### Fixed\n\n- The old thing."
+CHANGELOG = f"""# Changelog
+
+## [Unreleased]
+
+- Not yet.
+
+## [{VERSION}] - 2020-01-02
+
+{NOTES}
+
+## [1.2.2] - 2020-01-01
+
+- Before.
+"""
+REPOSITORY = "antoniobruchidev/eyeball"
 
 # `npm run build` writes where vite does: ../src/eyeball/static, seen from web/.
 NPM = r"""#!/bin/bash
@@ -23,13 +39,15 @@ echo "npm $* in $PWD" >>"$CALLS"
 [ ! -e "$FAKE/npm-fails" ] || { echo "npm ERR! no network" >&2; exit 1; }
 if [ "$*" = "run build" ]; then
   mkdir -p ../src/eyeball/static
-  [ -e "$FAKE/no-manager" ] || echo page >../src/eyeball/static/manager.html
-  echo page >../src/eyeball/static/index.html
+  for page in index manager; do
+    [ -e "$FAKE/no-$page" ] || echo page >"../src/eyeball/static/$page.html"
+  done
 fi
 """
 # The wheel is all of src/, as hatchling also takes what .gitignore hides there.
 UV = r"""#!/bin/bash
 echo "uv $* in $PWD" >>"$CALLS"
+[ ! -e "$FAKE/uv-$1-fails" ] || { echo "error: uv $1" >&2; exit 2; }
 case "$1" in
   --version) echo "uv 0.12.3" ;;
   build)
@@ -43,6 +61,7 @@ with zipfile.ZipFile(sys.argv[2], "w") as wheel:
         wheel.write(path, path.relative_to(sys.argv[1]))
 END
     ;;
+  lock) [ "$*" = "lock --check" ] || exit 97 ;;
   export) echo "httpx==0.28.1" ;;
   *) exit 97 ;;
 esac
@@ -59,6 +78,7 @@ class Repo:
         (self.fake / "version").write_text(VERSION)
         shutil.copy(ROOT / "scripts/build-release.sh", self.dir / "scripts")
         self.versions()
+        self.write("CHANGELOG.md", CHANGELOG)
         self.write(".gitignore", "/dist-release/\nsrc/eyeball/static/\nweb/.env.local\n")
         self.write("src/eyeball/__init__.py", "")
         for name, body in (("npm", NPM), ("uv", UV), ("gh", '#!/bin/bash\necho gh >>"$CALLS"\n')):
@@ -141,12 +161,35 @@ def test_nothing_is_published_and_the_commands_for_it_are_said(repo):
     assert r.returncode == 0 and repo.git("tag") == "" and "gh" not in repo.calls().split()
     commit = repo.git("rev-parse", "HEAD")
     assert f"There is no tag v{VERSION} yet" in r.stdout
-    last = r.stdout.strip().splitlines()[-3:]
-    assert last[0].strip() == f"git tag -a v{VERSION} -m 'Eyeball {VERSION}' {commit}"
-    assert last[1].strip() == f"git push origin v{VERSION}"
-    assert last[2].strip().startswith(f"gh release create v{VERSION} --verify-tag ")
-    for name in FILES:
-        assert f"dist-release/{name}" in last[2]
+    # One command: after a push that was refused, nothing is released on somebody else's tag.
+    last = [line.strip() for line in r.stdout.strip().splitlines()[-3:]]
+    assert last[0] == f"git tag -a v{VERSION} -m 'Eyeball {VERSION}' {commit} &&"
+    assert last[1] == f"git push https://github.com/{REPOSITORY}.git refs/tags/v{VERSION} &&"
+    assert last[2].startswith(f"gh release create v{VERSION} --verify-tag --repo {REPOSITORY} ")
+    assert " --notes-file dist-release/release-notes.md " in last[2]
+    for name in FILES[:3]:
+        assert last[2].count(f"dist-release/{name}") == 1
+
+
+def test_the_notes_are_the_section_of_the_changelog(repo):
+    assert repo.build().returncode == 0
+    assert (repo.dir / "dist-release/release-notes.md").read_text() == f"{NOTES}\n"
+
+
+@pytest.mark.parametrize("text", [
+    CHANGELOG.replace(f"[{VERSION}]", "[1.2.4]"), CHANGELOG.replace(f"[{VERSION}]", "[1x2.3]"),
+    CHANGELOG.replace(NOTES, "")])
+def test_without_a_section_in_the_changelog_nothing_is_built(repo, text):
+    repo.write("CHANGELOG.md", text)
+    repo.commit()
+    repo.refused(f"CHANGELOG.md says nothing about {VERSION}")
+
+
+def test_the_last_section_of_the_changelog_counts_too(repo):
+    repo.write("CHANGELOG.md", CHANGELOG.split("## [1.2.2]")[0])
+    repo.commit()
+    assert repo.build().returncode == 0
+    assert (repo.dir / "dist-release/release-notes.md").read_text() == f"{NOTES}\n"
 
 
 @pytest.mark.parametrize("annotated", [False, True])
@@ -206,11 +249,12 @@ def _an_earlier_release(repo) -> None:
     assert repo.build().returncode == 0
 
 
-def test_a_wheel_without_the_manager_page_is_refused(repo):
+@pytest.mark.parametrize("page", ["index", "manager"])
+def test_a_wheel_without_a_page_is_refused(repo, page):
     _an_earlier_release(repo)
-    (repo.fake / "no-manager").touch()
+    (repo.fake / f"no-{page}").touch()
     r = repo.build()
-    assert r.returncode == 1 and "eyeball/static/manager.html" in r.stderr
+    assert r.returncode == 1 and f": eyeball/static/{page}.html is not in it" in r.stderr
     assert repo.made() == []  # nor what an earlier run made, to be published by mistake
 
 
@@ -222,6 +266,26 @@ def test_a_web_page_that_cannot_be_built_leaves_nothing(repo):
     assert repo.made() == []
 
 
+@pytest.mark.parametrize("step,says", [
+    ("build", "The wheel could not be built"),
+    ("export", "could not be read from uv.lock"),
+    ("lock", "uv.lock does not fit pyproject.toml")])
+def test_a_uv_that_fails_leaves_nothing(repo, step, says):
+    _an_earlier_release(repo)
+    (repo.fake / f"uv-{step}-fails").touch()
+    r = repo.build()
+    assert r.returncode == 1 and says in r.stderr and "Nothing was released" in r.stderr
+    assert repo.made() == []
+
+
+def test_the_lock_is_checked_in_what_is_released(repo):
+    assert repo.build().returncode == 0
+    calls = [line.split(" in ") for line in repo.calls().splitlines() if line[:3] == "uv "]
+    names = [call[0].split()[1] for call in calls]
+    assert names.index("lock") < names.index("export")
+    assert "/dist-release/.build." in calls[names.index("lock")][1]
+
+
 def test_a_wheel_of_another_name_is_refused(repo):
     (repo.fake / "version").write_text("9.9.9")
     r = repo.build()
@@ -230,9 +294,11 @@ def test_a_wheel_of_another_name_is_refused(repo):
 
 @pytest.mark.parametrize("name", ["npm", "uv"])
 def test_a_missing_program_is_named(repo, name):
-    if shutil.which(name, path="/usr/bin:/bin"):
-        pytest.skip(f"{name} is installed for the whole system here")
+    # Not /usr/bin: the program may be installed there too.
     (repo.bin / name).unlink()
+    for tool in ("dirname", "git", "python3"):
+        (repo.bin / tool).symlink_to(shutil.which(tool, path="/usr/bin:/bin"))
+    repo.env["PATH"] = str(repo.bin)
     repo.refused(f"needs {name}")
 
 

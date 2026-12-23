@@ -87,7 +87,7 @@ ask_yes() {
 }
 
 # Two copies would undo each other's work. The lock is on the home folder, so nothing is written.
-# Other installers may use the same one, so the message does not say which of them it is. Programs
+# Another installer can use the same one, so the message does not say which of them it is. Programs
 # that could go on after this script get 9<&-, so that they never hold it.
 allow_one_copy() {
   local status=0
@@ -198,7 +198,8 @@ refuse_half_a_path() {
 find_places() {
   local tools
   # uv makes these full from its own folder, and installs from one that is deleted at the end.
-  refuse_half_a_path UV_TOOL_DIR UV_TOOL_BIN_DIR
+  # XDG_CONFIG_HOME is Eyeball's: its settings would be in another place from each folder.
+  refuse_half_a_path UV_TOOL_DIR UV_TOOL_BIN_DIR XDG_CONFIG_HOME
   if [ -n "$UV" ]; then
     { tools="$(ask_uv tool dir 2>/dev/null)" && BIN="$(ask_uv tool dir --bin 2>/dev/null)"; } ||
       die_resumable "The uv on this computer, $UV, cannot install programs. It may be too old. $UPDATE_UV"
@@ -215,7 +216,9 @@ find_places() {
   BIN="${BIN%/}"
   TOOL="${tools%/}/eyeball"
   UNFINISHED="${XDG_CONFIG_HOME:-$HOME/.config}/eyeball/upgrade-unfinished"
-  # The repo manager's list and settings: there once a setup came as far as to run it.
+  # The repo manager's list and settings: there once a setup came as far as to run it. Also there,
+  # though nothing is set up now, after an uninstall that kept the settings, or where somebody only
+  # tried eyeball manager. A repair then asks less, and eyeball setup asks the rest later.
   SET_UP="${UNFINISHED%/*}/manager.json"
 }
 
