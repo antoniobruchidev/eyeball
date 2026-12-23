@@ -19,7 +19,8 @@ import httpx
 
 from . import cli
 from .config import (
-    DEFAULT_VOICE_URL, ValidationError, _token_from, _url, save_voice_user, user_config_dir)
+    DEFAULT_VOICE_URL, ValidationError, _token_from, _url, save_voice_address, save_voice_user,
+    user_config_dir)
 from .transcribe_client import PROBE_TIMEOUT, TranscribeClient
 
 INSTALL_HINT = "uv tool install git+https://github.com/antoniobruchidev/transcribe"
@@ -70,6 +71,29 @@ def saved_address() -> str | None:
         raise ValidationError(
             f"The address of transcribe in {saved_path()} cannot be used: it has to start with "
             "http:// or https://, and may end with a port. Correct it there.") from None
+
+
+def replacing() -> str | None:
+    """What to say before a new token takes the place of what is on file; None
+    when no token is. transcribe keeps only hashes, so it cannot give one back."""
+    path = saved_path()
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        lost = f"What is in {path} will be replaced, and cannot be read back."
+    elif data.get("token") is not None:
+        lost = f"The token in {path} will be replaced, and cannot be read back."
+    elif data.get("token_file") is not None:
+        lost = (f"{path} names {data['token_file']} as the file with the token. A new token in "
+                f"{path} will take its place; {data['token_file']} stays as it is.")
+    else:
+        return None
+    return (f"{lost} If transcribe has a token for eyeball already, that one is revoked, so any "
+            "other eyeball using it stops working until it runs voice-setup.")
 
 
 def is_here(url: str) -> bool:
@@ -153,20 +177,24 @@ def connect(
     url: str,
     program: str = "transcribe",
     ours: bool = True,
+    move: bool = False,
 ) -> str:
     """Makes sure that eyeball has a token, then gives what `probe` says of the
     service: "ready", "loading", "error" or "unreachable". "failed" when there
     is no token; `say` was told why. `url` counts where none is saved.
 
     `program` makes tokens for the transcribe of this computer only. `ours` is
-    False when the one that is used is known to be another."""
+    False when the one that is used is known to be another.
+
+    A token on file is replaced only after a yes to what `replacing` says. `move`
+    is one given earlier: also to use `url` instead of the saved address."""
     saved = _saved_voice()
     verdict = "rejected"
     if saved is not None:
-        url = saved[0] or url
+        url = url if move else saved[0] or url
         # Only a plain refusal replaces the token; a 503 or a dead service is "unknown".
         verdict = check_token(url, saved[1])
-    else:
+    elif not move:
         try:
             url = saved_address() or url
         except ValidationError as why:
@@ -177,10 +205,13 @@ def connect(
             say("Keeping the transcribe token eyeball already has.")
         else:
             say("Keeping the saved transcribe token; transcribe could not confirm it just now.")
-        return probe(url)
-    data = _saved_data()
-    token_file = data.get("token_file") if data.get("token") is None else None
+        status = probe(url)
+        if move and status in ("ready", "loading"):
+            save_voice_address(url)
+        return status
     if not ours or not is_here(url):
+        data = _saved_data()
+        token_file = data.get("token_file") if data.get("token") is None else None
         say(
             "The transcribe that eyeball is set to use "
             + ("refuses eyeball's token. " if saved else "needs a token. ")
@@ -191,28 +222,29 @@ def connect(
             "using it stops working until it gets the new one."
         )
         return "failed"
-    if token_file is not None:
-        say(
-            f"{saved_path()} names {token_file} as the file with the token, which "
-            + ("transcribe refuses. " if saved else "cannot be used. ")
-            + f"A new token would be saved in {saved_path()} instead; {token_file} stays as it is."
-        )
-        if not confirm("Create a new token?"):
+    warning = replacing()
+    agreed = move and warning is not None  # else nothing was said of tokens
+    if warning is not None and not agreed:
+        say(("transcribe refuses the token that eyeball has. " if saved
+             else "The token that eyeball has cannot be used. ") + warning)
+        if not confirm("Replace it with a new token?"):
             say("Left as is; no token saved. Voice stays off.")
             return "failed"
+        agreed = True
     code, listing = capture([program, "token", "list"])
     if code != 0:
         say("`transcribe token list` failed, so eyeball cannot tell whether it has a token.")
         return "failed"
     if APP in listing.split():
-        say(
-            "transcribe already has a token for eyeball that this machine "
-            "does not hold. Replacing it revokes the old one, so any other "
-            "eyeball using it stops working until it runs voice-setup."
-        )
-        if not confirm("Revoke it and create a new one?"):
-            say("Left as is; no token saved. Voice stays off.")
-            return "failed"
+        if not agreed:
+            say(
+                "transcribe already has a token for eyeball that this machine "
+                "does not hold. Replacing it revokes the old one, so any other "
+                "eyeball using it stops working until it runs voice-setup."
+            )
+            if not confirm("Revoke it and create a new one?"):
+                say("Left as is; no token saved. Voice stays off.")
+                return "failed"
         if run([program, "token", "revoke", APP]) != 0:
             say("`transcribe token revoke eyeball` failed.")
             return "failed"

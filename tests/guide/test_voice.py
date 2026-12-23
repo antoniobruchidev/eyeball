@@ -755,14 +755,93 @@ def test_a_token_that_the_other_one_refuses_is_replaced_after_that_yes(
 
 
 def test_a_saved_address_stays_when_its_token_does(tmp_path, m, computer):
-    """The person would not replace the token that the other one refuses."""
     save(m, TERMINAL)
-    dead = moved(computer, {"token": "remote-token"})
+    moved(computer, {"token": "remote-token"})
+    held = token_file().read_bytes()
+    computer.has("transcribe").serve()
+    computer.answers[f"{computer.bin}/transcribe token add"] = 1
+    s, _ = gives_up(m, Talk(tmp_path, "y", "y", commands=computer))
+    assert token_file().read_bytes() == held
+    left_off(m, s, TERMINAL)
+
+
+def test_a_yes_to_the_address_alone_revokes_nothing(tmp_path, m, computer):
+    """With no token on file, that question says nothing of tokens."""
+    save(m, TERMINAL)
+    moved(computer, {})
+    held = token_file().read_bytes()
     computer.has("transcribe").serve()
     computer.apps = ["eyeball"]
-    s, _ = gives_up(m, Talk(tmp_path, "y", "y", "", commands=computer))
-    assert json.loads(token_file().read_text()) == {"url": dead, "token": "remote-token"}
+    talk = Talk(tmp_path, "y", "y", "", commands=computer)
+    s, _ = gives_up(m, talk)
+    assert "Revoke it and create a new one?" in talk.shown and computer.apps == ["eyeball"]
+    assert token_file().read_bytes() == held
     left_off(m, s, TERMINAL)
+
+
+def test_an_address_that_its_setup_changes_is_asked_about_too(tmp_path, m, computer):
+    save(m, TERMINAL)
+    connected(computer, "remote-token")
+    held, other = token_file().read_bytes(), free_port()
+    computer.has("transcribe")
+
+    def sets_up(argv):
+        own_settings(port=other)
+        computer.services.append(Service(other))
+        return 0
+
+    computer.answers[f"{computer.bin}/transcribe setup --service"] = sets_up
+    talk = Talk(tmp_path, "y", "y", "", commands=computer)
+    s, _ = gives_up(m, talk)
+    assert f"http://127.0.0.1:{other} from now on" in talk.shown
+    assert token_file().read_bytes() == held
+    assert [service.tokens for service in computer.services] == [[]]
+    left_off(m, s, TERMINAL)
+
+
+REPLACING = ("Replace it with a new token? [y/N]", "from now on, instead of", "Revoke it",
+             "Connect Eyeball")
+
+
+@pytest.mark.parametrize("answer", ["", "y"])
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("in_a_file", [True, False])
+@pytest.mark.parametrize("before", [TERMINAL, ON])
+@pytest.mark.parametrize("path", ["not installed", "stopped", "refused", "moved"])
+def test_a_token_on_file_is_replaced_only_after_one_yes(
+        tmp_path, m, computer, path, before, in_a_file, listed, answer):
+    save(m, before)
+    own = tmp_path / "own"
+    own.write_text("remote-token")
+    token = {"token_file": str(own)} if in_a_file else {"token": "remote-token"}
+    if path == "moved":
+        moved(computer, token)
+    else:
+        token_file().parent.mkdir(parents=True, exist_ok=True)
+        token_file().write_text(json.dumps(
+            {"url": f"http://127.0.0.1:{computer.port}", **token}))
+    held = token_file().read_bytes()
+    computer.apps = ["eyeball"] if listed else []
+    computer.has("uv", *([] if path == "not installed" else ["transcribe"]))
+    if path in ("refused", "moved"):
+        computer.serve()
+    elif path == "stopped":
+        m.runner.own_services["transcribe"] = computer.serve
+    other_yes = ["y"] if path in ("not installed", "stopped") else []
+    talk = Talk(tmp_path, *first(before), *other_yes, answer, commands=computer)
+    if answer:
+        go(m, talk)
+        assert json.loads(token_file().read_text()) == {
+            "url": f"http://127.0.0.1:{computer.port}", "token": TOKEN}
+        assert saved(m) == ON
+    else:
+        s, _ = gives_up(m, talk)
+        assert token_file().read_bytes() == held and saved(m) == before
+        assert computer.apps == (["eyeball"] if listed else [])
+    assert talk.unused == "" and own.read_text() == "remote-token"
+    assert sum(talk.shown.count(question) for question in REPLACING) == 1
+    warned = min(talk.shown.find(q) for q in REPLACING if q in talk.shown)
+    assert ("stays as it is" if in_a_file else "cannot be read back") in talk.shown[:warned]
 
 
 def test_a_saved_address_is_replaced_only_once_the_other_one_works(tmp_path, m, computer):

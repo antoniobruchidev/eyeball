@@ -6,7 +6,6 @@ from __future__ import annotations
 import os
 import shutil
 import time
-from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -96,10 +95,11 @@ def _as_projects_see_it() -> tuple[str, str | None]:
 
 
 def _repair(s: Setup) -> str:
-    # Where the service itself or its address is the problem, _service asks. For one on another
-    # computer there is only something to say.
+    # Else another question follows: about the service, its address, or the token
+    # that would be replaced. For one on another computer there is only something to say.
     url, found = _locate()
     if (found in _WORKING and voice_setup.is_here(url) and not _would_move(url)
+            and voice_setup.replacing() is None
             and not s.person.yes("Connect Eyeball to transcribe again?")):
         raise GaveUp("Voice does not work until then.")
     return _connect(s)
@@ -245,9 +245,9 @@ def _agree_to_move(s: Setup, url: str) -> None:
     before = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
     s.person.say(f"Eyeball is set to use transcribe at {before}, which does not answer as it "
                  f"should. The transcribe of this computer has the address {url}.")
-    if _saved() is not None:
-        s.person.say("If that one refuses the token that Eyeball has saved, a new token replaces "
-                     "it, and the saved one is lost.")
+    warning = voice_setup.replacing()
+    if warning is not None:
+        s.person.say(f"If that one refuses the token that Eyeball has: {warning}")
     if not s.person.yes(f"Use {url} from now on, instead of {before}?"):
         raise GaveUp(f"Eyeball keeps {before}. If that leads to another computer, connect to it "
                      f"again. If it is wrong, correct it in {voice_setup.saved_path()}. Then run "
@@ -257,23 +257,17 @@ def _agree_to_move(s: Setup, url: str) -> None:
 def _connect(s: Setup) -> str:
     """"ready" or "loading", with a token saved; else GaveUp."""
     url = _service(s)
-    saved, moves, status = _saved_address(), _would_move(url), "failed"
     try:
-        if moves:  # _service asked
-            config.save_voice_address(url)
         status = voice_setup.connect(
             program=find_program("transcribe") or _in_uvs_folder(s) or "transcribe",
             run=lambda argv: s.person.run(argv).code,
             capture=lambda argv: _captured(s, argv),
-            ours=_is_own(url), probe=voice_setup.health, check_token=voice_setup.check_token,
+            ours=_is_own(url), move=_would_move(url),  # _service asked about a move
+            probe=voice_setup.health, check_token=voice_setup.check_token,
             say=s.person.say, confirm=s.person.yes, url=url)
     except OSError as error:
         raise GaveUp("Voice is not ready yet: the settings for transcribe could not be saved: "
                      f"{error.strerror}.") from error
-    finally:
-        if moves and status == "failed":  # the token that is kept belongs to the old one
-            with suppress(OSError):
-                config.save_voice_address(saved)
     if status in _WORKING:
         return status
     raise GaveUp("Voice is not ready yet: " + {
@@ -290,7 +284,7 @@ def _captured(s: Setup, argv: list[str]) -> tuple[int, str]:
 
 def _service(s: Setup) -> str:
     """The address of a transcribe that works: as it is, started, or installed
-    and set up, each after a yes."""
+    and set up, each after a yes; also to another address than the saved one."""
     url, found = _locate()
     if found in _WORKING:
         if _would_move(url):
@@ -330,7 +324,10 @@ def _service(s: Setup) -> str:
     if code:
         raise GaveUp(f"The setup of transcribe did not finish (exit code {code}). Voice is not "
                      "ready yet.")
-    return _own_address()
+    own = _own_address()  # its setup may have changed it
+    if _would_move(own) and not _same(own, url):
+        _agree_to_move(s, own)
+    return own
 
 
 def _leave_it_to_the_person(installed: bool) -> None:

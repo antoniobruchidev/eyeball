@@ -220,9 +220,9 @@ def _connect(f, **more):
     from eyeball.voice_setup import connect
 
     return connect(
-        run=f.run, capture=f.capture, probe=lambda url: f.status, say=f.said.append,
-        confirm=lambda question: f.answer == "y", check_token=lambda u, t: f.verdict,
-        url="http://127.0.0.1:7390", **more)
+        **{"probe": lambda url: f.status, **more}, run=f.run, capture=f.capture,
+        say=f.said.append, confirm=lambda question: f.answer == "y",
+        check_token=lambda u, t: f.verdict, url="http://127.0.0.1:7390")
 
 
 @pytest.mark.parametrize("status", ["ready", "loading", "error", "unreachable"])
@@ -348,3 +348,63 @@ def test_only_transcribe_is_sent_the_token(monkeypatch, health, sent):
     monkeypatch.setattr(httpx, "get", get)
     verdict = voice_setup.check_token("http://127.0.0.1:1", "old")
     assert (verdict, bool(asked)) == (("accepted", True) if sent else ("unknown", False))
+
+
+def _asking(f):
+    """The questions that `f` answers from now on."""
+    asked, answer = [], f.answer
+
+    class Recorded(str):
+        def strip(self):
+            asked.append(self)
+            return answer
+
+    f.answer = Recorded()
+    return asked
+
+
+ON_FILE = {"inline": '{"token": "old"}', "damaged": '{"token": "old"',
+           "not usable": '{"token": 5}', "no object": '["old"]'}
+
+
+@pytest.mark.parametrize("on_file", ON_FILE.values(), ids=ON_FILE)
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("answer", ["", "y"])
+def test_a_token_on_file_is_replaced_only_after_one_yes(tdir, on_file, listed, answer):
+    set_up(tdir)
+    user_config_dir().mkdir(parents=True, exist_ok=True)
+    saved_path().write_text(on_file)
+    f = Fake(verdict="rejected", has_token_app=listed, answer=answer)
+    asked = _asking(f)
+    assert f.go() == (0 if answer else 1)
+    assert len(asked) == 1
+    said = "\n".join(f.said)
+    assert "cannot be read back" in said and "stops working" in said and str(saved_path()) in said
+    if answer:
+        assert json.loads(saved_path().read_text())["token"] == TOKEN
+    else:
+        assert saved_path().read_text() == on_file
+        assert f.ran == [] and not any("add" in cmd for cmd in f.captured)
+
+
+@pytest.mark.parametrize("status,works", [
+    ("ready", True), ("loading", True), ("error", False), ("unreachable", False)])
+def test_connect_moves_the_address_only_to_one_that_works(status, works):
+    before = _save(url="http://127.0.0.1:1", token="old")
+    f = Fake(verdict="accepted", status=status)
+    assert _connect(f, move=True) == status
+    assert json.loads(saved_path().read_text()) == {
+        "url": "http://127.0.0.1:7390" if works else "http://127.0.0.1:1", "token": "old"}
+    assert works or saved_path().read_text() == before
+
+
+def test_a_new_token_is_kept_with_its_address_when_the_last_look_is_interrupted():
+    _save(url="http://127.0.0.1:1", token="old")
+    f = Fake(verdict="rejected")
+
+    def interrupted(url):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _connect(f, move=True, probe=interrupted)
+    assert json.loads(saved_path().read_text()) == {"url": "http://127.0.0.1:7390", "token": TOKEN}
