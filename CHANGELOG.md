@@ -9,6 +9,10 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
+Paired with the phone app 1.0.0 (iOS and Android).
+
 ### Added
 
 - Eyeball is open source: the server and dashboard under the AGPL 3.0, the
