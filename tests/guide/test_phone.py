@@ -1,18 +1,25 @@
 """The step that lets the phone in, against the repo manager's own app."""
 
+import http.server
 import json
+import os
+import socket
+import ssl
+import threading
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from eyeball import cli, network
+from eyeball import cli, network, remoteauth
 from eyeball.guide import phone
 from eyeball.guide.managerapi import ApiError, ManagerApi
 from eyeball.guide.person import GaveUp
 from eyeball.repobook import MachineSettings, Network
 from eyeball.termlock import PasswordFile, config_dir
 from manager_fakes import FakeRunner, set_up
+from test_network import make_certificate
 
 from .fakes import (  # noqa: F401
     Commands, FakeManager, Running, Talk, nothing_real, program, setup_with)
@@ -69,6 +76,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.setattr(cli, "tailscale_address", lambda: ADDRESS)
     monkeypatch.setattr(phone, "_ADDRESS_SECONDS", 0.1)
+    monkeypatch.setattr(phone, "answers_on_tailscale", lambda *_: True)
 
 
 @pytest.fixture
@@ -347,6 +355,62 @@ def test_what_the_running_manager_does_is_called_working(tmp_path, host):
     [line] = s.works
     assert "open to your other devices" in line and line in shown
     assert not s.restart_manager and s.skipped == []
+
+
+def test_open_is_not_said_where_nothing_answers(tmp_path, monkeypatch):
+    """The end of setup looks again, and says what is wrong."""
+    asked = []
+    monkeypatch.setattr(phone, "answers_on_tailscale", lambda *where: asked.append(where))
+    s, shown = _found(tmp_path)
+    assert s.works == [] and "open to your other devices" not in shown
+    [(address, port, secure)] = asked
+    assert (address, port, secure) == (ADDRESS, s.api.port, False)
+
+
+@contextmanager
+def _there(page, tls=None):
+    """Something at an address of this computer; the port. None accepts nothing."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(page if self.path == "/login" else b"?")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.2", 0), Handler)
+    if tls:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*tls)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+_REAL_ANSWERS = phone.answers_on_tailscale
+
+
+def test_only_eyeball_itself_counts_as_an_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(phone, "_ANSWER_SECONDS", 0.2)
+    with _there(remoteauth._LOGIN_PAGE) as port:
+        assert _REAL_ANSWERS("127.0.0.2", port, False)
+        assert not _REAL_ANSWERS("127.0.0.2", port, True)
+    with _there(b"<title>another program</title>") as port:
+        assert not _REAL_ANSWERS("127.0.0.2", port, False)
+    with socket.create_server(("127.0.0.2", 0)) as mute:  # connects, and says nothing
+        assert not _REAL_ANSWERS("127.0.0.2", mute.getsockname()[1], False)
+    assert not _REAL_ANSWERS("127.0.0.2", port, False)  # gone by now
+    monkeypatch.setenv("PATH", os.defpath)
+    certificate = make_certificate(tmp_path)
+    with _there(remoteauth._LOGIN_PAGE, certificate) as port:
+        assert _REAL_ANSWERS("127.0.0.2", port, True)
 
 
 @pytest.mark.parametrize("machine", [{"restart_needed": True}, {"network_host": "127.0.0.1"}])

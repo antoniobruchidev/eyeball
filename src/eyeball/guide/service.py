@@ -73,8 +73,7 @@ def answers(s: Setup, api: ManagerApi, network: Network, seconds: float,
 def show_the_way_back(s: Setup) -> None:
     """After an upgrade whose manager does not work."""
     if s.upgraded and s.previous:
-        released = "/releases/download/" in s.previous  # each of those has a manager
-        commands = [] if released else s.runner.stop_by_hand()
+        commands = [] if s.from_release else s.runner.stop_by_hand()
         if commands:
             s.person.say("If the version you had before has no repo manager, as 0.1.0 has none, "
                          "first stop the new services. They would fail with it, and be started "
@@ -82,7 +81,7 @@ def show_the_way_back(s: Setup) -> None:
             s.person.say("\n".join(f"    {command}" for command in commands))
         s.person.say("To go back to the version you had before, run:")
         s.person.show(f"    {s.previous}")  # an address in it may hold a password
-        if not released:
+        if not s.from_release:
             s.person.say("This installs what that folder or address holds now, which may have "
                          "changed since.")
         if commands:

@@ -913,6 +913,12 @@ def test_a_start_that_cannot_be_recorded_leaves_no_process(detached, monkeypatch
     assert processes.spawned[0].returncode == -signal.SIGKILL
 
 
+def test_the_command_that_shows_a_log(tmp_path):
+    assert SystemdRunner().log_command("my-app") == "journalctl --user -u eyeball-repo@my-app.service"
+    folder = tmp_path / "my logs"
+    assert DetachedRunner(log_dir=folder).log_command("my-app") == f"less '{folder}/my-app.log'"
+
+
 # -- telling processes apart -------------------------------------------------
 
 

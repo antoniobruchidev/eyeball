@@ -243,8 +243,12 @@ nothing about parts you never set up.
 
 It restarts the repo manager, and asks before it restarts your projects,
 because their open terminals end. If you say no, use **Restart to update** on
-the manager's page when it suits you. What you started yourself, with
-`eyeball serve` or a service of your own, you restart yourself.
+the manager's page when it suits you.
+
+What you started yourself, with `eyeball serve` or a service of your own, setup
+never restarts. It lists each one at the end, for a service with the command to
+run. **Do restart them:** until then the old version runs on without its files,
+and parts of it can fail. A restart closes the terminals that are open in it.
 
 ### Go back to the version before
 
@@ -318,6 +322,10 @@ network the computer is on.
   environment that is active, use a new terminal.
 - **The repo manager can't start, because port 7307 is in use.** Stop the
   program that uses it, then run `eyeball setup`. The manager has no other port.
+- **Eyeball "does not answer on this computer's Tailscale address."** Another
+  program may use the same port there. Setup shows the command that opens the
+  log, which has the reason. Stop the other program; Eyeball then answers by
+  itself.
 - **Anything else.** `~/.config/eyeball/setup.log` has what setup did and what
   failed. It never holds passwords, tokens or login links. It can hold names of
   folders, so read it before you send it to anybody.

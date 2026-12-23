@@ -35,3 +35,9 @@ class Setup:
     works: list[str] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)  # what, how to add it
     in_eyeball_terminal: bool = False  # restarting its repo would end setup itself
+
+    @property
+    def from_release(self) -> bool:
+        """Whether the version before is one that can be downloaded: then it had
+        a repo manager, and its number differs from this one's."""
+        return self.previous is not None and "/releases/download/" in self.previous

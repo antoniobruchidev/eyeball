@@ -211,7 +211,10 @@ an `eyeball serve` in a terminal, the way you started it. See also
 
 **From 0.1.0.** You installed that one from a folder, so the command asks
 whether to replace it with the release. After that, run `eyeball init` again in
-each repo to get the new hooks and instructions for Claude.
+each repo to get the new hooks and instructions for Claude, and restart what you
+started yourself: an `eyeball serve` in a terminal, or a service such as
+`eyeball@my-app`. Setup lists these at the end but never restarts them, because
+that closes the terminals open in Eyeball.
 
 All repos on a machine now share one login token and one list of your devices.
 Phones that are connected stay connected. Until you rotate the token, each repo

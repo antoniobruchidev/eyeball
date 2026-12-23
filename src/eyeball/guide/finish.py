@@ -10,8 +10,9 @@ import shlex
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
-from .. import cli, hostservers, manager_app
+from .. import adoption, catalogue, cli, hostservers, manager_app
 from ..repobook import Repo
 from ..runner import DetachedManager, RunnerError, SystemdManager, SystemdRunner
 from . import phone, project, voice
@@ -61,19 +62,25 @@ def _finish(s: Setup, unchecked: list[str]) -> list[str]:
     waiting = _restart_projects(s)
     listed = s.api.call("GET", "/api/repos")
     project.look_again(s, listed["repos"])
+    restarted_by_hand = _name_what_they_run(s, listed["repos"])
     reached = _look_at_the_phone(s, settings, listed["machine"])
+    silent = _look_at_the_projects_ports(s, settings, listed) if reached else set()
     _look_at_voice(s, settings, listed["repos"], waiting)
     unchecked.clear()
     _open_the_page(s, listed, reached)
     if reached and not s.upgraded:
-        _tell_how_to_connect_a_phone(s, listed["repos"])
+        _tell_how_to_connect_a_phone(s, listed["repos"], silent)
         if settings["voice"] and not settings["network"]["tls_cert"]:
             s.person.say("The microphone works in the phone app. In a phone's browser it needs "
                          f"https as well: {_TLS_DOCS}")
+    last = []
+    if restarted_by_hand:
+        last.append("A restart of Eyeball closes the terminals that are open in it. Finish your "
+                    "work there first.")
     if any(how == _SEE_THE_END for _, how in s.skipped):
-        return ["Projects do not restart from a terminal inside Eyeball, as that would end this "
-                "setup.\nIn a terminal outside Eyeball, run: eyeball setup"]
-    return []
+        last.append("Projects do not restart from a terminal inside Eyeball, as that would end "
+                    "this setup.\nIn a terminal outside Eyeball, run: eyeball setup")
+    return last
 
 
 # -- the manager -----------------------------------------------------------------
@@ -139,12 +146,7 @@ def _restart_from_outside(s: Setup) -> None:
 
 def _restart_projects(s: Setup) -> set[str]:
     """Those that still have to restart at the end."""
-    rows = _once_started(s)
-    for row in rows:
-        if row["state"] == "running_elsewhere" and (row["outdated"] or s.upgraded):
-            s.skipped.append((f"Updating {row['slug']}, which was not started by the repo manager",
-                              "restart it where you started it"))
-    waiting = [row for row in rows if _has_to_restart(s, row)]
+    waiting = [row for row in _once_started(s) if _has_to_restart(s, row)]
     if not waiting:
         return set()
     if s.in_eyeball_terminal:
@@ -304,6 +306,84 @@ def _button(row: dict) -> str:
     return f"Restart to {' and '.join(reasons)}" if reasons else "Restart"
 
 
+# -- what the person runs without the manager ---------------------------------------
+
+
+def _name_what_they_run(s: Setup, rows: list[dict]) -> bool:
+    """Whether something is left for the person to restart. After an upgrade it
+    has lost the files that it runs from. Setup only names it: nobody was asked
+    about its open terminals, or knows how it was started."""
+    elsewhere = [row for row in rows
+                 if row["state"] == "running_elsewhere" and (row["outdated"] or s.upgraded)]
+    live = hostservers.live() if s.upgraded else []
+    units = {unit: [one for one in live if _runs_in(unit, one.pid)]
+             for unit in (_their_running_services() if s.upgraded else [])}
+    known = [one for inside in units.values() for one in inside]
+    known += [one for one in live if _is_from_now(s, one)]
+    left = [(f"Updating {plain(unit)}, a service of your own",
+             f"run systemctl --user restart {shlex.quote(plain(unit))}")
+            for unit, inside in units.items()
+            if not inside or not all(_is_from_now(s, one) for one in inside)]
+    for row in rows:
+        own = catalogue.find_entries(Repo(row["slug"], row["path"]), live)
+        if row in elsewhere and not (own and all(one in known for one in own)):
+            left.append((f"Updating {row['slug']}, which was not started by the repo manager",
+                         "restart it where you started it"))
+        known += own
+    left += [(f"Updating Eyeball for {plain(one.repo)} on port {one.port}, which was not started "
+              "by the repo manager", "restart it where you started it")
+             for one in live if one not in known and not _is_the_managers(s, one)]
+    s.skipped.extend(left)
+    if s.upgraded and _is_from_before_the_manager(s, live):
+        s.skipped.append(("The new instructions for Claude in each of your projects",
+                          "in the folder of each project, run eyeball init"))
+    return bool(left)
+
+
+def _their_running_services() -> list[str]:
+    try:
+        return [unit for unit in adoption.find_units(subprocess.run) if _is_running(unit)]
+    except RunnerError:
+        return []  # their servers are on record all the same
+
+
+def _is_running(unit: str) -> bool:
+    try:
+        return adoption.unit_state(unit, subprocess.run)[0] in ("active", "activating", "reloading")
+    except (RunnerError, LookupError, TypeError, ValueError):
+        return False
+
+
+def _is_from_now(s: Setup, one: hostservers.Entry) -> bool:
+    """Whether it was restarted since the upgrade, as far as its version tells."""
+    return s.from_release and one.version == cli.eyeball_version()
+
+
+def _is_the_managers(s: Setup, one: hostservers.Entry) -> bool:
+    """It can run on after its project was lost from the list."""
+    try:
+        return bool(one.slug) and s.runner.pid(one.slug) == one.pid
+    except RunnerError:
+        return False
+
+
+def _is_from_before_the_manager(s: Setup, live: list[hostservers.Entry]) -> bool:
+    """0.1.0 came from a folder, and recorded no version. What it wrote into the
+    projects is not renewed by itself."""
+    return (s.previous is not None and not s.from_release) or any(
+        not one.version for one in live)
+
+
+def _runs_in(unit: str, pid: int) -> bool:
+    """Whether systemd counts the process to this service, also one that a
+    script or another program started there."""
+    try:
+        groups = Path(f"/proc/{pid}/cgroup").read_text()
+    except OSError:
+        return False
+    return any(unit in line.split("/") for line in groups.splitlines())
+
+
 # -- what works now ----------------------------------------------------------------
 
 
@@ -337,11 +417,40 @@ def _look_at_the_phone(s: Setup, settings: dict, machine: dict) -> bool:
     elif host == cli.TAILSCALE and machine["tailscale"] is None:
         problem = "Your other devices cannot reach Eyeball: Tailscale is not connected here."
         left = None if s.upgraded else phone.NOT_CONNECTED
+    elif host == cli.TAILSCALE and not phone.answers_on_tailscale(
+            machine["tailscale"], s.api.port, bool(settings["network"]["tls_cert"])):
+        problem = _says_nothing_there("Eyeball", s.api.port, s.manager_log)
+        left = ("Reaching Eyeball from other devices", f"to see why not, run {s.manager_log}")
     if problem is not None:
         s.person.say(problem)
     _replace(s, phone.open_line(host) if problem is None else None, left,
              phone.NOT_CONNECTED, phone.bad_address(s))
     return problem is None
+
+
+def _says_nothing_there(what: str, port: int, log: str) -> str:
+    return (f"{what} does not answer on this computer's Tailscale address, so your other devices "
+            f"cannot open it now. Perhaps another program uses port {port} there. To see why, "
+            f"run: {log}")
+
+
+def _look_at_the_projects_ports(s: Setup, settings: dict, listed: dict) -> set[str]:
+    """Which projects should answer on Tailscale but do not. One with an address
+    of its own may be somewhere else."""
+    silent = set()
+    if settings["network"]["host"] != cli.TAILSCALE:
+        return silent
+    for row in listed["repos"]:
+        slug = row["slug"]
+        if (row["state"] != "running" or not row["remote"] or row["custom_address"]
+                or row["restart_needed"] or phone.answers_on_tailscale(
+                    listed["machine"]["tailscale"], row["port"], row.get("secure", False))):
+            continue
+        silent.add(slug)
+        log = s.runner.log_command(slug)
+        s.person.say(_says_nothing_there(slug, row["port"], log))
+        s.skipped.append((f"Reaching {slug} from other devices", f"to see why not, run {log}"))
+    return silent
 
 
 def _look_at_voice(s: Setup, settings: dict, rows: list[dict], waiting: set[str]) -> None:
@@ -424,9 +533,15 @@ def _account() -> str:
         return "you"
 
 
-def _tell_how_to_connect_a_phone(s: Setup, rows: list[dict]) -> None:
-    if any(row["state"] == "running" and row["remote"] and not row["restart_needed"]
-           for row in rows):
+def _tell_how_to_connect_a_phone(s: Setup, rows: list[dict], silent: set[str]) -> None:
+    """`silent`: those that do not answer other devices, as the person was told."""
+    ready = {row["slug"] for row in rows
+             if row["state"] == "running" and row["remote"] and not row["restart_needed"]}
+    if ready and ready <= silent:
+        s.person.say("A phone can connect once that is put right. Then use Connect phone on the "
+                     "repo manager's page.")
+        return
+    if ready:
         password = "" if has_screen() else " There it asks for your terminal password first."
         s.person.say("To connect a phone, look at the repo manager's page. "
                      f"Click Connect phone and scan the code.{password}")

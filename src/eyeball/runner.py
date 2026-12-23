@@ -15,6 +15,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -111,6 +112,9 @@ class Runner(Protocol):
         """The process this runner started, while it runs."""
 
     def log_tail(self, slug: str, lines: int = 20) -> list[str]: ...
+
+    def log_command(self, slug: str) -> str:
+        """The command that shows the whole log."""
 
     def has_service(self, name: str) -> bool:
         """Whether the person has a service of this name, which is not ours."""
@@ -643,6 +647,9 @@ class SystemdRunner(_Systemd, Runner):
         found = shown.removesuffix("\n").split("\n")
         return [] if found in ([""], ["-- No entries --"]) else found
 
+    def log_command(self, slug: str) -> str:
+        return f"journalctl --user -u {self._unit(slug)}"
+
 
 class SystemdManager(_Systemd):
     """The repo manager as a user unit of its own, started with the machine."""
@@ -974,6 +981,9 @@ class DetachedRunner(Runner):
         if not data:
             return []
         return data.decode("utf-8", "replace").removesuffix("\n").split("\n")[-lines:]
+
+    def log_command(self, slug: str) -> str:
+        return shlex.join(["less", str(self._log_path(slug))])
 
 
 class DetachedManager(DetachedRunner):

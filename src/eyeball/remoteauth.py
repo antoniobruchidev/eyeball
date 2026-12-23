@@ -69,8 +69,9 @@ KICKED_CODE = 4001
 _ALLOWED = "allowed"
 _DENIED = "denied"
 
+LOGIN_TITLE = b"<title>Eyeball login</title>"  # what the guided setup knows it by
 _LOGIN_PAGE = b"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Eyeball login</title>
+<html><head><meta charset="utf-8">""" + LOGIN_TITLE + b"""
 <style>body{font:16px system-ui;display:grid;place-items:center;
 min-height:100vh;margin:0}form{display:flex;gap:8px}
 input{font:inherit;padding:6px 10px}</style></head>

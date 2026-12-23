@@ -1,12 +1,14 @@
 """The end of setup: restarts, the page, a first device, and the summary."""
 
+import os
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from eyeball import cli, hostservers, manager_app
+from eyeball import adoption, cli, hostservers, manager_app
 from eyeball.guide import finish, phone, voice
 from eyeball.guide.managerapi import ManagerApi
 from eyeball.guide.person import Stop
@@ -52,6 +54,10 @@ class World(FakeManager):
         self.sessions = {}  # open terminals by project; None: nobody knows
         self.comes_up_as = {}  # the state of a project after its restart
         self.devices = []
+        self.units = {}  # of the person's own, with how they are
+        self.inside = {}  # the processes of each
+        self.live = []  # the servers on record
+        self.silent = ()  # ports that do not answer on Tailscale
         self.running = SimpleNamespace(version="2.0")
         self.after_restart = lambda: None
         super().__init__({
@@ -126,6 +132,12 @@ def w(monkeypatch, tmp_path):
         monkeypatch.setattr(hostservers, "manager", lambda: world.running)
         monkeypatch.setattr(
             manager_app, "open_sessions", lambda repo, port: world.sessions.get(repo.slug, 0))
+        monkeypatch.setattr(adoption, "find_units", lambda run: list(world.units))
+        monkeypatch.setattr(adoption, "unit_state", lambda unit, run: world.units[unit])
+        monkeypatch.setattr(finish, "_runs_in", lambda unit, pid: pid in world.inside.get(unit, ()))
+        monkeypatch.setattr(hostservers, "live", lambda: list(world.live))
+        monkeypatch.setattr(
+            phone, "answers_on_tailscale", lambda *where: where[1] not in world.silent)
         yield world
 
 
@@ -515,6 +527,90 @@ def test_one_started_elsewhere_is_left_to_the_person(tmp_path, w):
     assert any("my-app" in what and "where" in how for what, how in s.skipped)
 
 
+RELEASE = "uv tool install --force https://github.com/x/releases/download/v1.0/x.whl"
+FOLDER = "uv tool install --force /home/me/eyeball"
+INIT = "eyeball init"
+
+
+def server(repo, pid, version="", **more):
+    """As 0.1.0 records it, unless it has a version."""
+    return hostservers.Entry(repo, 7300 + pid, pid, version=version, **more)
+
+
+def test_after_an_upgrade_what_the_person_runs_is_named_and_left_alone(tmp_path, w):
+    w.units = {"eyeball@my-app.service": ("active", "enabled"),
+               "eyeball@a\\x2db.service": ("active", "enabled"),
+               "eyeball@off.service": ("inactive", "disabled")}
+    w.inside = {"eyeball@my-app.service": [1]}
+    w.live = [server("my-app", 1), server("shop", 2)]
+    talk = Talk(tmp_path)
+    s = go(w, talk, upgraded=True, previous=FOLDER)
+    assert w.changes == [] and "[y/N]" not in talk.shown and talk.commands.calls == []
+    left = summary(talk).split("What was left out:")[1]
+    assert left.count("systemctl --user restart") == 2 and "off.service" not in left
+    assert "run systemctl --user restart eyeball@my-app.service)" in left
+    assert "run systemctl --user restart 'eyeball@a\\x2db.service')" in left
+    [shop] = [how for what, how in s.skipped if "shop" in what]
+    assert "port 7302" in left and shop == "restart it where you started it"
+    assert left.count("my-app") == 2 and INIT in left  # one line, with its command
+    assert "closes the terminals" in left
+
+
+def test_the_service_of_a_process_is_the_one_that_systemd_says(tmp_path):
+    groups = [line.split("/") for line in Path("/proc/self/cgroup").read_text().splitlines()]
+    for name in {part for path in groups for part in path[1:] if part}:
+        assert finish._runs_in(name, os.getpid())
+    assert not finish._runs_in("eyeball@my-app.service", os.getpid())
+    assert not finish._runs_in("eyeball@my-app.service", 2**22 + 1)  # there is none
+
+
+def test_that_is_said_only_after_an_upgrade(tmp_path, w):
+    w.units = {"eyeball@my-app.service": ("active", "enabled")}
+    w.live = [server("shop", 2)]
+    talk = Talk(tmp_path)
+    assert go(w, talk).skipped == [] and "closes the terminals" not in talk.shown
+
+
+@pytest.mark.parametrize("previous,version,named,init", [
+    (RELEASE, "1.0", True, False),  # its projects have the hooks that they need
+    (RELEASE, "2.0", False, False),  # restarted since, in a setup that was cut short
+    (FOLDER, "2.0", True, True),  # the same number tells nothing
+    (None, "2.0", True, False), (None, "", True, True)])
+def test_only_what_is_true_for_the_version_before(tmp_path, w, previous, version, named, init):
+    w.units = {"mine.service": ("active", "enabled")}
+    w.inside = {"mine.service": [1]}
+    w.live = [server("my-app", 1, version), server("shop", 2, version)]
+    talk = Talk(tmp_path)
+    go(w, talk, upgraded=True, previous=previous)
+    assert ("restart mine.service" in talk.shown) is ("shop" in talk.shown) is named
+    assert ("closes the terminals" in talk.shown) is named
+    assert (INIT in talk.shown) is init
+
+
+def test_what_the_list_or_a_unit_has_is_named_once(tmp_path, w):
+    w.add(row("mine", "running_elsewhere"), row("by-hand", "running_elsewhere"), row("my-app"))
+    w.units = {"mine.service": ("active", "enabled")}
+    w.inside = {"mine.service": [1]}
+    w.live = [server("mine", 1, "1.0", path="/home/me/mine"),
+              server("by-hand", 2, "1.0", path="/home/me/by-hand"),
+              server("my-app", 3, "1.0", path="/home/me/my-app", slug="my-app")]
+    s = go(w, Talk(tmp_path, ""), upgraded=True, previous=RELEASE)
+    whats = [what for what, _ in s.skipped]
+    assert [sum(name in what for what in whats) for name in ("mine", "by-hand", "my-app")] == [
+        1, 1, 1] and len(whats) == 3
+
+
+def test_without_an_answer_from_systemd_the_servers_are_named_all_the_same(
+        tmp_path, w, monkeypatch):
+    def broken(run):
+        raise RunnerError("no bus")
+
+    monkeypatch.setattr(adoption, "find_units", broken)
+    w.live = [server("my-app", 1)]
+    s = go(w, Talk(tmp_path), upgraded=True, previous=FOLDER)
+    assert any("my-app" in what for what, _ in s.skipped)
+
+
 # -- what works ------------------------------------------------------------------
 
 
@@ -535,6 +631,48 @@ def test_what_is_missing_for_it_is_said_before_a_code_is_scanned(tmp_path, w, ch
     s = go(w, talk, works=[OPEN])  # said before the restart
     assert OPEN not in s.works and SCAN not in talk.shown
     assert [missing in how for _, how in s.skipped] == [True]
+
+
+@pytest.mark.parametrize("upgraded", [False, True])
+def test_a_manager_that_does_not_answer_on_tailscale_is_not_called_open(tmp_path, w, upgraded):
+    """Such as when another program has the port on that address."""
+    w.opened().add(row("my-app", remote=True))
+    w.silent = {w.port}
+    talk = Talk(tmp_path)
+    s = go(w, talk, works=[OPEN], upgraded=upgraded, started_here={"my-app"})
+    assert OPEN not in s.works and SCAN not in talk.shown
+    assert "does not answer on this computer's Tailscale address" in talk.shown
+    assert f"port {w.port}" in talk.shown
+    assert ["the-log-command" in how for _, how in s.skipped] == [True]
+
+
+def test_a_project_that_does_not_answer_there_is_named_with_its_log(tmp_path, w):
+    w.opened().add(row("my-app", remote=True), row("shop", remote=True, port=7319),
+                   row("own", remote=True, port=7321, custom_address=True))
+    w.silent = {7317, 7321}  # that one may listen somewhere else
+    talk = Talk(tmp_path)
+    s = go(w, talk)
+    assert OPEN in s.works and SCAN in talk.shown
+    [(what, how)] = s.skipped
+    assert "my-app" in what and "the log command of my-app" in how
+    assert "my-app does not answer on this computer's Tailscale address" in talk.shown
+
+
+def test_no_code_to_scan_where_no_project_answers_there(tmp_path, w):
+    w.opened().add(row("my-app", remote=True))
+    w.silent = {7317}
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert SCAN not in talk.shown and "Restart one first" not in talk.shown
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "100.64.0.7"])
+def test_other_addresses_were_open_from_the_start(tmp_path, w, host):
+    w.opened()
+    w.save_host(host)
+    w.machine["network_host"] = host
+    w.silent = {w.port}
+    assert any(phone.OPEN in line for line in go(w, Talk(tmp_path)).works)
 
 
 def test_without_a_password_it_is_not_called_working(tmp_path, w):

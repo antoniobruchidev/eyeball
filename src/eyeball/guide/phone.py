@@ -3,15 +3,21 @@ password protects this computer."""
 
 from __future__ import annotations
 
+import http.client
 import json
+import ssl
+import time
 
-from .. import cli, termlock
+from .. import cli, remoteauth, termlock
 from .managerapi import ApiError
 from .person import INTERRUPTED, GaveUp, find_program, has_screen
 from .state import ADD_LATER, Setup
 
 _INSTALLER = "https://tailscale.com/install.sh"
 _ADDRESS_SECONDS = 5.0
+_ANSWER_SECONDS = 6.0  # a server looks for the address every two
+_POLL_SECONDS = 0.5
+_LOGIN_PAGE_BYTES = 4096
 _NOT_SET_UP = ("Using Eyeball from your phone or another computer", ADD_LATER)
 TERMINAL_OFF = ("The terminal in your projects, to talk to Claude from the phone", ADD_LATER)
 NOT_CONNECTED = ("Connecting Tailscale, which your other devices need",
@@ -42,6 +48,36 @@ def run(s: Setup) -> None:
     except ApiError as why:
         s.skipped.append(_NOT_SET_UP)
         raise GaveUp(f"The settings could not be read or saved: {why.detail}") from why
+
+
+def answers_on_tailscale(address: str, port: int, secure: bool) -> bool:
+    """Whether Eyeball answers on this computer's Tailscale address, where it is
+    served as soon as it can be. It is known by its login page, as another
+    program may have the port there: a connection alone proves nothing, and no
+    token is sent to find out."""
+    deadline = time.monotonic() + _ANSWER_SECONDS
+    while True:
+        if _has_the_login_page(address, port, secure):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_SECONDS)
+
+
+def _has_the_login_page(address: str, port: int, secure: bool) -> bool:
+    if secure:  # the certificate is for a name, and only the page counts here
+        connection = http.client.HTTPSConnection(
+            address, port, timeout=_POLL_SECONDS * 4,
+            context=ssl._create_unverified_context())
+    else:
+        connection = http.client.HTTPConnection(address, port, timeout=_POLL_SECONDS * 4)
+    try:
+        connection.request("GET", remoteauth.LOGIN_PATH)
+        return remoteauth.LOGIN_TITLE in connection.getresponse().read(_LOGIN_PAGE_BYTES)
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
 
 
 def is_open(settings: dict) -> bool:
@@ -104,10 +140,12 @@ def _tell_how_it_is(s: Setup, settings: dict) -> None:
         s.person.say(problem)
         s.skipped.append(bad_address(s))
     else:
-        _tell_reach(s, host, machine["tailscale"], after_restart=False)
+        _tell_reach(s, host, machine["tailscale"], after_restart=False,
+                    secure=bool(settings["network"]["tls_cert"]))
 
 
-def _tell_reach(s: Setup, host: str, address: str | None, after_restart: bool) -> None:
+def _tell_reach(s: Setup, host: str, address: str | None, after_restart: bool,
+                secure: bool = False) -> None:
     """`address`: this computer's on Tailscale, None while it has none. Only what
     the running manager does already goes under what works."""
     if after_restart:
@@ -118,7 +156,9 @@ def _tell_reach(s: Setup, host: str, address: str | None, after_restart: bool) -
                      "once Tailscale is connected.")
         if not s.upgraded:
             s.skipped.append(NOT_CONNECTED)
-    elif not after_restart:
+    elif not after_restart and (
+            host != cli.TAILSCALE or answers_on_tailscale(address, s.api.port, secure)):
+        # Where it does not answer, the end of setup looks again and says so.
         s.person.say(f"{open_line(host)}.")
         s.works.append(open_line(host))
 

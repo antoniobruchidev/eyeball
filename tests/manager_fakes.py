@@ -105,6 +105,9 @@ class FakeRunner:
         self._did("state", slug)
         return self.states.get(slug, "inactive")
 
+    def log_command(self, slug):
+        return f"the log command of {slug}"
+
     def log_tail(self, slug, lines=20):
         self._did("log_tail", slug)
         return self.logs.get(slug, [])

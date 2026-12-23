@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from eyeball import adoption, cli, config, hostservers, manager, runner, voice_setup
-from eyeball.guide import claude, finish, flow, managerapi, service, upgrade, voice
+from eyeball.guide import claude, finish, flow, managerapi, phone, service, upgrade, voice
 from eyeball.guide.managerapi import ManagerApi
 from eyeball.guide.person import GaveUp, Person, Stop
 from eyeball.machine import Machine
@@ -412,6 +412,7 @@ class House:
         monkeypatch.setattr(
             cli, "tailscale_address", lambda: ADDRESS if self.programs.connected else None)
         monkeypatch.setattr(adoption, "find_units", lambda run: [])
+        monkeypatch.setattr(phone, "answers_on_tailscale", lambda *_: True)
         self.manager = Restarting()
         monkeypatch.setattr(runner, "detect", lambda: self.manager.runner)
 
