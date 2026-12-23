@@ -21,7 +21,9 @@ const leaveRecordingMode = () => { setAudioModeAsync({ allowsRecording: false, p
 export function useVoiceMessage(
   send: (target: VoiceTarget, clip: Blob) => Promise<{ text: string; injected: boolean }>,
   /** The terminal is locked: the take is kept for review, and goes only with a new tap on Send. */
-  onLocked?: (target: VoiceTarget) => void,
+  onLocked: (target: VoiceTarget) => void,
+  /** What makes the repo ready for the chat, as `readyText` says it. */
+  how: string,
 ) {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const player = useAudioPlayer(null);
@@ -33,6 +35,8 @@ export function useVoiceMessage(
   sendRef.current = send;
   const lockedRef = useRef(onLocked);
   lockedRef.current = onLocked;
+  const howRef = useRef(how);
+  howRef.current = how;
 
   // Only pause what is playing: on iOS a pause deactivates the shared audio session
   // ~100ms later, which silently cuts off a recording that has just started.
@@ -81,8 +85,8 @@ export function useVoiceMessage(
         const result = await sendRef.current(target, clip);
         dispatch({ type: 'sent', text: result.text, injected: result.injected });
       })().catch((e) => {
-        dispatch({ type: 'failed', ...voiceRefusal(e) });
-        if (isApiError(e, 'locked')) lockedRef.current?.(target);
+        dispatch({ type: 'failed', ...voiceRefusal(e, howRef.current) });
+        if (isApiError(e, 'locked')) lockedRef.current(target);
       });
     }
     if (state.kind === 'idle' && was === 'review') stopPlayback();

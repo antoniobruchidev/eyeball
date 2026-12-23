@@ -5,6 +5,7 @@ import {
   closeTerminalSession, describeError, getConfig, isApiError, listTerminalSessions, openTerminalSession, sendVoiceClip,
   sameFlags, terminalFlagsOf, type AgentSession, type TerminalFlags,
 } from '@/api';
+import { readyText } from '@/chat';
 import { claudeAction, claudeButton, orphanedTake, START_CLAUDE, voiceOffReason } from '@/claudeButton';
 import { startPolling } from '@/polling';
 import { runGated } from '@/services';
@@ -32,7 +33,7 @@ function clock(ms: number): string {
 
 /** This repo's live terminals, one at a time: Prev/Next (or a swipe on the bar) between them, `+` for a new one,
  * `×` to close it, and on the right edge the Claude button: start Claude at a prompt, or talk to it while it is in front. */
-function TerminalScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
+function TerminalScreen({ repo: { key, conn, computer } }: { repo: OpenRepo }) {
   const colors = useColors();
   // The one to show first: where Claude asks.
   const { session: wanted } = useLocalSearchParams<{ session?: string }>();
@@ -169,7 +170,7 @@ function TerminalScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   }, []), useCallback(() => {
     // The take stays in review. It was meant for that moment, so it is not sent by the unlock.
     void ask(connRef.current);
-  }, [ask]));
+  }, [ask]), readyText(computer?.name ?? null));
 
   const ids = useMemo(() => (sessions ?? []).map((s) => s.id), [sessions]);
   const idsRef = useRef(ids);

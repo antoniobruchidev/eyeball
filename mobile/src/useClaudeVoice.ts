@@ -2,6 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { getConfig, isApiError, sendVoiceClip, terminalFlagsOf, type TerminalFlags } from './api';
+import { readyText } from './chat';
 import { startPolling } from './polling';
 import type { OpenRepo } from './RepoScreen';
 import { useTerminalLock } from './TerminalLockContext';
@@ -25,7 +26,7 @@ export function useTerminalFlags({ conn }: OpenRepo): TerminalFlags | null {
 }
 
 /** Spoken messages to the Claude sessions of a repo, with the terminal's unlock. Render `sheet`. */
-export function useClaudeVoice({ conn }: OpenRepo) {
+export function useClaudeVoice({ conn, computer }: OpenRepo) {
   const lock = useTerminalLock();
   const { ask, sheet } = useUnlockPrompt();
   const now = useRef({ conn, lock });
@@ -42,6 +43,6 @@ export function useClaudeVoice({ conn }: OpenRepo) {
   }, []), useCallback(() => {
     // The take stays in review. It was meant for that moment, so it is not sent by the unlock.
     void ask(now.current.conn);
-  }, [ask]));
+  }, [ask]), readyText(computer?.name ?? null));
   return { voice, sheet, locked: lock.needsUnlock(conn), unlock: () => ask(conn), ask };
 }

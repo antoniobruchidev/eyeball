@@ -583,7 +583,8 @@ export async function sendVoiceClip(
   clip: Blob,
   unlock?: string,
 ): Promise<{ text: string; injected: boolean }> {
-  const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(sessionId)}/voice`, {
+  // `proof`: only into a Claude that reports its questions, as with typed text. An older computer ignores it.
+  const res = await send(conn, `/api/terminal/sessions/${encodeURIComponent(sessionId)}/voice?proof=1`, {
     method: 'POST',
     headers: withUnlock({ ...apiHeaders(conn, false), 'content-type': 'application/octet-stream' }, unlock),
     body: clip,

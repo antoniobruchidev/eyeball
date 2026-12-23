@@ -141,16 +141,16 @@ export function reasonText(reason: string | null, how: string): string | null {
     // It may also be that Claude is still taking an answer.
     case 'question_open': return 'Claude’s question comes first. If you see none here, wait a moment or look in the terminal.';
     case 'not_foreground': return 'Claude is not in front in its terminal.';
-    case 'hooks_old': return `this Claude was started before the repo was made ready for the phone chat. Your voice still works. ${how}`;
+    case 'hooks_old': return `this Claude was started before the repo was made ready for the phone chat. ${how}`;
     default: return null;
   }
 }
 
 /** The same for a spoken message, whose take stays to be sent again. */
-export function voiceRefusal(e: unknown): { message: string; transcript: string | null } {
+export function voiceRefusal(e: unknown, how: string): { message: string; transcript: string | null } {
   if (isApiError(e, 'unreachable')) return { message: 'It is not known whether your message arrived. Look in the terminal before you send it again.', transcript: null };
   if (!(e instanceof VoiceUploadError)) return { message: e instanceof Error ? e.message : 'could not send the voice message', transcript: null };
-  const why = e.reason === 'hooks_old' ? null : reasonText(e.reason, '');
+  const why = reasonText(e.reason, how);
   return { message: why ? `Not sent: ${why}` : e.message, transcript: e.transcript };
 }
 

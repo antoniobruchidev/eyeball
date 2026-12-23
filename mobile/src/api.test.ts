@@ -319,7 +319,7 @@ describe('sendVoiceClip', () => {
     const clip = { size: 3 } as unknown as Blob;
     await expect(sendVoiceClip(conn, 'abc', clip)).resolves.toEqual({ text: 'hi', injected: true });
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/voice');
+    expect(url).toBe('http://10.0.0.2:7317/api/terminal/sessions/abc/voice?proof=1');
     expect(init.method).toBe('POST');
     expect(init.body).toBe(clip);
     expect(init.headers).toMatchObject({ cookie: 'eyeball_remote=tok', 'x-eyeball-dashboard': '1' });

@@ -116,7 +116,7 @@ describe('refusalOf: why a message was not sent', () => {
   it.each([
     ['question_open', 'Not sent: Claude’s question comes first. If you see none here, wait a moment or look in the terminal.', 'terminal'],
     ['not_foreground', 'Not sent: Claude is not in front in its terminal.', 'terminal'],
-    ['hooks_old', 'Not sent: this Claude was started before the repo was made ready for the phone chat. Your voice still works. HOW', null],
+    ['hooks_old', 'Not sent: this Claude was started before the repo was made ready for the phone chat. HOW', null],
     ['something_new', 'Not sent: the words of the computer', null],
   ])('%s', (reason, text, to) => {
     expect(refusalOf(refused(reason), 'HOW')).toEqual({ known: true, note: { text, to, reason } });
@@ -132,9 +132,10 @@ describe('refusalOf: why a message was not sent', () => {
 });
 
 it('voiceRefusal: the same words for a spoken message, with what was understood', () => {
-  expect(voiceRefusal(new VoiceUploadError('x', 'run it', 'question_open'))).toEqual({ message: 'Not sent: Claude’s question comes first. If you see none here, wait a moment or look in the terminal.', transcript: 'run it' });
-  expect(voiceRefusal(new VoiceUploadError('no voice here', null))).toEqual({ message: 'no voice here', transcript: null });
-  expect(voiceRefusal(new ApiError('unreachable', 'x')).message).toContain('It is not known whether your message arrived');
+  expect(voiceRefusal(new VoiceUploadError('x', 'run it', 'question_open'), 'HOW')).toEqual({ message: 'Not sent: Claude’s question comes first. If you see none here, wait a moment or look in the terminal.', transcript: 'run it' });
+  expect(voiceRefusal(new VoiceUploadError('x', 'run it', 'hooks_old'), 'HOW')).toEqual({ message: 'Not sent: this Claude was started before the repo was made ready for the phone chat. HOW', transcript: 'run it' });
+  expect(voiceRefusal(new VoiceUploadError('no voice here', null), 'HOW')).toEqual({ message: 'no voice here', transcript: null });
+  expect(voiceRefusal(new ApiError('unreachable', 'x'), 'HOW').message).toContain('It is not known whether your message arrived');
 });
 
 describe('blockOf: when nothing may be written', () => {

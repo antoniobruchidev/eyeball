@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -137,6 +139,79 @@ def test_empty_and_oversized_bodies_are_refused(eyeball_dir):
         assert _voice(client, session_id, b"x" * (voice.MAX_CLIP_BYTES + 1)).status_code == 413
         assert _voice(client, session_id, b"x" * voice.MAX_CLIP_BYTES).status_code == 200
     assert len(fake.clips) == 1
+
+
+def _report(client, session_id, path, **body):
+    """As the hooks of the Claude that the fixture shell stands in for."""
+    session = client.app.state.terminals.get(session_id)
+    r = client.post(f"/api/terminal/sessions/{session_id}/{path}",
+                    json={"session_id": "s1", "pid": session.pid, "at": time.monotonic(), **body},
+                    headers={"x-eyeball-reply-token": session.reply_token})
+    assert r.status_code < 300, r.text
+
+
+CHAT_HOOK = ("chat/events", {"hook_event_name": "SessionStart", "source": "startup"})
+QUESTION_HOOK = ("questions", {"event": "SessionStart"})
+
+
+def _spoken(client, session_id, mark="?proof=1"):
+    return client.post(f"/api/terminal/sessions/{session_id}/voice{mark}", content=b"audio")
+
+
+@pytest.mark.parametrize("hooks", [(), (CHAT_HOOK,), (QUESTION_HOOK,)])
+@pytest.mark.parametrize("mark", ["?proof=1", "?proof=", "?proof=later"])
+def test_voice_of_a_new_app_needs_a_claude_that_reports_its_questions(eyeball_dir, hooks, mark):
+    fake = FakeTranscribeClient(text="important words")
+    with TestClient(_app(eyeball_dir, fake), base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        for path, body in hooks:
+            _report(client, session_id, path, **body)
+        r = _spoken(client, session_id, mark)
+    assert r.status_code == 409 and r.json()["reason"] == "hooks_old"
+    assert r.json()["text"] == "important words"
+    assert written == []
+
+
+def test_voice_of_a_new_app_reaches_a_claude_that_does(eyeball_dir):
+    with TestClient(_app(eyeball_dir, FakeTranscribeClient(text="go on")), base_url=LOOPBACK_URL,
+                    headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        for path, body in (CHAT_HOOK, QUESTION_HOOK):
+            _report(client, session_id, path, **body)
+        r = _spoken(client, session_id)
+    assert r.status_code == 200 and r.json() == {"text": "go on", "injected": True}
+    assert written == [b"\x1b[200~go on\x1b[201~\r"]
+
+
+def test_voice_of_the_app_1_0_0_works_without_the_hooks_as_before(eyeball_dir):
+    """It says nothing of itself. A question that is known holds it back too."""
+    with TestClient(_app(eyeball_dir, FakeTranscribeClient(text="go on")), base_url=LOOPBACK_URL,
+                    headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        assert _voice(client, session_id).json() == {"text": "go on", "injected": True}
+        _report(client, session_id, "notices", message="Claude needs your permission to use Bash")
+        r = _voice(client, session_id)
+    assert r.status_code == 409 and r.json()["reason"] == "question_open"
+    assert len(written) == 1
+
+
+@pytest.mark.parametrize("mark", ["", "?proof=1"])
+def test_a_question_that_comes_while_transcribing_holds_voice_back(eyeball_dir, mark):
+    holder = {}
+
+    async def ask():
+        app, session_id = holder["client"].app, holder["id"]
+        app.state.questions.notice(app.state.terminals.get(session_id), {})
+
+    with TestClient(_app(eyeball_dir, FakeTranscribeClient(text="yes please", during=ask)),
+                    base_url=LOOPBACK_URL, headers=DASHBOARD) as client:
+        session_id, written = _open_session(client)
+        holder.update(client=client, id=session_id)
+        for path, body in (CHAT_HOOK, QUESTION_HOOK):
+            _report(client, session_id, path, **body)
+        r = _spoken(client, session_id, mark)
+    assert r.status_code == 409 and r.json()["reason"] == "question_open"
+    assert r.json()["text"] == "yes please" and written == []
 
 
 def test_the_dashboard_header_is_required(eyeball_dir):

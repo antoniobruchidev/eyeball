@@ -57,7 +57,7 @@ describe('VoiceButton', () => {
     await record()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('sent: run the tests'))
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/terminal/sessions/abc/voice')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/terminal/sessions/abc/voice?proof=1')
     expect(track.stop).toHaveBeenCalled()
   })
 
@@ -66,7 +66,7 @@ describe('VoiceButton', () => {
     view.rerender(<VoiceButton sessionId="def" />)
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'stop recording and send' })) })
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/terminal/sessions/abc/voice')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/terminal/sessions/abc/voice?proof=1')
   })
 
   it('says nothing was heard for an empty transcript', async () => {
@@ -145,7 +145,7 @@ describe('VoiceButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('sent: run the tests'))
     const resend = fetchMock.mock.calls[2]
-    expect(resend[0]).toBe('/api/terminal/sessions/abc/voice')
+    expect(resend[0]).toBe('/api/terminal/sessions/abc/voice?proof=1')
     expect(resend[1].headers['x-eyeball-terminal-unlock']).toBe('tk')
     lockLib.lock()
   })

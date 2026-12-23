@@ -87,7 +87,7 @@ describe('TerminalPanel voice with the real VoiceButton', () => {
     fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
     fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
     await waitFor(() => expect(screen.getByText('sent: run the tests')).toBeTruthy())
-    const resend = fetchMock.mock.calls.find(c => String(c[0]).endsWith('/voice') && c[1].headers['x-eyeball-terminal-unlock'] === 'tk2')
+    const resend = fetchMock.mock.calls.find(c => String(c[0]).endsWith('/voice?proof=1') && c[1].headers['x-eyeball-terminal-unlock'] === 'tk2')
     expect(resend).toBeTruthy()
     expect(screen.queryByLabelText('terminal password')).toBeNull()
   })

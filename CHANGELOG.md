@@ -64,8 +64,11 @@ own store version numbers; each release says which app versions it pairs with.
 - A voice message no longer answers "Yes" to a permission question Claude has
   been waiting on. From the moment the question appears, voice messages are not
   sent until it is answered, and you can speak again as soon as Claude goes on.
-  Run `eyeball init` again in each repo and restart Claude there; without that it
-  works only from some seconds after the question until Claude's turn ends.
+  For this, voice in the dashboard and in version 1.1.0 of the phone app now needs
+  **Update for the phone chat** on the repo manager's page, or `eyeball init` again
+  in each repo you set up before, and Claude started again there. Until then your
+  words are not sent, and you are told so. Version 1.0.0 of the app sends them as
+  before.
 - Your phone buzzes as soon as Claude asks for permission, no longer about six
   seconds later. This too needs `eyeball init` run again in each repo.
 - A permission question leaves **For you** as soon as it is answered, also at the

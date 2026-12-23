@@ -37,7 +37,7 @@ describe('sendVoice', () => {
     const clip = new Blob(['x'], { type: 'audio/webm' })
     await expect(sendVoice('abc', clip)).resolves.toEqual({ text: 'hi', injected: true })
     const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('/api/terminal/sessions/abc/voice')
+    expect(url).toBe('/api/terminal/sessions/abc/voice?proof=1')
     expect(init.method).toBe('POST')
     expect(init.headers['x-eyeball-dashboard']).toBe('1')
     expect(init.body).toBe(clip)

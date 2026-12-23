@@ -21,7 +21,8 @@ export class VoiceError extends Error {
 }
 
 export async function sendVoice(sessionId: string, clip: Blob): Promise<VoiceResult> {
-  const response = await fetch(`/api/terminal/sessions/${sessionId}/voice`, {
+  // `proof`: only into a Claude that reports its questions, as the words end with Enter.
+  const response = await fetch(`/api/terminal/sessions/${sessionId}/voice?proof=1`, {
     method: 'POST',
     headers: {
       'x-eyeball-dashboard': '1',

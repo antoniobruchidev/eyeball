@@ -156,8 +156,10 @@ answer in the terminal goes through while the hook still waits, and that hook is
 - Questions with options are answered on the card, with the options or the owner's own words. A plan is shown whole.
 - A Deny or Esc at the computer may report nothing. The card can then be put away, but this only hides it. Text is
   allowed again after something was written in the terminal itself, which the app offers to open.
-- In a repo without the new hooks the chat can't send typed text. Voice works as today, and is held back from the
-  moment Claude's permission notice arrives, which is some seconds late.
+- In a repo without the new hooks nothing can be sent, typed or spoken: a spoken message could answer Yes. The words of
+  a spoken one are given back. The same goes for voice from the dashboard. App 1.0.0 doesn't say that it asks for this
+  care, so its voice works as before, held back from the moment Claude's permission notice arrives, which is some
+  seconds late. (Ruling after the final review; it changes "voice works as today".)
 - If anything fails, no answer is given and the terminal's question stays. Nothing is ever allowed by default.
 
 When Claude asks the owner to choose between options, the chat shows the question and options. Whether the phone can

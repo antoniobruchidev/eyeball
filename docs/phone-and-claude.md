@@ -55,8 +55,9 @@ Do this once after an update to a version with the chat:
    `.claude/settings.json` what Claude Code needs to report to Eyeball.
 3. Start Claude again. One that was running before doesn't report the chat.
 
-Until you do, the app shows Claude's finished replies only, and a question can be
-answered only at the computer.
+Until you do, the app shows Claude's finished replies only, sends no message,
+typed or spoken, and a question can be answered only at the computer. Version
+1.0.0 of the app still sends voice messages.
 
 ### Which Claude Code
 
@@ -65,8 +66,8 @@ answered only at the computer.
 | Version | What works |
 |---|---|
 | 2.1.214 or later | Everything on this page. It was tried with 2.1.357. |
-| 2.1.152 or later | The same, except that typed messages are refused, and the app says so. Not tried. |
-| Older | Claude's texts don't appear while it writes, and typed messages are refused. Claude Code warns at every start that it doesn't know the MessageDisplay hook. What else works was not tried: update Claude Code. |
+| 2.1.152 or later | The same, except that messages from the phone are refused, typed and spoken, and the app says so. Not tried. |
+| Older | Claude's texts don't appear while it writes, and messages from the phone are refused. Claude Code warns at every start that it doesn't know the MessageDisplay hook. What else works was not tried: update Claude Code. |
 
 ## The chat
 

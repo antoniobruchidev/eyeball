@@ -143,9 +143,17 @@ refused with 409 and nothing is typed. See
 Nothing is typed while Claude may be asking for permission either, since the
 Enter after your words would answer "Yes". Voice is refused with 409 from the
 moment the question appears until [it is over](phone-and-claude.md#permission-questions).
-In a repo set up before the question hook, run `eyeball init` again and restart
-Claude; until then a question is known only about six seconds after it appears,
-and a clip sent before that is still typed.
+
+Eyeball learns of a question from Claude Code's hooks, so voice also needs a
+Claude that has them. Otherwise it is refused with 409 and
+`"reason": "hooks_old"`, and the answer carries your words as `text`. In a repo
+set up with 0.2.1 or older, click **Update for the phone chat** on
+[the repo manager's page](manager.md#after-an-upgrade), or run `eyeball init`
+again, and restart Claude. Claude Code has to be 2.1.214 or later.
+
+The phone app 1.0.0 still speaks to a Claude without the hooks, as before. There
+a question is known only about six seconds after it appears, and a message sent
+before that is still typed.
 
 ### Sizes and timeouts
 

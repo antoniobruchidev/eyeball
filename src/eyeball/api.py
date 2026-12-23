@@ -2634,13 +2634,15 @@ def create_app(
         }
 
         def _send_to_claude(
-            session, text: str, request: Request, unlock: str | None, typed: bool,
+            session, text: str, request: Request, unlock: str | None,
+            *, spoken: bool, proof: bool,
         ) -> JSONResponse | None:
             """Type `text` into Claude, or say why not. Not async, so that
             nothing changes between the last check and the write; whatever
-            took time has to come before."""
+            took time has to come before. `proof`: only into a Claude that has
+            shown that it reports its questions."""
             # Spoken words are given back, so that they are not lost.
-            said = {} if typed else {"text": text}
+            said = {"text": text} if spoken else {}
             # An unlock that ended meanwhile (locked on background, revoked)
             # must not still type.
             if unlock is not None and not lock.book.valid(
@@ -2651,7 +2653,7 @@ def create_app(
             if not _claude_in_front(session):
                 return JSONResponse(status_code=409, content={**not_foreground, **said})
             foreground = terminal_mod.foreground_group(session)
-            if typed and not (session.chat.heard_from(foreground)
+            if proof and not (session.chat.heard_from(foreground)
                               and questions.heard_from(session, foreground)):
                 return JSONResponse(status_code=409, content={**hooks_old, **said})
             # Asked last: Claude may have put a question up just now.
@@ -2687,7 +2689,7 @@ def create_app(
             session = _require_session(session_id)
             if _gone(session):
                 raise Conflict("that terminal session has ended")
-            refused = _send_to_claude(session, text, request, unlock, typed=True)
+            refused = _send_to_claude(session, text, request, unlock, spoken=False, proof=True)
             if refused is not None:
                 return refused
             if unlock is not None:
@@ -2704,8 +2706,12 @@ def create_app(
             async def voice_input(
                 session_id: str,
                 request: Request,
+                proof: str | None = None,
                 unlock: str | None = Depends(_unlock_required),
             ):
+                # `proof`, whatever its value: the client asks for the same
+                # care as with typed text. The phone app 1.0.0 does not send
+                # it, and its voice goes on working without the hooks.
                 # The middleware already refuses /api/* to the tester and
                 # probe tokens. This is the second, independent lock: voice
                 # types into a shell, so "owner only" must not rest on one
@@ -2771,7 +2777,8 @@ def create_app(
                             "text": text,
                         },
                     )
-                refused = _send_to_claude(session, text, request, unlock, typed=False)
+                refused = _send_to_claude(
+                    session, text, request, unlock, spoken=True, proof=proof is not None)
                 if refused is not None:
                     return refused
                 return {"text": text, "injected": True}

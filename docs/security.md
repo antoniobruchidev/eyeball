@@ -127,6 +127,10 @@ Claude, a shell prompt or a handoff command tab would otherwise receive
 the words as shell input. The check runs before the clip is read and again
 after it is transcribed, since the foreground can change in between.
 
+Typed and spoken messages also need a Claude whose hooks report its permission
+questions, because the Enter after the words would answer an open one with
+"Yes". Only voice from version 1.0.0 of the phone app goes without that.
+
 ### Who can answer Claude
 
 Claude's [permission questions](phone-and-claude.md#permission-questions) can be
