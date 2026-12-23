@@ -192,6 +192,8 @@ def _token_from(block: dict, where: str) -> str | None:
             token = Path(name).expanduser().read_text().strip()
         except OSError as exc:
             raise ValidationError(f'"{where}.token_file" cannot be read: {exc}') from exc
+        except (ValueError, RuntimeError):  # not text, or no path; the reason may quote it
+            raise ValidationError(f'"{where}.token_file" names no text file') from None
         return token or None
     return None
 
@@ -237,6 +239,16 @@ def load_voice_user() -> VoiceSettings | None:
 
 def save_voice_user(url: str, token: str) -> Path:
     """Write the per-user transcribe.json atomically, readable by the owner only."""
+    return _write_voice_user({"url": url, "token": token})
+
+
+def save_voice_address(url: str) -> Path:
+    """Another address for transcribe. The token stays, or the file it is in."""
+    stored = json.loads((user_config_dir() / "transcribe.json").read_text())
+    return _write_voice_user({**stored, "url": url})
+
+
+def _write_voice_user(stored: dict) -> Path:
     directory = user_config_dir()
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "transcribe.json"
@@ -244,7 +256,7 @@ def save_voice_user(url: str, token: str) -> Path:
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".transcribe-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(json.dumps({"url": url, "token": token}, indent=2) + "\n")
+            f.write(json.dumps(stored, indent=2) + "\n")
         os.replace(tmp, path)
     except BaseException:
         try:

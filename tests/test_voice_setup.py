@@ -254,3 +254,66 @@ def test_a_token_in_a_file_of_its_own_is_kept(tdir, tmp_path):
     f = Fake(verdict="accepted")
     assert f.go() == 0
     assert f.captured == [] and saved_path().read_text() == before
+
+
+def _save(**data):
+    user_config_dir().mkdir(parents=True, exist_ok=True)
+    saved_path().write_text(json.dumps(data))
+    return saved_path().read_text()
+
+
+@pytest.mark.parametrize("token", [{}, {"token": "old"}])
+def test_no_token_of_this_computer_is_made_for_another_one(tdir, token):
+    set_up(tdir)
+    before = _save(url="https://my-box.example.ts.net", **token)
+    f = Fake(verdict="rejected")
+    assert f.go() == 1
+    assert f.captured == [] and f.ran == [] and saved_path().read_text() == before
+    said = "\n".join(f.said)
+    assert "transcribe token add eyeball" in said and str(saved_path()) in said
+    assert "old" not in said.replace("older", "")
+
+
+def test_connect_can_be_told_that_the_service_is_not_the_one_here():
+    before = _save(url="http://127.0.0.1:7390", token="old")
+    f = Fake(verdict="rejected")
+    assert _connect(f, ours=False) == "failed"
+    assert f.captured == [] and saved_path().read_text() == before
+
+
+def test_a_saved_address_without_a_token_is_kept(tdir):
+    set_up(tdir)
+    _save(url="http://127.0.0.1:7555/")
+    assert Fake().go() == 0
+    assert json.loads(saved_path().read_text()) == {
+        "url": "http://127.0.0.1:7555", "token": TOKEN}
+
+
+@pytest.mark.parametrize("held", [b"old", b"\xff\xfe", b"", None])
+def test_a_token_file_is_replaced_only_after_a_yes(tdir, tmp_path, held):
+    """Refused, no text, empty, missing."""
+    set_up(tdir)
+    own = tmp_path / "own"
+    if held is not None:
+        own.write_bytes(held)
+    before = _save(token_file=str(own))
+    f = Fake(verdict="rejected", answer="n")
+    assert f.go() == 1
+    assert str(own) in "\n".join(f.said)
+    assert f.captured == [] and saved_path().read_text() == before
+    f = Fake(verdict="rejected", answer="y")
+    assert f.go() == 0
+    assert json.loads(saved_path().read_text())["token"] == TOKEN
+    assert held is None or own.read_bytes() == held
+
+
+def test_a_timeout_is_no_answer(monkeypatch):
+    import httpx
+
+    from eyeball import voice_setup
+
+    def slow(*_, **__):
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(httpx, "get", slow)
+    assert voice_setup.health("http://127.0.0.1:1") == "unreachable"

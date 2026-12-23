@@ -105,6 +105,13 @@ class Runner(Protocol):
 
     def log_tail(self, slug: str, lines: int = 20) -> list[str]: ...
 
+    def has_service(self, name: str) -> bool:
+        """Whether the person has a service of this name, which is not ours."""
+
+    def start_service(self, name: str) -> None:
+        """Start that service, again if it runs already. What it is set to do
+        stays as it is."""
+
 
 def _check(slug: str) -> None:
     if not isinstance(slug, str) or not _SLUG.fullmatch(slug):
@@ -511,6 +518,18 @@ class SystemdRunner(_Systemd, Runner):
         self._systemctl("enable", unit)
         return None if self._linger() else _LINGER
 
+    def has_service(self, name: str) -> bool:
+        _check(name)
+        shown = self._systemctl(
+            "show", "-p", "LoadState", f"{name}.service", timeout=_QUERY)
+        return shown.strip() == "LoadState=loaded"
+
+    def start_service(self, name: str) -> None:
+        _check(name)
+        unit = f"{name}.service"
+        self._forget_failures(unit)
+        self._systemctl("restart", unit)
+
     def boot_problem(self) -> tuple[str, list[str] | None] | None:
         if self._lingers():
             return None
@@ -799,6 +818,12 @@ class DetachedRunner(Runner):
     def set_boot(self, slug: str, on: bool) -> str | None:
         self._check(slug)
         raise RunnerError("starting with the machine needs systemd, which is not available here")
+
+    def has_service(self, name: str) -> bool:
+        return False
+
+    def start_service(self, name: str) -> None:
+        raise RunnerError(f"starting {name} needs systemd, which is not available here")
 
     def boot_problem(self) -> tuple[str, list[str] | None] | None:
         return "this needs systemd, which is not available here", None

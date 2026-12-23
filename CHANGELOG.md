@@ -63,6 +63,9 @@ own store version numbers; each release says which app versions it pairs with.
 - A device that waits to be let in no longer fills the list by reloading.
 - A browser you have shut out shows that it waits for your approval, instead of
   an empty dashboard with the words `device_pending`.
+- `eyeball voice-setup` keeps the address you gave for a speech service on
+  another computer and no longer makes a token for it on this one. It asks before
+  it replaces a token that you keep in a file of its own.
 
 ### Security
 

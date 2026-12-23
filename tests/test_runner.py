@@ -385,6 +385,24 @@ def test_a_boot_problem_of_an_account_without_a_name(tmp_path, monkeypatch):
     assert repos.boot_problem()[1][-1] == str(os.getuid())
 
 
+@pytest.mark.parametrize("shown,found", [
+    ("LoadState=loaded\n", True), ("LoadState=not-found\n", False),
+    ("LoadState=masked\n", False), ("", False)])
+def test_a_service_of_the_persons_own_is_looked_for(tmp_path, shown, found):
+    repos, run = systemd(tmp_path, show=(0, shown, ""))
+    assert repos.has_service("transcribe") is found
+    assert run.calls == [
+        ["systemctl", "--user", "show", "-p", "LoadState", "transcribe.service"]]
+
+
+def test_a_service_of_the_persons_own_is_started_and_its_file_left_alone(tmp_path):
+    repos, run = systemd(tmp_path)
+    repos.start_service("transcribe")
+    assert run.calls == [["systemctl", "--user", "reset-failed", "transcribe.service"],
+                         ["systemctl", "--user", "restart", "transcribe.service"]]
+    assert not (tmp_path / "units").exists()
+
+
 def test_boot_off_never_changes_linger(tmp_path):
     repos, run = systemd(tmp_path)
     repos.install_template()
@@ -855,6 +873,12 @@ def test_detached_has_no_boot(detached):
             repos.set_boot("my-app", on)
     why, command = repos.boot_problem()
     assert why and command is None
+
+
+def test_detached_has_no_services_of_the_persons_own(detached):
+    assert detached().has_service("transcribe") is False
+    with pytest.raises(RunnerError):
+        detached().start_service("transcribe")
 
 
 def test_detached_start_failure_is_said_plainly(tmp_path):

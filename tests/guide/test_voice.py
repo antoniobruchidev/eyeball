@@ -38,11 +38,14 @@ class Service:
     def __init__(self, port=0, health=None, accepts=(TOKEN,)):
         self.health = health or {"ok": True, "model": "small", "loaded": True}
         self.accepts = set(accepts)
+        self.tokens = []  # what came as one
         service = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 sent = self.headers.get("Authorization", "").removeprefix("Bearer ")
+                if sent:
+                    service.tokens.append(sent)
                 health = self.path == "/healthz"
                 body = service.health if health else {}
                 self.send_response(200 if health or sent in service.accepts else 401)
@@ -75,7 +78,7 @@ class Computer(Commands):
         self.apps = []  # that transcribe has a token for
         self.health = None  # of the service that its setup starts
         self.installs, self.sets_up = 0, 0  # how those two end
-        self.help = "--service"
+        self.help = 0, "--service"
 
     def has(self, *names):
         for name in names:
@@ -99,14 +102,14 @@ class Computer(Commands):
         if argv[1:3] == ["tool", "install"]:
             if self.installs == 0:
                 self.has("transcribe")
-                self.help = "--service"
+                self.help = 0, "--service"
             return self.installs
         return 1
 
     def _transcribe(self, argv):
         match argv[1:]:
             case ["setup", "--help"]:
-                return 0, self.help
+                return self.help
             case ["setup", "--service"]:
                 if self.sets_up == 0:
                     self.serve(**({"health": self.health} if self.health else {}))
@@ -127,6 +130,8 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "no-programs"))
     monkeypatch.delenv("TRANSCRIBE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(voice, "_AMD", tmp_path / "no-kfd")
+    monkeypatch.setattr(voice, "_START_SECONDS", 0.3)
+    monkeypatch.setattr(voice, "_POLL_SECONDS", 0.02)
     port = free_port()
     monkeypatch.setattr(voice_setup, "DEFAULT_VOICE_URL", f"http://127.0.0.1:{port}")
     computer = Computer(port)
@@ -512,10 +517,11 @@ def test_ctrl_c_says_what_is_left_and_the_next_run_goes_on(
 def test_one_too_old_for_this_is_replaced_after_a_yes(tmp_path, m, computer):
     """0.1.0 has no `setup --service`."""
     save(m, TERMINAL)
-    computer.has("uv", "transcribe").help = "usage: transcribe setup [-h]"
+    computer.has("uv", "transcribe").help = 0, "usage: transcribe setup [-h]"
     talk = Talk(tmp_path, "y", "y", commands=computer)
     go(m, talk)
-    assert "v0.2.0 replaces" in talk.shown.split("Download and install it?")[0]
+    before = talk.shown.split("Download and install it?")[0]
+    assert "v0.2.0 replaces" in before and "graphics" in before.split("v0.2.0 replaces")[1]
     assert len(computer.ran("uv")) == 1 and saved(m) == ON
 
 
@@ -611,6 +617,221 @@ def test_a_service_elsewhere_is_never_replaced_by_one_here(tmp_path, m, computer
     s, why = gives_up(m, Talk(tmp_path, commands=computer.has("uv")))
     assert "another computer" in why and str(token_file()) in why and "my-box" not in why
     assert computer.calls == [] and saved(m) == ON
+
+
+# -- another service, or another address ------------------------------------------------
+
+
+def own_settings(**values):
+    folder = Path.home() / ".config" / "transcribe"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text(json.dumps({"preferred_language": "it", **values}))
+
+
+@pytest.mark.parametrize("body", [{"ok": True}, {"ok": True, "loaded": True}])
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_another_program_gets_no_token(tmp_path, m, computer, body, upgraded):
+    save(m, ON)
+    connected(computer)
+    service = computer.has("uv", "transcribe").serve(health=body)
+    talk = Talk(tmp_path, commands=computer)
+    if upgraded:
+        s = go(m, talk, upgraded=True)
+    else:
+        s, _ = gives_up(m, talk)
+    assert "another program" in talk.shown and service.tokens == []
+    assert s.works == [] and len(s.skipped) == 1 and saved(m) == ON
+
+
+@pytest.fixture
+def elsewhere(monkeypatch):
+    """The service of this address counts as one on another computer."""
+    from eyeball import cli
+
+    monkeypatch.setattr(cli, "is_loopback", lambda host: False)
+
+
+@pytest.mark.parametrize("before,answers", [(TERMINAL, "y"), (ON, None)])
+@pytest.mark.parametrize("token", [{"token": "refused"}, {}])
+def test_a_service_elsewhere_gets_no_token_from_here(
+        tmp_path, computer, elsewhere, before, answers, token):
+    computer.has("transcribe").serve()
+    token_file().parent.mkdir(parents=True, exist_ok=True)
+    token_file().write_text(json.dumps({"url": f"http://127.0.0.1:{computer.port}", **token}))
+    held = token_file().read_text()
+    settings = {"network": {"host": "127.0.0.1"}, "open_by_themselves": [], "terminal": True,
+                "terminal_password": True, "voice": before.voice}
+    talk = Talk(tmp_path, *([answers] if answers else []), commands=computer)
+    with FakeManager({"GET /api/settings": (200, settings),
+                      "GET /api/repos": (200, {"repos": []})}) as fake:
+        s, _ = gives_up(fake, talk)
+        assert not any(what.startswith("PUT") for what, _ in fake.requests)
+    assert token_file().read_text() == held and computer.calls == []
+    assert "transcribe token add eyeball" in talk.shown and str(token_file()) in talk.shown
+
+
+def test_a_tunnel_to_another_one_gets_no_token_from_here(tmp_path, m, computer):
+    """It answers here, but not where the transcribe of this computer would."""
+    save(m, TERMINAL)
+    tunnel = Service(accepts=())
+    computer.services.append(tunnel)
+    config.save_voice_user(f"http://127.0.0.1:{tunnel.port}", "refused")
+    held = token_file().read_text()
+    s, _ = gives_up(m, Talk(tmp_path, "y", commands=computer.has("transcribe")))
+    assert token_file().read_text() == held and computer.calls == []
+    left_off(m, s, TERMINAL)
+
+
+def test_a_tunnel_that_is_down_is_not_replaced_by_an_install(tmp_path, m, computer):
+    save(m, TERMINAL)
+    config.save_voice_user(f"http://127.0.0.1:{free_port()}", TOKEN)
+    s, why = gives_up(m, Talk(tmp_path, "y", commands=computer.has("uv")))
+    assert str(token_file()) in why and computer.calls == []
+    left_off(m, s, TERMINAL)
+
+
+@pytest.mark.parametrize("before", [TERMINAL, ON])
+def test_an_address_that_transcribe_left_is_corrected(tmp_path, m, computer, before):
+    a_running_project(m)
+    save(m, before)
+    (tmp_path / "own").write_text(TOKEN)
+    token_file().parent.mkdir(parents=True, exist_ok=True)
+    token_file().write_text(json.dumps(
+        {"url": f"http://127.0.0.1:{free_port()}", "token_file": str(tmp_path / "own")}))
+    own_settings(port=computer.port)
+    computer.has("transcribe").serve()
+    talk = Talk(tmp_path, "y", commands=computer)
+    s = go(m, talk)
+    assert json.loads(token_file().read_text()) == {
+        "url": f"http://127.0.0.1:{computer.port}", "token_file": str(tmp_path / "own")}
+    assert computer.calls == [] and saved(m) == ON and s.restart_repos == {"my-app"}
+    assert str(computer.port) in talk.shown and talk.shown.count("[y/N]") == 1
+
+
+def test_an_address_that_transcribe_left_is_corrected_after_its_setup(tmp_path, m, computer):
+    save(m, TERMINAL)
+    config.save_voice_user(f"http://127.0.0.1:{free_port()}", TOKEN)
+    own_settings(port=computer.port)
+    go(m, Talk(tmp_path, "y", "y", commands=computer.has("transcribe")))
+    assert json.loads(token_file().read_text())["url"] == f"http://127.0.0.1:{computer.port}"
+    assert saved(m) == ON
+
+
+@pytest.mark.parametrize("port", ["abc", "7390", 0, 70000, True, None, 1.5])
+def test_a_port_that_is_none_is_explained(tmp_path, m, computer, port):
+    save(m, TERMINAL)
+    own_settings(port=port)
+    s, why = gives_up(m, Talk(tmp_path, "y", commands=computer.has("uv", "transcribe")))
+    assert "port" in why and "transcribe/config.json" in why and computer.calls == []
+    left_off(m, s, TERMINAL)
+
+
+# -- a transcribe that is set up but stopped ----------------------------------------------
+
+
+@pytest.mark.parametrize("before", [TERMINAL, ON])
+def test_one_that_is_stopped_is_only_started(tmp_path, m, computer, before):
+    save(m, before)
+    connected(computer)
+    own_settings(device="cuda", port=computer.port)
+    m.runner.own_services["transcribe"] = computer.serve
+    computer.has("uv", "transcribe")
+    talk = Talk(tmp_path, *(["y"] if before == TERMINAL else []), "y", commands=computer)
+    s = go(m, talk)
+    assert ("start_service", "transcribe") in m.runner.calls and computer.calls == []
+    assert saved(m) == ON and len(s.works) == 1 and talk.unused == ""
+
+
+def test_enter_does_not_start_it(tmp_path, m, computer):
+    save(m, TERMINAL)
+    m.runner.own_services["transcribe"] = computer.serve
+    s, why = gives_up(m, Talk(tmp_path, "y", "", commands=computer.has("transcribe")))
+    assert "not started" in why and m.runner.calls == [] and computer.calls == []
+    left_off(m, s, TERMINAL)
+
+
+def test_a_model_that_fails_again_is_not_called_loading(tmp_path, m, computer):
+    save(m, TERMINAL)
+    broken = {"ok": False, "model": "small", "loaded": False, "error": "x"}
+    service = computer.serve(health=broken)
+    seen = []
+
+    def start():
+        service.health = {"ok": True, "model": "small", "loaded": False}
+        threading.Timer(0.1, lambda: (seen.append(1), setattr(service, "health", broken))).start()
+
+    m.runner.own_services["transcribe"] = start
+    own_settings(port=computer.port)
+    s, why = gives_up(m, Talk(tmp_path, "y", "y", "", commands=computer.has("transcribe")))
+    assert seen and "was not set up" in why
+    left_off(m, s, TERMINAL)
+
+
+@pytest.mark.parametrize("how", ["refused", "silent"])
+@pytest.mark.parametrize("device,cpu", [("cuda", False), ("cpu", True)])
+def test_its_setup_comes_only_after_a_start_that_failed_and_a_second_yes(
+        tmp_path, m, computer, monkeypatch, how, device, cpu):
+    save(m, TERMINAL)
+    monkeypatch.setattr(voice, "_AMD", tmp_path)
+    own_settings(device=device, port=computer.port)
+    m.runner.own_services["transcribe"] = lambda: None
+    if how == "refused":
+        m.runner.broken["start_service"] = "it is not well"
+    talk = Talk(tmp_path, "y", "y", "", commands=computer.has("uv", "transcribe"))
+    s, why = gives_up(m, talk)
+    asked = talk.shown.split("Run its setup now? [y/N]")[0]
+    assert "replace" in asked and "graphics" in asked and "was not set up" in why
+    assert ("type cpu" in talk.shown) is cpu
+    assert how == "silent" or "it is not well" in talk.shown
+    assert computer.ran("transcribe", "setup", "--service") == []
+    left_off(m, s, TERMINAL)
+    talk = Talk(tmp_path, "y", "y", "y", commands=computer)
+    go(m, talk)
+    assert ("cpu" in talk.shown.split("Run its setup now? [y/N]")[1]) is cpu and saved(m) == ON
+
+
+def test_services_that_cannot_be_asked_about(tmp_path, m, computer):
+    save(m, TERMINAL)
+    m.runner.broken["has_service"] = "no bus"
+    s, why = gives_up(m, Talk(tmp_path, "y", commands=computer.has("uv", "transcribe")))
+    assert "no bus" in why and computer.calls == []
+    left_off(m, s, TERMINAL)
+
+
+@pytest.mark.parametrize("help_", [(1, "Traceback"), (127, ""), (2, "")])
+def test_one_that_does_not_run_is_not_replaced(tmp_path, m, computer, help_):
+    save(m, TERMINAL)
+    computer.has("uv", "transcribe").help = help_
+    talk = Talk(tmp_path, "y", commands=computer)
+    s, why = gives_up(m, talk)
+    assert f"exit code {help_[0]}" in why and "replaces" not in talk.shown
+    assert computer.ran("uv") == []
+    left_off(m, s, TERMINAL)
+
+
+def test_without_a_service_manager_a_finished_setup_is_not_suggested_again(
+        tmp_path, m, computer):
+    save(m, TERMINAL)
+    own_settings(device="cuda")
+    m.runner.boot_supported = False
+    _, why = gives_up(m, Talk(tmp_path, "y", commands=computer.has("uv", "transcribe")))
+    assert "transcribe serve" in why and "transcribe setup" not in why
+
+
+@pytest.mark.parametrize("before,answers", [(TERMINAL, "yy"), (ON, "y")])
+def test_a_terminal_switched_off_meanwhile(tmp_path, m, computer, before, answers):
+    save(m, before)
+    connected(computer)
+
+    def meanwhile():
+        save(m, replace(before, terminal=False))
+        computer.serve()
+
+    m.runner.own_services["transcribe"] = meanwhile
+    talk = Talk(tmp_path, *answers, commands=computer.has("transcribe"))
+    s, why = gives_up(m, talk)
+    assert "Voice needs it" in why and "Voice is on, and" not in talk.shown
+    assert not saved(m).terminal and s.works == [] and len(s.skipped) == 1
 
 
 def test_a_damaged_file_is_named_without_what_is_in_it(tmp_path, m, computer):

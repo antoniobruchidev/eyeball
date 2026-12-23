@@ -13,11 +13,13 @@ import json
 import os
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
+from . import cli
 from .config import (
-    DEFAULT_VOICE_URL, ValidationError, _token_from, save_voice_user, user_config_dir)
+    DEFAULT_VOICE_URL, ValidationError, _token_from, _url, save_voice_user, user_config_dir)
 from .transcribe_client import PROBE_TIMEOUT, TranscribeClient
 
 INSTALL_HINT = "uv tool install git+https://github.com/antoniobruchidev/transcribe"
@@ -25,12 +27,16 @@ README_URL = "https://github.com/antoniobruchidev/transcribe#readme"
 APP = "eyeball"
 
 
-def transcribe_config() -> dict:
-    """What transcribe's own setup saved; {} when it has not, or unreadable."""
+def transcribe_config_path() -> Path:
     base = os.environ.get("TRANSCRIBE_CONFIG_DIR")
     directory = Path(base) if base else Path.home() / ".config" / "transcribe"
+    return directory / "config.json"
+
+
+def transcribe_config() -> dict:
+    """What transcribe's own setup saved; {} when it has not, or unreadable."""
     try:
-        data = json.loads((directory / "config.json").read_text())
+        data = json.loads(transcribe_config_path().read_text())
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -40,14 +46,33 @@ def _transcribe_is_set_up() -> bool:
     return bool(transcribe_config().get("preferred_language"))
 
 
+def saved_path() -> Path:
+    return user_config_dir() / "transcribe.json"
+
+
+def _saved_data() -> dict:
+    try:
+        data = json.loads(saved_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def saved_address() -> str | None:
+    """Where transcribe.json says that transcribe is, with a token or without."""
+    try:
+        return _url(_saved_data().get("url"), "url").rstrip("/")
+    except ValidationError:
+        return None
+
+
+def is_here(url: str) -> bool:
+    return cli.is_loopback(urlsplit(url).hostname or "")
+
+
 def _saved_voice() -> tuple[str | None, str] | None:
     """The saved (url, token) from transcribe.json, or None without a token."""
-    try:
-        data = json.loads((user_config_dir() / "transcribe.json").read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
+    data = _saved_data()
     try:
         token = _token_from(data, "transcribe.json")
     except ValidationError:
@@ -66,7 +91,7 @@ def health(url: str) -> str:
     nothing answers, "other" when what does is not transcribe."""
     try:
         body = httpx.get(f"{url}/healthz", timeout=PROBE_TIMEOUT, trust_env=False).json()
-    except (httpx.ConnectError, httpx.ConnectTimeout):
+    except (httpx.ConnectError, httpx.TimeoutException):
         return "unreachable"
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return "other"
@@ -118,22 +143,48 @@ def connect(
     check_token: Callable[[str, str], str],
     url: str,
     program: str = "transcribe",
+    ours: bool = True,
 ) -> str:
     """Makes sure that eyeball has a token, then gives what `probe` says of the
     service: "ready", "loading", "error" or "unreachable". "failed" when there
-    is no token; `say` was told why. `url` counts where none is saved."""
+    is no token; `say` was told why. `url` counts where none is saved.
+
+    `program` makes tokens for the transcribe of this computer only. `ours` is
+    False when the one that is used is known to be another."""
     saved = _saved_voice()
     verdict = "rejected"
     if saved is not None:
         url = saved[0] or url
         # Only a plain refusal replaces the token; a 503 or a dead service is "unknown".
         verdict = check_token(url, saved[1])
+    else:
+        url = saved_address() or url
     if verdict != "rejected":
         if verdict == "accepted":
             say("Keeping the transcribe token eyeball already has.")
         else:
             say("Keeping the saved transcribe token; transcribe could not confirm it just now.")
         return probe(url)
+    data = _saved_data()
+    token_file = data.get("token_file") if data.get("token") is None else None
+    if not ours or not is_here(url):
+        say(
+            "The transcribe that eyeball is set to use "
+            + ("refuses eyeball's token. " if saved else "needs a token. ")
+            + "Only the computer that it runs on can make a new one. There, run "
+            "`transcribe token revoke eyeball`, then `transcribe token add eyeball`, and put "
+            f"what the second one prints in {token_file or f'{saved_path()}, as token'}."
+        )
+        return "failed"
+    if token_file is not None:
+        say(
+            f"{saved_path()} names {token_file} as the file with the token, which "
+            + ("transcribe refuses. " if saved else "cannot be used. ")
+            + f"A new token would be saved in {saved_path()} instead; {token_file} stays as it is."
+        )
+        if not confirm("Create a new token?"):
+            say("Left as is; no token saved. Voice stays off.")
+            return "failed"
     code, listing = capture([program, "token", "list"])
     if code != 0:
         say("`transcribe token list` failed, so eyeball cannot tell whether it has a token.")

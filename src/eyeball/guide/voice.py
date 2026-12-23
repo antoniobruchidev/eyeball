@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import cli, config, voice_setup
 from ..errors import ValidationError
+from ..runner import RunnerError
 from . import phone
 from .managerapi import ApiError
 from .person import GaveUp, find_program
@@ -24,6 +26,8 @@ _VOICE_DOCS = "https://github.com/antoniobruchidev/eyeball/blob/main/docs/voice-
 _AMD = Path("/dev/kfd")  # there with AMD graphics that can compute
 _LOG = "Its log may say why: journalctl --user -u transcribe"
 _WORKING = ("ready", "loading")
+_START_SECONDS = 30.0  # its libraries alone can take ten
+_POLL_SECONDS = 0.5
 _NOT_SET_UP = ("Talking to Claude by voice", ADD_LATER)
 _BROKEN = ("Voice, which is on but does not work now", "to repair it, run eyeball setup")
 
@@ -61,6 +65,7 @@ def _check(s: Setup) -> None:
             return
         before = _saved()
         status = _repair(s)
+        _still_with_the_terminal(s)
         if _saved() != before:  # a project reads it when it starts
             waiting |= phone.running(rows)
     if not s.upgraded:
@@ -76,19 +81,24 @@ def _as_projects_see_it() -> tuple[str, str | None]:
         return "error", "the file with the address of transcribe cannot be used"
     if saved is None:
         return "error", "Eyeball has no access to transcribe, its speech service"
-    status = voice_setup.probe(saved.url, saved.token)
-    if status in _WORKING:
-        return status, None
+    # First without the token: what answers may be another program.
+    status = voice_setup.health(saved.url)
     if status == "unreachable":
         return status, "transcribe, its speech service, does not answer"
-    if voice_setup.health(saved.url) in _WORKING:
-        return status, "transcribe, its speech service, no longer accepts Eyeball's token"
-    return status, "transcribe, its speech service, reports a problem"
+    if status == "other":
+        return status, "another program answers where transcribe, its speech service, should be"
+    if status == "error":
+        return status, "transcribe, its speech service, reports a problem"
+    if voice_setup.check_token(saved.url, saved.token) == "rejected":
+        return "error", "transcribe, its speech service, no longer accepts Eyeball's token"
+    return status, None
 
 
 def _repair(s: Setup) -> str:
-    # Where the service itself is the problem, _service asks.
-    if (voice_setup.health(_address()) in _WORKING
+    # Where the service itself is the problem, _service asks. For one on another
+    # computer there is only something to say.
+    url, found = _locate()
+    if (found in _WORKING and voice_setup.is_here(url)
             and not s.person.yes("Connect Eyeball to transcribe again?")):
         raise GaveUp("Voice does not work until then.")
     return _connect(s)
@@ -115,6 +125,8 @@ def _set_up(s: Setup, settings: dict) -> None:
         # An install takes minutes, and the manager's page stays usable meanwhile.
         _refuse_unprotected(s.api.call("GET", "/api/settings"))
         changes = {"terminal": True, "voice": True}
+    else:
+        _still_with_the_terminal(s)
     phone.save(s, changes)
     if phone.TERMINAL_OFF in s.skipped:  # refused a moment ago, for the phone
         s.skipped.remove(phone.TERMINAL_OFF)
@@ -132,6 +144,13 @@ def _refuse_unprotected(settings: dict) -> None:
             "Voice needs the terminal in your projects, which can run any command on this "
             "computer. It stays off, as other devices can open Eyeball and there is no terminal "
             "password. To set one, run eyeball terminal-password. Then run eyeball setup again.")
+
+
+def _still_with_the_terminal(s: Setup) -> None:
+    """After what may have taken minutes."""
+    if not s.api.call("GET", "/api/settings")["terminal"]:
+        raise GaveUp("The terminal in your projects was turned off meanwhile. Voice needs it, so "
+                     "voice does not work. To turn on both, run eyeball setup.")
 
 
 def _tell(s: Setup, status: str, after_restart: bool) -> None:
@@ -155,45 +174,84 @@ def _saved() -> config.VoiceSettings | None:
         return config.load_voice_user()
     except (ValidationError, OSError, ValueError) as why:
         # Not what is wrong with it: that can hold the token.
-        raise GaveUp(f"The file {config.user_config_dir() / 'transcribe.json'}, which has the "
+        raise GaveUp(f"The file {voice_setup.saved_path()}, which has the "
                      "address of transcribe, cannot be used. Correct or delete it, then run "
                      "eyeball setup.") from why
 
 
-def _address() -> str:
-    """The saved one, else where transcribe's own settings put it."""
-    saved = _saved()
-    if saved is not None:
-        return saved.url
+def _own_address() -> str:
+    """Where transcribe's own settings put it on this computer."""
     own = voice_setup.transcribe_config()
-    host, port = own.get("host", "127.0.0.1"), own.get("port")
+    if not own:
+        return voice_setup.DEFAULT_VOICE_URL
+    host = own.get("host", "127.0.0.1")
     if own.get("tls_cert") or not isinstance(host, str) or not cli.is_loopback(host):
         raise GaveUp("transcribe has an address or a certificate of its own here, which Eyeball "
                      f"cannot find by itself. How to enter it: {_VOICE_DOCS}")
-    if port is None:
+    if "port" not in own:
         return voice_setup.DEFAULT_VOICE_URL
+    port = own["port"]
+    if type(port) is not int or not 0 < port < 65536:
+        raise GaveUp("The port in the settings of transcribe is not a number from 1 to 65535. "
+                     f"Correct it in {voice_setup.transcribe_config_path()}, then run eyeball "
+                     "setup.")
     host = host.strip("[]")
     return f"http://{f'[{host}]' if ':' in host else host}:{port}"
+
+
+def _same(one: str, other: str) -> bool:
+    return one.replace("//localhost", "//127.0.0.1") == other.replace("//localhost", "//127.0.0.1")
+
+
+def _is_own(url: str) -> bool:
+    try:
+        return _same(url, _own_address())
+    except GaveUp:
+        return False
+
+
+def _saved_address() -> str | None:
+    saved = _saved()  # GaveUp for a damaged file
+    return saved.url if saved is not None else voice_setup.saved_address()
+
+
+def _locate() -> tuple[str, str]:
+    """The address of transcribe, and what health says of it. The saved one
+    counts, unless transcribe is on this computer and has moved since."""
+    saved = _saved_address()
+    if saved is not None:
+        found = voice_setup.health(saved)
+        if (found in _WORKING or not voice_setup.is_here(saved)
+                or not voice_setup.transcribe_config()):
+            return saved, found
+    own = _own_address()
+    return own, voice_setup.health(own)
 
 
 def _connect(s: Setup) -> str:
     """"ready" or "loading", with a token saved; else GaveUp."""
     url = _service(s)
+    saved = _saved_address()
     try:
+        if saved is not None and not _same(saved, url):
+            config.save_voice_address(url)
+            s.person.say(f"The settings of transcribe have another address than Eyeball had. "
+                         f"Eyeball uses {url} from now on.")
         status = voice_setup.connect(
             program=find_program("transcribe") or _in_uvs_folder(s) or "transcribe",
             run=lambda argv: s.person.run(argv).code,
             capture=lambda argv: _captured(s, argv),
-            probe=voice_setup.probe, check_token=voice_setup.check_token,
+            ours=_is_own(url), probe=voice_setup.health, check_token=voice_setup.check_token,
             say=s.person.say, confirm=s.person.yes, url=url)
     except OSError as error:
-        raise GaveUp("Voice is not ready yet: the token for transcribe could not be saved: "
+        raise GaveUp("Voice is not ready yet: the settings for transcribe could not be saved: "
                      f"{error.strerror}.") from error
     if status in _WORKING:
         return status
     raise GaveUp("Voice is not ready yet: " + {
         "error": f"transcribe answers, but reports a problem. {_LOG}",
         "unreachable": f"transcribe does not answer. {_LOG}",
+        "other": "another program answers where transcribe should be.",
     }.get(status, "Eyeball got no access to transcribe."))
 
 
@@ -203,24 +261,25 @@ def _captured(s: Setup, argv: list[str]) -> tuple[int, str]:
 
 
 def _service(s: Setup) -> str:
-    """The address of a transcribe that works, installed or set up if need be."""
-    url = _address()
-    found = voice_setup.health(url)
+    """The address of a transcribe that works: as it is, started, or installed
+    and set up, each after a yes."""
+    url, found = _locate()
     if found in _WORKING:
         return url
-    if not cli.is_loopback(urlsplit(url).hostname or ""):
-        raise GaveUp("Eyeball is set to use transcribe on another computer, which does not answer "
-                     "as it should. To use one on this computer instead, delete "
-                     f"{config.user_config_dir() / 'transcribe.json'}, then run eyeball setup.")
+    if not voice_setup.is_here(url) or not (voice_setup.transcribe_config() or _is_own(url)):
+        where = ("at an address of its own" if voice_setup.is_here(url) else "on another computer")
+        raise GaveUp(f"Eyeball is set to use transcribe {where}, which does not answer as it "
+                     "should. Start it there. To use the one of this computer instead, delete "
+                     f"{voice_setup.saved_path()}, then run eyeball setup.")
     if found == "other":
         raise GaveUp(f"Another program seems to use port {urlsplit(url).port or 80}, which "
                      "transcribe needs. Stop that program, then run eyeball setup.")
     program = find_program("transcribe")
     if not s.runner.boot_supported:
         _leave_it_to_the_person(program is not None)
-    # Before 0.2.0 it could not be started by this setup.
-    outdated = program is not None and "--service" not in s.person.run(
-        [program, "setup", "--help"]).out
+    if _start_again(s, url, found):
+        return url
+    outdated = program is not None and _is_outdated(s, program)
     uv = find_program("uv")
     if (program is None or outdated) and uv is None:
         raise GaveUp("transcribe is installed with uv, which was not found. Open a new terminal "
@@ -233,47 +292,109 @@ def _service(s: Setup) -> str:
         program = _install(s, uv, env)
     s.person.say("Now the setup of transcribe. Press Enter to take what it suggests, but for the "
                  "language give the one you speak"
-                 + (", and for the device type cpu." if _has_amd_graphics() else "."))
+                 + (", and for the device type cpu." if _cpu_is_easier() else "."))
     code = _attach(s, [program, "setup", "--service"], env,
                    "transcribe is installed, but its setup is not finished")
     if code:
         raise GaveUp(f"The setup of transcribe did not finish (exit code {code}). Voice is not "
                      "ready yet.")
-    return _address()
+    return _own_address()
 
 
 def _leave_it_to_the_person(installed: bool) -> None:
-    """Its setup would download the model first and fail at systemctl then."""
-    install = [] if installed else [f"uv tool install {_FROM_ARCHIVE}"]
+    """Its setup would download the model first and fail to start it then."""
     commands = "\n".join(f"    {line}" for line in [
-        *install, "transcribe setup", "transcribe serve"])
+        *([] if installed else [f"uv tool install {_FROM_ARCHIVE}"]),
+        # Again, it would replace what was chosen.
+        *([] if voice_setup.transcribe_config() else ["transcribe setup"]),
+        "transcribe serve"])
     raise GaveUp(
         "transcribe, which turns speech into text, cannot be started for you, as there is no "
         f"systemd here. You can run it yourself:\n{commands}\nLeave the last one running, and run "
         "eyeball setup in another terminal.")
 
 
+def _start_again(s: Setup, url: str, found: str) -> bool:
+    """Whether the service that is set up already works after a start: its setup
+    would replace what the person chose. False also where there is none."""
+    try:
+        if not s.runner.has_service("transcribe"):
+            return False
+    except RunnerError as why:
+        raise GaveUp(f"The services of this computer cannot be looked at: {why}") from why
+    s.person.say("transcribe, which turns speech into text, is set up on this computer but "
+                 f"{_problem(found)}.")
+    if not s.person.yes("Start it again, as it is?"):
+        raise GaveUp("transcribe was not started. Voice is not ready yet.")
+    try:
+        s.runner.start_service("transcribe")
+    except RunnerError as why:
+        s.person.say(f"It could not be started: {why}")
+        return False
+    if _comes_up(url):
+        return True
+    s.person.say(f"It was started, but does not work. {_LOG}")
+    return False
+
+
+def _problem(found: str) -> str:
+    return "reports a problem" if found == "error" else "does not answer"
+
+
+def _comes_up(url: str) -> bool:
+    """A model that cannot be loaded shows only after a while of loading, and
+    the service ends then."""
+    deadline, loading = time.monotonic() + _START_SECONDS, False
+    while True:
+        found = voice_setup.health(url)
+        if found == "ready":
+            return True
+        if found == "error" or (loading and found != "loading"):
+            return False
+        loading = found == "loading"
+        if time.monotonic() >= deadline:
+            return loading
+        time.sleep(_POLL_SECONDS)
+
+
+def _is_outdated(s: Setup, program: str) -> bool:
+    """Version 0.1.0 cannot start itself as a service."""
+    shown = s.person.run([program, "setup", "--help"])
+    if shown.code:
+        raise GaveUp(f"The transcribe on this computer does not run (exit code {shown.code}), and "
+                     "was left as it is. To see why, run: transcribe setup --help")
+    return "--service" not in shown.out
+
+
 def _agree(s: Setup, here: bool, outdated: bool, found: str) -> None:
     disk = ("about 500 MB of disk for the small model, which it suggests without a graphics card, "
             "or about 3 GB for the large one. It works without a graphics card, only more slowly.")
     if here and not outdated:
-        problem = "reports a problem" if found == "error" else "does not answer"
         s.person.say("transcribe, which turns speech into text, is on this computer but "
-                     f"{problem}. Its setup starts it, and asks its questions again. If the model is not here "
-                     f"yet, it takes {disk}")
+                     f"{_problem(found)}. Its setup starts it, and asks its questions again. If "
+                     f"the model is not here yet, it takes {disk}")
+        if voice_setup.transcribe_config():
+            s.person.say("Your answers replace what is chosen now: the model, the device, and a "
+                         "build for a graphics card, which you would have to give again.")
         question, declined = "Run its setup now?", "transcribe was not set up."
     else:
         s.person.say("Voice needs transcribe, a separate program that turns speech into text on "
                      f"this computer. It takes {disk}")
         if outdated:
-            s.person.say(f"The transcribe that is here cannot be used for this; {_VERSION} "
-                         "replaces it.")
+            s.person.say(f"The transcribe that is here is too old for this; {_VERSION} replaces "
+                         "it. A build for a graphics card has to be set up again after that.")
         question, declined = "Download and install it?", "transcribe was not installed."
-    if _has_amd_graphics():
+    if _cpu_is_easier():
         s.person.say("This computer has AMD graphics. When it asks for the device, type cpu: that "
                      "is the easy answer. For amd you have to find and download a file yourself.")
     if not s.person.yes(question):
         raise GaveUp(f"{declined} Voice is not ready yet.")
+
+
+def _cpu_is_easier() -> bool:
+    """Not for somebody who has it on the graphics card already."""
+    return (_has_amd_graphics()
+            and voice_setup.transcribe_config().get("device", "cpu") == "cpu")
 
 
 def _has_amd_graphics() -> bool:
