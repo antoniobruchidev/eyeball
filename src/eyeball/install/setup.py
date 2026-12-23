@@ -41,6 +41,8 @@ MCP_SERVER = {"command": "eyeball", "args": ["mcp"]}
 _MCP_SERVERS = (MCP_SERVER, {"command": "uv", "args": ["run", "eyeball", "mcp"]})
 _IGNORED = f"{config.DIRNAME}/"
 SKILL = Path(".claude", "skills", "eyeball", "SKILL.md")
+SETTINGS = Path(".claude", "settings.json")
+_SETTINGS_MAX = 1_000_000  # bytes; a person's settings are a few thousand
 _KEPT_SKILL = "SKILL.md.kept"
 NOT_A_FOLDER = "it is not a folder, so Eyeball did not make it"
 _MOUNTINFO = Path("/proc/self/mountinfo")
@@ -68,6 +70,8 @@ def _read_json(path: Path) -> dict:
         raise Unreadable(f"it is not valid JSON ({exc.msg}, line {exc.lineno})") from exc
     except UnicodeDecodeError as exc:
         raise Unreadable("it is not UTF-8 text") from exc
+    except RecursionError as exc:
+        raise Unreadable("it is nested too deeply to be read") from exc
     except OSError as exc:
         raise Unreadable(f"it could not be read ({exc.strerror or exc})") from exc
     return data if isinstance(data, dict) else {}
@@ -145,17 +149,107 @@ def _install_mcp(root: Path, actions: list[str]) -> None:
     actions.append("registered the eyeball MCP server in .mcp.json")
 
 
-def _install_hook_entry(
-    root: Path,
-    actions: list[str],
-    event: str,
-    command: str,
-    hook: dict,
-    label: str,
-    missing_note: str,
-    matcher: str | None = None,
-) -> None:
-    path = root / ".claude" / "settings.json"
+@dataclass(frozen=True)
+class _Hook:
+    """One hook `eyeball init` puts in .claude/settings.json, and what to say
+    about it."""
+
+    event: str
+    command: str
+    hook: dict
+    label: str
+    missing_note: str
+    matcher: str | None = None
+
+
+def _wanted_hooks() -> list[_Hook]:
+    """Every hook of today, in the order they are added: what is installed and
+    what a repo is checked against."""
+    wanted = [
+        _Hook(
+            "SessionStart",
+            HOOK_COMMAND,
+            {"type": "command", "command": HOOK_COMMAND, "timeout": HOOK_TIMEOUT},
+            "SessionStart digest hook",
+            "the SessionStart digest hook is NOT installed, so new agent "
+            "sessions will not be told what is outstanding.",
+        ),
+        _Hook(
+            "Stop",
+            REPLY_HOOK_COMMAND,
+            # async: Claude never waits for it; `eyeball reply` always exits 0.
+            {"type": "command", "command": REPLY_HOOK_COMMAND, "async": True},
+            "Stop reply hook (the phone app reads Claude's replies aloud)",
+            "the Stop reply hook is NOT installed, so the phone app cannot read "
+            "Claude's replies aloud.",
+        ),
+        _Hook(
+            "Notification",
+            NOTIFY_HOOK_COMMAND,
+            # async: Claude never waits for it; `eyeball notify` always exits 0.
+            {"type": "command", "command": NOTIFY_HOOK_COMMAND, "async": True},
+            "Notification hook (permission prompts reach the phone inbox)",
+            "the Notification hook is NOT installed, so Claude's permission "
+            "prompts will not reach the phone inbox.",
+            matcher="permission_prompt",
+        ),
+    ]
+    for event in (*HANDOFF_BUSY_EVENTS, "Stop"):
+        hook: dict = {"type": "command", "command": HANDOFF_HOOK_COMMAND}
+        if event == "Stop":
+            hook["async"] = True  # Claude never waits; `eyeball handoffs` always exits 0
+        else:
+            hook["timeout"] = HOOK_TIMEOUT
+        wanted.append(_Hook(
+            event,
+            HANDOFF_HOOK_COMMAND,
+            hook,
+            f"{event} handoffs hook (finished interactive commands reach Claude)",
+            "the handoffs hook is NOT installed, so finished interactive "
+            "commands will not be delivered to Claude as context.",
+        ))
+    for event in CHAT_HOOK_EVENTS:
+        wanted.append(_Hook(
+            event,
+            CHAT_HOOK_COMMAND,
+            # async: Claude never waits for it; `eyeball chat` always exits 0.
+            {"type": "command", "command": CHAT_HOOK_COMMAND, "async": True},
+            f"{event} chat hook (the phone app shows the chat with Claude)",
+            "the chat hooks are NOT installed, so the phone app cannot show "
+            "the chat with Claude.",
+        ))
+    for event in ("PermissionRequest", *ASK_REPORT_EVENTS):
+        hook = {"type": "command", "command": ASK_HOOK_COMMAND}
+        if event == "PermissionRequest":
+            # Claude's question stays usable in the terminal while it waits.
+            hook["timeout"] = ASK_HOOK_TIMEOUT
+        else:
+            hook["async"] = True
+        wanted.append(_Hook(
+            event,
+            ASK_HOOK_COMMAND,
+            hook,
+            f"{event} question hook (Claude's permission questions reach the phone)",
+            "the question hooks are NOT installed, so you cannot answer Claude's "
+            "permission questions or type to Claude from the phone.",
+        ))
+    return wanted
+
+
+def _has_hook(entries: object, command: str) -> bool:
+    """Whether one of an event's `entries` runs `command`."""
+    return isinstance(entries, list) and any(
+        isinstance(h.get("command"), str) and command in h["command"]
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
+        for h in entry["hooks"]
+        if isinstance(h, dict)
+    )
+
+
+def _install_hook_entry(root: Path, actions: list[str], wanted: _Hook) -> None:
+    event = wanted.event
+    path = root / SETTINGS
     try:
         data = _read_json(path)
     except Unreadable as exc:
@@ -163,7 +257,7 @@ def _install_hook_entry(
             _skipped(
                 ".claude/settings.json",
                 exc,
-                missing_note,
+                wanted.missing_note,
             )
         )
         return
@@ -186,65 +280,50 @@ def _install_hook_entry(
         entries = []
     hooks[event] = entries
 
-    already = any(
-        isinstance(h.get("command"), str) and command in h["command"]
-        for entry in entries
-        if isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
-        for h in entry["hooks"]
-        if isinstance(h, dict)
-    )
-    if already:
+    if _has_hook(entries, wanted.command):
         actions.append(f"{event} hook already present")
         return
 
-    entry: dict = {"hooks": [hook]}
-    if matcher is not None:
-        entry = {"matcher": matcher, **entry}
+    entry: dict = {"hooks": [wanted.hook]}
+    if wanted.matcher is not None:
+        entry = {"matcher": wanted.matcher, **entry}
     entries.append(entry)
     _write_json(path, data)
-    actions.append(f"added the {label}")
+    actions.append(f"added the {wanted.label}")
 
 
-def _install_hook(root: Path, actions: list[str]) -> None:
-    _install_hook_entry(
-        root,
-        actions,
-        "SessionStart",
-        HOOK_COMMAND,
-        {"type": "command", "command": HOOK_COMMAND, "timeout": HOOK_TIMEOUT},
-        "SessionStart digest hook",
-        "the SessionStart digest hook is NOT installed, so new agent "
-        "sessions will not be told what is outstanding.",
-    )
+def _install_hooks(root: Path, actions: list[str]) -> None:
+    for wanted in _wanted_hooks():
+        _install_hook_entry(root, actions, wanted)
 
 
-def _install_reply_hook(root: Path, actions: list[str]) -> None:
-    _install_hook_entry(
-        root,
-        actions,
-        "Stop",
-        REPLY_HOOK_COMMAND,
-        # async: Claude never waits for it; `eyeball reply` always exits 0.
-        {"type": "command", "command": REPLY_HOOK_COMMAND, "async": True},
-        "Stop reply hook (the phone app reads Claude's replies aloud)",
-        "the Stop reply hook is NOT installed, so the phone app cannot read "
-        "Claude's replies aloud.",
-    )
+def run_hooks(root: Path) -> list[str]:
+    """Only the hooks of `run_init`, for a repo set up earlier. Unreadable, and
+    nothing written, if the settings cannot be parsed."""
+    root = Path(root)
+    _read_json(root / SETTINGS)
+    actions: list[str] = []
+    _install_hooks(root, actions)
+    return actions
 
 
-def _install_notify_hook(root: Path, actions: list[str]) -> None:
-    _install_hook_entry(
-        root,
-        actions,
-        "Notification",
-        NOTIFY_HOOK_COMMAND,
-        # async: Claude never waits for it; `eyeball notify` always exits 0.
-        {"type": "command", "command": NOTIFY_HOOK_COMMAND, "async": True},
-        "Notification hook (permission prompts reach the phone inbox)",
-        "the Notification hook is NOT installed, so Claude's permission "
-        "prompts will not reach the phone inbox.",
-        matcher="permission_prompt",
-    )
+def has_every_hook(root: Path) -> bool:
+    """Whether the repo's settings have all the hooks of today. The manager
+    asks every few seconds about repos whose files it does not control, so a
+    huge file, or a pipe in its place, is never read through."""
+    try:
+        # Not to wait for a writer, should it be a pipe.
+        fd = os.open(Path(root) / SETTINGS, os.O_RDONLY | os.O_NONBLOCK)
+        with open(fd, "rb") as file:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return False
+            raw = file.read(_SETTINGS_MAX + 1)
+        if len(raw) > _SETTINGS_MAX:
+            return False
+        hooks = json.loads(raw.decode())["hooks"]
+        return all(_has_hook(hooks[w.event], w.command) for w in _wanted_hooks())
+    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+        return False
 
 
 def _install_gitignore(root: Path, actions: list[str]) -> None:
@@ -271,72 +350,13 @@ def filetree_offer(root: Path) -> str | None:
     return _FILETREE_OFFER
 
 
-def _install_handoff_hooks(root: Path, actions: list[str]) -> None:
-    for event in (*HANDOFF_BUSY_EVENTS, "Stop"):
-        hook: dict = {"type": "command", "command": HANDOFF_HOOK_COMMAND}
-        if event == "Stop":
-            hook["async"] = True  # Claude never waits; `eyeball handoffs` always exits 0
-        else:
-            hook["timeout"] = HOOK_TIMEOUT
-        _install_hook_entry(
-            root,
-            actions,
-            event,
-            HANDOFF_HOOK_COMMAND,
-            hook,
-            f"{event} handoffs hook (finished interactive commands reach Claude)",
-            "the handoffs hook is NOT installed, so finished interactive "
-            "commands will not be delivered to Claude as context.",
-        )
-
-
-def _install_chat_hooks(root: Path, actions: list[str]) -> None:
-    for event in CHAT_HOOK_EVENTS:
-        _install_hook_entry(
-            root,
-            actions,
-            event,
-            CHAT_HOOK_COMMAND,
-            # async: Claude never waits for it; `eyeball chat` always exits 0.
-            {"type": "command", "command": CHAT_HOOK_COMMAND, "async": True},
-            f"{event} chat hook (the phone app shows the chat with Claude)",
-            "the chat hooks are NOT installed, so the phone app cannot show "
-            "the chat with Claude.",
-        )
-
-
-def _install_ask_hooks(root: Path, actions: list[str]) -> None:
-    for event in ("PermissionRequest", *ASK_REPORT_EVENTS):
-        hook: dict = {"type": "command", "command": ASK_HOOK_COMMAND}
-        if event == "PermissionRequest":
-            # Claude's question stays usable in the terminal while it waits.
-            hook["timeout"] = ASK_HOOK_TIMEOUT
-        else:
-            hook["async"] = True
-        _install_hook_entry(
-            root,
-            actions,
-            event,
-            ASK_HOOK_COMMAND,
-            hook,
-            f"{event} question hook (Claude's permission questions reach the phone)",
-            "the question hooks are NOT installed, so you cannot answer Claude's "
-            "permission questions or type to Claude from the phone.",
-        )
-
-
 def run_init(root: Path) -> list[str]:
     """Set up the repo at `root`, or complete it; what was done, to be shown."""
     root = Path(root)
     actions: list[str] = []
     _install_skill(root, actions)
     _install_mcp(root, actions)
-    _install_hook(root, actions)
-    _install_reply_hook(root, actions)
-    _install_notify_hook(root, actions)
-    _install_handoff_hooks(root, actions)
-    _install_chat_hooks(root, actions)
-    _install_ask_hooks(root, actions)
+    _install_hooks(root, actions)
     _install_gitignore(root, actions)
     # Last, because .eyeball/ is what makes a repo count as set up: one where
     # a step above failed must not.

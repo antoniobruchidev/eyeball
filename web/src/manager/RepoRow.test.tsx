@@ -262,6 +262,71 @@ describe('what a row does', () => {
   })
 })
 
+describe('a repo set up before the phone chat', () => {
+  const UPDATE = 'Update my-app for the phone chat'
+
+  it.each([['ok', 'running'], ['old', 'not_set_up'], ['old', 'missing']] as const)(
+    'hooks %s, %s: offers nothing', (hooks, state) => {
+      show({ hooks, state })
+      expect(screen.queryByRole('button', { name: UPDATE })).toBeNull()
+    })
+
+  it.each(['running', 'stopped', 'failed', 'running_elsewhere', 'starting'] as const)(
+    '%s with old hooks offers it', state => {
+      show({ hooks: 'old', state })
+      expect(button(UPDATE).textContent).toBe('Update for the phone chat')
+    })
+
+  it('asks first, says which file changes and that git will show it', () => {
+    const calls = serve({})
+    show({ hooks: 'old' })
+    fireEvent.click(button(UPDATE))
+    const question = screen.getByRole('group', { name: 'Update my-app?' })
+    expect(question.textContent).toContain('The file .claude/settings.json in /home/me/code/my-app changes')
+    expect(question.textContent).toContain('often in git, so the change will show up there')
+    letSettle()
+    fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('group')).toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('updates after a yes and says to start Claude again', async () => {
+    const calls = serve({
+      'POST /api/repos/my-app/hooks': () => answer(200, { actions: ['added the Stop chat hook'] }),
+    })
+    const onChanged = show({ hooks: 'old' })
+    fireEvent.click(button(UPDATE))
+    letSettle()
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: UPDATE }))
+    const done = await screen.findByRole('list', { name: 'What the update did' })
+    expect(done.textContent).toBe('added the Stop chat hook')
+    expect(screen.getByText(/Start Claude again in each terminal of my-app/)).toBeTruthy()
+    expect(calls).toHaveLength(1)
+    expect(onChanged).toHaveBeenCalled()
+    fireEvent.click(button('Close'))
+    expect(screen.queryByRole('list', { name: 'What the update did' })).toBeNull()
+  })
+
+  it('the question goes when something else is done with the row', () => {
+    serve({ 'POST /api/repos/my-app/stop': () => answer(202, { ok: true }) })
+    show({ hooks: 'old' })
+    fireEvent.click(button(UPDATE))
+    fireEvent.click(button('Stop my-app'))
+    expect(screen.queryByRole('group')).toBeNull()
+  })
+
+  it('shows why the server refused, in the row', async () => {
+    const detail = '.claude/settings.json was left as it is: it is not valid JSON'
+    serve({ 'POST /api/repos/my-app/hooks': () => answer(409, { detail }) })
+    show({ hooks: 'old' })
+    fireEvent.click(button(UPDATE))
+    letSettle()
+    fireEvent.click(within(screen.getByRole('group')).getByRole('button', { name: UPDATE }))
+    expect((await screen.findByRole('alert')).textContent).toBe(detail)
+    expect(screen.queryByText(/Start Claude again/)).toBeNull()
+  })
+})
+
 describe('a question', () => {
   const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 

@@ -125,6 +125,7 @@ export function fetchFolders(path?: string) {
 
 export const addRepo = (path: string) => change<Added>('POST', '/api/repos', { path })
 export const setUpRepo = (slug: string) => change<SetUp>('POST', `${at(slug)}/setup`)
+export const updateHooks = (slug: string) => change<{ actions: string[] }>('POST', `${at(slug)}/hooks`)
 export const startRepo = (slug: string) => change('POST', `${at(slug)}/start`)
 export const stopRepo = (slug: string, confirm: boolean) => change('POST', `${at(slug)}/stop`, { confirm })
 export const restartRepo = (slug: string, confirm: boolean) => change('POST', `${at(slug)}/restart`, { confirm })

@@ -1,9 +1,9 @@
 /** What Set up did, with what it left alone first: that needs a person. */
-export function SetUpActions({ actions }: { actions: string[] }) {
+export function SetUpActions({ actions, label = 'What Set up did' }: { actions: string[]; label?: string }) {
   const skipped = (action: string) => action.startsWith('SKIPPED')
   const ordered = [...actions.filter(skipped), ...actions.filter(a => !skipped(a))]
   return (
-    <ul className="setup-actions" aria-label="What Set up did">
+    <ul className="setup-actions" aria-label={label}>
       {ordered.map(action => (
         <li key={action} className={skipped(action) ? 'setup-skipped' : undefined}>{action}</li>
       ))}

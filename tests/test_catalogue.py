@@ -11,13 +11,14 @@ import pytest
 
 from eyeball import catalogue, cli, config
 from eyeball.hostservers import Entry
+from eyeball.install import setup
 from eyeball.repobook import Network, RepoBook
 from manager_fakes import FakeRunner, add_tasks, set_up
 
 FIELDS = {
     "slug", "server_id", "name", "path", "state", "port", "preview_port", "secure", "remote",
     "to_check", "failed", "at_boot", "outdated", "restart_needed", "custom_address", "log",
-    "host",
+    "host", "hooks",
 }
 
 
@@ -494,3 +495,55 @@ def test_one_slow_repo_does_not_add_up(book, runner, tmp_path):
     started = time.monotonic()
     assert len(_view(book, runner)) == 12
     assert time.monotonic() - started < 0.8
+
+
+# -- the hooks of a repo set up earlier ---------------------------------------
+
+
+def _hooks_of(book, runner, folder):
+    [row] = _view(book, runner)
+    return row["hooks"]
+
+
+def test_hooks_are_ok_right_after_init_and_old_with_one_missing(book, runner, tmp_path):
+    folder, _ = _listed(book, tmp_path)
+    assert _hooks_of(book, runner, folder) == "old"  # no settings file at all
+    setup.run_init(folder)
+    assert _hooks_of(book, runner, folder) == "ok"
+    path = folder / ".claude" / "settings.json"
+    all_of_them = json.loads(path.read_text())["hooks"]
+    assert len(all_of_them) > 5
+    for event in all_of_them:
+        for one in all_of_them[event]:
+            left = {**all_of_them, event: [o for o in all_of_them[event] if o != one]}
+            path.write_text(json.dumps({"hooks": left}))
+            assert _hooks_of(book, runner, folder) == "old", (event, one)
+
+
+@pytest.mark.parametrize("content", [
+    b"{ broken", b"[]", b"null", b'{"hooks": 5}', b'{"hooks": {"Stop": 5}}', b"\xff\xfe",
+    b"[" * 100_000,
+])
+def test_broken_settings_are_old_and_do_not_break_the_list(book, runner, tmp_path, content):
+    folder, _ = _listed(book, tmp_path)
+    (folder / ".claude").mkdir()
+    (folder / ".claude" / "settings.json").write_bytes(content)
+    assert _hooks_of(book, runner, folder) == "old"
+
+
+def test_a_huge_settings_file_is_not_read_whole(book, runner, tmp_path):
+    folder, _ = _listed(book, tmp_path)
+    setup.run_init(folder)
+    path = folder / ".claude" / "settings.json"
+    with path.open("a") as out:
+        out.write(" " * 2_000_000)  # still the same JSON
+    assert _hooks_of(book, runner, folder) == "old"
+
+
+@pytest.mark.parametrize("make", [os.mkfifo, os.mkdir])
+def test_something_else_in_place_of_the_settings_does_not_hang_the_list(
+        book, runner, tmp_path, make):
+    folder, _ = _listed(book, tmp_path)
+    (folder / ".claude").mkdir()
+    make(folder / ".claude" / "settings.json")
+    assert _hooks_of(book, runner, folder) == "old"

@@ -361,6 +361,20 @@ class _Repos:
             "actions": actions, "port": port, "preview_port": preview_port, "ports_changed": moved,
         }
 
+    def update_hooks(self, slug: str) -> dict:
+        """Only the hooks, for a repo set up by an earlier eyeball."""
+        from .install import setup
+
+        with self._changing(slug) as repo:
+            self._need_folder(repo)
+            try:
+                return {"actions": setup.run_hooks(Path(repo.path))}
+            except setup.Unreadable as exc:
+                raise Conflict(f"{setup.SETTINGS} was left as it is: {exc}; fix or move the "
+                               "file, then try again") from exc
+            except OSError as exc:
+                raise Conflict(f"cannot change {setup.SETTINGS}: {exc.strerror}") from exc
+
     # -- starting and stopping ---------------------------------------------
 
     def _need_startable(self, repo: Repo, entries: list[Entry]) -> None:
@@ -1139,6 +1153,10 @@ def create_manager_app(
     @app.post("/api/repos/{slug}/setup", dependencies=gated)
     def set_up_repo(slug: str):
         return repos.set_up(slug)
+
+    @app.post("/api/repos/{slug}/hooks", dependencies=gated)
+    def update_hooks(slug: str):
+        return repos.update_hooks(slug)
 
     @app.post("/api/repos/{slug}/start", status_code=202, dependencies=gated)
     def start_repo(slug: str):

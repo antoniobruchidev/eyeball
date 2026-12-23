@@ -29,6 +29,8 @@ export interface Repo {
   restart_needed: boolean
   custom_address: boolean
   log: string[]
+  /** "old": set up by an eyeball that installed fewer hooks for Claude Code. */
+  hooks: 'ok' | 'old'
 }
 
 export interface Machine {

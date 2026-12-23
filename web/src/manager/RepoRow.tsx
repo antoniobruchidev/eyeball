@@ -64,18 +64,26 @@ export function RepoRow({ repo, bootSupported, tailscale, onChanged, page = wind
   const [question, setQuestion] = useState<Question | null>(null)
   const [setUpDid, setSetUpDid] = useState<SetUp | null>(null)
   const [command, setCommand] = useState<string | null>(null)
+  const [askingHooks, setAskingHooks] = useState(false)
+  const [hooksDid, setHooksDid] = useState<string[] | null>(null)
   const [inSettings, setInSettings] = useState(false)
 
+  function dropQuestions() {
+    setQuestion(null)
+    setAskingHooks(false)
+  }
+
   // Asked about a repo that is no longer like that.
-  useEffect(() => { setQuestion(null) }, [state])
+  useEffect(dropQuestions, [state])
 
   function ask(next: Question) {
     clearError()
+    dropQuestions()
     setQuestion(next)
   }
 
   function end(ending: Ending, confirm: boolean) {
-    setQuestion(null)
+    dropQuestions()
     const { doing, send } = ENDING[ending]
     act<unknown>({
       doing,
@@ -89,18 +97,30 @@ export function RepoRow({ repo, bootSupported, tailscale, onChanged, page = wind
   }
 
   function start() {
-    setQuestion(null)
+    dropQuestions()
     act({ doing: 'starting…', call: () => api.startRepo(slug) })
   }
 
   function setUp() {
-    setQuestion(null)
+    dropQuestions()
     setSetUpDid(null)
     act({ doing: 'setting up…', call: () => api.setUpRepo(slug), onDone: setSetUpDid })
   }
 
+  function askAboutHooks() {
+    clearError()
+    dropQuestions()
+    setHooksDid(null)
+    setAskingHooks(true)
+  }
+
+  function updateHooks() {
+    setAskingHooks(false)
+    act({ doing: 'updating…', call: () => api.updateHooks(slug), onDone: r => setHooksDid(r.actions) })
+  }
+
   function setBoot(on: boolean) {
-    setQuestion(null)
+    dropQuestions()
     setCommand(null)
     act({ doing: 'saving…', call: () => api.setBoot(slug, on), onDone: r => setCommand(r.command) })
   }
@@ -143,6 +163,12 @@ export function RepoRow({ repo, bootSupported, tailscale, onChanged, page = wind
         {(state === 'stopped' || state === 'failed') && (
           <button type="button" className="button" disabled={pending} aria-label={`Start ${name}`} onClick={start}>
             Start
+          </button>
+        )}
+        {usable && repo.hooks === 'old' && (
+          <button type="button" className="button" disabled={pending}
+            aria-label={`Update ${name} for the phone chat`} onClick={askAboutHooks}>
+            Update for the phone chat
           </button>
         )}
         {restart && (
@@ -198,6 +224,16 @@ export function RepoRow({ repo, bootSupported, tailscale, onChanged, page = wind
             <p>{questionText(question, repo)}</p>
           </Confirm>
         )}
+        {askingHooks && (
+          <Confirm title={`Update ${name}?`} yes="Update" yesLabel={`Update ${name} for the phone chat`}
+            onYes={updateHooks} onNo={() => setAskingHooks(false)}>
+            <p>
+              The file .claude/settings.json in {repo.path} changes: Eyeball's hooks are added to it,
+              so that Claude can report to the phone. That file is often in git, so the change will
+              show up there.
+            </p>
+          </Confirm>
+        )}
         {shown}
         {state === 'failed' && repo.log.length > 0 && (
           <pre className="service-log" tabIndex={0} role="group" aria-label={`Last log lines of ${name}`}>
@@ -207,6 +243,16 @@ export function RepoRow({ repo, bootSupported, tailscale, onChanged, page = wind
         {/* Always there: a region that arrives with its text is not read out. */}
         <div className="repo-result" aria-live="polite">
           {command !== null && <BootCommand command={command} onClose={() => setCommand(null)} />}
+          {hooksDid && (
+            <div className="repo-panel">
+              <p>
+                Updated. Start Claude again in each terminal of {name} where it is open: one that is
+                already running does not use the change.
+              </p>
+              <SetUpActions actions={hooksDid} label="What the update did" />
+              <button type="button" className="button" onClick={() => setHooksDid(null)}>Close</button>
+            </div>
+          )}
           {setUpDid && (
             <div className="repo-panel">
               <PortsChanged change={setUpDid.ports_changed} />

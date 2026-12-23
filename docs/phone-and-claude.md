@@ -113,7 +113,8 @@ do nothing outside an eyeball terminal.
 
 The server keeps the chat in memory, for the owner token only: the last 200
 messages of a session, at most 2 MB, until the terminal ends. A repo set up
-before this needs `eyeball init` run again and Claude restarted.
+before this needs `eyeball init` run again, or **Update for the phone chat** on
+the repo manager's page, and Claude restarted.
 
 The chat needs Claude Code 2.1.152 or later; older versions warn at every
 start that they don't know the MessageDisplay hook. Typing to Claude from the

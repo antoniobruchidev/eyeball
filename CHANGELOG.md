@@ -11,6 +11,9 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Added
 
+- The repo manager's page offers **Update for the phone chat** for a repo that
+  was set up before, which adds the hooks Claude Code needs for it to the repo's
+  `.claude/settings.json`. Start Claude there again afterwards.
 - A phone paired with the whole computer buzzes for every repo, also one you add
   later, and for a new device at the repo manager even before there is a repo.
   It needs version 1.1.0 of the phone app.

@@ -123,6 +123,7 @@ GATED = [
     ("GET", "/api/login-link", None),
     ("POST", "/api/repos", {"path": "nope"}),
     ("POST", "/api/repos/x/setup", None),
+    ("POST", "/api/repos/x/hooks", None),
     ("POST", "/api/repos/x/start", None),
     ("POST", "/api/repos/x/stop", {"confirm": True}),
     ("POST", "/api/repos/x/restart", {"confirm": True}),
@@ -538,6 +539,54 @@ def test_setup_of_a_missing_folder_is_refused(m):
     folder.rmdir()
     assert m.local.post(f"/api/repos/{slug}/setup").status_code == 409
     assert not folder.exists()
+
+
+def _row(m, slug):
+    return next(r for r in m.local.get("/api/repos").json()["repos"] if r["slug"] == slug)
+
+
+def test_updating_the_hooks_installs_only_the_hooks(m):
+    folder, slug = m.repo()
+    settings = folder / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    own = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}
+    settings.write_text(json.dumps({"env": {"A": "1"}, "hooks": {"PostToolUse": [own]}}))
+    before = sorted(str(p) for p in folder.rglob("*"))
+    assert _row(m, slug)["hooks"] == "old"
+    r = m.local.post(f"/api/repos/{slug}/hooks")
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"actions"}
+    assert any("chat hook" in action for action in r.json()["actions"])
+    assert _row(m, slug)["hooks"] == "ok"
+    saved = json.loads(settings.read_text())
+    assert saved["env"] == {"A": "1"} and saved["hooks"]["PostToolUse"][0] == own
+    # No skill, no MCP entry, no .gitignore line.
+    assert sorted(str(p) for p in folder.rglob("*")) == before
+
+
+def test_settings_that_cannot_be_parsed_are_left_alone(m):
+    folder, slug = m.repo()
+    settings = folder / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"env": {},}')
+    r = m.local.post(f"/api/repos/{slug}/hooks")
+    assert r.status_code == 409
+    assert ".claude/settings.json" in r.json()["detail"]
+    assert "not valid JSON" in r.json()["detail"]
+    assert settings.read_text() == '{"env": {},}'
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_hooks_are_only_updated_in_a_repo_that_is_set_up(m, gone):
+    folder = m.home / "app"
+    folder.mkdir()
+    slug = m.book.add(folder)[0].slug
+    if gone:
+        folder.rmdir()
+    r = m.local.post(f"/api/repos/{slug}/hooks")
+    assert r.status_code == 409
+    assert ("missing" if gone else "not set up") in r.json()["detail"]
+    assert not (folder / ".claude").exists()
 
 
 def test_adding_a_set_up_repo_skips_init_but_fixes_clashing_ports(m):

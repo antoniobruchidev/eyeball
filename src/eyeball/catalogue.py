@@ -17,6 +17,7 @@ from .api import _is_loopback_name, _is_wildcard_name, name_for_others
 from .cli import is_loopback
 from .errors import ValidationError
 from .hostservers import Entry
+from .install.setup import has_every_hook
 from .repobook import Book, Network, Repo
 from .runner import Runner, RunnerError
 
@@ -114,6 +115,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         "restart_needed": state == "running"
         and entry.settings != repobook.fingerprint(book, repo.slug),
         "custom_address": repo.network is not None,
+        "hooks": "ok" if has_every_hook(repo.path) else "old",
         "log": without_secrets(log, repo),
     }
 
