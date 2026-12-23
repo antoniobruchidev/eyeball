@@ -144,7 +144,10 @@ UNGATED = [
     ("GET", "/api/devices", None),
     ("POST", "/api/devices/x/deny", None),
     ("DELETE", "/api/devices/x", None),
+    ("POST", "/api/devices/replace", {"secrets": ["x"]}),
 ]
+# For a device that was let in, which a caller on this machine is not.
+DEVICE_ONLY = [("POST", "/api/devices/replace")]
 ALL_ROUTES = GATED + UNGATED
 
 
@@ -210,7 +213,8 @@ def test_access_matrix(m, route):
     else:
         assert r.status_code not in (401, 403)
 
-    assert _call(m.local, route).status_code not in (401, 403)
+    refused = _call(m.local, route).status_code in (401, 403)
+    assert refused is (route[:2] in DEVICE_ONLY)
 
 
 @pytest.mark.parametrize("route", ALL_ROUTES, ids=lambda r: f"{r[0]} {r[1]}")
@@ -1158,6 +1162,15 @@ def test_only_a_device_the_owner_let_in_replaces_records(m):
 
 def test_a_manager_without_devices_replaces_none(home):
     assert _replace(Manager(home, remote=False).local, ["x"]).status_code == 403
+
+
+def test_a_secret_that_is_no_text_is_refused_not_a_crash(m):
+    """JSON can hold half a character, which cannot be encoded to be looked up."""
+    old, _, headers = _scanned(m)
+    r = m.remote.post("/api/devices/replace", content='{"secrets": ["s3cret\\ud800"]}',
+                      headers={**headers, "content-type": "application/json"})
+    assert r.status_code == 422 and "s3cret" not in r.text
+    assert m.gate.owner_ids() == {old}
 
 
 @pytest.mark.parametrize("secrets", [["s3cret"] * 101, ["s3cret" * 100], "s3cret", ["s3cret", 1]])

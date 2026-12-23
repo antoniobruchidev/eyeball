@@ -121,6 +121,8 @@ class _OwnerGate(DeviceGate):
                 for old in ids:
                     # Before the commit: should that fail, the phone has too
                     # few guesses left rather than too many.
+                    # (A try under way elsewhere may land on the old record after
+                    # this: about one guess per scan, accepted.)
                     lock.ledger.carry(lock.key(old), lock.key(new_id))
                     conn.execute("DELETE FROM devices WHERE id = ?", (old,))
                 self._changed(conn)
