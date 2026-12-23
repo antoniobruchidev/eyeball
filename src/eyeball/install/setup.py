@@ -21,6 +21,12 @@ HANDOFF_HOOK_COMMAND = "eyeball handoffs"
 # Busy events run it synchronously so a finished result lands in Claude's context
 # before its next step; Stop only reports idle, so it is async.
 HANDOFF_BUSY_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure")
+CHAT_HOOK_COMMAND = "eyeball chat"
+# Not `Interrupt`: Claude Code before 2.1.335 opens each session with a warning
+# about a hook event that it does not know.
+CHAT_HOOK_EVENTS = (
+    "SessionStart", "UserPromptSubmit", "MessageDisplay", "Stop", "StopFailure", "SessionEnd",
+)
 # Installed for a while, for these events. `eyeball init` leaves it where it is.
 _OLD_HOOK_COMMAND = "eyeball command-done"
 _OLD_HOOK_EVENTS = ("PostToolUse", "PostToolUseFailure")
@@ -280,6 +286,21 @@ def _install_handoff_hooks(root: Path, actions: list[str]) -> None:
         )
 
 
+def _install_chat_hooks(root: Path, actions: list[str]) -> None:
+    for event in CHAT_HOOK_EVENTS:
+        _install_hook_entry(
+            root,
+            actions,
+            event,
+            CHAT_HOOK_COMMAND,
+            # async: Claude never waits for it; `eyeball chat` always exits 0.
+            {"type": "command", "command": CHAT_HOOK_COMMAND, "async": True},
+            f"{event} chat hook (the phone app shows the chat with Claude)",
+            "the chat hooks are NOT installed, so the phone app cannot show "
+            "the chat with Claude.",
+        )
+
+
 def run_init(root: Path) -> list[str]:
     """Set up the repo at `root`, or complete it; what was done, to be shown."""
     root = Path(root)
@@ -290,6 +311,7 @@ def run_init(root: Path) -> list[str]:
     _install_reply_hook(root, actions)
     _install_notify_hook(root, actions)
     _install_handoff_hooks(root, actions)
+    _install_chat_hooks(root, actions)
     _install_gitignore(root, actions)
     # Last, because .eyeball/ is what makes a repo count as set up: one where
     # a step above failed must not.
@@ -510,6 +532,8 @@ def _is_our_hook(event: str, hook: object) -> bool:
         "Stop": (REPLY_HOOK_COMMAND, HANDOFF_HOOK_COMMAND),
         **{busy: (HANDOFF_HOOK_COMMAND,) for busy in HANDOFF_BUSY_EVENTS},
     }.get(event, ())
+    if event in CHAT_HOOK_EVENTS:
+        commands += (CHAT_HOOK_COMMAND,)
     if event in _OLD_HOOK_EVENTS:
         commands += (_OLD_HOOK_COMMAND,)
     return isinstance(hook, dict) and hook.get("command") in commands

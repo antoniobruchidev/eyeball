@@ -49,7 +49,7 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import replies as replies_mod
+from . import chat as chat_mod, replies as replies_mod
 from .errors import Conflict
 from .supervisor import KILL_GRACE_SECONDS, LOGS_DIRNAME
 
@@ -216,6 +216,17 @@ def session_agent(session: "Session") -> str | None:
     return None
 
 
+def foreground_group(session: "Session") -> int | None:
+    """The process group that would read what is typed into this session, or
+    None if there is none or it cannot be told."""
+    if session.exit_status is not None or session.master_fd < 0:
+        return None
+    try:
+        return os.tcgetpgrp(session.master_fd)
+    except OSError:
+        return None
+
+
 def foreground_agent(session: "Session") -> str | None:
     """The known agent in this session's FOREGROUND process group, or None.
 
@@ -226,11 +237,8 @@ def foreground_agent(session: "Session") -> str | None:
     (`tcgetpgrp` on the master), so nothing is guessed from process
     trees. Any OSError reads as None: unknown is not Claude.
     """
-    if session.exit_status is not None or session.master_fd < 0:
-        return None
-    try:
-        foreground = os.tcgetpgrp(session.master_fd)
-    except OSError:
+    foreground = foreground_group(session)
+    if foreground is None:
         return None
     for pid in session_members(session.pid):
         try:
@@ -382,6 +390,7 @@ class Session:
         # post a reply; see `reply_token_matches`.
         self.reply_token = reply_token or secrets.token_urlsafe(32)
         self.replies: deque[dict] = deque(maxlen=REPLY_KEEP)
+        self.chat = chat_mod.Chat()
         loop = asyncio.get_running_loop()
         loop.add_reader(master_fd, self._on_readable)
 

@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-eyeball = "eyeball.cli:main"
+eyeball = "eyeball.__main__:main"
 
 [dependency-groups]
 dev = [

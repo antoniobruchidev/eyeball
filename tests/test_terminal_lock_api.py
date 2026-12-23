@@ -250,6 +250,29 @@ def test_voice_requires_unlock(client, gate, lock, voice_client, admit, monkeypa
     assert touched == [headers[api.UNLOCK_HEADER]]
 
 
+def test_a_typed_message_requires_unlock_and_reading_the_chat_does_not(
+    client, gate, lock, admit, monkeypatch
+):
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: "claude")
+    owner, _ = admit(client, gate, OWNER_TOK)
+    headers = _unlocked(client, owner)
+    session_id = _new_session(client, headers)
+    session = client.app.state.terminals.get(session_id)
+    session.chat.event({"hook_event_name": "SessionStart", "session_id": "s1", "source": "startup"},
+                       terminal_mod.foreground_group(session))
+    written = []
+    session.write = written.append
+    url = f"/api/terminal/sessions/{session_id}"
+
+    r = client.post(f"{url}/message", json={"text": "go on"}, headers=owner)
+    assert r.status_code == 403 and r.json() == LOCKED
+    assert written == []
+    assert client.get(f"{url}/chat", headers=owner).json()["complete"] is True
+    r = client.post(f"{url}/message", json={"text": "go on"}, headers=headers)
+    assert r.status_code == 200 and r.json() == {"injected": True}
+    assert written == [b"\x1b[200~go on\x1b[201~\r"]
+
+
 def test_voice_revoked_while_transcribing_writes_nothing(
     client, gate, lock, voice_client, admit, monkeypatch
 ):

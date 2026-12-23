@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import api, config, store
+from eyeball import api, config, remoteauth, store
 from eyeball import terminal as terminal_mod
 
 DASHBOARD = {api.DASHBOARD_HEADER: "1"}
@@ -616,3 +616,224 @@ def test_list_reports_foreground_and_prompt(client):
     row = client.get("/api/terminal/sessions").json()["sessions"][0]
     assert row["foreground_agent"] is None  # the fixture runs /bin/sh
     assert isinstance(row["at_prompt"], bool)
+
+
+# -- the chat with Claude --------------------------------------------------------
+
+HOOK_ROUTES = [
+    ("POST", "replies", {"text": "hi"}),
+    ("POST", "notices", {"message": "Claude needs your permission"}),
+    ("POST", "handoffs", {"command": "true", "reason": None, "cwd": "/"}),
+    ("POST", "handoffs/events", {"event": "Stop"}),
+    ("GET", "handoffs/h_00000000", None),
+    ("POST", "chat/events", {"hook_event_name": "SessionStart", "session_id": "s1"}),
+]
+
+
+@pytest.fixture
+def claude_in_front(monkeypatch):
+    # The shell stands in for Claude: it is what the terminal has in front.
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: "claude")
+
+
+def _open(client):
+    """A session, what is written to it, and a way to report as its hooks do."""
+    session_id = client.post("/api/terminal/sessions").json()["id"]
+    session = client.app.state.terminals.get(session_id)
+    written = []
+    session.write = written.append
+
+    def hook(name, path="chat/events", claude="s1", **fields):
+        body = {"hook_event_name": name, "session_id": claude, **fields} if name else fields
+        r = client.post(f"/api/terminal/sessions/{session_id}/{path}", json=body,
+                        headers={"x-eyeball-reply-token": session.reply_token})
+        assert r.status_code < 300, r.text
+        return r
+
+    return f"/api/terminal/sessions/{session_id}", written, hook
+
+
+def _remote(app, token):
+    client = TestClient(app, base_url=LOOPBACK_URL, headers=DASHBOARD)
+    client.cookies.set(remoteauth.COOKIE, token)
+    return client
+
+
+@pytest.fixture
+def shared_app(eyeball_dir):
+    built = api.create_app(eyeball_dir, terminal=True, remote_token="owner-tok",
+                           tester_token="tester-tok", probe_token="probe-tok")
+    built.state.terminals.argv = SHELL
+    return built
+
+
+def _here(app):
+    return TestClient(app, base_url=LOOPBACK_URL, headers=DASHBOARD, client=("127.0.0.1", 5000))
+
+
+@pytest.mark.parametrize("method, path, body", HOOK_ROUTES)
+def test_hook_routes_refuse_another_computer_even_with_the_token(shared_app, method, path, body):
+    with _here(shared_app) as here:
+        session_id = here.post("/api/terminal/sessions").json()["id"]
+        url = f"/api/terminal/sessions/{session_id}/{path}"
+        token = {"x-eyeball-reply-token": shared_app.state.terminals.get(session_id).reply_token}
+        away = _remote(shared_app, "owner-tok")
+        for claimed in ({}, {"x-forwarded-for": "127.0.0.1"}):
+            r = away.request(method, url, json=body, headers={**token, **claimed})
+            assert r.status_code == 403
+            assert r.json() == {"detail": "Claude's hooks report from this computer only"}
+        # The same call from here gets past the lock (the made-up handoff and
+        # its folder outside the repo are then refused for what they are).
+        assert here.request(method, url, json=body, headers=token).status_code not in (401, 403)
+
+
+@pytest.mark.parametrize("path, headers, status", [
+    ("chat/events", {}, 403), ("chat/events", {"x-eyeball-reply-token": "wrong"}, 403)])
+def test_a_chat_event_needs_the_sessions_token(client, path, headers, status):
+    url, _, _ = _open(client)
+    assert client.post(f"{url}/{path}", json={}, headers=headers).status_code == status
+
+
+def test_a_malformed_or_huge_chat_event_is_refused(client):
+    url, _, _ = _open(client)
+    session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
+    token = {"x-eyeball-reply-token": session.reply_token}
+    for body in (b"[]", b"{", b"{}", b"\xff"):
+        assert client.post(f"{url}/chat/events", content=body, headers=token).status_code == 400
+    big = b"x" * (2 * 1024 * 1024 + 1)
+    assert client.post(f"{url}/chat/events", content=big, headers=token).status_code == 413
+
+
+def test_the_chat_as_the_phone_reads_it(client, claude_in_front):
+    url, _, hook = _open(client)
+    empty = client.get(f"{url}/chat").json()
+    assert empty == {"chat": empty["chat"], "messages": [], "state": "idle", "questions": [],
+                     "complete": False}
+    hook("SessionStart", source="startup")
+    hook("UserPromptSubmit", prompt="run the tests")
+    got = client.get(f"{url}/chat").json()
+    assert got["state"] == "working" and got["complete"] is True
+    seen = got["messages"][-1]["seq"]
+    hook("MessageDisplay", message_id="m", index=0, delta="They pass.", final=True)
+    hook("Stop", last_assistant_message="They pass.")
+    got = client.get(f"{url}/chat?after={seen}").json()
+    [message] = got["messages"]
+    assert message["markdown"] == "They pass." and message["who"] == "claude" and message["final"]
+    assert message["segments"][0]["text"] == "They pass."
+    assert got["state"] == "idle"
+
+
+def test_the_chat_is_not_the_replies(client, claude_in_front):
+    """The older way, for reading aloud and Catch up, stays as it was."""
+    url, _, hook = _open(client)
+    hook(None, "replies", text="They pass.")
+    assert client.get(f"{url}/chat").json()["messages"] == []
+    hook("Stop", last_assistant_message="They pass.")
+    assert len(client.app.state.terminals.get(url.rsplit("/", 1)[1]).replies) == 1
+
+
+@pytest.mark.parametrize("token", ["tester-tok", "probe-tok"])
+def test_the_chat_is_the_owners(shared_app, token):
+    with _here(shared_app) as here:
+        url = f"/api/terminal/sessions/{here.post('/api/terminal/sessions').json()['id']}"
+        away = _remote(shared_app, token)
+        assert away.get(f"{url}/chat").status_code == 403
+        assert away.post(f"{url}/message", json={"text": "hi"}).status_code == 403
+        assert _remote(shared_app, "owner-tok").get(f"{url}/chat").status_code == 200
+
+
+def test_the_chat_handlers_check_the_role_themselves(client, monkeypatch):
+    url, written, _ = _open(client)
+    monkeypatch.setattr(remoteauth, "may_chat", lambda role: False)
+    assert client.get(f"{url}/chat").status_code == 403
+    assert client.post(f"{url}/message", json={"text": "hi"}).status_code == 403
+    assert written == []
+
+
+def test_chat_routes_need_the_dashboard_header_and_a_session(client):
+    url, _, _ = _open(client)
+    client.headers.pop(api.DASHBOARD_HEADER)
+    assert client.get(f"{url}/chat").status_code == 403
+    assert client.post(f"{url}/message", json={"text": "hi"}).status_code == 403
+    assert client.get("/api/terminal/sessions/nope/chat", headers=DASHBOARD).status_code == 404
+    assert client.post("/api/terminal/sessions/nope/message", json={"text": "hi"},
+                       headers=DASHBOARD).status_code == 404
+
+
+def test_a_typed_message_is_cleaned_pasted_and_submitted(client, claude_in_front):
+    url, written, hook = _open(client)
+    hook("SessionStart", source="startup")
+    r = client.post(f"{url}/message", json={"text": " fix it\x1b[201~\x03\nplease "})
+    assert (r.status_code, r.json()) == (200, {"injected": True})
+    assert written == [b"\x1b[200~fix it\nplease\x1b[201~\r"]
+    # It is in the chat once Claude has it, not before.
+    assert client.get(f"{url}/chat").json()["messages"] == []
+
+
+@pytest.mark.parametrize("content, status", [
+    (b'{"text": ""}', 400), (b'{"text": " \\u0007 "}', 400), (b'{"text": 3}', 400), (b"[]", 400),
+    (b'"x"', 400), (b"{", 400), (b'{"text": "\\ud800"}', 400),
+    (b'{"text": "' + b"x" * 65536 + b'"}', 413)])
+def test_a_message_that_cannot_be_typed_is_refused(client, claude_in_front, content, status):
+    url, written, hook = _open(client)
+    hook("SessionStart", source="startup")
+    assert client.post(f"{url}/message", content=content).status_code == status
+    assert written == []
+
+
+def _refused(client, url):
+    r = client.post(f"{url}/message", json={"text": "hi"})
+    assert r.status_code == 409 and r.json()["detail"]
+    return r.json()["reason"]
+
+
+def test_a_typed_message_is_refused_when_it_could_do_harm(client, monkeypatch, claude_in_front):
+    url, written, hook = _open(client)
+    assert _refused(client, url) == "hooks_old"
+    hook("SessionStart", source="startup")
+    hook(None, "notices", message="Claude needs your permission to use Bash")
+    assert _refused(client, url) == "question_open"
+    hook(None, "handoffs/events", event="Stop")
+    hook("SessionEnd", reason="logout")
+    assert _refused(client, url) == "hooks_old"  # the Claude in front is another
+    monkeypatch.setattr(terminal_mod, "foreground_agent", lambda _session: None)
+    assert _refused(client, url) == "not_foreground"
+    assert written == []
+
+
+def test_a_claude_without_the_hooks_makes_the_chat_incomplete(client, claude_in_front, monkeypatch):
+    url, _, hook = _open(client)
+    hook("SessionStart", source="startup")
+    assert client.get(f"{url}/chat").json()["complete"] is True
+    monkeypatch.setattr(terminal_mod, "foreground_group", lambda _session: 1)  # another program
+    assert client.get(f"{url}/chat").json()["complete"] is False
+
+
+def test_a_message_to_an_ended_session_is_409(client, claude_in_front):
+    url, written, _ = _open(client)
+    client.app.state.terminals.get(url.rsplit("/", 1)[1]).exit_status = 0
+    assert client.post(f"{url}/message", json={"text": "hi"}).status_code == 409
+    client.app.state.terminals.get(url.rsplit("/", 1)[1]).exit_status = None
+    assert written == []
+
+
+@pytest.mark.parametrize("bind, tls", [
+    ("127.0.0.1", None), ("tailscale", None), ("0.0.0.0", None),
+    ("tailscale", "100.64.0.7"), ("0.0.0.0", "100.64.0.7"), ("100.64.0.7", "100.64.0.7")])
+def test_the_hooks_reach_every_kind_of_server_over_loopback(bind, tls, eyeball_dir):
+    """They call 127.0.0.1 over plain http, so something must answer there."""
+    from eyeball import cli
+    built = api.create_app(eyeball_dir, terminal=True, live_ports=(7317, 7318), bind_host=bind)
+    assert built.state.terminals.reply_base_url == "http://127.0.0.1:7317"
+    assert any(one.app == "dashboard" and not one.tls and one.host in ("127.0.0.1", "0.0.0.0")
+               for one in cli._listeners(bind, 7317, 7318, tls if bind != "tailscale" else None))
+
+
+def test_no_chat_text_reaches_a_log(client, claude_in_front, caplog):
+    caplog.set_level("DEBUG")
+    url, _, hook = _open(client)
+    hook("SessionStart", source="startup")
+    hook("UserPromptSubmit", prompt="hush-hush")
+    client.post(f"{url}/message", json={"text": "hush-hush"})
+    client.get(f"{url}/chat")
+    assert "hush-hush" not in caplog.text

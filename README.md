@@ -139,7 +139,8 @@ the MCP server, and files a check whenever it changes something it can't see.
   a Stop hook (`eyeball reply`) and a Notification hook (`eyeball notify`)
   for the [phone app](docs/phone-and-claude.md#phone-buzzes), and an
   `eyeball handoffs` hook that returns the results of
-  [interactive commands](docs/interactive-commands.md) to Claude
+  [interactive commands](docs/interactive-commands.md) to Claude, and
+  `eyeball chat` hooks that [report the chat](docs/phone-and-claude.md#the-chat-hooks)
 - offers the [filetree plugin](docs/files.md#filetreemd-summaries) when the
   repo has no `FILETREE.md`
 
@@ -284,6 +285,7 @@ You don't run these yourself. Your agent or its hooks call them.
 | `eyeball reply` | The Stop hook, for [spoken replies](docs/phone-and-claude.md#spoken-replies) |
 | `eyeball notify` | The Notification hook, for [permission buzzes](docs/phone-and-claude.md#phone-buzzes) |
 | `eyeball handoffs` | The hook that delivers [interactive command](docs/interactive-commands.md) results |
+| `eyeball chat` | The hooks that [report the chat](docs/phone-and-claude.md#the-chat-hooks) |
 | `eyeball command-done` | Old PostToolUse hooks. It does nothing. |
 
 ### Common serve invocations

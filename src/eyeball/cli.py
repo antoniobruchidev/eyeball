@@ -307,6 +307,18 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=_RAW,
     )
     sub.add_parser(
+        "chat",
+        help="report what is said in Claude's session to eyeball (run by Claude Code hooks)",
+        description=(
+            "Reads a Claude Code hook's JSON on stdin (SessionStart, "
+            "UserPromptSubmit, MessageDisplay, Stop, StopFailure or SessionEnd) "
+            "and posts it to the eyeball terminal session it ran in, so the "
+            "phone app can show the chat. Does nothing outside an eyeball "
+            "terminal. Always exits 0."
+        ),
+        formatter_class=_RAW,
+    )
+    sub.add_parser(
         "command-done",
         help="does nothing (old PostToolUse hooks still call it)",
         description=(
@@ -990,6 +1002,13 @@ def cmd_handoffs(_: argparse.Namespace) -> int:
     except Exception:
         pass
     return 0
+
+
+def cmd_chat(_: argparse.Namespace) -> int:
+    """Run by the chat hooks, though `__main__` answers them without this module."""
+    from . import chat_hook
+
+    return chat_hook.main()
 
 
 def cmd_command_done(_: argparse.Namespace) -> int:
@@ -1935,6 +1954,7 @@ def main(argv: list[str] | None = None) -> int:
         "reply": cmd_reply,
         "notify": cmd_notify,
         "handoffs": cmd_handoffs,
+        "chat": cmd_chat,
         "command-done": cmd_command_done,
         "handoff-run": cmd_handoff_run,
         "init": cmd_init,

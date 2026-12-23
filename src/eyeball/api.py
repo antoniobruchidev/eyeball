@@ -30,6 +30,7 @@ from starlette.datastructures import MutableHeaders
 
 from . import (
     access,
+    chat as chat_mod,
     cli,
     handoff as handoff_mod,
     config,
@@ -2233,13 +2234,20 @@ def create_app(
         ) -> tuple[terminal_mod.Session, bytes]:
             """The loopback hook routes' lock and body: the live session the
             path names, proven by its reply token (no dashboard header and
-            no cookie), and the request body read under a size cap."""
+            no cookie), and the request body read under a size cap. The hooks
+            run on this computer (see `reply_base_url`), so a token that got
+            out is of no use on another, not even to an owner's device."""
+            if remoteauth.is_remote(request.scope):
+                raise PermissionDenied("Claude's hooks report from this computer only")
             session = terminals.get(session_id)
             if session is None or session.exit_status is not None:
                 raise NotFound(f"no terminal session {session_id!r}")
             supplied = request.headers.get("x-eyeball-reply-token", "").encode("latin-1", "replace")
             if not session.reply_token_matches(supplied):
                 raise PermissionDenied("wrong reply token")
+            return session, await _read_capped(request, limit, noun)
+
+        async def _read_capped(request: Request, limit: int, noun: str) -> bytes:
             declared = request.headers.get("content-length", "")
             if declared.isdigit() and int(declared) > limit:
                 raise _BodyTooLarge(noun)
@@ -2248,7 +2256,7 @@ def create_app(
                 body += chunk
                 if len(body) > limit:
                     raise _BodyTooLarge(noun)
-            return session, bytes(body)
+            return bytes(body)
 
         MAX_REPLY_BYTES = 256 * 1024
 
@@ -2376,28 +2384,126 @@ def create_app(
                 raise NotFound(f"no reply {reply_id!r}")
             return reply
 
+        @app.post("/api/terminal/sessions/{session_id}/chat/events", status_code=204)
+        async def post_chat_event(session_id: str, request: Request):
+            session, raw = await _from_the_requester(
+                session_id, request, chat_mod.MAX_EVENT_BYTES, "event")
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                raise ValidationError("the body is a JSON object")
+            session.chat.event(body, terminal_mod.foreground_group(session))
+
+        @app.get(
+            "/api/terminal/sessions/{session_id}/chat",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def get_chat(session_id: str, request: Request, after: int = 0):
+            """What is new or changed since `after`. Another `chat` than before
+            means a new conversation, so what the caller has of it goes."""
+            if not remoteauth.may_chat(remoteauth.role_of(request.scope)):
+                raise PermissionDenied("the chat is for the owner only")
+            session = _require_session(session_id)
+            chat = session.chat
+            unheard = _claude_in_front(session) and not chat.heard_from(
+                terminal_mod.foreground_group(session))
+            return {
+                "chat": chat.id,
+                "messages": chat.messages(after),
+                "state": chat.state,
+                "questions": [],  # Claude's open permission questions go here
+                "complete": chat.complete and not unheard,
+            }
+
+        def _gone(session) -> bool:
+            return session is None or session.exit_status is not None or session.master_fd < 0
+
+        # Text is pasted and Enter pressed. Into a shell (Claude suspended, or
+        # another program in front) that runs the sentence as a command, so
+        # only Claude in the foreground may receive it.
+        # Both refusals carry reason "not_foreground" so a client can tell
+        # them from the other 409s (session ended) without matching copy.
+        not_foreground = {
+            "detail": "Claude is not the program in front in that terminal; nothing was sent",
+            "reason": "not_foreground",
+        }
+
+        def _claude_in_front(session) -> bool:
+            return terminal_mod.foreground_agent(session) == "claude"
+
+        # The Enter after the words would press "Yes" in an open dialog.
+        question_open = {
+            "detail": "Claude is asking for permission in that terminal; answer it first",
+            "reason": "question_open",
+        }
+        hooks_old = {
+            "detail": "Claude in that terminal does not report its questions to Eyeball, so "
+                      "nothing was sent; run `eyeball init` in the repo, then start Claude again",
+            "reason": "hooks_old",
+        }
+
+        def _send_to_claude(
+            session, text: str, request: Request, unlock: str | None, typed: bool,
+        ) -> JSONResponse | None:
+            """Type `text` into Claude, or say why not. Not async, so that
+            nothing changes between the last check and the write; whatever
+            took time has to come before."""
+            # Spoken words are given back, so that they are not lost.
+            said = {} if typed else {"text": text}
+            # An unlock that ended meanwhile (locked on background, revoked)
+            # must not still type.
+            if unlock is not None and not lock.book.valid(
+                unlock, _unlock_key(lock, request.scope)
+            ):
+                raise TerminalLocked("locked")
+            # Claude may have been suspended, or have exited to the shell.
+            if not _claude_in_front(session):
+                return JSONResponse(status_code=409, content={**not_foreground, **said})
+            if typed and not session.chat.heard_from(terminal_mod.foreground_group(session)):
+                return JSONResponse(status_code=409, content={**hooks_old, **said})
+            # Asked last: Claude may have put a question up just now.
+            if handoffs.asking(session.id):
+                return JSONResponse(status_code=409, content={**question_open, **said})
+            session.write(voice_mod.paste_bytes(text))
+            return None
+
+        MAX_MESSAGE_BYTES = 64 * 1024
+
+        @app.post(
+            "/api/terminal/sessions/{session_id}/message",
+            dependencies=[Depends(_from_the_dashboard)],
+        )
+        async def type_message(
+            session_id: str,
+            request: Request,
+            unlock: str | None = Depends(_unlock_required),
+        ):
+            # A second lock behind the middleware's, as for voice.
+            if not remoteauth.may_chat(remoteauth.role_of(request.scope)):
+                raise PermissionDenied("the chat is for the owner only")
+            raw = await _read_capped(request, MAX_MESSAGE_BYTES, "message")
+            try:
+                text = json.loads(raw)["text"]
+                text = voice_mod.clean_transcript(text)
+                text.encode()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise ValidationError('the body is {"text": "..."}') from None
+            if not text:
+                raise ValidationError("the message is empty")
+            session = _require_session(session_id)
+            if _gone(session):
+                raise Conflict("that terminal session has ended")
+            refused = _send_to_claude(session, text, request, unlock, typed=True)
+            if refused is not None:
+                return refused
+            if unlock is not None:
+                lock.book.touch(unlock)  # a message sent is activity
+            return {"injected": True}
 
         if app.state.voice:
             voice_client_ = app.state.voice_client
-
-            def _gone(session) -> bool:
-                return session is None or session.exit_status is not None or session.master_fd < 0
-
-            # Voice pastes the words and presses Enter. Into a shell (Claude
-            # suspended, or another program in front) that runs the sentence
-            # as a command, so only Claude in the foreground may receive it.
-            not_claude = "Claude is not the program in front in that terminal; nothing was sent"
-            # Both refusals carry reason "not_foreground" so a client can tell
-            # them from the other 409s (session ended) without matching copy.
-
-            def _claude_in_front(session) -> bool:
-                return terminal_mod.foreground_agent(session) == "claude"
-
-            # The Enter after the words would press "Yes" in an open dialog.
-            question_open = {
-                "detail": "Claude is asking for permission in that terminal; answer it first",
-                "reason": "question_open",
-            }
 
             @app.post(
                 "/api/terminal/sessions/{session_id}/voice",
@@ -2429,7 +2535,7 @@ def create_app(
                 if not _claude_in_front(terminals.get(session_id)):
                     return JSONResponse(
                         status_code=409,
-                        content={"detail": not_claude, "reason": "not_foreground"},
+                        content=not_foreground,
                     )
                 if handoffs.asking(session_id):
                     return JSONResponse(status_code=409, content=question_open)
@@ -2473,28 +2579,9 @@ def create_app(
                             "text": text,
                         },
                     )
-                # Transcribing took seconds: an unlock that ended meanwhile
-                # (locked on background, revoked) must not still type.
-                if unlock is not None and not lock.book.valid(
-                    unlock, _unlock_key(lock, request.scope)
-                ):
-                    raise TerminalLocked("locked")
-                # Claude may have been suspended, or have exited to the
-                # shell, while transcribe ran.
-                if not _claude_in_front(session):
-                    return JSONResponse(
-                        status_code=409,
-                        content={
-                            "detail": not_claude,
-                            "reason": "not_foreground",
-                            "text": text,
-                        },
-                    )
-                # Asked last, with nothing awaited before the write: Claude
-                # may have put a question up while transcribe ran.
-                if handoffs.asking(session_id):
-                    return JSONResponse(status_code=409, content={**question_open, "text": text})
-                session.write(voice_mod.paste_bytes(text))
+                refused = _send_to_claude(session, text, request, unlock, typed=False)
+                if refused is not None:
+                    return refused
                 return {"text": text, "injected": True}
 
     # -- the room: one chat between the owner and the allowed devices --------

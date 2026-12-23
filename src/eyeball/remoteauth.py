@@ -260,6 +260,12 @@ def may_hear_replies(role: str) -> bool:
     return role == OWNER
 
 
+def may_chat(role: str) -> bool:
+    """Owner only: the chat is the owner's own work with Claude, and writing
+    in it types into a shell."""
+    return role == OWNER
+
+
 def tester_may(method: str | None, path: str) -> bool:
     """Whether the tester token opens this request. A websocket has no
     method, so it never matches: the terminal socket is

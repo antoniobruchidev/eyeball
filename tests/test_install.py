@@ -330,6 +330,40 @@ def test_init_handoffs_hook_is_idempotent(tmp_path):
     assert all(len(v) == 1 for v in _handoff_entries(tmp_path).values())
 
 
+_CHAT_EVENTS = ("SessionStart", "UserPromptSubmit", "MessageDisplay", "Stop", "StopFailure", "SessionEnd")
+
+
+def _chat_hooks(tmp_path):
+    hooks = json.loads((tmp_path / ".claude" / "settings.json").read_text())["hooks"]
+    return [(event, h) for event in hooks for e in hooks[event] for h in e["hooks"]
+            if h["command"] == "eyeball chat"]
+
+
+def test_init_adds_the_chat_hooks_to_a_repo_that_has_the_older_ones(tmp_path, monkeypatch):
+    mine = {"hooks": [{"type": "command", "command": "echo hi"}]}
+    path = tmp_path / ".claude" / "settings.json"
+    _write(path, {"hooks": {"Stop": [mine], "MessageDisplay": [mine]}})
+    with monkeypatch.context() as older:
+        older.setattr(setup, "CHAT_HOOK_EVENTS", ())
+        setup.run_init(tmp_path)
+    before = json.loads(path.read_text())["hooks"]
+    assert _chat_hooks(tmp_path) == []
+
+    setup.run_init(tmp_path)
+    hook = {"type": "command", "command": "eyeball chat", "async": True}
+    assert dict(_chat_hooks(tmp_path)) == {event: hook for event in _CHAT_EVENTS}
+    assert len(_chat_hooks(tmp_path)) == len(_CHAT_EVENTS)
+    after = json.loads(path.read_text())["hooks"]
+    assert all(after[event][:len(entries)] == entries for event, entries in before.items())
+
+    text = path.read_text()
+    setup.run_init(tmp_path)
+    assert path.read_text() == text
+
+    setup.run_remove(tmp_path)
+    assert json.loads(path.read_text()) == {"hooks": {"Stop": [mine], "MessageDisplay": [mine]}}
+
+
 def test_a_failed_init_does_not_count_as_set_up(tmp_path):
     (tmp_path / ".claude").write_text("a file in the way")
     with pytest.raises(OSError):
