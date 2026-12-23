@@ -18,6 +18,9 @@ claim. Back to the [README](../README.md).
   - [Pairing all repos at once](#pairing-all-repos-at-once)
   - [Voice goes only to Claude](#voice-goes-only-to-claude)
   - [Who can answer Claude](#who-can-answer-claude)
+- [The phone](#the-phone)
+  - [What a push carries](#what-a-push-carries)
+  - [If you lose the phone](#if-you-lose-the-phone)
 - [The repo manager](#the-repo-manager)
   - [What reaches it can run commands](#what-reaches-it-can-run-commands)
   - [One token for every repo](#one-token-for-every-repo)
@@ -135,8 +138,43 @@ and must not approve themselves with one call. That is a hurdle and not a wall,
 because a program running as you can reach the terminal anyway.
 
 An answer names one question and counts once. It carries only yes, no or your
-choices, never a command: Claude runs what it asked for. Commands never go into
-a push or a log.
+choices, never a command: Claude runs what it asked for. Nothing is ever allowed
+by default, and a yes allows one thing once. Commands never go into a push or a
+log.
+
+## The phone
+
+### What a push carries
+
+A push passes through Expo and then Apple or Google, and can show on a locked
+screen. It carries a line such as "Permission asked from my-app", with the name of
+the repo or computer, plus an id and what kind of thing it is. It never carries
+what Claude wrote, a command, a token or an address of your computer. See
+[Phone buzzes](phone-and-claude.md#what-the-push-carries).
+
+### If you lose the phone
+
+The app itself has no lock. What stands between a finder and your computer is the
+phone's screen lock and your [terminal password](terminal.md#the-remote-lock).
+
+| Somebody who can open the phone | |
+|---|---|
+| **can read** | your checks, the chat with Claude and its replies, the files git tracks in your repos (not `.env` and keys), the room, and the list and logs of your services |
+| **can do** | pass or fail checks, write in the room, start a [screening](screener.md), and deny or forget your devices |
+| **needs the terminal password for** | the terminal, writing or speaking to Claude, seeing or answering its permission questions, starting and stopping repos and services, letting a device in, and changing the token |
+
+If you ticked **Remember on this phone**, the phone holds that password too. It
+gives it out only for a fingerprint or face it knows, not for the passcode.
+
+What to do, on the computer:
+
+1. Open the repo manager, click **Devices**, and click **Forget** beside the
+   phone. It is shut out of all repos at once, and gets no more buzzes. For a
+   single repo without the manager, do it under **Devices** in the dashboard.
+2. If somebody may have copied the token from the phone, also click **Rotate owner
+   token**. Your other phones and browsers then have to
+   [connect again](remote-access.md#rotating-the-token).
+3. If the password may be known, set a new one with `eyeball terminal-password`.
 
 ## The repo manager
 

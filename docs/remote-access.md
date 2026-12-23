@@ -70,9 +70,12 @@ Binding one non-loopback IP, such as `--host 100.64.0.7`, is not supported in
 plain HTTP mode. **Use `--host tailscale` instead**: it listens on that same
 address and keeps `127.0.0.1` too, and it still works when the address changes.
 
-A specific address unbinds `127.0.0.1` entirely, and three local features need
-something listening there:
+A specific address unbinds `127.0.0.1` entirely, and these need something
+listening there:
 
+- the [phone app's chat](phone-and-claude.md#the-chat), Claude's replies and its
+  permission questions: Claude reports them to `127.0.0.1`. Without it the phone
+  shows none of them. The same goes for `--host ::`, all IPv6 addresses.
 - the [screener's](screener.md) browser, which loads preview URLs over
   loopback
 - `ensure_service`, which probes loopback to find services eyeball already
@@ -146,8 +149,9 @@ Open **Devices**, on the manager's page or in any repo's dashboard, and click
 - Every other browser and phone of yours is signed out of every repo and has
   to sign in and be approved again. If you rotate from another device, that
   device stays signed in.
-- The phone app has to be connected again, with
-  [Connect phone](mobile-app.md#scan-the-qr-code).
+- The phone app has to be connected again: one scan of
+  [Connect phone](mobile-app.md#after-rotating-the-token) for each computer, or
+  for each repo that you connected on its own.
 - Tester and probe tokens, and their devices, are not touched.
 
 While the manager answers only on this computer, **Devices** on its page has
@@ -258,13 +262,15 @@ panel.
   token is signed out. The device you rotated from stays signed in. See
   [Rotating the token](#rotating-the-token).
 
-The phone app keeps a record per repo. The panel shows those of one phone as
-one entry with the number of repos, and Forget removes them all.
+A phone that scanned the code of the whole computer is one device. One that was
+connected repo by repo has a record in each. The panel shows those of one phone
+as one entry with the number of repos, and Forget removes them all.
 
 ### Who never needs approval
 
-- Scanning the dashboard's [Connect phone](mobile-app.md#scan-the-qr-code)
-  QR code approves that phone automatically. The code in the link works
+- Scanning a [Connect phone](mobile-app.md#scan-the-qr-code) QR code, on the
+  repo manager's page or in a repo's dashboard, approves that phone
+  automatically. The code in the link works
   once and expires after ten minutes. Nothing else is approved without you.
 - Requests from this machine, or through a tunnel that forwards from
   localhost, count as loopback. They are the owner and are never asked.
@@ -273,10 +279,11 @@ one entry with the number of repos, and Forget removes them all.
 
 ## Pairing every repo on this host
 
-Each repo runs its own server on its own port, and the phone app connects to
-each of them. From version 1.1.0 of the app, **Connect phone** on
-[the repo manager's page](manager.md#connect-a-phone) pairs the whole computer.
-For an older app, or without the manager, run this on the machine:
+With version 1.1.0 of the phone app you don't need this: one scan of **Connect
+phone** on [the repo manager's page](manager.md#connect-a-phone) connects the
+whole computer, with the repos you add later. For an older app, or without the
+manager, this makes one link for every repo that is running now. Run it on the
+machine:
 
 ```bash
 eyeball pair-all                  # every eyeball server running on this host

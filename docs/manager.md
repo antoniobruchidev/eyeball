@@ -86,10 +86,17 @@ manager: to go back to that one, take
 systemctl --user restart eyeball-manager
 ```
 
-Then restart each repo from the page. A repo that runs an older version than
-the manager has a **Restart to update** button. If you installed a newer
+Then restart each repo from the page. Its terminals end, and Claude in them. A
+repo that runs an older version than the manager has a **Restart to update**
+button. If you installed a newer
 copy with the same version number, there is no such button: use **Stop** and
 **Start**.
+
+A repo you set up with an older version may also have a button **Update for the
+phone chat**. Click it once, then start Claude again in that repo. It adds to
+`.claude/settings.json` what the
+[chat and the questions on your phone](phone-and-claude.md#after-updating-eyeball)
+need. `eyeball init` in the repo does the same.
 
 ### Uninstall
 
@@ -270,8 +277,13 @@ let in once for each of the two. See
 
 **Connect phone** shows one QR code for this computer: all its repos, also
 those you add later. It works before you have added any. It needs version 1.1.0
-of the [phone app](mobile-app.md). For an older app, use **Connect phone** in a
-repo's dashboard or run `eyeball pair-all`.
+of the [phone app](mobile-app.md#scan-the-qr-code). For an older app, use
+**Connect phone** in a repo's dashboard or run `eyeball pair-all`.
+
+From the app you can then also start, stop and restart these repos, with the
+terminal password. One that says **running in a terminal** here can't be stopped
+from the app. Adding, setting up and removing repos and changing settings are done
+here only.
 
 ### What needs the terminal password
 

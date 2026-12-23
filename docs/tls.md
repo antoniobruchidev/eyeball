@@ -141,5 +141,5 @@ files once, at startup.
   plain http. Use **Open ↗** to open it in its own tab.
   [Hosted previews](hosted-previews.md) and the [docs strip](docs-strip.md)
   are served over https too and load normally.
-- The [mobile app](mobile-app.md#https-servers) needs its update before you
-  switch TLS on.
+- The [mobile app](mobile-app.md#addresses-and-encryption) finds out by itself
+  that you switched TLS on. When you switch it off, connect the phone again.

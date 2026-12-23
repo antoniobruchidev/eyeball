@@ -60,8 +60,8 @@ running process never knew you left.
 
 Attached viewers are mirrored, not isolated: everyone attached sees the
 same output and can type. The phone app is one of them: its
-[Shells tab](mobile-app.md#shells) attaches to the same sessions. The PTY takes the smallest attached viewer's
-size, so a laptop and a phone attached together reflow to the phone's size
+[Terminal page](mobile-app.md#terminal) attaches to the same sessions. The PTY
+takes the smallest attached viewer's size, so a laptop and a phone attached together reflow to the phone's size
 instead of wrapping unreadably. This works the same for any number of
 viewers.
 
@@ -155,8 +155,8 @@ locked. It opens only after the terminal password, a second secret on top of
 the login token and the Allow. The password also guards other actions, on
 every server that other devices can reach, with or without a terminal.
 Requests from this machine never ask. The phone side is in [Mobile
-app](mobile-app.md#unlocking-the-terminal), which also covers [shells on the
-phone](mobile-app.md#shells). The threat model is in
+app](mobile-app.md#unlocking-the-terminal), which also covers [the terminal on
+the phone](mobile-app.md#terminal). The threat model is in
 [Security](security.md#the-terminal-lock).
 
 ### Setting the password
@@ -185,6 +185,9 @@ eyeball terminal-password --clear  # removes it
 For a remote device, these need an unlock:
 
 - creating a session, closing one, and attaching to one
+- from the phone app, writing to Claude, and seeing what a
+  [permission question](phone-and-claude.md#permission-questions) is about or
+  answering it
 - [voice input](voice-input.md)
 - Connect phone, Allow on a pending device, and Rotate
 - [Services](services.md): Start, Stop, and reading, writing or deleting a
@@ -196,15 +199,16 @@ This holds with the terminal off too: letting a device in counts for every
 repo on the machine, so one repo without the password would open all of them.
 A locked device gets 403, and a locked-out one 423.
 
-These are not gated: opening a repo and its queue, the session list, the
-service list and logs, spoken replies, Forget and Deny. Forget and Deny only
+These are not gated: opening a repo and its queue, its files, the session list,
+the service list and logs, reading the chat with Claude and its replies, Forget
+and Deny. Forget and Deny only
 remove access.
 
 ### How long an unlock lasts
 
 An unlock counts for one server: the manager and each repo ask once. The
-phone app does this for you, with one unlock for all servers on a host. An
-unlock ends after:
+phone app does this for you: you enter the password once for a computer and all
+its running repos. An unlock ends after:
 
 - 10 minutes without terminal activity
 - a page reload, or the page hidden for 30 seconds, in the browser
@@ -221,7 +225,8 @@ unlock prompt, not "session ended".
 - 5 wrong passwords lock a device out, of every repo on the machine and the
   manager together. Clear it with **Clear lockout** in the Devices panel, on
   this machine or on another device that is unlocked. A device cannot clear
-  its own. The phone app counts as one device per repo.
+  its own. A phone that connected each repo separately counts as one device per
+  repo.
 - More than 20 wrong passwords in an hour, across the whole host, refuse
   every remote unlock, and stay refused while more than 20 wrong
   passwords fall within the last hour (a rolling window).

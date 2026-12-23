@@ -1,216 +1,251 @@
 # Phone and Claude
 
-The [mobile app](mobile-app.md) can do more than clear the queue: talk to a
-Claude session, read its replies aloud, and buzz you when Claude finishes
-or asks for permission. These features are for the owner token only.
-Back to the [README](../README.md).
+With the [phone app](mobile-app.md) you follow Claude from anywhere: read what it
+writes, write or speak to it, answer when it asks for permission, and have the
+phone buzz when it needs you. All this is for you as the owner, not for
+[testers](sharing.md). Back to the [README](../README.md).
 
 ## Contents
 
-- [Talking to Claude](#talking-to-claude)
-  - [Requirements](#requirements)
-  - [Recording a message](#recording-a-message)
-  - [Limits](#limits)
+- [What you need](#what-you-need)
+  - [After updating Eyeball](#after-updating-eyeball)
+  - [Which Claude Code](#which-claude-code)
+- [The chat](#the-chat)
+  - [Reading](#reading)
+  - [Writing](#writing)
+  - [Speaking](#speaking)
+  - [Starting Claude](#starting-claude)
+  - [What it doesn't show](#what-it-doesnt-show)
+- [Permission questions](#permission-questions)
+  - [Answering](#answering)
+  - [When only Deny is possible](#when-only-deny-is-possible)
+  - [Answering at the computer](#answering-at-the-computer)
 - [Spoken replies](#spoken-replies)
-  - [Setup](#setup)
-  - [Listening](#listening)
-  - [Where replies are kept](#where-replies-are-kept)
-- [The chat hooks](#the-chat-hooks)
-  - [Permission questions](#permission-questions)
 - [Phone buzzes](#phone-buzzes)
   - [When it buzzes](#when-it-buzzes)
   - [What the push carries](#what-the-push-carries)
-  - [Setup](#setup-1)
   - [Turning buzzes off](#turning-buzzes-off)
-- [The catch-up screen](#the-catch-up-screen)
-  - [What it lists](#what-it-lists)
+- [How it works](#how-it-works)
+  - [The chat hooks](#the-chat-hooks)
   - [How long items stay](#how-long-items-stay)
 
-## Talking to Claude
+## What you need
 
-### Requirements
+1. The app, [connected to your computer](mobile-app.md#connecting).
+2. A [terminal password](terminal.md#setting-the-password), and **Terminal**
+   turned on in [the repo manager's Settings](manager.md#for-the-machine). `eyeball
+   setup` does both when you say yes to your phone. To speak, turn on **Voice**
+   too; see [Voice input](voice-input.md).
+3. Claude running in an Eyeball [terminal](terminal.md), in the dashboard or in
+   the app. A Claude in another terminal program, or inside tmux or screen, is
+   not in the app.
 
-- `eyeball serve --terminal --voice` (see [Voice input](voice-input.md); the
-  transcribe speech service must be running on the computer)
-- Claude running directly in a tab of the dashboard's
-  [terminal](terminal.md), or in a [shell on the phone](mobile-app.md#shells),
-  which is the same terminal. Claude inside tmux or screen isn't detected, so
-  its session gets no card.
+A repo you add now has all the rest. A repo you set up with an older Eyeball needs
+the steps below.
 
-### Recording a message
+### After updating Eyeball
 
-The Catch up screen shows a card for the repo with a red record button. If
-the repo has more than one Claude session, pick one first.
+Do this once after an update to a version with the chat:
 
-Tap to record and tap again to stop. The message waits for you to
-**Replay**, **Send** or **Discard** it, and nothing is uploaded until you
-press Send. The server transcribes the message and types it into the
-session. If sending fails, the recording is kept so you can try again.
+1. Restart every repo, on [the repo manager's page](manager.md#after-an-upgrade).
+   This ends the terminals open in them.
+2. In each repo you had set up before, click **Update for the phone chat** in its
+   row. Without the repo manager, run `eyeball init` in the repo. Both add to
+   `.claude/settings.json` what Claude Code needs to report to Eyeball.
+3. Start Claude again. One that was running before doesn't report the chat.
 
-A native app has no secure-origin rule for the microphone, so this works
-over plain http on the tailnet as well as over https.
+Until you do, the app shows Claude's finished replies only, and a question can be
+answered only at the computer.
 
-### Limits
+### Which Claude Code
 
-- Going to the background while recording discards the recording. One
-  waiting for review is kept.
-- A recording stops at 5 minutes and waits for review.
-- The Claude button on a phone [shell](mobile-app.md#shells) records to
-  the shell in front. The Catch up card records to a Claude session chosen
-  there.
-- Tester and probe tokens never see the card.
+`claude --version` in a terminal tells you what you have.
+
+| Version | What works |
+|---|---|
+| 2.1.214 or later | Everything on this page |
+| 2.1.152 or later | Reading the chat, speaking and answering. Typed messages are refused, and the app says so. |
+| Older | Claude Code warns at every start that it doesn't know the MessageDisplay hook |
+
+## The chat
+
+### Reading
+
+Open a repo and tap **Claude**. If Claude runs in one terminal, its chat opens at
+once. If it runs in several, pick one. You see your messages and Claude's, as they
+are written, and whether Claude is working. **Listen** under a finished reply
+[reads it aloud](#spoken-replies).
+
+### Writing
+
+Type under **Write to Claude** and tap **Send**. The first time, the app asks for
+the [terminal password](mobile-app.md#unlocking-the-terminal).
+
+A message is held back, and stays in the field, while Claude may be asking for
+permission. The Enter after your words would answer "Yes".
+
+### Speaking
+
+Tap the microphone, speak, and tap again to stop. The message waits for you to
+**Replay**, **Send** or **Discard** it, and nothing leaves the phone until you tap
+Send. Your computer turns it into text and gives it to Claude. If sending fails,
+the recording is kept.
+
+- A recording stops at 5 minutes and waits for you.
+- If the app goes to the background while you record, the recording is thrown
+  away. One that waits for you is kept.
+- The app may use the microphone over plain http too. A browser may not.
+
+### Starting Claude
+
+Where Claude isn't running, tap **Start Claude**. It opens a new terminal and runs
+`claude --continue` there, which goes on with your last conversation in that repo.
+
+### What it doesn't show
+
+- It keeps the last 200 messages of a terminal, in the computer's memory only.
+  They are gone when the terminal ends or the repo restarts. Older ones are in the
+  terminal itself.
+- It shows what you and Claude say, not the commands and changes in between. See
+  those in the [terminal](mobile-app.md#terminal).
+- After you stop Claude with Esc at the computer, the chat may go on saying that
+  Claude is working, until your next message.
+- A repo that runs over plain http on
+  [one specific address](remote-access.md#why-not-a-specific-address), or on `::`,
+  has no chat, no replies and no questions on the phone.
+
+## Permission questions
+
+When Claude wants to do something that needs your permission, the app shows it on
+a card, in the chat and first on **For you**. The question is open in the terminal
+too, and the first answer counts. **Nothing is ever allowed by itself**: if you
+don't answer, or anything fails, Claude goes on waiting in the terminal.
+
+### Answering
+
+Only you can answer: from a phone you approved, after the
+[terminal password](mobile-app.md#unlocking-the-terminal). Before that, the card
+shows which tool Claude wants to use and nothing more. See
+[Who can answer](security.md#who-can-answer-claude).
+
+The card shows all of what Claude wants to do: the whole command, the change to a
+file, the plan, or the choices. Scroll to the end of a long one, because **Allow
+once** works only then.
+
+- **Allow once** allows this one thing, once. The next time, Claude asks again.
+  The app has no "always allow".
+- **Deny** refuses it, and Claude goes on without it.
+- For a plan the buttons are **Approve** and **Keep planning**. For a choice, pick
+  an answer or write your own under **Something else**, then tap **Send**.
+- **Put away** hides the card and answers nothing. The question stays open in the
+  terminal.
+
+The phone can answer for about ten minutes. After that the card says **Only in the
+terminal now**.
+
+### When only Deny is possible
+
+Something that the card can't show whole can't be allowed there: more than 64 KB,
+or text with too many hidden characters. You can deny it on the phone, or allow it
+in the terminal.
+
+### Answering at the computer
+
+If you answer **Yes** in the terminal, the card and its notice go from the phone.
+Claude Code doesn't report a **No** or an Esc there. The card and its notice then
+may stay, and messages from the phone are held back, until you write Claude a new
+message in the terminal itself.
+
+Some other cases hold messages back a little longer:
+
+- After you allow a tool of an MCP server (an add-on for Claude) on the phone,
+  until that tool has run, because it may ask again in the terminal.
+- After a question that Claude Code only announces, such as whether a command may
+  use the network, until Claude's turn ends. You answer those in the terminal.
+- After a **No** to one of Claude's helpers (subagents), until that helper or the
+  session ends.
 
 ## Spoken replies
 
-### Setup
+Tap **Listen** under a reply in the chat, or on a reply that is listed on the
+repo's **Claude** page. Nothing plays before you tap. On iPhone it plays in silent
+mode too.
 
-`eyeball init` installs an async Stop hook that runs `eyeball reply`. A repo
-set up before this feature needs `eyeball init` run again.
+Code and tables aren't read out. The voice says "See code block 1" and stops:
 
-The hook posts the reply to the eyeball terminal session Claude is running
-in, and does nothing for Claude outside an eyeball terminal. It posts to
-`127.0.0.1`, so a non-TLS bind to a specific address (for example
-`--host ::1`) leaves replies silent. Use `--host tailscale`, `0.0.0.0` or
-[TLS](tls.md).
+- **Continue** goes on after it
+- **Copy** copies it
+- **Replay** starts the reply again
+- **Skip** goes past what is being said
+- **Close** ends it
 
-Replies need an app build that includes the native modules `expo-speech`
-and `expo-clipboard`; an over-the-air update can't deliver them.
-
-### Listening
-
-Finished replies appear in [Catch up](#the-catch-up-screen). Tap one to
-hear it. On iPhone, replies play even in silent mode.
-
-Each spoken piece carries a `language` (English, Italian, Spanish, French,
-German or Portuguese; `en`, `it`, `es`, `fr`, `de`, `pt`), so a reply that
-switches language is read in the right voice. It is found on the server,
-offline, one sentence at a time, by counting common words. A short or
-unclear sentence takes the language of the rest of the reply. Code segments
-keep `lang`, which is the code's language, not the spoken one.
-
-The app picks the voice installed for each piece's language and falls back
-to the default voice when it has none.
-
-Code blocks and tables aren't read out. The voice says "See code block N"
-(or "See table N") and stops, and **Continue** resumes. **Copy** copies the
-block, **Replay** restarts the reply, **Skip** moves past the part being
-spoken, and **Close** ends it.
-
-### Where replies are kept
-
-Only the owner token hears replies. Live replies stay in server memory, the
-last 20 per session, and are gone when the session ends or eyeball
-restarts. Replies kept for the phone while you are away are stored
-separately; see [How long items stay](#how-long-items-stay).
-
-## The chat hooks
-
-`eyeball init` installs async `eyeball chat` hooks for SessionStart,
-UserPromptSubmit, MessageDisplay, Stop, StopFailure and SessionEnd. They post
-your messages and Claude's texts to the eyeball terminal session Claude is
-running in, for a chat in the phone app. Claude never waits for them, and they
-do nothing outside an eyeball terminal.
-
-The server keeps the chat in memory, for the owner token only: the last 200
-messages of a session, at most 2 MB, until the terminal ends. A repo set up
-before this needs `eyeball init` run again, or **Update for the phone chat** on
-the repo manager's page, and Claude restarted.
-
-The chat needs Claude Code 2.1.152 or later; older versions warn at every
-start that they don't know the MessageDisplay hook. Typing to Claude from the
-chat needs 2.1.214 or later.
-
-If you stop Claude with Esc, the chat still says that Claude is working, until
-its next turn ends: Claude Code reports a stop only since version 2.1.335, and
-older versions warn about a hook for it at every start.
-
-All of Claude's hooks are taken from this computer only.
-
-### Permission questions
-
-`eyeball init` also installs `eyeball ask`. It tells the terminal session at
-once that Claude asks for permission, and waits up to ten minutes for an answer
-from your phone. The question stays usable in the terminal all that time, and
-the first answer counts. After ten minutes, or if anything fails, only the
-terminal can answer. Nothing is ever allowed by default.
-[Who can answer](security.md#who-can-answer-claude) is in the security page.
-
-- The phone shows all of what Claude wants to do, up to 64 KB. Something longer
-  can be denied from the phone, but only the terminal can allow it. Until you
-  enter the terminal password it shows only the kind of tool.
-- While a question may be open, nothing is typed for you in that terminal,
-  spoken or written: the Enter after it would answer "Yes".
-- Claude Code doesn't report a No or an Esc in the terminal, so the question
-  stays open here. A new message to Claude, typed in the terminal itself, ends
-  that. For a question from one of Claude's helpers it lasts until that helper
-  or the session ends. Putting the question away on the phone only hides it.
-- The notice of a question leaves the phone's list when the question is over,
-  wherever it was answered.
-- A question that Claude Code reports only by its own notice, such as whether a
-  sandboxed command may use the network, holds text back some seconds late and
-  until Claude's turn ends. So do all questions in a repo without this hook.
-- After you allow a tool of an MCP server from the phone, text is held back until
-  that tool has run, because such a tool may still ask in the terminal.
+Each sentence is read in its own language, if the phone has a voice for it:
+English, Italian, Spanish, French, German or Portuguese. Your computer works out
+the language, without the internet. A short or unclear sentence takes the language
+of the rest of the reply.
 
 ## Phone buzzes
 
 ### When it buzzes
 
-- `Reply from <repo>` when Claude finishes in an eyeball terminal session
-- `Permission asked from <repo>` as soon as Claude asks for permission. In a
-  repo without the [question hook](#permission-questions) it comes after about 6
-  seconds or more (Claude Code's own delay)
-- `File from <repo>` when Claude [sends you a file](files.md#files-claude-sends-you)
-- `Message from <project>` when a tester posts in the [room](sharing.md#the-room)
-- a new device waiting for [approval](remote-access.md#a-new-device). One
-  that asks at the [repo manager](manager.md) buzzes each phone once, however
-  many repos it is connected to, unless every repo has Buzz off
+- **Reply from my-app**: Claude has finished
+- **Permission asked from my-app**: Claude asks for permission
+- **File from my-app**: Claude [sent you a file](files.md#files-claude-sends-you)
+- **Message from my-app**: a tester wrote in the [room](sharing.md#the-room)
+- **Device waiting at ...**: a phone or browser asks
+  [to be let in](remote-access.md#a-new-device)
+- **Device locked out at ...**: a device gave
+  [five wrong passwords](terminal.md#wrong-passwords)
 
-Only Claude sessions started in the dashboard's terminal report replies and
-permission prompts, because they are the ones given the reply environment
-variables. Nothing plays until you tap.
+Tap one and the app opens what it is about. The app asks once whether it may send
+you notifications. Say yes, or allow them later in the phone's settings.
+
+A phone connected with the code of the whole computer buzzes for all of its repos,
+also those you add later. After an update of Eyeball a repo has to be restarted
+first. A repo that listens only on the computer itself doesn't buzz.
 
 ### What the push carries
 
-The push goes through Expo's push service, so the server needs outbound
-internet. It carries the line above, the phone's Expo push token, the id of
-the repo's server or of the computer, the kind of item and a sound setting.
-The reply text and the permission message stay on the server.
-
-### Setup
-
-`eyeball init` installs the Notification hook (`eyeball notify`, matcher
-`permission_prompt`) next to the Stop hook (`eyeball reply`). Run
-`eyeball init` again in repos set up before this feature.
-
-The app registers for buzzes per owner repo and asks for notification
-permission once. Removing a repo from the app tells its server to stop.
-
-For builds, add push credentials in EAS once (`eas credentials`: an APNs key
-for iOS, an FCM V1 key for Android), then make a new build.
-`expo-notifications` is native, so an over-the-air update can't add it.
+A push goes over the internet, through Expo's push service and then Apple's or
+Google's. It carries the line above, with the name of the repo or computer, plus
+the id of that repo or computer, what kind of thing it is, and the phone's push
+address. What Claude wrote, the command it asks about and your messages stay on
+your computer; the app gets them from there when you open it.
 
 ### Turning buzzes off
 
-The dashboard's **Buzz my phone** switch (owner only, on by default, saved
-as `buzz` in `.eyeball/config.json`) turns buzzes off while you are at the
-desk. While it is off no pushes are sent. Replies, permission questions and
-files are still kept and wait in Catch up.
+**Buzz my phone**, in a repo's dashboard, turns off the buzzes of that repo, for
+example while you are at the desk. Replies, questions and files are still kept and
+wait on **For you**. For a new device at the repo manager the phone still buzzes,
+unless all repos have it off.
 
-## The catch-up screen
+## How it works
 
-### What it lists
+You don't need this to use the app.
 
-The catch-up screen opens from the Catch up row on Home, which shows the
-total waiting, or from a notification tap. It lists what you missed,
-grouped by repo: permission requests first, then replies newest first, plus
-files Claude sent.
+### The chat hooks
 
-Tap a reply to play it, or **Dismiss** it. A reply played to the end leaves
-the list. A permission item shows what Claude is asking; answer it at the
-desk.
+A hook is a command that Claude Code runs by itself at certain moments. `eyeball
+init` and **Update for the phone chat** put these in the repo's
+`.claude/settings.json`:
+
+| Hook | What it does |
+|---|---|
+| `eyeball chat` | Reports your messages and Claude's texts as they come |
+| `eyeball ask` | Reports a permission question, and waits up to ten minutes for an answer from your phone |
+| `eyeball reply` | Hands over the finished reply, to be listed and read aloud |
+| `eyeball notify` | Reports a permission question that Claude Code only announces |
+
+They report to the Eyeball on the same computer, over `127.0.0.1`, and only for a
+Claude in an Eyeball terminal. If something goes wrong they end silently. Of
+these, Claude waits only for `eyeball ask`, and its question is open in the
+terminal all that time.
+
+Eyeball keeps at most 2 MB of chat per terminal.
 
 ### How long items stay
 
-The server keeps up to 20 waiting replies per repo, and they survive a
-restart. Dismissed items are deleted a week later.
+What Claude left for you is kept in the repo's history until you have seen it: up
+to 20 replies and 20 files per repo, also over a restart. A reply goes from the
+list when you read it in the chat, hear it to the end or tap **Dismiss**. The
+notice of a question goes when the question is over.

@@ -54,8 +54,8 @@ read from the sending session's checkout, worktrees included.
 
 ### Where it shows up
 
-- The file waits in the phone's
-  [catch-up inbox](phone-and-claude.md#the-catch-up-screen).
+- In the phone app it waits under **New** on
+  [For you](mobile-app.md#for-you).
 - The phone buzzes "File from <repo>" when **Buzz my phone** is on, and the
   notification opens the file.
 - An open dashboard opens a viewer.
@@ -70,5 +70,6 @@ keeps a rebinding page from reading your source through these routes.
 
 ### On the phone
 
-The [mobile app](mobile-app.md) has a Files screen from the queue header, a
-file screen, a check's files, and file rows in catch-up.
+In the [mobile app](mobile-app.md), a repo's page has **Files**. A check lists the
+files that belong to it, and a file that Claude sent you opens from
+[For you](mobile-app.md#for-you) or the repo's **Claude** page.

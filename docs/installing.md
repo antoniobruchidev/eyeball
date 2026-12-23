@@ -257,6 +257,11 @@ never restarts. It lists each one at the end, for a service with the command to
 run. **Do restart them:** until then the old version runs on without its files,
 and parts of it can fail. A restart closes the terminals that are open in it.
 
+If you use the phone app, two more things make its
+[chat with Claude](phone-and-claude.md#after-updating-eyeball) work: click
+**Update for the phone chat** on the manager's page for each repo that offers it,
+then start Claude again there.
+
 ### Go back to the version before
 
 If the upgrade fails, or the new repo manager doesn't answer, you are shown the

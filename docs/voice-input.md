@@ -8,7 +8,7 @@ submitted, so you can talk to Claude from a phone. Back to the
 [README](../README.md).
 
 The mobile app has its own record button; see
-[Talking to Claude](phone-and-claude.md#talking-to-claude).
+[Speaking](phone-and-claude.md#speaking).
 
 ## Contents
 
@@ -78,8 +78,8 @@ your repos if it is off, in the [manager's Settings](manager.md#for-the-machine)
 or with `--voice`, and restart them, on [the repo manager's page](manager.md) or
 each `eyeball serve`. Once transcribe is up you don't need to restart eyeball
 again: the dashboard turns the microphone back on the next time you switch back
-to its window or reload it, and the phone the next time you open a server's
-shells screen.
+to its window or reload it, and the phone app when you open the repo's **Claude**
+or **Terminal** page again.
 
 ### Settings
 
@@ -110,8 +110,8 @@ and starts normally.
 ### When voice is off
 
 `serve` prints whether voice is on. When it is off, the dashboard's
-microphone button says why and links to the transcribe README; the phone's
-Claude button says why, without a link:
+microphone button says why and links to the transcribe README; the microphone
+button in the phone app says why, without a link:
 
 - not configured: no token yet; run `eyeball voice-setup`
 - unreachable: transcribe isn't running, or the address is wrong

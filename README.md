@@ -44,8 +44,9 @@ next session.
   what to look at, and why.
 - You pass or fail each check in a browser dashboard, or in the phone app.
   Your note stays on the task.
-- The phone app also shows your services, gives you shells on the dev box
-  and talks to Claude, with a card per server and tablet support.
+- In the phone app you also chat with Claude, by text or voice, and answer its
+  permission questions. It has your terminal, files and services, and starts and
+  stops your repos.
 - Every new agent session starts with a digest of what failed and what is
   still waiting.
 - No agent can mark its own work verified. See
@@ -204,7 +205,13 @@ curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash
 
 It restarts the repo manager, and asks before it restarts your repos, because
 that ends their open terminals. Restart anything you started yourself, such as
-an `eyeball serve` in a terminal, the way you started it. See also
+an `eyeball serve` in a terminal, the way you started it.
+
+If you use the phone app, then click **Update for the phone chat** on the manager's
+page for each repo that offers it, and start Claude there again. Without that, the
+app has no chat; see
+[After updating Eyeball](docs/phone-and-claude.md#after-updating-eyeball). The app
+itself is updated [separately](docs/mobile-app.md#coming-from-10). See also
 [how to go back](docs/installing.md#go-back-to-the-version-before).
 
 **From 0.1.0.** You installed that one from a folder, so the command asks
@@ -285,7 +292,7 @@ You don't run these yourself. Your agent or its hooks call them.
 |---|---|
 | `eyeball mcp` | Your agent, as its MCP stdio server |
 | `eyeball mcp --screener <batch>` | The dashboard, as the [screener's](docs/screener.md) report server for one batch |
-| `eyeball reply` | The Stop hook, for [spoken replies](docs/phone-and-claude.md#spoken-replies) |
+| `eyeball reply` | The Stop hook, for the finished [replies on your phone](docs/phone-and-claude.md#spoken-replies) |
 | `eyeball notify` | The Notification hook, for [permission buzzes](docs/phone-and-claude.md#phone-buzzes) |
 | `eyeball handoffs` | The hook that delivers [interactive command](docs/interactive-commands.md) results |
 | `eyeball chat` | The hooks that [report the chat](docs/phone-and-claude.md#the-chat-hooks) |
@@ -353,11 +360,10 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 
 ### The phone app
 
-- [Mobile app](docs/mobile-app.md): connecting (one code can pair every
-  repo on the host), a card per server, the queue, services and shells on
-  the dev box, tablets and builds
-- [Phone and Claude](docs/phone-and-claude.md): voice messages, spoken
-  replies (read in each sentence's language) and push notifications
+- [Mobile app](docs/mobile-app.md): connecting with one scan, finding your way
+  in it, the terminal, starting and stopping repos, tablets and builds
+- [Phone and Claude](docs/phone-and-claude.md): the chat, writing and speaking,
+  answering permission questions, replies read aloud, and buzzes
 
 ### Reference
 

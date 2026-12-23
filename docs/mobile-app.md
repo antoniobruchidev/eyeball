@@ -1,37 +1,42 @@
 # Mobile app
 
-`mobile/` is an Expo app for working with your eyeball servers from a
-phone. It lists the checks awaiting review (pending and screened), opens one
-to read what to check, and passes or fails it with a note. A fail needs a
-note, the same rule as on the dashboard. With the owner token it also shows
-your services and gives you shells on the dev box. Back to the
+With the phone app you clear your checks, talk to Claude and answer its
+questions away from the computer. It also gives you a terminal, your files and
+your services, and it can start and stop your repos. Back to the
 [README](../README.md).
 
-Version 1.0.0 is a new layout and needs a fresh install from the new build.
-An over-the-air update can't carry an older install across; see
-[New builds](#new-builds).
+This page is about version 1.1.0 of the app. How to get it is in
+[Install the phone app](../README.md#install-the-phone-app). If you have 1.0.0,
+see [Coming from 1.0](#coming-from-10).
 
-For voice messages to Claude, spoken replies and push notifications, see
-[Phone and Claude](phone-and-claude.md).
+Two words are used all over the app. A **repo** is a project folder that you
+use Eyeball in. A **computer** is the machine your repos are on, where
+[the repo manager](manager.md) runs. The repo manager is the page on which you
+add, start and open your repos.
+
+Chatting with Claude, answering its questions, and the buzzes on your phone are
+in [Phone and Claude](phone-and-claude.md).
 
 ## Contents
 
 - [Connecting](#connecting)
-  - [Serve on a reachable address](#serve-on-a-reachable-address)
+  - [Before you scan](#before-you-scan)
   - [Scan the QR code](#scan-the-qr-code)
-  - [One code for every repo on the host](#one-code-for-every-repo-on-the-host)
-  - [Enter it by hand](#enter-it-by-hand)
+  - [A single repo](#a-single-repo)
   - [After rotating the token](#after-rotating-the-token)
   - [Addresses and encryption](#addresses-and-encryption)
-  - [https servers](#https-servers)
 - [Using the app](#using-the-app)
-  - [Home](#home)
-  - [The server screen](#the-server-screen)
+  - [For you](#for-you)
+  - [Repos](#repos)
+  - [Start, stop and restart](#start-stop-and-restart)
+  - [A repo's page](#a-repos-page)
   - [Services](#services)
-  - [Shells](#shells)
+  - [Terminal](#terminal)
+  - [A new device asks](#a-new-device-asks)
   - [Tablets](#tablets)
   - [The tester token](#the-tester-token)
 - [Unlocking the terminal](#unlocking-the-terminal)
+- [Coming from 1.0](#coming-from-10)
 - [Building and updating](#building-and-updating)
   - [Over-the-air updates](#over-the-air-updates)
   - [New builds](#new-builds)
@@ -39,66 +44,68 @@ For voice messages to Claude, spoken replies and push notifications, see
 
 ## Connecting
 
-### Serve on a reachable address
+### Before you scan
 
-The simplest way is `eyeball setup`: say yes when it asks about
-[your phone](installing.md#your-phone-and-other-computers). It uses Tailscale,
-so the phone needs Tailscale too, signed in to the same account.
+The phone must be able to reach your computer. `eyeball setup` arranges that:
+say yes when it asks about
+[your phone](installing.md#your-phone-and-other-computers). It uses Tailscale, a
+private and encrypted network between your own devices. Install Tailscale on the
+phone too, sign in to the same account, and leave it on.
 
-You can also turn on **Reach from other devices** yourself, in the Settings of
-[the repo manager](manager.md#turn-it-on). Or, without the manager, start
-`serve` so that Tailscale devices reach it, which turns on the token (see
-[Remote access](remote-access.md)):
+You can also turn on **Reach from other devices** yourself, in
+[the repo manager's Settings](manager.md#turn-it-on).
+
+### Scan the QR code
+
+1. On the computer, open the repo manager, <http://127.0.0.1:7307>.
+2. Click **Connect phone**.
+3. Point the phone's camera at the code and open the link.
+4. The app asks whether to add the computer. Tap **Add**.
+
+One scan connects the whole computer. Its repos appear in the app by themselves,
+also stopped ones and those you add later. The code works once and for ten
+minutes, and the phone is
+[approved automatically](remote-access.md#who-never-needs-approval). If the code
+is too old, the app offers **Add and wait**: the phone then waits until you
+[allow it](remote-access.md#a-new-device) on the computer.
+
+You can connect up to 16 computers, each with one scan.
+
+### A single repo
+
+You can also connect one repo without its computer, for example when you don't
+use the repo manager, or as a [tester](#the-tester-token). Start it so that the
+phone can reach it:
 
 ```bash
 eyeball serve --host tailscale
 ```
 
-The app connects to each repo, not to the manager.
+Then click **Connect phone** in the repo's dashboard and scan that code. To type
+it in instead, tap **+** in the app, then **Connect to a single repo**, and
+enter:
 
-### Scan the QR code
+- **Address**: the computer's address
+- **Port**: 7317, unless `serve`
+  [printed another one](serving.md#when-a-port-is-busy)
+- **Token**: the owner token, from `~/.config/eyeball/remote_token` on the
+  computer
 
-The dashboard's **Connect phone** button shows a QR code. Open it with the
-phone camera, and the app asks you to confirm before adding the server. The
-phone is [approved automatically](remote-access.md#who-never-needs-approval).
-The button needs a non-loopback `--host`; otherwise it says so.
+A repo you type in waits until you
+[allow the phone](remote-access.md#a-new-device). Such a repo is listed under
+**Connected on their own**. The app can't start or stop it, because the repo
+manager does that.
 
-### One code for every repo on the host
-
-From version 1.1.0 of the app, one scan of **Connect phone** on
-[the repo manager's page](manager.md#connect-a-phone) connects the whole
-computer. With an older app or without the manager, add every running server in
-one scan: on the dev box, tick **All repos on this host** in a dashboard's Connect phone, or
-run `eyeball pair-all`. A repo you add later needs a new scan. The link looks
-like this:
-
-```
-eyeball://connect?host=<host>&all=<base64url JSON>
-```
-
-The JSON is a list of `{repo, port, secure, token, pair}`, one per repo, for
-example `repo_a` on 7317 and `repo_b` on 7318. The app asks once for
-all of them, adds a server for each, and then shows a summary of what was
-added and what was skipped. Each `pair` code is one-time and lasts ten
-minutes. Repos that can't be paired (listening on this machine only, device
-approval off, not answering) are listed as skipped instead. See
-[Remote access](remote-access.md#pairing-every-repo-on-this-host) for the
-catch with tunnels.
-
-### Enter it by hand
-
-In the app, tap **+ Add server** on Home and enter the dev box's address, the port (7317 unless
-`serve` [moved to another one](serving.md#when-a-port-is-busy)), and the
-owner token from `~/.config/eyeball/remote_token` on the dev box. The same
-token is good for every repo there. A server added this way waits until you
-[allow the phone](remote-access.md#a-new-device), for each repo you add.
+To add every running repo of a computer without the repo manager, use
+[`eyeball pair-all`](remote-access.md#pairing-every-repo-on-this-host).
 
 ### After rotating the token
 
-[Rotating the owner token](remote-access.md#rotating-the-token) disconnects
-the app from every repo on that machine. Scan the code from Connect phone
-again. Upgrading Eyeball on the dev box does not: the app keeps the token it
-has until you rotate.
+[Rotating the owner token](remote-access.md#rotating-the-token) disconnects your
+phones. The app then says **Scan its code again** at each computer: scan
+**Connect phone** once more. For a repo connected on its own, open it and tap
+**Enter its new token**. Updating Eyeball on the computer doesn't disconnect
+anything.
 
 ### Addresses and encryption
 
@@ -106,158 +113,177 @@ By default the app talks plain HTTP. Over Tailscale that is fine, because
 Tailscale encrypts everything. On another network the token travels
 unencrypted, so use one you trust.
 
-Any address works on iOS: an IP, a `.local` name, or a tailnet name such as
-`my-box.example.ts.net`. Builds before 2026-10-13 accepted only an IP or a
-`.local` name on the LAN.
-
-### https servers
-
-For a server in [TLS mode](tls.md), type `https://<name>` in Host, for
-example `https://my-box.example.ts.net`. With no scheme, the app tries
-https first.
-
-The app needs its update before TLS is switched on: a build without it
-can't connect to an https server. After switching TLS on, re-enter the host
-as `https://<name>`, because a saved connection keeps dialing http.
+If your computer uses [https](tls.md), the code holds the right address. When
+you type a repo in, enter the `https://` name, for example
+`https://my-box.example.ts.net`. If you turn https on later, the app notices it by
+itself. If you turn it off, remove the computer in the app, then scan its code
+again.
 
 ## Using the app
 
-### Home
+The app has two tabs, **For you** and **Repos**. **+** at the top connects
+another computer or repo.
 
-Home is the first screen: one card per server you have added, with the
-repo's name and a status line such as `online · 2 pending · 1 to catch up ·
-Claude`. The other states are `offline` (the server is stopped), `token
-rejected`, `waiting for approval` and `not allowed`. A card is polled in the
-background while the app is open, so one you aren't looking at still
-updates. Tap a card to open the server. Long-press it to remove it. **+ Add
-server** opens Connect.
+### For you
 
-The **Catch up** row above the cards opens what you missed across every
-server; see [The catch-up screen](phone-and-claude.md#the-catch-up-screen).
+What waits for you, from all repos together:
 
-### The server screen
+- **Claude's questions** come first, each on a card you can
+  [answer](phone-and-claude.md#permission-questions)
+- **To check**: one line for each repo with [checks](tiers-roles-duties.md) to
+  do
+- **New**: replies from Claude, files it sent you, and messages in the room
+- **Going on**: the repos where Claude is working now
+- **Your computers**: a device that asks to be let in, and a computer or repo
+  that doesn't answer or needs a new scan
 
-A server opens full screen with tabs along the bottom. Which tabs you get
-depends on the token:
+Tap a line to go there. If there is nothing, it says so.
 
-| Token | Tabs |
-|-------|------|
-| Owner | Queue, Room, Devices, Files, Services, Shells |
-| Tester or probe | Queue, Room |
+### Repos
 
-Room and Devices carry a badge for unread messages and phones waiting for
-approval. A tab a token may not have is hidden, and opening it by a link goes
-to Queue instead.
+Every repo, grouped by its computer, with its state in words: running, stopped,
+or why it can't be reached. A repo that listens only on the computer itself is
+listed too, and says so. **...** beside the computer's name opens its page, with
+its address and **Remove from this phone**.
 
-The queue is grouped the same way as on the dashboard; see
-[The grouped queue](tiers-roles-duties.md#the-grouped-queue). The
-[Files](files.md#on-the-phone) tab shows the repo's file tree.
+### Start, stop and restart
+
+A repo of a connected computer has **Start**, or **Restart** and **Stop**, on its
+page. They need the [terminal password](#unlocking-the-terminal). Before it stops
+or restarts a repo, the app says what ends: open terminals, and Claude if it runs
+in them. If a repo could not start, its page shows the end of its log.
+
+A repo that was started outside the repo manager, such as with `eyeball serve`,
+can only be stopped where it was started.
+
+### A repo's page
+
+| Row | What is there |
+|---|---|
+| **Claude** | The [chat with Claude](phone-and-claude.md#the-chat), to read, write, speak and answer |
+| **Checks** | What waits for your eyes. Open one, read what to check, and pass or fail it. A fail needs a note, as in the dashboard. [The groups](tiers-roles-duties.md#the-grouped-queue) are the same too. |
+| **Room** | Messages with your [testers](sharing.md#the-room) |
+| **Terminal** | [Below](#terminal) |
+| **Files** | The repo's [files](files.md#on-the-phone) |
+| **Services** | [Below](#services) |
 
 ### Services
 
-The Services tab lists the services the repo declares in
-`.eyeball/services.json`, each with its state and port. **Start** and
-**Stop** ask for the [terminal unlock](#unlocking-the-terminal) on a server
-with a terminal password. Tap a row to read its log, which refreshes while
-it is open.
+The services the repo declares in [`.eyeball/services.json`](services.md), each
+with its state and port. **Start** and **Stop** need the
+[terminal password](#unlocking-the-terminal). Tap a row to read its log, which
+refreshes while it is open.
 
-### Shells
+### Terminal
 
-The Shells tab is a terminal on the dev box, a real shell session as in the
-dashboard's [terminal](terminal.md), and it needs `eyeball serve --terminal`,
-or **Terminal** turned on in the repo manager's Settings. It sits behind the
-[terminal unlock](#unlocking-the-terminal).
+A real terminal on your computer, the same one as in the
+[dashboard](terminal.md). It needs **Terminal** turned on in the repo manager's
+Settings, or `eyeball serve --terminal`, and it is behind the
+[terminal password](#unlocking-the-terminal).
 
-- **Carousel.** One shell fills the screen. **Prev** and **Next** move
-  between shells (on the last one, **+** opens a new one) and **×** closes the one in front
-  (the app asks first, because whatever runs in it ends).
-- **Key bar.** Above the on-screen keyboard, one row: **Esc**, **Tab**,
-  **Ctrl**, then the four arrows. Ctrl is one-shot: tap it, then the next
-  key typed is sent as Ctrl plus that key, so Ctrl then `c` interrupts.
-- **Hardware keyboards.** A keyboard attached to the phone or tablet types
-  into the shell directly, Esc included, on iOS and on Android.
-- **Offline terminal.** The terminal page ships inside the app, so nothing
-  loads from the internet.
-- **Claude button.** A round button on the right edge talks to Claude in
-  that shell, with the [voice messages](phone-and-claude.md#talking-to-claude)
-  described elsewhere:
-  - at an idle prompt it starts Claude: a tap types `claude --continue` and
-    Enter;
-  - with Claude in front it is a red microphone;
-  - otherwise it is greyed, and tapping it says why: the shell has ended,
-    Claude is suspended (type `fg`), a command Claude handed over is
-    running, or another program is running.
-- **Locking.** Going to the background locks the terminal. The shell shows
-  *Locked*, and a tap asks for the unlock again. The shell is still there
-  when you are back.
+- **Several terminals.** One fills the screen. **Prev** and **Next** move
+  between them. On the last one, **+** opens a new one. **×** closes the one in
+  front; the app asks first, because what runs in it ends.
+- **Keys.** The row above the keyboard has **Esc**, **Tab**, **Ctrl** and the
+  arrows. Tap Ctrl, then a letter: Ctrl then `c` interrupts.
+- **A real keyboard** attached to the phone or tablet types into the terminal
+  directly.
+- **The round button** at the right edge is for Claude. At a waiting prompt it
+  starts Claude: it clears the line you had begun, and runs `claude --continue`,
+  which goes on with your last conversation. With Claude in front it is a
+  microphone, to [speak to Claude](phone-and-claude.md#speaking). When it is
+  grey, tap it to read why.
+- **Locking.** When the app goes to the background, the terminal shows *Locked*.
+  Whatever runs in it goes on. Unlock and you are back.
+
+### A new device asks
+
+When another phone or browser asks to be let in, the app shows which one.
+**Open in the browser** opens the page where you allow or deny it. Forgetting a
+device and changing a token are done there too, not in the app.
 
 ### Tablets
 
-On a tablet (window 768pt or wider), the queue and the check sit side by
-side, and giving a verdict moves on to the next check. Shells and Services
-fill the width, and the shell's text is a little larger. Tablets rotate
-freely and phones stay in portrait. In landscape the key bar is still one
-row and the Claude button stays on the right edge.
-
-Tablet support needs a new EAS build (`supportsTablet`,
-`expo-screen-orientation`). An over-the-air update can't deliver it.
+On a tablet the list of **For you** or **Repos** stays on the left, and what you
+open stands beside it. If there is room, as on most tablets held sideways, the
+checks and the open check stand side by side as well. Tablets turn freely;
+phones stay upright.
 
 ### The tester token
 
-The [tester token](sharing.md#the-tester-token) works in the app too, with
-a *tester* pill in the header.
+The app also works with a [tester or probe token](sharing.md#the-tester-token),
+as a [single repo](#a-single-repo). Such a repo has **Checks** and **Room** only.
 
 ## Unlocking the terminal
 
-Voice messages, Shells and the Start and Stop buttons of Services all reach
-a terminal session, so on a server with a
-[terminal password](terminal.md#setting-the-password) the app asks for it
-before any of them. The password is asked once per host, after a
-pair-all scan too, and when a server needs it.
+The [terminal password](terminal.md#setting-the-password) is a second lock, for
+everything that can run something on your computer: the terminal, writing and
+speaking to Claude, answering its questions, and starting and stopping repos and
+services. The app asks for it when it is needed.
 
-- The phone asks for a fingerprint, face or the phone's passcode first.
-  The password field works only after that succeeds.
-- A phone with no screen lock cannot unlock. The app asks you to set one.
-- **Remember on this phone** keeps the password in the phone's secure
-  store, readable only after a biometric check. Unticking it deletes it.
-  If the host's password has changed, the app drops the saved one and
-  shows the field.
-- One unlock covers every server on the same host.
-- The app locks when it goes to the background.
-- A shell that was open stays open; unlocking reattaches it.
+- First the phone asks for your fingerprint, your face or the phone's passcode,
+  then for the password. A phone without a screen lock can't unlock: set one in
+  the phone's settings.
+- Enter it once, and the computer with all its running repos is unlocked.
+- **Remember on this phone** keeps the password in the phone's secure store, so
+  that next time your fingerprint or face is enough. Untick it to delete it.
+- The app locks when it goes to the background, and after ten minutes without
+  use. See [How long an unlock lasts](terminal.md#how-long-an-unlock-lasts).
+- Five wrong passwords [lock the phone out](terminal.md#wrong-passwords).
 
-This needs a new EAS build, because it adds a native module
-(`expo-local-authentication`). An over-the-air update can't deliver it.
+If the computer has no terminal password yet, set one there with
+`eyeball terminal-password`.
+
+## Coming from 1.0
+
+Version 1.1.0 is a new app to install, not an update that arrives by itself.
+Install it over the old one: your connected repos stay.
+
+1. [Update Eyeball](installing.md#upgrade) on the computer first, with the steps
+   listed there for Claude.
+2. Install the new app.
+3. [Scan the code](#scan-the-qr-code) of the repo manager once. The repos you had
+   move under their computer.
+
+Version 1.0.0 of the app keeps working with the new Eyeball, as before: checks,
+room, files, services, terminal, voice messages, spoken replies and buzzes. What
+it doesn't get: one scan for the whole computer, repos that appear by themselves,
+starting and stopping repos, the chat, and answering Claude's questions. It can't
+read the code on the repo manager's page: use **Connect phone** in a repo's
+dashboard instead.
+
+The new app also works with an Eyeball that is not updated yet, repo by repo,
+without the chat and the questions.
 
 ## Building and updating
 
+This part is for people who build the app themselves, from `mobile/`.
+
 ### Over-the-air updates
 
-JavaScript-only changes ship over the air. From `mobile/`:
+An update over the air replaces the app's JavaScript without a new install:
 
 ```bash
 eas update --channel preview
 ```
 
-That needs a build that includes `expo-updates`. Builds made before it need
-one more `eas build` first.
+It reaches only builds with the same `version` in `mobile/app.json`
+(`runtimeVersion` follows it). So an update published from 1.1.0 is never
+offered to an installed 1.0.0: those phones need the new build.
 
 ### New builds
 
-Native changes need a new build, and 1.0.0 is one: install it fresh rather
-than updating over an older version. Builds go through EAS with internal
-distribution: an ad-hoc build for registered iPhones and an APK for
-Android.
+Raising the version, a new native module and a change of the texts in
+`mobile/app.json` need a new build:
 
 ```bash
 npx eas-cli@latest build --profile preview
 ```
 
-Features that need a native build: the 1.0 shells (`react-native-webview`),
-tablet support, spoken replies
-(`expo-speech`, `expo-clipboard`), push notifications
-(`expo-notifications`) and the terminal unlock
-(`expo-local-authentication`). See [Phone and Claude](phone-and-claude.md).
+That makes an APK for Android, and an iPhone build that installs only on the
+iPhones you registered with Expo. For buzzes, add push credentials once
+(`eas credentials`: an APNs key for iOS, an FCM V1 key for Android) before you
+build.
 
 ### Development
 
