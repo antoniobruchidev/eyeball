@@ -14,7 +14,7 @@
 # installs the commit that is checked out here, with the command that people use. That needs no public release:
 # the script builds them from a scratch copy and the machine serves them to itself, under the addresses of
 # GitHub and antoniobruchi.dev, which only that machine sees like that. They are this commit as 0.2.0, the same as
-# 0.2.1, and as 0.2.2 one whose repo manager does not start. There is also the folder of the tag v0.1.0, from
+# 0.2.1, and as 0.2.2 and 0.2.3 one whose repo manager does not start. There is also the folder of the tag v0.1.0, from
 # which Eyeball was installed before it had releases. All the rest comes from the internet: uv, Python, the
 # libraries, system packages.
 #
@@ -32,7 +32,7 @@ set -euo pipefail
 unset CDPATH
 
 STORE="${VM_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/eyeball-vm}"
-VERSION=0.2.0 NEWER=0.2.1 BROKEN=0.2.2 OLD=0.1.0 # as in the driver
+VERSION=0.2.0 NEWER=0.2.1 BROKEN=0.2.2 BROKEN_TOO=0.2.3 OLD=0.1.0 # as in the driver
 MEMORY_MB=4096 PROCESSORS=4 DISK=20G
 NEEDED_MEMORY_MB=6000 NEEDED_DISK_GB=15 # free here, before a machine starts
 # What the machine serves to itself, see vm_test_server.py. The last two are where uv downloads from.
@@ -94,7 +94,7 @@ break_manager() {
   sed -i "s/^    \"\"\"\`eyeball manager\`: serve until told to stop.\"\"\"\$/&\n    raise RuntimeError(\"scratch: this manager does not start\")/" "$file"
 }
 
-# Sets RELEASE to a folder with what GitHub and the site would serve for the three versions.
+# Sets RELEASE to a folder with what GitHub and the site would serve for the four versions.
 make_releases() {
   local commit work served version what
   commit="$(git -C "$REPO" rev-parse HEAD)"
@@ -113,7 +113,7 @@ make_releases() {
   git clone -q --no-hardlinks "$REPO" "$work/repo"
   git -C "$work/repo" checkout -q --detach "$commit"
   served="$RELEASE/served"
-  for version in "$VERSION" "$NEWER" "$BROKEN"; do
+  for version in "$VERSION" "$NEWER" "$BROKEN" "$BROKEN_TOO"; do
     if [ "$version" = "$BROKEN" ]; then break_manager "$work/repo"; fi
     git -C "$work/repo" tag -l "v$version" | xargs -r git -C "$work/repo" tag -d >/dev/null
     commit_version "$work/repo" "$version"

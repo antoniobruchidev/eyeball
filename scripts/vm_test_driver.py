@@ -34,7 +34,7 @@ QUESTION = re.compile(r"(\? \[[^\]\n]*\]|\?|:) ?$")
 SETTLE_S = 3.0  # a line that only may be a question is one when nothing follows it for this long
 CTRL_C = b"\x03"
 
-OLD, VERSION, NEWER, BROKEN = "0.1.0", "0.2.0", "0.2.1", "0.2.2"  # as scripts/vm-test.sh makes them
+OLD, VERSION, NEWER, BROKEN, BROKEN_TOO = "0.1.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3"  # as scripts/vm-test.sh makes them
 COMMAND = "curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash"
 HOME = "/home/tester"
 PROJECT = f"{HOME}/my-app"
@@ -42,6 +42,7 @@ CONFIG = f"{HOME}/.config/eyeball"
 UNITS = f"{HOME}/.config/systemd/user"
 TOOL = f"{HOME}/.local/share/uv/tools/eyeball"
 MANAGER = 7307
+SHOP = 7401  # the port of a second project, where there is one
 MANAGER_UNIT = "eyeball-manager.service"
 TRACEBACK = "Traceback (most recent"
 OTHER_ADDRESS = "10.0.2.15"  # the machine's own on QEMU's network
@@ -694,6 +695,12 @@ def upgrade(m: Machine) -> None:
     m.fact("the way back", "\n".join(back))
     m.check("it gives one command that brings the version before back", len(back) == 1 and f"v{NEWER}/" in back[0], str(back))
     m.check("it names no service to stop, as that version has a manager", "systemctl" not in done.text)
+    m.publish(BROKEN_TOO)
+    done = m.terminal("3-broken-again", COMMAND, [Answer(UPGRADE, "y"), Answer(RESTART, "y")])
+    again = printed_commands(done.text, "To go back to the version you had before, run:")
+    m.fact("the way back after a second upgrade that failed", "\n".join(again))
+    m.check("a second upgrade that fails still names the last version that worked", done.code not in (0, 130)
+            and versions_now(m) == BROKEN_TOO and bool(back) and again == back, f"{versions_now(m)}: {again}")
     if len(back) != 1:
         return
     m.need("the printed command ends well", m.terminal("4-back", back[0], []))
@@ -808,19 +815,39 @@ def tailscale_only(m: Machine) -> None:
 
     def other_computer(_: object) -> None:
         """Opens the link that is shown, as a browser elsewhere would, and asks to come in."""
-        shown = (m.run / f"{m.scenario}-1-phone.terminal.txt").read_text(errors="replace")
+        shown = (m.run / f"{m.scenario}-2-phone.terminal.txt").read_text(errors="replace")
         link = re.findall(r"http://\S+/login\?token=[^\s\x1b]+", shown)[-1]
         m.fact("the browser elsewhere", m.root(
             f"curl -sS -L -m 10 -c /root/jar -b /root/jar -A 'Mozilla/5.0 (X11; Linux) Firefox/150.0' -o /dev/null "
             f"-w '%{{http_code}} %{{url_effective}}' {shlex.quote(link)}", check=False).partition("token=")[0])
 
-    done = m.terminal("1-phone", "eyeball setup", [
+    # Two other programs have the port of the manager and that of the project on that address, and answer there.
+    for port in (MANAGER, row["port"]):
+        m.root(f"systemd-run -q --unit other-{port} python3 -m http.server --bind 100.64.0.7 --directory /srv {port}; sleep 2")
+        m.check(f"another program has port {port} there", reaches(m, "100.64.0.7", port).startswith("200"))
+    open_line, silent = "Eyeball is open to your other devices", "does not answer on this computer's Tailscale address"
+    done = m.terminal("1-blocked", "eyeball setup", [
         Answer(CLAUDE, ""), Answer(PHONE, "y"), Answer(r"New terminal password: ?$", TERMINAL_PASSWORD, secret=True),
         Answer(r"Repeat it: ?$", TERMINAL_PASSWORD, secret=True), Answer(r"Turn on the terminal in your projects\?" + YES_NO, "y"),
-        Answer(VOICE, ""), Answer(RESTART, "y"), Answer(r"Let it in\?" + YES_NO, "y")],
+        Answer(VOICE, ""), Answer(RESTART, "y")])
+    m.need("the phone step ends well where another program has the port", done)
+    m.check("it does not say that Eyeball is open to other devices", open_line not in done.text)
+    m.check("it says that Eyeball does not answer there, and names the log", f"Eyeball {silent}" in done.text
+            and "journalctl --user -u eyeball-manager.service" in done.text)
+    m.check("it gives no link that would not open", "login?token=" not in done.text)
+    m.root(f"systemctl stop other-{MANAGER}")
+    done = m.terminal("2-phone", "eyeball setup", [
+        Answer(CLAUDE, ""), Answer(VOICE, ""), Answer(r"Let it in\?" + YES_NO, "y")],
         Stop(r"login\?token=", other_computer, 2))
-    m.need("the phone step ends well", done)
+    m.need("the next run ends well", done)
+    m.check("once the port is free it says that Eyeball is open", done.text.count(open_line) == 2)
+    m.check("the project that still does not answer is named, with its log", f"my-app {silent}" in done.text
+            and "journalctl --user -u eyeball-repo@my-app.service" in done.text)
     m.check("the device that asked was let in", "It was let in." in done.text)
+    m.root(f"systemctl stop other-{row['port']}")
+    done = m.terminal("3-free", "eyeball setup", [Answer(CLAUDE, ""), Answer(VOICE, "")])
+    m.need("a run with both ports free ends well", done)
+    m.check("nothing is said to be silent any more", open_line in done.text and silent not in done.text)
     look_for_secrets(m, "after the phone step")
 
     def look(when: str, address: str | None) -> None:
@@ -919,10 +946,45 @@ def folder(m: Machine) -> None:
     m.check("no service of the newer version runs or is tried again", not re.search(r"eyeball-(manager|repo@\S+)\S* +\S+ +(active|activating)", units),
             units.replace("\n", " | "))
 
+    by_hand = f"cd {HOME}/shop && {{ setsid {HOME}/.local/bin/eyeball serve >{HOME}/shop.log 2>&1 </dev/null & }}; sleep 5"
+    m.tester(f"mkdir {HOME}/shop && cd {HOME}/shop && {HOME}/.local/bin/eyeball init >/dev/null")
+    m.tester(f"""{TOOL}/bin/python - <<'PY'
+import json
+from pathlib import Path
+file = Path("{HOME}/shop/.eyeball/config.json")
+file.write_text(json.dumps({{**json.loads(file.read_text()), "port": {SHOP}, "preview_port": {SHOP + 1}}}))
+PY""")
+    m.tester(by_hand)
+
+    def own_ones() -> dict:
+        """By port: the process that serves it, when that started, and the version it has on record."""
+        found = {}
+        for one in (port, SHOP):
+            entry = json.loads(m.root(f"cat {CONFIG}/servers/{one}.json"))
+            started = m.root(f"ps -o lstart= -p {entry['pid']}")
+            found[one] = entry["pid"], started, entry.get("version", "")
+            m.check(f"port {one} answers", reaches(m, "127.0.0.1", one).startswith("200"))
+        m.fact("what the person runs", str(found))
+        return found
+
+    before = own_ones()
     m.publish(VERSION)
     done = m.terminal("9-works", COMMAND, [Answer(REPLACE, "y"), Answer(CLAUDE, "")])
     m.need("the upgrade from the folder to a release ends well", done)
     m.check("it names the service of the person's own", "1 Eyeball service of your own" in done.text)
+    left = m.fact("what was left out", done.text.partition("What was left out:")[2])
+    restart = "systemctl --user restart eyeball@my-app.service"
+    m.check("it gives the command that restarts that service", left.count(restart) == 1)
+    m.check("it names the server that was started by hand, and says to restart it there", len(re.findall(
+        rf"Eyeball for shop on port {SHOP}[^\n]*restart it where you started it", left)) == 1)
+    m.check("each of the two is named once", left.count("Updating ") == 2, str(left.count("Updating ")))
+    m.check("it says to run eyeball init again, and that a restart closes terminals", "run eyeball init" in left
+            and "closes the terminals" in left)
+    m.check("neither was restarted", own_ones() == before)
+    m.need("the command for the service ends well", m.terminal("9-restart", restart, []))
+    m.tester(f"kill {before[SHOP][0]}; sleep 3; {by_hand}")
+    after = own_ones()
+    m.check("restarted, both run the new version", [after[one][2] for one in (port, SHOP)] == [VERSION, VERSION], str(after))
     ready(m, "after the upgrade from the folder", project=False)
     done = m.terminal("10-uninstall", "eyeball uninstall", [])
     m.check("uninstall refuses while a service of the person's own needs Eyeball", done.code == 1 and not done.asked

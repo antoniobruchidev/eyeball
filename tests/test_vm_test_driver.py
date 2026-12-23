@@ -110,7 +110,8 @@ def test_the_questions_are_those_that_eyeball_asks(pattern, file, text):
 
 
 def test_the_versions_are_those_that_vm_test_makes():
-    assert (f"VERSION={driver.VERSION} NEWER={driver.NEWER} BROKEN={driver.BROKEN} OLD={driver.OLD} "
+    assert (f"VERSION={driver.VERSION} NEWER={driver.NEWER} BROKEN={driver.BROKEN} "
+            f"BROKEN_TOO={driver.BROKEN_TOO} OLD={driver.OLD} "
             in (SCRIPTS / "vm-test.sh").read_text())
 
 
