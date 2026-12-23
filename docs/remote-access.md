@@ -274,9 +274,9 @@ one entry with the number of repos, and Forget removes them all.
 ## Pairing every repo on this host
 
 Each repo runs its own server on its own port, and the phone app connects to
-each of them. One code can pair them all: use **Connect phone** on
-[the repo manager's page](manager.md#connect-a-phone), or run this on the
-machine:
+each of them. From version 1.1.0 of the app, **Connect phone** on
+[the repo manager's page](manager.md#connect-a-phone) pairs the whole computer.
+For an older app, or without the manager, run this on the machine:
 
 ```bash
 eyeball pair-all                  # every eyeball server running on this host
@@ -286,8 +286,7 @@ eyeball pair-all --host my-box    # name the host the phone should dial
 It prints the repos it included, the ones it skipped and why, and the
 link. There is no terminal QR; the dashboard's **Connect phone** shows one
 when you tick **All repos on this host**. That box appears only on this
-machine, and it lists skipped repos too. The manager's page shows the code on
-other devices as well, after the terminal password. When too many repos would
+machine, and it lists skipped repos too. When too many repos would
 overflow a QR, it says "Too many repos for one code" and you use the CLI
 link instead.
 

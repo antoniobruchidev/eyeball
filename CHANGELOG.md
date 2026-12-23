@@ -9,6 +9,13 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Changed
+
+- **Connect phone** on the repo manager's page now shows one code for the whole
+  computer, also before you have added a repo. It needs version 1.1.0 of the
+  phone app; for an older one, use Connect phone in a repo's dashboard or
+  `eyeball pair-all`.
+
 ### Fixed
 
 - A voice message no longer answers "Yes" to a permission question Claude has

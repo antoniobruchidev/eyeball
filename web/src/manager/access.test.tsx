@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import qrcode from 'qrcode-generator'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Device, DeviceList } from '../types'
 import { ManagerApp } from './ManagerApp'
@@ -12,11 +13,8 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); setHidden(false) })
 
 const TOKEN = 'owner-t0ken'
 const LINK = `http://my-box:7307/login?token=${TOKEN}`
-const ALL = {
-  host: 'my-box',
-  servers: [{ repo: 'my-app', port: 7317, secure: false, token: TOKEN, pair: 'pair-c0de' }],
-  skipped: [{ repo: 'website', port: 7327, reason: 'listens on this machine only' }],
-}
+const PHONE_LINK = `eyeball://connect?host=my-box&manager=${btoa(TOKEN)}`
+const PHONE = { link: PHONE_LINK, host: 'my-box', app: '1.1.0' }
 
 const aDevice = (over: Partial<Device> = {}): Device => ({
   id: 'd1', name: 'Pixel 9', kind: 'owner', state: 'allowed', user_agent: '',
@@ -237,7 +235,7 @@ describe('devices', () => {
   it('Rotate warns, takes no hurried click, and shows no token afterwards', async () => {
     const calls = await open({
       'POST /api/tokens/owner/rotate': () => answer(200, { kind: 'owner', token: TOKEN }),
-      'GET /api/phone-link/all': () => answer(200, ALL),
+      'GET /api/phone-link': () => answer(200, PHONE),
     })
     await press('Devices')
     await press('Rotate owner token')
@@ -257,49 +255,55 @@ describe('devices', () => {
 })
 
 describe('Connect phone', () => {
-  it('shows one code for every repo and names the skipped ones, until it is closed', async () => {
-    await open({ 'GET /api/phone-link/all': () => answer(200, ALL) })
+  const qrFor = (text: string) => {
+    const qr = qrcode(0, 'M')
+    qr.addData(text)
+    qr.make()
+    const holder = document.createElement('div')
+    holder.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+    return holder.querySelector('path')!.getAttribute('d')
+  }
+  const shownQr = () => screen.getByLabelText('QR code').querySelector('path')!.getAttribute('d')
+
+  it('shows the code of the computer and the app it needs, until it is closed', async () => {
+    await open({ 'GET /api/phone-link': () => answer(200, PHONE) })
     await press('Connect phone')
-    expect(screen.getByLabelText('QR code').querySelector('svg')).toBeTruthy()
-    expect(dialog('Connect phone').textContent).toContain('website: listens on this machine only')
+    expect(shownQr()).toBe(qrFor(PHONE_LINK))
+    const said = dialog('Connect phone').textContent
+    expect(said).toContain('Needs version 1.1.0 of the app')
+    expect(said).toContain('my-box')
     expect(document.body.innerHTML).not.toContain(TOKEN)
+    expect(document.body.innerHTML).not.toContain(btoa(TOKEN))
     await press('Close')
     expect(document.querySelector('.phone-qr')).toBeNull()
+  })
+
+  it('works before there is any repo', async () => {
+    await open({
+      'GET /api/repos': () => answer(200, { machine: aMachine({ remote: true }), repos: [] }),
+      'GET /api/phone-link': () => answer(200, PHONE),
+    })
+    await press('Connect phone')
+    expect(shownQr()).toBe(qrFor(PHONE_LINK))
   })
 
   it('an answer after closing shows nothing', async () => {
     const slow = later<Response>()
-    await open({ 'GET /api/phone-link/all': () => slow.promise })
+    await open({ 'GET /api/phone-link': () => slow.promise })
     await press('Connect phone')
     await press('Close')
-    await act(async () => slow.resolve(answer(200, ALL)))
+    await act(async () => slow.resolve(answer(200, PHONE)))
     expect(document.querySelector('.phone-qr')).toBeNull()
   })
 
-  it('with nothing to connect to, says what to change and where', async () => {
-    await open({
-      'GET /api/phone-link/all': () => answer(200, { host: null, servers: [], skipped: ALL.skipped }),
-    }, alone)
+  it('on a manager for this machine only, says what to change and asks for no code', async () => {
+    const asked = vi.fn(() => answer(409, { detail: 'x' }))
+    await open({ 'GET /api/phone-link': asked }, alone)
     await press('Connect phone')
-    const said = dialog('Connect phone').textContent
-    expect(said).toContain('answers only on this machine')
-    expect(said).toContain('website: listens on this machine only')
+    expect(dialog('Connect phone').textContent).toContain('answers only on this machine')
     expect(screen.queryByLabelText('QR code')).toBeNull()
     expect(button('Open Settings')).toBeTruthy()
-  })
-
-  it('with Tailscale not connected, says that instead of showing a code', async () => {
-    await open({
-      'GET /api/repos': () => answer(200, {
-        machine: aMachine({ remote: true, network_host: 'tailscale', tailscale: null }), repos: [aRepo()],
-      }),
-      'GET /api/phone-link/all': () => answer(200, { ...ALL, host: null }),
-    })
-    await press('Connect phone')
-    const said = dialog('Connect phone').textContent
-    expect(said).toContain('Tailscale is not connected, so a phone cannot reach this computer yet.')
-    expect(said).not.toContain('accept no common host name')
-    expect(screen.queryByLabelText('QR code')).toBeNull()
+    expect(asked).not.toHaveBeenCalled()
   })
 
   it('with a code that cannot work yet, says that beside it', async () => {
@@ -307,7 +311,7 @@ describe('Connect phone', () => {
       'GET /api/repos': () => answer(200, {
         machine: aMachine({ remote: true, network_host: 'tailscale', tailscale: null }), repos: [aRepo()],
       }),
-      'GET /api/phone-link/all': () => answer(200, ALL),
+      'GET /api/phone-link': () => answer(200, PHONE),
     })
     await press('Connect phone')
     expect(screen.getByLabelText('QR code').querySelector('svg')).toBeTruthy()
@@ -316,10 +320,14 @@ describe('Connect phone', () => {
     expect(said).toContain('Scan with')
   })
 
-  it('shows why there is no code', async () => {
-    await open({ 'GET /api/phone-link/all': () => answer(403, { detail: 'x', no_password: true }) })
+  it.each([
+    ['no address', answer(409, { detail: 'Tailscale is not connected on this computer' }), 'Tailscale is not connected'],
+    ['no password', answer(403, { detail: 'x', no_password: true }), 'eyeball terminal-password'],
+  ])('shows why there is no code: %s', async (_, refusal, says) => {
+    await open({ 'GET /api/phone-link': () => refusal })
     await press('Connect phone')
-    expect(screen.getByRole('alert').textContent).toContain('eyeball terminal-password')
+    expect(screen.getByRole('alert').textContent).toContain(says)
+    expect(screen.queryByLabelText('QR code')).toBeNull()
   })
 })
 
@@ -373,7 +381,7 @@ describe('left hidden for a while', () => {
   ])('%s is closed with what it shows, as the page locks', async (name, show) => {
     await open({
       'GET /api/login-link': () => answer(200, { url: LINK }),
-      'GET /api/phone-link/all': () => answer(200, ALL),
+      'GET /api/phone-link': () => answer(200, PHONE),
     })
     await press(name)
     await show()

@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import store
+from . import store, termlock
 from .devices import (
     ALLOWED, DENIED, PAIR_TTL_SECONDS, Decision, DeviceGate, _epoch, _hash,
 )
@@ -91,6 +91,46 @@ class _OwnerGate(DeviceGate):
     def _drop_memory(self, ids: list[str]) -> None:
         super()._drop_memory(ids)
         self._ids.difference_update(ids)
+
+    # -- one record per phone ----------------------------------------------
+
+    def replace(self, new_id: str, secrets: list[bytes]) -> int:
+        """See `MachineGate.replace`."""
+        hashes = {_hash(secret) for secret in secrets}
+        lock = termlock.TerminalLock(self._machine.dir, self._machine.id)
+        conn = store.connect(self._db)
+        try:
+            with self._lock:
+                conn.execute("BEGIN IMMEDIATE")
+                # Read inside the write: a phone forgotten meanwhile must not
+                # take its old records along.
+                if conn.execute(
+                    "SELECT 1 FROM devices WHERE id = ? AND kind = ? AND state = ?",
+                    (new_id, OWNER, ALLOWED),
+                ).fetchone() is None:
+                    raise KeyError(new_id)
+                marks = ",".join("?" * len(hashes))
+                found = conn.execute(
+                    "SELECT id FROM devices WHERE kind = ? AND id != ?"
+                    f" AND secret_hash IN ({marks})",
+                    (OWNER, new_id, *hashes),
+                )
+                ids = [r["id"] for r in found]
+                if not ids:
+                    return 0
+                for old in ids:
+                    # Before the commit: should that fail, the phone has too
+                    # few guesses left rather than too many.
+                    lock.ledger.carry(lock.key(old), lock.key(new_id))
+                    conn.execute("DELETE FROM devices WHERE id = ?", (old,))
+                self._changed(conn)
+                conn.commit()
+                self._drop_memory(ids)
+                self._version += 1
+        finally:
+            conn.close()
+        self._announce_forgotten(ids)
+        return len(ids)
 
     # -- the shared list ---------------------------------------------------
 
@@ -275,6 +315,19 @@ class MachineGate:
         removed = gate.forget_kind(kind, keep)
         self._drop_orphaned_push_tokens()
         return removed
+
+    def replace(self, new_id: str, secrets: list[bytes]) -> int:
+        """Make one phone one device: remove the owner records with these
+        secrets, for the allowed one `new_id`; how many there were. KeyError
+        if that is not an allowed owner device.
+
+        Not a Forget: it touches no record that only looks the same, and a
+        repo imported later still brings its devices as they were. Wrong
+        password tries carry over, so a new scan buys no new guesses.
+        """
+        replaced = self._owner.replace(new_id, secrets)
+        self._drop_orphaned_push_tokens()
+        return replaced
 
     def fingerprint(self) -> str:
         """Changes whenever the list or the returns change, here or in

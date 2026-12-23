@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import qrcode from 'qrcode-generator'
 import { pairAllUrl, phoneLinkUrl, type PairAllInfo } from '../lib/phoneLink'
+import { qrSvg } from '../lib/qr'
 
 export interface PhoneLinkInfo {
   hosts: string[]
@@ -17,16 +17,11 @@ interface Props {
   prompt?: ReactNode
   /** Every repo on this host; absent when the server refused (remote viewer). */
   all?: PairAllInfo | null
-  /** The repo manager waits for Tailscale; it has no link that could tell. */
-  tailscaleOff?: boolean
   onClose: () => void
 }
 
-function qrSvg(text: string): string {
-  const qr = qrcode(0, 'M')
-  qr.addData(text)
-  qr.make()
-  return qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true })
+export function QrCode({ svg }: { svg: string }) {
+  return <div className="phone-qr" aria-label="QR code" dangerouslySetInnerHTML={{ __html: svg }} />
 }
 
 /** Presentational: the header button fetches the link and owns it. */
@@ -51,30 +46,26 @@ export function ConnectPhone({ onClose, ...code }: Props) {
   )
 }
 
-/** What is in the dialog. The repo manager has no link of its own, only the
- * one to every repo. */
-export function PhoneCode({ link, error, prompt, all, tailscaleOff }: Omit<Props, 'onClose'>) {
+function PhoneCode({ link, error, prompt, all }: Omit<Props, 'onClose'>) {
   // The default is derived, not initial state: the dialog mounts before the
   // link arrives, and an edit must win over it once it has.
   const [edited, setEdited] = useState<string | null>(null)
   const [allOn, setAllOn] = useState(false)
-  const onlyAll = link === null && !!all
-  const pairAll = all && (allOn || onlyAll) ? all : null
+  const pairAll = all && allOn ? all : null
   // Pair-all defaults to the one name every sibling accepts, which the server
   // worked out; this server's first address may be one only it allows.
   const host = edited ?? (pairAll ? pairAll.host ?? '' : link?.hosts[0] ?? '')
   // No address a phone could dial: the server lists none while it waits for
   // Tailscale, unless a name for this computer is set.
-  const nowhere = !host && (link?.hosts.length === 0 || !!tailscaleOff)
+  const nowhere = !host && link?.hosts.length === 0
   const needHost = !nowhere && pairAll !== null && edited === null && pairAll.host === null
-  const nothing = onlyAll && all.servers.length === 0
   // qrcode-generator throws when the data exceeds the largest QR; a host with
   // many repos can. Catch it here so render never throws, and say why.
   let qr = ''
   let tooMany = false
-  if ((link || onlyAll) && host && !nothing) {
+  if (link && host) {
     try {
-      qr = qrSvg(pairAll ? pairAllUrl(host, pairAll.servers) : phoneLinkUrl({ ...link!, host }))
+      qr = qrSvg(pairAll ? pairAllUrl(host, pairAll.servers) : phoneLinkUrl({ ...link, host }))
     } catch {
       tooMany = true
     }
@@ -84,43 +75,27 @@ export function PhoneCode({ link, error, prompt, all, tailscaleOff }: Omit<Props
     <>
       {error && <p className="modal-error">{error}</p>}
       {prompt}
-      {!error && !link && !onlyAll && !prompt && <p className="modal-note">Loading…</p>}
-      {nothing && (
-        <p className="modal-note">
-          There is no repo a phone can connect to. The repo must be running, and other devices must be
-          able to reach it: turn on "Reach from other devices" in Settings, then restart the repo.
-        </p>
-      )}
-      {(link || onlyAll) && !nothing && (
+      {!error && !link && !prompt && <p className="modal-note">Loading…</p>}
+      {link && (
         <>
-          {(nowhere || tailscaleOff) && (
+          {nowhere && (
             <p className="modal-note">Tailscale is not connected, so a phone cannot reach this computer yet.</p>
           )}
           {qr && (
             <p className="modal-note">
-              {onlyAll && 'One code for every running repo that other devices can reach. '}
               Scan with the phone's camera. Anyone who sees this code can use your token.
             </p>
           )}
           {!host && !nowhere && !needHost && <p className="modal-note">Type a host to get a code.</p>}
-          {qr && (
-            <div
-              className="phone-qr"
-              aria-label="QR code"
-              dangerouslySetInnerHTML={{ __html: qr }}
-            />
-          )}
+          {qr && <QrCode svg={qr} />}
           {needHost && (
             <p className="modal-note">
               The repos on this host accept no common host name. Type a host every repo accepts.
-              {onlyAll && " Or add this machine's name to the allowed host names in Settings, then restart the repos."}
             </p>
           )}
           {tooMany && (
             <p className="modal-error">
-              Too many repos for one code. {onlyAll
-                ? 'Open a repo and use Connect phone there.'
-                : 'Turn off "All repos on this host".'}
+              Too many repos for one code. Turn off "All repos on this host".
             </p>
           )}
           <label className="phone-field">
@@ -132,10 +107,10 @@ export function PhoneCode({ link, error, prompt, all, tailscaleOff }: Omit<Props
               list="phone-hosts"
             />
             <datalist id="phone-hosts">
-              {link?.hosts.map(h => <option key={h} value={h}>{h}</option>)}
+              {link.hosts.map(h => <option key={h} value={h}>{h}</option>)}
             </datalist>
           </label>
-          {all && link && (
+          {all && (
             <label className="phone-field">
               <input type="checkbox" checked={allOn} onChange={event => setAllOn(event.target.checked)} />
               {' '}All repos on this host
@@ -144,12 +119,9 @@ export function PhoneCode({ link, error, prompt, all, tailscaleOff }: Omit<Props
         </>
       )}
       {pairAll && pairAll.skipped.length > 0 && (
-        <>
-          {onlyAll && <p className="modal-note">Not in the code:</p>}
-          <ul className="modal-note" aria-label="Skipped repos">
-            {pairAll.skipped.map(s => <li key={s.repo}>{s.repo}: {s.reason}</li>)}
-          </ul>
-        </>
+        <ul className="modal-note" aria-label="Skipped repos">
+          {pairAll.skipped.map(s => <li key={s.repo}>{s.repo}: {s.reason}</li>)}
+        </ul>
       )}
       {link && (
         <dl className="phone-details">

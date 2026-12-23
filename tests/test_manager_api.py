@@ -1,5 +1,6 @@
 """The repo manager's API: who may call it, and what each call does."""
 
+import base64
 import json
 import os
 import signal
@@ -9,6 +10,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -116,6 +118,7 @@ def server():
 
 GATED = [
     ("GET", "/api/folders", None),
+    ("GET", "/api/phone-link", None),
     ("GET", "/api/phone-link/all", None),
     ("GET", "/api/login-link", None),
     ("POST", "/api/repos", {"path": "nope"}),
@@ -230,6 +233,7 @@ def test_no_route_can_forget_the_gates(m):
     free = {
         ("GET", "/api/repos"), ("GET", "/api/devices"),
         ("POST", "/api/devices/{device_id}/deny"), ("DELETE", "/api/devices/{device_id}"),
+        ("POST", "/api/devices/replace"),
         ("POST", "/api/terminal/unlock"), ("POST", "/api/terminal/lock"),
     }
     seen = set()
@@ -1045,22 +1049,122 @@ def test_the_login_link(m, caplog):
     assert m.machine.token() not in caplog.text
 
 
-def test_the_login_link_never_trades_an_old_token_for_the_new_one(m, monkeypatch):
+LINKS = ["/api/login-link", "/api/phone-link"]
+
+
+@pytest.mark.parametrize("path", LINKS)
+def test_no_link_trades_an_old_token_for_the_new_one(m, monkeypatch, path):
     """A caller whose token is rotated away while it asks gets nothing."""
     monkeypatch.setattr(Keyring, "owner_token_for", lambda self, scope: None)
-    r = m.local.get("/api/login-link")
+    r = m.local.get(path)
     assert r.status_code == 403 and "sign in again" in r.json()["detail"]
 
 
+@pytest.mark.parametrize("path", LINKS)
 @pytest.mark.parametrize("remote,address,says", [
     (False, "http://127.0.0.1:7307", "Reach from other devices"),
     (True, None, "allowed host names"),
 ])
-def test_without_an_address_for_others_there_is_no_login_link(home, remote, address, says):
+def test_without_an_address_for_others_there_is_no_link(home, remote, address, says, path):
     m = Manager(home, remote=remote, address=lambda: address)
-    r = m.local.get("/api/login-link")
+    r = m.local.get(path)
     assert r.status_code == 409 and says in r.json()["detail"]
     assert r.headers["cache-control"] == "no-store"
+
+
+def _packed(link):
+    query = parse_qs(urlsplit(link).query)
+    [raw] = query["manager"]
+    return query["host"], json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+
+
+@pytest.mark.parametrize("address,host,port,secure", [
+    ("https://my-box.example.ts.net:7307", "my-box.example.ts.net", 7307, True),
+    ("http://100.64.0.7:7400", "100.64.0.7", 7400, False),
+    ("http://[fd7a::1]:7307", "fd7a::1", 7307, False),
+])
+def test_the_computers_phone_link_needs_no_repo(home, address, host, port, secure):
+    m = Manager(home, address=lambda: address)
+    assert m.book.read().repos == ()
+    r = m.local.get("/api/phone-link")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    body = r.json()
+    assert set(body) == {"link", "host", "app"}
+    assert (body["host"], body["app"]) == (host, "1.1.0")
+    hosts, manager = _packed(body["link"])
+    assert hosts == [host]
+    assert manager.pop("pair")
+    assert manager == {"port": port, "secure": secure, "token": m.machine.token()}
+
+
+def test_the_computers_phone_link_lets_in_one_phone(m, caplog):
+    caplog.set_level("DEBUG")
+    _, manager = _packed(m.local.get("/api/phone-link").json()["link"])
+    scan = {"cookie": f"eyeball_remote={manager['token']}", "x-eyeball-pair": manager["pair"]}
+    first = m.remote.get("/api/repos", headers=scan)
+    assert first.status_code == 200 and first.headers["x-eyeball-device"]
+    second = m.client(("10.0.0.10", 1)).get("/api/repos", headers=scan)
+    assert (second.status_code, second.json()) == (403, {"detail": "device_pending"})
+    assert manager["token"] not in caplog.text and manager["pair"] not in caplog.text
+
+
+def _scanned(m, address="10.0.0.20"):
+    """A phone that scanned the code: its id, its secret and its headers."""
+    token = m.machine.token()
+    r = m.client((address, 1)).get("/api/repos", headers={
+        "cookie": f"eyeball_remote={token}", "x-eyeball-pair": m.gate.mint_pairing()})
+    secret = r.headers["x-eyeball-device"]
+    return m.gate.list()[0]["id"], secret, {
+        "cookie": f"eyeball_remote={token}; eyeball_device={secret}"}
+
+
+def _replace(client, secrets, headers=None):
+    return client.post("/api/devices/replace", json={"secrets": secrets}, headers=headers or {})
+
+
+def test_a_phone_replaces_its_old_records(m, caplog):
+    caplog.set_level("DEBUG")
+    (_, one, _), (_, two, _) = _scanned(m), _scanned(m)
+    new, own, headers = _scanned(m)
+    r = _replace(m.remote, [one, two, own, "unknown"], headers)
+    assert (r.status_code, r.json()) == (200, {"replaced": 2})
+    assert m.gate.owner_ids() == {new}
+    assert _replace(m.remote, ["unknown"], headers).json() == {"replaced": 0}
+    assert not any(secret in caplog.text for secret in (one, two, own))
+
+
+def test_a_phone_locked_out_stays_locked_out_after_scanning_again(m):
+    m.lock.password.set(PASSWORD)
+    _, old, before = _scanned(m)
+    for _ in range(termlock.PER_DEVICE_LIMIT):
+        m.remote.post("/api/terminal/unlock", json={"password": "wrong"}, headers=before)
+    _, _, after = _scanned(m)
+    assert _replace(m.remote, [old], after).json() == {"replaced": 1}
+    r = m.remote.post("/api/terminal/unlock", json={"password": PASSWORD}, headers=after)
+    assert (r.status_code, r.json()["locked_out"]) == (423, True)
+
+
+def test_only_a_device_the_owner_let_in_replaces_records(m):
+    old, secret, headers = _scanned(m)
+    token = {"cookie": f"eyeball_remote={m.machine.token()}"}
+    assert _replace(m.local, [secret]).status_code == 403
+    assert _replace(m.remote, [secret]).status_code == 401
+    r = _replace(m.remote, [secret], token)
+    assert (r.status_code, r.json()) == (403, {"detail": "device_pending"})
+    bare = TestClient(m.app, base_url=f"http://{HOST}", client=("10.0.0.9", 1))
+    assert _replace(bare, [secret], headers).status_code == 403
+    assert old in m.gate.owner_ids()
+
+
+def test_a_manager_without_devices_replaces_none(home):
+    assert _replace(Manager(home, remote=False).local, ["x"]).status_code == 403
+
+
+@pytest.mark.parametrize("secrets", [["s3cret"] * 101, ["s3cret" * 100], "s3cret", ["s3cret", 1]])
+def test_a_malformed_replacement_is_refused_without_repeating_it(m, secrets):
+    _, _, headers = _scanned(m)
+    r = _replace(m.remote, secrets, headers)
+    assert r.status_code == 422 and "s3cret" not in r.text
 
 
 def _register_phone(folder, *tokens, device_id=None):

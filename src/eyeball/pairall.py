@@ -1,6 +1,8 @@
-"""One link that pairs every eyeball server on this host.
+"""The links that pair a phone with this whole computer.
 
-The host asks each running sibling (found through `hostservers`) for its
+`computer_link` leads to the repo manager, which tells the app its repos.
+`link` is for a computer without one, and names every running server: the
+host asks each running sibling (found through `hostservers`) for its
 phone link over loopback, where it is the owner, and packs the answers
 into a single `eyeball://connect` URL the phone scans once. Only the host
 produces this: it holds every server's owner token.
@@ -103,6 +105,17 @@ def collect(
 
 def link(result: dict) -> str:
     """The eyeball://connect URL carrying every included server."""
-    packed = json.dumps(result["servers"], separators=(",", ":")).encode()
+    return _connect(result["host"], "all", result["servers"])
+
+
+def computer_link(host: str, port: int, secure: bool, token: str, pair: str) -> str:
+    """The eyeball://connect URL for the repo manager at `host`. It names no
+    repo, so it works before there is one."""
+    manager = {"port": port, "secure": secure, "token": token, "pair": pair}
+    return _connect(host, "manager", manager)
+
+
+def _connect(host: str, name: str, value: list | dict) -> str:
+    packed = json.dumps(value, separators=(",", ":")).encode()
     encoded = base64.urlsafe_b64encode(packed).decode().rstrip("=")
-    return f"eyeball://connect?host={quote(result['host'], safe='')}&all={encoded}"
+    return f"eyeball://connect?host={quote(host, safe='')}&{name}={encoded}"

@@ -1,7 +1,6 @@
 import { AccessError, refusalOf } from '../lib/access'
 import { DASHBOARD_HEADERS, gatedJson } from '../lib/api'
 import { unlockHeaders, UnlockError } from '../lib/terminalLock'
-import type { PairAllInfo } from '../lib/phoneLink'
 import type { DeviceList } from '../types'
 import type {
   Added, Adoption, AdoptRequest, Folders, MachineChanges, MachineSettings, Repo, RepoChanges, RepoList,
@@ -101,8 +100,10 @@ export async function fetchDevices(signal?: AbortSignal) {
   return gatedJson<DeviceList>(Promise.resolve(response))
 }
 
-/** What pairs a phone with every repo. Holds tokens: not to be kept. */
-export const fetchPhoneLinks = () => gatedJson<PairAllInfo>(send('/api/phone-link/all'))
+/** What pairs a phone with this computer, and the app version that knows it.
+ * Holds the owner token: not to be kept. */
+export const fetchPhoneLink = () =>
+  gatedJson<{ link: string; host: string; app: string }>(send('/api/phone-link'))
 
 /** This manager's address with the owner token in it: not to be kept. */
 export const fetchLoginLink = () => gatedJson<{ url: string }>(send('/api/login-link'))

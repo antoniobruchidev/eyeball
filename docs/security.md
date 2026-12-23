@@ -106,9 +106,10 @@ lose a device, [Forget it](remote-access.md#approving-devices).
 [`eyeball pair-all`](remote-access.md#pairing-every-repo-on-this-host) and
 **Connect phone** with all repos produce one link that carries the owner token
 and a fresh pair code for each repo. A repo's dashboard gives it out on this
-machine only. The manager's page also gives it to an approved device of yours
-that has entered the terminal password. That device could let another one in
-anyway.
+machine only. **Connect phone** on the manager's page gives a link with the
+token and one pair code for the whole computer, also to an approved device of
+yours that has entered the terminal password. That device could let another one
+in anyway.
 
 The same limit applies as above: a tunnel that forwards to `127.0.0.1`
 counts as this machine, and anyone coming through one can produce the link.

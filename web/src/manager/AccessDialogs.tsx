@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { PhoneCode } from '../components/ConnectPhone'
+import { QrCode } from '../components/ConnectPhone'
 import { DevicesPanel } from '../components/DevicesPanel'
 import { errorCopy } from '../components/UnlockPrompt'
+import { qrSvg } from '../lib/qr'
 import * as api from './api'
 import { Dialog } from './Dialog'
 import type { DeviceList } from '../types'
@@ -52,16 +53,33 @@ export function DevicesDialog({ alone, devices, problem, onChanged, onConnectPho
   )
 }
 
-/** The code is in this component only, so closing it forgets the tokens. */
 export function PhoneDialog({ alone, tailscaleOff, onClose, ...closed }: Props & { tailscaleOff: boolean }) {
-  const { value, waiting } = useLoaded(api.fetchPhoneLinks)
   return (
     <Dialog title="Connect phone" onClose={onClose}>
-      {alone && (
-        <ThisMachineOnly {...closed} so="a phone can connect only to repos with an address of their own" />
-      )}
-      {value === null ? waiting : <PhoneCode link={null} error={null} all={value} tailscaleOff={tailscaleOff} />}
+      {alone ? (
+        <ThisMachineOnly {...closed}
+          so="a phone can connect only to a repo with an address of its own, from that repo's dashboard" />
+      ) : <PhoneCode tailscaleOff={tailscaleOff} />}
     </Dialog>
+  )
+}
+
+/** The link is in this component only, so closing the dialog forgets the token. */
+function PhoneCode({ tailscaleOff }: { tailscaleOff: boolean }) {
+  const { value, waiting } = useLoaded(api.fetchPhoneLink)
+  if (value === null) return waiting
+  return (
+    <>
+      {tailscaleOff && (
+        <p className="modal-note">Tailscale is not connected, so a phone cannot reach this computer yet.</p>
+      )}
+      <p className="modal-note">
+        One code for this computer and all its repos, also those you add later. Scan with the phone's
+        camera. Anyone who sees this code can use your token.
+      </p>
+      <QrCode svg={qrSvg(value.link)} />
+      <p className="modal-note">Needs version {value.app} of the app. The phone will connect to {value.host}.</p>
+    </>
   )
 }
 

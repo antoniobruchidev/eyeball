@@ -139,6 +139,19 @@ def test_link_round_trips():
     assert json.loads(decoded) == result["servers"]
 
 
+@pytest.mark.parametrize("host", ["my-box.example.ts.net", "100.64.0.7", "fd7a::1"])
+def test_the_computer_link_names_the_manager_and_no_repo(host):
+    url = pairall.computer_link(host, 7307, True, "T-1_x", "P-1_x")
+    parts = urlsplit(url)
+    assert (parts.scheme, parts.netloc) == ("eyeball", "connect")
+    q = parse_qs(parts.query)
+    assert set(q) == {"host", "manager"} and q["host"] == [host]
+    [raw] = q["manager"]
+    assert not set(raw) & set("+/=")
+    assert json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))) == {
+        "port": 7307, "secure": True, "token": "T-1_x", "pair": "P-1_x"}
+
+
 def test_loopback_fetch_sends_dashboard_header(monkeypatch):
     seen = {}
 

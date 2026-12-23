@@ -65,9 +65,10 @@ The button needs a non-loopback `--host`; otherwise it says so.
 
 ### One code for every repo on the host
 
-To add every running server in one scan, click **Connect phone** on
-[the repo manager's page](manager.md#connect-a-phone). Without the manager, on
-the dev box, tick **All repos on this host** in a dashboard's Connect phone, or
+From version 1.1.0 of the app, one scan of **Connect phone** on
+[the repo manager's page](manager.md#connect-a-phone) connects the whole
+computer. With an older app or without the manager, add every running server in
+one scan: on the dev box, tick **All repos on this host** in a dashboard's Connect phone, or
 run `eyeball pair-all`. A repo you add later needs a new scan. The link looks
 like this:
 

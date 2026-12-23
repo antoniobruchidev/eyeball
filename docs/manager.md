@@ -268,9 +268,10 @@ let in once for each of the two. See
 
 ### Connect a phone
 
-**Connect phone** shows one QR code for every running repo that other
-devices can reach. The [phone app](mobile-app.md) connects to each repo by
-itself, not to the manager, so scan the code again after you add a repo.
+**Connect phone** shows one QR code for this computer: all its repos, also
+those you add later. It works before you have added any. It needs version 1.1.0
+of the [phone app](mobile-app.md). For an older app, use **Connect phone** in a
+repo's dashboard or run `eyeball pair-all`.
 
 ### What needs the terminal password
 

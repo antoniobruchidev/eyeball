@@ -10,11 +10,12 @@ import threading
 
 import pytest
 
-from eyeball import store
-from eyeball.devices import ALLOWED, DENIED, PENDING, PENDING_CAP
+from eyeball import config, store
+from eyeball.devices import ALLOWED, DENIED, PENDING, PENDING_CAP, DeviceGate
 from eyeball.machine import Machine
 from eyeball.machinegate import MachineGate
 from eyeball.remoteauth import OWNER, PROBE, TESTER
+from eyeball.termlock import PER_DEVICE_LIMIT, TerminalLock
 
 UA = "Mozilla/5.0 (Linux; Android 14) Chrome/120.0.0.0"
 
@@ -679,3 +680,140 @@ def test_a_removal_and_its_bump_are_one_write(a, patch):
             act(device_id)
     patch.undo()
     assert state(a, secret) == ALLOWED
+
+
+# -- one record per phone --------------------------------------------------
+
+
+def wrong_tries(device_id, count):
+    lock = TerminalLock(Machine().dir, Machine().id)
+    for _ in range(count):
+        lock.ledger.record_failure(lock.key(device_id))
+
+
+def tries_left(device_id):
+    lock = TerminalLock(Machine().dir, Machine().id)
+    return lock.ledger.remaining(lock.key(device_id))
+
+
+def test_replace_removes_exactly_the_records_with_those_secrets(a, process):
+    """Unlike Forget, which takes along what looks the same."""
+    old, old_secret = admit(a)
+    other, _ = admit(a)
+    waiting, waiting_secret = knock(a, ip="10.0.0.3")
+    denied, denied_secret = admit(a, "Laptop", ip="10.0.0.4")
+    a.deny(denied)
+    new, new_secret = admit(a)
+    shown = [old_secret, old_secret, waiting_secret, denied_secret, new_secret, b"unknown", b""]
+    manager = process(None)
+    assert manager.replace(new, shown) == 3
+    assert a.owner_ids() == {other, new}
+    assert state(a, new_secret) == ALLOWED
+    assert manager.replace(new, shown) == 0
+
+
+def test_replace_leaves_testers_alone(a):
+    tester, tester_secret = admit(a, "Tablet", TESTER)
+    new, _ = admit(a)
+    before = Machine().changes()
+    assert a.replace(new, [tester_secret]) == 0
+    assert state(a, tester_secret, TESTER) == ALLOWED
+    assert Machine().changes() == before
+
+
+def test_replace_lets_a_repo_imported_later_bring_its_devices(process, repo):
+    """Forget would make them ask again."""
+    manager = process(None)
+    _, old_secret = admit(manager)
+    new, _ = admit(manager)
+    assert manager.replace(new, [old_secret]) == 1
+    assert not owner_changed()
+    late = DeviceGate(repo("late"))
+    row = late.check(OWNER, b"", UA, "10.0.0.2")
+    late.allow(row.device["id"], "Phone")
+    assert Machine().import_repo(repo("late").parent) == 1
+    late_secret = row.new_secret.encode()
+    assert state(manager, late_secret) == ALLOWED
+    # Which the phone can now replace too, as it kept that secret.
+    assert manager.replace(new, [late_secret]) == 1
+    assert manager.owner_ids() == {new}
+
+
+@pytest.mark.parametrize("tries,own,left", [
+    ((1, 3), 0, PER_DEVICE_LIMIT - 3),
+    ((1, 2), 4, PER_DEVICE_LIMIT - 4),
+    ((PER_DEVICE_LIMIT, 1), 0, 0),
+    ((0, 0), 0, PER_DEVICE_LIMIT),
+])
+def test_replace_carries_the_wrong_tries_over(a, process, tries, own, left):
+    olds = [admit(a) for _ in tries]
+    for (old, _), count in zip(olds, tries):
+        wrong_tries(old, count)
+    bystander, _ = admit(a)
+    wrong_tries(bystander, PER_DEVICE_LIMIT)
+    new, _ = admit(a)
+    wrong_tries(new, own)
+    process(None).replace(new, [secret for _, secret in olds])
+    assert tries_left(new) == left
+
+
+def test_replace_carries_tries_made_before_the_repo_was_moved_here(process, repo):
+    db = repo("late")
+    late = DeviceGate(db)
+    row = late.check(OWNER, b"", UA, "10.0.0.2")
+    late.allow(row.device["id"], "Phone")
+    lock = TerminalLock(Machine().dir, config.server_id(db.parent))
+    for _ in range(PER_DEVICE_LIMIT):
+        lock.ledger.record_failure(lock.key(row.device["id"]))
+    Machine().import_repo(db.parent)
+    manager = process(None)
+    new, _ = admit(manager)
+    assert manager.replace(new, [row.new_secret.encode()]) == 1
+    assert tries_left(new) == 0
+
+
+@pytest.mark.parametrize("gone", ["pending", "denied", "forgotten", "tester"])
+def test_replace_needs_an_allowed_owner_to_replace_them_by(a, gone):
+    _, old_secret = admit(a, ip="10.0.0.7")
+    if gone == "pending":
+        new, _ = knock(a)
+    else:
+        new, _ = admit(a, "New", TESTER if gone == "tester" else OWNER)
+    if gone == "denied":
+        a.deny(new)
+    if gone == "forgotten":
+        a.forget(new)
+    with pytest.raises(KeyError):
+        a.replace(new, [old_secret])
+    assert state(a, old_secret) == ALLOWED
+
+
+def test_replace_ends_what_the_old_records_had_open(a, b, process):
+    old, old_secret = admit(a)
+    new, _ = admit(a)
+    manager = process(None)
+    closed, forgotten = [], []
+    for name, gate in (("manager", manager), ("b", b)):
+        gate.set_on_forget(lambda i, name=name: forgotten.append((name, i)))
+        for i in (old, new):
+            gate.track(i, lambda name=name, i=i: closed.append((name, i)))
+    manager.replace(new, [old_secret])
+    assert closed == forgotten == [("manager", old)]
+    b.poll()
+    assert closed == forgotten == [("manager", old), ("b", old)]
+
+
+def test_a_replacement_that_fails_removes_nothing(a, patch):
+    olds = [admit(a) for _ in range(2)]
+    new, _ = admit(a)
+    before = Machine().changes()
+
+    def boom(conn, removal=False):
+        raise RuntimeError("disk full")
+
+    patch.setattr(a._owner, "_changed", boom)
+    with pytest.raises(RuntimeError):
+        a.replace(new, [secret for _, secret in olds])
+    patch.undo()
+    assert a.owner_ids() == {new, *(i for i, _ in olds)}
+    assert Machine().changes() == before

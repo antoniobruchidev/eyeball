@@ -20,8 +20,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -54,6 +56,7 @@ _PLANS_AGE = 5.0  # seconds the page may poll without asking systemd again
 _PLANNERS = 8
 _POLL = 0.1
 _PATH_MAX = 4096
+_LINK_APP = "1.1.0"  # the first phone app that knows `pairall.computer_link`
 
 
 class AddBody(BaseModel):
@@ -67,6 +70,12 @@ class ConfirmBody(BaseModel):
 class BootBody(BaseModel):
     on: bool
     linger: bool = True  # see Runner.set_boot
+
+
+class ReplaceBody(BaseModel):
+    """The device secrets a phone was given before this one."""
+
+    secrets: list[Annotated[str, Field(max_length=200)]] = Field(max_length=100, repr=False)
 
 
 class _Settings(BaseModel):
@@ -1193,11 +1202,9 @@ def create_manager_app(
         access._owner_only(request, "the phone link")
         return access.pair_all(host)
 
-    @app.get("/api/login-link", dependencies=gated)
-    def get_login_link(request: Request):
-        """What opens this manager on another computer: its address with the
-        owner token in it, as `eyeball manager` prints it in a terminal."""
-        access._owner_only(request, "the login link")
+    def for_others(request: Request) -> tuple[str, str]:
+        """This manager's address for another device, and the owner token to
+        give it. A 409 says why there is none."""
         where = address() if keyring is not None else None
         if where is None:
             if keyring is None:
@@ -1210,11 +1217,47 @@ def create_manager_app(
                 why = ("the repo manager does not know an address of this machine that other "
                        "devices can open; add its name to the allowed host names in Settings, "
                        "then restart it")
-            return JSONResponse({"detail": why}, status_code=409, headers=access.NO_STORE)
+            raise HTTPException(409, why, headers=access.NO_STORE)
         # As with a repo's phone link: an old token is not traded for the new.
         token = keyring.owner_token_for(request.scope)
         if token is None:
             raise PermissionDenied("the owner token was just rotated; sign in again")
+        return where, token
+
+    @app.get("/api/phone-link", dependencies=gated)
+    def get_phone_link(request: Request):
+        """What pairs a phone with this computer: every repo, also those yet
+        to come. Unlike the route of this name on a repo's server, it leads
+        the phone to the manager."""
+        access._owner_only(request, "the phone link")
+        where, token = for_others(request)
+        url = urlsplit(where)
+        link = pairall.computer_link(
+            url.hostname, url.port, url.scheme == "https", token, gate.mint_pairing())
+        return JSONResponse(
+            {"link": link, "host": url.hostname, "app": _LINK_APP}, headers=access.NO_STORE)
+
+    @app.post("/api/devices/replace", dependencies=[Depends(_from_the_dashboard)])
+    def replace_devices(body: ReplaceBody, request: Request):
+        """For a phone that was paired repo by repo and now scanned the code
+        of the whole computer. Its old secrets prove which records are its
+        own, so this needs no terminal password."""
+        access._owner_only(request, "the device list")
+        caller = remoteauth.device_of(request.scope)
+        if caller is None:
+            raise PermissionDenied("only a device that was let in can replace its old records")
+        try:
+            replaced = gate.replace(caller["id"], [secret.encode() for secret in body.secrets])
+        except KeyError:  # forgotten or denied since it was let through
+            raise PermissionDenied("this device is no longer let in") from None
+        return {"replaced": replaced}
+
+    @app.get("/api/login-link", dependencies=gated)
+    def get_login_link(request: Request):
+        """What opens this manager on another computer: its address with the
+        owner token in it, as `eyeball manager` prints it in a terminal."""
+        access._owner_only(request, "the login link")
+        where, token = for_others(request)
         return JSONResponse({"url": f"{where}/login?token={token}"}, headers=access.NO_STORE)
 
     _mount_static(app, page="manager.html")
