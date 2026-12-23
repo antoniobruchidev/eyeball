@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import cli, config, repobook, store
-from .api import name_for_others
+from .api import _is_loopback_name, _is_wildcard_name, name_for_others
 from .cli import is_loopback
 from .errors import ValidationError
 from .hostservers import Entry
@@ -95,7 +95,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         remote = not is_loopback(network.host)
         secure = remote and _has_certificate(eyeball_dir, network)
     to_check, failed = _counts(eyeball_dir, live=entry is not None)
-    host = _other_host(book, repo, entry) if remote else None
+    host = _other_host(book, repo, entry, secure) if remote else None
     return {
         "slug": repo.slug,
         "server_id": config.known_server_id(eyeball_dir),
@@ -118,7 +118,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
     }
 
 
-def _other_host(book: Book, repo: Repo, entry: Entry | None) -> str | None:
+def _other_host(book: Book, repo: Repo, entry: Entry | None, secure: bool) -> str | None:
     """The name or address other devices use for this repo, bare; None where
     it is the one they reached the manager at. A live server's record goes
     before the saved settings, which it may not have been started with."""
@@ -126,14 +126,20 @@ def _other_host(book: Book, repo: Repo, entry: Entry | None) -> str | None:
         bind, name = entry.bind_host, entry.name
     else:
         bind, name = _listens(repobook.effective(book, repo.slug).network)
-    if (bind, name) == _listens(book.settings.network):
+    machine = book.settings.network
+    # An https repo beside a plain http manager needs the certificate's name:
+    # the manager may have been reached by an address.
+    if (bind, name) == _listens(machine) and (not secure or machine.tls_cert):
         return None
     if name:
         return name
     if bind == cli.TAILSCALE:
         return cli.tailscale_address()
-    # On every address, whatever reached the manager reaches the repo too.
-    return None if cli._is_wildcard(bind) else bind
+    # On every address, whatever reached the manager reaches the repo too. A
+    # loopback one, which `serve` takes by hand, means nothing to others.
+    if cli._is_wildcard(bind) or _is_wildcard_name(bind) or _is_loopback_name(bind):
+        return None
+    return bind
 
 
 def _listens(network: Network) -> tuple[str, str]:

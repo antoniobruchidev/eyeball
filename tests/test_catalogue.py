@@ -339,6 +339,44 @@ def test_a_repo_with_its_own_settings_says_its_host(
     assert (row["remote"], row["host"]) == (True, host)
 
 
+_NAMED = Network("100.64.0.7", ("my-box.example.ts.net",))
+
+
+@pytest.mark.parametrize("own_certificate", ["in the settings", "in the folder"])
+def test_an_https_repo_on_the_machines_address_is_dialled_by_name(
+        book, runner, tmp_path, own_certificate):
+    """The manager is plain http, reached by its address, which no certificate covers."""
+    _machine(book, _NAMED)
+    certificate = {"tls_cert": "c.crt", "tls_key": "c.key"}
+    in_folder = own_certificate == "in the folder"
+    folder, slug = _listed(book, tmp_path)
+    if in_folder:  # written by hand: `config.save` takes no certificate
+        file = folder / ".eyeball" / "config.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), **certificate}))
+    else:
+        _change(book, slug, network=replace(_NAMED, **certificate))
+    [row] = _view(book, runner)
+    assert (row["secure"], row["host"]) == (True, "my-box.example.ts.net")
+    [row] = _view(book, runner, _own(book, folder, slug, remote=True, secure=True,
+                                     bind_host=_NAMED.host, name=_NAMED.allowed_hosts[0]))
+    assert (row["secure"], row["host"]) == (True, "my-box.example.ts.net")
+
+
+def test_a_machine_with_https_still_leaves_the_host_to_the_manager(book, runner, tmp_path):
+    _machine(book, replace(_NAMED, tls_cert="c.crt", tls_key="c.key"))
+    _listed(book, tmp_path)
+    [row] = _view(book, runner)
+    assert (row["secure"], row["host"]) == (True, None)
+
+
+@pytest.mark.parametrize("bind", ["127.0.1.1", "::ffff:127.0.0.1", "0:0:0:0:0:0:0:0"])
+def test_a_loopback_or_wildcard_address_is_never_given_as_the_host(
+        book, runner, tmp_path, bind):
+    folder, slug = _listed(book, tmp_path)
+    [row] = _view(book, runner, _own(book, folder, slug, remote=True, bind_host=bind))
+    assert (row["remote"], row["host"]) == (True, None)
+
+
 def test_a_repo_for_this_computer_only_has_no_host(book, runner, tmp_path):
     _machine(book, Network("0.0.0.0", ("my-box",)))
     _, slug = _listed(book, tmp_path)
