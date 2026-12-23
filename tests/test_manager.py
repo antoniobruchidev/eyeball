@@ -584,8 +584,9 @@ class FakeRun:
         return [c for c in self.calls if all(w in c for w in words)]
 
 
-def _restarting(monkeypatch, found):
-    """Run a manager that is asked to restart; the execs it made."""
+def _restarting(monkeypatch, found, then=lambda: None):
+    """Run a manager that is asked to restart; the execs it made. `then` is
+    called while it still serves."""
     monkeypatch.setattr(runner, "detect", lambda run=None: found)
     execs = []
 
@@ -603,6 +604,7 @@ def _restarting(monkeypatch, found):
                 task()
 
         assert route.endpoint(After()) == {"ok": True}
+        then()
 
     monkeypatch.setattr(os, "execv", execv)
     monkeypatch.setattr(manager, "_serve_all", serve)
@@ -644,8 +646,11 @@ _DOES_IT_ITSELF = "systemd did not restart the repo manager, so it does it itsel
 
 def test_a_restart_that_systemd_refused_is_done_here_and_said(monkeypatch, caplog):
     run = _systemd(monkeypatch, show=_IS_THIS_ONE, restart=(1, "", "no"))
-    assert len(_restarting(monkeypatch, SystemdRunner(run=run))) == 1
-    assert _DOES_IT_ITSELF + "no" in caplog.text
+    at_once = []
+    assert len(_restarting(monkeypatch, SystemdRunner(run=run),
+                           then=lambda: at_once.append(caplog.text))) == 1
+    assert _DOES_IT_ITSELF + "no" in at_once[0]  # so that a hang at its end cannot lose it
+    assert caplog.text.count(_DOES_IT_ITSELF) == 1
 
 
 @pytest.mark.parametrize("stopped", [True, False])
@@ -812,6 +817,27 @@ def test_install_says_when_it_replaces_a_path(monkeypatch, capsys):
     assert "Saved" in said[0][0] and "eplace" not in said[0][0]
     assert said[1] == []
     assert "Replaced" in said[2][0] and "Settings" in " ".join(said[2])
+
+
+@pytest.mark.parametrize("start", [
+    lambda run: manager.install(run) == 0, lambda run: manager.bring_up(run)])
+@pytest.mark.parametrize("path,called,saved", [
+    ("/usr/bin", "{}/own/eyeball", "/usr/bin:{}/own"),  # last: no other program there wins
+    ("/usr/bin:{}/own", "{}/own/eyeball", "/usr/bin:{}/own"),
+    ("/usr/bin", "{}/own/cli.py", "/usr/bin"),
+    ("/usr/bin", "{}/gone/eyeball", "/usr/bin")])
+def test_the_saved_path_finds_eyeball_run_by_its_full_path(
+        tmp_path, monkeypatch, start, path, called, saved):
+    """The hooks of the projects run it by its name."""
+    for name in ("eyeball", "cli.py"):
+        file = tmp_path / "own" / name
+        file.parent.mkdir(exist_ok=True)
+        file.write_text("#!/bin/sh\n")
+        file.chmod(0o755)
+    monkeypatch.setenv("PATH", path.format(tmp_path))
+    monkeypatch.setattr(sys, "argv", [called.format(tmp_path), "setup"])
+    assert start(_systemd(monkeypatch))
+    assert runner.read_service_env()["PATH"] == saved.format(tmp_path)
 
 
 def test_install_twice_is_safe_and_only_then_replaces_the_path(monkeypatch):

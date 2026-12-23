@@ -10,6 +10,7 @@ import asyncio
 import errno
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -31,7 +32,7 @@ from .machinegate import MachineGate
 from .manager_app import create_manager_app
 from .remoteauth import OWNER, Keyring
 from .repobook import Book, MachineSettings, Network, RepoBook
-from .runner import MANAGER_UNIT, DetachedManager, RunnerError, SystemdManager, SystemdRunner
+from .runner import MANAGER_UNIT, CutShort, DetachedManager, RunnerError, SystemdManager, SystemdRunner
 
 logger = logging.getLogger("eyeball")
 
@@ -275,14 +276,18 @@ def _serve(
         gate = MachineGate(machine, None)
         lock = termlock.TerminalLock.default(machine.id)
     again = False
-    refused = None  # why systemd did not do the restart
+    in_doubt = None  # why systemd may not have done the restart
 
     def restart() -> None:
-        nonlocal again, refused
+        nonlocal again, in_doubt
         if isinstance(runner, SystemdRunner):
             asked, refused = _ask_systemd_to_restart()
             if asked:
                 return
+            if isinstance(refused, CutShort):
+                in_doubt = refused
+            elif refused is not None:  # now, as the end of this process may hang
+                _say_that_systemd_did_not(refused)
         again = True
         for server, _ in servers:
             server.should_exit = True
@@ -332,10 +337,13 @@ def _serve(
     # systemd: it ends the `systemctl` that asked for it too, which then looks as if it had failed.
     again = again and not (
         serving.stop_signalled() or any(server.signalled for server, _ in servers))
-    if again and refused is not None:
-        logger.warning(
-            "systemd did not restart the repo manager, so it does it itself: %s", refused)
+    if again and in_doubt is not None:
+        _say_that_systemd_did_not(in_doubt)
     return 0, again
+
+
+def _say_that_systemd_did_not(why: RunnerError) -> None:
+    logger.warning("systemd did not restart the repo manager, so it does it itself: %s", why)
 
 
 def _ask_systemd_to_restart() -> tuple[bool, RunnerError | None]:
@@ -552,7 +560,7 @@ def _check_nothing_in_the_way(own_pid: int | None, port: int) -> None:
 def _save_path(replace_saved: bool, say: Callable[[str], None]) -> None:
     """Give the servers this terminal's PATH. One saved already may have been
     edited in Settings, so only a repeated install replaces it."""
-    path = os.environ.get("PATH")
+    path = _with_own_command(os.environ.get("PATH"))
     before = runner_mod.read_service_env().get("PATH")
     if not path or path == before or (before and not replace_saved):
         return
@@ -563,6 +571,17 @@ def _save_path(replace_saved: bool, say: Callable[[str], None]) -> None:
     else:
         say("Saved this terminal's PATH, for your repos to find programs such as "
             "node, docker and claude.")
+
+
+def _with_own_command(path: str | None) -> str | None:
+    """`path`, on which the hooks of the repos find `eyeball` too when this one
+    was run by its full path. Its folder goes last, so that no other program
+    in it wins over the owner's."""
+    own = os.path.abspath(sys.argv[0])
+    if (not path or os.path.basename(own) != "eyeball" or not os.access(own, os.X_OK)
+            or shutil.which("eyeball", path=path)):
+        return path
+    return f"{path}{os.pathsep}{os.path.dirname(own)}"
 
 
 def _wait_for_manager(seconds: float, alive=lambda: True) -> None:

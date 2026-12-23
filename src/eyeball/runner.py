@@ -74,6 +74,10 @@ class RunnerError(Exception):
     """Why a repo could not be started, stopped or asked about, for its owner."""
 
 
+class CutShort(RunnerError):
+    """The command did not get to its end, so what came of it is not known."""
+
+
 class Runner(Protocol):
     boot_supported: bool
 
@@ -355,11 +359,11 @@ def ask(run, *argv: str, timeout: float = _QUERY) -> str:
             encoding="utf-8", errors="replace", timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        raise RunnerError(f"`{what}` did not finish in {timeout} seconds") from None
+        raise CutShort(f"`{what}` did not finish in {timeout} seconds") from None
     except OSError as exc:
         raise RunnerError(f"cannot run {argv[0]}: {exc.strerror}") from exc
-    if done.returncode != 0:
-        raise RunnerError(_failure(done, what))
+    if done.returncode != 0:  # below 0 for one that a signal ended
+        raise (CutShort if done.returncode < 0 else RunnerError)(_failure(done, what))
     return done.stdout or ""
 
 
