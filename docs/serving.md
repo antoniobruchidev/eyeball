@@ -160,9 +160,9 @@ WantedBy=default.target
 ```
 
 - `--no-window`: there is no display at boot.
-- `--host tailscale` needs no wait for Tailscale: the address is added when it is
-  there. A unit from before 0.2.0 with `--host 0.0.0.0` and a certificate does
-  need its `ExecStartPre` line that waits.
+- `--host tailscale` needs no wait for Tailscale: the address is added when it
+  is there. A unit from before 0.2.0 with `--host 0.0.0.0` and a certificate
+  does need its `ExecStartPre` line that waits.
 - `--tls-cert` and `--tls-key` are for [https](tls.md). Leave them out if you
   don't have a certificate.
 - `PATH` must reach `eyeball` and whatever the terminal and services run

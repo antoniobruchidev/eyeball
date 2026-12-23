@@ -113,6 +113,26 @@ def test_the_way_back_to_a_folder_says_that_it_may_have_changed(
     assert ("may have changed since" in talk.shown) is says
 
 
+@pytest.mark.parametrize("command,by_hand,says", [
+    ("uv tool install --force /home/me/eyeball", ["stop them"], True),
+    ("uv tool install --force git+https://github.com/x/y@v0.1.0", ["stop them"], True),
+    ("uv tool install --force /home/me/eyeball", [], False),
+    # Every release that can be downloaded has a repo manager.
+    ("uv tool install --force https://github.com/x/releases/download/v0.2.0/x.whl", ["stop them"],
+     False)])
+def test_the_way_back_to_a_version_without_a_manager_stops_the_services_first(
+        tmp_path, machine, command, by_hand, says):
+    machine.fake.answers.clear()
+    talk = Talk(tmp_path)
+    s = setup_with(talk, upgraded=True, previous=command)
+    s.runner.by_hand = by_hand
+    with pytest.raises(Stop):
+        service.run(s)
+    assert ("has no repo manager, as 0.1.0 has none" in talk.shown) is says
+    if says:
+        assert talk.shown.index("    stop them\n") < talk.shown.index(command)
+
+
 @pytest.mark.parametrize("refusal,upgraded,shows", [
     (manager.DidNotStart("the repo manager did not start"), True, True),
     (manager.DidNotStart("the repo manager did not start"), False, False),

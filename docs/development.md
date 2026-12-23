@@ -30,9 +30,8 @@ uv sync
 
 ### Running the working tree
 
-`uv run eyeball …` runs the code in your clone instead of the installed
-tool. To install your clone as the tool, see
-[From source](../README.md#from-source).
+`uv run eyeball …` runs the code in your clone instead of the installed tool. To
+install your clone as the tool, see [From source](../README.md#from-source).
 
 ## Tests and builds
 
@@ -88,9 +87,9 @@ libraries, the checksums of both, and the release notes. It publishes nothing.
 At the end it prints one command that tags the commit, pushes the tag and makes
 the GitHub release. Run that when you have tried the files.
 
-People get the new version once antoniobruchi.dev serves the `scripts/install.sh`
-of that tag, because the script carries the version it installs. So publish the
-release first.
+People get the new version once antoniobruchi.dev serves the
+`scripts/install.sh` of that tag, because the script carries the version it
+installs. So publish the release first.
 
 ## Repository layout
 

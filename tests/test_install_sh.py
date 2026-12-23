@@ -780,6 +780,25 @@ def test_an_upgrade_that_uv_did_not_finish(machine):
     assert machine.handed_over() == ["setup", "--upgraded", *BACK]
 
 
+@pytest.mark.parametrize("previous,units,named", [
+    (BACK[1], ["eyeball-manager.service", "eyeball-repo@.service"], 3),
+    (BACK[1], ["eyeball-manager.service"], 1), (BACK[1], [], 0),
+    (f"uv tool install --force {RELEASES}/v0.2.0/x.whl", ["eyeball-manager.service"], 0)])
+def test_the_way_back_stops_the_services_that_an_old_version_cannot_run(
+        machine, previous, units, named):
+    machine.cut_short(VERSION, previous)  # setup came as far as to make them
+    folder = machine.home / ".config/systemd/user"
+    folder.mkdir(parents=True)
+    for unit in units:
+        (folder / unit).touch()
+    (machine.fake / "uv-fails").touch()
+    r = machine.run()
+    assert r.code == 1 and f"    {previous}\n" in r.out
+    before = r.out.split(previous)[0]
+    assert before.count("    systemctl --user ") == named
+    assert ("has no repo manager, as 0.1.0 has none" in before) is bool(named)
+
+
 @pytest.mark.parametrize("lines,given", [
     (["0.1.9", BACK[1]], []), (["x"], []), ([], []),
     ([VERSION], ["--upgraded"]), ([VERSION, "rm -rf ~"], ["--upgraded"]),

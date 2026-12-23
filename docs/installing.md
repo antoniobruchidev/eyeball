@@ -23,6 +23,7 @@ Back to the [README](../README.md).
   - [Run it again](#run-it-again)
   - [Upgrade](#upgrade)
   - [Go back to the version before](#go-back-to-the-version-before)
+  - [Go back to 0.1.0](#go-back-to-010)
   - [If something goes wrong](#if-something-goes-wrong)
 - [Uninstall](#uninstall)
   - [Before you start](#before-you-start)
@@ -47,7 +48,8 @@ Open a terminal, paste this, and press Enter:
 curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash
 ```
 
-Run it as yourself, not as root and not with `sudo`.
+Run it as yourself, not as root and not with `sudo`. If it says that `curl` is
+not found, run `sudo apt install curl` first.
 
 It checks your computer, downloads Eyeball and installs it for your user. Then
 it starts `eyeball setup`, which asks a few questions and ends with Eyeball
@@ -182,14 +184,15 @@ it, setup asks before it installs it.
   give the language you speak. With AMD graphics, the easy answer for the
   device is `cpu`.
 
-In a phone's browser the microphone also needs [https](tls.md). In the phone
-app it doesn't.
+In the browser of a phone or another computer, the microphone also needs
+[https](tls.md). On this computer, and in the phone app, it doesn't.
 
 ### The end
 
-New settings need a restart. Setup restarts the repo manager and what it has just
-started by itself. For projects that ran before, it shows how many terminals are
-open in them and asks **"Restart them now?"**, because those terminals end.
+New settings need a restart. Setup restarts the repo manager and what it has
+just started by itself. For projects that ran before, it shows how many
+terminals are open in them and asks **"Restart them now?"**, because those
+terminals end.
 
 Then the repo manager opens in your browser, at <http://127.0.0.1:7307>. In the
 terminal you see what works, what was left out and how to add it. For your
@@ -243,20 +246,61 @@ the manager's page when it suits you. What you started yourself, with
 ### Go back to the version before
 
 If the upgrade fails, or the new repo manager doesn't answer, you are shown the
-command that brings back what you had. For a release it looks like this, with
-the version you want in both places:
+command that brings back what you had, if there is one. For a release it looks
+like this, with the version you want in both places:
 
 ```bash
 uv tool install --force https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/eyeball-0.2.0-py3-none-any.whl
 ```
 
-Then restart what runs, with [these steps](manager.md#after-an-upgrade).
+This works for 0.2.0 and later. Then restart what runs, with
+[these steps](manager.md#after-an-upgrade).
 
-- If your Eyeball came from a folder, going back installs what the folder holds
-  now.
-- 0.2.0 is the first version with such a file. For 0.1.0, install it
-  [from source](../README.md#from-source), from the tag `v0.1.0`, and first
-  read [what changes with the old tokens](remote-access.md#the-old-token-of-each-repo).
+If your Eyeball came from a folder, the command installs what the folder holds
+now. If that is 0.1.0, take the steps below instead.
+
+### Go back to 0.1.0
+
+0.1.0 has no repo manager, no `eyeball setup` and no `eyeball uninstall`. The
+services of the newer version can't work with it, and would be started again and
+again. So stop them first, while the newer version is still installed:
+
+1. Read
+   [what changes with the old tokens](remote-access.md#the-old-token-of-each-repo).
+2. On the manager's page, untick **at boot** for each project and click
+   **Stop**.
+3. In a terminal outside Eyeball, remove the manager:
+   ```bash
+   eyeball manager uninstall
+   ```
+
+If the page or that command doesn't work, and the system has systemd, use these
+instead of steps 2 and 3. They stop the manager and every project, now and at
+boot:
+
+```bash
+systemctl --user disable --now eyeball-manager.service
+systemctl --user disable eyeball-repo@.service
+systemctl --user stop 'eyeball-repo@*.service'
+```
+
+If one says that a unit doesn't exist, there was nothing to stop.
+
+Then install 0.1.0. You need git, uv, and Node.js with npm:
+
+```bash
+git clone https://github.com/antoniobruchidev/eyeball.git eyeball-0.1.0
+cd eyeball-0.1.0
+git checkout v0.1.0
+(cd web && npm ci && npm run build)
+uv tool install --force .
+```
+
+Start each project with `eyeball serve` in its folder, or with a service of your
+own. If the manager took over a service of yours, turn that one on again:
+`systemctl --user enable --now eyeball@my-app.service`, with its own name. 0.1.0
+doesn't know `--host tailscale`: use `--host 0.0.0.0`, which listens on every
+network the computer is on.
 
 ### If something goes wrong
 
@@ -304,18 +348,23 @@ named.
 ### What stays
 
 - **Your checks and their history**, in the `.eyeball/` folder of each project,
-  with the line in `.gitignore` that keeps them out of git
+  with the line in `.gitignore` that keeps them out of git. In a project without
+  history, that line goes.
 - **Your settings**, in `~/.config/eyeball/`, also the list of projects, the
   terminal password and the devices you let in
-- Claude Code, Tailscale, uv and transcribe
+- logs in `~/.local/state/eyeball/`, on a system without systemd
+- Claude Code, Tailscale, transcribe and uv, which has
+  [its own steps](https://docs.astral.sh/uv/getting-started/installation/#uninstallation)
+  for removing it
 - the line that uv added to your shell's settings
 - starting before anybody logs in, if you turned that on. To turn it off, run
   `loginctl disable-linger`. Other services of yours may need it.
 - programs you started from a project's **Services** and that still run
 
 If you install Eyeball again, it finds the history and settings. Your projects
-are still in the list, and each one has to be set up again: click **Set up** in
-its row on the manager's page.
+are still in the list, but each one has to be set up again. In its row on the
+manager's page, click **Set up**, then **Start**, and tick **at boot** if you
+want that.
 
 To remove transcribe too:
 
@@ -326,9 +375,9 @@ uv tool uninstall transcribe-service
 
 ### Deleting your history too
 
-After your yes, uninstall offers to delete the history and settings as well,
-and lists the folders. It does that only if you type the word `delete`. Enter
-keeps them. **What you delete can't be brought back.**
+After your yes, uninstall offers to delete the history, settings and logs as
+well, and lists the folders. It does that only if you type the word `delete`.
+Enter keeps them. **What you delete can't be brought back.**
 
 ## What is written where
 
@@ -341,6 +390,7 @@ These are the usual places. If you have set variables such as
 |---|---|
 | `~/.local/share/uv/tools/eyeball/` | Eyeball and the libraries it needs |
 | `~/.local/bin/eyeball` | The command, a link to the above |
+| `~/.local/bin/uv` and `uvx` | uv itself, if the script installed it. [How to remove it](https://docs.astral.sh/uv/getting-started/installation/#uninstallation) |
 | `~/.config/eyeball/` | Your settings, the list of projects, the login token, the terminal password (only a hash of it), the devices you let in, and `setup.log`. Only your user can open this folder. |
 | `~/.config/systemd/user/` | Two services: `eyeball-manager.service` and `eyeball-repo@.service` |
 | `~/.local/state/eyeball/` | Logs, only on a system without systemd. With systemd they are in its journal. |
@@ -401,7 +451,10 @@ turn it on.
 The terminal password is a second lock for **other devices**. Without it, a
 device you let in can look at your projects and checks, and pass or fail them,
 but it can't use the terminal, let in more devices, or start and stop projects
-and services. That helps if you lose your phone, for example.
+and services,
+[with one exception](security.md#starting-a-service-is-your-click): it can have
+Claude pre-check a task, which may start a service. That helps if you lose your
+phone, for example.
 
 It doesn't protect against somebody who sits at this computer, or a program
 that runs on it: here the password is never asked. More about this is in

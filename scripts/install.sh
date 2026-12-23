@@ -502,6 +502,24 @@ note_upgrade() {
 }
 
 way_back() {
+  local units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" commands=""
+  # An earlier setup of this upgrade may have made these services. Every release has a repo manager.
+  case "$PREVIOUS" in
+    "" | *" $RELEASES/"*) ;;
+    *)
+      if [ -e "$units/eyeball-manager.service" ]; then
+        commands="
+    systemctl --user disable --now eyeball-manager.service"
+      fi
+      if [ -e "$units/eyeball-repo@.service" ]; then
+        commands="$commands
+    systemctl --user disable eyeball-repo@.service
+    systemctl --user stop 'eyeball-repo@*.service'"
+      fi ;;
+  esac
+  if [ -n "$commands" ]; then
+    printf '\nIf the version you had before has no repo manager, as 0.1.0 has none, first stop the new services. They would fail with it, and be started again and again:%s\n' "$commands"
+  fi
   if [ -n "$PREVIOUS" ]; then
     printf '\nTo go back to the Eyeball you had before, run:\n    %s\n' "$PREVIOUS"
   fi

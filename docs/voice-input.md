@@ -44,8 +44,9 @@ Other control characters are stripped.
 ### HTTPS is required
 
 Browsers only allow the microphone on https or on localhost. On the laptop,
-`http://127.0.0.1` works. From a phone you need [TLS mode](tls.md). Over
-plain http the button is disabled, with a tooltip saying HTTPS is needed.
+`http://127.0.0.1` works. In the browser of a phone or another computer you need
+[TLS mode](tls.md). The phone app works without it. Over plain http the button
+is disabled, with a tooltip saying HTTPS is needed.
 
 ## The transcriber
 
@@ -74,10 +75,11 @@ This checks that transcribe is installed and set up, asks it for a token for
 eyeball, and saves the address and token for you. It never overwrites a token
 that still works, and it asks before replacing one. Then turn on **Voice** for
 your repos if it is off, in the [manager's Settings](manager.md#for-the-machine)
-or with `--voice`, and restart them, on [the repo manager's page](manager.md) or each `eyeball serve`. Once
-transcribe is up you don't need to restart eyeball again: the dashboard turns
-the microphone back on the next time you switch back to its window or reload
-it, and the phone the next time you open a server's shells screen.
+or with `--voice`, and restart them, on [the repo manager's page](manager.md) or
+each `eyeball serve`. Once transcribe is up you don't need to restart eyeball
+again: the dashboard turns the microphone back on the next time you switch back
+to its window or reload it, and the phone the next time you open a server's
+shells screen.
 
 ### Settings
 

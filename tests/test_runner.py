@@ -1053,6 +1053,26 @@ def test_a_template_of_somebody_else_stays(tmp_path, link):
     assert path.exists() and run.calls == []
 
 
+def test_the_commands_that_stop_our_units_name_those_that_are_there(tmp_path):
+    repos, run = systemd(tmp_path)
+    units = tmp_path / "units"
+    assert repos.stop_by_hand() == []
+    repos.install_template()
+    projects = ["systemctl --user disable eyeball-repo@.service",
+                "systemctl --user stop 'eyeball-repo@*.service'"]
+    assert repos.stop_by_hand() == projects
+    (units / runner.MANAGER_UNIT).write_text(runner.MARKER + "\n")
+    run.calls.clear()
+    assert repos.stop_by_hand() == [
+        "systemctl --user disable --now eyeball-manager.service", *projects]
+    (units / runner.MANAGER_UNIT).write_text("[Unit]\nDescription=mine\n")
+    assert repos.stop_by_hand() == projects and run.calls == []
+
+
+def test_without_systemd_nothing_is_tried_again():
+    assert DetachedRunner().stop_by_hand() == []
+
+
 def test_a_template_whose_unit_does_not_stop_stays(tmp_path):
     repos, run = systemd(tmp_path, list_units=(0, f"{UNIT} loaded active\n", ""),
                          stop=(1, "", "Job failed"))

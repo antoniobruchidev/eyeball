@@ -78,7 +78,9 @@ its page keep running after that. Stop it before you run
 asks before it restarts your repos.
 
 After an upgrade [from source](../README.md#from-source), or after you went back
-to an older version, restart the manager yourself:
+to an older release, 0.2.0 or later, restart the manager yourself. 0.1.0 has no
+manager: to go back to that one, take
+[other steps](installing.md#go-back-to-010).
 
 ```bash
 systemctl --user restart eyeball-manager
@@ -141,11 +143,11 @@ are taken. Ports are taken when another repo in the list has them, or when
 another program, such as an Eyeball server that is not in the list, uses them
 at that moment.
 
-This also applies to a repo that is already set up: if its ports are taken
-when you add it, it gets another pair, and the page shows the old and the new
-ports. Connect your phones to that repo again, and update firewall rules and
-bookmarks that name the old ones. A repo keeps its ports if its own server is
-running on them, unless another repo in the list has the same ones. If you ran
+This also applies to a repo that is already set up: if its ports are taken when
+you add it, it gets another pair, and the page shows the old and the new ports.
+Connect your phones to that repo again, and update firewall rules and bookmarks
+that name the old ones. A repo keeps its ports if its own server is running on
+them, unless another repo in the list has the same ones. If you ran
 `eyeball serve` by hand and it had moved to a
 [spare pair](serving.md#when-a-port-is-busy), that pair doesn't count: only the
 ports in `.eyeball/config.json` do. A service you
@@ -422,7 +424,7 @@ the background, and the repos you start from its page run the same way.
 - Logs are in `~/.local/state/eyeball/` (or under `$XDG_STATE_HOME`):
   `_manager.log`, and one file per repo.
 
-macOS takes the same path, but the manager has not been tried on a real Mac
-yet. **Tailscale only** doesn't work there: Eyeball can't find a Mac's Tailscale
-address yet, so other devices need another choice under **Reachable from**. The [limits of the terminal](terminal.md#what-is-not-cleaned-up) apply
-there too.
+macOS takes the same path, but the manager has not been tried on a real Mac yet.
+**Tailscale only** doesn't work there: Eyeball can't find a Mac's Tailscale
+address yet, so other devices need another choice under **Reachable from**. The
+[limits of the terminal](terminal.md#what-is-not-cleaned-up) apply there too.

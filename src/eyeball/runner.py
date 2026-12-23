@@ -114,6 +114,10 @@ class Runner(Protocol):
         stays as it is. The command that makes it start with the machine, where
         it is known not to; else None."""
 
+    def stop_by_hand(self) -> list[str]:
+        """The commands that stop for good what a version of Eyeball without a
+        manager could not run, and would be started again for ever."""
+
 
 def _check(slug: str) -> None:
     if not isinstance(slug, str) or not _SLUG.fullmatch(slug):
@@ -531,6 +535,18 @@ class SystemdRunner(_Systemd, Runner):
             path.unlink()
         return True
 
+    def stop_by_hand(self) -> list[str]:
+        def ours(name: str) -> bool:
+            return (self._unit_dir / name).exists() and not self._is_theirs(name)
+
+        commands = []
+        if ours(MANAGER_UNIT):
+            commands.append(f"systemctl --user disable --now {MANAGER_UNIT}")
+        if ours(_TEMPLATE_NAME):  # disabling the template disables each project
+            commands += [f"systemctl --user disable {_TEMPLATE_NAME}",
+                         f"systemctl --user stop '{_TEMPLATE_NAME.replace('@', '@*')}'"]
+        return commands
+
     def start(self, slug: str) -> None:
         unit = self._unit(slug)
         self.install_template()
@@ -759,6 +775,9 @@ class DetachedRunner(Runner):
 
     boot_supported = False
     _check = staticmethod(_check)
+
+    def stop_by_hand(self) -> list[str]:
+        return []  # nobody starts them again
 
     @staticmethod
     def _title(slug: str) -> str:

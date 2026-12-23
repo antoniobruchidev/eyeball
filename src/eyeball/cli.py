@@ -37,7 +37,7 @@ _TOP_EPILOG = """\
 typical use:
   eyeball init                                 once per repository
   eyeball serve                                local dashboard on http://127.0.0.1:7317
-  eyeball serve --host 0.0.0.0 --tester        share with a tester over Tailscale"""
+  eyeball serve --host tailscale --tester      share with a tester over Tailscale"""
 
 _SERVE_DESCRIPTION = """\
 Run the dashboard (default port 7317) and the preview server (the port
@@ -63,16 +63,18 @@ _SERVE_EPILOG = """\
 examples:
   eyeball serve
       local only, opens the dashboard window
-  eyeball serve --host 0.0.0.0
-      reachable over Tailscale/WireGuard; prints the owner login URL
   eyeball serve --host tailscale
-      reachable over Tailscale and on this computer, and nowhere else
-  eyeball serve --host 0.0.0.0 --tester --probe
+      reachable over Tailscale and on this computer, and nowhere else;
+      prints the owner login URL
+  eyeball serve --host tailscale --tester --probe
       also prints tester and probe login URLs to hand out
-  eyeball serve --host 0.0.0.0 --allowed-host box.tailnet.ts.net
-      also reachable by that name (a tunnel or MagicDNS name)
-  eyeball serve --host 0.0.0.0 --terminal --allowed-host box.tailnet.ts.net
+  eyeball serve --host tailscale --allowed-host my-box.example.ts.net
+      also reachable by that name (such as its MagicDNS name)
+  eyeball serve --host tailscale --terminal
       adds a shell window; restrict the port with a tailnet ACL
+  eyeball serve --host 0.0.0.0
+      reachable from every network this computer is on, for example over
+      WireGuard, but also from the same Wi-Fi
 
 the owner token lives in ~/.config/eyeball/remote_token (or under
 $XDG_CONFIG_HOME) and is shared by every repository; rotate it from the
@@ -206,8 +208,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "extra Host name the dashboard accepts, alongside "
             "loopback, the --host bind, and IP literals (repeatable, "
-            "no wildcards). The first one also replaces 0.0.0.0 in the "
-            "printed URLs"
+            "no wildcards). The first one is also the name in the printed "
+            "URLs, with --host tailscale or 0.0.0.0"
         ),
     )
     serve.add_argument(
@@ -784,7 +786,7 @@ def _tls_files(args: argparse.Namespace, eyeball_dir: Path) -> tuple[str, str] |
     if not args.allowed_host:
         raise ValueError(
             "TLS needs --allowed-host <the name on the certificate>, "
-            "e.g. --allowed-host box.tailnet.ts.net"
+            "e.g. --allowed-host my-box.example.ts.net"
         )
     return cert, key
 

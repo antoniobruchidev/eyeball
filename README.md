@@ -76,6 +76,8 @@ Enter:
 curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash
 ```
 
+If it says that `curl` is not found, run `sudo apt install curl` first.
+
 1. It downloads Eyeball and installs it for your user. You don't need git,
    Node.js or a particular version of Python.
 2. It asks a few questions, to set up Claude Code, your first project, your
@@ -149,8 +151,8 @@ hook.
 
 On Linux with systemd, setup installs the repo manager as a service that starts
 with the machine. If the machine starts your services only once you log in, it
-shows you one `sudo loginctl` command that changes that. On the manager's page, tick **at boot** for each
-repo that should start too.
+shows you one `sudo loginctl` command that changes that. On the manager's page,
+tick **at boot** for each repo that should start too.
 
 If you skipped setup, `eyeball manager install` does the same for the manager.
 See [The repo manager](docs/manager.md), also for macOS and Linux without
@@ -194,8 +196,9 @@ Without the manager, run `eyeball serve --host tailscale` in the repo and click
 
 ### Upgrade
 
-Run the install command again. It shows both versions and asks first. Your
-checks, history and settings stay.
+Run the install command again. For a release it shows both versions, and for an
+Eyeball that you installed from a folder or from git, where that came from. Then
+it asks. Your checks, history and settings stay.
 
 ```bash
 curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash
@@ -211,13 +214,12 @@ whether to replace it with the release. After that, run `eyeball init` again in
 each repo to get the new hooks and instructions for Claude.
 
 All repos on a machine now share one login token and one list of your devices.
-Phones that are connected stay connected. Until you rotate
-the token, each repo also accepts its old one; see
+Phones that are connected stay connected. Until you rotate the token, each repo
+also accepts its old one; see
 [The old token of each repo](docs/remote-access.md#the-old-token-of-each-repo).
-Read it also before you go back to 0.1.0.
-Other devices now need the
-[terminal password](docs/terminal.md#what-is-gated) for more than the
-terminal, so set one if you have not.
+To go back to 0.1.0, take [these steps](docs/installing.md#go-back-to-010).
+Other devices now need the [terminal password](docs/terminal.md#what-is-gated)
+for more than the terminal, so set one if you have not.
 
 ### Uninstall
 

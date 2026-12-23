@@ -1,7 +1,7 @@
 # TLS
 
-TLS mode serves the dashboard and the previews over https. A phone browser
-needs https before it allows the microphone (see
+TLS mode serves the dashboard and the previews over https. The browser of a
+phone or another computer needs https before it allows the microphone (see
 [Voice input](voice-input.md#https-is-required)). It is built for a
 Tailscale certificate, but any certificate that matches the name you reach
 the machine by works. Back to the [README](../README.md).
@@ -107,11 +107,11 @@ Eyeball answers on this computer at once, and https starts when Tailscale is
 connected.
 
 With `0.0.0.0` or a Tailscale address as the host, https needs the machine's
-Tailscale address at the start. `eyeball serve` by hand fails at once if there is none. The
-manager and its repos wait for it, for up to three minutes, and answer nobody
-meanwhile, this computer included. See
-[Waiting for Tailscale](manager.md#waiting-for-tailscale). With another
-address of the machine, nothing waits for Tailscale.
+Tailscale address at the start. `eyeball serve` by hand fails at once if there
+is none. The manager and its repos wait for it, for up to three minutes, and
+answer nobody meanwhile, this computer included. See
+[Waiting for Tailscale](manager.md#waiting-for-tailscale). With another address
+of the machine, nothing waits for Tailscale.
 
 ## Living with it
 

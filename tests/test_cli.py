@@ -1500,6 +1500,14 @@ def test_the_serve_help_says_where_the_tokens_live(capsys):
     assert ".eyeball/remote_token" not in out
 
 
+@pytest.mark.parametrize("command", [["--help"], ["serve", "--help"]])
+def test_the_help_shares_over_tailscale_and_not_with_every_network(capsys, command):
+    cli.main(command)
+    out = capsys.readouterr().out
+    assert "eyeball serve --host tailscale --tester" in out
+    assert "--host 0.0.0.0 --" not in out and "tailnet.ts.net" not in out
+
+
 def test_init_prints_offer(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert cli.main(["init"]) == 0

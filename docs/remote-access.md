@@ -173,9 +173,9 @@ version. If you have removed or denied a device of yours, or rotated the
 token, before a repo's first start, the devices of that repo have to be
 approved again.
 
-**If you go back to 0.1.0**, that version accepts a repo's old token and the
-devices approved for it again, also those you have since shut out with
-**Forget** or by rotating. Before you go back, delete
+**If you [go back to 0.1.0](installing.md#go-back-to-010)**, that version
+accepts a repo's old token and the devices approved for it again, also those you
+have since shut out with **Forget** or by rotating. Before you go back, delete
 `.eyeball/remote_token` in every repo; each repo then makes a new one, and you
 connect your devices again.
 

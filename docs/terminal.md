@@ -167,8 +167,8 @@ eyeball terminal-password --clear  # removes it
 ```
 
 - It is set from the command line only, with this command or in
-  [`eyeball setup`](installing.md#your-phone-and-other-computers). No dashboard route can set,
-  change, clear or read it.
+  [`eyeball setup`](installing.md#your-phone-and-other-computers). No dashboard
+  route can set, change, clear or read it.
 - There is one password per user, shared by every repo's server and the repo
   manager. The hash (scrypt, never the password) is in `terminal_password`
   in `$XDG_CONFIG_HOME/eyeball`, which is `~/.config/eyeball` by default,
