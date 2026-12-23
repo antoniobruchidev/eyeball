@@ -141,7 +141,9 @@ answer in the terminal goes through while the hook still waits, and that hook is
   choose the first answer. The app says to answer first. This also closes the same gap in today's voice messages.
 - Each question is tracked on its own. It counts as closed after an answer from the phone was taken, when that same
   tool call reports that it ran, or when the session reports a new message, the end of its turn or its end. Reports
-  from helpers or other tool calls don't close it, nor do the ten minutes.
+  from helpers or other tool calls don't close it, nor do the ten minutes. A helper's question closes by the phone's
+  answer, by that helper's own tool report or end, or when the session ends, never by what Claude itself reports.
+- Questions with options are answered on the card, with the options or the owner's own words. A plan is shown whole.
 - A Deny or Esc at the computer may report nothing. The card can then be put away, but this only hides it. Text is
   allowed again after something was written in the terminal itself, which the app offers to open.
 - In a repo without the new hooks the chat can't send typed text. Voice works as today, and is held back from the
@@ -169,14 +171,18 @@ answer it is learned first (below); otherwise it opens the terminal.
   with a button that does it. It changes `.claude/settings.json`, which is often in git, so it asks first. Without
   them the chat shows finished replies only, and says why.
 
-## To learn first
+## Learned from the real Claude Code
 
-| Question | If not |
+Tried with 2.1.357 on 2026-12-23 by `scripts/claude-hooks-check.py`, which repeats all of it for a new version.
+
+| Question | Answer |
 |---|---|
-| Does a late answer from the hook, after one in the terminal, do nothing? | The server holds it back once that question counts as closed. |
-| Do questions from Claude's helpers (subagents) arrive the same way? | They are answered in the terminal. |
-| Can the hook answer when Claude offers options? The format is not documented. | The card opens the terminal. |
-| Do Claude's texts still appear without delay with the hook in the background? | Only finished replies are shown. |
+| Does a late answer from the hook, after one in the terminal, do nothing? | Yes, also when the next question is open. |
+| Do questions from Claude's helpers (subagents) arrive the same way? | Yes, marked with `agent_id`. Helpers run in the background: **Claude's own turn may end, and new messages go through, while a helper's question is open.** |
+| Can the hook answer when Claude offers options? | Yes, now documented: `updatedInput` with `answers`, several joined by commas, own words too. A plan needs `updatedInput` with the same input. |
+| Do Claude's texts still appear without delay with the hook in the background? | Yes, in several parts; all parts together are the text of Stop. |
+| What is reported after Esc on a question? | Nothing. |
+| Does a question carry the id of its tool call? | No. The later report has the same input; for options it has the answers as well. |
 
 ## Testing
 
