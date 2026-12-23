@@ -9,11 +9,11 @@ from .. import runner
 from ..repobook import RepoBook
 from ..runner import RunnerError
 from ..termlock import config_dir
-from . import claude, service
+from . import claude, project, service
 from .person import GaveUp, Person, Stop
 from .state import GO_ON, Setup
 
-STEPS = [claude, service]  # in this order
+STEPS = [claude, service, project]  # in this order
 
 
 def main(upgraded: bool, previous: str | None) -> int:

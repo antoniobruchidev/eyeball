@@ -114,9 +114,9 @@ saved address settings cannot be used, it goes back to the last ones that
 worked, or to this computer only, and says so on the page."""
 
 _SETUP_DESCRIPTION = """\
-Set up Eyeball on this computer, one question at a time: Claude Code, then
-the repo manager. Pressing Enter is always the safe answer. Safe to run
-again: it leaves what is set up and asks about what is not."""
+Set up Eyeball on this computer, one question at a time: Claude Code, the
+repo manager, then a first project. Pressing Enter is always the safe answer.
+Safe to run again: it leaves what is set up and asks about what is not."""
 
 
 # What a remote device needs the terminal password for (see access.py).

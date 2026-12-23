@@ -10,12 +10,12 @@ from types import SimpleNamespace
 import pytest
 
 from eyeball import adoption, cli, hostservers, manager, runner
-from eyeball.guide import flow
+from eyeball.guide import claude, flow, service
 from eyeball.guide.person import GaveUp, Stop
 from eyeball.repobook import MachineSettings
-from eyeball.runner import DetachedManager, RunnerError
+from eyeball.runner import DetachedManager, DetachedRunner, RunnerError
 from eyeball.termlock import config_dir
-from manager_fakes import FakeRunner, free_port
+from manager_fakes import FakeRunner, free_port, set_up
 
 from .fakes import FakeManager, Talk, Terminal, nothing_real, program  # noqa: F401
 
@@ -118,6 +118,7 @@ def test_claude_is_on_the_path_before_the_manager_saves_it(talk, monkeypatch, tm
             return manager.Installed(fake.port, "log", None, True, MachineSettings())
 
         monkeypatch.setattr(manager, "bring_up", bring_up)
+        monkeypatch.setattr(flow, "STEPS", [claude, service])
         monkeypatch.setattr(adoption, "find_units", lambda run: [])
         assert flow.main(False, None) == 0
     assert paths == [f"{Path.home()}/.local/bin:{tmp_path}"]
@@ -156,9 +157,10 @@ chmod +x "$HOME/.local/bin/claude\""""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv(manager._PORT_VARIABLE, str(free_port()))
     yield home
+    DetachedRunner().stop("my-app")
     process = DetachedManager()
     process.stop(process.NAME)
-    assert hostservers.manager() is None
+    assert hostservers.manager() is None and hostservers.live() == []
 
 
 _SETUP = "from eyeball import cli; sys.exit(cli.main(['setup']))"
@@ -169,16 +171,26 @@ def _ended(terminal) -> int:
 
 
 def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
+    # Set up before, so that it has ports nobody uses and not the usual ones.
+    (fresh_computer / "my-app").mkdir()
+    set_up(fresh_computer / "my-app")
     with Terminal(tmp_path / "unused", _SETUP) as terminal:
         terminal.wait_for("https://claude.ai/install.sh")
         terminal.wait_for("[y/N] ")
         terminal.type("y\n")
         terminal.wait_for("signing in")
+        terminal.wait_for("Which project folder", 60)
+        terminal.type("~/my-\t\n")  # Tab completes it
+        terminal.wait_for("Start Eyeball for this project? [y/N] ")
+        terminal.type("y\n")
+        terminal.wait_for("Eyeball is running for my-app", 60)
         shown = terminal.wait_for("eyeball manager install", 60)
         assert _ended(terminal) == 0
     port = manager._port()
     assert f"http://127.0.0.1:{port}" in shown
     pid = hostservers.manager().pid
+    [project] = hostservers.live()
+    assert (project.slug, project.path) == ("my-app", str(fresh_computer / "my-app"))
     assert runner.read_service_env()["PATH"].startswith(f"{fresh_computer}/.local/bin:")
     log = config_dir() / "setup.log"
     assert log.stat().st_mode & 0o777 == 0o600
@@ -187,7 +199,8 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
     with Terminal(tmp_path / "unused", _SETUP) as terminal:
         shown = terminal.wait_for("eyeball manager install", 60)
         assert _ended(terminal) == 0
-    assert "[y/N]" not in shown and hostservers.manager().pid == pid
+    assert "[y/N]" not in shown and "Which" not in shown and "my-app" in shown
+    assert hostservers.manager().pid == pid and hostservers.live() == [project]
 
 
 def test_ctrl_c_at_a_question_of_the_real_process(fresh_computer, tmp_path):

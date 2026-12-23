@@ -1,0 +1,448 @@
+"""The step that starts a first project, against the repo manager's own app."""
+
+import json
+import os
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import uvicorn
+
+from eyeball import config, hostservers, repobook
+from eyeball.guide import project
+from eyeball.guide.managerapi import ManagerApi
+from eyeball.guide.person import GaveUp
+from eyeball.machine import Machine
+from eyeball.manager_app import create_manager_app
+from eyeball.repobook import RepoBook
+from manager_fakes import FakeRunner, Server, set_up
+
+from .fakes import FakeManager, Talk, nothing_real, setup_with  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("nothing_real")
+
+CHANGES = "This adds Eyeball to the project's .mcp.json, .claude folder and .gitignore."
+
+
+class ServingRunner(FakeRunner):
+    """What it starts is a real process that the registry lists."""
+
+    def __init__(self):
+        super().__init__()
+        self.does_not_serve = False
+        self.all = []
+
+    def start(self, slug):
+        super().start(slug)
+        if not self.does_not_serve:
+            [repo] = [r for r in RepoBook().read().repos if r.slug == slug]
+            server = Server(Path(repo.path), slug=slug)
+            self.all.append(server)
+            self.runs(slug, server)
+
+
+class Running:
+    """The manager's app on a free port of loopback."""
+
+    def __init__(self):
+        self.runner = ServingRunner()
+        self.book = RepoBook()
+        self.app = create_manager_app(
+            Machine(), self.book, self.runner, keyring=None, gate=None, lock=None,
+            bind_host="127.0.0.1", allowed_hosts=[], on_restart=lambda: None,
+            address=lambda: None)
+        self._socket = socket.create_server(("127.0.0.1", 0))
+        self.port = self._socket.getsockname()[1]
+        self._server = uvicorn.Server(uvicorn.Config(self.app, log_level="critical"))
+        self._thread = threading.Thread(
+            target=self._server.run, kwargs={"sockets": [self._socket]}, daemon=True)
+        self._thread.start()
+        deadline = time.monotonic() + 10
+        while not self._server.started:
+            assert time.monotonic() < deadline, "the manager did not start"
+            time.sleep(0.01)
+
+    def close(self):
+        self._server.should_exit = True
+        self._thread.join(10)
+        for server in self.runner.all:
+            server.close()
+
+    @property
+    def page(self):
+        return f"http://127.0.0.1:{self.port}"
+
+
+@pytest.fixture
+def m(monkeypatch):
+    monkeypatch.setattr(project, "_START_SECONDS", 5.0)
+    running = Running()
+    yield running
+    running.close()
+
+
+@pytest.fixture
+def folder():
+    made = Path.home() / "my-app"
+    (made / ".git").mkdir(parents=True)
+    return made
+
+
+@pytest.fixture(autouse=True)
+def elsewhere(tmp_path, monkeypatch):
+    """Setup is run from a folder that is no project."""
+    monkeypatch.chdir(tmp_path)
+
+
+def go(m, talk, **settings):
+    s = setup_with(talk, m.runner, **settings)
+    s.api = ManagerApi(m.port)
+    project.run(s)
+    return s
+
+
+def gives_up(m, talk, **settings):
+    s = setup_with(talk, m.runner, **settings)
+    s.api = ManagerApi(m.port)
+    with pytest.raises(GaveUp) as why:
+        project.run(s)
+    return s, str(why.value)
+
+
+# -- a new project -------------------------------------------------------------
+
+
+def test_a_folder_is_set_up_started_and_marked_for_boot(tmp_path, m, folder):
+    talk = Talk(tmp_path, str(folder), "y")
+    s = go(m, talk)
+    assert (folder / ".mcp.json").exists() and (folder / ".claude/settings.json").exists()
+    assert ".eyeball/" in (folder / ".gitignore").read_text()
+    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True)]
+    [repo] = m.book.read().repos
+    assert (repo.slug, repo.path, repo.at_boot) == ("my-app", str(folder), True)
+    assert s.started_here == {"my-app"} and s.skipped == []
+    assert any("my-app" in line and "running" in line for line in s.works)
+    assert talk.unused == "" and m.page in talk.shown
+
+
+def test_it_says_what_a_project_folder_is(tmp_path, m):
+    talk = Talk(tmp_path, "")
+    gives_up(m, talk)
+    before = talk.shown.split("Which project folder")[0]
+    assert "folder" in before and "Tab" in before and "Enter" in before
+
+
+@pytest.mark.parametrize("answer", ["", "n"])
+def test_nothing_changes_before_a_yes(tmp_path, m, folder, answer):
+    talk = Talk(tmp_path, str(folder), answer)
+    s, why = gives_up(m, talk)
+    assert CHANGES in talk.shown and ".eyeball" in talk.shown
+    assert sorted(p.name for p in folder.iterdir()) == [".git"]
+    assert m.book.read().repos == () and m.runner.calls == []
+    assert "Nothing was changed" in why
+    [(what, how)] = s.skipped
+    assert "project" in what and "eyeball setup" in how
+    assert s.started_here == set() and s.works == []
+
+
+def test_enter_without_a_suggestion_skips(tmp_path, m):
+    s, why = gives_up(m, Talk(tmp_path, ""))
+    assert "later" in why
+    [(what, how)] = s.skipped
+    assert "project" in what and "eyeball setup" in how
+
+
+def test_a_folder_without_git_is_said_before_the_yes(tmp_path, m, folder):
+    (folder / ".git").rmdir()
+    talk = Talk(tmp_path, str(folder), "")
+    gives_up(m, talk)
+    assert "no git repository" in talk.shown
+
+
+def test_warnings_are_said_once(tmp_path, m, folder):
+    (folder / ".git").rmdir()
+    talk = Talk(tmp_path, str(folder), "y")
+    go(m, talk)
+    assert talk.shown.count("no git repository") == 1
+
+
+# -- how a folder can be typed ---------------------------------------------------
+
+
+@pytest.mark.parametrize("typed", ["~/my app", "my app", "my app/", "~/my app/", "link"])
+def test_ways_to_type_it(tmp_path, m, monkeypatch, typed):
+    made = Path.home() / "my app"
+    made.mkdir()
+    (Path.home() / "link").symlink_to(made)
+    monkeypatch.chdir(Path.home())
+    go(m, Talk(tmp_path, typed, "y"))
+    [repo] = m.book.read().repos
+    assert (repo.slug, repo.path) == ("my-app", str(made))
+
+
+def test_what_cannot_be_used_is_explained_and_asked_again(tmp_path, m, folder):
+    (Path.home() / "notes.txt").write_text("")
+    talk = Talk(tmp_path, "~/nowhere", "~/notes.txt", "~", str(folder), "y")
+    go(m, talk)
+    assert f"{Path.home()}/nowhere does not exist" in talk.shown
+    assert "notes.txt is not a folder" in talk.shown
+    assert "home folder cannot be added" in talk.shown
+    assert talk.shown.count("Which project folder") == 4 and talk.unused == ""
+    assert len(m.book.read().repos) == 1
+
+
+# -- the suggestion --------------------------------------------------------------
+
+
+@pytest.fixture
+def not_temporary(monkeypatch):
+    """These tests' own folders are temporary ones."""
+    monkeypatch.setattr(project, "_temporary_folders", lambda: [])
+
+
+def test_the_git_repository_around_it_is_suggested(
+        tmp_path, m, folder, not_temporary, run_git, monkeypatch):
+    (folder / ".git").rmdir()
+    run_git(folder, "init")
+    (folder / "src").mkdir()
+    monkeypatch.chdir(folder / "src")
+    talk = Talk(tmp_path, "", "y")
+    go(m, talk)
+    assert f"[{folder}]" in talk.shown
+    assert m.book.read().repos[0].path == str(folder)
+
+
+def test_after_a_refused_suggestion_enter_skips(
+        tmp_path, m, folder, not_temporary, run_git, monkeypatch):
+    (folder / ".git").rmdir()
+    run_git(folder, "init")
+    monkeypatch.chdir(folder)
+    talk = Talk(tmp_path, "~/nowhere", "")
+    s, _ = gives_up(m, talk)
+    assert talk.shown.count(f"[{folder}]") == 1 and len(s.skipped) == 1
+
+
+def _suggested(tmp_path, m, monkeypatch, where):
+    monkeypatch.chdir(where)
+    talk = Talk(tmp_path, "")
+    gives_up(m, talk)  # Enter skips, with no second question
+    return "[" in talk.shown
+
+
+def test_the_home_folder_is_not_suggested(tmp_path, m, not_temporary, run_git, monkeypatch):
+    run_git(Path.home(), "init")
+    (Path.home() / "notes").mkdir()
+    assert not _suggested(tmp_path, m, monkeypatch, Path.home())
+    assert not _suggested(tmp_path, m, monkeypatch, Path.home() / "notes")
+
+
+def test_a_temporary_folder_is_not_suggested(tmp_path, m, folder, run_git, monkeypatch):
+    (folder / ".git").rmdir()
+    run_git(folder, "init")
+    assert not _suggested(tmp_path, m, monkeypatch, folder)
+
+
+def test_eyeballs_own_folders_are_not_suggested(
+        tmp_path, m, folder, not_temporary, run_git, monkeypatch):
+    assert not _suggested(tmp_path, m, monkeypatch, Path(project.__file__).parent)
+    (folder / ".git").rmdir()
+    run_git(folder, "init")
+    monkeypatch.setattr(project.sys, "prefix", str(folder.parent))
+    assert not _suggested(tmp_path, m, monkeypatch, folder)
+
+
+def test_a_folder_that_is_gone_is_no_problem(tmp_path, m, monkeypatch):
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    talk = Talk(tmp_path, "my-app", "")
+    gives_up(m, talk)
+    assert "my-app does not exist" in talk.shown
+
+
+# -- nothing to ask --------------------------------------------------------------
+
+
+def test_with_a_repo_in_the_list_nothing_is_asked(tmp_path, m, folder):
+    set_up(folder)
+    m.book.add(folder)
+    m.runner.start("my-app")
+    m.runner.calls.clear()
+    talk = Talk(tmp_path)
+    s = go(m, talk)
+    assert "?" not in talk.shown and m.runner.calls == []
+    assert s.started_here == set() and s.skipped == []
+    assert any("my-app" in line for line in s.works)
+
+
+def test_a_project_left_half_done_is_said_on_the_next_run(tmp_path, m, folder):
+    m.book.add(folder)
+    talk = Talk(tmp_path)
+    s = go(m, talk)
+    assert "?" not in talk.shown and s.works == []
+    [(what, how)] = s.skipped
+    assert "running" in what and m.page in how
+    assert sorted(p.name for p in folder.iterdir()) == [".git"]
+
+
+def test_an_upgrade_asks_nothing(tmp_path, m):
+    talk = Talk(tmp_path)
+    s = go(m, talk, upgraded=True)
+    assert "?" not in talk.shown and len(s.skipped) == 1
+
+
+# -- a project that has Eyeball already --------------------------------------------
+
+
+def test_one_that_is_set_up_is_only_started(tmp_path, m, folder):
+    set_up(folder)
+    talk = Talk(tmp_path, str(folder), "y")
+    s = go(m, talk)
+    assert not (folder / ".mcp.json").exists() and CHANGES not in talk.shown
+    assert "already set up" in talk.shown and s.started_here == {"my-app"}
+
+
+def test_changed_ports_are_told(tmp_path, m, folder, monkeypatch):
+    set_up(folder, 7407)
+    monkeypatch.setattr(repobook, "_bindable", lambda port, preview: port != 7407)
+    talk = Talk(tmp_path, str(folder), "y")
+    go(m, talk)
+    now = config.load(folder / ".eyeball")["port"]
+    assert now != 7407 and f"{now} and {now + 1}" in talk.shown
+    assert "7407 and 7408" in talk.shown
+
+
+def test_one_that_runs_outside_the_manager_is_not_added(tmp_path, m, folder):
+    set_up(folder)
+    server = Server(folder)
+    try:
+        talk = Talk(tmp_path, str(folder), "")
+        gives_up(m, talk)
+    finally:
+        server.close()
+    assert "already runs" in talk.shown and m.page in talk.shown
+    assert m.book.read().repos == ()  # listed, its own service could not be moved here
+
+
+# -- what can go wrong -------------------------------------------------------------
+
+
+def test_a_file_that_setup_had_to_leave_alone_is_told(tmp_path, m, folder):
+    (folder / ".mcp.json").write_text("{,}")
+    (folder / ".claude").mkdir()
+    (folder / ".claude" / "settings.json").write_text("{,}")
+    talk = Talk(tmp_path, str(folder), "y")
+    s = go(m, talk)
+    assert (folder / ".mcp.json").read_text() == "{,}"
+    assert s.started_here == {"my-app"}
+    assert [".mcp.json" in what for what, _ in s.skipped] == [True, False]
+    assert all("eyeball init" in how for _, how in s.skipped)
+    assert talk.shown.count("settings.json was left") == 1 and "not valid JSON" in talk.shown
+
+
+def test_setup_that_fails_leaves_the_project_in_the_list(tmp_path, m, folder):
+    (folder / ".claude").write_text("a file in the way")
+    s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
+    assert "could not be set up" in why and "cannot set up" in why
+    assert len(m.book.read().repos) == 1 and m.runner.calls == []
+    [(what, how)] = s.skipped
+    assert "my-app" in what and "eyeball init" in how and m.page in how
+    assert s.started_here == set() and s.works == []
+
+
+def test_a_refused_start_is_passed_on(tmp_path, m, folder):
+    m.runner.broken["start"] = "Failed to connect to bus"
+    s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
+    assert "Failed to connect to bus" in why and "manager's list" in why
+    assert len(m.book.read().repos) == 1
+    [(what, how)] = s.skipped
+    assert "my-app" in what and m.page in how
+
+
+def test_one_that_does_not_come_up_shows_its_log(tmp_path, m, folder, monkeypatch):
+    monkeypatch.setattr(project, "_START_SECONDS", 0.1)
+    m.runner.does_not_serve = True
+    m.runner.logs["my-app"] = ["first", "http://x/login?token=abcd", "the port is taken"]
+    start = m.runner.start
+
+    def failing(slug):
+        start(slug)
+        m.runner.states[slug] = "failed"
+
+    m.runner.start = failing
+    talk = Talk(tmp_path, str(folder), "y")
+    s, why = gives_up(m, talk)
+    assert "did not start" in why and "the port is taken" in why and "abcd" not in why
+    assert len(m.book.read().repos) == 1 and s.started_here == set() and s.works == []
+    assert ("set_boot", "my-app", True) not in m.runner.calls
+    assert len(s.skipped) == 1 and m.page in s.skipped[0][1]
+
+
+def test_one_that_is_slow_is_not_called_failed(tmp_path, m, folder, monkeypatch):
+    monkeypatch.setattr(project, "_START_SECONDS", 0.1)
+    m.runner.does_not_serve = True
+    s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
+    assert "did not start" not in why and "still" in why and s.works == []
+
+
+def test_a_manager_that_refuses_the_folder(tmp_path, folder):
+    with FakeManager({
+        "GET /api/repos": (200, {"machine": {"boot_supported": True}, "repos": []}),
+        "POST /api/repos": (409, {"detail": "the list is damaged"}),
+    }) as fake:
+        fake.runner = FakeRunner()
+        s, why = gives_up(fake, Talk(tmp_path, str(folder), "y"))
+    assert "could not be added" in why and "the list is damaged" in why
+    assert len(s.skipped) == 1
+
+
+# -- starting with the computer ------------------------------------------------------
+
+
+def test_without_start_at_boot_it_is_not_asked_for(tmp_path, m, folder):
+    m.runner.boot_supported = False
+    talk = Talk(tmp_path, str(folder), "y")
+    s = go(m, talk)
+    assert m.runner.calls == [("start", "my-app")]
+    assert "by itself with the computer" not in talk.shown and s.started_here == {"my-app"}
+
+
+def test_a_failure_to_mark_it_for_boot_is_not_the_end(tmp_path, m, folder):
+    m.runner.broken["set_boot"] = "no such unit"
+    talk = Talk(tmp_path, str(folder), "y")
+    s = go(m, talk)
+    assert s.started_here == {"my-app"} and any("my-app" in line for line in s.works)
+    assert "no such unit" in talk.shown and len(s.skipped) == 1
+
+
+def test_the_log_has_the_folder_but_no_answers(tmp_path, m, folder):
+    talk = Talk(tmp_path, str(folder), "y")
+    go(m, talk)
+    assert CHANGES in talk.logged and str(folder) in talk.logged
+    assert json.loads((folder / ".mcp.json").read_text())["mcpServers"]["eyeball"]
+
+
+def test_a_server_of_an_older_eyeball_elsewhere_is_not_taken_for_this_one(tmp_path, m, folder):
+    other = Path.home() / "other"
+    other.mkdir()
+    set_up(other)
+    server = Server(other)
+    try:  # it recorded only its port and the name of its folder
+        record = hostservers.servers_dir() / f"{server.port}.json"
+        entry = json.loads(record.read_text())
+        record.write_text(json.dumps({key: entry[key] for key in ("repo", "port", "pid")}))
+        assert [e.path for e in hostservers.live()] == [""]
+        go(m, Talk(tmp_path, str(folder), "y"))
+    finally:
+        server.close()
+
+
+def test_a_repository_whose_name_is_not_text_is_no_problem(
+        tmp_path, m, not_temporary, run_git, monkeypatch):
+    odd = Path(os.fsdecode(os.fsencode(Path.home()) + b"/caf\xe9"))
+    odd.mkdir()
+    run_git(odd, "init")
+    assert not _suggested(tmp_path, m, monkeypatch, odd)
