@@ -33,6 +33,7 @@ const repo = (over: Partial<RepoRow> = {}): RepoRow => ({
 /** The network: one computer that gives a device to whoever asks without one, as the real servers do. */
 const net = {
   id: M, repos: [] as RepoRow[], up: true, token: 'owner', letIn: true, minted: 0, known: new Set<string>(),
+  inbox: [] as { id: string }[], dismisses: true,
   calls: [] as { at: string; method: string; cookie: string; body?: string }[],
 };
 const answer = (status: number, body: unknown, device?: string) => {
@@ -65,8 +66,9 @@ async function fakeFetch(url: string, init: { method?: string; headers: Record<s
   const ok = (body: unknown) => answer(200, body, minted);
   if (path === '/api/repos') return ok({ machine: { id: net.id, name: 'my-box', terminal_lock: 'required' }, repos: net.repos });
   if (path === '/api/config') return ok({ server_id: row!.server_id, project: row!.name, role: 'owner' });
-  if (path === '/api/tasks') return ok({ tasks: [{ id: 1 }], counts: {} });
-  if (path === '/api/inbox') return ok({ items: [] });
+  if (path === '/api/tasks') return ok({ tasks: [{ id: 1, title: 'Pay button' }], counts: {} });
+  if (path === '/api/inbox') return ok({ items: net.inbox });
+  if (path.endsWith('/dismiss') && !net.dismisses) return answer(500, null);
   if (path === '/api/room/unread') return ok({ unread: 0 });
   if (path === '/api/devices') return ok({ devices: [], tokens: {} });
   return ok({});
@@ -98,7 +100,7 @@ const single = { id: 'aaaa', project: 'My app', conn: { host: HOST, port: 7317, 
 beforeEach(() => {
   for (const k of Object.keys(mockEntries)) delete mockEntries[k];
   mockBroken.writes = false;
-  Object.assign(net, { id: M, repos: [repo()], up: true, token: 'owner', letIn: true, minted: 0, known: new Set(['old-secret']), calls: [] });
+  Object.assign(net, { id: M, repos: [repo()], up: true, token: 'owner', letIn: true, minted: 0, known: new Set(['old-secret']), calls: [], inbox: [], dismisses: true });
   resetDeviceGate();
   (globalThis as { fetch: unknown }).fetch = fakeFetch;
   Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true });
@@ -342,4 +344,49 @@ it('a computer with a new identity takes the place of the one at that address, w
   await stop();
   await start();
   expect(app.computers.map((c) => c.id)).toEqual(['fresh']);
+});
+
+it('a dismissed item stays away although a list still has it, and comes back only if the computer was not told', async () => {
+  await start();
+  await scan();
+  await refresh();
+  net.inbox = [{ id: 'r1' }, { id: 'r2' }];
+  await refresh();
+  const items = () => app.summaries.aaaa.items.map((i) => i.id);
+  expect(items()).toEqual(['r1', 'r2']);
+  await act(async () => { app.dismiss('aaaa', 'r1'); });
+  await settle();
+  expect(items()).toEqual(['r2']);
+  await refresh();
+  expect(items()).toEqual(['r2']);
+  expect(net.calls.some((c) => c.method === 'POST' && c.at === '7317/api/inbox/r1/dismiss')).toBe(true);
+  net.dismisses = false;
+  await act(async () => { app.dismiss('aaaa', 'r2'); });
+  await settle();
+  await refresh();
+  expect(items()).toEqual(['r2']);
+});
+
+it('For you has the first check of a repo from the task list', async () => {
+  await start();
+  await scan();
+  await refresh();
+  expect(app.summaries.aaaa).toMatchObject({ status: 'ok', pending: 1, first: 'Pay button' });
+});
+
+it('a question is there as soon as it is known that this phone is the owner', async () => {
+  await start();
+  await scan();
+  net.inbox = [{ id: 'p1' }];
+  await refresh();
+  expect(net.calls.some((c) => c.at === '7317/api/inbox')).toBe(true);
+  expect(app.summaries.aaaa.items.map((i) => i.id)).toEqual(['p1']);
+});
+
+it('a repo where no device asks says so, rather than nothing', async () => {
+  await start();
+  await scan();
+  await refresh();
+  await refresh();
+  expect(app.devices.aaaa).toEqual([]);
 });

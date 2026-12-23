@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AgentSession } from './api';
+import { Icon } from './Icon';
 import { tabLabel } from './terminalSessions';
 import { useColors } from './theme';
 import { voiceCardLabel } from './unlockText';
@@ -24,7 +25,7 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
   session: string;
   onSession: (id: string) => void;
   voice: Voice;
-  /** The terminal is locked on this server: the record button asks for an unlock first. */
+  /** The terminal is locked on this computer: the record button asks for an unlock first. */
   locked: boolean;
   onUnlock: () => void;
 }) {
@@ -63,7 +64,7 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
             <Pressable onPress={voice.replay} disabled={here.kind === 'sending'} accessibilityRole="button"
               accessibilityLabel={voice.replaying ? 'Pause' : 'Replay your message'}
               style={[styles.action, { borderColor: colors.border }]}>
-              <Text style={{ color: colors.text }}>{voice.replaying ? '⏸ Pause' : '▶ Replay'}</Text>
+              <Text style={{ color: colors.text }}>{voice.replaying ? 'Pause' : 'Replay'}</Text>
             </Pressable>
             <Pressable onPress={voice.discard} disabled={here.kind === 'sending'} accessibilityRole="button"
               accessibilityLabel="Discard your message"
@@ -92,7 +93,7 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
               opacity: !recording && !free ? 0.35 : pressed ? 0.8 : 1,
             }]}
           >
-            {recording ? <View style={styles.stopSquare} /> : <View style={styles.recordDot} />}
+            {recording ? <View style={styles.stopSquare} /> : <Icon name="mic" color="#ffffff" size={32} />}
           </Pressable>
           <Text accessibilityLiveRegion="polite" numberOfLines={3}
             style={[styles.status, { color: here.kind === 'error' ? colors.error : colors.muted }]}>
@@ -112,10 +113,9 @@ const styles = StyleSheet.create({
   card: { borderWidth: 1, borderRadius: 12, padding: 14, gap: 12 },
   title: { fontSize: 15, fontWeight: '600' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 6, minHeight: 36, justifyContent: 'center' },
+  chip: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 6, minHeight: 44, justifyContent: 'center' },
   recordRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   record: { width: RECORD_SIZE, height: RECORD_SIZE, borderRadius: RECORD_SIZE / 2, alignItems: 'center', justifyContent: 'center' },
-  recordDot: { width: 26, height: 26, borderRadius: 13, backgroundColor: '#fff' },
   stopSquare: { width: 24, height: 24, borderRadius: 4, backgroundColor: '#fff' },
   status: { flex: 1, fontSize: 14 },
   review: { gap: 10 },

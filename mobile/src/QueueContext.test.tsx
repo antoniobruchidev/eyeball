@@ -35,7 +35,6 @@ it('reads the config again while it fails, or the page would say Connecting for 
   expect(mockServers.identify).not.toHaveBeenCalled();
   await pass(30_000);
   expect(mockServers.identify).toHaveBeenCalledWith(conn, config);
-  expect(queue.role).toBe('tester');
   // Once read, it is not asked for again.
   const asked = mockConfig.mock.calls.length;
   await pass(60_000);

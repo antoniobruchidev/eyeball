@@ -1,5 +1,6 @@
 import { ApiError } from './api';
-import { roomTotal, withRoom, inboxTotal, isCurrent, needsConfig, pollFailure, summarize, withInbox } from './serverStatus';
+import type { InboxItem } from './api';
+import { isCurrent, needsConfig, pollFailure, summarize, withInbox, withRoom, type ServerSummary } from './serverStatus';
 import { removeServer, upsertServer, type Server } from './servers';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
@@ -10,63 +11,47 @@ const list: Server[] = [
   { id: ID_B, project: 'beta', conn: { ...conn, host: '10.0.0.3' } },
 ];
 
+const item = (id: string): InboxItem => ({
+  id, kind: 'reply', session_id: null, created_at: '', first_line: '', message: null, path: null, checkout: null, reason: null, is_dir: false,
+});
+const was: ServerSummary = { status: 'ok', pending: 4, first: 'Pay button', items: [item('r1')], room: 3, seenAt: 1000 };
+const nothing = { pending: 0, first: null, items: [], room: 0, seenAt: 0 };
+
 describe('summarize', () => {
-  it('a pending device is waiting, without a badge', () => {
-    const prev = { status: 'ok' as const, pending: 4, inbox: 2, room: 0 };
-    expect(summarize(prev, { ok: false, kind: 'pending' })).toEqual({ status: 'waiting', pending: 0, inbox: 2, room: 0 });
+  it('a successful poll is ok with its count and first check, and keeps the rest', () => {
+    expect(summarize(undefined, { ok: true, pending: 3, first: 'A' }, 5000)).toEqual({ ...nothing, status: 'ok', pending: 3, first: 'A', seenAt: 5000 });
+    expect(summarize(was, { ok: true, pending: 0, first: null }, 5000)).toEqual({ ...was, pending: 0, first: null, seenAt: 5000 });
   });
-  it('a denied device is denied, without a badge', () => {
-    expect(summarize(undefined, { ok: false, kind: 'denied' })).toEqual({ status: 'denied', pending: 0, inbox: 0, room: 0 });
+  it('a repo that does not answer keeps what was known, and when that was', () => {
+    expect(summarize(was, { ok: false, kind: 'unreachable' }, 5000)).toEqual({ ...was, status: 'offline' });
+    expect(summarize(undefined, { ok: false, kind: 'unreachable' }, 5000)).toEqual({ ...nothing, status: 'offline' });
   });
-  it('pollFailure tells pending and denied apart', () => {
-    expect(pollFailure(new ApiError('pending', 'x'))).toEqual({ ok: false, kind: 'pending' });
-    expect(pollFailure(new ApiError('denied', 'x'))).toEqual({ ok: false, kind: 'denied' });
+  it.each([['pending', 'waiting'], ['denied', 'denied'], ['unauthorized', 'rejected']] as const)('a phone turned away (%s) sees no checks', (kind, status) => {
+    expect(summarize(was, { ok: false, kind }, 5000)).toEqual({ ...was, status, pending: 0, first: null });
   });
-  it('a successful poll is ok with its count', () => {
-    expect(summarize(undefined, { ok: true, pending: 3 })).toEqual({ status: 'ok', pending: 3, inbox: 0, room: 0 });
-  });
-  it('a 401 is rejected, without a badge', () => {
-    const prev = { status: 'ok' as const, pending: 4, inbox: 0, room: 0 };
-    expect(summarize(prev, { ok: false, kind: 'unauthorized' })).toEqual({ status: 'rejected', pending: 0, inbox: 0, room: 0 });
-  });
-  it('a network error is offline with badge 0', () => {
-    const prev = { status: 'ok' as const, pending: 4, inbox: 0, room: 0 };
-    expect(summarize(prev, { ok: false, kind: 'unreachable' })).toEqual({ status: 'offline', pending: 0, inbox: 0, room: 0 });
-  });
-  it('a server error keeps what was known, or is offline when nothing was', () => {
-    const prev = { status: 'ok' as const, pending: 4, inbox: 0, room: 0 };
-    expect(summarize(prev, { ok: false, kind: 'other' })).toBe(prev);
-    expect(summarize(undefined, { ok: false, kind: 'other' })).toEqual({ status: 'offline', pending: 0, inbox: 0, room: 0 });
-  });
-  it('keeps the inbox count across polls', () => {
-    const prev = { status: 'offline' as const, pending: 0, inbox: 2, room: 0 };
-    expect(summarize(prev, { ok: true, pending: 1 })).toEqual({ status: 'ok', pending: 1, inbox: 2, room: 0 });
+  it('an error on the computer keeps what was known, or is offline when nothing was', () => {
+    expect(summarize(was, { ok: false, kind: 'other' }, 5000)).toBe(was);
+    expect(summarize(undefined, { ok: false, kind: 'other' }, 5000)).toEqual({ ...nothing, status: 'offline' });
   });
 });
 
-describe('room count', () => {
-  it('is kept across polls and never mixed into the inbox', () => {
-    const prev = { status: 'ok' as const, pending: 1, inbox: 2, room: 3 };
-    expect(summarize(prev, { ok: true, pending: 5 })).toEqual({ status: 'ok', pending: 5, inbox: 2, room: 3 });
-    expect(summarize(prev, { ok: false, kind: 'unreachable' })).toEqual({ status: 'offline', pending: 0, inbox: 2, room: 3 });
+describe('inbox and room', () => {
+  it('each sets only its own part, and never the status', () => {
+    const off: ServerSummary = { ...was, status: 'offline' };
+    expect(withRoom(off, 4)).toEqual({ ...off, room: 4 });
+    expect(withInbox(off, [])).toEqual({ ...off, items: [] });
   });
-  it('withRoom sets only the room count', () => {
-    const prev = { status: 'ok' as const, pending: 1, inbox: 2, room: 0 };
-    expect(withRoom(prev, 4)).toEqual({ status: 'ok', pending: 1, inbox: 2, room: 4 });
-    expect(withRoom(undefined, 1)).toEqual({ status: 'ok', pending: 0, inbox: 0, room: 1 });
-  });
-  it('withInbox keeps the room count', () => {
-    expect(withInbox({ status: 'ok', pending: 0, inbox: 0, room: 2 }, 5).room).toBe(2);
-  });
-  it('roomTotal counts the tabs that are up', () => {
-    expect(roomTotal({
-      a: { status: 'ok', pending: 0, inbox: 0, room: 2 },
-      b: { status: 'offline', pending: 0, inbox: 0, room: 9 },
-    })).toBe(2);
+  it('an answer before any task poll means it is up', () => {
+    expect(withRoom(undefined, 1)).toEqual({ ...nothing, status: 'ok', room: 1 });
+    expect(withInbox(undefined, was.items)).toEqual({ ...nothing, status: 'ok', items: was.items });
   });
 });
 
 describe('pollFailure', () => {
+  it('tells pending and denied apart', () => {
+    expect(pollFailure(new ApiError('pending', 'x'))).toEqual({ ok: false, kind: 'pending' });
+    expect(pollFailure(new ApiError('denied', 'x'))).toEqual({ ok: false, kind: 'denied' });
+  });
   it('maps API errors to the kinds summarize reads', () => {
     expect(pollFailure(new ApiError('unauthorized', 'x'))).toEqual({ ok: false, kind: 'unauthorized' });
     expect(pollFailure(new ApiError('unreachable', 'x'))).toEqual({ ok: false, kind: 'unreachable' });
@@ -96,29 +81,6 @@ describe('isCurrent', () => {
   });
   it('discards a poll for a server that was never listed', () => {
     expect(isCurrent(5, list, 'cccccccccccccccc', 5)).toBe(false);
-  });
-});
-
-describe('withInbox', () => {
-  it('sets the inbox count and leaves the status alone', () => {
-    const prev = { status: 'offline' as const, pending: 0, inbox: 1, room: 0 };
-    expect(withInbox(prev, 4)).toEqual({ status: 'offline', pending: 0, inbox: 4, room: 0 });
-    expect(withInbox({ status: 'ok', pending: 2, inbox: 0, room: 0 }, 3)).toEqual({ status: 'ok', pending: 2, inbox: 3, room: 0 });
-  });
-  it('an inbox answer before any task poll means the server is up', () => {
-    expect(withInbox(undefined, 2)).toEqual({ status: 'ok', pending: 0, inbox: 2, room: 0 });
-  });
-});
-
-describe('inboxTotal', () => {
-  it('adds the inboxes of the tabs that are up', () => {
-    expect(inboxTotal({
-      a: { status: 'ok', pending: 1, inbox: 2, room: 0 },
-      b: { status: 'ok', pending: 0, inbox: 3, room: 0 },
-      c: { status: 'offline', pending: 0, inbox: 7, room: 0 },
-      d: { status: 'rejected', pending: 0, inbox: 1, room: 0 },
-    })).toBe(5);
-    expect(inboxTotal({})).toBe(0);
   });
 });
 

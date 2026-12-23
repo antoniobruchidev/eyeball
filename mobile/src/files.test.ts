@@ -84,10 +84,10 @@ describe('headLabel', () => {
 describe('filesRoute and fileRoute', () => {
   it('carries the checkout a directory or file was sent from', () => {
     expect(filesRoute('s1', { prefix: 'src', checkout: '/r/.claude/worktrees/x' }))
-      .toBe('/server/s1/files?prefix=src&checkout=%2Fr%2F.claude%2Fworktrees%2Fx');
-    expect(filesRoute('s1', { focus: 'a.py', checkout: null })).toBe('/server/s1/files?focus=a.py');
-    expect(filesRoute('box.tail.ts.net:7317')).toBe('/server/box.tail.ts.net%3A7317/files');
-    expect(fileRoute('s1', 'web/a b.ts', '/wt')).toBe('/file?server=s1&path=web%2Fa%20b.ts&checkout=%2Fwt');
-    expect(fileRoute('s1', 'a.py')).toBe('/file?server=s1&path=a.py');
+      .toBe('/repo/s1/files?prefix=src&checkout=%2Fr%2F.claude%2Fworktrees%2Fx');
+    expect(filesRoute('s1', { focus: 'a.py', checkout: null })).toBe('/repo/s1/files?focus=a.py');
+    expect(filesRoute('box.tail.ts.net:7317')).toBe('/repo/box.tail.ts.net%3A7317/files');
+    expect(fileRoute('s1', 'web/a b.ts', '/wt')).toBe('/repo/s1/file?path=web%2Fa%20b.ts&checkout=%2Fwt');
+    expect(fileRoute('s1', 'a.py')).toBe('/repo/s1/file?path=a.py');
   });
 });

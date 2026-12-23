@@ -102,7 +102,7 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
               accessibilityRole="link"
               accessibilityHint={link.url}
             >
-              <Text style={[styles.buttonText, { color: colors.text }]}>Open {task.path} ↗</Text>
+              <Text style={[styles.buttonText, { color: colors.text }]}>Open {task.path}</Text>
             </Pressable>
           );
         })()}

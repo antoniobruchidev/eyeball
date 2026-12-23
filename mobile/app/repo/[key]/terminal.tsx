@@ -7,9 +7,9 @@ import {
 } from '@/api';
 import { claudeAction, claudeButton, orphanedTake, START_CLAUDE, voiceOffReason } from '@/claudeButton';
 import { startPolling } from '@/polling';
-import { keyFromParam } from '@/serverRoutes';
 import { runGated } from '@/services';
-import { useServers } from '@/ServersContext';
+import { Icon } from '@/Icon';
+import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { keepCurrent, nextIndex } from '@/shellCarousel';
 import { ShellView, type ShellViewHandle } from '@/ShellView';
 import { tabLabel } from '@/terminalSessions';
@@ -30,14 +30,12 @@ function clock(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** This server's live shells, one at a time: Prev/Next (or a swipe on the bar) between them, `+` for a new one,
+/** This repo's live terminals, one at a time: Prev/Next (or a swipe on the bar) between them, `+` for a new one,
  * `×` to close it, and on the right edge the Claude button: start Claude at a prompt, or talk to it while it is in front. */
-export default function ShellsScreen() {
+function TerminalScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   const colors = useColors();
-  const { key: param } = useLocalSearchParams<{ key: string }>();
-  const key = keyFromParam(param) ?? '';
-  const { selected } = useServers();
-  const conn = selected?.conn ?? null;
+  // The one to show first: where Claude asks.
+  const { session: wanted } = useLocalSearchParams<{ session?: string }>();
   const connRef = useRef(conn);
   connRef.current = conn;
   const lock = useTerminalLock();
@@ -47,7 +45,7 @@ export default function ShellsScreen() {
 
   const [flags, setFlags] = useState<TerminalFlags | null>(null);
   const [sessions, setSessions] = useState<AgentSession[] | null>(null);
-  const [current, setCurrent] = useState<string | null>(null);
+  const [current, setCurrent] = useState<string | null>(wanted ?? null);
   const [listError, setListError] = useState<string | null>(null);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -57,7 +55,7 @@ export default function ShellsScreen() {
   // Bumped by every open and close: a list asked for before one would undo it.
   const changes = useRef(0);
 
-  const hostKey = conn ? `${conn.host}:${conn.port}` : '';
+  const hostKey = `${conn.host}:${conn.port}`;
   const hostKeyRef = useRef(hostKey);
   hostKeyRef.current = hostKey;
   useEffect(() => {
@@ -68,7 +66,6 @@ export default function ShellsScreen() {
 
   const load = useCallback(async () => {
     const c = connRef.current;
-    if (!c) return;
     const started = changes.current;
     try {
       const list = (await listTerminalSessions(c)).filter((s) => !s.exited);
@@ -80,12 +77,11 @@ export default function ShellsScreen() {
     }
   }, []);
 
-  // The config says whether this server has shells at all: read on focus until it answers, then poll the list.
+  // The config says whether this repo has terminals at all: read on focus until it answers, then poll the list.
   const flagsKnown = flags !== null;
   const terminalOn = flags?.terminal === true;
   useFocusEffect(useCallback(() => {
     const c = connRef.current;
-    if (!c) return;
     if (!flagsKnown) {
       const asked = hostKeyRef.current;
       getConfig(c)
@@ -114,7 +110,7 @@ export default function ShellsScreen() {
   }, [note]);
 
   const gate = useCallback(() => {
-    const c = connRef.current!;
+    const c = connRef.current;
     return {
       token: () => lockRef.current.state.tokenFor(c),
       forget: () => lockRef.current.state.forget(c),
@@ -124,7 +120,7 @@ export default function ShellsScreen() {
 
   const openShell = async () => {
     const c = connRef.current;
-    if (!c || busy) return;
+    if (busy) return;
     setBusy(true);
     try {
       const made = await runGated((unlock) => openTerminalSession(c, unlock), gate());
@@ -148,7 +144,6 @@ export default function ShellsScreen() {
         style: 'destructive',
         onPress: () => {
           const c = connRef.current;
-          if (!c) return;
           void runGated((unlock) => closeTerminalSession(c, s.id, unlock), gate())
             .then((done) => {
               if (done === null || !alive.current) return;
@@ -165,7 +160,6 @@ export default function ShellsScreen() {
   const voiceRef = useRef<ReturnType<typeof useVoiceMessage> | null>(null);
   const voice = useVoiceMessage(useCallback(async (target: VoiceTarget, clip: Blob) => {
     const c = connRef.current;
-    if (!c) throw new Error('this repo is no longer connected');
     try {
       return await sendVoiceClip(c, target.session, clip, lockRef.current.state.tokenFor(c));
     } catch (e) {
@@ -176,7 +170,6 @@ export default function ShellsScreen() {
   }, []), useCallback(() => {
     // The take stays in review; once unlocked it is sent again, once.
     const c = connRef.current;
-    if (!c) return;
     void ask(c).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
   }, [ask]));
   voiceRef.current = voice;
@@ -191,7 +184,7 @@ export default function ShellsScreen() {
   // The chosen shell while it is listed; once it closes or ends, the first.
   const currentId = keepCurrent(ids, current);
 
-  // A take is only kept while its controls are on screen: its shell shown, still live, and this tab in front.
+  // A take is only kept while its controls are on screen: its shell shown, still live, and this page in front.
   const [focused, setFocused] = useState(false);
   useFocusEffect(useCallback(() => {
     setFocused(true);
@@ -213,11 +206,10 @@ export default function ShellsScreen() {
     },
   }), [step]);
 
-  if (!conn) return null;
   if (flags && !flags.terminal) {
     return (
       <View style={styles.centre}>
-        <Text style={{ color: colors.muted, fontSize: 15 }}>This server runs without --terminal</Text>
+        <Text style={{ color: colors.muted, fontSize: 15 }}>The terminal is off here. On the computer, start this repo with --terminal.</Text>
       </View>
     );
   }
@@ -241,7 +233,7 @@ export default function ShellsScreen() {
           accessibilityRole="button"
           style={[styles.openButton, { backgroundColor: colors.pass }, busy && { opacity: 0.5 }]}
         >
-          <Text style={{ color: colors.onAccent, fontWeight: '600', fontSize: 16 }}>Open a shell</Text>
+          <Text style={{ color: colors.onAccent, fontWeight: '600', fontSize: 16 }}>Open a terminal</Text>
         </Pressable>
         {sheet}
       </View>
@@ -310,12 +302,12 @@ export default function ShellsScreen() {
   return (
     <View style={styles.fill}>
       <View {...swipe.panHandlers} style={[styles.bar, { borderColor: colors.border, backgroundColor: colors.page }]}>
-        {barButton('◀ Prev', () => step(-1), 'Previous shell', at <= 0)}
+        {barButton('Prev', () => step(-1), 'Previous terminal', at <= 0)}
         <Text style={[styles.label, { color: colors.text }]} numberOfLines={1}>{tabLabel(session)}</Text>
         {last
-          ? barButton('+', () => void openShell(), 'Open a new shell', busy)
-          : barButton('Next ▶', () => step(1), 'Next shell')}
-        {barButton('×', () => closeShell(session), 'Close this shell')}
+          ? barButton('+', () => void openShell(), 'Open a new terminal', busy)
+          : barButton('Next', () => step(1), 'Next terminal')}
+        {barButton('×', () => closeShell(session), 'Close this terminal')}
       </View>
       {(note || listError) && (
         <Text accessibilityLiveRegion="polite" style={[styles.note, { color: note && !note.error ? colors.muted : colors.error }]}>
@@ -344,7 +336,8 @@ export default function ShellsScreen() {
             }]}
           >
             {recording ? <View style={styles.stopSquare} />
-              : <Text style={styles.claudeText}>{red ? '🎤' : 'C'}</Text>}
+              : red ? <Icon name="mic" color="#ffffff" size={28} />
+                : <Text style={styles.claudeText}>C</Text>}
           </Pressable>
           {recording && (
             <Text style={[styles.clock, { color: colors.text, backgroundColor: colors.page }]}>
@@ -361,7 +354,7 @@ export default function ShellsScreen() {
                   <Pressable onPress={voice.replay} disabled={sending} accessibilityRole="button"
                     accessibilityLabel={voice.replaying ? 'Pause' : 'Replay your message'}
                     style={[styles.action, { borderColor: colors.border }]}>
-                    <Text style={{ color: colors.text }}>{voice.replaying ? '⏸ Pause' : '▶ Replay'}</Text>
+                    <Text style={{ color: colors.text }}>{voice.replaying ? 'Pause' : 'Replay'}</Text>
                   </Pressable>
                   <Pressable onPress={voice.discard} disabled={sending} accessibilityRole="button"
                     accessibilityLabel="Discard your message"
@@ -390,6 +383,8 @@ export default function ShellsScreen() {
     </View>
   );
 }
+
+export default repoScreen('terminal', TerminalScreen);
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },

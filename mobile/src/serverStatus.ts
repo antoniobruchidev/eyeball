@@ -1,14 +1,19 @@
-import { isApiError } from './api';
+import { isApiError, type InboxItem, type TaskList } from './api';
 import { serverKey, type Server } from './servers';
 
 /** `waiting`: the owner has not yet approved this phone; `denied`: the owner refused it. */
 export type ServerStatus = 'ok' | 'offline' | 'rejected' | 'waiting' | 'denied';
 
-/** What a tab shows: `pending` is the checks awaiting review; `inbox` the undismissed replies and prompts (owner servers only). */
-export interface ServerSummary { status: ServerStatus; pending: number; inbox: number; room: number }
+/** What the last answers of a repo said. `pending` is the checks awaiting review and `first` the title of the first;
+ * `items` the undismissed replies, files and questions (owner only); `seenAt` when it last answered, 0 for never. */
+export interface ServerSummary { status: ServerStatus; pending: number; first: string | null; items: InboxItem[]; room: number; seenAt: number }
 
 export type PollFailure = { ok: false; kind: 'unauthorized' | 'unreachable' | 'pending' | 'denied' | 'other' };
-export type PollResult = { ok: true; pending: number } | PollFailure;
+export type PollResult = { ok: true; pending: number; first: string | null } | PollFailure;
+
+const NOTHING: ServerSummary = { status: 'ok', pending: 0, first: null, items: [], room: 0, seenAt: 0 };
+
+export const pollSuccess = ({ tasks }: TaskList): PollResult => ({ ok: true, pending: tasks.length, first: tasks[0]?.title ?? null });
 
 export function pollFailure(e: unknown): PollFailure {
   if (isApiError(e, 'unauthorized')) return { ok: false, kind: 'unauthorized' };
@@ -18,37 +23,27 @@ export function pollFailure(e: unknown): PollFailure {
   return { ok: false, kind: 'other' };
 }
 
-/** Offline, rejected, waiting and denied tabs carry no badge; a server error says nothing new, so what was known stays. */
-export function summarize(prev: ServerSummary | undefined, result: PollResult): ServerSummary {
-  const inbox = prev?.inbox ?? 0;
-  const room = prev?.room ?? 0;
-  if (result.ok) return { status: 'ok', pending: result.pending, inbox, room };
-  if (result.kind === 'pending') return { status: 'waiting', pending: 0, inbox, room };
-  if (result.kind === 'denied') return { status: 'denied', pending: 0, inbox, room };
-  if (result.kind === 'unauthorized') return { status: 'rejected', pending: 0, inbox, room };
-  if (result.kind === 'other' && prev) return prev;
-  return { status: 'offline', pending: 0, inbox, room };
+/** One that does not answer keeps what was known; a phone turned away is shown no checks. An error on the computer
+ * says nothing new, so it changes nothing. */
+export function summarize(prev: ServerSummary = NOTHING, result: PollResult, now: number): ServerSummary {
+  if (result.ok) return { ...prev, status: 'ok', pending: result.pending, first: result.first, seenAt: now };
+  switch (result.kind) {
+    case 'other': return prev === NOTHING ? { ...prev, status: 'offline' } : prev;
+    case 'unreachable': return { ...prev, status: 'offline' };
+    case 'pending': return { ...prev, status: 'waiting', pending: 0, first: null };
+    case 'denied': return { ...prev, status: 'denied', pending: 0, first: null };
+    case 'unauthorized': return { ...prev, status: 'rejected', pending: 0, first: null };
+  }
 }
 
-/** A fresh inbox count. The inbox never decides a tab's status: a refused
- * or failed inbox read just leaves the last count. */
-export function withInbox(prev: ServerSummary | undefined, inbox: number): ServerSummary {
-  return { ...(prev ?? { status: 'ok', pending: 0, room: 0 }), inbox };
+/** A fresh inbox. It never decides the status: a refused or failed read just leaves the last one. */
+export function withInbox(prev: ServerSummary = NOTHING, items: InboxItem[]): ServerSummary {
+  return { ...prev, items };
 }
 
-/** A fresh unread-room count; like the inbox, it never decides a tab's status. */
-export function withRoom(prev: ServerSummary | undefined, room: number): ServerSummary {
-  return { ...(prev ?? { status: 'ok', pending: 0, inbox: 0 }), room };
-}
-
-/** Unread room messages across the tabs that are up. */
-export function roomTotal(summaries: Record<string, ServerSummary>): number {
-  return Object.values(summaries).reduce((n, s) => n + (s.status === 'ok' ? s.room : 0), 0);
-}
-
-/** What the catch-up icon shows: everything waiting on the tabs that are up. */
-export function inboxTotal(summaries: Record<string, ServerSummary>): number {
-  return Object.values(summaries).reduce((n, s) => n + (s.status === 'ok' ? s.inbox : 0), 0);
+/** A fresh unread-room count; like the inbox, it never decides the status. */
+export function withRoom(prev: ServerSummary = NOTHING, room: number): ServerSummary {
+  return { ...prev, room };
 }
 
 /** A poll's answer counts only while its server (`id` is its `serverKey`) is

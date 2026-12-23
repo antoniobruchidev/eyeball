@@ -23,11 +23,19 @@ own store version numbers; each release says which app versions it pairs with.
   themselves, also stopped ones and those you add later, and one entry of the
   terminal password unlocks them all. Repos the app already had move under their
   computer and keep their settings.
+- The phone app starts, stops and restarts the repos of a paired computer. It
+  first says what ends, and shows the end of the log when a repo could not start.
 
 ### Changed
 
+- The phone app opens on **For you**: what waits for you in all repos, with
+  Claude's questions first. **Repos**, the second tab, lists every repo by
+  computer, and each repo has one plain page. On a tablet the list stays beside
+  the page. This takes the place of Home, Catch up and the tabs of a repo.
+- Letting a new device in, forgetting one and changing a token are now done in
+  the browser. The phone app says who asks and opens the right page.
 - **Buzz my phone** off now stops only the buzz. Claude's replies and permission
-  questions are still kept, and wait in the app under Catch up.
+  questions are still kept, and wait in the app.
 - **Connect phone** on the repo manager's page now shows one code for the whole
   computer, also before you have added a repo. It needs version 1.1.0 of the
   phone app; for an older one, use Connect phone in a repo's dashboard or

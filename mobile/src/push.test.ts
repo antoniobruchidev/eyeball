@@ -50,35 +50,35 @@ describe('shouldRegister', () => {
 });
 
 describe('routeForNotification', () => {
-  it('opens a sent file on its newest', () => {
-    expect(freshPush().routeForNotification({ server: ID_A, kind: 'file' }, servers)).toBe(`/file?server=${ID_A}&latest=1`);
-  });
   const { routeForNotification } = freshPush();
-  it('opens the catch-up screen on the server that buzzed', () => {
-    expect(routeForNotification({ server: ID_A, kind: 'reply' }, servers)).toBe(`/inbox?server=${ID_A}`);
+  it.each([
+    ['reply', `/repo/${ID_A}/claude`],
+    ['permission', `/repo/${ID_A}/claude`],
+    ['file', `/repo/${ID_A}/file?latest=1`],
+    ['message', `/repo/${ID_A}/room`],
+    ['device', `/repo/${ID_A}/device`],
+    ['lockout', `/repo/${ID_A}/device`],
+    // A kind of a later version: at least the right repo.
+    ['something new', `/repo/${ID_A}`],
+  ])('a buzz of kind %s opens %s', (kind, route) => {
+    expect(routeForNotification({ server: ID_A, kind }, servers)).toBe(route);
+    expect(routeForNotification({ server: ID_A, kind }, servers, [], { [ID_A]: 'owner' })).toBe(route);
   });
-  it('opens the whole catch-up list for a server the app no longer knows', () => {
-    expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'permission' }, servers)).toBe('/inbox');
+  it('a buzz for a repo that is gone opens For you, whatever its kind', () => {
+    for (const kind of ['reply', 'permission', 'file', 'message', 'device', 'lockout']) {
+      expect(routeForNotification({ server: 'ffffffffffffffff', kind }, servers)).toBe('/');
+    }
   });
-  it('opens the dashboard of devices for a device buzz, and the room for a message', () => {
-    expect(routeForNotification({ server: ID_A, kind: 'device' }, servers)).toBe(`/server/${ID_A}/devices`);
-    expect(routeForNotification({ server: ID_A, kind: 'message' }, servers)).toBe(`/server/${ID_A}/room`);
-  });
-  it('sends a device or message buzz from an unknown server to the catch-up list', () => {
-    expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'device' }, servers)).toBe('/inbox');
-    expect(routeForNotification({ server: 'ffffffffffffffff', kind: 'message' }, servers)).toBe('/inbox');
+  it('a tester or probe is not sent to a page it may not open', () => {
+    for (const role of ['tester', 'probe'] as const) {
+      expect(routeForNotification({ server: ID_A, kind: 'device' }, servers, [], { [ID_A]: role })).toBe(`/repo/${ID_A}`);
+      expect(routeForNotification({ server: ID_A, kind: 'message' }, servers, [], { [ID_A]: role })).toBe(`/repo/${ID_A}/room`);
+    }
   });
   it('ignores anything that is not a buzz', () => {
-    expect(routeForNotification(null, servers)).toBeNull();
-    expect(routeForNotification(undefined, servers)).toBeNull();
-    expect(routeForNotification('server', servers)).toBeNull();
-    expect(routeForNotification({}, servers)).toBeNull();
-    expect(routeForNotification({ server: 42 }, servers)).toBeNull();
-    expect(routeForNotification({ server: '' }, servers)).toBeNull();
-  });
-  it('escapes the id into the query', () => {
-    const odd: Server[] = [{ id: 'a&b', project: 'p', conn }];
-    expect(routeForNotification({ server: 'a&b' }, odd)).toBe('/inbox?server=a%26b');
+    for (const data of [null, undefined, 'server', {}, { server: 42 }, { server: '' }]) {
+      expect(routeForNotification(data, servers)).toBeNull();
+    }
   });
 });
 
@@ -160,47 +160,25 @@ describe('quietForeground', () => {
 });
 
 describe('a paired computer', () => {
-  const { routeForNotification, opensOnArrival, startRoute } = freshPush();
+  const { routeForNotification, opensOnArrival } = freshPush();
   const M = 'abcdef0123456789';
   const key = `${ID_A}@${M}.my-app`;
+  const at = `/repo/${encodeURIComponent(key)}`;
   const repo: Server = { id: ID_A, project: 'proj', conn: { ...conn, port: 7400 }, key, computer: M, slug: 'my-app', state: 'running' };
   const both = [...servers, repo];
   it('a buzz means its repo rather than a single one with the same id', () => {
-    expect(routeForNotification({ server: ID_A, kind: 'reply' }, both)).toBe(`/inbox?server=${encodeURIComponent(key)}`);
-    expect(routeForNotification({ server: ID_A, kind: 'message' }, both)).toBe(`/server/${encodeURIComponent(key)}/room`);
-    expect(opensOnArrival({ server: ID_A, kind: 'file' }, both)).toBe(`/file?server=${encodeURIComponent(key)}&latest=1`);
+    expect(routeForNotification({ server: ID_A, kind: 'reply' }, both)).toBe(`${at}/claude`);
+    expect(routeForNotification({ server: ID_A, kind: 'message' }, both)).toBe(`${at}/room`);
+    expect(opensOnArrival({ server: ID_A, kind: 'file' }, both)).toBe(`${at}/file?latest=1`);
   });
-  it('a waiting device opens the devices of a running repo of that computer, else Home', () => {
-    expect(routeForNotification({ server: M, kind: 'device' }, both, [{ id: M }])).toBe(`/server/${encodeURIComponent(key)}/devices`);
-    // With the app closed until now, nothing has been let in yet.
-    expect(startRoute({ server: M, kind: 'device' }, [{ ...repo, off: true }], [{ id: M }])).toBe(`/server/${encodeURIComponent(key)}/devices`);
-    expect(routeForNotification({ server: M, kind: 'device' }, [{ ...repo, state: 'stopped', off: true }], [{ id: M }])).toBe('/home');
-    expect(routeForNotification({ server: M, kind: 'lockout' }, both, [{ id: M }])).toBe('/home');
+  it('a waiting or locked out device opens the page of the computer, also when none of its repos runs', () => {
+    for (const kind of ['device', 'lockout']) {
+      expect(routeForNotification({ server: M, kind }, both, [{ id: M }])).toBe(`/computer/${M}`);
+      expect(routeForNotification({ server: M, kind }, [], [{ id: M }])).toBe(`/computer/${M}`);
+    }
   });
-  it('a computer without repos opens Home, not Connect', () => {
-    expect(startRoute(undefined, [], [{ id: M }])).toBe('/home');
-  });
-});
-
-describe('startRoute', () => {
-  const { startRoute } = freshPush();
-  it('opens Home, or Connect with no servers, when no tap started the app', () => {
-    expect(startRoute(undefined, servers)).toBe('/home');
-    expect(startRoute(undefined, [])).toBe('/connect');
-  });
-  it('opens the catch-up screen a cold-start tap names', () => {
-    expect(startRoute({ server: ID_A, kind: 'reply' }, servers)).toBe(`/inbox?server=${ID_A}`);
-    expect(startRoute({ server: 'ffffffffffffffff' }, servers)).toBe('/inbox');
-  });
-  it('opens a sent file on its newest', () => {
-    expect(startRoute({ server: ID_A, kind: 'file' }, servers)).toBe(`/file?server=${ID_A}&latest=1`);
-  });
-  it('falls back to Home for a tap that is not a buzz', () => {
-    expect(startRoute({ foo: 1 }, servers)).toBe('/home');
-    expect(startRoute(null, servers)).toBe('/home');
-  });
-  it('sends a tap to Connect when there are no servers', () => {
-    expect(startRoute({ server: ID_A }, [])).toBe('/connect');
+  it('a buzz of a computer that was removed opens For you', () => {
+    expect(routeForNotification({ server: M, kind: 'device' }, servers, [])).toBe('/');
   });
 });
 
@@ -228,7 +206,7 @@ describe('getPushToken retries', () => {
 describe('opensOnArrival', () => {
   const { opensOnArrival } = freshPush();
   it('opens a sent file for a known server', () => {
-    expect(opensOnArrival({ server: ID_A, kind: 'file' }, servers)).toBe(`/file?server=${ID_A}&latest=1`);
+    expect(opensOnArrival({ server: ID_A, kind: 'file' }, servers)).toBe(`/repo/${ID_A}/file?latest=1`);
   });
   it('leaves every other kind and unknown servers alone', () => {
     expect(opensOnArrival({ server: ID_A, kind: 'reply' }, servers)).toBeNull();

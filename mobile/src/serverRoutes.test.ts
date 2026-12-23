@@ -1,55 +1,69 @@
-import { allowedTab, keyFromParam, serverHref, tabsFor, type TabName, unreadYet } from './serverRoutes';
+import {
+  checkHref, computerHref, gate, keyFromParam, mayOpen, movedTo, pagesFor, repoHref, unreadYet, type RepoPage,
+} from './serverRoutes';
 
-describe('tabsFor', () => {
-  it('gives the owner all six tabs in order', () => {
-    expect(tabsFor('owner')).toEqual(['queue', 'room', 'devices', 'files', 'services', 'shells']);
+const ALL: RepoPage[] = ['claude', 'checks', 'check', 'room', 'terminal', 'files', 'file', 'services', 'device'];
+const ODD = 'aaaa@m1.my-app~';
+
+describe('who may open what', () => {
+  it('the owner every page', () => {
+    expect(pagesFor('owner')).toEqual(ALL);
   });
-  it('gives a tester, a probe and an unknown role the queue and the room only', () => {
-    expect(tabsFor('tester')).toEqual(['queue', 'room']);
-    expect(tabsFor('probe')).toEqual(['queue', 'room']);
-    expect(tabsFor(undefined)).toEqual(['queue', 'room']);
+  it.each(['tester', 'probe', undefined] as const)('%s the checks and the room only', (role) => {
+    expect(ALL.filter((p) => mayOpen(role, p))).toEqual(['checks', 'check', 'room']);
   });
 });
 
-describe('serverHref and keyFromParam', () => {
-  it('builds the server screen and its tabs', () => {
-    expect(serverHref('aaaaaaaaaaaaaaaa')).toBe('/server/aaaaaaaaaaaaaaaa');
-    expect(serverHref('aaaaaaaaaaaaaaaa', 'room')).toBe('/server/aaaaaaaaaaaaaaaa/room');
+describe('addresses', () => {
+  it('a repo, its pages and one check', () => {
+    expect(repoHref('aaaa')).toBe('/repo/aaaa');
+    expect(repoHref('aaaa', 'room')).toBe('/repo/aaaa/room');
+    expect(repoHref('aaaa', 'terminal', { session: 'a b', none: undefined })).toBe('/repo/aaaa/terminal?session=a%20b');
+    expect(checkHref('aaaa', 41)).toBe('/repo/aaaa/check/41');
+    expect(computerHref('waiting.my-box.example.ts.net.7307')).toBe('/computer/waiting.my-box.example.ts.net.7307');
   });
-  it('round-trips a host:port key', () => {
-    const key = 'fd7a::1:7317';
-    const href = serverHref(key, 'queue');
-    expect(href).toBe(`/server/${encodeURIComponent(key)}/queue`);
-    const segment = href.split('/')[2];
+  it.each([ODD, 'fd7a::1:7317', 'box.example.ts.net:7317', '100.64.0.7:7317'])('carry the key %s there and back', (key) => {
+    const segment = repoHref(key, 'checks').split('/')[2];
+    expect(segment).toBe(encodeURIComponent(key));
     expect(keyFromParam(segment)).toBe(key);
-    expect(keyFromParam(encodeURIComponent(key))).toBe(key);
+    expect(keyFromParam(key)).toBe(key);
   });
-  it('takes the first of an array and null for nothing', () => {
+  it('a param that is an array, missing, or decoded already', () => {
     expect(keyFromParam(['a', 'b'])).toBe('a');
     expect(keyFromParam(undefined)).toBeNull();
     expect(keyFromParam('')).toBeNull();
-  });
-  it('keeps a key that is already decoded', () => {
-    expect(keyFromParam('box.tail.ts.net:7317')).toBe('box.tail.ts.net:7317');
     expect(keyFromParam('100%')).toBe('100%');
   });
 });
 
-describe('allowedTab', () => {
-  const all: TabName[] = ['queue', 'room', 'devices', 'files', 'services', 'shells'];
-  it('lets the owner into every tab', () => {
-    for (const t of all) expect(allowedTab('owner', t)).toBe(true);
-  });
-  it.each(['tester', 'probe', undefined] as const)('lets %s into the queue and room only', (role) => {
-    for (const t of all) expect(allowedTab(role, t)).toBe(t === 'queue' || t === 'room');
-  });
-  it('refuses a name that is no tab', () => {
-    expect(allowedTab('owner', 'nope')).toBe(false);
+describe('addresses of app 1.0.0', () => {
+  const k = encodeURIComponent(ODD);
+  it.each([
+    ['/home', '/'],
+    ['/inbox', '/'],
+    [`/inbox?server=${k}`, `/repo/${k}/claude`],
+    [`/server/${k}`, `/repo/${k}`],
+    // The router may hand the key over decoded.
+    [`/server/${ODD}/queue`, `/repo/${k}/checks`],
+    [`/server/${k}/shells`, `/repo/${k}/terminal`],
+    [`/server/${k}/devices`, `/repo/${k}/device`],
+    [`/server/${k}/room`, `/repo/${k}/room`],
+    [`/server/${k}/services`, `/repo/${k}/services`],
+    [`/server/${k}/files?prefix=src%2Fa&checkout=%2Fwt`, `/repo/${k}/files?prefix=src%2Fa&checkout=%2Fwt`],
+    [`/file?server=${k}&latest=1`, `/repo/${k}/file?latest=1`],
+    [`/file?server=${k}&path=a%20b.ts&checkout=%2Fwt`, `/repo/${k}/file?path=a%20b.ts&checkout=%2Fwt`],
+    ['/file?latest=1', '/'],
+    [`/server/${k}/nonsense`, `/repo/${k}`],
+    ['/check/41', '/'],
+    ['/nonsense', '/'],
+    ['/server', '/'],
+  ])('%s leads to %s', (old, now) => {
+    expect(movedTo(old)).toBe(now);
   });
 });
 
 describe('unreadYet', () => {
-  it('a tab a buzz opened waits for the role of a computer\'s repo, as the queue would take its place', () => {
+  it('a page a buzz opened waits for the role of a computer\'s repo, or it would be refused', () => {
     expect(unreadYet(undefined, true, undefined)).toBe(true);
     expect(unreadYet(undefined, true, 'ok')).toBe(true);
   });
@@ -57,5 +71,28 @@ describe('unreadYet', () => {
     expect(unreadYet(undefined, true, 'offline')).toBe(false);
     expect(unreadYet(undefined, false, undefined)).toBe(false);
     expect(unreadYet('tester', true, 'ok')).toBe(false);
+  });
+});
+
+describe('gate', () => {
+  const at = { known: true, off: false, role: 'owner' as const, ofComputer: true, status: 'ok' as const };
+  it('shows a page to whoever may open it', () => {
+    expect(gate('terminal', at)).toBe('show');
+    expect(gate(null, at)).toBe('show');
+    expect(gate('room', { ...at, role: 'tester' })).toBe('show');
+  });
+  it('a link to another page leads a tester or probe to the page of the repo', () => {
+    for (const role of ['tester', 'probe'] as const) expect(gate('terminal', { ...at, role })).toBe('refused');
+    expect(gate('files', { ...at, role: undefined, ofComputer: false })).toBe('refused');
+  });
+  it('waits while the role is on its way, and asks nothing of a repo that does not run', () => {
+    expect(gate('terminal', { ...at, role: undefined })).toBe('connecting');
+    expect(gate(null, { ...at, role: undefined })).toBe('connecting');
+    expect(gate('checks', { ...at, role: undefined })).toBe('show');
+    expect(gate('terminal', { ...at, off: true })).toBe('off');
+    expect(gate('room', { ...at, role: undefined, off: true })).toBe('off');
+  });
+  it('a repo that is gone has no page', () => {
+    expect(gate('room', { ...at, known: false })).toBe('gone');
   });
 });

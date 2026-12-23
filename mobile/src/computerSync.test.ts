@@ -1,7 +1,7 @@
 import { ApiError } from './api';
 import { ComputerSync, type SyncDeps } from './computerSync';
 import {
-  addWaiting, keepToken, listServers, mergeComputer, nextAccess, removeComputer, type Access, type Computer, type RepoList, type RepoRow, type State,
+  addWaiting, listServers, mergeComputer, nextAccess, removeComputer, type Access, type Computer, type RepoList, type RepoRow, type State,
 } from './computers';
 import type { Connection } from './types';
 
@@ -122,10 +122,10 @@ describe('answers that come late', () => {
     expect(world.access[M].status).toBe('ok');
     expect(world.state.computers[0].conn.token).toBe('fresh');
   });
-  it('after the token was rotated here: the old token\'s refusal does not count', async () => {
+  it('after a scan with a new token: the old token\'s refusal does not count', async () => {
     const { world, sync, refuse } = held();
     const poll = sync.poll();
-    world.state = keepToken(world.state, [], world.state.computers[0].conn, 'rotated')!;
+    world.state = { ...world.state, computers: [computer({ conn: { ...conn, token: 'rotated' } })] };
     refuse(fail('unauthorized'));
     await poll;
     expect(world.access[M]).toBeUndefined();

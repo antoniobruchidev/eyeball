@@ -1,6 +1,7 @@
 import { ReactElement, useCallback, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { unlockGroup } from './computers';
+import { Icon } from './Icon';
 import { useServers } from './ServersContext';
 import { useTerminalLock } from './TerminalLockContext';
 import { useColors } from './theme';
@@ -62,7 +63,8 @@ export function UnlockSheet({ wanted, onDone }: { wanted: Connection; onDone: (u
         <Pressable onPress={() => setRemember((r) => !r)} disabled={!passwordOpen} accessibilityRole="checkbox"
           accessibilityState={{ checked: remember, disabled: !passwordOpen }}
           style={[styles.remember, !passwordOpen && { opacity: 0.4 }]}>
-          <Text style={{ color: colors.text }}>{remember ? '☑' : '☐'} Remember on this phone</Text>
+          <View style={[styles.box, { borderColor: colors.text }]}>{remember && <Icon name="check" color={colors.text} size={18} />}</View>
+          <Text style={{ color: colors.text }}>Remember on this phone</Text>
         </Pressable>
         {error && <Text accessibilityLiveRegion="polite" style={{ color: colors.error }}>{error}</Text>}
         <Pressable onPress={() => void attempt(password)} disabled={!typedReady || busy} accessibilityRole="button"
@@ -99,5 +101,6 @@ const styles = StyleSheet.create({
   title: { fontSize: 18, fontWeight: '600' },
   button: { minHeight: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   input: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 10, fontSize: 16 },
-  remember: { minHeight: 36, justifyContent: 'center' },
+  remember: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  box: { width: 22, height: 22, borderWidth: 1.5, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
 });

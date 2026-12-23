@@ -1,9 +1,9 @@
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import { isRunning, serverOfBuzz } from './computers';
+import { serverOfBuzz } from './computers';
 import { serverKey, type Server } from './servers';
-import { serverHref } from './serverRoutes';
+import { computerHref, mayOpen, repoHref, type RepoPage } from './serverRoutes';
 import type { Role } from './types';
 
 /** Only the owner is buzzed: testers and probes have no inbox. */
@@ -11,35 +11,34 @@ export function shouldRegister(role: Role): boolean {
   return role === 'owner';
 }
 
-/** Where a tapped buzz opens: that server's catch-up list, all of them for an unknown server, nowhere for anything else.
- * A buzz names a server id, the routes a `serverKey`. */
-export function routeForNotification(data: unknown, servers: Server[], computers: { id: string }[] = []): string | null {
-  const server = (data as { server?: unknown } | null | undefined)?.server;
+const PAGES: Record<string, RepoPage> = {
+  // The question is on the same page as the replies, with the way to its terminal.
+  permission: 'claude', reply: 'claude', file: 'file', message: 'room', device: 'device', lockout: 'device',
+};
+
+/** Where a tapped buzz opens: the page of what it is about, For you when the phone no longer has its repo or computer,
+ * nowhere for anything that is no buzz. A buzz names a server id, the routes a `serverKey`. */
+export function routeForNotification(
+  data: unknown, servers: Server[], computers: { id: string }[] = [], roles: Record<string, Role> = {},
+): string | null {
+  const { server, kind } = (data ?? {}) as { server?: unknown; kind?: unknown };
   if (typeof server !== 'string' || server === '') return null;
-  const kind = (data as { kind?: unknown }).kind;
-  if (computers.some((c) => c.id === server)) {
-    // The computer itself speaks, about a device. Any of its running repos lists the devices. By `state`, as `off`
-    // holds for all of them until the manager has answered, which it has not when the tap opens the app.
-    const running = servers.find((s) => s.computer === server && isRunning(s));
-    return running && kind === 'device' ? serverHref(serverKey(running), 'devices') : '/home';
-  }
+  // The computer itself speaks, about a device.
+  if (computers.some((c) => c.id === server)) return computerHref(server);
   const known = serverOfBuzz(servers, server);
-  if (!known) return '/inbox';
+  if (!known) return '/';
   const key = serverKey(known);
-  // A device knocking, or a room message: both belong to one server, so an unknown server falls back to the catch-up list.
-  if (kind === 'device') return serverHref(key, 'devices');
-  if (kind === 'file') return fileRoute(key);
-  if (kind === 'message') return serverHref(key, 'room');
-  return `/inbox?server=${encodeURIComponent(key)}`;
+  const page = typeof kind === 'string' && Object.hasOwn(PAGES, kind) ? PAGES[kind] : undefined;
+  // A role not known yet is waited for on the page itself.
+  if (page === undefined || (roles[key] !== undefined && !mayOpen(roles[key], page))) return repoHref(key);
+  return repoHref(key, page, page === 'file' ? { latest: '1' } : {});
 }
 
-const fileRoute = (key: string) => `/file?server=${encodeURIComponent(key)}&latest=1`;
-
-/** Where a buzz opens by itself, as it arrives with the app open: a sent file, for a known server, and nothing else. */
+/** Where a buzz opens by itself, as it arrives with the app open: a sent file, for a known repo, and nothing else. */
 export function opensOnArrival(data: unknown, servers: Server[]): string | null {
-  const server = (data as { server?: unknown } | null | undefined)?.server;
+  const { server, kind } = (data ?? {}) as { server?: unknown; kind?: unknown };
   const known = typeof server === 'string' ? serverOfBuzz(servers, server) : null;
-  return known && (data as { kind?: unknown }).kind === 'file' ? fileRoute(serverKey(known)) : null;
+  return known && kind === 'file' ? repoHref(serverKey(known), 'file', { latest: '1' }) : null;
 }
 
 /** A buzz arriving while the app is open shows nothing: the app is already on screen. */
@@ -54,7 +53,7 @@ export function quietForeground(): void {
   });
 }
 
-/** A tap is acted on once, whether it reaches the start route or the listener first. */
+/** A tap is acted on once, whether the listener or the look at start finds it first. */
 const claimedTaps = new Set<string>();
 
 /** True the first time a notification response is claimed, false after. */
@@ -63,12 +62,6 @@ export function claimTap(response: { notification: { request: { identifier: stri
   if (claimedTaps.has(id)) return false;
   claimedTaps.add(id);
   return true;
-}
-
-/** Where the app opens: the server a cold-start tap names, else Home, or Connect with nothing paired at all. */
-export function startRoute(tapData: unknown | undefined, servers: Server[], computers: { id: string }[] = []): string {
-  if (servers.length === 0 && computers.length === 0) return '/connect';
-  return (tapData !== undefined && routeForNotification(tapData, servers, computers)) || '/home';
 }
 
 /** Null when permission is refused; throws when the token can't be had (a simulator, no network). */

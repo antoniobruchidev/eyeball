@@ -1,4 +1,4 @@
-import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, sameFlags, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, allowDevice, denyDevice, forgetDevice, rotateToken, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused, openTerminalSession, closeTerminalSession, terminalTicket, terminalSocketUrl, terminalSocketHeaders, terminalLockOf, listServices, startService, stopService, serviceLogs } from './api';
+import { ApiError, TIMEOUT_MS, baseUrl, connect, describeError, getConfig, identityOf, isApiError, declarationOf, listTasks, listTerminalSessions, roleOf, rolesOf, sendVoiceClip, setVerdict, terminalFlagsOf, sameFlags, VoiceUploadError, registerPush, unregisterPush, listInbox, getInboxItem, dismissInboxItem, setDeviceListener, setSchemeListener, resetDeviceGate, listDevices, getRoom, roomUnread, sendRoomMessage, sendRoomVoice, roomAudioSource, deleteRoomMessage, markRoomRead, clearRoom, unlockTerminal, lockTerminal, UnlockRefused, openTerminalSession, closeTerminalSession, terminalTicket, terminalSocketUrl, terminalSocketHeaders, terminalLockOf, listServices, startService, stopService, serviceLogs } from './api';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
 const LIST = { tasks: [], counts: { pending: 0, screened: 0, passed: 0, failed: 2, archived: 0 } };
@@ -66,7 +66,7 @@ describe('listTasks', () => {
     fetchMock.mockResolvedValue(respond(500, '<html>boom</html>'));
     await listTasks(conn).catch((e) => {
       expect(isApiError(e, 'server')).toBe(true);
-      expect(e.message).toBe('Server error (HTTP 500)');
+      expect(e.message).toBe('Something went wrong on the computer (HTTP 500)');
     });
     expect.assertions(2);
   });
@@ -585,33 +585,6 @@ describe('device management', () => {
     fetchMock.mockResolvedValueOnce(respond(404, JSON.stringify({ detail: 'Not Found' })));
     await expect(listDevices(conn)).resolves.toBeNull();
   });
-
-  it('allows with a name, denies, and forgets', async () => {
-    fetchMock.mockResolvedValue(respond(200, '{}'));
-    await allowDevice(conn, 'd1', 'My iPad');
-    let [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://10.0.0.2:7317/api/devices/d1/allow');
-    expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body)).toEqual({ name: 'My iPad' });
-    await denyDevice(conn, 'd1');
-    [url, init] = fetchMock.mock.calls[1];
-    expect([url, init.method]).toEqual(['http://10.0.0.2:7317/api/devices/d1/deny', 'POST']);
-    fetchMock.mockResolvedValueOnce(respond(204, 'null'));
-    await forgetDevice(conn, 'd1');
-    [url, init] = fetchMock.mock.calls[2];
-    expect([url, init.method]).toEqual(['http://10.0.0.2:7317/api/devices/d1', 'DELETE']);
-  });
-
-  it('rotates a token and returns the new one', async () => {
-    fetchMock.mockResolvedValueOnce(respond(200, JSON.stringify({ kind: 'tester', token: 'new' })));
-    await expect(rotateToken(conn, 'tester')).resolves.toEqual({ kind: 'tester', token: 'new' });
-    expect(fetchMock.mock.calls[0][0]).toBe('http://10.0.0.2:7317/api/tokens/tester/rotate');
-  });
-
-  it('surfaces a refusal as an error', async () => {
-    fetchMock.mockResolvedValueOnce(respond(500, JSON.stringify({ detail: 'nope' })));
-    expect(await kindOf(forgetDevice(conn, 'd1'))).toBe('server');
-  });
 });
 
 describe('room', () => {
@@ -744,22 +717,14 @@ describe('terminal lock', () => {
     expect(fetchMock.mock.calls[1][1].headers).not.toHaveProperty('x-eyeball-terminal-unlock');
   });
 
-  it('allow and rotate send the unlock header', async () => {
-    fetchMock.mockResolvedValue(respond(200, JSON.stringify({ kind: 'owner', token: 'n' })));
-    await allowDevice(conn, 'd1', 'iPad', 'utok');
-    await rotateToken(conn, 'owner', 'utok');
-    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'utok' });
-    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({ 'x-eyeball-terminal-unlock': 'utok' });
-  });
-
   it('locked 403 becomes ApiError locked', async () => {
     const locked = JSON.stringify({ detail: 'the terminal is locked', locked: true });
     fetchMock.mockResolvedValueOnce(respond(403, locked));
     expect(await kindOf(sendVoiceClip(conn, 'abc', {} as Blob))).toBe('locked');
     fetchMock.mockResolvedValueOnce(respond(403, locked));
-    expect(await kindOf(allowDevice(conn, 'd1', 'iPad'))).toBe('locked');
+    expect(await kindOf(openTerminalSession(conn))).toBe('locked');
     fetchMock.mockResolvedValueOnce(respond(403, locked));
-    expect(await kindOf(rotateToken(conn, 'owner'))).toBe('locked');
+    expect(await kindOf(closeTerminalSession(conn, 'abc'))).toBe('locked');
   });
 
   it('unlockTerminal returns the token and maps each refusal', async () => {

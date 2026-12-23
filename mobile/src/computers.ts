@@ -1,5 +1,5 @@
 import type { TerminalLock } from './api';
-import { saveDevice, saveSecure, saveToken, serverKey, type Server } from './servers';
+import { saveDevice, saveSecure, serverKey, type Server } from './servers';
 import type { PollFailure, ServerStatus, ServerSummary } from './serverStatus';
 import type { Connection } from './types';
 
@@ -113,7 +113,7 @@ export function rowOf(value: unknown): RepoRow | null {
   };
 }
 
-export const isRunning = (r: { state?: RepoState }) => r.state === 'running' || r.state === 'running_elsewhere';
+const isRunning = (r: { state?: RepoState }) => r.state === 'running' || r.state === 'running_elsewhere';
 
 /** Running, and with an eyeball that knows the computer's devices. */
 const runsCurrent = (r: RepoRow) => isRunning(r) && !r.outdated;
@@ -386,13 +386,6 @@ export function keepSecure(state: State, servers: Server[], conn: Connection): S
   if (owner === 'single') return setSingles(state, saveSecure(state.singles, conn));
   if (!owner?.manager || owner.computer.conn.secure) return null;
   return setConnection(state, owner.computer, { ...owner.computer.conn, secure: true });
-}
-
-/** Saves a rotated owner token. A repo of a computer rotates the computer's. */
-export function keepToken(state: State, servers: Server[], conn: Connection, token: string): State | null {
-  const owner = ownerOf(state, servers, conn);
-  if (owner === 'single') return setSingles(state, saveToken(state.singles, conn, token));
-  return owner && setConnection(state, owner.computer, { ...owner.computer.conn, token });
 }
 
 /** What tells old secrets apart: two repos may have had the same one. */

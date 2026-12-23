@@ -8,6 +8,8 @@ const light = {
   border: '#d9dde3',
   pass: '#1f8a4c',
   fail: '#c0392b',
+  /** Under way. */
+  wait: '#9a5b00',
   error: '#b3261e',
   disabled: '#9aa3ad',
   onAccent: '#ffffff',
@@ -23,6 +25,7 @@ const dark: Colors = {
   border: '#2c333a',
   pass: '#2ea164',
   fail: '#e05545',
+  wait: '#e0a449',
   error: '#ff8a80',
   disabled: '#4a525a',
   onAccent: '#ffffff',

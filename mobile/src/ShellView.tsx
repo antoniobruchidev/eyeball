@@ -5,7 +5,7 @@ import {
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { terminalSocketHeaders, terminalSocketUrl, terminalTicket } from './api';
 import { KeyBar } from './KeyBar';
-import { isSplit } from './layout';
+import { isSplit, paneWidth } from './layout';
 import { runGated } from './services';
 import { injectCall, type Down, type KeyName, type Up } from './shellBridge';
 import { swallowBack } from './shellKeys';
@@ -41,7 +41,7 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
   const colors = useColors();
   const dark = useColorScheme() === 'dark';
   const { width } = useWindowDimensions();
-  const fontSize = isSplit(width) ? 15 : 13;
+  const fontSize = isSplit(paneWidth(width)) ? 15 : 13;
   const lock = useTerminalLock();
 
   const web = useRef<WebView>(null);

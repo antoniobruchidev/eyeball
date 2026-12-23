@@ -2,9 +2,8 @@ import * as Speech from 'expo-speech';
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { InboxItem, Reply } from './api';
-import { ageOf, groupInbox, itemRoute, kindLabel, unreachableNames } from './inbox';
+import { ageOf, itemRoute, kindLabel, sortInbox } from './inbox';
 import { setRecording } from './micState';
-import type { Server } from './servers';
 import { useReplyPlayer } from './useReplyPlayer';
 
 jest.mock('expo-speech', () => ({
@@ -15,8 +14,6 @@ jest.mock('expo-speech', () => ({
 }));
 jest.mock('expo-audio', () => ({ setAudioModeAsync: jest.fn(async () => {}) }));
 
-const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
-const server = (id: string): Server => ({ id, project: id, conn: { ...conn, host: id } });
 const item = (id: string, kind: 'reply' | 'permission', created_at: string): InboxItem => ({
   id, kind, session_id: 's1', created_at, first_line: id, message: kind === 'permission' ? 'allow?' : null,
   path: null, checkout: null, reason: null, is_dir: false,
@@ -26,65 +23,30 @@ const fileItem = (id: string, created_at: string, over: Partial<InboxItem> = {})
   ...item(id, 'reply', created_at), kind: 'file', session_id: null, path: 'a/b.py', checkout: '/r', reason: 'look', is_dir: false, ...over,
 });
 
-describe('file rows', () => {
-  it('sort among replies by time, after permission prompts', () => {
-    const [group] = groupInbox([{
-      server: server('a'),
-      items: [
-        item('r-old', 'reply', '2026-10-16T09:00:00+00:00'),
-        fileItem('f', '2026-10-16T10:00:00+00:00'),
-        item('p', 'permission', '2026-10-16T08:00:00+00:00'),
-        item('r-new', 'reply', '2026-10-16T11:00:00+00:00'),
-      ],
-    }]);
-    expect(group.items.map((i) => i.id)).toEqual(['p', 'r-new', 'f', 'r-old']);
+describe('sortInbox', () => {
+  it('puts questions first, then replies and files by time, the newest first', () => {
+    expect(sortInbox([
+      item('r-old', 'reply', '2026-10-16T09:00:00+00:00'),
+      item('p-old', 'permission', '2026-10-16T07:00:00+00:00'),
+      fileItem('f', '2026-10-16T10:00:00+00:00'),
+      item('p-new', 'permission', '2026-10-16T08:00:00+00:00'),
+      item('r-new', 'reply', '2026-10-16T11:00:00+00:00'),
+    ]).map((i) => i.id)).toEqual(['p-new', 'p-old', 'r-new', 'f', 'r-old']);
   });
+});
 
-  it('open the file, or the tree for a directory; replies and prompts open nothing', () => {
-    expect(itemRoute('k', fileItem('f1', '2026-10-16T10:00:00+00:00'))).toBe('/file?server=k&item=f1');
-    expect(itemRoute('k', fileItem('f2', '2026-10-16T10:00:00+00:00', { path: 'src/x', is_dir: true }))).toBe('/server/k/files?prefix=src%2Fx');
-    expect(itemRoute('k', item('r', 'reply', '2026-10-16T10:00:00+00:00'))).toBeNull();
+describe('a row', () => {
+  it('opens the file, the tree under a folder, or the terminal that asks; a reply plays instead', () => {
+    expect(itemRoute('k', fileItem('f1', ''))).toBe('/repo/k/file?item=f1');
+    expect(itemRoute('k', fileItem('f2', '', { path: 'src/x', is_dir: true }))).toBe('/repo/k/files?prefix=src%2Fx&checkout=%2Fr');
+    expect(itemRoute('k', item('p', 'permission', ''))).toBe('/repo/k/terminal?session=s1');
+    expect(itemRoute('k', item('r', 'reply', ''))).toBeNull();
   });
 
   it('are labelled file', () => {
     expect(kindLabel(fileItem('f', '2026-10-16T10:00:00+00:00'))).toBe('file');
     expect(kindLabel(item('r', 'reply', '2026-10-16T10:00:00+00:00'))).toBe('reply');
     expect(kindLabel(item('p', 'permission', '2026-10-16T10:00:00+00:00'))).toBe('needs permission');
-  });
-});
-
-describe('groupInbox', () => {
-  it('drops servers with nothing to catch up on', () => {
-    const a = server('a');
-    const b = server('b');
-    const groups = groupInbox([{ server: a, items: [] }, { server: b, items: [item('r1', 'reply', '2026-10-16T10:00:00+00:00')] }]);
-    expect(groups.map((g) => g.server)).toEqual([b]);
-  });
-
-  it('puts permission prompts first, then replies newest first', () => {
-    const a = server('a');
-    const [group] = groupInbox([{
-      server: a,
-      items: [
-        item('r-old', 'reply', '2026-10-16T09:00:00+00:00'),
-        item('p-old', 'permission', '2026-10-16T08:00:00+00:00'),
-        item('r-new', 'reply', '2026-10-16T11:00:00+00:00'),
-        item('p-new', 'permission', '2026-10-16T10:00:00+00:00'),
-      ],
-    }]);
-    expect(group.items.map((i) => i.id)).toEqual(['p-new', 'p-old', 'r-new', 'r-old']);
-  });
-
-  it('orders the groups by their newest item', () => {
-    const a = server('a');
-    const b = server('b');
-    const c = server('c');
-    const groups = groupInbox([
-      { server: a, items: [item('a1', 'reply', '2026-10-16T09:00:00+00:00')] },
-      { server: b, items: [item('b1', 'permission', '2026-10-16T08:00:00+00:00'), item('b2', 'reply', '2026-10-16T12:00:00+00:00')] },
-      { server: c, items: [item('c1', 'reply', '2026-10-16T10:00:00+00:00')] },
-    ]);
-    expect(groups.map((g) => g.server.id)).toEqual(['b', 'c', 'a']);
   });
 });
 
@@ -207,30 +169,5 @@ describe('useReplyPlayer', () => {
     expect(player.state.phase).toBe('ready');
     expect(Speech.stop).toHaveBeenCalled();
     expect(onFinished).not.toHaveBeenCalled();
-  });
-});
-
-describe('unreachableNames', () => {
-  const a = server('alpha');
-  const b = server('beta');
-  const ok = { status: 'ok' as const, pending: 0, inbox: 0, room: 0 };
-  const off = { status: 'offline' as const, pending: 0, inbox: 0, room: 0 };
-  it('is null while some server has not answered its first poll', () => {
-    expect(unreachableNames([a, b], {}, { alpha: off })).toBeNull();
-  });
-  it('is null once any server is up', () => {
-    expect(unreachableNames([a, b], {}, { alpha: off, beta: ok })).toBeNull();
-  });
-  it('names every server when none is up and no role is known', () => {
-    expect(unreachableNames([a, b], {}, { alpha: off, beta: off })).toEqual(['alpha', 'beta']);
-  });
-  it('names only the owner servers once roles are known', () => {
-    expect(unreachableNames([a, b], { alpha: 'owner', beta: 'tester' }, { alpha: off, beta: ok })).toEqual(['alpha']);
-  });
-  it('leaves out the repos that do not run', () => {
-    expect(unreachableNames([a, { ...b, off: true }], {}, { alpha: off })).toEqual(['alpha']);
-  });
-  it('is null with no servers at all', () => {
-    expect(unreachableNames([], {}, {})).toBeNull();
   });
 });

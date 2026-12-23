@@ -265,7 +265,7 @@ export class ShellLink {
         this.deps.onExited(status);
         return;
       case 'refused':
-        this.deps.view({ t: 'note', text: '[the server refused the connection]' });
+        this.deps.view({ t: 'note', text: '[the computer refused the connection]' });
         this.setPhase('refused');
         return;
       case 'dropped':

@@ -1,28 +1,26 @@
-import { Redirect, router } from 'expo-router';
+import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { CheckPane } from '@/CheckPane';
 import { RouteChips } from '@/RouteChips';
 import { byRoutes, groupQueue, routeChips } from '@/groups';
 import { loadCollapsed, loadRoutes, saveCollapsed, saveRoutes } from '@/queuePrefs';
-import { isSplit } from '@/layout';
+import { isSplit, paneWidth } from '@/layout';
 import { useQueue } from '@/QueueContext';
-import { useServers } from '@/ServersContext';
-import { serverKey } from '@/servers';
-import { serverHref } from '@/serverRoutes';
+import { repoScreen, type OpenRepo } from '@/RepoScreen';
+import { checkHref, computerHref } from '@/serverRoutes';
 import { headerLine, nextAfter } from '@/review';
-import { waitingLine } from '@/devices';
 import { useColors } from '@/theme';
 
-export default function QueueScreen() {
+/** The checks awaiting review, and beside them the open one where there is width. */
+function ChecksScreen({ repo }: { repo: OpenRepo }) {
   const colors = useColors();
-  const { conn, list, error, rejected, access, role, declaration, refresh } = useQueue();
+  const { list, error, rejected, access, declaration, refresh } = useQueue();
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
-  const { selected: server, waitingDevices } = useServers();
-  const serverId = server?.id ?? null;
+  const serverId = repo.server.id;
   const [pulling, setPulling] = useState(false);
   const { width } = useWindowDimensions();
-  const split = isSplit(width);
+  const split = isSplit(paneWidth(width));
   // null: follow the top of the queue. 'none': caught up — kept until the
   // human taps a task, so the task just passed never flashes back while
   // the refresh that drops it is still in flight.
@@ -80,20 +78,18 @@ export default function QueueScreen() {
     setPulling(false);
   }, [refresh]);
 
-  if (!conn) return <Redirect href="/connect" />;
-
   const picker = <RouteChips tasks={all} on={activeRoutes} onChange={chooseRoutes} />;
 
-  // Only this server's token is refused: the other servers stay reachable from Home.
+  // Only this repo's token is refused, or that of its whole computer.
   const refused = (
     <View style={styles.refused}>
-      <Text style={[styles.empty, { color: colors.error }]}>Token rejected — re-enter it</Text>
+      <Text style={[styles.empty, { color: colors.error }]}>Its token has changed.</Text>
       <Pressable
-        onPress={() => router.push({ pathname: '/connect', params: { reason: 'rejected' } })}
+        onPress={() => router.push((repo.computer ? computerHref(repo.computer.id) : `/connect?mode=edit&reason=rejected&key=${encodeURIComponent(repo.key)}`) as never)}
         style={[styles.button, { backgroundColor: colors.pass }]}
         accessibilityRole="button"
       >
-        <Text style={{ color: colors.onAccent, fontSize: 16, fontWeight: '600' }}>Re-enter token</Text>
+        <Text style={{ color: colors.onAccent, fontSize: 16, fontWeight: '600' }}>{repo.computer ? 'Connect again' : 'Enter its new token'}</Text>
       </Pressable>
     </View>
   );
@@ -102,22 +98,10 @@ export default function QueueScreen() {
   const gated = (
     <Text style={[styles.empty, { color: access === 'denied' ? colors.error : colors.muted }]}>
       {access === 'denied'
-        ? `This phone is not allowed on ${server?.project ?? conn.host}.`
+        ? `This phone is not allowed on ${repo.name}.`
         : 'Waiting for the owner to let this phone in.'}
     </Text>
   );
-
-  // Owner servers only: the poll never counts devices for any other role.
-  const waiting = serverId && role === 'owner' ? waitingDevices[serverKey(server!)] ?? 0 : 0;
-  const deviceBanner = waiting > 0 ? (
-    <Pressable
-      onPress={() => router.navigate(serverHref(serverKey(server!), 'devices') as never)}
-      style={[styles.banner, { borderColor: colors.border, backgroundColor: colors.card }]}
-      accessibilityRole="button"
-    >
-      <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>{waitingLine(waiting)}</Text>
-    </Pressable>
-  ) : null;
 
   const queue = access ? gated : rejected ? refused : (
       <SectionList
@@ -126,7 +110,6 @@ export default function QueueScreen() {
         refreshControl={<RefreshControl refreshing={pulling} onRefresh={onPull} />}
         ListHeaderComponent={
           <View>
-            {deviceBanner}
             {error && <Text style={[styles.banner, { color: colors.error, borderColor: colors.error }]}>{error}</Text>}
             {list && <Text style={[styles.header, { color: colors.muted }]}>{headerLine({ ...list, tasks: sections.flatMap((s) => s.all) })}</Text>}
           </View>
@@ -164,7 +147,7 @@ export default function QueueScreen() {
             onPress={() =>
               split
                 ? setSelected(item.id)
-                : router.push({ pathname: '/check/[id]', params: { id: String(item.id) } })
+                : router.push(checkHref(repo.key, item.id) as never)
             }
             style={[styles.row, { borderColor: colors.border }, split && item.id === shown && { backgroundColor: colors.card }]}
             accessibilityRole="button"
@@ -211,6 +194,8 @@ export default function QueueScreen() {
     </View>
   );
 }
+
+export default repoScreen('checks', ChecksScreen);
 
 const styles = StyleSheet.create({
   split: { flex: 1, flexDirection: 'row' },

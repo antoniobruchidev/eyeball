@@ -1,9 +1,9 @@
 import {
-  addWaiting, changedKeys, cleanName, dropBuzz, dropOld, keepDevice, keepSecure, keepToken, knownDevice, listServers,
+  addWaiting, changedKeys, cleanName, dropBuzz, dropOld, keepDevice, keepSecure, knownDevice, listServers,
   mergeComputer, moveProven, nextAccess, oldKey, removeComputer, repoConnection, rowOf, scanPlan, secretsToSend,
   serverOfBuzz, takeList, unlockGroup, type Access, type Computer, type RepoList, type RepoRow, type State,
 } from './computers';
-import { computerLine, repoLine, scanQuestion } from './computerText';
+import { computerLine, offLine, scanQuestion } from './computerText';
 import { serverKey, type Server } from './servers';
 import type { Connection } from './types';
 
@@ -301,13 +301,6 @@ describe('what an answer may change', () => {
     expect(keepSecure(plain, repos, repos[0].conn)).toBeNull();
     expect(keepSecure(s, all, conn)).toBeNull();
   });
-  it('a token rotated on a repo\'s page is the whole computer\'s', () => {
-    const next = keepToken(s, all, all[1].conn, 'rotated')!;
-    expect(servers(next).slice(1).map((x) => x.conn.token)).toEqual(['rotated', 'rotated']);
-    expect(next.computers[0].conn).toEqual({ ...conn, token: 'rotated' });
-    expect(next.singles).toBe(s.singles);
-    expect(keepToken(s, all, { ...conn, host: 'gone' }, 'rotated')).toBeNull();
-  });
   it('removing a computer leaves the others and the single repos', () => {
     expect(removeComputer(s, M)).toEqual({ singles: s.singles, computers: [] });
   });
@@ -370,7 +363,7 @@ describe('unlockGroup', () => {
   ] })]);
   const all = servers(s);
   const by = (key: string) => all.find((x) => serverKey(x) === key)!;
-  const off = { dddd: { status: 'offline' as const, pending: 0, inbox: 0, room: 0 } };
+  const off = { dddd: { status: 'offline' as const, pending: 0, first: null, items: [], room: 0, seenAt: 0 } };
   it('is the manager and every running repo of the computer, also one with its own address', () => {
     const g = unlockGroup(all, s.computers, off, by('cccc').conn);
     expect(g).toMatchObject({ host: HOST, label: `my-box · ${HOST}`, manager: s.computers[0].conn });
@@ -401,14 +394,14 @@ describe('words', () => {
     expect(view('ok')).toBe('1 repo');
     expect(view('ok', { repos: [] })).toMatch(/^No repos yet/);
     expect(view('rejected')).toMatch(/^Scan its code again/);
-    expect(view('waiting')).toBe('Waiting for approval');
-    expect(view('offline')).toBe('Not reachable, last seen 3 minutes ago');
-    expect(view('offline', { seenAt: 0 })).toBe('Not reachable');
+    expect(view('waiting')).toMatch(/Allow it on the computer/);
+    expect(view('offline')).toBe('Does not answer, last seen 3 minutes ago');
+    expect(view('offline', { seenAt: 0 })).toBe('Does not answer');
   });
   it('says why a repo is not contacted', () => {
-    expect(repoLine('stopped', 'ok')).toBe('Not running');
-    expect(repoLine('failed', 'offline')).toBe('Failed to start');
-    expect(repoLine('running', 'rejected')).toMatch(/^Scan .* again/);
-    expect(repoLine('running', undefined)).toBe('Connecting…');
+    expect(offLine('stopped', 'ok')).toBe('Stopped');
+    expect(offLine('failed', 'offline')).toBe('Could not start');
+    expect(offLine('running', 'rejected')).toMatch(/^Scan .* again/);
+    expect(offLine('running', undefined)).toBe('Connecting…');
   });
 });

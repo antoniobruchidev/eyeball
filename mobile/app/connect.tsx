@@ -11,12 +11,14 @@ import {
   TextInput,
 } from 'react-native';
 import { connect, describeError, getConfig, identityOf, isApiError, terminalLockOf } from '@/api';
+import { ConnectIntro } from '@/ConnectIntro';
 import { ComputerScan } from '@/ComputerScan';
 import { parseConnectLink, parsePairAllLink } from '@/connectLink';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
 import { checkEntry, failureLines, saveOutcomes, summarizeOutcomes, type PairOutcome } from '@/pairAll';
-import { sameAddress } from '@/servers';
-import { useQueue } from '@/QueueContext';
+import { backToList } from '@/RepoScreen';
+import { sameAddress, serverKey } from '@/servers';
+import { toList } from '@/tapRoute';
 import { useServers } from '@/ServersContext';
 import { useTerminalLock } from '@/TerminalLockContext';
 import { useUnlockPrompt } from '@/UnlockSheet';
@@ -29,9 +31,10 @@ function withoutPair(conn: Connection): Connection {
   return kept;
 }
 
-/** A computer's code, one of the older links to its repos, or the form for a single repo. */
+/** A computer's code, one of the older links to its repos, the form for a single repo, or how a computer gets here. */
 export default function ConnectScreen() {
-  const params = useLocalSearchParams<{ host?: string; manager?: string }>();
+  const params = useLocalSearchParams<{ host?: string; manager?: string; mode?: string }>();
+  if (params.host === undefined && params.manager === undefined && params.mode === undefined) return <ConnectIntro />;
   return params.manager === undefined
     ? <ConnectRepo />
     : <ComputerScan key={`${params.host} ${params.manager}`} params={params} />;
@@ -39,12 +42,11 @@ export default function ConnectScreen() {
 
 function ConnectRepo() {
   const colors = useColors();
-  const { conn } = useQueue();
-  const { add, addPending, select, servers, computers } = useServers();
+  const { mode, reason, key: known } = useLocalSearchParams<{ mode?: string; reason?: string; key?: string }>();
+  const { add, addPending, select, servers } = useServers();
   const { needsUnlock } = useTerminalLock();
   const unlockPrompt = useUnlockPrompt();
   const params = useLocalSearchParams();
-  const { reason, mode } = params as { reason?: string; mode?: string };
   // A scanned QR arrives as eyeball://connect?...; a partial link is just the form.
   const link = useMemo(
     () => parseConnectLink(params),
@@ -68,14 +70,14 @@ function ConnectRepo() {
     | { state: 'waiting'; conn: Connection }
     | null
   >(null);
-  // mode=add is a new server: nothing to prefill from the selected one.
-  const prefill = mode === 'add' ? null : conn;
+  // Address and token of a repo that is here already.
+  const prefill = mode === 'edit' ? servers.find((s) => serverKey(s) === known)?.conn ?? null : null;
   const [host, setHost] = useState(prefill?.host ?? '');
   const [port, setPort] = useState(String(prefill?.port ?? DEFAULT_PORT));
   const [token, setToken] = useState(prefill?.token ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(
-    reason === 'rejected' ? 'Token rejected — re-enter it' : null,
+    reason === 'rejected' ? 'Its token has changed. Enter the new one.' : null,
   );
 
   // A server already listed keeps its device: a new one would need approving all over again.
@@ -130,15 +132,10 @@ function ConnectRepo() {
     };
   }, [link]);
 
+  /** To where the new repo is, or back to the one whose address was changed. */
   function leave() {
-    if (router.canGoBack()) router.back();
-    else router.replace('/home');
-  }
-
-  function cancelLink() {
-    if (router.canGoBack()) router.back();
-    else if (servers.length > 0 || computers.length > 0) router.replace('/home');
-    else router.replace({ pathname: '/connect' });
+    if (mode === 'edit' && router.canGoBack()) router.back();
+    else toList(router, '/repos');
   }
 
   // Only an owner token sees `required`, so a tester or probe is never asked. Closing the sheet is fine: unlock later.
@@ -281,7 +278,7 @@ function ConnectRepo() {
           </>
         )}
         {allState.state !== 'done' && (
-          <Pressable onPress={cancelLink} style={button(colors.card)} accessibilityRole="button">
+          <Pressable onPress={backToList} style={button(colors.card)} accessibilityRole="button">
             <Text style={[styles.buttonText, { color: colors.text }]}>Cancel</Text>
           </Pressable>
         )}
@@ -325,7 +322,7 @@ function ConnectRepo() {
             </Pressable>
           </>
         )}
-        <Pressable onPress={cancelLink} style={button(colors.card)} accessibilityRole="button">
+        <Pressable onPress={backToList} style={button(colors.card)} accessibilityRole="button">
           <Text style={[styles.buttonText, { color: colors.text }]}>Cancel</Text>
         </Pressable>
         {unlockPrompt.sheet}
@@ -336,7 +333,7 @@ function ConnectRepo() {
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-        <Text style={label}>Host IP</Text>
+        <Text style={label}>Address</Text>
         <TextInput
           style={input}
           value={host}
@@ -347,7 +344,7 @@ function ConnectRepo() {
           autoCorrect={false}
           keyboardType={Platform.OS === 'ios' ? 'numbers-and-punctuation' : 'default'}
         />
-        <Text style={label}>With TLS on, use the https://name from `eyeball serve` — an IP fails the certificate.</Text>
+        <Text style={label}>With https on, use the https:// name that `eyeball serve` prints.</Text>
         <Text style={label}>Port</Text>
         <TextInput
           style={input}

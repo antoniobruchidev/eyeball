@@ -111,11 +111,11 @@ describe('voiceOffReason', () => {
     expect(voiceOffReason('something_new', reason)).toBe(reason);
     expect(voiceOffReason('error', '')).toBe(voiceOffReason('error'));
     expect(voiceOffReason('loading', reason)).toBe('transcribe is loading; try again in a moment');
-    expect(voiceOffReason(undefined, reason)).toBe('This server runs without --voice');
+    expect(voiceOffReason(undefined, reason)).toBe('Voice is off here. On the computer, start this repo with --voice');
   });
 
   it('keeps the --voice reason for an older server and treats an unknown status as an error', () => {
-    expect(voiceOffReason(undefined)).toBe('This server runs without --voice');
+    expect(voiceOffReason(undefined)).toBe('Voice is off here. On the computer, start this repo with --voice');
     expect(voiceOffReason('something_new')).toBe(voiceOffReason('error'));
   });
 });

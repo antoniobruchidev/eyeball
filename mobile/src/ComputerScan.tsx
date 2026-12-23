@@ -5,7 +5,9 @@ import { describeError, isApiError } from './api';
 import { knownDevice, losesHttps, scanPlan, type RepoList, type ScanPlan } from './computers';
 import { LOSES_HTTPS, scanQuestion } from './computerText';
 import { parseComputerLink } from './connectLink';
+import { backToList } from './RepoScreen';
 import { openComputer } from './managerApi';
+import { toList } from './tapRoute';
 import { useServers } from './ServersContext';
 import { useTerminalLock } from './TerminalLockContext';
 import { useUnlockPrompt } from './UnlockSheet';
@@ -25,7 +27,7 @@ type Scan =
 /** The code of a whole computer: asks its repo manager who it is, then the person whether to add it. Nothing is kept before that. */
 export function ComputerScan({ params }: { params: { host?: string; manager?: string } }) {
   const colors = useColors();
-  const { ready, computers, servers, addComputer, addWaitingComputer } = useServers();
+  const { ready, computers, addComputer, addWaitingComputer } = useServers();
   const { needsUnlock } = useTerminalLock();
   const unlockPrompt = useUnlockPrompt();
   // Keyed by the link, so it is read once.
@@ -62,16 +64,15 @@ export function ComputerScan({ params }: { params: { host?: string; manager?: st
   }, [ready, link]);
 
   function leave() {
-    if (router.canGoBack()) router.back();
-    else router.replace(servers.length > 0 || computers.length > 0 ? '/home' : '/connect');
+    backToList();
   }
 
   async function add(work: () => Promise<void>) {
     setBusy(true);
     try {
       await work();
-      if (router.canGoBack()) router.back();
-      else router.replace('/home');
+      // Its repos are there.
+      toList(router, '/repos');
     } catch (e) {
       setScan({ state: 'error', message: describeError(e) });
     } finally {

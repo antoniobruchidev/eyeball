@@ -1,11 +1,11 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { describeError, appUrlOf, getConfig, isApiError, listTasks, declarationOf, roleOf, type TaskList } from './api';
+import { describeError, appUrlOf, getConfig, isApiError, listTasks, declarationOf, type TaskList } from './api';
 import type { Declaration } from './groups';
 import { startPolling } from './polling';
-import { pollFailure } from './serverStatus';
+import { pollFailure, pollSuccess } from './serverStatus';
 import { useServers } from './ServersContext';
-import type { Connection, Role } from './types';
+import type { Connection } from './types';
 
 interface QueueState {
   ready: boolean;
@@ -15,7 +15,6 @@ interface QueueState {
   rejected: boolean;
   /** The owner has not approved this phone yet, or has refused it; null while the server lets it in. */
   access: 'pending' | 'denied' | null;
-  role: Role;
   /** The tiers, roles and duties the repo declared. */
   declaration: Declaration;
   /** The project's base_url, for opening a task's route. */
@@ -42,7 +41,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [rejected, setRejected] = useState(false);
   const [access, setAccess] = useState<'pending' | 'denied' | null>(null);
-  const [role, setRole] = useState<Role>('owner');
   const [declaration, setDeclaration] = useState<Declaration>(NO_DECLARATION);
   const [appUrl, setAppUrl] = useState('');
   // Updated during render, so a reply landing after a tab switch already sees the new connection.
@@ -69,7 +67,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       setList(next);
       setError(null);
       setAccess(null);
-      report(conn, { ok: true, pending: next.tasks.length });
+      report(conn, pollSuccess(next));
     } catch (e) {
       if (current.current !== conn) return;
       if (isApiError(e, 'unauthorized')) setRejected(true);
@@ -95,7 +93,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   // shows up after reconnecting or restarting the app, which is acceptable
   // for a setting that rarely changes.
   useEffect(() => {
-    setRole('owner');
     setDeclaration(NO_DECLARATION);
     setAppUrl('');
     // A phone the owner has not let in is told nothing: read again once it is.
@@ -106,7 +103,6 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       getConfig(conn).then((c) => {
         if (!live || current.current !== conn) return;
         identify(conn, c);
-        setRole(roleOf(c));
         setDeclaration(declarationOf(c));
         setAppUrl(appUrlOf(c));
       }, () => { if (live) retry = setTimeout(read, CONFIG_RETRY_MS); });
@@ -121,8 +117,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   }, [conn, report]);
 
   const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, access, role, declaration, appUrl, refresh, markRejected }),
-    [ready, conn, list, error, rejected, access, role, declaration, appUrl, refresh, markRejected],
+    () => ({ ready, conn, list, error, rejected, access, declaration, appUrl, refresh, markRejected }),
+    [ready, conn, list, error, rejected, access, declaration, appUrl, refresh, markRejected],
   );
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;

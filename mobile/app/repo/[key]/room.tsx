@@ -1,4 +1,3 @@
-import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert, AppState, FlatList, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View,
@@ -9,7 +8,8 @@ import {
 import { relativeTime } from '@/devices';
 import { startPolling } from '@/polling';
 import { COUNTER_FROM, canDelete, formatElapsed, linkify, MAX_CHARS, roomView, senderLabel, syncRoom } from '@/room';
-import { serverKey } from '@/servers';
+import { Icon } from '@/Icon';
+import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { useServers } from '@/ServersContext';
 import { useColors } from '@/theme';
 import type { RoomMessage } from '@/types';
@@ -18,17 +18,13 @@ import { useNotePlayer, useVoiceNote } from '@/useVoiceNote';
 const POLL_MS = 5000;
 
 /** One chat between the owner and every allowed device. A secret message is not rendered at all until it is tapped. */
-export default function RoomScreen() {
+function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   const colors = useColors();
-  const { server: focus } = useLocalSearchParams<{ server?: string }>();
-  const { servers, selected, roles, setRoom } = useServers();
-  const server = servers.find((s) => serverKey(s) === focus) ?? selected;
-  const serverRef = useRef(server);
-  serverRef.current = server;
-  const key = server ? serverKey(server) : null;
-  const conn = server?.conn ?? null;
-  // This server's own role (a buzz can open a room that is not the selected server's); unknown is not the owner.
-  const { owner: isOwnerView, role: viewRole } = roomView(roles, server ? serverKey(server) : null);
+  const { roles, setRoom } = useServers();
+  const connRef = useRef(conn);
+  connRef.current = conn;
+  // A role not known yet is not the owner's.
+  const { owner: isOwnerView, role: viewRole } = roomView(roles, key);
 
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -45,23 +41,20 @@ export default function RoomScreen() {
   useEffect(() => () => { alive.current = false; }, []);
 
   const markRead = useCallback(() => {
-    const s = serverRef.current;
     const newest = cache.current.at(-1)?.id ?? 0;
-    if (!s || AppState.currentState !== 'active' || newest <= lastRead.current) return;
+    if (AppState.currentState !== 'active' || newest <= lastRead.current) return;
     lastRead.current = newest;
-    markRoomRead(s.conn, newest).then(
-      () => { if (alive.current) setRoom(serverKey(s), 0); },
+    markRoomRead(connRef.current, newest).then(
+      () => { if (alive.current) setRoom(key, 0); },
       () => { lastRead.current = 0; },
     );
-  }, [setRoom]);
+  }, [key, setRoom]);
 
   const load = useCallback(async () => {
-    const s = serverRef.current;
-    if (!s) return;
     // A slower, earlier response must not overwrite a newer merge.
     const seq = ++loadSeq.current;
     try {
-      const next = await syncRoom(cache.current, (after) => getRoom(s.conn, after));
+      const next = await syncRoom(cache.current, (after) => getRoom(connRef.current, after));
       if (!alive.current || seq !== loadSeq.current) return;
       cache.current = next;
       setMessages(next);
@@ -80,17 +73,16 @@ export default function RoomScreen() {
   const fail = (e: unknown) => { if (alive.current) setError(describeError(e)); };
 
   const voice = useVoiceNote(async (clip, durationMs, asSecret) => {
-    if (!conn) return;
     await sendRoomVoice(conn, clip, durationMs, asSecret);
     if (alive.current) setSecret(false);
     void load();
   });
-  const sourceOf = useCallback((id: number) => roomAudioSource(serverRef.current!.conn, id), []);
+  const sourceOf = useCallback((id: number) => roomAudioSource(connRef.current, id), []);
   const notes = useNotePlayer(sourceOf);
 
   async function send() {
     const body = draft.trim();
-    if (!body || busy || !conn) return;
+    if (!body || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -109,7 +101,7 @@ export default function RoomScreen() {
       {
         text: 'Delete',
         style: 'destructive',
-        onPress: () => { if (conn) deleteRoomMessage(conn, m.id).then(() => load(), fail); },
+        onPress: () => { deleteRoomMessage(conn, m.id).then(() => load(), fail); },
       },
     ]);
   };
@@ -117,7 +109,7 @@ export default function RoomScreen() {
   const clear = () => {
     Alert.alert('Clear every message and voice note?', undefined, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear room', style: 'destructive', onPress: () => { if (conn) clearRoom(conn).then(() => load(), fail); } },
+      { text: 'Clear room', style: 'destructive', onPress: () => { clearRoom(conn).then(() => load(), fail); } },
     ]);
   };
 
@@ -165,17 +157,13 @@ export default function RoomScreen() {
             accessibilityLabel={notes.current === m.id && notes.playing ? 'Pause voice note' : 'Play voice note'}
             style={[styles.play, { borderColor: colors.border }]}
           >
-            <Text style={{ color: colors.text, fontSize: 16 }}>
-              {notes.current === m.id && notes.playing ? '❚❚' : '▶'}
-              {m.duration_ms != null ? `  ${formatElapsed(m.duration_ms)}` : ''}
-            </Text>
+            <Icon name={notes.current === m.id && notes.playing ? 'pause' : 'play'} color={colors.text} size={18} />
+            {m.duration_ms != null && <Text style={{ color: colors.text, fontSize: 16 }}>{formatElapsed(m.duration_ms)}</Text>}
           </Pressable>
         ) : renderText(m.body ?? '')}
       </View>
     );
   };
-
-  if (!server) return <Text style={[styles.empty, { color: colors.muted }]}>No server selected.</Text>;
 
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
@@ -244,6 +232,8 @@ export default function RoomScreen() {
   );
 }
 
+export default repoScreen('room', RoomScreen);
+
 const styles = StyleSheet.create({
   bar: { flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   msg: { marginHorizontal: 12, marginVertical: 4, padding: 10, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, gap: 6 },
@@ -253,7 +243,7 @@ const styles = StyleSheet.create({
   text: { fontSize: 15 },
   link: { textDecorationLine: 'underline' },
   secret: { borderWidth: 1, borderStyle: 'dashed', borderRadius: 8, padding: 10, alignItems: 'center' },
-  play: { borderWidth: 1, borderRadius: 18, paddingVertical: 8, paddingHorizontal: 16, alignSelf: 'flex-start' },
+  play: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, borderWidth: 1, borderRadius: 22, paddingVertical: 8, paddingHorizontal: 16, alignSelf: 'flex-start' },
   empty: { padding: 32, textAlign: 'center', fontSize: 15 },
   error: { paddingHorizontal: 16, paddingVertical: 6, fontSize: 13 },
   composer: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, gap: 8 },

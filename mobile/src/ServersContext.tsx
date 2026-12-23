@@ -1,21 +1,24 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { ApiError, getConfig, identityOf, listDevices, listInbox, listTasks, roomUnread, registerPush, roleOf, setDeviceListener, setSchemeListener, unregisterPush } from './api';
 import {
-  addWaiting, changedKeys, keepDevice, keepSecure, keepToken, keyHolders, listServers, mergeComputer, moveProven, nextAccess, removeComputer as withoutComputer,
+  ApiError, dismissInboxItem, getConfig, identityOf, listDevices, listInbox, listTasks, roomUnread, registerPush, roleOf, setDeviceListener, setSchemeListener,
+  unregisterPush, type Device,
+} from './api';
+import {
+  addWaiting, changedKeys, keepDevice, keepSecure, keyHolders, listServers, mergeComputer, moveProven, nextAccess, removeComputer as withoutComputer,
   repoOwner, sameLogin, scanPlan, scannedComputer, singleKey,
   type Access, type ComputerView, type KeyHolders, type RepoList, type ScanPlan, type State,
 } from './computers';
 import { MAX_COMPUTERS, StateStore } from './computerStore';
 import { ComputerSync } from './computerSync';
-import { waitingCount } from './devices';
+import { asking } from './devices';
 import * as managerApi from './managerApi';
 import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
 import {
   adoptIdentity, forgetPrefs, migratePrefs, removeServer, sameAddress, serverKey, upsertPending, upsertServer, type Server,
 } from './servers';
-import { isCurrent, needsConfig, pollFailure, summarize, withInbox, withRoom, type PollResult, type ServerSummary } from './serverStatus';
+import { isCurrent, needsConfig, pollFailure, pollSuccess, summarize, withInbox, withRoom, type PollResult, type ServerSummary } from './serverStatus';
 import type { Connection, Role } from './types';
 
 /** Every map here, `select` and `remove` go by `serverKey`, which is unique; a server id may not be. */
@@ -29,8 +32,8 @@ interface ServersState {
   summaries: Record<string, ServerSummary>;
   /** Each identified server's token role, once its config has been read. */
   roles: Record<string, Role>;
-  /** Devices waiting for the owner's answer; owner servers with remote access only. */
-  waitingDevices: Record<string, number>;
+  /** The devices that need the owner, as each owner server with remote access lists them. */
+  devices: Record<string, Device[]>;
   select(key: string): void;
   /** Returns the entry's key, which is not its id if another entry goes by that. */
   add(s: Server & { id: string }): Promise<string>;
@@ -49,10 +52,8 @@ interface ServersState {
   report(conn: Connection, result: PollResult): void;
   /** A config read for `conn`: a migrated (id-less) entry takes the server's identity from it, and a single owner server is asked to buzz this device. */
   identify(conn: Connection, config: unknown): void;
-  /** A rotated owner token for the server holding `conn`, or for its whole computer; the device secret stays. */
-  updateToken(conn: Connection, token: string): Promise<void>;
-  /** Re-reads one server's waiting devices now, rather than at the next poll. */
-  setWaiting(key: string, n: number): void;
+  /** Takes an item off a repo's inbox at once. It comes back if its server could not be told. */
+  dismiss(key: string, id: string): void;
   /** Sets one tab's unread room count now (the room screen has just read it), rather than at the next poll. */
   setRoom(key: string, n: number): void;
 }
@@ -89,7 +90,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const [summaries, setSummaries] = useState<Record<string, ServerSummary>>({});
   const [roles, setRoles] = useState<Record<string, Role>>({});
   const rolesRef = useRef<Record<string, Role>>({});
-  const [waitingDevices, setWaitingDevices] = useState<Record<string, number>>({});
+  const [devices, setDevices] = useState<Record<string, Device[]>>({});
   const devicePolling = useRef(new Set<string>());
   // Servers that answered the device list with a 404 (no remote access): not asked again this run.
   const noDevices = useRef(new Set<string>());
@@ -105,17 +106,22 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const polling = useRef(new Set<string>());
   const inboxPolling = useRef(new Set<string>());
   const roomPolling = useRef(new Set<string>());
+  // Items taken off here, by server key and id: a list asked for before that would bring them back.
+  const dismissed = useRef(new Set<string>());
   // Per launch: servers whose config has been read, and single owner servers asked to buzz this device.
   const configRead = useRef(new Set<string>());
   // Servers whose config read failed: not read again until they answer a poll, so an offline tab costs one request.
   const configFailed = useRef(new Set<string>());
   const pushRegistered = useRef(new Set<string>());
   const pollServers = useRef(() => {});
+  /** Reads what only the owner may: at once when a role is just known, or a question would show up a poll too late. */
+  const pollOwner = useRef((_key: string) => {});
 
   const setRole = useCallback((key: string, role: Role | null) => {
     if ((rolesRef.current[key] ?? null) === role) return;
     rolesRef.current = role === null ? without(rolesRef.current, key) : { ...rolesRef.current, [key]: role };
     setRoles(rolesRef.current);
+    if (role === 'owner') pollOwner.current(key);
   }, []);
 
   /** Whatever was learned under these keys is about another server now, or about none. */
@@ -127,7 +133,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       setRole(key, null);
     }
     setSummaries((prev) => without(prev, ...keys));
-    setWaitingDevices((prev) => without(prev, ...keys));
+    setDevices((prev) => without(prev, ...keys));
   }, [setRole]);
 
   const apply = useCallback((state: State, access: Record<string, Access>) => {
@@ -221,7 +227,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   selectedRef.current = selected;
 
   const setSummary = useCallback((key: string, result: PollResult) => {
-    setSummaries((prev) => ({ ...prev, [key]: summarize(prev[key], result) }));
+    setSummaries((prev) => ({ ...prev, [key]: summarize(prev[key], result, Date.now()) }));
   }, []);
 
   const registerForBuzzes = useCallback((conn: Connection, key: string) => {
@@ -300,7 +306,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         }
         let result: PollResult;
         try {
-          result = { ok: true, pending: (await listTasks(s.conn)).tasks.length };
+          result = pollSuccess(await listTasks(s.conn));
           configFailed.current.delete(key);
         } catch (e) {
           result = pollFailure(e);
@@ -329,17 +335,17 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     const isOwner = (s: Server) => s.id !== null && rolesRef.current[serverKey(s)] === 'owner';
     // Only an owner token may read the inbox.
     const pollInbox = async (s: Server) => isOwner(s) && pollCount(inboxPolling.current, s, listInbox, (key, items) => {
-      setSummaries((prev) => ({ ...prev, [key]: withInbox(prev[key], items.length) }));
+      setSummaries((prev) => ({ ...prev, [key]: withInbox(prev[key], items.filter((i) => !dismissed.current.has(`${key} ${i.id}`))) }));
     });
     // The unread room count, for every role: testers and probes chat too. An older server has no room.
     const pollRoom = (s: Server) => pollCount(roomPolling.current, s, roomUnread, (key, count) => {
       setSummaries((prev) => (prev[key]?.room === count ? prev : { ...prev, [key]: withRoom(prev[key], count) }));
     });
-    // The owner's waiting devices, for owner servers that have remote access.
+    // The devices that need the owner, for owner servers that have remote access.
     const pollDevices = async (s: Server) => isOwner(s) && !noDevices.current.has(serverKey(s)) && pollCount(devicePolling.current, s, listDevices, (key, list) => {
-      if (list === null) { noDevices.current.add(key); return; }
-      const n = waitingCount(list.devices);
-      setWaitingDevices((prev) => (prev[key] === n ? prev : { ...prev, [key]: n }));
+      if (list === null) noDevices.current.add(key);
+      const now = asking(list?.devices ?? []);
+      setDevices((prev) => (now.length === 0 && prev[key]?.length === 0 ? prev : { ...prev, [key]: now }));
     });
     pollServers.current = () => {
       for (const s of heldRef.current.servers) {
@@ -352,8 +358,14 @@ export function ServersProvider({ children }: { children: ReactNode }) {
         void pollDevices(s);
       }
     };
+    pollOwner.current = (key) => {
+      const s = heldRef.current.servers.find((x) => serverKey(x) === key);
+      if (!s || s.off) return;
+      void pollInbox(s);
+      void pollDevices(s);
+    };
     const stop = startPolling(() => { pollServers.current(); void sync.poll(); }, POLL_MS, AppState);
-    return () => { stop(); pollServers.current = () => {}; };
+    return () => { stop(); pollServers.current = () => {}; pollOwner.current = () => {}; };
   }, [ready, identify, setSummary, sync]);
 
   const refresh = useCallback(async () => {
@@ -361,13 +373,12 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     await sync.poll();
   }, [sync]);
 
-  const updateToken = useCallback(async (conn: Connection, token: string) => {
-    const next = keepToken(heldRef.current.state, heldRef.current.servers, conn, token);
-    if (next) await commit(next);
-  }, [commit]);
-
-  const setWaiting = useCallback((key: string, n: number) => {
-    setWaitingDevices((prev) => (prev[key] === n ? prev : { ...prev, [key]: n }));
+  const dismiss = useCallback((key: string, id: string) => {
+    const server = heldRef.current.servers.find((s) => serverKey(s) === key);
+    if (!server) return;
+    dismissed.current.add(`${key} ${id}`);
+    setSummaries((prev) => (prev[key] ? { ...prev, [key]: withInbox(prev[key], prev[key].items.filter((i) => i.id !== id)) } : prev));
+    dismissInboxItem(server.conn, id).catch(() => { dismissed.current.delete(`${key} ${id}`); });
   }, []);
 
   const setRoom = useCallback((key: string, n: number) => {
@@ -465,8 +476,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ ready, servers, computers, selected, summaries, roles, waitingDevices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, updateToken, setWaiting, setRoom }),
-    [ready, servers, computers, selected, summaries, roles, waitingDevices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, updateToken, setWaiting, setRoom],
+    () => ({ ready, servers, computers, selected, summaries, roles, devices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, dismiss, setRoom }),
+    [ready, servers, computers, selected, summaries, roles, devices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, dismiss, setRoom],
   );
 
   return <ServersContext.Provider value={value}>{children}</ServersContext.Provider>;

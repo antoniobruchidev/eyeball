@@ -286,7 +286,7 @@ export async function parse<T>(res: Response): Promise<T> {
     const refusal = await deviceRefusal(res);
     if (refusal) throw refusal;
     const detail = await detailOf(res);
-    throw new ApiError('server', typeof detail === 'string' ? detail : `Server error (HTTP ${res.status})`);
+    throw new ApiError('server', typeof detail === 'string' ? detail : `Something went wrong on the computer (HTTP ${res.status})`);
   }
   try {
     return (await res.json()) as T;
@@ -472,7 +472,7 @@ export async function terminalTicket(conn: Connection, id: string, unlock?: stri
     headers: withUnlock(apiHeaders(conn, false), unlock),
   });
   const ticket = (await parse<{ ticket?: unknown }>(res)).ticket;
-  if (typeof ticket !== 'string') throw new ApiError('server', 'The server did not issue a terminal ticket');
+  if (typeof ticket !== 'string') throw new ApiError('server', 'The computer did not issue a terminal ticket');
   return ticket;
 }
 
@@ -585,7 +585,7 @@ export async function sendVoiceClip(
   }
   if (!res.ok) {
     throw new VoiceUploadError(
-      typeof body.detail === 'string' ? body.detail : `Server error (HTTP ${res.status})`,
+      typeof body.detail === 'string' ? body.detail : `Something went wrong on the computer (HTTP ${res.status})`,
       typeof body.text === 'string' ? body.text : null,
     );
   }
@@ -651,6 +651,8 @@ export interface Device {
   name: string;
   kind: TokenKind;
   state: 'pending' | 'allowed' | 'denied';
+  /** Too many wrong terminal passwords. */
+  locked_out?: boolean;
   user_agent: string;
   first_ip: string;
   last_ip: string;
@@ -668,38 +670,6 @@ export async function listDevices(conn: Connection): Promise<DeviceList | null> 
   const res = await send(conn, '/api/devices', { headers: apiHeaders(conn, false) });
   if (res.status === 404) return null;
   return parse<DeviceList>(res);
-}
-
-export async function allowDevice(conn: Connection, id: string, name: string, unlock?: string): Promise<void> {
-  await expectOk(await send(conn, `/api/devices/${encodeURIComponent(id)}/allow`, {
-    method: 'POST',
-    headers: withUnlock(apiHeaders(conn, true), unlock),
-    body: JSON.stringify({ name }),
-  }));
-}
-
-export async function denyDevice(conn: Connection, id: string): Promise<void> {
-  await expectOk(await send(conn, `/api/devices/${encodeURIComponent(id)}/deny`, {
-    method: 'POST',
-    headers: apiHeaders(conn, false),
-  }));
-}
-
-/** 204, so no body to parse. */
-export async function forgetDevice(conn: Connection, id: string): Promise<void> {
-  await expectOk(await send(conn, `/api/devices/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: apiHeaders(conn, false),
-  }));
-}
-
-/** Signs out everyone on that token and forgets its devices except the one calling. */
-export async function rotateToken(conn: Connection, kind: TokenKind, unlock?: string): Promise<{ kind: TokenKind; token: string }> {
-  const res = await send(conn, `/api/tokens/${kind}/rotate`, {
-    method: 'POST',
-    headers: withUnlock(apiHeaders(conn, false), unlock),
-  });
-  return parse<{ kind: TokenKind; token: string }>(res);
 }
 
 /** One page of the room: `after` 0 is the newest 200, otherwise the oldest 200 after that id. */
@@ -825,8 +795,8 @@ export async function unlockTerminal(conn: Connection, password: string): Promis
   if (res.status === 403 && (typeof body.remaining === 'number' || body.detail === 'wrong password')) {
     throw new UnlockRefused('wrong', typeof body.remaining === 'number' ? body.remaining : null);
   }
-  if (!res.ok) throw new ApiError('server', typeof body.detail === 'string' ? body.detail : `Server error (HTTP ${res.status})`);
-  if (typeof body.token !== 'string') throw new ApiError('server', 'The server did not issue an unlock token');
+  if (!res.ok) throw new ApiError('server', typeof body.detail === 'string' ? body.detail : `Something went wrong on the computer (HTTP ${res.status})`);
+  if (typeof body.token !== 'string') throw new ApiError('server', 'The computer did not issue an unlock token');
   return body.token;
 }
 

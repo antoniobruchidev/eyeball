@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { fetchTaskFiles } from './api';
 import { FileDot } from './FileDot';
+import { fileRoute } from './files';
 import { serverKey } from './servers';
 import { useServers } from './ServersContext';
 import { useColors } from './theme';
@@ -32,8 +33,7 @@ export function TaskFiles({ conn, taskId }: { conn: Connection; taskId: number }
   if (!data || data.files.length === 0) return null;
 
   const open = (path: string) => {
-    const server = selected ? `server=${encodeURIComponent(serverKey(selected))}&` : '';
-    router.push(`/file?${server}path=${encodeURIComponent(path)}&checkout=${encodeURIComponent(data.checkout)}` as never);
+    if (selected) router.push(fileRoute(serverKey(selected), path, data.checkout) as never);
   };
 
   return (

@@ -3,7 +3,7 @@ import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } fro
 import { describeError, listServices, serviceLogs, startService, stopService, type ServiceRow } from '@/api';
 import { startPolling } from '@/polling';
 import { actionFor, runGated, servicePort } from '@/services';
-import { useServers } from '@/ServersContext';
+import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { useTerminalLock } from '@/TerminalLockContext';
 import { useUnlockPrompt } from '@/UnlockSheet';
 import { useColors } from '@/theme';
@@ -13,12 +13,10 @@ const LOG_LINES = 200;
 const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 /** The services this repo declares: their state, start and stop (behind the terminal lock), and a tap-to-open log. */
-export default function ServicesScreen() {
+function ServicesScreen({ repo: { conn } }: { repo: OpenRepo }) {
   const colors = useColors();
-  const { selected } = useServers();
   const lock = useTerminalLock();
   const { ask, sheet } = useUnlockPrompt();
-  const conn = selected?.conn ?? null;
   const connRef = useRef(conn);
   connRef.current = conn;
   const [rows, setRows] = useState<ServiceRow[] | null>(null);
@@ -33,7 +31,6 @@ export default function ServicesScreen() {
 
   const load = useCallback(async () => {
     const c = connRef.current;
-    if (!c) return;
     try {
       const next = await listServices(c);
       if (!alive.current) return;
@@ -44,8 +41,7 @@ export default function ServicesScreen() {
     }
   }, []);
 
-  const host = conn?.host ?? '';
-  useEffect(() => startPolling(() => { void load(); }, POLL_MS, AppState), [host, load]);
+  useEffect(() => startPolling(() => { void load(); }, POLL_MS, AppState), [conn, load]);
 
   // The open service's log, refreshed while it stays open.
   useEffect(() => {
@@ -53,7 +49,6 @@ export default function ServicesScreen() {
     setLog('');
     const stop = startPolling(() => {
       const c = connRef.current;
-      if (!c) return;
       serviceLogs(c, open, LOG_LINES)
         .then((text) => { if (alive.current) setLog(text); })
         .catch((e) => { if (alive.current) setLog(describeError(e)); });
@@ -63,7 +58,6 @@ export default function ServicesScreen() {
 
   const toggle = async (row: ServiceRow) => {
     const c = connRef.current;
-    if (!c) return;
     const call = actionFor(row.state) === 'stop' ? stopService : startService;
     setActionError(null);
     setBusy(row.name);
@@ -113,6 +107,7 @@ export default function ServicesScreen() {
                 onPress={() => void toggle(row)}
                 disabled={busy !== null}
                 accessibilityRole="button"
+                accessibilityLabel={`${stopping ? 'Stop' : 'Start'} ${row.name}`}
                 style={[styles.button, { backgroundColor: stopping ? colors.fail : colors.pass }, busy !== null && { opacity: 0.5 }]}
               >
                 <Text style={{ color: colors.onAccent, fontWeight: '600' }}>{stopping ? 'Stop' : 'Start'}</Text>
@@ -136,14 +131,16 @@ export default function ServicesScreen() {
   );
 }
 
+export default repoScreen('services', ServicesScreen);
+
 const styles = StyleSheet.create({
   page: { padding: 16, gap: 10 },
   card: { borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  title: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  title: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', gap: 8, minHeight: 44 },
   dot: { width: 10, height: 10, borderRadius: 5 },
   name: { fontSize: 16, fontWeight: '600', flexShrink: 1 },
-  button: { borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 },
+  button: { borderRadius: 8, paddingHorizontal: 16, minHeight: 44, justifyContent: 'center' },
   log: { maxHeight: 260, borderWidth: 1, borderRadius: 8, padding: 8 },
   logText: { fontFamily: mono, fontSize: 12 },
 });

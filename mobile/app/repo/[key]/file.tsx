@@ -1,19 +1,18 @@
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { Link, Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useMemo, useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { setAudioModeAsync } from 'expo-audio';
 import { fetchFile, rawFileSource } from '@/api';
 import { CodeView } from '@/CodeView';
-import { repoLine } from '@/computerText';
 import { resolveTarget, type Target } from '@/fileTarget';
 import { CATEGORY_LABEL, filesRoute, headLabel, languageOf } from '@/files';
 import { highlightLines, shouldHighlight } from '@/highlight';
 import { ageOf } from '@/inbox';
 import { Markdown } from '@/Markdown';
-import { serverKey, type Server } from '@/servers';
-import { useServers } from '@/ServersContext';
+import { Button } from '@/parts';
+import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { useColors } from '@/theme';
 import type { Connection, FileContent } from '@/types';
 
@@ -25,22 +24,15 @@ function sizeLabel(n: number): string {
 
 /** One repo file, read-only. Text only ever reaches the screen as React text
  * nodes (markdown as React elements), so nothing a file contains can run. */
-export default function FileScreen() {
+function FileScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   const colors = useColors();
-  const params = useLocalSearchParams<{ server?: string; item?: string; latest?: string; path?: string; checkout?: string }>();
-  const { servers, computers, selected } = useServers();
-  // A named server that is gone is an error, not a reason to read another server's files.
-  const server: Server | null = params.server ? servers.find((s) => serverKey(s) === params.server) ?? null : selected;
-  const router = useRouter();
+  const params = useLocalSearchParams<{ item?: string; latest?: string; path?: string; checkout?: string }>();
   const [target, setTarget] = useState<Target | null>(null);
   const [file, setFile] = useState<FileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // A repo that does not run is not asked.
-  const conn = server && !server.off ? server.conn : null;
   const { item, latest, path, checkout } = params;
 
   useEffect(() => {
-    if (!conn) return;
     let cancelled = false;
     setTarget(null);
     setFile(null);
@@ -50,7 +42,7 @@ export default function FileScreen() {
       if (cancelled) return;
       if (t.isDir) {
         // A directory is for the tree to show.
-        router.replace(filesRoute(serverKey(server!), { prefix: t.path, checkout: t.checkout }) as never);
+        router.replace(filesRoute(key, { prefix: t.path, checkout: t.checkout }) as never);
         return;
       }
       setTarget(t);
@@ -58,26 +50,24 @@ export default function FileScreen() {
       if (!cancelled) setFile(f);
     })().catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
     return () => { cancelled = true; };
-  }, [conn, server, router, item, latest, path, checkout]);
+  }, [conn, key, item, latest, path, checkout]);
 
   const name = target?.path.split('/').pop() ?? path?.split('/').pop() ?? 'File';
   return (
     <>
       <Stack.Screen options={{ title: name }} />
-      {!conn ? (
-        <Text style={[styles.note, { color: colors.error }]}>{server ? repoLine(server.state, computers.find((c) => c.id === server.computer)?.status) : params.server ? 'Repo not found.' : 'No repo connected.'}</Text>
-      ) : error ? (
+      {error ? (
         <Text style={[styles.note, { color: colors.error }]}>{error}</Text>
       ) : !target || !file ? (
         <Text style={[styles.note, { color: colors.muted }]}>Loading…</Text>
       ) : (
-        <FileBody conn={conn} serverId={serverKey(server!)} target={target} file={file} />
+        <FileBody conn={conn} repoKey={key} target={target} file={file} />
       )}
     </>
   );
 }
 
-function FileBody({ conn, serverId, target, file }: { conn: Connection; serverId: string; target: Target; file: FileContent }) {
+function FileBody({ conn, repoKey, target, file }: { conn: Connection; repoKey: string; target: Target; file: FileContent }) {
   const colors = useColors();
   const meta = [
     headLabel(file.branch, file.commit),
@@ -85,7 +75,7 @@ function FileBody({ conn, serverId, target, file }: { conn: Connection; serverId
     CATEGORY_LABEL[file.category],
     'read-only',
   ];
-  const tree = filesRoute(serverId, { focus: target.path, checkout: target.checkout });
+  const tree = filesRoute(repoKey, { focus: target.path, checkout: target.checkout });
   return (
     <View style={styles.fill}>
       {target.reason !== null || target.sentAt ? (
@@ -99,11 +89,7 @@ function FileBody({ conn, serverId, target, file }: { conn: Connection; serverId
       <View style={[styles.head, { borderColor: colors.border }]}>
         <View style={styles.headTop}>
           <Text style={[styles.path, { color: colors.text }]} selectable>{target.path}</Text>
-          <Link href={tree as never} asChild>
-            <Pressable accessibilityRole="button" style={[styles.tree, { borderColor: colors.border }]}>
-              <Text style={{ color: colors.text }}>Tree</Text>
-            </Pressable>
-          </Link>
+          <Button title="Tree" label="Show it among the files" onPress={() => router.push(tree as never)} />
         </View>
         <Text style={[styles.meta, { color: colors.muted }]}>{meta.join(' · ')}</Text>
       </View>
@@ -208,6 +194,8 @@ function VideoBody({ source }: { source: Source }) {
   return <VideoView player={player} style={styles.video} nativeControls contentFit="contain" />;
 }
 
+export default repoScreen('file', FileScreen);
+
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   note: { padding: 14, fontSize: 14 },
@@ -217,7 +205,6 @@ const styles = StyleSheet.create({
   headTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   path: { flex: 1, fontSize: 13 },
   meta: { fontSize: 12 },
-  tree: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 6 },
   doc: { padding: 14 },
   imageBox: { flexGrow: 1, justifyContent: 'center' },
   image: { width: '100%' },

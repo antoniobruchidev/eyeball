@@ -1,11 +1,10 @@
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { fetchFileTree } from '@/api';
-import { ancestorsOf, buildTree, canSeeFiles, CATEGORY_LABEL, fileRoute, filterTree, type TreeNode } from '@/files';
+import { ancestorsOf, buildTree, CATEGORY_LABEL, fileRoute, filterTree, type TreeNode } from '@/files';
 import { FileDot } from '@/FileDot';
-import { serverKey, type Server } from '@/servers';
-import { useServers } from '@/ServersContext';
+import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { useColors } from '@/theme';
 import type { FileCategory, FileTree } from '@/types';
 
@@ -18,16 +17,10 @@ type Row = { node: TreeNode; depth: number };
  * summary from FILETREE.md, and a mark where the summary may be out of date.
  * `prefix` narrows it to a directory Claude sent; `focus` opens down to one file;
  * `checkout` lists that worktree instead of the main checkout. */
-export default function FilesScreen() {
+function FilesScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   const colors = useColors();
   const router = useRouter();
-  const params = useLocalSearchParams<{ server?: string; prefix?: string; focus?: string; checkout?: string }>();
-  const { servers, selected, roles } = useServers();
-  const server: Server | null = params.server ? servers.find((s) => serverKey(s) === params.server) ?? null : selected;
-  const serverId = server ? serverKey(server) : '';
-  // Only the owner has a tree: nothing is asked of a connection whose role is not (yet) known to be the owner's.
-  const role = server ? roles[serverKey(server)] : undefined;
-  const allowed = role !== undefined && canSeeFiles(role);
+  const params = useLocalSearchParams<{ prefix?: string; focus?: string; checkout?: string }>();
   const [tree, setTree] = useState<FileTree | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -38,16 +31,15 @@ export default function FilesScreen() {
   const focus = params.focus ?? '';
 
   useEffect(() => {
-    if (!server || !allowed) return;
     let cancelled = false;
     setTree(null);
     setError(null);
-    fetchFileTree(server.conn, checkout || undefined).then(
+    fetchFileTree(conn, checkout || undefined).then(
       (t) => { if (!cancelled) setTree(t); },
       (e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); },
     );
     return () => { cancelled = true; };
-  }, [server, allowed, checkout]);
+  }, [conn, checkout]);
 
   // For a focused file, every directory but its ancestors starts closed.
   useEffect(() => {
@@ -82,10 +74,6 @@ export default function FilesScreen() {
       if (!next.delete(path)) next.add(path);
       return next;
     });
-
-  if (!server) return <Text style={[styles.note, { color: colors.error }]}>{params.server ? 'Server not found.' : 'No server connected.'}</Text>;
-  if (role === undefined) return <Text style={[styles.note, { color: colors.muted }]}>Loading…</Text>;
-  if (!allowed) return <Text style={[styles.note, { color: colors.muted }]}>Files are for the owner.</Text>;
 
   const header = (
     <View style={styles.head}>
@@ -127,8 +115,6 @@ export default function FilesScreen() {
   );
 
   return (
-    <>
-      <Stack.Screen options={{ title: 'Files' }} />
       <FlatList
         data={rows}
         keyExtractor={(r) => r.node.path}
@@ -149,7 +135,7 @@ export default function FilesScreen() {
           const f = node.file;
           return (
             <Pressable
-              onPress={() => router.push(fileRoute(serverId, node.path, tree?.checkout ?? (checkout || null)) as never)}
+              onPress={() => router.push(fileRoute(key, node.path, tree?.checkout ?? (checkout || null)) as never)}
               accessibilityRole="button"
               style={[styles.row, pad, node.path === focus && { backgroundColor: colors.card }]}
             >
@@ -163,12 +149,12 @@ export default function FilesScreen() {
           );
         }}
       />
-    </>
   );
 }
 
+export default repoScreen('files', FilesScreen);
+
 const styles = StyleSheet.create({
-  note: { padding: 16, fontSize: 15 },
   head: { padding: 12, gap: 8 },
   filter: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 16 },
   meta: { fontSize: 12 },

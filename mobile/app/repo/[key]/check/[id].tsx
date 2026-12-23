@@ -2,12 +2,13 @@ import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router
 import { useCallback } from 'react';
 import { CheckPane } from '@/CheckPane';
 import { useQueue } from '@/QueueContext';
+import { repoScreen, type OpenRepo } from '@/RepoScreen';
 
-export default function CheckScreen() {
+function CheckScreen({ repo }: { repo: OpenRepo }) {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { refresh } = useQueue();
 
-  // The queue stops polling while this screen is up; check it's still open.
+  // The verdict may have been given elsewhere meanwhile.
   useFocusEffect(
     useCallback(() => {
       refresh();
@@ -16,8 +17,10 @@ export default function CheckScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: `#${id}` }} />
-      <CheckPane id={Number(id)} onDone={() => router.back()} leaveLabel="Back to queue" />
+      <Stack.Screen options={{ title: `#${id}, ${repo.name}` }} />
+      <CheckPane id={Number(id)} onDone={() => router.back()} leaveLabel="Back" />
     </>
   );
 }
+
+export default repoScreen('check', CheckScreen);

@@ -18,7 +18,7 @@ export function claudeButton(s: AgentSession): ClaudeButton {
  * `error` (or a status this app does not know) has several causes: the server's `reason` names it, else a neutral line. */
 export function voiceOffReason(voiceStatus: string | undefined, reason?: string): string {
   switch (voiceStatus) {
-    case undefined: return 'This server runs without --voice';
+    case undefined: return 'Voice is off here. On the computer, start this repo with --voice';
     case 'not_configured': return 'Voice needs transcribe on the computer';
     case 'unreachable': return 'transcribe is not running on the computer';
     case 'loading': return 'transcribe is loading; try again in a moment';
