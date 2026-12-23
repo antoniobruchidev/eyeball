@@ -650,8 +650,10 @@ def test_an_older_release_is_upgraded(machine, by_address):
     r = machine.run("y\n")
     assert r.code == 0 and "Upgrade Eyeball 0.1.9 to 0.2.0? [y/N]" in r.asked
     assert "Your checks, their history and your settings stay." in r.out
+    # With the libraries that it was tested with, like the install.
     assert machine.handed_over() == [
-        "setup", "--upgraded", "--previous", f"uv tool install --force {_old('0.1.9')}"]
+        "setup", "--upgraded", "--previous",
+        f"uv tool install --force --constraints {RELEASES}/v0.1.9/constraints.txt {_old('0.1.9')}"]
 
 
 @pytest.mark.parametrize("source", ["older", "folder"])
@@ -785,7 +787,8 @@ def test_an_upgrade_that_uv_did_not_finish(machine):
 @pytest.mark.parametrize("previous,units,named", [
     (BACK[1], ["eyeball-manager.service", "eyeball-repo@.service"], 3),
     (BACK[1], ["eyeball-manager.service"], 1), (BACK[1], [], 0),
-    (f"uv tool install --force {RELEASES}/v0.2.0/x.whl", ["eyeball-manager.service"], 0)])
+    (f"uv tool install --force --constraints {RELEASES}/v0.2.0/constraints.txt {RELEASES}/v0.2.0/x.whl",
+     ["eyeball-manager.service"], 0)])
 def test_the_way_back_stops_the_services_that_an_old_version_cannot_run(
         machine, previous, units, named):
     machine.cut_short(VERSION, previous)  # setup came as far as to make them

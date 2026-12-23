@@ -311,6 +311,11 @@ read_git() {
   fi
 }
 
+# Sets PREVIOUS for the release INSTALLED: with the versions of its libraries, which every release has beside it.
+name_release() {
+  PREVIOUS="uv tool install --force --constraints $RELEASES/v$INSTALLED/constraints.txt $RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl"
+}
+
 # Sets FOUND: none, release (its version in INSTALLED) or source (what it is in SOURCE), and
 # PREVIOUS, the command that installs the same again, as far as there is one.
 read_installed() {
@@ -332,6 +337,7 @@ read_installed() {
     if [ "$VALUE" = "$RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl" ]; then FOUND=release; fi
     hide_password
     case "$VALUE" in
+      "$RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl") name_release ;;
       *[?#]*) ;; # what follows can be a password too
       *) PREVIOUS="uv tool install --force $(quote "$VALUE")" ;;
     esac
@@ -341,7 +347,7 @@ read_installed() {
     case "$VALUE" in
       */eyeball-install.??????/"eyeball-$INSTALLED-py3-none-any.whl") # by this script, see make_temporary
         FOUND=release
-        PREVIOUS="uv tool install --force $RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl" ;;
+        name_release ;;
       *)
         SOURCE="the file $VALUE"
         if [ -e "$VALUE" ]; then PREVIOUS="uv tool install --force $(quote "$VALUE")"; fi ;;

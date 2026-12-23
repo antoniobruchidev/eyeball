@@ -247,11 +247,14 @@ the manager's page when it suits you. What you started yourself, with
 
 If the upgrade fails, or the new repo manager doesn't answer, you are shown the
 command that brings back what you had, if there is one. For a release it looks
-like this, with the version you want in both places:
+like this, with the version you want in all three places:
 
 ```bash
-uv tool install --force https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/eyeball-0.2.0-py3-none-any.whl
+uv tool install --force --constraints https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/constraints.txt https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/eyeball-0.2.0-py3-none-any.whl
 ```
+
+The first address holds the versions of the libraries that this release was
+tested with. If one of the two can't be reached, uv says so and changes nothing.
 
 This works for 0.2.0 and later. Then restart what runs, with
 [these steps](manager.md#after-an-upgrade).
