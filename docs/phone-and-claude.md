@@ -252,4 +252,6 @@ Eyeball keeps at most 2 MB of chat per terminal.
 What Claude left for you is kept in the repo's history until you have seen it: up
 to 20 replies and 20 files per repo, also over a restart. A reply goes from the
 list when you read it in the chat, hear it to the end or tap **Dismiss**. The
-notice of a question goes when the question is over.
+notice of a question goes when the question is over, its terminal has ended or the
+repo was restarted. **Dismiss** on such a notice only takes it off the list; it
+answers nothing.

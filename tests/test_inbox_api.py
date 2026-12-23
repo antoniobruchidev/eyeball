@@ -218,6 +218,131 @@ def test_an_inbox_that_cannot_be_written_does_not_fail_claudes_hook(eyeball_dir,
         _event(client, sid, session, "Stop")
 
 
+def _list(client):
+    r = client.get("/api/terminal/sessions", headers=DASHBOARD)
+    assert r.status_code == 200
+    return [row["id"] for row in r.json()["sessions"]]
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_restart_takes_the_notices_of_the_terminals_it_ended(eyeball_dir, terminal):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _reply(client, sid, session.reply_token)
+        _ask(client, sid, session)
+        assert _permissions(client) == ["Bash"]
+    again = api.create_app(eyeball_dir, terminal=terminal, push_sender=RecordingPusher())
+    with TestClient(again, base_url=LOOPBACK_URL) as client:
+        assert [i["kind"] for i in _waiting(client)] == ["reply"]
+
+
+def test_a_start_that_cannot_write_the_inbox_serves_and_makes_up_for_it(eyeball_dir, monkeypatch):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        _ask(client, *_session(client))
+    with monkeypatch.context() as mp:
+        def boom(*a, **k):
+            raise RuntimeError("disk")
+        mp.setattr(store, "dismiss_other_permissions", boom)
+        client = TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL)
+        client.__enter__()
+        assert _list(client) == []
+        assert _permissions(client) == ["Bash"]
+    try:
+        _list(client)
+        assert _permissions(client) == []
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_a_dismissal_that_failed_is_made_up_for_at_the_next_look(eyeball_dir, monkeypatch):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session, at=time.monotonic() - 10)
+        with monkeypatch.context() as mp:
+            def boom(*a, **k):
+                raise RuntimeError("disk")
+            mp.setattr(store, "dismiss_item", boom)
+            _event(client, sid, session, "Stop")
+        assert _permissions(client) == ["Bash"]
+        assert _list(client) == [sid]
+        assert _permissions(client) == []
+
+
+def test_a_terminal_closed_as_idle_takes_its_notice_along(eyeball_dir):
+    from eyeball import terminal
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session)
+        session.last_output_at = session.last_used_at = time.monotonic() - terminal.WAITING_IDLE_SECONDS - 60
+        # Nothing of the shell's may come after that.
+        session._fan_out = lambda chunk: None
+        assert _list(client) == []
+        assert _permissions(client) == []
+
+
+def test_a_notice_kept_for_a_terminal_that_had_just_gone_goes(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        conn = store.connect(config.db_path(eyeball_dir))
+        try:
+            store.add_permission_item(conn, "gone", "Claude needs your permission to use Bash")
+        finally:
+            conn.close()
+        assert _permissions(client) == ["Bash"]
+        _list(client)
+        assert _permissions(client) == []
+
+
+def test_a_look_leaves_every_notice_whose_question_may_be_open(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _ask(client, sid, session, at=time.monotonic() - 20, agent_id="a1", tool="Write")
+        q = _ask(client, sid, session, at=time.monotonic() - 10).json()["id"]
+        # An answer that nobody has fetched yet: the question may come back.
+        client.app.state.questions.answer(session, q, {"allow": True})
+        other, there = _session(client)
+        _notice(client, other, there.reply_token, "Claude needs your permission to use WebFetch")
+        for _ in range(3):
+            assert sorted(_list(client)) == sorted([sid, other])
+            assert sorted(_permissions(client)) == ["Bash", "WebFetch", "Write"]
+        _event(client, sid, session, "Stop")
+        _list(client)
+        assert sorted(_permissions(client)) == ["WebFetch", "Write"]
+
+
+def test_a_notice_that_could_not_be_kept_does_not_cost_the_one_before(eyeball_dir, monkeypatch):
+    """Both are of the one hold on this terminal, which goes on."""
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        _notice(client, sid, session.reply_token)
+        with monkeypatch.context() as mp:
+            def boom(*a, **k):
+                raise RuntimeError("disk")
+            mp.setattr(store, "add_permission_item", boom)
+            _notice(client, sid, session.reply_token)
+        _list(client)
+        assert _permissions(client) == ["Bash"]
+
+
+def test_a_look_while_questions_arrive_takes_none_of_them(eyeball_dir):
+    with TestClient(_app(eyeball_dir), base_url=LOOPBACK_URL) as client:
+        sid, session = _session(client)
+        done = threading.Event()
+
+        def look():
+            while not done.is_set():
+                _list(client)
+
+        looking = threading.Thread(target=look)
+        looking.start()
+        try:
+            for n in range(40):
+                assert _ask(client, sid, session, agent_id=f"a{n}").json()["id"]
+        finally:
+            done.set()
+            looking.join()
+        assert len(_permissions(client)) == 40
+
+
 def test_a_question_that_is_over_already_does_not_buzz(eyeball_dir):
     pusher = RecordingPusher()
     with TestClient(_app(eyeball_dir, pusher), base_url=LOOPBACK_URL) as client:

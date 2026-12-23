@@ -147,6 +147,9 @@ answer in the terminal goes through while the hook still waits, and that hook is
   tool call reports that it ran, or when the session reports a new message, the end of its turn or its end. Reports
   from helpers or other tool calls don't close it, nor do the ten minutes. A helper's question closes by the phone's
   answer, by that helper's own tool report or end, or when the session ends, never by what Claude itself reports.
+- The notice of a question goes with the question. Whatever leaves one behind (a restart, a terminal closed as idle, a
+  failed write), the server puts it away at its start and whenever terminals are listed: every notice without a live
+  terminal and an open question or announcement behind it. A notice card in the app has **Dismiss**, which answers nothing.
 - Questions with options are answered on the card, with the options or the owner's own words. A plan is shown whole.
 - A Deny or Esc at the computer may report nothing. The card can then be put away, but this only hides it. Text is
   allowed again after something was written in the terminal itself, which the app offers to open.

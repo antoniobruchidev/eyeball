@@ -3,7 +3,8 @@ import { ForYouList } from './ForYouList';
 
 const mockState = { lines: {} as Record<string, unknown>, readAsks: jest.fn() };
 jest.mock('./RepoStatusContext', () => ({ useRepoStatus: () => ({ statuses: [], lines: mockState.lines, readAsks: mockState.readAsks }) }));
-jest.mock('./ServersContext', () => ({ useServers: () => ({ servers: [{ id: 'r', key: 'r', conn: { host: 'h' } }], computers: [], devices: {}, refresh: async () => {} }) }));
+jest.mock('./ServersContext', () => ({ useServers: () => ({ servers: [{ id: 'r', key: 'r', conn: { host: 'h' } }], computers: [], devices: {}, refresh: async () => {}, dismiss: mockDismiss }) }));
+const mockDismiss = jest.fn();
 jest.mock('./PaneContext', () => ({ useOpenPath: () => null, isOpen: () => false }));
 const mockAsk = jest.fn(async () => true);
 jest.mock('./UnlockSheet', () => ({ useUnlockPrompt: () => ({ ask: mockAsk, sheet: null }) }));
@@ -12,7 +13,7 @@ jest.mock('./TerminalLockContext', () => ({ useTerminalLock: () => ({ state: moc
 const mockAnswer = jest.fn(async (..._a: unknown[]) => {});
 jest.mock('./api', () => ({ ...jest.requireActual('./api'), answerQuestion: (_c: unknown, ...a: unknown[]) => mockAnswer(...a) }));
 
-const line = (id: string, over: object) => ({ id, key: 'r', title: 'Claude in shop asks', detail: 'It needs your permission', route: `/t/${id}`, lastSeen: null, who: 'Claude in shop', session: 's', question: null, readAt: 0, ...over });
+const line = (id: string, over: object) => ({ id, key: 'r', title: 'Claude in shop asks', detail: 'It needs your permission', route: `/t/${id}`, lastSeen: null, who: 'Claude in shop', session: 's', item: null, question: null, readAt: 0, ...over });
 const q = (input: object | null) => ({ id: 'q1', tool: 'Bash', input, cut: false, answerable: true, hidden: false, at: '' });
 const onOpen = jest.fn();
 let tree: ReactTestRenderer;
@@ -34,6 +35,14 @@ it('a question is unlocked and answered in the list; one that is not known leads
   expect(mockState.readAsks).toHaveBeenCalled();
   act(() => button('Open the terminal: Claude in shop asks').props.onPress());
   expect(onOpen).toHaveBeenCalledWith('/t/p');
+});
+
+it('a notice can be put away here, and that answers and opens nothing', () => {
+  act(() => { tree = create(el([line('p', { item: 'p_1' })])); });
+  act(() => button('Dismiss: Claude in shop asks').props.onPress());
+  expect(mockDismiss.mock.calls).toEqual([['r', 'p_1']]);
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(mockAnswer).not.toHaveBeenCalled();
 });
 
 it('what the notice says is not set as words of the app, and what hides in it is spelled out', () => {

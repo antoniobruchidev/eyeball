@@ -223,7 +223,7 @@ it('a terminal that ended says so, keeps its messages, and offers to start Claud
 });
 
 describe('a notice of a question that the computer did not list', () => {
-  const line = (over = {}) => ({ id: 'ask r p', key: 'r', session: 's', question: null, detail: 'Claude needs your permission to use Bash', title: 'Claude in shop asks', ...over });
+  const line = (over = {}) => ({ id: 'ask r p', key: 'r', session: 's', item: 'p', question: null, detail: 'Claude needs your permission to use Bash', title: 'Claude in shop asks', ...over });
   it('is a card that leads to the terminal, and holds nothing back: the computer says if it may be sent', async () => {
     mockApi.chat.mockResolvedValue(page({ messages: [], complete: false }));
     mockLines.asks = [line()];
@@ -235,6 +235,8 @@ describe('a notice of a question that the computer did not list', () => {
     expect(tree.root.findAll((x) => x.props.title === 'Open the terminal')).toHaveLength(1);
     await press('Open the terminal');
     expect(mockPush).toHaveBeenCalledWith('/repo/r/terminal?session=s');
+    await press('Dismiss');
+    expect(mockDismiss.mock.calls).toEqual([['r', 'p']]);
   });
   it('of another terminal, another repo or a listed question is none of this chat', async () => {
     mockLines.asks = [line({ session: 'x' }), line({ key: 'z' }), line({ question: question('q') })];

@@ -30,6 +30,7 @@ describe('forYou', () => {
     expect(asks.map((l) => l.id)).toEqual(['ask a old', 'ask b mid', 'ask a new']);
     expect(asks[0]).toMatchObject({ title: 'Claude in a asks', detail: 'Run the tests?', route: '/repo/a/terminal?session=s%201' });
     expect(asks[1].detail).toBe('line of mid');
+    expect(asks.map((l) => l.item)).toEqual(['old', 'mid', 'new']);
   });
   const q = (id: string, minutesAgo: number, over: Partial<Question> = {}): Question => ({
     id, tool: 'Bash', input: null, cut: false, answerable: true, hidden: false, at: new Date(NOW - minutesAgo * 60_000).toISOString(), ...over,

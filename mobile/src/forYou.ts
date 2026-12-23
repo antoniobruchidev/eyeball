@@ -21,8 +21,8 @@ export interface Line {
   lastSeen: number | null;
 }
 
-/** `question`: what the card asks; null where only the notice of it is known. */
-export interface AskLine extends Line { who: string; session: string | null; question: Question | null; readAt: number }
+/** `question`: what the card asks; null where only the notice of it is known, which is the inbox's `item`. */
+export interface AskLine extends Line { who: string; session: string | null; item: string | null; question: Question | null; readAt: number }
 
 /** The lines of For you, by part. */
 export interface ForYou { asks: AskLine[]; checks: Line[]; fresh: Line[]; working: Line[] }
@@ -44,16 +44,16 @@ export function forYou(repos: RepoStatus[], reads: Record<string, AskRead> = {})
     });
     const of = (kind: InboxItem['kind']) => (r.role === 'owner' ? r.items.filter((i) => i.kind === kind).sort((a, b) => time(b) - time(a)) : []);
     const [questions, replies, files] = [of('permission'), of('reply'), of('file')];
-    const ask = (id: string, at: number, what: string, session: string | null, question: Question | null, readAt: number) => {
+    const ask = (id: string, at: number, what: string, session: string | null, item: string | null, question: Question | null, readAt: number) => {
       const l = line('ask', `Claude in ${name} asks`, what, repoHref(key, 'terminal', { session }));
-      asked.push({ at, line: { ...l, id: `${l.id} ${id}`, who: `Claude in ${name}`, session, question, readAt } });
+      asked.push({ at, line: { ...l, id: `${l.id} ${id}`, who: `Claude in ${name}`, session, item, question, readAt } });
     };
     for (const session of new Set(questions.map((i) => i.session_id))) {
       const read = reads[`${key} ${session}`];
-      for (const q of read?.questions ?? []) if (!q.hidden) ask(q.id, Date.parse(q.at) || 0, '', session, q, read.at);
+      for (const q of read?.questions ?? []) if (!q.hidden) ask(q.id, Date.parse(q.at) || 0, '', session, null, q, read.at);
       for (const i of questions) {
         // One whose question is known stands there as the question, or is over.
-        if (i.session_id === session && !read?.of[i.id]) ask(i.id, time(i), i.message || i.first_line || 'It needs your permission', session, null, 0);
+        if (i.session_id === session && !read?.of[i.id]) ask(i.id, time(i), i.message || i.first_line || 'It needs your permission', session, i.id, null, 0);
       }
     }
     if (r.pending > 0) {

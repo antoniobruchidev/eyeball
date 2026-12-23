@@ -227,7 +227,8 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
                 onUnlock={() => void unlock()} onTerminal={terminal} onChange={again} onSaid={setSaid} />
             ))}
             {unlisted.map((l) => (
-              <NoticeCard key={l.id} title="Claude asks" detail={l.detail} says={`Claude asks, ${l.detail}`} button="Open the terminal" onOpen={terminal} />
+              <NoticeCard key={l.id} title="Claude asks" detail={l.detail} says={`Claude asks, ${l.detail}`} button="Open the terminal" onOpen={terminal}
+                onDismiss={() => { if (l.item) dismiss(key, l.item); }} />
             ))}
           </ScrollView>
         )}

@@ -19,7 +19,7 @@ const SAID_MS = 6000;
 /** What waits for the person, from every repo. */
 export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
   const colors = useColors();
-  const { servers, computers, devices, refresh } = useServers();
+  const { servers, computers, devices, refresh, dismiss } = useServers();
   const { statuses, lines, readAsks } = useRepoStatus();
   const { ask, sheet } = useUnlockPrompt();
   const [said, setSaid] = useState<string | null>(null);
@@ -61,7 +61,8 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
         }
         return (
           <NoticeCard key={l.id} title={l.title} detail={l.detail} seen={l.lastSeen ? lastSeen(l.lastSeen) : ''} says={lineLabel(l)}
-            button="Open" label={`Open the terminal: ${l.title}`} onOpen={() => onOpen(l.route)} />
+            button="Open" label={`Open the terminal: ${l.title}`} onOpen={() => onOpen(l.route)}
+            dismissLabel={`Dismiss: ${l.title}`} onDismiss={() => { if (l.item) dismiss(l.key, l.item); }} />
         );
       })}
       {/* Under the cards: above them it would move the next one. */}

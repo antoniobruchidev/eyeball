@@ -155,6 +155,25 @@ def test_file_items_after(conn):
     assert [i["seq"] for i in after] == [seq + 1, seq + 2]
 
 
+def test_dismiss_other_permissions_touches_only_open_permissions(conn):
+    keep = store.add_permission_item(conn, "s1", "one")
+    gone = store.add_permission_item(conn, "s2", "two")
+    before = store.add_permission_item(conn, "s3", "three")
+    store.dismiss_item(conn, before["id"])
+    stamp = conn.execute("SELECT dismissed_at FROM inbox WHERE id = ?", (before["id"],)).fetchone()[0]
+    sent = _file(conn)
+    store.dismiss_other_permissions(conn, {keep["id"]})
+    assert {i["id"] for i in store.list_inbox(conn)} == {keep["id"], sent["id"]}
+    row = conn.execute("SELECT dismissed_at FROM inbox WHERE id = ?", (before["id"],)).fetchone()
+    assert row[0] == stamp
+    changes = conn.total_changes
+    store.dismiss_other_permissions(conn, {keep["id"]})
+    assert conn.total_changes == changes and not conn.in_transaction
+    store.dismiss_other_permissions(conn, ())
+    assert {i["id"] for i in store.list_inbox(conn)} == {sent["id"]}
+    assert gone["id"] != keep["id"]
+
+
 def test_latest_file_seq_is_zero_when_none(conn):
     assert store.latest_file_seq(conn) == 0
 

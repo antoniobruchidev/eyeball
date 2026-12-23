@@ -68,7 +68,8 @@ own store version numbers; each release says which app versions it pairs with.
 - Your phone buzzes as soon as Claude asks for permission, no longer about six
   seconds later. This too needs `eyeball init` run again in each repo.
 - A permission question leaves **For you** as soon as it is answered, also at the
-  computer, no longer only at Claude's next reply.
+  computer, no longer only at Claude's next reply. It also goes when its terminal
+  has ended or the repo was restarted.
 - The repo manager page, opened from another device, now tells you that existing
   Eyeball services may be there and lets you unlock to see them.
 - **Start Claude** in the phone app no longer runs what stands right of the cursor in a

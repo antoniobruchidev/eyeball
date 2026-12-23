@@ -344,9 +344,11 @@ class Book:
     def keep_notice(self, tab, item_id: str | None) -> None:
         """The item of the notice that `notice` could not explain."""
         terminal = self._of(tab)
+        if item_id is None:
+            return  # it could not be kept; one from before stays that of the hold
         if terminal.held is not None:
             terminal.held.item = item_id
-        elif item_id is not None:  # its turn was over before it came
+        else:  # its turn was over before it came
             terminal.over_items.append(item_id)
 
     def over_items(self, tab) -> list[str]:
@@ -361,6 +363,11 @@ class Book:
         terminal = self._of(tab)
         for q in list(terminal.asked):
             terminal.drop(q)
+
+    def kept_items(self, tab) -> list[str]:
+        """The items of all that may still be open, notices too. No other
+        permission item of this terminal's has a reason to be there."""
+        return [q.item for q in self._of(tab).asked if q.item is not None]
 
     def open_items(self, tab) -> list[str]:
         """The items of the questions that hooks reported, for a new one that

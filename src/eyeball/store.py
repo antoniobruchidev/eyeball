@@ -1416,6 +1416,17 @@ def add_permission_item(
     return get_inbox_item(conn, item_id)
 
 
+def dismiss_other_permissions(conn: sqlite3.Connection, keep: Collection[str]) -> None:
+    """Put away every open permission item but `keep`. Called all the time, so
+    it writes only if there is one."""
+    rows = conn.execute("SELECT id FROM inbox WHERE kind = 'permission' AND dismissed_at IS NULL")
+    gone = [(_now(), r["id"]) for r in rows.fetchall() if r["id"] not in keep]
+    if gone:
+        with _writing(conn):
+            conn.executemany(
+                "UPDATE inbox SET dismissed_at = coalesce(dismissed_at, ?) WHERE id = ?", gone)
+
+
 def add_file_item(
     conn: sqlite3.Connection,
     *,

@@ -12,6 +12,7 @@ import stat
 import struct
 import tempfile
 import threading
+from collections.abc import Collection
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -759,6 +760,13 @@ def create_app(
                 logger.exception("the sends watcher failed; trying again")
             await asyncio.sleep(poll_seconds)
 
+    def _dismiss_other_permissions(keep: Collection[str]) -> None:
+        conn = store.connect(db)
+        try:
+            store.dismiss_other_permissions(conn, keep)
+        finally:
+            conn.close()
+
     async def _autostart() -> None:
         # A broken services.json is already reported in the strip; serving
         # matters more than starting anything.
@@ -790,6 +798,11 @@ def create_app(
             # becomes the baseline instead.
             logger.exception("could not read the newest send; the watcher will")
             sends_seen["seq"] = None
+        # Terminals end with their server, and with them all they asked.
+        try:
+            await asyncio.to_thread(_dismiss_other_permissions, ())
+        except Exception:
+            logger.exception("could not put old notices away in the inbox")
         sends_watch = asyncio.create_task(_watch_sends())
         handoffs = getattr(built.state, "handoffs", None)
         handoffs_run = asyncio.create_task(handoffs.run()) if handoffs is not None else None
@@ -1894,6 +1907,19 @@ def create_app(
                     questions.end(session)
                 _put_away_over(session)
             await terminals.reap(questions.blocks_text)
+            _put_away_stale()
+
+        def _put_away_stale() -> None:
+            """Takes every notice out of the inbox that no question or notice
+            of a live terminal stands behind, however it was left there. Not
+            async, and neither is what stores an item and names it to the
+            book: so no item of this moment is taken for a stale one."""
+            keep = {item for session in terminals.live_sessions()
+                    for item in questions.kept_items(session)}
+            try:
+                _dismiss_other_permissions(keep)
+            except Exception:
+                logger.exception("could not put old notices away in the inbox")
 
         @app.post(
             "/api/terminal/sessions",
