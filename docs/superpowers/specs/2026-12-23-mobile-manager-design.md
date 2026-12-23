@@ -58,8 +58,12 @@ For the chat, three sources were weighed:
 - `eyeball setup` ends with this code in the terminal after the phone step, also without a project.
 - The code needs an app that knows it. The page says which version. (Call: no second code for older apps.)
 - **Phones paired today** go on working until they scan. After the scan, a repo the app already has moves under its
-  computer with its choices, matched by the server's id. The app hands the server its old device secrets, and the
-  server deletes those records, so that one phone is one device again.
+  computer with its choices, if both the server's id and the host are the same. The id alone proves nothing: testers
+  know it. A repo that matches only by id stays where it is, and the new one is added beside it.
+- **One phone is one device again.** The app shows its old device secrets to that same host only, and the server
+  replaces exactly those records by the new one. This is an operation of its own, not Forget: it touches no other
+  device, however similar, and doesn't make later repos ask for approval. The phone keeps an old secret until its repo
+  has started once with it. Wrong password tries carry over, so scanning again buys no new guesses.
 - **Connect to a single repo**, with an address and a token, stays for testers, probes and computers without the
   manager. So does a single repo's own Connect phone code.
 - After the owner rotates the token, each computer needs one new scan. The app says so in place of its repos.
@@ -78,8 +82,9 @@ What waits, from all computers, in this order; empty parts are not shown:
 4. **Going on**: repos where Claude is working.
 
 The badge counts 1 and 2 by line. It replaces Catch up; everything Catch up can do is reached from here, reading
-aloud included. A buzz opens the item itself. A buzz about a new device opens a page that says to let it in on the
-manager's page.
+aloud included. A buzz opens the item itself. A buzz about a new device opens a page that says who asks, with a link
+that opens the right place in the phone's browser: the manager's page for a device of the owner, the repo's dashboard
+for a tester or probe, since only that repo knows those. (Call.)
 
 ### Repos
 
@@ -112,6 +117,9 @@ The server keeps the last 200 messages per session in memory, as it does replies
 ends. A session that was continued begins with an empty chat, which says that earlier messages are in the terminal.
 Only the owner token gets any of it. (Calls.)
 
+Reading the chat needs no terminal password, as with replies today. A command may hold a secret, so a question shows
+only the repo and the kind of tool until the app is unlocked. (Call.)
+
 The hooks report: a message was sent, Claude said something, Claude finished, Claude asks. A slow or missing server
 must never delay Claude: all of them run in the background, except the one that waits for an answer.
 
@@ -123,13 +131,21 @@ answer in the terminal goes through while the hook still waits, and that hook is
 
 - The card shows the tool and all of what it wants to do, such as the whole command, never a shortened one without
   saying so. The answers are **Allow once** and **Deny**. "Always allow" is only in the terminal. (Call.)
+- Only an approved phone or other device can answer, never a program on the computer itself: Claude's own commands run
+  there and must not approve themselves by one call. This is a hurdle, not a wall, because a program of the owner's
+  user can reach the terminal anyway. The dashboard doesn't answer; it has the terminal.
 - An answer needs the terminal password and names the exact question. An answer to one that is no longer open is
   refused, and the app says "Already answered".
 - The hook waits up to ten minutes. After that only the terminal can answer, and the card says so.
-- Whatever else the session reports afterwards closes the question. A Deny or Esc at the computer may report nothing,
-  so the card can be put away by hand.
-- **No text, spoken or typed, goes to a session with an open question.** Text ends with Enter, which would choose the
-  first answer. The app says to answer first. This also closes the same gap in today's voice messages.
+- **No text, spoken or typed, goes to a session that may have an open question.** Text ends with Enter, which would
+  choose the first answer. The app says to answer first. This also closes the same gap in today's voice messages.
+- Each question is tracked on its own. It counts as closed after an answer from the phone was taken, when that same
+  tool call reports that it ran, or when the session reports a new message, the end of its turn or its end. Reports
+  from helpers or other tool calls don't close it, nor do the ten minutes.
+- A Deny or Esc at the computer may report nothing. The card can then be put away, but this only hides it. Text is
+  allowed again after something was written in the terminal itself, which the app offers to open.
+- In a repo without the new hooks the chat can't send typed text. Voice works as today, and is held back from the
+  moment Claude's permission notice arrives, which is some seconds late.
 - If anything fails, no answer is given and the terminal's question stays. Nothing is ever allowed by default.
 
 When Claude asks the owner to choose between options, the chat shows the question and options. Whether the phone can
@@ -137,11 +153,18 @@ answer it is learned first (below); otherwise it opens the terminal.
 
 ## Server parts
 
-- The manager's list gains what the app needs to reach a repo: its port, https or not, and the server's id.
+- The manager's list already has a repo's port, https and server id. It gains the address, because a repo can have one
+  of its own. A repo that listens only on the computer is listed as such.
+- **Buzzes belong to the computer, not to a repo.** The phone registers once, with the manager, and every repo uses
+  that. A repo added later buzzes from its first question.
+- **Buzz my phone** off stops the buzz only. Questions and replies are still kept and shown in the app; today they are
+  lost. (Call.)
+- One entry of the terminal password unlocks the manager and all running repos. One that is stopped or doesn't answer
+  is skipped and never keeps the rest locked. A repo started later is unlocked when it is first needed.
 - The app asks the manager for the list, and each running repo for what waits there, as it does now. (Call: the
   manager goes on asking no repo, so one that hangs can't hold up the list.)
-- Every device route keeps its checks: owner only, terminal password, device approval. The hook routes stay on this
-  computer only, with the session's own token.
+- Every device route keeps its checks: owner only, terminal password, device approval. The hook routes ask for the
+  session's own token, as now, and from now on also refuse calls from other computers.
 - Repos set up earlier need the new hooks: `eyeball init` adds them. The manager's page shows which repos lack them,
   with a button that does it. It changes `.claude/settings.json`, which is often in git, so it asks first. Without
   them the chat shows finished replies only, and says why.
@@ -150,7 +173,7 @@ answer it is learned first (below); otherwise it opens the terminal.
 
 | Question | If not |
 |---|---|
-| Does a late answer from the hook, after one in the terminal, do nothing? | The server holds it back as soon as the session reports anything. |
+| Does a late answer from the hook, after one in the terminal, do nothing? | The server holds it back once that question counts as closed. |
 | Do questions from Claude's helpers (subagents) arrive the same way? | They are answered in the terminal. |
 | Can the hook answer when Claude offers options? The format is not documented. | The card opens the terminal. |
 | Do Claude's texts still appear without delay with the hook in the background? | Only finished replies are shown. |
