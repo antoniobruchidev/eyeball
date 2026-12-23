@@ -46,6 +46,7 @@ import termios
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -76,6 +77,11 @@ REPLY_KEEP = 20
 # open by nothing. Eight hours is long enough that "start Claude, go to
 # lunch, come back from a phone" never trips it.
 IDLE_SECONDS = 8 * 60 * 60
+
+# With an agent in front, or a question of one open, silence means that it
+# waits for its owner, who may be away for a night or a weekend and follows it
+# from a phone, which holds no socket.
+WAITING_IDLE_SECONDS = 3 * 24 * 60 * 60
 
 # How long a finished session stays listed so the drawer can show how it
 # ended. Its child is already gone; this is bookkeeping, not a process.
@@ -349,6 +355,7 @@ class Session:
         self._clock = clock
         self.size = size
         self.last_output_at = clock()
+        self.last_used_at = clock()  # see `note_use`
         self.exited_at: float | None = None
         # A kept session stays listed after its child exits, so the owner
         # can read how it ended; `reap` leaves it alone and only a newer
@@ -396,6 +403,10 @@ class Session:
 
     def note_owner_input(self) -> None:
         self.last_input_at = self._clock()
+
+    def note_use(self) -> None:
+        """Somebody uses this session without a socket, so it is not idle."""
+        self.last_used_at = self._clock()
 
     @property
     def pid(self) -> int:
@@ -1165,8 +1176,9 @@ class Registry:
             return_exceptions=True,
         )
 
-    async def reap(self) -> None:
-        """Drop sessions nothing is holding open.
+    async def reap(self, asks: Callable[[Session], bool] = lambda _session: False) -> None:
+        """Drop sessions nothing is holding open. `asks` says whether a
+        question of Claude's may be open in one.
 
         Called from the session routes rather than from a timer, and the
         honest consequence is that a session nobody ever asks about again
@@ -1194,7 +1206,12 @@ class Registry:
                 ):
                     self._sessions.pop(session_id, None)
                 continue
-            if session.client_count == 0 and now - session.last_output_at > IDLE_SECONDS:
+            idle = now - max(session.last_output_at, session.last_used_at)
+            if session.client_count > 0 or idle <= IDLE_SECONDS:
+                continue
+            # Looked at only now, as it reads /proc.
+            waits = asks(session) or foreground_agent(session) is not None
+            if not waits or idle > WAITING_IDLE_SECONDS:
                 if self._sessions.pop(session_id, None) is None:
                     # Another concurrent reap() already claimed it.
                     continue

@@ -50,6 +50,8 @@ own store version numbers; each release says which app versions it pairs with.
   unlock. It is sent when you tap Send again.
 - **Buzz my phone** off now stops only the buzz. Claude's replies and permission
   questions are still kept, and wait in the app.
+- A terminal in which Claude waits for you is closed after three days without use,
+  no longer after eight hours. Other terminals still close after eight hours.
 - **Connect phone** on the repo manager's page now shows one code for the whole
   computer, also before you have added a repo. It needs version 1.1.0 of the
   phone app; for an older one, use Connect phone in a repo's dashboard or

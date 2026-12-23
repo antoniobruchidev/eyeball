@@ -115,7 +115,10 @@ lost.
 
 ### Idle and exited sessions
 
-- A session with nothing attached and no output for eight hours is closed.
+- A session with nothing attached, no output and no use for eight hours is
+  closed. With Claude in front, or a question of Claude's open, it is three
+  days. Reading its chat on the phone, a message to Claude and an answer count
+  as use.
 - A session whose shell has exited stays listed for a minute so you can see
   how it ended.
 

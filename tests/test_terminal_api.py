@@ -917,6 +917,44 @@ def test_typed_text_needs_proof_of_the_question_hook_as_well(client, claude_in_f
     assert len(written) == 1
 
 
+def _hours_later(client, url, hours):
+    """As if nothing had been printed and nobody had been here for so long."""
+    session = client.app.state.terminals.get(url.rsplit("/", 1)[1])
+    _until(session.replay)  # the shell has shown its prompt, so nothing more comes
+    session.last_output_at -= hours * 3600
+    session.last_used_at -= hours * 3600
+
+
+def _listed(client, url):
+    rows = client.get("/api/terminal/sessions").json()["sessions"]
+    return url.rsplit("/", 1)[1] in [row["id"] for row in rows]
+
+
+def test_the_first_look_in_the_morning_leaves_a_question_open(client):
+    url, _, hook = _open(client)
+    question = _ask(client, url, hook)
+    _hours_later(client, url, 9)
+    assert _listed(client, url)
+    assert _poll(client, url, question)["open"] is True
+    _hours_later(client, url, 64)  # 73 in all
+    assert not _listed(client, url)
+
+
+def test_reading_the_chat_and_writing_to_claude_are_use(client, claude_in_front):
+    url, written, hook = _open(client)
+    hook("SessionStart", source="startup")
+    for use in (lambda: client.get(f"{url}/chat"),
+                lambda: client.post(f"{url}/message", json={"text": "hi"})):
+        _hours_later(client, url, 71)
+        assert use().status_code == 200
+        _hours_later(client, url, 71)
+        assert _listed(client, url)
+    assert len(written) == 1
+    # A look at the list is none.
+    _hours_later(client, url, 2)
+    assert not _listed(client, url)
+
+
 def test_a_malformed_question_is_refused_and_still_holds_text_back(client, claude_in_front):
     url, _, hook = _open(client)
     hook("SessionStart", source="startup", at=time.monotonic() - 60)

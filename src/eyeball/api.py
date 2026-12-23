@@ -1893,7 +1893,7 @@ def create_app(
                 if row["exited"]:
                     questions.end(session)
                 _put_away_over(session)
-            await terminals.reap()
+            await terminals.reap(questions.blocks_text)
 
         @app.post(
             "/api/terminal/sessions",
@@ -2537,6 +2537,7 @@ def create_app(
                 return JSONResponse(
                     status_code=409, content={"detail": not_answered[reason], "reason": reason})
             lock.book.touch(unlock)
+            session.note_use()
             return {"answered": True}
 
         @app.post(
@@ -2563,6 +2564,7 @@ def create_app(
             if not remoteauth.may_chat(remoteauth.role_of(request.scope)):
                 raise PermissionDenied("the chat is for the owner only")
             session = _require_session(session_id)
+            session.note_use()
             chat = session.chat
             unheard = _claude_in_front(session) and not chat.heard_from(
                 terminal_mod.foreground_group(session))
@@ -2630,6 +2632,7 @@ def create_app(
             if questions.blocks_text(session):
                 return JSONResponse(status_code=409, content={**question_open, **said})
             session.write(voice_mod.paste_bytes(text))
+            session.note_use()
             return None
 
         MAX_MESSAGE_BYTES = 64 * 1024

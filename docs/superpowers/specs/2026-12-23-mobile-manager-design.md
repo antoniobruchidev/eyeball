@@ -117,6 +117,10 @@ The server keeps the last 200 messages per session in memory, as it does replies
 ends. A session that was continued begins with an empty chat, which says that earlier messages are in the terminal.
 Only the owner token gets any of it. (Calls.)
 
+A terminal with Claude in front, or with an open question, is closed after three days without use, not after eight
+hours like others: the chat holds no socket, so nothing else shows that somebody is there. Reading the chat, a
+message and an answer count as use. (Ruling after the final review.)
+
 Reading the chat needs no terminal password, as with replies today. A command may hold a secret, so a question shows
 only the repo and the kind of tool until the app is unlocked. (Call.)
 

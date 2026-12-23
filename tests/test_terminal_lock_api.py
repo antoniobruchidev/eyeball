@@ -317,6 +317,16 @@ def test_an_approved_unlocked_device_answers_once(client, asking, allow):
     assert r.status_code == 409 and r.json()["reason"] == "already_answered"
 
 
+def test_an_answer_that_was_taken_is_use(client, asking):
+    _, headers, session_id, question, url = asking
+    session = client.app.state.terminals.get(session_id)
+    session.last_used_at = 0.0
+    r = client.post(f"{url}/questions/q_unknown/answer", json={"allow": True}, headers=headers)
+    assert r.status_code == 409 and session.last_used_at == 0.0
+    client.post(f"{url}/questions/{question}/answer", json={"allow": False}, headers=headers)
+    assert session.last_used_at > 0.0
+
+
 @pytest.mark.parametrize("path", ["answer", "hide"])
 def test_answering_needs_the_unlock_of_this_very_device(client, gate, admit, asking, lock, path):
     owner, headers, session_id, question, url = asking

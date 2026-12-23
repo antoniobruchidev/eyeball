@@ -671,6 +671,53 @@ def test_an_idle_detached_session_is_reaped(tmp_path):
     run(go())
 
 
+@pytest.mark.parametrize("in_front, asks, limit", [
+    (None, False, terminal.IDLE_SECONDS),
+    ("claude", False, terminal.WAITING_IDLE_SECONDS),
+    # Claude may have been suspended with its question open.
+    (None, True, terminal.WAITING_IDLE_SECONDS),
+])
+def test_a_waiting_claude_is_kept_for_days(tmp_path, monkeypatch, in_front, asks, limit):
+    monkeypatch.setattr(terminal, "foreground_agent", lambda _session: in_front)
+
+    async def go():
+        now = [1000.0]
+        registry = _clocked_registry(tmp_path, ["/bin/sh", "-c", "sleep 60"], now)
+        try:
+            registry.create()
+            now[0] += limit - 1
+            await registry.reap(lambda _session: asks)
+            assert len(registry.list()) == 1
+            now[0] += 2
+            await registry.reap(lambda _session: asks)
+            assert registry.list() == []
+        finally:
+            await registry.close_all()
+
+    assert terminal.WAITING_IDLE_SECONDS == 3 * 24 * 60 * 60
+    run(go())
+
+
+def test_use_without_a_socket_starts_the_idle_time_anew(tmp_path):
+    async def go():
+        now = [1000.0]
+        registry = _clocked_registry(tmp_path, ["/bin/sh", "-c", "sleep 60"], now)
+        try:
+            session = registry.create()
+            now[0] += terminal.IDLE_SECONDS - 1
+            session.note_use()
+            now[0] += terminal.IDLE_SECONDS - 1
+            await registry.reap()
+            assert len(registry.list()) == 1
+            now[0] += 2
+            await registry.reap()
+            assert registry.list() == []
+        finally:
+            await registry.close_all()
+
+    run(go())
+
+
 def test_an_attached_session_is_never_reaped(tmp_path):
     async def go():
         now = [1000.0]
