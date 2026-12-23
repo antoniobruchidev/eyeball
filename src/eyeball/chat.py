@@ -231,7 +231,7 @@ class Chat:
         turn = turn if isinstance(turn, str) else None
         if len(session) > MAX_ID_CHARS or len(turn or "") > MAX_ID_CHARS:
             raise ValidationError("not a hook event")
-        at = self._when(body.get("at"))
+        at = event_time(body.get("at"), self._clock())
         pid = body.get("pid")
         # Claude Code before 2.1.214 does not say. Then it can fill the chat,
         # but it does not prove that the Claude in front has the hooks.
@@ -265,12 +265,6 @@ class Chat:
             text = body.get("last_assistant_message")
             return lambda: self.finish(text if isinstance(text, str) else "", at, turn)
         return lambda: None
-
-    def _when(self, at: object) -> float:
-        now = self._clock()
-        if type(at) not in (int, float) or not abs(at) < 1e12:
-            return now
-        return min(float(at), now)
 
     def _is_ours(self, session: str, name: str, at: float, pid: int | None,
                  foreground: int | None) -> bool:
@@ -456,6 +450,13 @@ def with_segments(messages: list[dict]) -> list[dict]:
         if message["segments"] is None:
             message["segments"] = replies.segments(message["markdown"])
     return messages
+
+
+def event_time(at: object, now: float) -> float:
+    """When a hook says that its event happened, or now if that cannot be."""
+    if type(at) not in (int, float) or not 0 <= at < 1e12:
+        return now
+    return min(float(at), now)
 
 
 def _str(body: dict, key: str) -> str:

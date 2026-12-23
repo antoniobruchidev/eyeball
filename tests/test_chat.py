@@ -519,7 +519,7 @@ def test_a_malformed_event_is_refused_and_changes_nothing(talk, bad):
     assert talk.messages(0) == []
 
 
-@pytest.mark.parametrize("at", [None, "x", True, float("nan"), float("inf"), 1e12, 10**400])
+@pytest.mark.parametrize("at", [None, "x", True, float("nan"), float("inf"), 1e12, 10**400, -1, -1e11])
 def test_an_odd_time_counts_as_now(clock, talk, at):
     send(talk, start(1), prompt("a", at))
     clock.now += 1
