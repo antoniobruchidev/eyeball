@@ -1,4 +1,4 @@
-import { typeOnce } from './quietTyping';
+import { sizeOf, typeOnce } from './quietTyping';
 import type { ShellEvents } from './shellSocket';
 
 function wire() {
@@ -47,4 +47,25 @@ it.each([['refused'], ['dropped']] as const)('a connection that ends (%s) or nev
   await jest.advanceTimersByTimeAsync(11_000);
   await never;
   expect(seen.sent).toEqual([]);
+});
+
+describe('sizeOf: how large a terminal is, from only looking', () => {
+  it('the first size it tells, and then it is left alone', async () => {
+    const { seen, make } = wire();
+    const size = sizeOf(make);
+    seen.events.onOpen?.();
+    seen.events.onBytes('x');
+    seen.events.onSize!(200, 50);
+    await expect(size).resolves.toEqual({ cols: 200, rows: 50 });
+    expect(seen).toMatchObject({ sent: [], closed: 1 });
+  });
+  it('null where it does not tell', async () => {
+    const { seen, make } = wire();
+    const ended = sizeOf(make);
+    seen.events.onEnd('refused', null);
+    await expect(ended).resolves.toBeNull();
+    const never = sizeOf(make);
+    await jest.advanceTimersByTimeAsync(5000);
+    await expect(never).resolves.toBeNull();
+  });
 });

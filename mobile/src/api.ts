@@ -486,8 +486,8 @@ export async function terminalTicket(conn: Connection, id: string, unlock?: stri
   return ticket;
 }
 
-export function terminalSocketUrl(conn: Connection, ticket: string): string {
-  return `${baseUrl(conn).replace(/^http/, 'ws')}/api/terminal/ws?ticket=${encodeURIComponent(ticket)}`;
+export function terminalSocketUrl(conn: Connection, ticket: string, watching = false): string {
+  return `${baseUrl(conn).replace(/^http/, 'ws')}/api/terminal/ws?ticket=${encodeURIComponent(ticket)}${watching ? '&passive=1' : ''}`;
 }
 
 /** The origin the server's check expects: it compares the origin's host[:port] with the Host header byte for byte, and

@@ -33,6 +33,8 @@ export interface ShellEvents {
   /** `status` is the exit frame's status, null when none was seen. */
   onEnd(end: ShellEnd, status: number | null): void;
   onOpen?(): void;
+  /** How large the terminal is; the computer tells it only to one who watches. */
+  onSize?(cols: number, rows: number): void;
 }
 
 export interface ShellSocketOptions extends ShellEvents {
@@ -106,7 +108,10 @@ export class ShellSocket {
 
   private control(text: string): void {
     try {
-      const status = (JSON.parse(text) as { exit?: { status?: unknown } } | null)?.exit?.status;
+      const frame = JSON.parse(text) as { exit?: { status?: unknown }; size?: { cols?: unknown; rows?: unknown } } | null;
+      const { cols, rows } = frame?.size ?? {};
+      if (typeof cols === 'number' && typeof rows === 'number') this.opts.onSize?.(cols, rows);
+      const status = frame?.exit?.status;
       if (status === undefined) return;
       this.exitSeen = true;
       this.exitStatus = typeof status === 'number' ? status : null;

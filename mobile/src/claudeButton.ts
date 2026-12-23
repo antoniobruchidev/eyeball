@@ -26,8 +26,9 @@ export function voiceOffReason(voiceStatus: string | undefined, reason?: string)
   }
 }
 
-/** What Start types: Ctrl-U first, so a half-typed prompt line is killed rather than run with `claude` on its end. */
-export const START_CLAUDE = '\x15claude --continue\r';
+/** What Start types: first Ctrl-E and Ctrl-U, so that a half-typed line is killed, not run with `claude` in it. In bash
+ * Ctrl-U alone takes only what is left of the cursor. */
+export const START_CLAUDE = '\x05\x15claude --continue\r';
 
 /** What a tap on the Claude button does: a recording for this shell is always stoppable, whatever the detection says now. */
 export type ClaudeAction = 'stop' | 'explain' | 'start' | 'record' | 'busy';

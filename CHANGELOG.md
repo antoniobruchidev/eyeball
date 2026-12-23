@@ -64,6 +64,8 @@ own store version numbers; each release says which app versions it pairs with.
   seconds later. This too needs `eyeball init` run again in each repo.
 - The repo manager page, opened from another device, now tells you that existing
   Eyeball services may be there and lets you unlock to see them.
+- **Start Claude** in the phone app no longer runs what stands right of the cursor in a
+  half-typed line. From the chat it opens a new terminal, unless you pick one.
 
 ## [0.2.1] - 2026-12-23
 

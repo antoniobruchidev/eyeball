@@ -762,6 +762,7 @@ describe('shells, services and the lock state', () => {
 
   it('builds the terminal socket URL for https, http and IPv6', () => {
     expect(terminalSocketUrl(tls, 'a b')).toBe('wss://box.tail.ts.net:7317/api/terminal/ws?ticket=a%20b');
+    expect(terminalSocketUrl(tls, 'a', true)).toBe('wss://box.tail.ts.net:7317/api/terminal/ws?ticket=a&passive=1');
     expect(terminalSocketUrl({ ...tls, secure: false }, 't')).toBe('ws://box.tail.ts.net:7317/api/terminal/ws?ticket=t');
     expect(terminalSocketUrl({ ...tls, host: 'fd7a::1', secure: false }, 't')).toBe('ws://[fd7a::1]:7317/api/terminal/ws?ticket=t');
   });

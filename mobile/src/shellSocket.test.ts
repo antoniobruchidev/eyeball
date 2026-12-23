@@ -47,6 +47,15 @@ const bytesOf = (data: unknown) => [...new Uint8Array(data as ArrayBuffer)];
 
 beforeEach(() => { FakeSocket.instances = []; });
 
+it('tells the size of the terminal where the computer says it', () => {
+  const onSize = jest.fn();
+  const { ws, onEnd } = make({ onSize });
+  ws.onmessage!({ data: '{"size": {"cols": 200, "rows": 50}}' });
+  ws.onmessage!({ data: '{"size": {"cols": "x"}}' });
+  expect(onSize.mock.calls).toEqual([[200, 50]]);
+  expect(onEnd).not.toHaveBeenCalled();
+});
+
 describe('endFor', () => {
   it('maps close codes, with a seen exit frame winning', () => {
     expect(endFor(1000, true)).toBe('exited');

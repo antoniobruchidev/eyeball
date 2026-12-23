@@ -93,7 +93,7 @@ describe('orphanedTake', () => {
 
 describe('START_CLAUDE', () => {
   it('kills a half-typed prompt line (Ctrl-U) before running claude --continue', () => {
-    expect(START_CLAUDE).toBe('\x15claude --continue\r');
+    expect(START_CLAUDE).toBe('\x05\x15claude --continue\r');
   });
 });
 
