@@ -32,14 +32,15 @@ export function typeOnce(make: Make<'open' | 'send' | 'close'>, text: string, ma
       socket.close();
       settle();
     };
-    const lost = () => end(() => reject(new Error('The terminal could not be reached. Nothing was done.')));
     let asked = false;
+    let typed = false;
+    const lost = () => end(() => reject(new Error(typed ? 'It is not known whether Claude starts. Look in the terminal.' : 'The terminal could not be reached. Nothing was typed into it.')));
     const go = () => {
       if (asked || over) return;
       asked = true;
       may().then((yes) => {
         if (over) return;
-        if (yes) socket.send(text);
+        if (yes) { typed = true; socket.send(text); }
         // Closed a moment later, so that it is on its way.
         last = setTimeout(() => end(() => resolve(yes)), yes ? QUIET_MS : 0);
       }, lost);

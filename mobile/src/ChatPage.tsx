@@ -146,7 +146,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   const open = questions.filter((q) => !q.hidden);
   // Claude asks, but the computer does not know what: without the new hooks, or too long to be reported.
   const unlisted = (chat || unread) && end === null ? lines.asks.filter((l) => l.key === key && l.session === session && l.question === null) : [];
-  const block = blockOf(questions, unlisted.length > 0);
+  const block = blockOf(questions);
 
   const send = async () => {
     if (!chat || block) return;

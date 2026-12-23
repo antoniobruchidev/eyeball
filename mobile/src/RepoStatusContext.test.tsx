@@ -123,35 +123,14 @@ describe('the questions of Claude', () => {
     await pass(5000);
     expect(mockForget).not.toHaveBeenCalled();
   });
-  it('the notice of an open question stays in the inbox, whatever was answered before it', async () => {
-    act(() => { state.watch(null); });
-    await waits();
-    await pass(0);
-    const second = { ...notice, id: 'p2', created_at: '2026-12-23T12:00:03Z' };
-    mockChat.mockResolvedValue(page([{ ...question, id: 'q2', at: second.created_at, hidden: true }]));
-    mockServers.summaries = { a: { status: 'ok', items: [notice, second], pending: 0, room: 0, seenAt: 1 } };
-    await redraw();
-    await pass(30_000);
-    expect(mockServers.dismiss).not.toHaveBeenCalled();
-  });
-  it('a notice whose question was answered leaves the inbox', async () => {
+  it('a notice whose question was answered has no line, and the inbox is left to the computer', async () => {
     act(() => { state.watch(null); });
     await waits();
     await pass(0);
     mockChat.mockResolvedValue(page([]));
-    await pass(5000);
+    await pass(30_000);
     expect(state.lines.asks).toEqual([]);
     expect(mockServers.dismiss).not.toHaveBeenCalled();
-    await pass(10_000);
-    expect(mockServers.dismiss).toHaveBeenCalledWith('a', 'p1');
-  });
-  it('a question seen and answered in its open chat takes its notice along, once a list is in front', async () => {
-    act(() => { state.watch('a'); state.sawAsks('a', 's', [question] as never, 1); state.sawAsks('a', 's', [], 2); });
-    mockChat.mockResolvedValue(page([]));
-    await waits();
-    act(() => { state.watch(null); });
-    await pass(10_000);
-    expect(mockServers.dismiss).toHaveBeenCalledWith('a', 'p1');
   });
   it.each(['old', 'gone'])('a repo that can not say (%s) keeps the notice, and is not asked again', async (answer) => {
     mockChat.mockResolvedValue(answer);

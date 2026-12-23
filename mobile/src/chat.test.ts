@@ -95,6 +95,14 @@ describe('a typed message', () => {
     expect(gone([mine(1, 'ok')], chat([said(6, 'look')]))).toEqual([]);
     expect(gone([mine(1, 'yes')], chat([said(6, 'first\nyes\nlast')]))).toEqual([]);
   });
+  it('one that Claude took together with other words goes once Claude has replied to those', () => {
+    const merged = said(7, 'ok\nand what I typed at the desk');
+    expect(gone([mine(1, 'ok')], chat([msg('c0', 6, 6, 'The turn before'), merged]))).toEqual([]);
+    expect(gone([mine(1, 'ok')], chat([merged, msg('c1', 8, 8, 'Do', { final: false })]))).toEqual([]);
+    expect(landed([mine(1, 'ok')], chat([merged, msg('c1', 8, 8, 'Done')]))).toEqual({ ids: [1], spent: [] });
+    // Only one that was taken: the others still have their answer to come, or their text in the field.
+    expect(gone([mine(1, 'ok', { state: 'sending' }), mine(2, 'ok', { state: 'unknown' })], chat([merged, msg('c1', 8, 8, 'Done')]))).toEqual([]);
+  });
   it('one that has its message takes no second', () => {
     expect(landed([mine(1, 'yes', { state: 'sending', shown: true })], chat([said(7, 'yes')]))).toEqual({ ids: [], spent: [] });
   });
@@ -132,9 +140,6 @@ it('voiceRefusal: the same words for a spoken message, with what was understood'
 describe('blockOf: when nothing may be written', () => {
   const q = (over: Partial<Question> = {}) => ({ id: 'q', hidden: false, answerable: true, ...over }) as Question;
   it('nothing open', () => { expect(blockOf([])).toBeNull(); });
-  it('a notice of a question that the computer could not list', () => {
-    expect(blockOf([], true)).toEqual({ text: 'Answer Claude’s question first. It waits in the terminal.', terminal: true });
-  });
   it('a question on a card', () => { expect(blockOf([q()])).toEqual({ text: 'Answer Claude’s question first. It is just above.', terminal: false }); });
   it('one that was put away, or that only the terminal takes, leads there', () => {
     expect(blockOf([q({ hidden: true })])).toEqual({ text: 'Answer Claude’s question first. It waits in the terminal.', terminal: true });

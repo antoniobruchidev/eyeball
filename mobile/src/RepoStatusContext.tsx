@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import { getChat, listTerminalSessions, ONLY_QUESTIONS, type AgentSession, type InboxItem, type Question } from './api';
-import { overItems, readAsks as readAsksOf, type AskRead } from './ask';
+import { readAsks as readAsksOf, type AskRead } from './ask';
 import { forYou, type ForYou } from './forYou';
 import { startPolling } from './polling';
 import { repoStatuses, type RepoStatus } from './repoStatus';
@@ -33,7 +33,7 @@ const Context = createContext<RepoStatusState | null>(null);
 
 /** What the app knows of each repo, put together once for For you, Repos and the page of a repo. */
 export function RepoStatusProvider({ children }: { children: ReactNode }) {
-  const { servers, computers, summaries, roles, dismiss } = useServers();
+  const { servers, computers, summaries, roles } = useServers();
   const { state: lock } = useTerminalLock();
   const [sessions, setSessions] = useState<Record<string, AgentSession[]>>({});
   const now = useRef({ servers, roles });
@@ -83,11 +83,8 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
       id: `${r.key} ${session}`, key: r.key, conn, session, items: notices.filter((i) => i.session_id === session), token: lock.tokenFor(conn),
     }));
   });
-  const latest = useRef({ askers, dismiss, lock });
-  latest.current = { askers, dismiss, lock };
-  // When each notice came to this phone. A reading begun before that says nothing about it.
-  const reached = useRef<Record<string, number>>({});
-  useLayoutEffect(() => { for (const a of askers) for (const i of a.items) reached.current[i.id] ??= Date.now(); });
+  const latest = useRef({ askers, lock });
+  latest.current = { askers, lock };
   const reading = useRef(new Set<string>());
   // Terminals that have gone, and those of an Eyeball that has no chat: when they said so.
   const mute = useRef(new Map<string, number>());
@@ -95,7 +92,7 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
   const saw = useCallback((id: string, questions: Question[], at: number) => setReads((prev) => {
     const items = latest.current.askers.find((x) => x.id === id)?.items ?? [];
     if (questions.length === 0 && items.length === 0) return prev;
-    return { ...prev, [id]: readAsksOf(prev[id], questions, items, at, reached.current) };
+    return { ...prev, [id]: readAsksOf(prev[id], questions, items, at) };
   }), []);
   const sawAsks = useCallback((key: string, session: string, questions: Question[], at: number) => saw(`${key} ${session}`, questions, at), [saw]);
 
@@ -117,9 +114,6 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
   const listed = watched.split(' ').includes('*');
   const waiting = askers.map((a) => `${a.id} ${a.token ? 'open' : 'locked'}`).join('\n');
   useEffect(() => (listed && waiting !== '' ? startPolling(readAsks, POLL_MS, AppState) : undefined), [listed, waiting, readAsks]);
-  useEffect(() => {
-    for (const a of latest.current.askers) for (const item of reads[a.id] ? overItems(reads[a.id]) : []) latest.current.dismiss(a.key, item);
-  }, [reads]);
 
   const lines = useMemo(() => forYou(statuses, reads), [statuses, reads]);
   const value = useMemo(() => ({ statuses, lines, watch, readAsks, sawAsks }), [statuses, lines, watch, readAsks, sawAsks]);

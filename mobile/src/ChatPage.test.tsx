@@ -224,14 +224,14 @@ it('a terminal that ended says so, keeps its messages, and offers to start Claud
 
 describe('a notice of a question that the computer did not list', () => {
   const line = (over = {}) => ({ id: 'ask r p', key: 'r', session: 's', question: null, detail: 'Claude needs your permission to use Bash', title: 'Claude in shop asks', ...over });
-  it('is a card that leads to the terminal, and nothing can be written or said', async () => {
+  it('is a card that leads to the terminal, and holds nothing back: the computer says if it may be sent', async () => {
     mockApi.chat.mockResolvedValue(page({ messages: [], complete: false }));
     mockLines.asks = [line()];
     await show(repo([item('p', { kind: 'permission' })], [claude], { hooks: 'old' }));
     expect(words()).toContain('Claude needs your permission to use Bash');
-    expect(field().editable).toBe(false);
-    expect(button('Speak to Claude').props.disabled).toBe(true);
-    expect(words()).toContain('Answer Claude’s question first. It waits in the terminal.');
+    expect(field().editable).toBe(true);
+    expect(button('Speak to Claude').props.disabled).toBe(false);
+    expect(words()).not.toContain('Answer Claude’s question first');
     expect(tree.root.findAll((x) => x.props.title === 'Open the terminal')).toHaveLength(1);
     await press('Open the terminal');
     expect(mockPush).toHaveBeenCalledWith('/repo/r/terminal?session=s');

@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type StyleProp, type TextStyle } from 'react-native';
 import { answerQuestion, hideQuestion, isApiError, type Answer, type Question } from './api';
 import { give, useGiven } from './answers';
-import { answersOf, askOf, cardOf, MAX_MARKS, measured, NOTHING, sawEnd, SETTLE_MS, settled, tapCounts, toolName, unreadable, type Ask, type Box, type Choice, type Field, type Picked } from './ask';
+import { answersOf, cardOf, measured, NOTHING, sawEnd, scrolledTo, SETTLE_MS, tapCounts, toolName, type Box, type Choice, type Picked } from './ask';
+import { drawingOf, textOf, type Block, type Drawing, type DrawnChoice } from './drawing';
 import { useDraft } from './drafts';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
@@ -10,7 +11,7 @@ import { Button } from './parts';
 import { useTerminalLock } from './TerminalLockContext';
 import { useColors } from './theme';
 import type { Connection } from './types';
-import { visible, visibleParts } from './visible';
+import { visible, type Part } from './visible';
 
 const NONE: Picked[] = [];
 const MAX_OWN = 2000;
@@ -43,8 +44,8 @@ export function QuestionCard({ repo, conn, session, title, question: q, readAt, 
   const { state: lock } = useTerminalLock();
   const given = useGiven(repo, q.id);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a question keeps its input, though each reading brings a new object
-  const blurred = useMemo(() => q.input !== null && unreadable(askOf(q.tool, q.input)), [q.id, q.input === null]);
-  const view = cardOf(q, { unlocked: lock.tokenFor(conn) !== undefined, given, readAt, unreadable: blurred });
+  const drawing = useMemo(() => q.input && drawingOf(q.tool, q.input), [q.id, q.input === null]);
+  const view = cardOf(q, { unlocked: lock.tokenFor(conn) !== undefined, given, readAt, drawing });
   const [picked, setPicked] = useDraft<Picked[]>(repo, `answer ${q.id}`, NONE);
   const [seen, setSeen] = useState('');
 
@@ -63,6 +64,7 @@ export function QuestionCard({ repo, conn, session, title, question: q, readAt, 
   const down = useRef<{ key: string; at: number } | null>(null);
   const place = useRef('');
   useLayoutEffect(() => { still.current = { key, stillSince: Date.now() }; }, [key, moved]);
+  const moves = () => { still.current = { ...still.current, stillSince: Date.now() }; };
   const onPressIn = () => { down.current = { key: still.current.key, at: Date.now() }; };
   const tapped = (act: () => void) => () => {
     // A screen reader presses without a finger.
@@ -103,19 +105,20 @@ export function QuestionCard({ repo, conn, session, title, question: q, readAt, 
 
   return (
     <View testID="question" style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
-      onLayout={({ nativeEvent: { layout: { y, height } } }) => {
-        if (place.current !== '' && place.current !== `${y} ${height}`) still.current = { ...still.current, stillSince: Date.now() };
-        place.current = `${y} ${height}`;
+      onLayout={({ nativeEvent: { layout: { x, y, width, height } } }) => {
+        const now = `${x} ${y} ${width} ${height}`;
+        if (place.current !== '' && place.current !== now) moves();
+        place.current = now;
       }}>
       <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={[styles.title, { color: colors.text }]}>{`${title} ${words ?? 'wants to use'}`}</Text>
       {!words && <Framed name="tool" text={tool.text} lines={1} />}
-      {view.kind === 'open' && <What key={q.id} ask={view.ask} tool={words || tool.whole ? null : q.tool} part={q.cut} seen={seen === q.id} onSeen={(yes) => setSeen(yes ? q.id : '')} picked={picked} onPick={setPicked} off={!view.allow} />}
+      {view.kind === 'open' && <What key={q.id} drawing={view.drawing} part={q.cut} onMove={moves} seen={seen === q.id} onSeen={(yes) => setSeen(yes ? q.id : '')} picked={picked} onPick={setPicked} off={!view.allow} />}
       {loading && <Text style={[styles.text, { color: colors.muted }]}>Asking the computer what it is…</Text>}
       {loading && slow && <Button title="Open the terminal" onPress={onTerminal} />}
       {note && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.text }]}>{note}</Text>}
       {view.kind === 'locked' && <Button title="Unlock to see and answer" tone="go" onPress={onUnlock} />}
       {view.kind === 'open' && (() => {
-        const { ask, allow, deny, busy, offer } = view;
+        const { drawing: { ask }, allow, deny, busy, offer } = view;
         const [yes, no] = ask.kind === 'options' ? ['Send', 'Deny'] : ask.kind === 'plan' ? ['Approve', 'Keep planning'] : ['Allow once', 'Deny'];
         const answers = ask.kind === 'options' ? answersOf(ask.questions, picked) : null;
         const body: Answer | null = ask.kind === 'options' ? answers && { answers } : { allow: true };
@@ -154,10 +157,10 @@ export function Framed({ name, text, lines }: { name: string; text: string; line
   );
 }
 
-/** All of what is asked. Everything of Claude's stands in a frame of its own, apart from the words of the app. `tool`:
- * its whole name, if the card had to cut it. */
-function What({ ask, tool, part, seen, onSeen, picked, onPick, off }: {
-  ask: Ask; tool: string | null; part: boolean; seen: boolean; onSeen: (yes: boolean) => void; picked: Picked[]; onPick: (p: Picked[]) => void; off: boolean;
+/** All of what is asked, only ever from its drawing, which knows whether it is all. Everything of Claude's stands in a
+ * frame of its own, apart from the words of the app. `onMove`: the box lies differently. */
+function What({ drawing: { ask, blocks, choices }, part, onMove, seen, onSeen, picked, onPick, off }: {
+  drawing: Drawing; part: boolean; onMove: () => void; seen: boolean; onSeen: (yes: boolean) => void; picked: Picked[]; onPick: (p: Picked[]) => void; off: boolean;
 }) {
   const colors = useColors();
   const { height } = useWindowDimensions();
@@ -174,18 +177,23 @@ function What({ ask, tool, part, seen, onSeen, picked, onPick, off }: {
   /** A new layout: what was seen of the last one does not count. */
   const anew = () => {
     onSeen(false);
+    onMove();
+    // Where it counts from, and so that "Go to the end" has somewhere to go.
+    box.current?.scrollTo({ y: 0, animated: false });
     clearTimeout(settling.current);
     settling.current = setTimeout(() => {
       settling.current = undefined;
-      size.current = settled(size.current);
       judge();
     }, SETTLE_MS);
   };
-  const report = (now: Partial<Box>) => {
+  const report = (now: Partial<Omit<Box, 'offset'>>) => {
     const { box: next, changed } = measured(size.current, now);
     size.current = next;
     if (changed) anew();
-    else if (settling.current === undefined) judge();
+  };
+  const scrolled = (now: { view: number; content: number; offset: number }) => {
+    size.current = scrolledTo(size.current, now);
+    if (settling.current === undefined) judge();
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once: a card that was locked in between begins anew
   useLayoutEffect(() => { onSeen(false); return () => clearTimeout(settling.current); }, []);
@@ -202,8 +210,8 @@ function What({ ask, tool, part, seen, onSeen, picked, onPick, off }: {
   if (ask.kind === 'options') {
     return (
       <>
-        {ask.questions.map((c, n) => <OneChoice key={n} choice={c} off={off} picked={picked[n] ?? NOTHING} onPick={(p) => onPick(ask.questions.map((_, i) => (i === n ? p : picked[i] ?? NOTHING)))} />)}
-        {ask.more.length > 0 && <View style={[styles.box, styles.inside, { backgroundColor: colors.page, borderColor: colors.border }]}><Fields fields={ask.more} /></View>}
+        {ask.questions.map((c, n) => <OneChoice key={n} choice={c} drawn={choices[n]} off={off} picked={picked[n] ?? NOTHING} onPick={(p) => onPick(ask.questions.map((_, i) => (i === n ? p : picked[i] ?? NOTHING)))} />)}
+        {blocks.length > 0 && <View style={[styles.box, styles.inside, { backgroundColor: colors.page, borderColor: colors.border }]}><Blocks blocks={blocks} /></View>}
       </>
     );
   }
@@ -224,9 +232,8 @@ function What({ ask, tool, part, seen, onSeen, picked, onPick, off }: {
         <ScrollView key="plain" ref={box} nestedScrollEnabled persistentScrollbar scrollEventThrottle={16} style={looks} contentContainerStyle={styles.inside}
           onLayout={({ nativeEvent: { layout } }) => report({ view: layout.height, width: layout.width })}
           onContentSizeChange={(_w, h) => report({ content: h })}
-          onScroll={({ nativeEvent: e }) => report({ offset: e.contentOffset.y, view: e.layoutMeasurement.height, content: e.contentSize.height })}>
-          {tool !== null && <Piece label="The whole name of the tool" text={tool} />}
-          <Details ask={ask} />
+          onScroll={({ nativeEvent: e }) => scrolled({ offset: e.contentOffset.y, view: e.layoutMeasurement.height, content: e.contentSize.height })}>
+          <Blocks blocks={blocks} />
         </ScrollView>
       )}
       {/* It keeps its room once it was there: the buttons below must not move up under a finger. */}
@@ -240,68 +247,39 @@ function What({ ask, tool, part, seen, onSeen, picked, onPick, off }: {
   );
 }
 
-function Details({ ask }: { ask: Exclude<Ask, { kind: 'options' }> }) {
-  switch (ask.kind) {
-    case 'command': return (
-      <>
-        <Raw text={ask.command} large />
-        {ask.description !== null && <Piece label="Claude says about it" text={ask.description} />}
-        <Fields fields={ask.more} />
-      </>
-    );
-    case 'change': return (
-      <>
-        <Piece label="Changes the file" text={ask.file} />
-        <Piece label="Takes out" text={ask.before} />
-        <Piece label={ask.after === '' ? 'Puts in nothing' : 'Puts in'} text={ask.after} />
-        <Fields fields={ask.more} />
-      </>
-    );
-    case 'write': return <><Piece label="Writes the file" text={ask.file} /><Piece label={ask.content === '' ? 'Leaves it empty' : 'Puts in'} text={ask.content} /><Fields fields={ask.more} /></>;
-    case 'plan': return <><Raw text={ask.plan} /><Fields fields={ask.more} /></>;
-    case 'fields': return <NoneOr fields={ask.fields} />;
-  }
-}
-
-function NoneOr({ fields }: { fields: Field[] }) {
-  const colors = useColors();
-  return fields.length > 0 ? <Fields fields={fields} /> : <Text style={[styles.label, { color: colors.muted }]}>It says nothing more about it.</Text>;
-}
-
-const Fields = ({ fields }: { fields: Field[] }) => <>{fields.map((f, i) => <Piece key={i} label={visible(f.name)} text={f.text} />)}</>;
-
-function Piece({ label, text }: { label: string; text: string }) {
+function Blocks({ blocks }: { blocks: Block[] }) {
   const colors = useColors();
   return (
-    <View style={styles.piece}>
-      <Text style={[styles.label, { color: colors.muted }]}>{label}</Text>
-      {text !== '' && <Raw text={text} />}
-    </View>
+    <>
+      {blocks.map((b, i) => (
+        <View key={i} style={styles.piece}>
+          {b.label !== null && <Text style={[styles.label, { color: colors.muted }]}>{b.label}</Text>}
+          {b.name !== null && <Said parts={b.name} style={styles.label} color={colors.muted} />}
+          {b.text.length > 0 && <Raw parts={b.text} large={b.large} />}
+        </View>
+      ))}
+    </>
   );
 }
 
 /** Text as it is, letter by letter, with what cannot be seen spelled out in another colour. It goes into a Text. */
-function useSpelled(text: string): ReactNode[] {
+function useSpelled(parts: Part[]): ReactNode[] {
   const colors = useColors();
-  const parts = useMemo(() => visibleParts(text), [text]);
-  const mark = (key: number, t: string) => <Text key={key} style={{ color: colors.onAccent, backgroundColor: colors.fail }}>{t}</Text>;
-  const out = parts.slice(0, MAX_MARKS).map((p, i): ReactNode => (p.mark ? mark(i, p.text) : p.text));
-  // Nothing of it can be allowed then, see `unreadable`.
-  return parts.length > MAX_MARKS ? [...out, mark(MAX_MARKS, '[The rest is not shown]')] : out;
+  return parts.map((p, i) => (p.mark ? <Text key={i} style={{ color: colors.onAccent, backgroundColor: colors.fail }}>{p.text}</Text> : p.text));
 }
 
-function Raw({ text, large = false }: { text: string; large?: boolean }) {
+function Raw({ parts, large = false }: { parts: Part[]; large?: boolean }) {
   const colors = useColors();
-  return <Text testID="raw" selectable style={[styles.mono, large && styles.large, { color: colors.text }]}>{useSpelled(text)}</Text>;
+  return <Text testID="raw" selectable style={[styles.mono, large && styles.large, { color: colors.text }]}>{useSpelled(parts)}</Text>;
 }
 
 /** Words of Claude's in the letters of the app, only ever inside a frame. */
-function Said({ text, style, color }: { text: string; style: StyleProp<TextStyle>; color: string }) {
-  return <Text style={[style, { color }]}>{useSpelled(text)}</Text>;
+function Said({ parts, style, color }: { parts: Part[]; style: StyleProp<TextStyle>; color: string }) {
+  return <Text style={[style, { color }]}>{useSpelled(parts)}</Text>;
 }
 
 /** One question with its options: in the frame what Claude wrote, outside it what the app says. */
-function OneChoice({ choice: c, picked: p, onPick, off }: { choice: Choice; picked: Picked; onPick: (p: Picked) => void; off: boolean }) {
+function OneChoice({ choice: c, drawn, picked: p, onPick, off }: { choice: Choice; drawn: DrawnChoice; picked: Picked; onPick: (p: Picked) => void; off: boolean }) {
   const colors = useColors();
   const row = (key: string, says: string, on: boolean, act: () => void, inner: ReactNode) => (
     <Pressable key={key} onPress={act} disabled={off} accessibilityRole={c.several ? 'checkbox' : 'radio'} accessibilityState={{ checked: on, disabled: off }} accessibilityLabel={says}
@@ -314,18 +292,18 @@ function OneChoice({ choice: c, picked: p, onPick, off }: { choice: Choice; pick
     <View style={styles.choice} accessibilityRole={c.several ? undefined : 'radiogroup'}>
       {c.several && <Text style={[styles.label, { color: colors.muted }]}>You can choose several.</Text>}
       <View style={[styles.box, styles.asked, { backgroundColor: colors.page, borderColor: colors.border }]}>
-        {c.header !== '' && <Said text={c.header} style={styles.label} color={colors.muted} />}
-        <Said text={c.question} style={styles.question} color={colors.text} />
-        <Fields fields={c.more} />
-        {c.options.map((o, i) => {
+        {drawn.header.length > 0 && <Said parts={drawn.header} style={styles.label} color={colors.muted} />}
+        <Said parts={drawn.question} style={styles.question} color={colors.text} />
+        <Blocks blocks={drawn.more} />
+        {drawn.options.map((o, i) => {
           const on = p.picked.includes(i);
-          const says = [o.label, o.description, ...o.more.map((f) => `${f.name}: ${f.text}`)].filter(Boolean).map(visible).join(', ');
+          const says = [textOf(o.label), textOf(o.description), ...o.more.map((b) => `${textOf(b.name ?? [])}: ${textOf(b.text)}`)].filter(Boolean).join(', ');
           return row(`${i}`, says, on, () => onPick(c.several ? { ...p, picked: on ? p.picked.filter((x) => x !== i) : [...p.picked, i] } : { ...p, picked: [i], own: false }), (
             <>
-              <Said text={o.label} style={[styles.text, styles.strong]} color={colors.text} />
-              {o.description !== '' && <Said text={o.description} style={styles.text} color={colors.muted} />}
-              {o.preview !== '' && <Raw text={o.preview} />}
-              <Fields fields={o.more} />
+              <Said parts={o.label} style={[styles.text, styles.strong]} color={colors.text} />
+              {o.description.length > 0 && <Said parts={o.description} style={styles.text} color={colors.muted} />}
+              {o.preview.length > 0 && <Raw parts={o.preview} />}
+              <Blocks blocks={o.more} />
             </>
           ));
         })}

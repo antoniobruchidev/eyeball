@@ -68,6 +68,12 @@ export function landed(mine: Mine[], chat: Chat, spent: string[] = []): { ids: n
     const found = waiting.length === 0 ? [] : madeOf(lines(m.markdown), waiting.map((one) => ({ id: one.id, lines: lines(one.text) })));
     if (found.length > 0) { ids.push(...found); used.push(m.id); }
   }
+  // One that Claude took together with other words never finds its message: it goes when that has its reply.
+  const others = chat.messages.filter((m) => m.who === 'owner' && !used.includes(m.id));
+  for (const one of mine) {
+    if (one.state !== 'sent' || ids.includes(one.id)) continue;
+    if (others.some((o) => o.seq > one.after && chat.messages.some((m) => m.who === 'claude' && m.final && m.seq > o.seq))) ids.push(one.id);
+  }
   return { ids, spent: used };
 }
 
@@ -148,10 +154,10 @@ export function voiceRefusal(e: unknown): { message: string; transcript: string 
   return { message: why ? `Not sent: ${why}` : e.message, transcript: e.transcript };
 }
 
-/** Text ends with Enter, which would answer an open question with yes, so while one is open nothing can be written.
- * `unlisted`: there is a notice of one that the computer does not list. */
-export function blockOf(questions: Question[], unlisted = false): { text: string; terminal: boolean } | null {
-  if (questions.length === 0 && !unlisted) return null;
+/** Text ends with Enter, which would answer an open question with yes, so while one is open nothing can be written. A
+ * mere notice of one holds nothing back here: it may be over, and the computer refuses the text if it is not. */
+export function blockOf(questions: Question[]): { text: string; terminal: boolean } | null {
+  if (questions.length === 0) return null;
   const terminal = !questions.some((q) => !q.hidden && q.answerable);
   return { text: `Answer Claude’s question first. It ${terminal ? 'waits in the terminal' : 'is just above'}.`, terminal };
 }

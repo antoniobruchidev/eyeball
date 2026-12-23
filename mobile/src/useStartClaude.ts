@@ -10,7 +10,7 @@ import { useTerminalLock } from './TerminalLockContext';
 import type { Connection } from './types';
 
 /** Starts Claude in a new terminal of a repo, or in the one picked, without opening its page. `ask` shows the unlock. */
-export function useStartClaude({ conn }: OpenRepo, ask: (conn: Connection) => Promise<boolean>, onStarted: (session: string) => void) {
+export function useStartClaude({ key, conn }: OpenRepo, ask: (conn: Connection) => Promise<boolean>, onStarted: (session: string) => void) {
   const { state: lock } = useTerminalLock();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +25,7 @@ export function useStartClaude({ conn }: OpenRepo, ask: (conn: Connection) => Pr
     setError(null);
     const gate = { token: () => lock.tokenFor(conn), forget: () => lock.forget(conn), ask: () => ask(conn) };
     try {
-      const id = await startClaude({
+      const id = await startClaude(key, {
         list: () => listTerminalSessions(conn),
         open: () => runGated((unlock) => openTerminalSession(conn, unlock), gate),
         type: async (session, may, others) => {
@@ -55,6 +55,6 @@ export function useStartClaude({ conn }: OpenRepo, ask: (conn: Connection) => Pr
       running.current = false;
       if (alive.current) setBusy(false);
     }
-  }, [conn, lock, ask, onStarted]);
+  }, [key, conn, lock, ask, onStarted]);
   return { start, busy, error };
 }

@@ -1,7 +1,8 @@
 import { ScrollView, TextInput } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { ApiError, type Question } from './api';
-import { MAX_MARKS, SETTLE_MS } from './ask';
+import { SETTLE_MS, STILL_MS } from './ask';
+import { drawingOf, MAX_PIECES } from './drawing';
 import { QuestionCard } from './QuestionCard';
 import { forgetDrafts } from './drafts';
 
@@ -192,6 +193,36 @@ describe('a layout that changes, as when a tablet is turned', () => {
     settle();
     expect(off()).toBe(true);
   });
+  it('a place in the old layout says nothing in the new one: it begins at the top, and has to be scrolled again', () => {
+    show(question(), 900);
+    scrolled(400);
+    expect(off()).toBe(true);
+    // Beyond the last place there is now, 354.
+    filled(600, 798);
+    boxed(246, 800);
+    pass(5000);
+    expect(off()).toBe(true);
+    // One of the layout before arrives late.
+    scrolled(700);
+    expect(off()).toBe(true);
+    scrolled(354, 246, 600);
+    expect(off()).toBe(false);
+  });
+  it.each(['the box', 'the card'])('the half second begins anew when only the width of %s changes', async (what) => {
+    show(question());
+    const wide = (width: number) => (what === 'the box' ? boxed(200, width)
+      : act(() => { tree.root.findAll((x) => x.props.testID === 'question')[0].props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 300 } } }); }));
+    wide(302);
+    pass(5000);
+    wide(702);
+    settle();
+    expect(off()).toBe(false);
+    await tap('Allow once');
+    expect(mockAnswer).not.toHaveBeenCalled();
+    pass(STILL_MS);
+    await tap('Allow once');
+    expect(mockAnswer).toHaveBeenCalledTimes(1);
+  });
   it('locked and unlocked again: it is measured and seen anew', () => {
     const q = question();
     show(q);
@@ -231,8 +262,38 @@ describe('words of Claude do not pass for those of the app', () => {
     expect(tree.root.findAll((x) => x.props.testID === 'tool')[0].props.children).toHaveLength(61);
     expect(words()).toContain(long);
   });
+  it.each([
+    ['Bash', { command: `echo ${'a\u200b'.repeat(1000)} ; rm -rf ~/SECRET` }],
+    ['mcp__x__run', { ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`e${i}`, ''])), z: `${'a\u200b'.repeat(1020)} ; rm -rf ~/SECRET` }],
+    ['Edit', { file_path: '/a', old_string: '', new_string: `${'a\u200b'.repeat(1000)}SECRET` }],
+  ])('%s: what the card leaves out can not be allowed', (tool, input) => {
+    show(question({ tool, input }));
+    pass(500);
+    expect(words()).not.toContain('SECRET');
+    expect(button('Allow once')).toBeUndefined();
+  });
+  it.each<[string, Record<string, unknown>]>([
+    ['Bash', { command: 'c1\u200bc2', description: 'd1', f1: 'v1' }],
+    ['Edit', { file_path: 'p1', old_string: 'o1', new_string: 'n1', f1: 'v1' }],
+    ['Write', { file_path: 'p1', content: 'c1\u202ec2', f1: 'v1' }],
+    ['ExitPlanMode', { plan: 'l1\u200bl2', f1: 'v1' }],
+    ['mcp__x__run', { 'f\u200b1': 'v1', f2: { deep: 'v2' } }],
+    ['AskUserQuestion', { f1: 'v1', questions: [{ question: 'q1\u200bq2', header: 'h1', f2: 'v2', options: [{ label: 'l1', description: 'd1', preview: 'w1', f3: 'v3' }] }] }],
+  ])('%s: every piece of the drawing is on the card', (tool, input) => {
+    show(question({ tool, input }));
+    const pieces: string[] = [];
+    const collect = (x: unknown): void => {
+      if (Array.isArray(x)) x.forEach(collect);
+      else if (x && typeof x === 'object') { if ('mark' in x && 'text' in x) pieces.push(x.text as string); else Object.values(x).forEach(collect); }
+    };
+    const { blocks, choices } = drawingOf(tool, input);
+    collect([blocks, choices]);
+    expect(pieces.length).toBeGreaterThan(3);
+    const on = tree.root.findAll((x) => typeof x.type === 'string').flatMap((x) => x.children.filter((c) => typeof c === 'string'));
+    expect(pieces.filter((p) => !on.includes(p))).toEqual([]);
+  });
   it('more hidden characters than can be marked: no Allow, and it says that something is missing', () => {
-    show(question({ input: { command: 'a\u200b'.repeat(MAX_MARKS) } }));
+    show(question({ input: { command: 'a\u200b'.repeat(MAX_PIECES) } }));
     pass(500);
     expect(button('Allow once')).toBeUndefined();
     expect(button('Deny').props.disabled).toBe(false);

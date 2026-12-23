@@ -439,6 +439,8 @@ export interface AgentSession {
   at_prompt: boolean;
   label: string | null;
   handoff: unknown | null;
+  /** How many look at it now. */
+  clients?: number;
 }
 
 /** A session row as the server sends it; an older server, or the create route, leaves some fields out. */

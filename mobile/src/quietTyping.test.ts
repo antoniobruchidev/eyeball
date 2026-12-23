@@ -49,6 +49,16 @@ it.each([['refused'], ['dropped']] as const)('a connection that ends (%s) or nev
   expect(seen.sent).toEqual([]);
 });
 
+it('a connection that breaks after the typing: nobody knows', async () => {
+  const { seen, make } = wire();
+  const done = expect(typeOnce(make, 'go\r', yes)).rejects.toThrow('It is not known whether Claude starts. Look in the terminal.');
+  seen.events.onOpen!();
+  await jest.advanceTimersByTimeAsync(350);
+  expect(seen.sent).toEqual(['go\r']);
+  seen.events.onEnd('dropped', null);
+  await done;
+});
+
 describe('sizeOf: how large a terminal is, from only looking', () => {
   it('the first size it tells, and then it is left alone', async () => {
     const { seen, make } = wire();
