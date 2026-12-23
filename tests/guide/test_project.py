@@ -285,6 +285,7 @@ def test_one_that_is_set_up_is_only_started(tmp_path, m, folder):
     assert not (folder / ".mcp.json").exists() and CHANGES not in talk.shown
     assert "already set up" in talk.shown and s.started_here == {"my-app"}
 
+
 @pytest.mark.parametrize("content,how", [
     (None, "run eyeball init"), ("{,}", "repair that file")])
 def test_one_that_is_set_up_but_claude_code_cannot_use_is_told(tmp_path, m, folder, content, how):
@@ -301,7 +302,6 @@ def test_one_that_is_set_up_completely_has_nothing_left_out(tmp_path, m, folder)
     set_up(folder)
     run_init(folder)
     assert go(m, Talk(tmp_path, str(folder), "y")).skipped == []
-
 
 
 def test_changed_ports_are_told(tmp_path, m, folder, monkeypatch):

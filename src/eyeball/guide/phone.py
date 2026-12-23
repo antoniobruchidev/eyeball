@@ -13,6 +13,7 @@ from .state import ADD_LATER, Setup
 _INSTALLER = "https://tailscale.com/install.sh"
 _ADDRESS_SECONDS = 5.0
 _NOT_SET_UP = ("Using Eyeball from your phone or another computer", ADD_LATER)
+_TERMINAL_OFF = ("The terminal in your projects, to talk to Claude from the phone", ADD_LATER)
 _CLOSED = "Nothing was opened to other devices."
 
 
@@ -29,23 +30,17 @@ def done(s: Setup) -> bool:
 def run(s: Setup) -> None:
     try:
         settings = s.api.call("GET", "/api/settings")
-        if _is_open(settings):
-            if not settings["terminal_password"]:
-                if s.upgraded:
-                    return
-                s.person.say("Other devices can open Eyeball already, but no terminal password "
-                             "is set.")
-                _choose_password(s, "Without a terminal password other devices can only look: "
-                                    "they cannot use the terminal or let a new device in.")
-            _tell_how_it_is(s, settings)
+        if not _is_open(settings):
+            if not s.upgraded:
+                _set_up(s, settings)
+        elif settings["terminal_password"]:
+            _tell_how_it_is(s, settings, ask=not s.upgraded)
         elif not s.upgraded:
-            _set_up(s, settings)
+            _add_a_password(s)
+            _tell_how_it_is(s, settings, ask=False)
     except ApiError as why:
         s.skipped.append(_NOT_SET_UP)
         raise GaveUp(f"The settings could not be read or saved: {why.detail}") from why
-    except GaveUp:
-        s.skipped.append(_NOT_SET_UP)
-        raise
 
 
 def _is_open(settings: dict) -> bool:
@@ -59,46 +54,106 @@ def _page(s: Setup) -> str:
 # -- settings that are there already -------------------------------------------
 
 
-def _tell_how_it_is(s: Setup, settings: dict) -> None:
-    """For settings that let other devices in: they stay as they are."""
+def _add_a_password(s: Setup) -> None:
+    s.person.say("Your settings let other devices open Eyeball, but no terminal password is set.")
+    try:
+        _choose_password(s, "Without a terminal password other devices cannot "
+                            f"{cli._PASSWORD_COVERS}. A device that was let in can do the rest.")
+    except GaveUp:
+        s.skipped.append(("A terminal password for your other devices", ADD_LATER))
+        raise
+
+
+def _tell_how_it_is(s: Setup, settings: dict, ask: bool) -> None:
+    """For settings that let other devices in: where they listen stays as it is.
+    `ask`: about a terminal that is off."""
+    host = settings["network"]["host"]
     listed = s.api.call("GET", "/api/repos")
-    problem = listed["machine"]["network_error"]
-    if problem:
+    machine = listed["machine"]
+    if not s.upgraded:
+        # Such as after a setup that was interrupted once these were saved.
+        s.restart_repos.update(row["slug"] for row in listed["repos"] if row["restart_needed"])
+        if ask and not settings["terminal"]:
+            _offer_terminal(s, listed["repos"])
+            _tell_the_phones_part(s, host)
+        elif not settings["terminal"]:
+            s.skipped.append(_TERMINAL_OFF)
+        _name_projects_only_here(s, listed["repos"])
+    problem = machine["network_error"]
+    # Where it could not listen as saved, it listens elsewhere; a restart helps
+    # only once the settings have changed.
+    if machine["restart_needed"] or (not problem and machine["network_host"] != host):
+        s.restart_manager = True
+        _tell_reach(s, host, machine["tailscale"], after_restart=True)
+    elif problem:
         s.person.say(problem)
         s.skipped.append(("Reaching Eyeball from other devices",
                           f"open {_page(s)} and correct the address in Settings"))
     else:
-        _tell_reach(s, settings["network"]["host"], settings["tailscale"])
-    if s.upgraded:
-        return
-    # Such as after a setup that was interrupted once these were saved.
-    if listed["machine"]["restart_needed"]:
-        s.restart_manager = True
-    s.restart_repos.update(row["slug"] for row in listed["repos"] if row["restart_needed"])
-    if not settings["terminal"]:
-        s.skipped.append(_terminal_to_do(s))
+        _tell_reach(s, host, machine["tailscale"], after_restart=False)
 
 
-def _tell_reach(s: Setup, host: str, address: str | None) -> None:
-    """`address`: this computer's on Tailscale, None while it has none."""
-    if host != cli.TAILSCALE:
-        s.person.say("Eyeball is open to your other devices.")
-        s.works.append("Eyeball is open to your other devices")
-    elif address is not None:
-        s.person.say("Eyeball is open to your other devices, over Tailscale only.")
-        s.works.append("Eyeball is open to your other devices, over Tailscale only")
-    else:
-        s.person.say("Eyeball is open to your other devices over Tailscale only, and this computer "
-                     "has no address there now. They can reach it once Tailscale is connected.")
+def _tell_reach(s: Setup, host: str, address: str | None, after_restart: bool) -> None:
+    """`address`: this computer's on Tailscale, None while it has none. Only what
+    the running manager does already goes under what works."""
+    over = ", over Tailscale only" if host == cli.TAILSCALE else ""
+    if after_restart:
+        s.person.say(f"Eyeball opens to your other devices{over}, once the repo manager and your "
+                     "projects have restarted.")
+    if host == cli.TAILSCALE and address is None:
+        s.person.say("This computer has no Tailscale address now. Your other devices can reach it "
+                     "once Tailscale is connected.")
         if not s.upgraded:
             s.skipped.append(("Connecting Tailscale, which your other devices need",
                               "run sudo tailscale up"))
+    elif not after_restart:
+        s.person.say(f"Eyeball is open to your other devices{over}.")
+        s.works.append(f"Eyeball is open to your other devices{over}")
+
+
+def _name_projects_only_here(s: Setup, rows: list[dict]) -> None:
+    """Those with an address of their own do not follow the machine's."""
+    here = []
+    for row in rows:
+        if row["custom_address"]:
+            try:
+                own = s.api.call("GET", f"/api/repos/{row['slug']}/settings")["network"]
+            except ApiError:
+                continue  # no reason to end a step that is done
+            if own is not None and cli.is_loopback(own["host"]):
+                here.append(row["slug"])
+    if here:
+        have, its = ("has", "its") if len(here) == 1 else ("have", "their")
+        s.person.say(f"{', '.join(here)} {have} an address setting for this computer only, so the "
+                     f"phone will not reach {'it' if len(here) == 1 else 'them'} until you change "
+                     f"that in {its} settings: {_page(s)}")
 
 
 # -- setting it up -------------------------------------------------------------
 
 
 def _set_up(s: Setup, settings: dict) -> None:
+    try:
+        names, rows = _let_them_in(s, settings)
+    except GaveUp:
+        s.skipped.append(_NOT_SET_UP)
+        raise
+    if not settings["terminal"]:
+        _offer_terminal(s, rows)
+    _tell_the_phones_part(s, cli.TAILSCALE)
+    _name_projects_only_here(s, rows)
+    listed = s.api.wait_for(lambda listed: listed["machine"]["tailscale"], _ADDRESS_SECONDS)
+    address = listed and listed["machine"]["tailscale"]
+    if names:  # on the terminal only, as they name the person's computers
+        s.person.show(f"Tailscale gives this computer no name. These older names are kept: "
+                      f"{', '.join(names)}. If a link with one of them does not open, put the "
+                      f"address {address or 'that tailscale ip prints'} in its place.")
+    _tell_reach(s, cli.TAILSCALE, address, after_restart=True)
+
+
+def _let_them_in(s: Setup, settings: dict) -> tuple[list[str], list[dict]]:
+    """Up to the saved setting. Gives the older allowed names, if there is no
+    name on Tailscale to go before them, and the projects."""
     question = "Will you use Eyeball from your phone or another computer?"
     if not has_screen():
         question += " This computer has no screen, so that is how you would open the page."
@@ -113,19 +168,23 @@ def _set_up(s: Setup, settings: dict) -> None:
     else:
         _choose_password(
             s, f"Without a terminal password other devices are not let in. {_CLOSED}")
-    _open_over_tailscale(s, settings["network"], name)
-    if not settings["terminal"]:
-        _offer_terminal(s)
+    older = [other for other in settings["network"]["allowed_hosts"] if other != name]
+    rows = _open_over_tailscale(s, [name, *older] if name else older)
+    return [] if name else older, rows
+
+
+def _tell_the_phones_part(s: Setup, host: str) -> None:
+    app = ("On a phone, get the Eyeball app. For Android it is on the Eyeball page at "
+           "antoniobruchi.dev; for an iPhone, ask Antonio for a TestFlight invite, at "
+           "antoniobruchi.dev. Another computer needs only its browser.")
+    if host != cli.TAILSCALE:
+        s.person.say(app)
+        return
     s.person.say(
         "Now the other device:\n"
         "1. Install Tailscale on it and sign in to the same account. Leave it on, at home too: "
         "that is how the device reaches Eyeball.\n"
-        "2. On a phone, get the Eyeball app. For Android it is on the Eyeball page at "
-        "antoniobruchi.dev; for an iPhone, ask Antonio for a TestFlight invite, at "
-        "antoniobruchi.dev. Another computer needs only its browser.")
-    listed = s.api.wait_for(lambda listed: listed["machine"]["tailscale"], _ADDRESS_SECONDS)
-    _tell_reach(s, cli.TAILSCALE, listed and listed["machine"]["tailscale"])
-    s.person.say("This takes effect when the repo manager and your projects restart.")
+        f"2. {app}")
 
 
 def _connect_tailscale(s: Setup) -> str:
@@ -172,10 +231,11 @@ def _status(s: Setup, program: str) -> tuple[bool, str]:
 
 def _choose_password(s: Setup, without: str) -> None:
     """`without` is what giving up means here."""
-    s.person.say("Choose a terminal password. Other devices need it to use the terminal, which "
-                 "can run any command on this computer, and to let a new device in. This computer "
-                 f"never asks for it. It takes at least {termlock.MIN_LENGTH} characters, and is "
-                 "not shown while you type. Press Enter to go on without one.")
+    s.person.say("Choose a terminal password. Other devices need it before they can "
+                 f"{cli._PASSWORD_COVERS}. The terminal can run any command on this computer. "
+                 "This computer never asks for the password. It takes at least "
+                 f"{termlock.MIN_LENGTH} characters, and is not shown while you type. "
+                 "Press Enter to go on without one.")
     file = termlock.TerminalLock.default("").password
     while True:
         first = s.person.ask_secret("New terminal password:")
@@ -192,30 +252,43 @@ def _choose_password(s: Setup, without: str) -> None:
     s.person.say("The terminal password is set.")
 
 
-def _open_over_tailscale(s: Setup, before: dict, name: str) -> None:
-    names = [name] if name else []
-    names += [other for other in before["allowed_hosts"] if other != name]
-    repos = s.api.call("GET", "/api/repos")["repos"]  # first: nothing is saved if it fails
-    s.api.call("PUT", "/api/settings", {"network": {
+def _open_over_tailscale(s: Setup, names: list[str]) -> list[dict]:
+    rows = s.api.call("GET", "/api/repos")["repos"]  # first: nothing is saved if it fails
+    _save(s, {"network": {
         "host": cli.TAILSCALE, "allowed_hosts": names, "tls_cert": None, "tls_key": None}})
-    # They read it when they start, and one that is starting may have done so.
     s.restart_manager = True
+    _restart_projects(s, rows)
+    return rows
+
+
+def _save(s: Setup, changes: dict) -> None:
+    try:
+        s.api.call("PUT", "/api/settings", changes)
+    except ApiError as why:
+        if why.status:
+            raise
+        # Only the answer may be lost: what is saved now decides.
+        now = s.api.call("GET", "/api/settings")
+        if any(now[key] != value for key, value in changes.items()):
+            raise
+
+
+def _restart_projects(s: Setup, rows: list[dict]) -> None:
+    """They read the settings when they start, and one that is starting may have
+    done so."""
     s.restart_repos.update(
-        row["slug"] for row in repos if row["state"] in ("running", "starting"))
+        row["slug"] for row in rows if row["state"] in ("running", "starting"))
 
 
-def _offer_terminal(s: Setup) -> None:
+def _offer_terminal(s: Setup, rows: list[dict]) -> None:
     if not s.person.yes("Turn on the terminal in your projects? It is how you talk to Claude from "
                         "the phone, and it runs commands on this computer."):
-        s.skipped.append(_terminal_to_do(s))
+        s.skipped.append(_TERMINAL_OFF)
         return
     try:
-        s.api.call("PUT", "/api/settings", {"terminal": True})
+        _save(s, {"terminal": True})
     except ApiError as why:
         s.person.say(f"The terminal could not be turned on: {why.detail}")
-        s.skipped.append(_terminal_to_do(s))
-
-
-def _terminal_to_do(s: Setup) -> tuple[str, str]:
-    return ("The terminal in your projects, to talk to Claude from the phone",
-            f"open {_page(s)} and turn on Terminal in Settings")
+        s.skipped.append(_TERMINAL_OFF)
+        return
+    _restart_projects(s, rows)

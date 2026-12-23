@@ -1,13 +1,14 @@
 """The step that lets the phone in, against the repo manager's own app."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from eyeball import cli, network
 from eyeball.guide import phone
-from eyeball.guide.managerapi import ManagerApi
+from eyeball.guide.managerapi import ApiError, ManagerApi
 from eyeball.guide.person import GaveUp
 from eyeball.repobook import MachineSettings, Network
 from eyeball.termlock import PasswordFile, config_dir
@@ -104,6 +105,15 @@ def gives_up(m, talk, **settings):
     return s, str(why.value)
 
 
+def a_running_project(m):
+    for name in ("my-app", "resting"):
+        folder = Path.home() / name
+        folder.mkdir()
+        set_up(folder)
+        m.book.add(folder)
+    m.runner.start("my-app")
+
+
 def nothing_opened(m, s):
     assert saved(m) == MachineSettings()
     assert not s.restart_manager and s.restart_repos == set() and s.works == []
@@ -121,7 +131,8 @@ def test_the_phone_is_let_in_over_tailscale(tmp_path, m):
     assert saved(m) == MachineSettings(Network("tailscale", (NAME,)), terminal=True)
     assert password_file().verify(PASSWORD)
     assert s.restart_manager and s.skipped == [] and talk.unused == ""
-    assert any("Tailscale" in line for line in s.works) and phone.done(s)
+    assert s.works == [] and "restarted" in talk.shown  # finish says it once it is true
+    assert phone.done(s)
     assert talk.commands.names == ["tailscale"]  # it was connected already
     after = talk.shown.split(TERMINAL)[1]
     assert "same account" in after and "at home too" in after
@@ -161,12 +172,7 @@ def test_the_password_and_the_names_stay_out_of_the_log(tmp_path, m):
 
 
 def test_running_projects_are_marked_for_a_restart(tmp_path, m):
-    for name in ("my-app", "resting"):
-        folder = Path.home() / name
-        folder.mkdir()
-        set_up(folder)
-        m.book.add(folder)
-    m.runner.start("my-app")
+    a_running_project(m)
     s = go(m, Talk(tmp_path, "y", PASSWORD, PASSWORD, "", commands=Tailscale()))
     assert s.restart_repos == {"my-app"} and s.restart_manager
     assert not any(call[0] == "restart" for call in m.runner.calls)
@@ -219,7 +225,7 @@ def test_what_is_open_with_a_password_is_left_alone(tmp_path, m, value):
     s = go(m, talk)
     assert "?" not in talk.shown and talk.commands.calls == []
     assert m.book.read() == before and password_file().stamp() == stamp
-    assert phone.done(s) and s.skipped == [] and len(s.works) == 1
+    assert phone.done(s) and s.skipped == []
 
 
 @pytest.mark.parametrize("value", OPEN)
@@ -230,14 +236,25 @@ def test_what_is_open_without_a_password_only_gets_one(tmp_path, m, value):
     s = go(m, talk)
     assert QUESTION not in talk.shown and talk.commands.calls == []
     assert password_file().verify(PASSWORD) and m.book.read() == before and phone.done(s)
+    assert ["terminal" in what for what, _ in s.skipped] == [True]
 
 
 def test_open_without_a_password_and_enter(tmp_path, m):
     save(m, Network("0.0.0.0"))
     before = m.book.read()
-    s, why = gives_up(m, Talk(tmp_path, ""))
-    assert "password" in why and m.book.read() == before
-    assert not phone.done(s) and s.works == [] and len(s.skipped) == 1
+    talk = Talk(tmp_path, "")
+    s, why = gives_up(m, talk)
+    assert f"other devices cannot {cli._PASSWORD_COVERS}" in why
+    assert "only look" not in why and m.book.read() == before
+    assert not phone.done(s) and s.works == []
+    [(what, how)] = s.skipped
+    assert "terminal password" in what and "eyeball setup" in how
+
+
+def test_what_the_password_is_for_is_said_before_it_is_asked(tmp_path, m):
+    talk = Talk(tmp_path, "y", "", commands=Tailscale())
+    gives_up(m, talk)
+    assert cli._PASSWORD_COVERS in talk.shown.split("New terminal password:")[0]
 
 
 def test_a_password_that_is_there_is_kept(tmp_path, m):
@@ -248,12 +265,21 @@ def test_a_password_that_is_there_is_kept(tmp_path, m):
     assert saved(m).network == Network("tailscale", (NAME,))
 
 
-def test_a_terminal_that_is_off_is_named_but_not_asked_about_again(tmp_path, m):
-    save(m, Network("tailscale", (NAME,)), terminal=False)
+@pytest.mark.parametrize("value", OPEN)
+@pytest.mark.parametrize("answer", ["", "y"])
+def test_a_terminal_that_is_off_is_asked_about_again(tmp_path, m, value, answer):
+    a_running_project(m)
+    save(m, value, terminal=False)
     password_file().set(PASSWORD)
-    talk = Talk(tmp_path)
-    [(what, how)] = go(m, talk).skipped
-    assert "terminal" in what and m.page in how and "?" not in talk.shown
+    talk = Talk(tmp_path, answer)
+    s = go(m, talk)
+    assert talk.shown.count("[y/N]") == 1 and TERMINAL in talk.shown
+    assert saved(m) == MachineSettings(value, terminal=answer == "y")
+    assert len(s.skipped) == (answer == "")
+    assert answer == "" or s.restart_repos == {"my-app"}
+    assert "ask Antonio for a TestFlight invite, at antoniobruchi.dev" in talk.shown
+    # Whoever is not on Tailscale does not need it.
+    assert ("same account" in talk.shown) is (value.host == "tailscale")
 
 
 def test_tailscale_that_is_off_is_not_called_working(tmp_path, m, monkeypatch):
@@ -262,34 +288,76 @@ def test_tailscale_that_is_off_is_not_called_working(tmp_path, m, monkeypatch):
     password_file().set(PASSWORD)
     talk = Talk(tmp_path)
     s = go(m, talk)
-    assert s.works == [] and "no address there now" in talk.shown
+    assert s.works == [] and "no Tailscale address now" in talk.shown
     [(_, how)] = s.skipped
     assert "sudo tailscale up" in how
 
 
-def test_a_restart_that_an_interrupted_setup_left_is_still_to_be_done(tmp_path, m):
-    """The manager here has no record of itself, so FakeManager answers."""
-    password = {"network": SAVED, "tailscale": ADDRESS, "terminal": True,
+def _found(tmp_path, *, host="tailscale", rows=(), **machine):
+    """The step where all is saved, for what a manager on record says of itself."""
+    settings = {"network": {**SAVED, "host": host}, "tailscale": ADDRESS, "terminal": True,
                 "terminal_password": True}
-    rows = [{"slug": "my-app", "state": "running", "restart_needed": True},
-            {"slug": "current", "state": "running", "restart_needed": False}]
-    listed = {"machine": {"restart_needed": True, "network_error": None}, "repos": rows}
-    with FakeManager({"GET /api/settings": (200, password),
+    listed = {"machine": {"restart_needed": False, "network_error": None, "network_host": host,
+                          "tailscale": ADDRESS, **machine}, "repos": list(rows)}
+    talk = Talk(tmp_path)
+    with FakeManager({"GET /api/settings": (200, settings),
                       "GET /api/repos": (200, listed)}) as fake:
-        s = go(fake, Talk(tmp_path))
+        return go(fake, talk), talk.shown
+
+
+@pytest.mark.parametrize("host", ["tailscale", "0.0.0.0"])
+def test_what_the_running_manager_does_is_called_working(tmp_path, host):
+    s, shown = _found(tmp_path, host=host)
+    [line] = s.works
+    assert "open to your other devices" in line and line in shown
+    assert not s.restart_manager and s.skipped == []
+
+
+@pytest.mark.parametrize("machine", [{"restart_needed": True}, {"network_host": "127.0.0.1"}])
+def test_what_waits_for_a_restart_is_not_called_working(tmp_path, machine):
+    """Such as after a setup that was interrupted once the settings were saved."""
+    rows = [{"slug": "my-app", "state": "running", "restart_needed": True,
+             "custom_address": False},
+            {"slug": "current", "state": "running", "restart_needed": False,
+             "custom_address": False}]
+    s, shown = _found(tmp_path, rows=rows, **machine)
+    assert s.works == s.skipped == [] and "is open to" not in shown and "restart" in shown
     assert s.restart_manager and s.restart_repos == {"my-app"}
 
 
-def test_settings_that_the_manager_cannot_use_are_not_called_working(tmp_path):
-    settings = {"network": {**SAVED, "host": ADDRESS}, "tailscale": None, "terminal": True,
-                "terminal_password": True}
-    listed = {"machine": {"restart_needed": False, "network_error": "no such address"},
-              "repos": []}
-    with FakeManager({"GET /api/settings": (200, settings),
-                      "GET /api/repos": (200, listed)}) as fake:
-        talk = Talk(tmp_path)
-        s = go(fake, talk)
-    assert "no such address" in talk.shown and s.works == [] and len(s.skipped) == 1
+def test_settings_that_the_manager_cannot_use_are_to_be_corrected(tmp_path):
+    s, shown = _found(tmp_path, host=ADDRESS, network_host="127.0.0.1",
+                      network_error="no such address")
+    assert "no such address" in shown and s.works == [] and not s.restart_manager
+    [(_, how)] = s.skipped
+    assert "correct the address" in how
+
+
+def test_settings_that_were_corrected_only_need_the_restart(tmp_path):
+    s, shown = _found(tmp_path, network_host="127.0.0.1", network_error="no such address",
+                      restart_needed=True)
+    assert "no such address" not in shown and "restart" in shown
+    assert s.works == s.skipped == [] and s.restart_manager
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_projects_that_only_this_computer_reaches_are_named(tmp_path, m, again):
+    """`again`: also where the machine is open already."""
+    for name, own in (("my-app", Network()), ("shop", Network("0.0.0.0")), ("notes", None)):
+        folder = Path.home() / name
+        folder.mkdir()
+        m.book.add(folder)
+        m.book.update(lambda old: replace(old, repos=tuple(
+            replace(r, network=own) if r.slug == name else r for r in old.repos)))
+    password_file().set(PASSWORD)
+    if again:
+        m.book.update(lambda old: replace(
+            old, settings=MachineSettings(Network("0.0.0.0"), True)))
+    talk = Talk(tmp_path, *([] if again else ["y", "y"]), commands=Tailscale())
+    go(m, talk)
+    [line] = [line for line in talk.shown.splitlines() if "this computer only" in line]
+    assert "my-app" in line and "shop" not in line and "notes" not in line
+    assert "settings" in line
 
 
 @pytest.mark.parametrize("value,password", [
@@ -304,7 +372,7 @@ def test_an_upgrade_asks_nothing_and_adds_no_problem(tmp_path, m, value, passwor
     s = go(m, talk, upgraded=True)
     assert "?" not in talk.shown and s.skipped == [] and m.book.read() == before
     assert s.restart_repos == set()
-    assert len(s.works) == (value.host == "0.0.0.0" and password)
+    assert s.works == []  # it is not on the saved address yet
 
 
 # -- Tailscale ---------------------------------------------------------------------
@@ -426,7 +494,8 @@ def test_the_terminal_is_on_only_after_a_yes(tmp_path, m, answer, on):
     talk = Talk(tmp_path, "y", PASSWORD, PASSWORD, answer, commands=Tailscale())
     s = go(m, talk)
     assert f"{TERMINAL} [y/N]" in talk.shown and saved(m).terminal is on
-    assert ["terminal" in what and m.page in how for what, how in s.skipped] == [True] * (not on)
+    left = ["terminal" in what and "eyeball setup" in how for what, how in s.skipped]
+    assert left == [True] * (not on)
     assert phone.done(s)
 
 
@@ -442,3 +511,44 @@ def test_a_manager_that_stopped_answering(tmp_path):
         pass
     s, why = gives_up(fake, Talk(tmp_path))
     assert "not answering" in why and len(s.skipped) == 1 and not phone.done(s)
+
+
+# -- an answer that got lost, and older names --------------------------------------------
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_a_lost_answer_is_settled_by_asking_again(tmp_path, m, monkeypatch, arrived):
+    real = ManagerApi.call
+
+    def losing(self, method, path, body=None):
+        if method == "PUT" and "network" in body:
+            if arrived:
+                real(self, method, path, body)
+            raise ApiError(0, "the manager is not answering", {})
+        return real(self, method, path, body)
+
+    monkeypatch.setattr(ManagerApi, "call", losing)
+    talk = Talk(tmp_path, "y", PASSWORD, PASSWORD, "", commands=Tailscale())
+    if arrived:
+        s = go(m, talk)
+        assert saved(m).network == Network("tailscale", (NAME,)) and s.restart_manager
+    else:
+        s, why = gives_up(m, talk)
+        assert "not answering" in why
+        nothing_opened(m, s)
+
+
+def test_older_names_without_a_new_one_are_told(tmp_path, m):
+    save(m, Network("127.0.0.1", ("old.example", "other.example")))
+    talk = Talk(tmp_path, "y", PASSWORD, PASSWORD, commands=Tailscale(status(name="")))
+    go(m, talk)
+    assert saved(m).network.allowed_hosts == ("old.example", "other.example")
+    [line] = [line for line in talk.shown.splitlines() if "old.example" in line]
+    assert "other.example" in line and ADDRESS in line and "old.example" not in talk.logged
+
+
+def test_older_names_after_a_new_one_are_no_matter(tmp_path, m):
+    save(m, Network("127.0.0.1", ("old.example",)))
+    talk = Talk(tmp_path, "y", PASSWORD, PASSWORD, commands=Tailscale())
+    go(m, talk)
+    assert "old.example" not in talk.shown
