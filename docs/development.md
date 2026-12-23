@@ -11,6 +11,7 @@ How to work on eyeball itself. Back to the [README](../README.md).
   - [Backend](#backend)
   - [Dashboard](#dashboard)
   - [Mobile app](#mobile-app)
+  - [The installer on clean machines](#the-installer-on-clean-machines)
 - [Making a release](#making-a-release)
   - [Before the build](#before-the-build)
   - [Build and publish](#build-and-publish)
@@ -62,6 +63,21 @@ cd mobile && npm run typecheck
 Builds and over-the-air updates are covered in
 [Building and updating](mobile-app.md#building-and-updating).
 
+### The installer on clean machines
+
+```bash
+scripts/vm-test.sh ubuntu-24.04 install reboot
+```
+
+This installs the commit that is checked out in a throwaway virtual machine,
+with the command that people use, and then checks that machine. Nothing is
+published for it, and the machine can't reach your computer or your network.
+Commit first: changes that are not committed are not tried.
+
+The top of the script lists the images and what it needs. The scenarios are in
+`scripts/vm_test_driver.py`. It keeps images, downloads and results in
+`VM_TEST_DIR`, `~/.cache/eyeball-vm` unless you set it.
+
 ## Making a release
 
 ### Before the build
@@ -102,7 +118,7 @@ installs. So publish the release first.
 | `web/` | Dashboard source |
 | `mobile/` | Expo app |
 | `tests/` | Backend tests |
-| `scripts/` | The install script, and the one that builds a release |
+| `scripts/` | The install script, the one that builds a release, and the test on virtual machines |
 | `docs/` | These guides |
 | `docs/superpowers/` | Design specs and implementation plans |
 
