@@ -61,9 +61,9 @@ running process never knew you left.
 Attached viewers are mirrored, not isolated: everyone attached sees the
 same output and can type. The phone app is one of them: its
 [Terminal page](mobile-app.md#terminal) attaches to the same sessions. The PTY
-takes the smallest attached viewer's size, so a laptop and a phone attached together reflow to the phone's size
-instead of wrapping unreadably. This works the same for any number of
-viewers.
+takes the smallest attached viewer's size, so a laptop and a phone attached
+together reflow to the phone's size instead of wrapping unreadably. This works
+the same for any number of viewers.
 
 A resize message outside sane bounds is clamped, not rejected, so a stray
 value from the browser can't crash the PTY. One that isn't a number at all

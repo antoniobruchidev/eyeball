@@ -33,9 +33,9 @@ phone buzz when it needs you. All this is for you as the owner, not for
 
 1. The app, [connected to your computer](mobile-app.md#connecting).
 2. A [terminal password](terminal.md#setting-the-password), and **Terminal**
-   turned on in [the repo manager's Settings](manager.md#for-the-machine). `eyeball
-   setup` does both when you say yes to your phone. To speak, turn on **Voice**
-   too; see [Voice input](voice-input.md).
+   turned on in [the repo manager's Settings](manager.md#for-the-machine). If you
+   say yes to your phone in `eyeball setup`, it asks for both. To speak, turn on
+   **Voice** too; see [Voice input](voice-input.md).
 3. Claude running in an Eyeball [terminal](terminal.md), in the dashboard or in
    the app. A Claude in another terminal program, or inside tmux or screen, is
    not in the app.

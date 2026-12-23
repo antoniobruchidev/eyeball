@@ -29,14 +29,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `interactive-commands.md` — Guide to interactive commands such as sudo or ssh prompts that Claude hands to the owner's dashboard terminal instead of printing them. <!--hash:32ebb7c1-->
 - `manager.md` — Guide to the repo manager: installing it, adding and running repos, machine and repo settings, access from other devices, and moving existing services. <!--hash:ca86a055-->
 - `mobile-app.md` — Guide to the phone app: connecting a computer with one scan or a single repo, For you and Repos, starting and stopping repos, terminal, tablets, the unlock, coming from 1.0, and builds. <!--hash:e5205100-->
-- `phone-and-claude.md` — Guide to following Claude from the phone: what it needs after an update, the chat, permission questions, replies read aloud, buzzes, and the hooks behind them. <!--hash:840c2fec-->
+- `phone-and-claude.md` — Guide to following Claude from the phone: what it needs after an update, the chat, permission questions, replies read aloud, buzzes, and the hooks behind them. <!--hash:acf83ba8-->
 - `remote-access.md` — Guide to remote access: binding beyond loopback, the machine's one owner token, approving devices, allowed host names, pairing phones and tunnels. <!--hash:d2590674-->
 - `screener.md` — Guide to the screener, a Claude session that pre-checks selected tasks by opening their URLs and reporting results, including batch order and statuses. <!--hash:74f798b1-->
 - `security.md` — Security model guide: what enforces that agents cannot mark their own work verified, the limits the project does not claim, who can answer Claude, and what a push or a lost phone gives away. <!--hash:864be74d-->
 - `services.md` — Guide to declaring the repo's services in services.json, including Docker containers, and starting or stopping them from the dashboard services strip. <!--hash:47bd759b-->
 - `serving.md` — Guide to eyeball serve: ports, busy-port handling, the owned browser window, every flag, and running it at boot as a systemd user unit. <!--hash:f3596388-->
 - `sharing.md` — Guide to sharing with testers via restricted tester and probe tokens, what each can do and read, and how to turn them on. <!--hash:52d62d93-->
-- `terminal.md` — Guide to the optional owner-only dashboard terminal enabled by eyeball serve with the terminal flag, covering sessions, the remote password lock, logs and safety. <!--hash:81bea155-->
+- `terminal.md` — Guide to the optional owner-only dashboard terminal enabled by eyeball serve with the terminal flag, covering sessions, the remote password lock, logs and safety. <!--hash:af7f35c8-->
 - `tiers-roles-duties.md` — Guide to how a repo declares check variations by role or by plan tier and duty, and how tasks are filed against those dimensions. <!--hash:35e90dd7-->
 - `tls.md` — Guide to TLS mode, which serves the dashboard and previews over https, built for a Tailscale certificate and needed for the microphone in other devices' browsers. <!--hash:3c8f4938-->
 - `voice-input.md` — Guide to voice input: the terminal's microphone button records speech, has the local transcribe service turn it into text, and pastes it into the session. <!--hash:e577e626-->
