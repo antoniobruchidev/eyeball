@@ -355,10 +355,51 @@ def parallel(s: Session, say) -> None:
                   if x["body"]["hook_event_name"] != "MessageDisplay"][2:])
 
 
+def helper_end(s: Session, say) -> None:
+    """Which process a helper's end reports."""
+    ask_helper(s, say)
+    s.answer(1, {"behavior": "allow"})
+    until(lambda: s.events("SubagentStop"), 40)
+    start = s.events("SessionStart")[0]["claude_pid"]
+    say("SubagentStop: CLAUDE_PID same as Claude's", [(x["claude_pid"], x["claude_pid"] == start, "agent_id" in x["body"]) for x in s.events("SubagentStop")])
+
+
+def background(s: Session, say) -> None:
+    """A background command that ends while Claude's own question is open."""
+    f = s.folder
+    s.type(f"First use the Bash tool with run_in_background true to run exactly `sleep 25`. Right after it has started, "
+           f"use the Bash tool, not in the background, to run exactly `touch {f}/fg`. Do nothing else.")
+    s.wait("PermissionRequest")
+    first = s.events("PermissionRequest")[0]["body"]["tool_input"]
+    n = 1
+    if "sleep" in first.get("command", ""):
+        s.answer(1, {"behavior": "allow"}); n = 2
+    asked = s.wait("PermissionRequest", n, 40)
+    say("open question", asked["body"]["tool_input"].get("command", "")[-10:])
+    time.sleep(35)
+    say("file made (should be False)", (f / "fg").exists())
+    say("reported while it was open", [(x["body"]["hook_event_name"], x["body"].get("tool_name"), x["body"].get("notification_type"), (x["body"].get("prompt") or "")[:40], round(x["at"] - asked["at"], 1)) for x in read(f) if x["at"] > asked["at"]])
+
+
+def queued(s: Session, say) -> None:
+    """A message typed while Claude works, and then a question."""
+    f = s.folder
+    s.type(f"Use the Bash tool to run exactly `sleep 6; touch {f}/q1`. When it is done, use the Bash tool again, in a "
+           f"separate call, to run exactly `touch {f}/q2`. Do nothing else.")
+    s.wait("PermissionRequest")
+    s.answer(1, {"behavior": "allow"})
+    time.sleep(2)
+    s.type("When all of that is done, say thanks.")
+    asked = s.wait("PermissionRequest", 2, 40)
+    time.sleep(9)
+    say("q2 made (should be False)", (f / "q2").exists())
+    say("all", [(x["body"]["hook_event_name"], x["body"].get("tool_name"), (x["body"].get("prompt") or "")[:30], round(x["at"] - asked["at"], 1)) for x in read(f) if x["body"]["hook_event_name"] != "MessageDisplay"])
+
+
 SCENARIOS = {
     one.__name__: one for one in (
         late, helper, typed, escape, denied, parallel, files_here, options, several, options_here,
-        plan, plan_here, pace)
+        plan, plan_here, pace, helper_end, background, queued)
 }
 
 

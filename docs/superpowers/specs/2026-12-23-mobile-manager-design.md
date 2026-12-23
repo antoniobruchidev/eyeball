@@ -197,6 +197,8 @@ Tried with 2.1.357 on 2026-12-23 by `scripts/claude-hooks-check.py`, which repea
 | Does a question carry the id of its tool call? | No. The later report has the same input. **Not so when answered in the terminal: options come back with `answers` and `annotations` added, a plan with no input at all.** |
 | Are several questions asked at once? | No, the next is reported once the one before is answered. |
 | How long is a question on the screen after a Deny from the hook? | About 0.1 seconds. |
+| Does the end of a helper say which Claude it was? | Yes, its hook has the same `CLAUDE_PID` as Claude's own, and `agent_id`. |
+| Is anything reported while Claude's question is open? | Only the notice after 6 seconds. A background command that ends waits until the answer; a message queued earlier was reported when it was sent. |
 
 ## Testing
 
@@ -208,6 +210,6 @@ Tried with 2.1.357 on 2026-12-23 by `scripts/claude-hooks-check.py`, which repea
 ## Order
 
 Three parts, each useful by itself: the server's side; pairing with the new navigation; the chat with questions. The
-app needs no new native module, so it can come as an update to the installed app, if that build can take it.
+app needs no new native module, but an update over the air reaches only builds of the same version, so 1.1.0 is a new build.
 
 A release, a push and an app build or update each wait for the owner's yes.
