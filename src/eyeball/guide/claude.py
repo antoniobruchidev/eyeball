@@ -24,10 +24,8 @@ def run(s: Setup) -> None:
         if _signed_out(s, found):
             if s.upgraded:
                 s.skipped.append(_SIGNED_OUT)
-            elif s.person.yes("You are not signed in to Claude Code. Sign in now?"):
-                _sign_in(s, found)
             else:
-                s.skipped.append(_SIGNED_OUT)
+                _offer_the_sign_in(s, found, "You are not signed in to Claude Code. Sign in now?")
         return
     if s.upgraded:
         s.skipped.append(_MISSING)
@@ -44,8 +42,9 @@ def run(s: Setup) -> None:
         raise
     _put_on_path(found)
     s.works.append("Claude Code is installed")
-    s.person.say("Claude Code is installed. Now sign in to it.")
-    _sign_in(s, found)
+    s.person.say("Claude Code is installed. To use it you sign in, which needs an account with "
+                 "Anthropic.")
+    _offer_the_sign_in(s, found, "Sign in now?")
 
 
 def _signed_out(s: Setup, program: str) -> bool:
@@ -59,15 +58,19 @@ def _signed_out(s: Setup, program: str) -> bool:
     return isinstance(answer, dict) and answer.get("loggedIn") is False
 
 
-def _sign_in(s: Setup, program: str) -> None:
-    if s.person.attach([program, "auth", "login"]):
-        s.person.say("Signing in to Claude Code did not finish. You can do it later.")
-        s.skipped.append(_SIGNED_OUT)
+def _offer_the_sign_in(s: Setup, program: str, question: str) -> None:
+    if s.person.yes(question):
+        # Who has no account yet needs a way out that does not end the setup.
+        if not s.person.attach([program, "auth", "login"], can_skip=True):
+            return
+        s.person.say("You are not signed in to Claude Code. You can do that later.")
+    s.skipped.append(_SIGNED_OUT)
 
 
 def _put_on_path(program: str) -> None:
-    """For this process and what it starts. The installer changes only the PATH
-    of terminals opened later."""
+    """For this process and what it starts, as the projects get this PATH. Its
+    folder goes last: other programs in it must not win over the person's. The
+    installer changes only the PATH of terminals opened later."""
     if shutil.which("claude") is None:
         folder, before = os.path.dirname(program), os.environ.get("PATH")
-        os.environ["PATH"] = f"{folder}{os.pathsep}{before}" if before else folder
+        os.environ["PATH"] = f"{before}{os.pathsep}{folder}" if before else folder

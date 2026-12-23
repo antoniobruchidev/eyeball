@@ -7,7 +7,7 @@ import json
 
 from .. import cli, termlock
 from .managerapi import ApiError
-from .person import GaveUp, find_program, has_screen
+from .person import INTERRUPTED, GaveUp, find_program, has_screen
 from .state import ADD_LATER, Setup
 
 _INSTALLER = "https://tailscale.com/install.sh"
@@ -218,7 +218,10 @@ def _connect_tailscale(s: Setup) -> str:
     if not connected:
         s.person.say("Tailscale has to connect this computer. If it wants you to sign in, a link "
                      "appears, which you can open on any device.")
-        s.person.sudo("This connects this computer to your private network.", ["tailscale", "up"])
+        code = s.person.sudo("This connects this computer to your private network.",
+                             ["tailscale", "up"], can_skip=True)
+        if code == INTERRUPTED:
+            raise GaveUp("Connecting Tailscale was skipped.")
         connected, name = _status(s, program)  # its exit code alone proves little
         if not connected:
             raise GaveUp("Tailscale is not connected.")

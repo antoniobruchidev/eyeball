@@ -57,9 +57,11 @@ class Person:
 
     # -- telling and asking ------------------------------------------------
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, logged: str | None = None) -> None:
+        """`logged` goes in the log instead of a text that repeats an answer: a
+        password may land in the wrong question."""
         self.show(text)
-        self._write_log(text)
+        self._write_log(text if logged is None else logged)
 
     def show(self, text: str) -> None:
         """On the terminal only: for links and tokens, which the log never gets."""
@@ -200,13 +202,15 @@ class Person:
         self._log_command(argv, f"exit {result.code}", printed)
         return result
 
-    def attach(self, argv: list[str], env: dict[str, str] | None = None) -> int:
+    def attach(self, argv: list[str], env: dict[str, str] | None = None,
+               can_skip: bool = False) -> int:
         """Runs a command that talks to the person itself: it gets the terminal,
         and `env` on top of the environment. What it prints is not logged.
 
         Ctrl-C reaches the command too, which may need time to clean up. So it
         becomes a KeyboardInterrupt here only once the command has ended; a
-        second one doesn't wait for that."""
+        second one doesn't wait for that. With `can_skip` it means "not now"
+        instead: the person is told so first, and the code is INTERRUPTED."""
         program = os.path.basename(argv[0])
         presses = 0
 
@@ -223,6 +227,8 @@ class Person:
                          "If that fails, press Ctrl-C again to leave it running.")
             raise KeyboardInterrupt
 
+        if can_skip:
+            self.say("To skip this for now, press Ctrl-C.")
         self.stdout.flush()
         # A function, not SIG_IGN: the command would inherit that one.
         before = signal.signal(signal.SIGINT, pressed)
@@ -244,20 +250,23 @@ class Person:
             if presses > 1:
                 self.say(f"{program} was not given the time to finish. "
                          "Parts of it may still be running.")
+            if can_skip:
+                return INTERRUPTED
             raise KeyboardInterrupt
         if failure is not None:
             self.say(f"{argv[0]} could not be started: {failure.strerror or failure}.")
         self._log_command(argv, f"exit {code}")
         return code
 
-    def sudo(self, why: str, argv: list[str]) -> int:
-        """Shows why and the whole command, and runs it only after a yes."""
+    def sudo(self, why: str, argv: list[str], can_skip: bool = False) -> int:
+        """Shows why and the whole command, and runs it only after a yes.
+        `can_skip` as in `attach`: Ctrl-C at the question ends setup all the same."""
         command = ["sudo", *argv]
         self.say(why)
         self.say(f"    {shlex.join(command)}")
         if not self.yes("Run this command as administrator?"):
             raise GaveUp(f"This was not run: {shlex.join(command)}")
-        return self.attach(command)
+        return self.attach(command, can_skip=can_skip)
 
     def official_installer(self, what: str, url: str, shell: str, calls_sudo: bool) -> None:
         """Downloads and runs a program's own installer, after a yes. GaveUp when

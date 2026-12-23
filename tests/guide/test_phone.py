@@ -178,6 +178,16 @@ def test_running_projects_are_marked_for_a_restart(tmp_path, m):
     assert not any(call[0] == "restart" for call in m.runner.calls)
 
 
+@pytest.mark.parametrize("connected_all_the_same", [False, True])
+def test_ctrl_c_while_tailscale_connects_means_not_now(tmp_path, m, connected_all_the_same):
+    states = [status("NeedsLogin"), *([status()] if connected_all_the_same else [])]
+    talk = Talk(tmp_path, "y", "y", commands=Tailscale(*states, up=KeyboardInterrupt()))
+    s, why = gives_up(m, talk)
+    assert "To skip this for now, press Ctrl-C." in talk.shown
+    assert "Nothing was opened to other devices." in why
+    nothing_opened(m, s)
+
+
 # -- the question ----------------------------------------------------------------
 
 

@@ -99,7 +99,9 @@ installs nothing, opens nothing to other devices and ends no work of yours. To
 get something, you have to say yes.
 
 What is already in place is not asked about again. Ctrl-C stops at any point,
-and running the same command again goes on from there.
+and running the same command again goes on from there. Only while you sign in to
+Claude Code or Tailscale does Ctrl-C mean "not now": setup then goes on without
+that.
 
 ### Before Eyeball is there
 
@@ -116,7 +118,8 @@ The download can take a few minutes.
 
 Eyeball is made to work with [Claude Code](https://claude.com/claude-code). If
 you don't have it, setup offers Anthropic's official installer and then the
-sign-in. If you say no, you still get the dashboard.
+sign-in, for which you need an account. If you say no, you still get the
+dashboard.
 
 ### The repo manager
 

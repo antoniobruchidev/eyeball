@@ -146,7 +146,7 @@ def test_claude_is_on_the_path_before_the_manager_saves_it(talk, monkeypatch, tm
         monkeypatch.setattr(flow, "STEPS", [claude, service])
         monkeypatch.setattr(adoption, "find_units", lambda run: [])
         assert flow.main(False, None) == 0
-    assert paths == [f"{Path.home()}/.local/bin:{tmp_path}"]
+    assert paths == [f"{tmp_path}:{Path.home()}/.local/bin"]
 
 
 def test_the_scripts_options_are_not_in_the_help(capsys):
@@ -207,6 +207,8 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
         terminal.wait_for("https://claude.ai/install.sh")
         terminal.wait_for("[y/N] ")
         terminal.type("y\n")
+        terminal.wait_for("Sign in now? [y/N] ")
+        terminal.type("y\n")
         terminal.wait_for("signing in")
         terminal.wait_for("Which project folder", 60)
         terminal.type("~/my-\t\n")  # Tab completes it
@@ -229,7 +231,7 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
     pid = hostservers.manager().pid
     [project] = hostservers.live()
     assert (project.slug, project.path) == ("my-app", str(fresh_computer / "my-app"))
-    assert runner.read_service_env()["PATH"].startswith(f"{fresh_computer}/.local/bin:")
+    assert runner.read_service_env()["PATH"].endswith(f":{fresh_computer}/.local/bin")
     log = config_dir() / "setup.log"
     assert log.stat().st_mode & 0o777 == 0o600
     assert "auth login" in log.read_text() and "signing in" not in log.read_text()
@@ -371,6 +373,7 @@ class Interrupter:
 ANSWERS = {  # by how the question starts
     "Download and run it?": "y",
     "You are not signed in to Claude Code": "y",
+    "Sign in now?": "y",
     "Which project folder": "~/my-app",
     "Set up this project": "y",
     "Start Eyeball for this project?": "y",
@@ -530,7 +533,8 @@ def _both(*whats):
 
 
 POINTS = {
-    "claude": ["Download and run it", *_both("curl", "bash", "claude auth login")],
+    "claude": ["Download and run it", *_both("curl", "bash"), "Sign in now",
+               *_both("claude auth login")],
     "service": ["the manager is installed"],
     "project": [
         "Which project folder do you want to start with",
@@ -616,11 +620,20 @@ def test_there_is_a_point_in_every_step():
     assert [step.__name__.rpartition(".")[2] for step in flow.STEPS] == list(POINTS)
 
 
+SIGN_INS = {"claude auth login": "Signing in to Claude Code",
+            "sudo tailscale up": "Using Eyeball from your phone or another computer"}
+
+
 @pytest.mark.parametrize("at", range(len(IN_ORDER)), ids=[": ".join(one) for one in IN_ORDER])
 def test_interrupted_there_the_next_run_ends_the_same(house, at):
     house.keys.at = at
-    assert flow.main(False, None) == 130
-    assert house.shown.endswith("To go on, run: eyeball setup\n")
+    code = flow.main(False, None)
+    left = SIGN_INS.get(IN_ORDER[at][1].partition(" ")[2])
+    if left:  # there it means "not now", and the rest of setup goes on
+        assert code == 0 and f"  {left} (" in house.shown.split("What was left out:")[1]
+    else:
+        assert code == 130
+        assert house.shown.endswith("To go on, run: eyeball setup\n")
     assert flow.main(False, None) == 0
     assert house.end == _expected(house)
     assert house.sent.count("POST /api/repos") == 1

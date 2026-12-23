@@ -142,6 +142,14 @@ def test_what_cannot_be_used_is_explained_and_asked_again(tmp_path, m, folder):
     assert len(m.book.read().repos) == 1
 
 
+def test_a_password_typed_at_the_question_stays_out_of_the_log(tmp_path, m):
+    talk = Talk(tmp_path, "correct horse", "")
+    gives_up(m, talk)
+    assert "correct horse does not exist" in talk.shown  # what was typed helps to see the mistake
+    assert "correct" not in talk.logged
+    assert "This folder cannot be used." in talk.logged
+
+
 # -- the suggestion --------------------------------------------------------------
 
 

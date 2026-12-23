@@ -64,7 +64,8 @@ def test_found_is_one_line_and_no_question(tmp_path, empty_path):
 
 def test_found_in_a_folder_that_is_not_on_the_path(tmp_path, empty_path):
     claude.run(setup_with(Talk(tmp_path, commands=_found(_own_folder(), SIGNED_IN))))
-    assert os.environ["PATH"] == f"{_own_folder()}:{empty_path}"
+    # Last: the projects get this PATH, and other programs there must not win.
+    assert os.environ["PATH"] == f"{empty_path}:{_own_folder()}"
 
 
 @pytest.mark.parametrize("status", [
@@ -112,7 +113,7 @@ def test_enter_leaves_it_out_and_says_how_to_add_it(tmp_path, empty_path):
 
 
 def test_yes_installs_it_and_signs_in(tmp_path, empty_path):
-    talk = Talk(tmp_path, "y", commands=_installing())
+    talk = Talk(tmp_path, "y", "y", commands=_installing())
     s = setup_with(talk)
     claude.run(s)
     assert "https://claude.ai/install.sh" in talk.shown
@@ -120,15 +121,46 @@ def test_yes_installs_it_and_signs_in(tmp_path, empty_path):
     assert curl[-1] == "https://claude.ai/install.sh" and install[0] == "bash"
     assert login == [f"{_own_folder()}/claude", "auth", "login"]
     assert "capture_output" not in talk.commands.kwargs[-1]  # it talks to the person
-    assert os.environ["PATH"] == f"{_own_folder()}:{empty_path}"
+    assert os.environ["PATH"] == f"{empty_path}:{_own_folder()}"
     assert s.skipped == [] and len(s.works) == 1
 
 
-def test_a_failed_sign_in_is_told_and_setup_goes_on(tmp_path):
-    talk = Talk(tmp_path, "y", commands=_installing(signed_in=1))
+def test_after_the_install_enter_leaves_out_the_sign_in(tmp_path):
+    talk = Talk(tmp_path, "y", "", commands=_installing())
     s = setup_with(talk)
     claude.run(s)
-    assert "did not finish" in talk.shown
+    assert "Sign in now? [y/N]" in talk.shown and "needs an account" in talk.shown
+    assert len(talk.commands.calls) == 2  # curl and the installer
+    assert s.skipped == [claude._SIGNED_OUT] and len(s.works) == 1
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_ctrl_c_at_the_sign_in_means_not_now(tmp_path, empty_path, found):
+    """Somebody without an account has no other way out of it."""
+    if found:
+        commands, answers = _found(empty_path, SIGNED_OUT, KeyboardInterrupt()), ["y"]
+    else:
+        commands, answers = _installing(signed_in=KeyboardInterrupt()), ["y", "y"]
+    talk = Talk(tmp_path, *answers, commands=commands)
+    s = setup_with(talk)
+    claude.run(s)
+    assert "To skip this for now, press Ctrl-C." in talk.shown
+    assert s.skipped == [claude._SIGNED_OUT] and len(s.works) == 1
+
+
+@pytest.mark.parametrize("at", ["curl", "bash"])
+def test_ctrl_c_at_the_installer_ends_the_setup(tmp_path, at):
+    commands = _installing()
+    commands.answers[at] = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        claude.run(setup_with(Talk(tmp_path, "y", commands=commands)))
+
+
+def test_a_failed_sign_in_is_told_and_setup_goes_on(tmp_path):
+    talk = Talk(tmp_path, "y", "y", commands=_installing(signed_in=1))
+    s = setup_with(talk)
+    claude.run(s)
+    assert "You can do that later." in talk.shown
     [(what, how)] = s.skipped
     assert "ign" in what and "eyeball setup" in how
     assert len(s.works) == 1  # it is installed all the same

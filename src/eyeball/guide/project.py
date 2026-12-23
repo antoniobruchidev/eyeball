@@ -178,7 +178,7 @@ def _choose(s: Setup) -> tuple[Path, list[str]]:
             _need_not_running(s, folder)
             return folder, warnings
         except ValidationError as why:
-            s.person.say(f"This folder cannot be used: {why}.")
+            s.person.say(f"This folder cannot be used: {why}.", "This folder cannot be used.")
         suggestion = ""  # else Enter would give the same one for ever
         s.person.say("Type another one, or press Enter to go on without a project.")
 

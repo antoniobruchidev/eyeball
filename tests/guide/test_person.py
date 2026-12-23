@@ -393,6 +393,35 @@ def test_a_command_may_clean_up_after_ctrl_c(tmp_path, script):
 
 
 @pytest.mark.parametrize("call", [
+    "attach(['bash', '-c', {script!r}], can_skip=True)",
+    "sudo('why', ['-c', {script!r}], can_skip=True)",
+])
+def test_ctrl_c_only_skips_a_command_that_may_be_skipped(tmp_path, call):
+    """It says so before the command starts, and the command gets the time to end."""
+    _program(tmp_path / "bin", "sudo", '#!/bin/sh\nexec bash "$@"\n')
+    program = _ATTACH.format(call=call.format(script=_SLOW))
+    path = f"{tmp_path / 'bin'}:{os.environ['PATH']}"
+    with Terminal(tmp_path / "log", program, PATH=path) as terminal:
+        if "sudo" in call:
+            terminal.wait_for("[y/N] ")
+            terminal.type("y\n")
+        terminal.wait_for("To skip this for now, press Ctrl-C.")
+        terminal.wait_for("started")
+        terminal.type("\x03")
+        terminal.wait_for("CLEAN")
+        terminal.wait_for("code 130")
+    assert "ended by Ctrl-C" in (tmp_path / "log").read_text()
+
+
+def test_ctrl_c_at_the_question_before_it_is_still_an_interrupt(tmp_path):
+    with Terminal(tmp_path / "log", _ATTACH.format(
+            call="sudo('why', ['-c', 'true'], can_skip=True)")) as terminal:
+        terminal.wait_for("[y/N] ")
+        terminal.type("\x03")
+        terminal.wait_for("interrupted")
+
+
+@pytest.mark.parametrize("call", [
     "sudo('why', ['-c', {script!r}])",
     "official_installer('uv', 'https://example.com/x', 'bash', calls_sudo=False)",
 ])
