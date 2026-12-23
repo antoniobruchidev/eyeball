@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 
 from .. import adoption, cli, hostservers, manager
 from ..repobook import Network
@@ -25,15 +26,15 @@ def run(s: Setup) -> None:
         _let_projects_find_claude(s)
     except (manager.Refused, RunnerError) as why:
         if isinstance(why, manager.DidNotStart):
-            _show_the_way_back(s)
+            show_the_way_back(s)
         raise Stop(f"The repo manager could not be set up: {why}\n{GO_ON}") from why
     api = ManagerApi(installed.port)
-    if not _answers(s, api, installed.settings.network):
-        _show_the_way_back(s)
+    if not answers(s, api, installed.settings.network, _ANSWER_SECONDS):
+        show_the_way_back(s)
         raise Stop(
             f"The repo manager does not answer yet. To see why, run: {installed.log}\n{GO_ON}")
-    s.api = api
-    address = f"http://127.0.0.1:{installed.port}"
+    s.api, s.manager_log = api, installed.log
+    address = api.page
     s.person.say(f"The repo manager answers on {address}")
     s.works.append(f"The repo manager answers on {address}")
     # Installing starts a manager, but leaves one that runs already as it is.
@@ -44,17 +45,20 @@ def run(s: Setup) -> None:
     _name_their_own_services(s)
 
 
-def _answers(s: Setup, api: ManagerApi, network: Network) -> bool:
-    if api.wait_for(lambda _: True, _ANSWER_SECONDS) is not None:
+def answers(s: Setup, api: ManagerApi, network: Network, seconds: float,
+            is_it: Callable[[dict], bool] = lambda _: True) -> bool:
+    """Whether the manager answers in time. `is_it` tells the one that is
+    waited for from the one before a restart."""
+    if api.wait_for(is_it, seconds) is not None:
         return True
     if not cli.needs_tailnet(network.host, bool(network.tls_cert)):
         return False
     s.person.say("The repo manager may still be waiting for Tailscale, which its address "
                  "settings need. That can take 3 minutes.")
-    return api.wait_for(lambda _: True, cli.TAILNET_WAIT) is not None
+    return api.wait_for(is_it, cli.TAILNET_WAIT) is not None
 
 
-def _show_the_way_back(s: Setup) -> None:
+def show_the_way_back(s: Setup) -> None:
     """After an upgrade whose manager does not work."""
     if s.upgraded and s.previous:
         s.person.say("To go back to the version you had before, run:")

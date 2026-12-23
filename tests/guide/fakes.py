@@ -18,11 +18,15 @@ from pathlib import Path
 import pytest
 import uvicorn
 
+from eyeball import cli, hostservers, repobook
 from eyeball.guide.person import Person
 from eyeball.guide.state import Setup
 from eyeball.machine import Machine
+from eyeball.machinegate import MachineGate
 from eyeball.manager_app import create_manager_app
+from eyeball.remoteauth import Keyring
 from eyeball.repobook import RepoBook
+from eyeball.termlock import TerminalLock
 from manager_fakes import FakeRunner, Server
 
 
@@ -173,7 +177,7 @@ class FakeManager:
 
 
 FORBIDDEN = {"systemctl", "loginctl", "journalctl", "busctl", "tailscale", "sudo", "uv",
-             "claude", "curl"}
+             "claude", "curl", "xdg-open"}
 
 
 @pytest.fixture
@@ -185,13 +189,18 @@ def nothing_real(monkeypatch):
 
     class Popen(real):
         def __init__(self, args, *rest, **kwargs):
-            name = args if isinstance(args, (str, bytes)) else args[0]
-            if Path(os.fsdecode(name)).name in FORBIDDEN:
-                pytest.fail(f"a test reached the real {name}")
+            path = Path(os.fsdecode(args if isinstance(args, (str, bytes)) else args[0]))
+            if path.name in FORBIDDEN and not _is_a_stand_in(path):
+                pytest.fail(f"a test reached the real {path}")
             super().__init__(args, *rest, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", Popen)
     monkeypatch.delenv("EYEBALL_TERMINAL_SESSION", raising=False)
+
+
+def _is_a_stand_in(path: Path) -> bool:
+    temporary = Path(tempfile.gettempdir()).resolve()
+    return path.is_absolute() and path.resolve().is_relative_to(temporary)
 
 
 def program(path: Path, body: str = "exit 0") -> Path:
@@ -222,24 +231,38 @@ class ServingRunner(FakeRunner):
         super().start(slug)
         if not self.does_not_serve:
             [repo] = [r for r in RepoBook().read().repos if r.slug == slug]
-            server = Server(Path(repo.path), slug=slug)
+            server = Server(Path(repo.path), slug=slug, **self._recorded(slug))
             self.all.append(server)
             self.runs(slug, server)
+
+    def _recorded(self, slug):
+        return {}
+
+
+class CurrentRunner(ServingRunner):
+    """Its projects are on record with the settings that they started with."""
+
+    def restart(self, slug):
+        self.stop(slug)
+        self.start(slug)
+
+    def _recorded(self, slug):
+        book = RepoBook().read()
+        host = repobook.effective(book, slug).network.host
+        return {"settings": repobook.fingerprint(book, slug), "version": cli.eyeball_version(),
+                "remote": not cli.is_loopback(host)}
 
 
 class Running:
     """The manager's app on a free port of loopback."""
 
     def __init__(self):
-        self.runner = ServingRunner()
         self.book = RepoBook()
-        self.app = create_manager_app(
-            Machine(), self.book, self.runner, keyring=None, gate=None, lock=None,
-            bind_host="127.0.0.1", allowed_hosts=[], on_restart=lambda: None,
-            address=lambda: None)
         self._socket = socket.create_server(("127.0.0.1", 0))
         self.port = self._socket.getsockname()[1]
-        self._server = uvicorn.Server(uvicorn.Config(self.app, log_level="critical"))
+        self.runner, self.app = self._make()
+        self._server = uvicorn.Server(uvicorn.Config(
+            self._serve, interface="asgi3", log_level="critical"))
         self._thread = threading.Thread(
             target=self._server.run, kwargs={"sockets": [self._socket]}, daemon=True)
         self._thread.start()
@@ -247,6 +270,16 @@ class Running:
         while not self._server.started:
             assert time.monotonic() < deadline, "the manager did not start"
             time.sleep(0.01)
+
+    def _make(self):
+        runner = ServingRunner()
+        return runner, create_manager_app(
+            Machine(), self.book, runner, keyring=None, gate=None, lock=None,
+            bind_host="127.0.0.1", allowed_hosts=[], on_restart=lambda: None,
+            address=lambda: None)
+
+    async def _serve(self, scope, receive, send):
+        await self.app(scope, receive, send)
 
     def close(self):
         self._server.should_exit = True
@@ -257,3 +290,33 @@ class Running:
     @property
     def page(self):
         return f"http://127.0.0.1:{self.port}"
+
+
+class Restarting(Running):
+    """One that takes on the saved settings when it restarts, and is on record
+    with those that it has. It listens on loopback all the same."""
+
+    restarts = -1
+
+    def _make(self):
+        runner = self.runner if self.restarts >= 0 else CurrentRunner()
+        self.restarts += 1
+        book, machine = self.book.read(), Machine()
+        network = book.settings.network
+        remote = not cli.is_loopback(network.host)
+        hostservers.register_manager(
+            self.port, cli.eyeball_version(), repobook.fingerprint(book, None), remote)
+        return runner, create_manager_app(
+            machine, self.book, runner,
+            keyring=Keyring(None, machine=machine) if remote else None,
+            gate=MachineGate(machine, None) if remote else None,
+            lock=TerminalLock.default(machine.id) if remote else None,
+            bind_host=network.host, allowed_hosts=list(network.allowed_hosts),
+            on_restart=self._restart, address=lambda: f"http://my-box.example.ts.net:{self.port}")
+
+    def _restart(self):
+        self.runner, self.app = self._make()
+
+    def close(self):
+        super().close()
+        hostservers.unregister_manager()

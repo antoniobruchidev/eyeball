@@ -370,6 +370,8 @@ def fingerprint(book: Book, slug: str | None) -> str:
         }
         if "PATH" not in applied["env"]:
             settings["service_path"] = _service_path()
+        if applied["voice"]:
+            settings["voice_service"] = _voice_service()
     canonical = json.dumps(settings, sort_keys=True)
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
@@ -381,6 +383,15 @@ def _service_path() -> str | None:
     try:
         return read_service_env().get("PATH")
     except RunnerError:
+        return None
+
+
+def _voice_service() -> str | None:
+    """What tells one connection to transcribe from another: a server reads it
+    as it starts, so it keeps an old token until a restart."""
+    try:
+        return hashlib.sha256((config_dir() / "transcribe.json").read_bytes()).hexdigest()
+    except OSError:
         return None
 
 

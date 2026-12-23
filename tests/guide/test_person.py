@@ -499,3 +499,15 @@ except BaseException as end:
         terminal.wait_for("Which folder? ")
         terminal.type(keys)
         terminal.wait_for(f"ended by {ends}")
+
+
+def test_what_was_typed_during_a_wait_answers_no_later_question(tmp_path):
+    program = (
+        "import time; print('busy', flush=True); time.sleep(1); person.forget_typed(); "
+        "print('meant', person.yes('Let it in?'), flush=True)")
+    with Terminal(tmp_path / "setup.log", program) as terminal:
+        terminal.wait_for("busy")
+        terminal.type("y\n")
+        terminal.wait_for("Let it in? [y/N] ")
+        terminal.type("n\n")
+        terminal.wait_for("meant False")

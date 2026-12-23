@@ -1021,4 +1021,4 @@ def test_a_manager_that_stopped_answering(tmp_path, computer):
 
 
 def test_it_comes_after_the_phone():
-    assert flow.STEPS[-2:] == [phone, voice]
+    assert flow.STEPS.index(voice) == flow.STEPS.index(phone) + 1

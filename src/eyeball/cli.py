@@ -116,6 +116,7 @@ worked, or to this computer only, and says so on the page."""
 _SETUP_DESCRIPTION = """\
 Set up Eyeball on this computer, one question at a time: Claude Code, the
 repo manager, a first project, your phone, then talking to Claude by voice.
+At the end it opens the manager's page and says what works.
 Pressing Enter is always the safe answer. Safe to run again: it leaves what is
 set up and asks about what is not."""
 

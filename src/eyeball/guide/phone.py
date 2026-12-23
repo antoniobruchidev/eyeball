@@ -14,6 +14,8 @@ _INSTALLER = "https://tailscale.com/install.sh"
 _ADDRESS_SECONDS = 5.0
 _NOT_SET_UP = ("Using Eyeball from your phone or another computer", ADD_LATER)
 TERMINAL_OFF = ("The terminal in your projects, to talk to Claude from the phone", ADD_LATER)
+NOT_CONNECTED = ("Connecting Tailscale, which your other devices need",
+                 "run sudo tailscale up")
 _CLOSED = "Nothing was opened to other devices."
 
 
@@ -44,6 +46,16 @@ def run(s: Setup) -> None:
 
 def is_open(settings: dict) -> bool:
     return not cli.is_loopback(settings["network"]["host"])
+
+
+def open_line(host: str) -> str:
+    """For what works, once the running manager listens there."""
+    return f"Eyeball is open to your other devices{_over(host)}"
+
+
+def bad_address(s: Setup) -> tuple[str, str]:
+    return ("Reaching Eyeball from other devices",
+            f"open {_page(s)} and correct the address in Settings")
 
 
 def _page(s: Setup) -> str:
@@ -87,8 +99,7 @@ def _tell_how_it_is(s: Setup, settings: dict) -> None:
         _tell_reach(s, host, machine["tailscale"], after_restart=True)
     elif problem:
         s.person.say(problem)
-        s.skipped.append(("Reaching Eyeball from other devices",
-                          f"open {_page(s)} and correct the address in Settings"))
+        s.skipped.append(bad_address(s))
     else:
         _tell_reach(s, host, machine["tailscale"], after_restart=False)
 
@@ -96,19 +107,21 @@ def _tell_how_it_is(s: Setup, settings: dict) -> None:
 def _tell_reach(s: Setup, host: str, address: str | None, after_restart: bool) -> None:
     """`address`: this computer's on Tailscale, None while it has none. Only what
     the running manager does already goes under what works."""
-    over = ", over Tailscale only" if host == cli.TAILSCALE else ""
     if after_restart:
-        s.person.say(f"Eyeball opens to your other devices{over}, once the repo manager and your "
-                     "projects have restarted.")
+        s.person.say(f"Eyeball opens to your other devices{_over(host)}, once the repo manager "
+                     "and your projects have restarted.")
     if host == cli.TAILSCALE and address is None:
         s.person.say("This computer has no Tailscale address now. Your other devices can reach it "
                      "once Tailscale is connected.")
         if not s.upgraded:
-            s.skipped.append(("Connecting Tailscale, which your other devices need",
-                              "run sudo tailscale up"))
+            s.skipped.append(NOT_CONNECTED)
     elif not after_restart:
-        s.person.say(f"Eyeball is open to your other devices{over}.")
-        s.works.append(f"Eyeball is open to your other devices{over}")
+        s.person.say(f"{open_line(host)}.")
+        s.works.append(open_line(host))
+
+
+def _over(host: str) -> str:
+    return ", over Tailscale only" if host == cli.TAILSCALE else ""
 
 
 def _name_projects_only_here(s: Setup, rows: list[dict]) -> None:

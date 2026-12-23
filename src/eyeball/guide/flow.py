@@ -9,11 +9,12 @@ from .. import runner
 from ..repobook import RepoBook
 from ..runner import RunnerError
 from ..termlock import config_dir
-from . import claude, phone, project, service, voice
+from . import claude, finish, phone, project, service, voice
 from .person import GaveUp, Person, Stop
 from .state import GO_ON, Setup
 
-STEPS = [claude, service, project, phone, voice]  # in this order
+# In this order. A step that gives up does not keep the later ones from running.
+STEPS = [claude, service, project, phone, voice, finish]
 
 
 def main(upgraded: bool, previous: str | None) -> int:
@@ -54,15 +55,4 @@ def _walk(person: Person, upgraded: bool, previous: str | None) -> int:
             step.run(s)
         except GaveUp as why:
             person.say(str(why))
-    _sum_up(s)
     return 0
-
-
-def _sum_up(s: Setup) -> None:
-    for title, lines in (
-        ("What works:", s.works),
-        ("What was left out:", [f"{what} ({how})" for what, how in s.skipped]),
-    ):
-        if lines:
-            s.person.show("")
-            s.person.say("\n".join([title, *(f"  {line}" for line in lines)]))

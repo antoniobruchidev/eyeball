@@ -32,6 +32,11 @@ class ManagerApi:
     def __init__(self, port: int):
         self.port = port
 
+    @property
+    def page(self) -> str:
+        """Its address on this computer."""
+        return f"http://127.0.0.1:{self.port}"
+
     def call(self, method: str, path: str, body: dict | None = None) -> dict:
         return self._call(method, path, body, _CHANGE_SECONDS)
 

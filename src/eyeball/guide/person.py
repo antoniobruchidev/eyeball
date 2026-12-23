@@ -62,6 +62,13 @@ class Person:
         """On the terminal only: for links and tokens, which the log never gets."""
         self._put(f"{text}\n")
 
+    def forget_typed(self) -> None:
+        """Drops what was typed before now, during a wait: it must not answer a
+        question that was not there yet."""
+        if self.stdin.isatty():
+            with suppress(OSError, ValueError, termios.error):  # no terminal of its own
+                termios.tcflush(self.stdin.fileno(), termios.TCIFLUSH)
+
     def yes(self, question: str, default: bool = False) -> bool:
         while True:
             typed = self._answer(f"{question} {'[Y/n]' if default else '[y/N]'} ").strip().lower()

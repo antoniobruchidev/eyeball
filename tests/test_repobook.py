@@ -441,6 +441,17 @@ def test_fingerprint_changes_with_an_inherited_machine_setting(book, tmp_path):
         assert book.fingerprint("app") != before
 
 
+def test_fingerprint_follows_the_connection_to_transcribe_where_voice_is_on(book, tmp_path):
+    """A server reads it as it starts. The hash gives nothing of the token away."""
+    book.add(_folder(tmp_path, "app"))
+    for voice in (False, True):
+        _settle(book, voice=voice)
+        config.save_voice_user("http://127.0.0.1:7390", "one")
+        before = book.fingerprint("app")
+        config.save_voice_user("http://127.0.0.1:7390", "two")
+        assert (book.fingerprint("app") != before) is voice
+
+
 def test_an_overridden_setting_is_not_inherited(book, tmp_path):
     book.add(_folder(tmp_path, "app"))
     _change(book, network=Network("10.0.0.1"), terminal=False, voice=False)

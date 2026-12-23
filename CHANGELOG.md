@@ -24,8 +24,9 @@ own store version numbers; each release says which app versions it pairs with.
   ports and settings, and puts the old one back if the new one doesn't start.
 - `eyeball setup` walks you through installing Claude Code and the repo
   manager, starts your first project, lets your phone and other computers in over
-  Tailscale, and sets up talking to Claude by voice. Run it again to add what
-  you skipped.
+  Tailscale, and sets up talking to Claude by voice. At the end it opens the
+  manager's page and says what works. Run it again to add what you skipped, or
+  to finish a setup or an upgrade that was interrupted.
 - `eyeball serve --host tailscale` listens on Tailscale and on the computer
   itself, and on nothing else. It works on the computer while Tailscale is off.
 - In the manager's Settings you can let other devices in over Tailscale only,
@@ -43,8 +44,8 @@ own store version numbers; each release says which app versions it pairs with.
   connect a phone or control services, even when the terminal is off.
 - `eyeball serve` says when no terminal password is set on any dashboard other
   devices can reach, not only with `--terminal`.
-- `eyeball voice-setup` ends by pointing to the manager page for restarting your
-  repos.
+- `eyeball voice-setup` ends by pointing to the manager page, which marks the
+  repos that have to restart for it.
 - Claude now opens `sudo`, logins and other commands that need your keyboard in
   a dashboard terminal tab every time, instead of telling you to type them with
   `!`. Run `eyeball init` again in a repo to get this.

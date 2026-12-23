@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -217,7 +218,7 @@ def test_a_folder_that_is_gone_is_no_problem(tmp_path, m, monkeypatch):
 def test_with_a_repo_in_the_list_nothing_is_asked(tmp_path, m, folder):
     set_up(folder)
     run_init(folder)
-    m.book.add(folder)
+    _add_finished(m, folder)
     m.runner.start("my-app")
     m.runner.calls.clear()
     talk = Talk(tmp_path)
@@ -227,14 +228,69 @@ def test_with_a_repo_in_the_list_nothing_is_asked(tmp_path, m, folder):
     assert any("my-app" in line for line in s.works)
 
 
-def test_a_project_left_half_done_is_said_on_the_next_run(tmp_path, m, folder):
+def _add_finished(m, folder):
+    """Listed, and set to start with the computer: the last thing setup does."""
     m.book.add(folder)
-    talk = Talk(tmp_path)
+    m.book.update(lambda book: replace(
+        book, repos=tuple(replace(repo, at_boot=True) for repo in book.repos)))
+
+
+def test_a_project_left_half_done_is_offered_on_the_next_run(tmp_path, m, folder):
+    m.book.add(folder)
+    talk = Talk(tmp_path, "")
     s = go(m, talk)
-    assert "?" not in talk.shown and s.works == []
+    assert CHANGES in talk.shown and s.works == []
     [(what, how)] = s.skipped
     assert what == "Setting up my-app" and m.page in how and "to set it up and start it" in how
     assert sorted(p.name for p in folder.iterdir()) == [".git"]
+
+    s = go(m, Talk(tmp_path, "y"))
+    assert (folder / ".mcp.json").exists() and s.started_here == {"my-app"}
+    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True)]
+    assert s.skipped == [] and len(m.book.read().repos) == 1
+
+
+def test_one_that_was_not_started_yet_is_offered_too(tmp_path, m, folder):
+    set_up(folder)
+    run_init(folder)
+    m.book.add(folder)
+    s = go(m, Talk(tmp_path, ""))
+    assert m.runner.calls == [] and "none of them is running" in s.skipped[0][0]
+    s = go(m, Talk(tmp_path, "y"))
+    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True)]
+    assert s.skipped == [] and s.started_here == {"my-app"}
+
+
+@pytest.mark.parametrize("answer", ["", "y"])
+def test_one_that_runs_but_does_not_start_with_the_computer(tmp_path, m, folder, answer):
+    set_up(folder)
+    run_init(folder)
+    m.book.add(folder)
+    m.runner.start("my-app")
+    talk = Talk(tmp_path, answer)
+    s = go(m, talk)
+    assert "Should Eyeball for my-app start by itself with the computer? [y/N]" in talk.shown
+    assert m.book.read().repos[0].at_boot is bool(answer)
+    assert [what for what, _ in s.skipped] == (
+        [] if answer else ["Starting my-app with the computer"])
+    assert s.started_here == set() and s.works == ["Running projects: my-app"]
+
+
+@pytest.mark.parametrize("case", ["upgraded", "one of two", "stopped on purpose"])
+def test_no_other_project_is_offered(tmp_path, m, folder, case):
+    set_up(folder)
+    run_init(folder)
+    if case == "stopped on purpose":
+        _add_finished(m, folder)
+    else:
+        m.book.add(folder)
+    if case == "one of two":
+        other = Path.home() / "other"
+        other.mkdir()
+        m.book.add(other)
+    talk = Talk(tmp_path)
+    go(m, talk, upgraded=case == "upgraded")
+    assert "?" not in talk.shown and m.runner.calls == []
 
 
 def test_those_that_run_and_those_that_failed_are_both_named(tmp_path, m, folder):
@@ -255,7 +311,7 @@ def test_those_that_run_and_those_that_failed_are_both_named(tmp_path, m, folder
 
 def test_a_listed_project_that_claude_code_cannot_use_is_told(tmp_path, m, folder):
     set_up(folder)
-    m.book.add(folder)
+    _add_finished(m, folder)
     m.runner.start("my-app")
     for content in (None, "{}", '{"mcpServers": []}', "[]"):
         if content is not None:
@@ -376,7 +432,7 @@ def test_setup_that_fails_leaves_the_project_in_the_list(tmp_path, m, folder):
     assert s.started_here == set() and s.works == []
     _boot_is_left(m, s, why)
 
-    again = go(m, Talk(tmp_path))
+    again = go(m, Talk(tmp_path, ""))
     assert again.works == [] and again.skipped == [(what, how)]
     (folder / ".claude").unlink()  # the page offers Set up, which finishes it
     [row] = s.api.call("GET", "/api/repos")["repos"]

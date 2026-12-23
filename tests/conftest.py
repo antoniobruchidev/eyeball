@@ -30,6 +30,14 @@ def _isolated_config_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_screen(monkeypatch):
+    """No test opens a real browser, nor does a program that it starts. One that
+    is about a screen gives itself one, and a stand-in for xdg-open."""
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _every_port_binds(monkeypatch):
     """Live servers own ports on a developer's machine; which pair a repo gets
     must not depend on them. A test that is about busy ports says which are."""

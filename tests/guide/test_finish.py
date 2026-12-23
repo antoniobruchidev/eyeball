@@ -1,0 +1,677 @@
+"""The end of setup: restarts, the page, a first device, and the summary."""
+
+import time
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from eyeball import cli, hostservers, manager_app
+from eyeball.guide import finish, phone, voice
+from eyeball.guide.managerapi import ManagerApi
+from eyeball.guide.person import Stop
+from eyeball.repobook import Network, RepoBook
+from eyeball.runner import RunnerError, SystemdRunner
+
+from .fakes import FakeManager, Talk, nothing_real, program, setup_with  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("nothing_real")
+
+LINK = "http://my-box.example.ts.net:7307/login?token=tok-secret-123"
+ASK = "Restart them now? Their open terminals end. [y/N]"
+SCAN = "Click Connect phone and scan the code."
+OUTSIDE = "In a terminal outside Eyeball, run: eyeball setup"
+OPEN = "Eyeball is open to your other devices, over Tailscale only"
+SECRETS = ("tok-secret", "/login")
+
+
+def row(slug, state="running", **more):
+    return {"slug": slug, "path": f"/home/me/{slug}", "state": state, "port": 7317,
+            "preview_port": 7318, "outdated": False, "restart_needed": False, "remote": False,
+            "custom_address": False, "log": [], **more}
+
+
+def device(name="Linux Firefox", state="pending", **more):
+    return {"id": f"id-{len(name)}", "name": name, "kind": "owner", "state": state,
+            "last_ip": "100.64.0.9", "first_ip": "100.64.0.9", **more}
+
+
+class World(FakeManager):
+    """A manager that restarts, with projects that restart."""
+
+    def __init__(self):
+        self.machine = {
+            "instance": "1", "name": "my-box", "boot_supported": True, "network_error": None,
+            "network_host": "127.0.0.1", "tailscale": None, "remote": False,
+            "restart_needed": False}
+        self.settings = {
+            "network": {"host": "127.0.0.1", "allowed_hosts": [], "tls_cert": None,
+                        "tls_key": None},
+            "terminal": False, "voice": False, "terminal_password": False}
+        self.rows = []
+        self.sessions = {}  # open terminals by project; None: nobody knows
+        self.comes_up_as = {}  # the state of a project after its restart
+        self.devices = []
+        self.running = SimpleNamespace(version="2.0")
+        self.after_restart = lambda: None
+        super().__init__({
+            "GET /api/repos": lambda _: (200, {"machine": self.machine, "repos": self.rows}),
+            "GET /api/settings": lambda _: (200, self.settings),
+            "GET /api/devices": lambda _: (200, {"devices": self.devices}),
+            "GET /api/login-link": (200, {"url": LINK}),
+            "POST /api/restart": lambda _: (self.restart(), (202, {"ok": True}))[1]})
+
+    def restart(self):
+        self.machine.update(
+            instance=self.machine["instance"] + "1", restart_needed=False,
+            network_host=self.settings["network"]["host"],
+            remote=self.settings["network"]["host"] != "127.0.0.1")
+        self.running.version = "2.0"
+        self.after_restart()
+
+    def add(self, *rows):
+        for one in rows:
+            self.rows.append(one)
+            self.answers[f"POST /api/repos/{one['slug']}/restart"] = (
+                lambda body, one=one: self._restart(one, body))
+        return self
+
+    def _restart(self, one, body):
+        count = self.sessions.get(one["slug"], 0)
+        if count != 0 and not body["confirm"]:
+            return 409, {"detail": "open terminal sessions would end", "sessions": count}
+        one.update(outdated=False, restart_needed=False,
+                   remote=self.machine["remote"],
+                   state=self.comes_up_as.get(one["slug"], "running"))
+        return 202, {"ok": True}
+
+    def save_host(self, host):
+        self.settings["network"]["host"] = host
+        RepoBook().update(lambda old: replace(
+            old, settings=replace(old.settings, network=Network(host))))
+
+    def opened(self, restarted=True, **settings):
+        """Saved so that the phone can come in."""
+        self.save_host("tailscale")
+        self.settings.update(terminal_password=True, **settings)
+        self.machine.update(tailscale="100.64.0.7", restart_needed=not restarted)
+        if restarted:
+            self.machine.update(network_host="tailscale", remote=True)
+        return self
+
+    def asks(self, name="Linux Firefox", **more):
+        """A device waits, until the person has decided."""
+        one = device(name, **more)
+        self.devices.insert(0, one)
+        for what, state in (("allow", "allowed"), ("deny", "denied")):
+            self.answers[f"POST /api/devices/{one['id']}/{what}"] = (
+                lambda _, state=state: (one.update(state=state), (200, one))[1])
+        return one
+
+    @property
+    def changes(self):
+        return [(what.removeprefix("POST /api/"), body) for what, body in self.requests
+                if not what.startswith("GET")]
+
+
+@pytest.fixture
+def w(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(cli, "eyeball_version", lambda: "2.0")
+    monkeypatch.setattr(finish, "_ANSWER_SECONDS", 0.6)
+    monkeypatch.setattr(finish, "_START_SECONDS", 0.6)
+    monkeypatch.setattr(finish, "_POLL_SECONDS", 0.01)
+    with World() as world:
+        monkeypatch.setattr(hostservers, "manager", lambda: world.running)
+        monkeypatch.setattr(
+            manager_app, "_open_sessions", lambda repo, port: world.sessions.get(repo.slug, 0))
+        yield world
+
+
+@pytest.fixture
+def no_screen(monkeypatch):
+    monkeypatch.delenv("DISPLAY")
+
+
+def go(w, talk, runner=None, **settings):
+    s = setup_with(talk, runner, manager_log="the-log-command", **settings)
+    s.api = ManagerApi(w.port)
+    finish.run(s)
+    return s
+
+
+def summary(talk):
+    return talk.shown.split("What works:")[-1] if "What works:" in talk.shown else talk.shown
+
+
+# -- the manager -----------------------------------------------------------------
+
+
+def test_nothing_restarts_without_a_need(tmp_path, w):
+    w.add(row("my-app"))
+    talk = Talk(tmp_path)
+    go(w, talk, restart_manager=True)  # an upgrade that had just started the new one
+    assert w.changes == [] and "[y/N]" not in talk.shown
+
+
+@pytest.mark.parametrize("before", [{"restart_needed": True}, {"network_host": "0.0.0.0"}, "1.0"])
+def test_the_manager_restarts_for_what_is_saved_or_a_new_version(tmp_path, w, before):
+    """Also what an interrupted setup left: nothing here was marked in this run."""
+    if before == "1.0":
+        w.running.version = before
+    else:
+        w.machine.update(before)
+    go(w, Talk(tmp_path))
+    assert w.changes == [("restart", None)] and w.machine["instance"] == "11"
+
+
+def test_one_that_is_not_on_record_restarts_only_when_marked(tmp_path, w, monkeypatch):
+    monkeypatch.setattr(hostservers, "manager", lambda: None)
+    go(w, Talk(tmp_path))
+    assert w.changes == []
+    go(w, Talk(tmp_path), restart_manager=True)
+    assert w.changes == [("restart", None)]
+
+
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_a_manager_that_does_not_come_back(tmp_path, w, upgraded):
+    w.running.version = "1.0"
+    w.after_restart = lambda: w.answers.update({"GET /api/repos": (503, {})})
+    talk = Talk(tmp_path)
+    with pytest.raises(Stop) as stop:
+        go(w, talk, upgraded=upgraded, previous="uv tool install eyeball==1.0")
+    assert "the-log-command" in str(stop.value) and "eyeball setup" in str(stop.value)
+    assert ("uv tool install eyeball==1.0" in talk.shown) is upgraded
+    assert "uv tool install" not in talk.logged
+
+
+def test_one_that_waits_for_its_tailscale_address_gets_the_time(tmp_path, w, monkeypatch):
+    monkeypatch.setattr(cli, "TAILNET_WAIT", 10.0)
+    monkeypatch.setattr(finish, "_ANSWER_SECONDS", 0.1)
+    w.save_host("100.64.0.7")
+    w.machine["restart_needed"] = True
+    answer = w.answers["GET /api/repos"]
+
+    def away():
+        back = time.monotonic() + 0.7
+        w.answers["GET /api/repos"] = lambda body: (
+            answer(body) if time.monotonic() > back else (503, {}))
+
+    w.after_restart = away
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert "3 minutes" in talk.shown and "To remove Eyeball" in talk.shown
+
+
+def test_an_old_one_that_stays_is_not_called_new(tmp_path, w):
+    w.opened(restarted=False)
+    w.answers["POST /api/restart"] = (202, {"ok": True})
+    s = go(w, Talk(tmp_path))
+    assert OPEN not in s.works
+    assert any("Restarting the repo manager" in what for what, _ in s.skipped)
+
+
+def test_a_refused_restart_is_said_and_setup_goes_on(tmp_path, w):
+    w.machine["restart_needed"] = True
+    w.answers["POST /api/restart"] = (409, {"detail": "a service is being moved"})
+    talk = Talk(tmp_path)
+    s = go(w, talk)
+    assert "a service is being moved" in talk.shown and len(s.skipped) == 1
+
+
+@pytest.mark.parametrize("answer", [404, 405])
+def test_one_too_old_to_restart_itself_is_restarted_by_systemd(tmp_path, w, monkeypatch, answer):
+    w.running.version = "0.1"
+    w.answers["POST /api/restart"] = (answer, {"detail": "Not Found"})
+    monkeypatch.setattr(finish, "SystemdManager", lambda: SimpleNamespace(
+        request_restart=w.restart))
+    s = go(w, Talk(tmp_path), SystemdRunner())
+    assert w.machine["instance"] == "11" and s.skipped == []
+
+
+def test_one_too_old_to_know_its_settings_is_restarted_first(tmp_path, w, monkeypatch):
+    w.running.version = "0.1"
+    new = {what: w.answers.pop(what) for what in ("GET /api/settings", "POST /api/restart")}
+    full = w.answers["GET /api/repos"]
+    w.answers["GET /api/repos"] = (200, {"machine": {}, "repos": []})
+
+    def restart():
+        w.answers.update({**new, "GET /api/repos": full})
+        w.restart()
+
+    monkeypatch.setattr(finish, "SystemdManager", lambda: SimpleNamespace(
+        request_restart=restart))
+    talk = Talk(tmp_path)
+    s = go(w, talk, SystemdRunner(), upgraded=True)
+    assert "The repo manager has restarted." in talk.shown and s.skipped == []
+
+
+def test_or_as_a_process_where_there_is_no_systemd(tmp_path, w, monkeypatch):
+    w.running.version = "0.1"
+    del w.answers["POST /api/restart"]
+    named = []
+    monkeypatch.setattr(finish, "DetachedManager", lambda: SimpleNamespace(
+        NAME="_manager", restart=lambda name: (named.append(name), w.restart())))
+    go(w, Talk(tmp_path))
+    assert named == ["_manager"] and w.machine["instance"] == "11"
+
+
+def test_a_restart_that_fails_there_shows_the_way_back(tmp_path, w, monkeypatch):
+    w.running.version = "0.1"
+    del w.answers["POST /api/restart"]
+
+    def broken(_):
+        w.answers["GET /api/repos"] = (503, {})
+        raise RunnerError("no bus")
+
+    monkeypatch.setattr(finish, "DetachedManager", lambda: SimpleNamespace(
+        NAME="_manager", restart=broken))
+    talk = Talk(tmp_path)
+    with pytest.raises(Stop):
+        go(w, talk, upgraded=True, previous="the way back")
+    assert "no bus" in talk.shown and "the way back" in talk.shown
+
+
+# -- the projects ----------------------------------------------------------------
+
+
+def test_one_started_in_this_run_restarts_without_a_question(tmp_path, w):
+    w.add(row("my-app", restart_needed=True))
+    talk = Talk(tmp_path)
+    s = go(w, talk, started_here={"my-app"}, restart_repos={"my-app"},
+           works=["Eyeball is running for my-app"])
+    assert w.changes == [("repos/my-app/restart", {"confirm": False})]
+    assert "[y/N]" not in talk.shown and s.skipped == []
+    assert s.works == ["Running projects: my-app"]
+
+
+@pytest.mark.parametrize("sessions,said", [
+    (1, "my-app: 1 open terminal"), (None, "my-app: it may have open terminals")])
+def test_unless_it_has_open_terminals_now(tmp_path, w, sessions, said):
+    w.add(row("my-app", restart_needed=True))
+    w.sessions["my-app"] = sessions
+    talk = Talk(tmp_path, "")
+    s = go(w, talk, started_here={"my-app"})
+    assert said in talk.shown and ASK in talk.shown
+    assert w.changes == []
+    assert any("Restart to apply" in how for _, how in s.skipped)
+
+
+def test_a_terminal_opened_at_the_last_moment_is_not_ended(tmp_path, w, monkeypatch):
+    monkeypatch.setattr(manager_app, "_open_sessions", lambda repo, port: 0)
+    w.add(row("my-app", restart_needed=True))
+    w.sessions["my-app"] = 1
+    talk = Talk(tmp_path, "")
+    s = go(w, talk, started_here={"my-app"})
+    assert "my-app: 1 open terminal" in talk.shown and ASK in talk.shown
+    assert w.changes == [("repos/my-app/restart", {"confirm": False})]  # which was refused
+    assert w.rows[0]["restart_needed"] and len(s.skipped) == 1
+
+
+def test_those_that_ran_before_are_asked_about_once(tmp_path, w):
+    w.add(row("one", outdated=True), row("two", restart_needed=True), row("fine"),
+          row("three", outdated=True), row("off", "stopped", outdated=False))
+    w.sessions.update(one=2, two=0, three=None)
+    talk = Talk(tmp_path, "y")
+    s = go(w, talk)
+    asked = talk.shown.split(ASK)[0]
+    assert talk.shown.count("[y/N]") == 1
+    assert "one: 2 open terminals" in asked and "two: no open terminals" in asked
+    assert "three: it may have open terminals" in asked
+    assert "fine" not in asked and "off" not in asked
+    assert w.changes == [
+        (f"repos/{slug}/restart", {"confirm": True}) for slug in ("one", "two", "three")]
+    assert s.skipped == []
+
+
+def test_enter_leaves_them_and_names_the_button_on_the_page(tmp_path, w):
+    w.add(row("one", outdated=True), row("two", restart_needed=True),
+          row("three", outdated=True, restart_needed=True), row("four"))
+    talk = Talk(tmp_path, "")
+    s = go(w, talk, upgraded=True, restart_repos={"four"})  # four: the page doesn't know
+    assert w.changes == []
+    hows = {what: how for what, how in s.skipped}
+    assert "Restart to update" in hows["Restarting one"]
+    assert "Restart to apply" in hows["Restarting two"]
+    assert "Restart to update and apply" in hows["Restarting three"]
+    assert hows["Restarting four"].endswith("click Restart")
+    assert "Restarting one (open http://127.0.0.1" in summary(talk)
+
+
+def test_what_was_marked_restarts_though_the_page_does_not_know(tmp_path, w):
+    w.add(row("my-app"))
+    go(w, Talk(tmp_path, "y"), restart_repos={"my-app"})
+    assert w.changes == [("repos/my-app/restart", {"confirm": True})]
+
+
+def test_the_old_version_is_known_only_after_the_manager_restarted(tmp_path, w):
+    w.running.version = "1.0"
+    w.add(row("my-app"))
+    w.after_restart = lambda: w.rows[0].update(outdated=True)
+    talk = Talk(tmp_path, "y")
+    go(w, talk, upgraded=True)
+    assert [what for what, _ in w.changes] == ["restart", "repos/my-app/restart"]
+
+
+def test_in_an_eyeball_terminal_only_the_manager_restarts(tmp_path, w):
+    w.machine["restart_needed"] = True
+    w.add(row("my-app", restart_needed=True))
+    talk = Talk(tmp_path)
+    s = go(w, talk, in_eyeball_terminal=True, started_here={"my-app"})
+    assert w.changes == [("restart", None)] and "[y/N]" not in talk.shown
+    assert any("my-app" in what for what, _ in s.skipped)
+    assert talk.shown.rstrip().endswith(OUTSIDE)
+
+
+def test_there_the_end_is_plain_when_nothing_has_to_restart(tmp_path, w):
+    w.add(row("my-app"))
+    talk = Talk(tmp_path)
+    go(w, talk, in_eyeball_terminal=True)
+    assert OUTSIDE not in talk.shown
+
+
+@pytest.mark.parametrize("state", ["failed", "starting", "stopped"])
+def test_one_that_does_not_come_up_again_is_not_called_running(tmp_path, w, state):
+    w.add(row("my-app", restart_needed=True))
+    w.comes_up_as["my-app"] = state
+    s = go(w, Talk(tmp_path), started_here={"my-app"}, works=["Eyeball is running for my-app"])
+    assert s.works == []
+    [(what, how)] = s.skipped
+    assert "Starting my-app" in what and "http://127.0.0.1" in how
+
+
+def test_a_refused_restart_of_a_project_is_said(tmp_path, w):
+    w.add(row("one", restart_needed=True), row("two", restart_needed=True))
+    w.answers["POST /api/repos/one/restart"] = (409, {"detail": "one is busy"})
+    talk = Talk(tmp_path, "y")
+    s = go(w, talk)
+    assert "one is busy" in talk.shown
+    assert [what for what, _ in s.skipped] == ["Restarting one"]
+
+
+def test_one_still_starting_is_waited_for(tmp_path, w):
+    late = row("my-app", "starting")
+    w.add(late)
+    ready = time.monotonic() + 0.2
+    answer = w.answers["GET /api/repos"]
+
+    def look(body):
+        if late["state"] == "starting" and time.monotonic() > ready:
+            late.update(state="running", restart_needed=True)
+        return answer(body)
+
+    w.answers["GET /api/repos"] = look
+    s = go(w, Talk(tmp_path, "y"), restart_repos={"my-app"})
+    assert w.changes == [("repos/my-app/restart", {"confirm": True})] and s.skipped == []
+
+
+def test_one_started_elsewhere_is_left_to_the_person(tmp_path, w):
+    w.add(row("my-app", "running_elsewhere", outdated=True))
+    talk = Talk(tmp_path)
+    s = go(w, talk)
+    assert w.changes == [] and "[y/N]" not in talk.shown
+    assert any("my-app" in what and "where" in how for what, how in s.skipped)
+
+
+# -- what works ------------------------------------------------------------------
+
+
+def test_remote_access_works_only_once_the_restarted_manager_has_it(tmp_path, w):
+    w.opened(restarted=False).add(row("my-app", restart_needed=True))
+    talk = Talk(tmp_path)
+    s = go(w, talk, started_here={"my-app"}, restart_repos={"my-app"}, restart_manager=True)
+    assert OPEN in s.works and s.skipped == [] and SCAN in talk.shown
+
+
+@pytest.mark.parametrize("change,missing", [
+    ({"tailscale": None}, "sudo tailscale up"),
+    ({"network_error": "The saved address settings cannot be used: x."}, "correct the address")])
+def test_what_is_missing_for_it_is_said_before_a_code_is_scanned(tmp_path, w, change, missing):
+    w.opened().add(row("my-app", remote=True))
+    w.machine.update(change)
+    talk = Talk(tmp_path)
+    s = go(w, talk, works=[OPEN])  # said before the restart
+    assert OPEN not in s.works and SCAN not in talk.shown
+    assert [missing in how for _, how in s.skipped] == [True]
+
+
+def test_without_a_password_it_is_not_called_working(tmp_path, w):
+    w.opened().add(row("my-app", remote=True))
+    w.settings["terminal_password"] = False
+    talk = Talk(tmp_path)
+    assert OPEN not in go(w, talk).works and SCAN not in talk.shown
+
+
+def test_tailscale_connected_meanwhile_is_not_left_out(tmp_path, w):
+    w.opened()
+    s = go(w, Talk(tmp_path), skipped=[phone.NOT_CONNECTED])
+    assert phone.NOT_CONNECTED not in s.skipped and OPEN in s.works
+
+
+@pytest.mark.parametrize("found,works,says", [
+    (("ready", None), True, ""), (("loading", None), False, "loading its model"),
+    (("unreachable", "transcribe does not answer"), False, "transcribe does not answer")])
+def test_voice_works_only_with_transcribe(tmp_path, w, monkeypatch, found, works, says):
+    monkeypatch.setattr(voice, "as_projects_see_it", lambda: found)
+    w.settings.update(terminal=True, voice=True)
+    w.add(row("my-app", restart_needed=True))
+    talk = Talk(tmp_path)
+    s = go(w, talk, started_here={"my-app"}, works=[voice.WORKS])
+    assert (voice.WORKS in s.works) is works and says in talk.shown
+    assert (voice.BROKEN in s.skipped) is (found[1] is not None)
+
+
+def test_voice_does_not_work_before_the_projects_have_restarted(tmp_path, w, monkeypatch):
+    monkeypatch.setattr(voice, "as_projects_see_it", lambda: ("ready", None))
+    w.settings.update(terminal=True, voice=True)
+    w.add(row("my-app", restart_needed=True))
+    assert voice.WORKS not in go(w, Talk(tmp_path, "")).works
+
+
+def test_the_microphone_of_a_phones_browser_needs_https(tmp_path, w, monkeypatch):
+    monkeypatch.setattr(voice, "as_projects_see_it", lambda: ("ready", None))
+    w.opened(terminal=True, voice=True).add(row("my-app", remote=True))
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert "https" in talk.shown and "docs/tls.md" in talk.shown
+
+
+# -- the page --------------------------------------------------------------------
+
+
+def _xdg_open(tmp_path, body):
+    program(tmp_path / "bin" / "xdg-open", body)
+
+
+def test_the_page_is_opened_apart_from_setup(tmp_path, w):
+    seen = tmp_path / "seen"
+    _xdg_open(tmp_path, f'echo "$1" > {seen}; echo noise; read -r x < /proc/$$/stat; '
+                        f'echo "$x" >> {seen}')
+    talk = Talk(tmp_path)
+    go(w, talk)
+    address, stat = seen.read_text().splitlines()
+    assert address == f"http://127.0.0.1:{w.port}"
+    pid, _, _, _, group, session = stat.split()[:6]
+    assert pid == group == session  # Ctrl-C and a closed terminal do not reach it
+    assert "opens in your browser" in talk.shown and "noise" not in talk.shown
+
+
+def test_a_browser_that_stays_does_not_hold_setup_up(tmp_path, w, monkeypatch):
+    monkeypatch.setattr(finish, "_BROWSER_SECONDS", 0.2)
+    _xdg_open(tmp_path, "exec /bin/sleep 3")
+    talk, start = Talk(tmp_path), time.monotonic()
+    go(w, talk)
+    assert time.monotonic() - start < 2 and "opens in your browser" in talk.shown
+
+
+@pytest.mark.parametrize("body", ["exit 3", None])
+def test_a_browser_that_does_not_open_leaves_the_address(tmp_path, w, body):
+    if body:
+        _xdg_open(tmp_path, body)
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert f"Open this address in your browser: http://127.0.0.1:{w.port}" in talk.shown
+
+
+def test_no_screen_and_only_this_computer_gives_a_tunnel(tmp_path, w, no_screen):
+    w.add(row("resting", "stopped", port=7400, preview_port=7401), row("my-app"))
+    talk = Talk(tmp_path)
+    go(w, talk)
+    account = finish._account()
+    assert (f"ssh -L {w.port}:127.0.0.1:{w.port} -L 7317:127.0.0.1:7317 "
+            f"-L 7318:127.0.0.1:7318 {account}@my-box\n") in talk.shown
+    assert f"http://127.0.0.1:{w.port}" in talk.shown.split("ssh -L")[1]
+
+
+def test_no_screen_and_no_project_leaves_out_its_ports(tmp_path, w, no_screen):
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert talk.shown.count(" -L ") == 1
+
+
+def test_no_screen_and_tailscale_off_gives_the_tunnel_too(tmp_path, w, no_screen):
+    w.opened()
+    w.machine["tailscale"] = None
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert "ssh -L" in talk.shown and LINK not in talk.shown
+
+
+# -- letting a device in -----------------------------------------------------------
+
+
+def test_the_link_is_shown_and_a_device_let_in(tmp_path, w, no_screen):
+    w.opened()
+    w.asks()  # it was there before the link was shown
+    talk = Talk(tmp_path, "y")
+    s = go(w, talk)
+    assert LINK in talk.shown
+    asked = talk.shown.split("Let it in? [y/N]")[0]
+    assert "Linux Firefox" in asked and "100.64.0.9" in asked
+    assert w.changes == [("devices/id-13/allow", {"name": "Linux Firefox"})]
+    for secret in (*SECRETS, "Linux Firefox", "100.64.0.9"):
+        assert secret not in talk.logged
+    assert s.skipped == []
+
+
+def test_one_that_is_refused_is_denied_and_the_wait_goes_on(tmp_path, w, no_screen):
+    w.opened()
+    first = w.asks("Stranger")
+    deny = w.answers["POST /api/devices/id-8/deny"]
+    w.answers["POST /api/devices/id-8/deny"] = lambda body: (w.asks("Mine"), deny(body))[1]
+    talk = Talk(tmp_path, "", "y")
+    go(w, talk)
+    assert [what for what, _ in w.changes] == ["devices/id-8/deny", "devices/id-4/allow"]
+    assert first["state"] == "denied" and talk.shown.count("Let it in?") == 2
+
+
+@pytest.mark.parametrize("where", ["waiting", "question"])
+def test_ctrl_c_there_still_gives_the_summary(tmp_path, w, no_screen, monkeypatch, where):
+    w.opened()
+    talk = Talk(tmp_path)
+
+    def pressed(*_):
+        raise KeyboardInterrupt
+
+    if where == "waiting":
+        monkeypatch.setattr(finish.time, "sleep", pressed)
+    else:
+        w.asks()
+        monkeypatch.setattr(talk.person, "yes", pressed)
+    s = go(w, talk)
+    assert w.changes == [] and "To remove Eyeball" in talk.shown
+    assert any("eyeball setup" in how for _, how in s.skipped)
+
+
+def test_with_a_device_let_in_already_nobody_waits(tmp_path, w, no_screen):
+    w.opened()
+    w.devices.append(device("Mine", "allowed"))
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert LINK in talk.shown and "[y/N]" not in talk.shown
+
+
+def test_a_name_cannot_write_on_the_terminal(tmp_path, w, no_screen):
+    w.opened()
+    w.asks("\x1b[2JMine\nLet it in? [y/N] y")
+    talk = Talk(tmp_path, "y")
+    go(w, talk)
+    assert "\x1b" not in talk.shown and "Mine\n" not in talk.shown
+
+
+def test_a_device_that_is_gone_when_let_in_is_waited_for_again(tmp_path, w, no_screen):
+    w.opened()
+    old = w.asks("Old")
+
+    def gone(_):
+        w.devices.remove(old)
+        w.asks("Newest")
+        return 404, {"detail": "no device"}
+
+    w.answers["POST /api/devices/id-3/allow"] = gone
+    go(w, Talk(tmp_path, "y", "y"))
+    assert w.changes[-1][0] == "devices/id-6/allow"
+
+
+def test_a_manager_that_ends_meanwhile_ends_the_wait(tmp_path, w, no_screen):
+    w.opened()
+    w.answers["GET /api/devices"] = (500, {"detail": "broken"})
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert "broken" in talk.shown and "To remove Eyeball" in talk.shown
+
+
+# -- the phone -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rows,says", [
+    ([], "add your first project"), ([row("my-app", "stopped")], "start a project")])
+def test_without_a_running_project_there_is_nothing_to_scan_yet(tmp_path, w, rows, says):
+    w.opened().add(*rows)
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert says in talk.shown and "connects to your projects, not to the repo manager" in talk.shown
+    assert SCAN not in talk.shown
+
+
+def test_a_project_that_did_not_restart_cannot_be_scanned_yet(tmp_path, w):
+    w.opened().add(row("my-app", restart_needed=True))
+    talk = Talk(tmp_path, "")
+    go(w, talk)
+    assert SCAN not in talk.shown and "restart" in talk.shown.lower()
+
+
+def test_an_upgrade_does_not_explain_the_phone_again(tmp_path, w):
+    w.opened().add(row("my-app", remote=True))
+    talk = Talk(tmp_path)
+    s = go(w, talk, upgraded=True)
+    assert SCAN not in talk.shown and OPEN in s.works
+
+
+def test_a_phone_that_was_not_wanted_is_not_mentioned(tmp_path, w):
+    w.add(row("my-app"))
+    talk = Talk(tmp_path)
+    go(w, talk)
+    assert "Connect phone" not in talk.shown
+
+
+# -- the summary -----------------------------------------------------------------
+
+
+def test_the_summary(tmp_path, w):
+    talk = Talk(tmp_path)
+    go(w, talk, works=["Claude Code is installed"],
+       skipped=[("A first project", "to add it, run eyeball setup")] * 2)
+    end = talk.shown.split("What works:\n")[1]
+    assert "  Claude Code is installed\n" in end
+    assert end.count("  A first project (to add it, run eyeball setup)\n") == 1
+    assert "curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash" in end
+    assert "To remove Eyeball, run: eyeball uninstall" in end
+
+
+def test_it_comes_also_when_the_manager_stops_answering(tmp_path, w):
+    w.answers["GET /api/repos"] = (500, {"detail": "broken"})
+    talk = Talk(tmp_path)
+    go(w, talk, works=["Claude Code is installed"])
+    assert "broken" in talk.shown and "To remove Eyeball" in talk.shown

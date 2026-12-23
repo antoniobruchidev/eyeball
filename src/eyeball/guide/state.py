@@ -23,6 +23,7 @@ class Setup:
     runner: Runner
     book: RepoBook
     api: ManagerApi | None = None  # from the manager's step on
+    manager_log: str = ""  # the command that shows it, from there on too
     # From the install script: it replaced an earlier version, and the command
     # that brings that one back. An upgrade asks nothing about what was never
     # set up.

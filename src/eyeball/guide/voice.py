@@ -29,7 +29,8 @@ _WORKING = ("ready", "loading")
 _START_SECONDS = 30.0  # its libraries alone can take ten
 _POLL_SECONDS = 0.5
 _NOT_SET_UP = ("Talking to Claude by voice", ADD_LATER)
-_BROKEN = ("Voice, which is on but does not work now", "to repair it, run eyeball setup")
+BROKEN = ("Voice, which is on but does not work now", "to repair it, run eyeball setup")
+WORKS = "Voice is on, to talk to Claude in your projects"
 
 
 def run(s: Setup) -> None:
@@ -37,7 +38,7 @@ def run(s: Setup) -> None:
     try:
         settings = s.api.call("GET", "/api/settings")
         if settings["voice"] and settings["terminal"]:
-            left = _BROKEN
+            left = BROKEN
             _check(s)
         elif not s.upgraded:
             _set_up(s, settings)
@@ -57,11 +58,11 @@ def _check(s: Setup) -> None:
     rows = s.api.call("GET", "/api/repos")["repos"]
     # Such as after a setup that was interrupted once voice was saved.
     waiting = {row["slug"] for row in rows if row["restart_needed"]}
-    status, problem = _as_projects_see_it()
+    status, problem = as_projects_see_it()
     if problem is not None:
         s.person.say(f"Voice is on, but {problem}.")
         if s.upgraded:
-            s.skipped.append(_BROKEN)
+            s.skipped.append(BROKEN)
             return
         before = _saved()
         status = _repair(s)
@@ -73,7 +74,7 @@ def _check(s: Setup) -> None:
     _tell(s, status, after_restart=bool(waiting))
 
 
-def _as_projects_see_it() -> tuple[str, str | None]:
+def as_projects_see_it() -> tuple[str, str | None]:
     """How transcribe is, and in words what is wrong, if anything."""
     try:
         saved = config.load_voice_user()
@@ -164,7 +165,7 @@ def _tell(s: Setup, status: str, after_restart: bool) -> None:
         s.person.say("Voice is on, and works once transcribe has loaded its model.")
     else:
         s.person.say("Voice is on, and transcribe is ready.")
-        s.works.append("Voice is on, to talk to Claude in your projects")
+        s.works.append(WORKS)
 
 
 # -- transcribe --------------------------------------------------------------------

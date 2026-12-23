@@ -1,23 +1,34 @@
 """`eyeball setup` as a whole."""
 
 import io
+import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from eyeball import adoption, cli, hostservers, manager, runner
-from eyeball.guide import claude, flow, service
-from eyeball.guide.person import GaveUp, Stop
-from eyeball.repobook import MachineSettings
+from eyeball import adoption, cli, config, hostservers, manager, runner, voice_setup
+from eyeball.guide import claude, finish, flow, managerapi, service, voice
+from eyeball.guide.managerapi import ManagerApi
+from eyeball.guide.person import GaveUp, Person, Stop
+from eyeball.machine import Machine
+from eyeball.machinegate import MachineGate
+from eyeball.remoteauth import OWNER
+from eyeball.repobook import MachineSettings, Network, RepoBook
 from eyeball.runner import DetachedManager, DetachedRunner, RunnerError
-from eyeball.termlock import config_dir
+from eyeball.termlock import PasswordFile, config_dir
 from manager_fakes import FakeRunner, free_port, set_up
 
-from .fakes import FakeManager, Talk, Terminal, nothing_real, program  # noqa: F401
+from .fakes import (  # noqa: F401
+    FakeManager, Restarting, Talk, Terminal, nothing_real, program)
+from .test_phone import ADDRESS, NAME, PASSWORD
+from .test_phone import status as tailscale_status
+from .test_voice import TOKEN, Computer
 
 pytestmark = pytest.mark.usefixtures("nothing_real")
 
@@ -60,16 +71,21 @@ def test_each_step_gets_what_the_command_was_told(talk, monkeypatch):
     assert first.started_here == set() and first.restart_repos == set()
 
 
-def test_a_step_that_gives_up_does_not_end_setup(talk, monkeypatch):
-    def last(s):
+def test_a_step_that_gives_up_does_not_keep_the_end_away(talk, monkeypatch):
+    def works(s):
         s.works.append("The last step")
         s.skipped.append(("The phone", "run eyeball setup"))
 
-    _steps(monkeypatch, _raising(GaveUp("Not this time.")), last)
+    _steps(monkeypatch, _raising(GaveUp("Not this time.")), works, _raising(GaveUp("Nor now.")),
+           lambda s: finish._sum_up(s, []))
     assert flow.main(False, None) == 0
     assert "Not this time." in talk.shown
-    summary = talk.shown.split("Not this time.")[1]
+    summary = talk.shown.split("Nor now.")[1]
     assert "The last step" in summary and "The phone (run eyeball setup)" in summary
+
+
+def test_the_end_is_the_last_step():
+    assert flow.STEPS[-1] is finish
 
 
 def test_a_stop_ends_it_with_the_reason(talk, monkeypatch):
@@ -192,9 +208,14 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
         terminal.type("\n")  # Enter leaves it
         terminal.wait_for(_VOICE)
         terminal.type("\n")
-        shown = terminal.wait_for("eyeball manager install", 60)
+        shown = terminal.wait_for("eyeball uninstall", 60)
         assert _ended(terminal) == 0
     port = manager._port()
+    [project] = hostservers.live()
+    # No screen, and only this computer: the way in is ssh.
+    assert (f"ssh -L {port}:127.0.0.1:{port} -L {project.port}:127.0.0.1:{project.port} "
+            f"-L {project.port + 1}:127.0.0.1:{project.port + 1} ") in shown
+    assert "Running projects: my-app" in shown and "eyeball manager install" in shown
     assert f"http://127.0.0.1:{port}" in shown
     pid = hostservers.manager().pid
     [project] = hostservers.live()
@@ -209,10 +230,58 @@ def test_setup_on_a_fresh_computer_and_again(fresh_computer, tmp_path):
         terminal.type("\n")
         terminal.wait_for(_VOICE)
         terminal.type("\n")
-        shown = terminal.wait_for("eyeball manager install", 60)
+        shown = terminal.wait_for("eyeball uninstall", 60)
         assert _ended(terminal) == 0
     assert shown.count("[y/N]") == 2 and "Which" not in shown and "my-app" in shown
     assert hostservers.manager().pid == pid and hostservers.live() == [project]
+
+    _the_real_manager_and_project_restart(tmp_path, project)
+
+
+def _the_real_manager_and_project_restart(tmp_path, before):
+    """As after a setup that ended once the settings were saved."""
+    RepoBook().update(lambda book: replace(book, settings=replace(
+        book.settings, terminal=True, network=Network(allowed_hosts=("box",)))))
+    api = ManagerApi(manager._port())
+    old = api.call("GET", "/api/repos")["machine"]
+    assert old["restart_needed"]
+    with Terminal(tmp_path / "unused", _SETUP) as terminal:
+        terminal.wait_for(_PHONE, 60)
+        terminal.type("\n")
+        terminal.wait_for(_VOICE)
+        terminal.type("\n")
+        terminal.wait_for("The repo manager has restarted.", 60)
+        terminal.wait_for("my-app: no open terminals")
+        terminal.wait_for("Restart them now? Their open terminals end. [y/N] ")
+        terminal.type("y\n")
+        shown = terminal.wait_for("eyeball uninstall", 60)
+        assert _ended(terminal) == 0
+    listed = api.call("GET", "/api/repos")
+    assert listed["machine"]["instance"] != old["instance"]
+    assert not listed["machine"]["restart_needed"]
+    [row], [after] = listed["repos"], hostservers.live()
+    assert (row["state"], row["restart_needed"]) == ("running", False)
+    assert after.pid != before.pid and after.port == before.port
+    assert "Restarting my-app (" not in shown
+
+
+def test_the_page_opens_from_the_real_process(fresh_computer, tmp_path, monkeypatch):
+    """With a screen, by a stand-in for the program that finds the browser."""
+    seen = tmp_path / "seen"
+    program(tmp_path / "bin" / "xdg-open", f'echo "$1" > {seen}')
+    with Terminal(tmp_path / "unused", _SETUP, DISPLAY=":0") as terminal:
+        terminal.wait_for("https://claude.ai/install.sh")
+        terminal.wait_for("[y/N] ")
+        terminal.type("\n")
+        terminal.wait_for("Which project folder", 60)
+        terminal.type("\n")
+        terminal.wait_for(_PHONE, 60)
+        terminal.type("\n")
+        terminal.wait_for(_VOICE)
+        terminal.type("\n")
+        terminal.wait_for("eyeball uninstall", 60)
+        assert _ended(terminal) == 0
+    assert seen.read_text() == f"http://127.0.0.1:{manager._port()}\n"
 
 
 def test_ctrl_c_at_a_question_of_the_real_process(fresh_computer, tmp_path):
@@ -237,3 +306,279 @@ def test_no_stand_in_is_written_outside_a_temporary_folder(tmp_path):
     for path in (tmp_path / "link", Path("/usr/bin/env")):
         with pytest.raises(AssertionError):
             program(path)
+
+
+# -- interrupted, and run again ----------------------------------------------------
+
+
+class Everything(Computer):
+    """Every program that setup runs when each answer is yes."""
+
+    def __init__(self, port):
+        super().__init__(port)
+        self.signed_in = False
+        self.connected = False
+        claude_, tailscale = self.bin / "claude", self.bin / "tailscale"
+        self.has("uv")
+        self.answers.update({
+            "curl": self._download,
+            "bash ": lambda argv: bool(program(claude_)) - 1,
+            "sh ": lambda argv: bool(program(tailscale)) - 1,
+            f"{claude_} auth login": self._sign_in,
+            f"{claude_} auth status":
+                lambda argv: (0, json.dumps({"loggedIn": self.signed_in})),
+            f"{tailscale} status --json": lambda argv: tailscale_status(
+                "Running" if self.connected else "NeedsLogin"),
+            "sudo tailscale up": self._connect,
+        })
+
+    def _download(self, argv):
+        Path(argv[argv.index("-o") + 1]).write_text("true\n")
+        return 0
+
+    def _sign_in(self, argv):
+        self.signed_in = True
+        return 0
+
+    def _connect(self, argv):
+        self.connected = True
+        return 0
+
+
+class Interrupter:
+    """Counts what setup does, and presses Ctrl-C at one of these points."""
+
+    def __init__(self):
+        self.passed = []
+        self.at = None  # the number of the point; None never presses
+
+    def point(self, name):
+        self.passed.append(name)
+        if len(self.passed) - 1 == self.at:
+            self.at = None
+            raise KeyboardInterrupt
+
+
+ANSWERS = {  # by how the question starts
+    "Download and run it?": "y",
+    "You are not signed in to Claude Code": "y",
+    "Which project folder": "~/my-app",
+    "Set up this project": "y",
+    "Start Eyeball for this project?": "y",
+    "Should Eyeball for my-app start": "y",
+    "Will you use Eyeball from your phone": "y",
+    "Run this command as administrator?": "y",
+    "New terminal password:": PASSWORD,
+    "Repeat it:": PASSWORD,
+    "Turn on the terminal in your projects?": "y",
+    "Do you want to talk to Claude by voice": "y",
+    "Download and install it?": "y",
+    "Run its setup now?": "y",
+    "Revoke it and create a new one?": "y",
+    "Restart them now?": "y",
+    "Let it in?": "y",
+}
+
+
+class House:
+    """A whole computer of stand-ins around the manager's own app."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.keys = keys = Interrupter()
+        (Path.home() / "my-app" / ".git").mkdir(parents=True)
+        monkeypatch.setattr(voice, "_AMD", tmp_path / "no-kfd")
+        monkeypatch.setattr(voice, "_START_SECONDS", 0.3)
+        monkeypatch.setattr(managerapi, "_POLL_SECONDS", 0.02)
+        monkeypatch.setattr(finish, "_POLL_SECONDS", 0.02)
+        monkeypatch.setenv("PATH", str(tmp_path / "no-programs"))
+        monkeypatch.delenv("TRANSCRIBE_CONFIG_DIR", raising=False)
+        monkeypatch.setattr(sys, "stdin", _Tty())
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        port = free_port()
+        monkeypatch.setattr(voice_setup, "DEFAULT_VOICE_URL", f"http://127.0.0.1:{port}")
+        self.programs = Everything(port)
+        monkeypatch.setattr(
+            cli, "tailscale_address", lambda: ADDRESS if self.programs.connected else None)
+        monkeypatch.setattr(adoption, "find_units", lambda run: [])
+        self.manager = Restarting()
+        monkeypatch.setattr(runner, "detect", lambda: self.manager.runner)
+
+        def bring_up():
+            keys.point("the manager is installed")
+            return manager.Installed(
+                self.manager.port, "log", None, True, self.manager.book.read().settings)
+
+        monkeypatch.setattr(manager, "bring_up", bring_up)
+
+        def run(argv, **kwargs):
+            name = Path(argv[0]).name
+            if name not in ("curl", "bash", "sh"):  # their arguments are files
+                name = " ".join([name, *argv[1:3]])
+            with around(name):
+                return self.programs(argv, **kwargs)
+
+        class Speaker(Person):
+            def __init__(self, log, stdin, stdout):
+                super().__init__(log, io.StringIO(), io.StringIO(), run=run)
+
+            def _answer(self, prompt):
+                self._put(prompt)
+                keys.point(prompt.split("?")[0].strip())
+                [answer] = [a for start, a in ANSWERS.items() if prompt.startswith(start)]
+                self._put("\n" if answer == PASSWORD else f"{answer}\n")  # as if typed
+                return answer
+
+            def forget_typed(self):
+                pass
+
+        def speaker(*args):
+            self.person = Speaker(*args)
+            return self.person
+
+        monkeypatch.setattr(flow, "Person", speaker)
+        send, self.sent = ManagerApi._call, []
+
+        def _call(api, method, path, body, timeout):
+            if method == "GET":
+                return send(api, method, path, body, timeout)
+            with around(f"{method} {path}"):
+                self.sent.append(f"{method} {path}")
+                return send(api, method, path, body, timeout)
+
+        monkeypatch.setattr(ManagerApi, "_call", _call)
+
+        @contextmanager
+        def around(what):
+            keys.point(f"before {what}")
+            yield
+            keys.point(f"after {what}")
+
+    @property
+    def shown(self):
+        return self.person.stdout.getvalue()
+
+    @property
+    def end(self):
+        """How the computer is, and what setup says of it."""
+        listed = ManagerApi(self.manager.port).call("GET", "/api/repos")
+        machine = listed["machine"]
+        book = self.manager.book.read()
+        return {
+            "settings": book.settings,
+            "repos": [(r.slug, r.path, r.at_boot) for r in book.repos],
+            "rows": [(r["state"], r["restart_needed"], r["outdated"], r["remote"])
+                     for r in listed["repos"]],
+            "machine": (machine["network_host"], machine["restart_needed"]),
+            "password": PasswordFile(config_dir() / "terminal_password").verify(PASSWORD),
+            "voice": config.load_voice_user(),
+            "tokens": self.programs.apps,
+            "claude": self.programs.signed_in,
+            "summary": self.shown.split("What works:")[1].replace(str(self.manager.port), "PORT"),
+        }
+
+    def close(self):
+        self.manager.close()
+        for one in self.programs.services:
+            one.close()
+
+
+@pytest.fixture
+def house(tmp_path, monkeypatch):
+    house = House(tmp_path, monkeypatch)
+    monkeypatch.setenv("DISPLAY", ":0")  # there is no xdg-open, so nothing opens
+    yield house
+    house.close()
+
+
+def _expected(house):
+    return {
+        "settings": MachineSettings(
+            Network("tailscale", (NAME,)), terminal=True, voice=True,
+            last_good=house.manager.book.read().settings.last_good),
+        "repos": [("my-app", str(Path.home() / "my-app"), True)],
+        "rows": [("running", False, False, True)],
+        "machine": ("tailscale", False),
+        "password": True,
+        "voice": config.VoiceSettings(voice_setup.DEFAULT_VOICE_URL, TOKEN),
+        "tokens": ["eyeball"],
+        "claude": True,
+        "summary": """
+  Claude Code is installed
+  The repo manager answers on http://127.0.0.1:PORT
+  Eyeball starts with the computer, before anybody logs in
+  Running projects: my-app
+  Eyeball is open to your other devices, over Tailscale only
+  Voice is on, to talk to Claude in your projects
+
+To upgrade Eyeball later, run: curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash
+To remove Eyeball, run: eyeball uninstall
+""",
+    }
+
+
+def _both(*whats):
+    return [f"{when} {what}" for what in whats for when in ("before", "after")]
+
+
+POINTS = {
+    "claude": ["Download and run it", *_both("curl", "bash", "claude auth login")],
+    "service": ["the manager is installed"],
+    "project": [
+        "Which project folder do you want to start with",
+        "Set up this project and start Eyeball for it",
+        *_both("POST /api/repos", "POST /api/repos/my-app/setup", "POST /api/repos/my-app/start",
+               "PUT /api/repos/my-app/boot")],
+    "phone": [
+        "Will you use Eyeball from your phone or another computer", "Download and run it",
+        *_both("curl", "sh", "tailscale status --json"), "Run this command as administrator",
+        *_both("sudo tailscale up", "tailscale status --json"),
+        "New terminal password:", "Repeat it:", *_both("PUT /api/settings"),
+        "Turn on the terminal in your projects", *_both("PUT /api/settings")],
+    "voice": [
+        "Do you want to talk to Claude by voice", "Download and install it",
+        *_both("uv tool install", "transcribe setup --service", "transcribe token list",
+               "transcribe token add", "PUT /api/settings")],
+    "finish": _both("POST /api/restart", "POST /api/repos/my-app/restart"),
+}
+IN_ORDER = [(step, point) for step, points in POINTS.items() for point in points]
+
+
+def test_every_yes_in_one_run(house):
+    assert flow.main(False, None) == 0
+    assert house.end == _expected(house)
+    assert "Click Connect phone and scan the code." in house.shown
+    assert house.keys.passed == [point for _, point in IN_ORDER]
+
+
+def test_without_a_screen_the_first_device_is_let_in_here(house, monkeypatch):
+    """It asked while setup was still busy. The gate is the manager's own."""
+    monkeypatch.delenv("DISPLAY")
+    gate = MachineGate(Machine(), None)
+    agent = "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/140.0"
+    device = gate.check(OWNER, b"", agent, "100.64.0.9").device
+    assert flow.main(False, None) == 0
+    assert gate.list()[0]["id"] == device["id"] and gate.list()[0]["state"] == "allowed"
+    token = Machine().token()
+    assert f"/login?token={token}" in house.shown
+    assert "Linux Firefox, from 100.64.0.9" in house.shown
+    log = (config_dir() / "setup.log").read_text()
+    assert "Let it in? yes" in log
+    for secret in (token, "100.64.0.9", "Linux Firefox", PASSWORD, TOKEN):
+        assert secret not in log
+
+    assert flow.main(False, None) == 0  # with one let in, nobody is waited for
+    assert "Let it in?" not in house.shown and token in house.shown
+
+
+def test_there_is_a_point_in_every_step():
+    assert [step.__name__.rpartition(".")[2] for step in flow.STEPS] == list(POINTS)
+
+
+@pytest.mark.parametrize("at", range(len(IN_ORDER)), ids=[": ".join(one) for one in IN_ORDER])
+def test_interrupted_there_the_next_run_ends_the_same(house, at):
+    house.keys.at = at
+    assert flow.main(False, None) == 130
+    assert house.shown.endswith("To go on, run: eyeball setup\n")
+    assert flow.main(False, None) == 0
+    assert house.end == _expected(house)
+    assert house.sent.count("POST /api/repos") == 1

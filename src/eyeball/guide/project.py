@@ -23,6 +23,7 @@ _START_SECONDS = 30.0
 _LOG_LINES = 10
 _UP = ("running", "running_elsewhere")
 _NO_PROJECT = ("A first project", ADD_LATER)
+_ONE_RUNS, _THESE_RUN = "Eyeball is running for ", "Running projects: "
 # What `eyeball init` answers about a file it cannot read.
 _LEFT_ALONE = re.compile(r"SKIPPED (.+?): (.+?)\. Left it untouched")
 
@@ -33,14 +34,16 @@ def run(s: Setup) -> None:
     except ApiError as why:
         s.skipped.append(_NO_PROJECT)
         raise GaveUp(f"Your projects could not be looked up: {why.detail}") from why
+    at_boot = listed["machine"]["boot_supported"]
     if listed["repos"]:
-        _name_the_projects(s, listed["repos"])
+        [first, *others] = listed["repos"]
+        if s.upgraded or others or not _go_on_with(s, first, at_boot):
+            _name_the_projects(s, listed["repos"])
         return
     if s.upgraded:
         s.skipped.append(_NO_PROJECT)
         return
     folder, warnings = _choose(s)
-    at_boot = listed["machine"]["boot_supported"]
     slug = _add(s, folder, warnings, at_boot)
     _start(s, slug, at_boot)
     if at_boot:
@@ -49,6 +52,42 @@ def run(s: Setup) -> None:
 
 def _page(s: Setup) -> str:
     return f"http://127.0.0.1:{s.api.port}"
+
+
+# -- a first project that is there already ---------------------------------------
+
+
+def _go_on_with(s: Setup, row: dict, at_boot: bool) -> bool:
+    """What an interrupted setup may have left undone for its only project, each
+    after a yes, as the person may also want it like that. False where nothing
+    was done: then the list says how it is."""
+    slug, state = row["slug"], row["state"]
+    if at_boot and row["at_boot"]:  # the last thing that setup does for it
+        return False
+    if state in ("running", "starting"):
+        if at_boot:
+            if s.person.yes(f"Should Eyeball for {slug} start by itself with the computer?"):
+                _start_with_the_computer(s, slug)
+            else:
+                s.skipped.append(_boot_to_do(s, slug))
+        return False
+    if state not in ("stopped", "not_set_up"):
+        return False
+    folder, is_set_up = Path(row["path"]), state == "stopped"
+    if is_set_up:
+        s.person.say(f"{slug} is in the repo manager's list, but it is not running.")
+    else:
+        s.person.say(f"{slug} is in the repo manager's list, but it is not set up yet.")
+    if not _agrees(s, folder, is_set_up, at_boot):
+        return False
+    if is_set_up:
+        _tell_if_claude_cannot_use(s, slug, folder)
+    else:
+        _set_up(s, slug, folder, at_boot)
+    _start(s, slug, at_boot)
+    if at_boot:
+        _start_with_the_computer(s, slug)
+    return True
 
 
 def _name_the_projects(s: Setup, rows: list[dict]) -> None:
@@ -60,7 +99,7 @@ def _name_the_projects(s: Setup, rows: list[dict]) -> None:
 
     running, failed, not_set_up = named(*_UP), named("failed"), named("not_set_up")
     if running:
-        s.works.append(f"Running projects: {', '.join(running)}")
+        s.works.append(f"{_THESE_RUN}{', '.join(running)}")
     if failed:
         s.skipped.append((f"Starting {', '.join(failed)}, which failed",
                           f"open {_page(s)} to see why and to start it"))
@@ -72,6 +111,20 @@ def _name_the_projects(s: Setup, rows: list[dict]) -> None:
     for row in rows:
         if row["state"] not in ("missing", "not_set_up"):
             _tell_if_claude_cannot_use(s, row["slug"], Path(row["path"]))
+
+
+def look_again(s: Setup, rows: list[dict]) -> None:
+    """What works, and a start that was only slow, as they are at the end."""
+    s.works[:] = [line for line in s.works if not line.startswith((_ONE_RUNS, _THESE_RUN))]
+    running = [row["slug"] for row in rows if row["state"] in _UP]
+    if running:
+        s.works.append(f"{_THESE_RUN}{', '.join(running)}")
+    came_up = [_starting(s, slug) for slug in running]
+    s.skipped[:] = [left for left in s.skipped if left not in came_up]
+
+
+def _starting(s: Setup, slug: str) -> tuple[str, str]:
+    return f"Starting Eyeball for {slug}", f"open {_page(s)} to see how it is and to start it"
 
 
 def _set_up_there(s: Setup) -> str:
@@ -191,6 +244,20 @@ def _temporary_folders() -> list[Path]:
 # -- adding, setting up and starting it ----------------------------------------
 
 
+def _agrees(s: Setup, folder: Path, is_set_up: bool, at_boot: bool) -> bool:
+    """Whether to start it, after saying what that changes."""
+    if not is_set_up:
+        s.person.say(
+            f"The project is {folder}\n"
+            "This adds Eyeball to the project's .mcp.json, .claude folder and .gitignore. "
+            "It also makes a folder .eyeball there, for your checks and their history.")
+    if at_boot:
+        s.person.say("Eyeball for this project will also start by itself with the computer, as the "
+                     "repo manager does.")
+    return s.person.yes("Start Eyeball for this project?" if is_set_up else
+                        "Set up this project and start Eyeball for it?")
+
+
 def _add(s: Setup, folder: Path, warnings: list[str], at_boot: bool) -> str:
     """Asks, adds the folder and sets it up; its name in the manager's list."""
     for warning in warnings:
@@ -199,17 +266,7 @@ def _add(s: Setup, folder: Path, warnings: list[str], at_boot: bool) -> str:
     if is_set_up:
         s.person.say(f"{folder} is already set up for Eyeball. If other programs use its ports, "
                      "it gets new ones.")
-    else:
-        s.person.say(
-            f"The project is {folder}\n"
-            "This adds Eyeball to the project's .mcp.json, .claude folder and .gitignore. "
-            "It also makes a folder .eyeball there, for your checks and their history.")
-    if at_boot:
-        s.person.say("Eyeball for this project will also start by itself with the computer, as the "
-                     "repo manager does.")
-    question = ("Start Eyeball for this project?" if is_set_up else
-                "Set up this project and start Eyeball for it?")
-    if not s.person.yes(question):
+    if not _agrees(s, folder, is_set_up, at_boot):
         s.skipped.append(_NO_PROJECT)
         raise GaveUp(f"Nothing was changed in {folder}.")
     try:
@@ -298,15 +355,15 @@ def _start(s: Setup, slug: str, at_boot: bool) -> None:
             s, slug, "it did not start" + (f". The end of its log:{log}" if log else ""), at_boot)
     if not ran_before:
         s.started_here.add(slug)
-    s.works.append(f"Eyeball is running for {slug}")
+    s.works.append(f"{_ONE_RUNS}{slug}")
     s.person.say(f"Eyeball is running for {slug}. Open it from the repo manager's page: "
                  f"{_page(s)}")
 
 
 def _not_started(s: Setup, slug: str, why: str, at_boot: bool) -> GaveUp:
-    how = f"open {_page(s)} to see how it is and to start it"
-    s.skipped.append((f"Starting Eyeball for {slug}", how))
-    return _left(s, slug, why, how, at_boot)
+    left = _starting(s, slug)
+    s.skipped.append(left)
+    return _left(s, slug, why, left[1], at_boot)
 
 
 def _left(s: Setup, slug: str, why: str, how: str, at_boot: bool) -> GaveUp:
