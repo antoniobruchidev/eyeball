@@ -16,6 +16,9 @@ export interface Repo {
   secure: boolean
   /** Whether other devices reach it at all. */
   remote: boolean
+  /** The name or address other devices use, bare (an IPv6 one has no
+   * brackets). null: the one they reached the manager at. */
+  host: string | null
   /** null: the repo's database could not be read. */
   to_check: number | null
   failed: number | null

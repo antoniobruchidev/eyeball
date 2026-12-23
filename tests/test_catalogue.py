@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import catalogue, config
+from eyeball import catalogue, cli, config
 from eyeball.hostservers import Entry
 from eyeball.repobook import Network, RepoBook
 from manager_fakes import FakeRunner, add_tasks, set_up
@@ -17,6 +17,7 @@ from manager_fakes import FakeRunner, add_tasks, set_up
 FIELDS = {
     "slug", "server_id", "name", "path", "state", "port", "preview_port", "secure", "remote",
     "to_check", "failed", "at_boot", "outdated", "restart_needed", "custom_address", "log",
+    "host",
 }
 
 
@@ -291,6 +292,92 @@ def test_address_comes_from_the_server_or_the_settings(book, runner, tmp_path):
     assert row["at_boot"] is True
     [row] = _view(book, runner, _own(book, folder, slug))
     assert (row["remote"], row["secure"]) == (False, False)  # until it is restarted
+
+
+# -- where other devices reach a repo --------------------------------------
+
+
+def _machine(book, network):
+    book.update(lambda b: replace(b, settings=replace(b.settings, network=network)))
+
+
+@pytest.fixture
+def tailscale(monkeypatch):
+    """Tailscale is connected, whatever this computer has."""
+    monkeypatch.setattr(cli, "tailscale_address", lambda: "100.64.0.7")
+
+
+def test_a_repo_on_the_machines_settings_has_no_host_of_its_own(book, runner, tmp_path):
+    _machine(book, Network("0.0.0.0", ("my-box",)))
+    folder, slug = _listed(book, tmp_path)
+    [row] = _view(book, runner)
+    assert (row["remote"], row["host"]) == (True, None)
+    [row] = _view(book, runner, _own(book, folder, slug, remote=True,
+                                     bind_host="0.0.0.0", name="my-box"))
+    assert (row["remote"], row["host"]) == (True, None)
+
+
+@pytest.mark.parametrize("network, host", [
+    (Network("0.0.0.0", ("my-box.example.ts.net",)), "my-box.example.ts.net"),
+    (Network("100.64.0.7", ("my-box",)), "my-box"),  # the name before the address
+    (Network("100.64.0.7"), "100.64.0.7"),
+    (Network("fd7a:115c:a1e0::7"), "fd7a:115c:a1e0::7"),  # bare, without brackets
+    (Network("0.0.0.0", ("first.example", "second.example")), "first.example"),
+    (Network("0.0.0.0", ("localhost", "*.ts.net", "0.0.0.0", "127.0.0.1", "my-box")), "my-box"),
+    (Network("100.64.0.7", ("localhost",)), "100.64.0.7"),
+    (Network("tailscale"), "100.64.0.7"),
+    (Network("tailscale", ("my-box",)), "my-box"),
+    # Every address: whichever reached the manager reaches this repo too.
+    (Network("0.0.0.0"), None),
+    (Network("::", ("localhost",)), None),
+])
+def test_a_repo_with_its_own_settings_says_its_host(
+        book, runner, tmp_path, tailscale, network, host):
+    _, slug = _listed(book, tmp_path)
+    _change(book, slug, network=network)
+    [row] = _view(book, runner)
+    assert (row["remote"], row["host"]) == (True, host)
+
+
+def test_a_repo_for_this_computer_only_has_no_host(book, runner, tmp_path):
+    _machine(book, Network("0.0.0.0", ("my-box",)))
+    _, slug = _listed(book, tmp_path)
+    _change(book, slug, network=Network("127.0.0.1", ("other-box",)))
+    [row] = _view(book, runner)
+    assert (row["remote"], row["host"]) == (False, None)
+
+
+def test_tailscale_without_an_address_has_no_host(book, runner, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "tailscale_address", lambda: None)
+    _, slug = _listed(book, tmp_path)
+    _change(book, slug, network=Network("tailscale"))
+    [row] = _view(book, runner)
+    assert row["host"] is None
+
+
+@pytest.mark.parametrize("saved, serves, host", [
+    # Its own settings, saved since it started on the machine's.
+    (Network("0.0.0.0", ("new-box",)), ("0.0.0.0", "my-box"), None),
+    # Back on the machine's, still running on its own.
+    (None, ("100.64.0.7", "old-box"), "old-box"),
+    (Network("0.0.0.0", ("new-box",)), ("100.64.0.7", ""), "100.64.0.7"),
+])
+def test_a_running_server_says_where_it_is_not_the_settings(
+        book, runner, tmp_path, saved, serves, host):
+    _machine(book, Network("0.0.0.0", ("my-box",)))
+    folder, slug = _listed(book, tmp_path)
+    _change(book, slug, network=saved)
+    entry = _own(book, folder, slug, remote=True, bind_host=serves[0], name=serves[1],
+                 settings="from before")
+    [row] = _view(book, runner, entry)
+    assert row["host"] == host
+
+
+def test_an_older_server_is_taken_to_listen_as_saved(book, runner, tmp_path):
+    folder, slug = _listed(book, tmp_path)
+    _change(book, slug, network=Network("0.0.0.0", ("my-box",)))
+    [row] = _view(book, runner, _own(book, folder, slug, remote=True))
+    assert row["host"] == "my-box"
 
 
 def test_a_runner_that_cannot_tell_never_reads_as_stopped(book, runner, tmp_path):

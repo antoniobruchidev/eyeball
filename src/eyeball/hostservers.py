@@ -32,6 +32,8 @@ class Entry:
     remote: bool = False  # other devices can reach it
     secure: bool = False  # it serves https
     scheme: str = ""  # the manager's, to other devices: "http" or "https"
+    bind_host: str = ""  # what it was told to listen on; "" from an older eyeball
+    name: str = ""  # the allowed name other devices can use, if it has one
     # Tells the process from a later one with its pid; "" where that is unknown.
     signature: str = field(default="", compare=False)
 

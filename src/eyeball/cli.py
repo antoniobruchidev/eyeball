@@ -1647,6 +1647,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
             settings=args.managed_settings,
             remote=not is_loopback(args.host),
             secure=tls is not None,
+            bind_host=args.host,
+            name=api.name_for_others(allowed_hosts),
         )
     except OSError as exc:
         print(

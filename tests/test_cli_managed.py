@@ -444,7 +444,9 @@ def test_serve_by_hand_records_itself_without_a_slug(tmp_path):
     store.init_db(config.db_path(folder / ".eyeball"))
     port, preview = _free_pair()
     entry = _entry_of(["--no-window", "--host", "0.0.0.0", "--port", str(port),
-                       "--preview-port", str(preview)], folder)
+                       "--preview-port", str(preview), "--allowed-host", "localhost",
+                       "--allowed-host", "my-box"], folder)
+    assert (entry.bind_host, entry.name) == ("0.0.0.0", "my-box")
     assert (entry.path, entry.version) == (str(folder), cli.eyeball_version())
     assert (entry.slug, entry.settings) == ("", "")
     assert (entry.remote, entry.secure) == (True, False)

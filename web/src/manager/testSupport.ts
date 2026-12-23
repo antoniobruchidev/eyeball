@@ -6,7 +6,7 @@ import type { Adoption, Machine, MoveResult, OldService, Repo } from './types'
 export function aRepo(over: Partial<Repo> = {}): Repo {
   return {
     slug: 'my-app', server_id: 'abc', name: 'my-app', path: '/home/me/code/my-app',
-    state: 'running', port: 7317, preview_port: 7318, secure: false, remote: false,
+    state: 'running', port: 7317, preview_port: 7318, secure: false, remote: false, host: null,
     to_check: 3, failed: 1, at_boot: true, outdated: false, restart_needed: false,
     custom_address: false, log: [], ...over,
   }

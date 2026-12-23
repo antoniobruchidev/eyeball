@@ -508,6 +508,13 @@ def _is_wildcard_name(name: str) -> bool:
         return False
 
 
+def name_for_others(allowed_hosts) -> str:
+    """The first allowed name another device can dial, or "". A loopback name
+    or a wildcard means nothing to it."""
+    return next((name for name in allowed_hosts or () if not (
+        "*" in name or _is_loopback_name(name) or _is_wildcard_name(name))), "")
+
+
 class _HostGuardMiddleware:
     """Refuse a request whose `Host` is not a name this server answers to.
 

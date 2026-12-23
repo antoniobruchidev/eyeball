@@ -12,7 +12,8 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, repobook, store
+from . import cli, config, repobook, store
+from .api import name_for_others
 from .cli import is_loopback
 from .errors import ValidationError
 from .hostservers import Entry
@@ -94,6 +95,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         remote = not is_loopback(network.host)
         secure = remote and _has_certificate(eyeball_dir, network)
     to_check, failed = _counts(eyeball_dir, live=entry is not None)
+    host = _other_host(book, repo, entry) if remote else None
     return {
         "slug": repo.slug,
         "server_id": config.known_server_id(eyeball_dir),
@@ -104,6 +106,7 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         "preview_port": preview_port,
         "secure": secure,
         "remote": remote,
+        "host": host,
         "to_check": to_check,
         "failed": failed,
         "at_boot": repo.at_boot,
@@ -113,6 +116,29 @@ def _row(book: Book, repo: Repo, runner: Runner, entries: list[Entry], version: 
         "custom_address": repo.network is not None,
         "log": without_secrets(log, repo),
     }
+
+
+def _other_host(book: Book, repo: Repo, entry: Entry | None) -> str | None:
+    """The name or address other devices use for this repo, bare; None where
+    it is the one they reached the manager at. A live server's record goes
+    before the saved settings, which it may not have been started with."""
+    if entry is not None and entry.bind_host:
+        bind, name = entry.bind_host, entry.name
+    else:
+        bind, name = _listens(repobook.effective(book, repo.slug).network)
+    if (bind, name) == _listens(book.settings.network):
+        return None
+    if name:
+        return name
+    if bind == cli.TAILSCALE:
+        return cli.tailscale_address()
+    # On every address, whatever reached the manager reaches the repo too.
+    return None if cli._is_wildcard(bind) else bind
+
+
+def _listens(network: Network) -> tuple[str, str]:
+    """`network` as a server records it: see `hostservers.Entry`."""
+    return network.host, name_for_others(network.allowed_hosts)
 
 
 def _runner_state(repo: Repo, runner: Runner) -> tuple[str, list[str]]:
