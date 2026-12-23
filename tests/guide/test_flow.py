@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -82,6 +83,14 @@ def test_a_step_that_gives_up_does_not_keep_the_end_away(talk, monkeypatch):
     assert "Not this time." in talk.shown
     summary = talk.shown.split("Nor now.")[1]
     assert "The last step" in summary and "The phone (run eyeball setup)" in summary
+
+
+def test_a_step_that_says_nothing_leaves_no_empty_line(talk, monkeypatch):
+    _steps(monkeypatch, lambda s: s.person.say("One."), lambda s: None, lambda s: None,
+           lambda s: s.person.say("Two."), lambda s: finish._sum_up(s, []))
+    assert flow.main(False, None) == 0
+    assert "One.\n\nTwo.\n\nTo upgrade" in talk.shown
+    assert "\n\n\n" not in talk.shown
 
 
 def test_the_end_is_the_last_step():
@@ -568,6 +577,39 @@ def test_without_a_screen_the_first_device_is_let_in_here(house, monkeypatch):
 
     assert flow.main(False, None) == 0  # with one let in, nobody is waited for
     assert "Let it in?" not in house.shown and token in house.shown
+
+
+def test_a_browser_that_was_refused_can_still_come_in(house, monkeypatch):
+    """One browser all along, at the manager's own gate."""
+    monkeypatch.delenv("DISPLAY")
+    gate = MachineGate(Machine(), None)
+    agent = "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/140.0"
+    first = gate.check(OWNER, b"", agent, "100.64.0.9")
+
+    def comes_again():
+        return gate.check(OWNER, first.new_secret.encode(), agent, "100.64.0.9").state
+
+    def pressed(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(ANSWERS, "Let it in?", "")
+    # Only the wait for a device: the other steps sleep, too.
+    monkeypatch.setattr(
+        finish, "time", SimpleNamespace(sleep=pressed, monotonic=time.monotonic))
+    assert flow.main(False, None) == 0
+    told = house.shown.split("Let it in?")[1]
+    assert "private window or another browser" in told and "ssh -L" in told
+    assert comes_again() == "denied"  # waiting for it would be in vain
+
+    assert flow.main(False, None) == 0  # it was refused before this run
+    assert "Let it in?" not in house.shown and "private window" in house.shown
+
+    [refused] = gate.list()
+    ManagerApi(house.manager.port)._call("DELETE", f"/api/devices/{refused['id']}", None, 5)
+    assert comes_again() == "pending"  # after Forget on the page
+    monkeypatch.setitem(ANSWERS, "Let it in?", "y")
+    assert flow.main(False, None) == 0
+    assert "It was let in." in house.shown
 
 
 def test_there_is_a_point_in_every_step():

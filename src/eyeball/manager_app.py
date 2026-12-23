@@ -171,7 +171,7 @@ def _identify(repo: Repo, port: int) -> dict | None:
     return answer
 
 
-def _open_sessions(repo: Repo, port: int) -> int | None:
+def open_sessions(repo: Repo, port: int) -> int | None:
     """How many terminal sessions the repo's server holds; None if unknown."""
     answer = _identify(repo, port)
     if answer is None:
@@ -386,7 +386,7 @@ class _Repos:
             # It may be serving all the same: serve goes on when it cannot
             # record itself.
             ports = [catalogue.configured_port(repo)]
-        sessions = _total(None if p is None else _open_sessions(repo, p) for p in ports)
+        sessions = _total(None if p is None else open_sessions(repo, p) for p in ports)
         if sessions != 0:
             raise _Unconfirmed(sessions)
 
@@ -502,7 +502,7 @@ class _Repos:
         if not plan.repo.path:
             return None
         ports = [e.port for e in catalogue.find_entries(plan.repo, hostservers.live())]
-        return _total(_open_sessions(plan.repo, port) for port in ports or plan.ports[:1])
+        return _total(open_sessions(plan.repo, port) for port in ports or plan.ports[:1])
 
     # -- the folder browser ------------------------------------------------
 

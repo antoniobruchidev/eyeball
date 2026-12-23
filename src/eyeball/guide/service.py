@@ -15,12 +15,14 @@ from .person import GaveUp, Stop
 from .state import ADD_LATER, GO_ON, Setup
 
 _ANSWER_SECONDS = 60.0
+ANSWERS_ON = "The repo manager answers on "
 _AT_BOOT = "Starting with the computer, before anybody logs in"
 
 
 def run(s: Setup) -> None:
     s.person.say("Starting the repo manager, the page where you add, start and open your "
                  "projects.")
+    before = hostservers.manager()
     try:
         installed = manager.bring_up()
         _let_projects_find_claude(s)
@@ -35,14 +37,24 @@ def run(s: Setup) -> None:
             f"The repo manager does not answer yet. To see why, run: {installed.log}\n{GO_ON}")
     s.api, s.manager_log = api, installed.log
     address = api.page
-    s.person.say(f"The repo manager answers on {address}")
-    s.works.append(f"The repo manager answers on {address}")
-    # Installing starts a manager, but leaves one that runs already as it is.
+    s.person.say(f"{ANSWERS_ON}{address}")
+    s.works.append(f"{ANSWERS_ON}{address}")
     running = hostservers.manager()
-    if s.upgraded or (running is not None and running.version != cli.eyeball_version()):
+    if (running is not None and running.version != cli.eyeball_version()) or (
+            s.upgraded and _is_from_before(before, running)):
         s.restart_manager = True
     _start_with_the_computer(s)
     _name_their_own_services(s)
+
+
+def _is_from_before(before: hostservers.Entry | None, now: hostservers.Entry | None) -> bool:
+    """Installing starts a manager, but leaves one that runs already as it is.
+    After an upgrade that one runs files that are gone, and its version may not
+    tell: a release can replace a folder with the same number."""
+    if now is None:
+        return True  # not on record, so nobody can tell
+    return before is not None and (
+        (before.pid, before.signature) == (now.pid, now.signature))
 
 
 def answers(s: Setup, api: ManagerApi, network: Network, seconds: float,

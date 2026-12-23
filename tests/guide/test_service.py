@@ -28,7 +28,8 @@ class Machine:
         self.port = port
         self.brought_up = 0
         self.refusal = None
-        self.running = SimpleNamespace(version="2.0", port=port)
+        self.running = SimpleNamespace(version="2.0", port=port, pid=1, signature="a")
+        self.starts = None  # the manager that runs once it is brought up, if another
         self.units = []
         self.network = Network()
 
@@ -36,6 +37,8 @@ class Machine:
         self.brought_up += 1
         if self.refusal:
             raise self.refusal
+        if self.starts:
+            self.running = self.starts
         return manager.Installed(
             self.port, LOG, None, True, MachineSettings(network=self.network))
 
@@ -132,6 +135,21 @@ def test_a_manager_that_waits_for_tailscale_gets_the_time(
 def test_an_older_manager_is_marked_for_a_restart(tmp_path, machine, version, upgraded, restart):
     machine.running.version = version
     s = setup_with(Talk(tmp_path), upgraded=upgraded)
+    service.run(s)
+    assert s.restart_manager is restart
+
+
+@pytest.mark.parametrize("before,after,restart", [
+    ((1, "a"), None, True),  # it kept running over the files that were replaced
+    ((1, "a"), (2, "b"), False), ((1, "a"), (1, "b"), False), (None, (2, "b"), False),
+    (None, None, True)])  # not on record: nobody can tell
+def test_an_upgrade_restarts_only_a_manager_from_before(
+        tmp_path, machine, before, after, restart):
+    def one(which):
+        return which and SimpleNamespace(version="2.0", port=1, pid=which[0], signature=which[1])
+
+    machine.running, machine.starts = one(before), one(after)
+    s = setup_with(Talk(tmp_path), upgraded=True)
     service.run(s)
     assert s.restart_manager is restart
 

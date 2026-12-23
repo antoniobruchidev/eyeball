@@ -51,6 +51,7 @@ class Person:
         self._run = run
         self._secrets: set[str] = set()
         self._log_works = True
+        self._gap = False
 
     # -- telling and asking ------------------------------------------------
 
@@ -61,6 +62,11 @@ class Person:
     def show(self, text: str) -> None:
         """On the terminal only: for links and tokens, which the log never gets."""
         self._put(f"{text}\n")
+
+    def gap(self) -> None:
+        """An empty line before whatever comes next. Several in a row are one,
+        so a step that says nothing leaves no trace."""
+        self._gap = True
 
     def forget_typed(self) -> None:
         """Drops what was typed before now, during a wait: it must not answer a
@@ -105,6 +111,8 @@ class Person:
         return secret
 
     def _put(self, text: str) -> None:
+        if self._gap:
+            self._gap, text = False, f"\n{text}"
         self.stdout.write(text)
         self.stdout.flush()
 
@@ -129,7 +137,7 @@ class Person:
             return
 
         def read(prompt: str) -> str:
-            self.stdout.flush()
+            self._put("")
             try:
                 return input(prompt)
             except EOFError:

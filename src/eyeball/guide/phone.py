@@ -48,9 +48,12 @@ def is_open(settings: dict) -> bool:
     return not cli.is_loopback(settings["network"]["host"])
 
 
+OPEN = "Eyeball is open to your other devices"
+
+
 def open_line(host: str) -> str:
     """For what works, once the running manager listens there."""
-    return f"Eyeball is open to your other devices{_over(host)}"
+    return f"{OPEN}{_over(host)}"
 
 
 def bad_address(s: Setup) -> tuple[str, str]:

@@ -17,7 +17,7 @@ from ..runner import DetachedManager, RunnerError, SystemdManager, SystemdRunner
 from . import phone, project, voice
 from .managerapi import ApiError
 from .person import Stop, has_screen
-from .service import answers, show_the_way_back
+from .service import ANSWERS_ON, answers, show_the_way_back
 from .state import ADD_LATER, GO_ON, Setup
 
 _INSTALL = "curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash"
@@ -26,22 +26,36 @@ _ANSWER_SECONDS = 30.0
 _START_SECONDS = 30.0
 _BROWSER_SECONDS = 3.0
 _POLL_SECONDS = 1.0
-_SILENT_POLLS = 30  # without an answer, before the wait for a device ends
+_LOOK_SECONDS = 5.0  # for one look at the devices
+_SILENT_SECONDS = 30.0  # without an answer, before the wait for a device ends
 _TOO_OLD = (0, 404, 405)  # it is not answering, or doesn't know the request
 _NOT_LET_IN = ("Letting in another computer, to see the page there", ADD_LATER)
+_SEE_THE_END = "see the end"
 
 
 def run(s: Setup) -> None:
-    last = []  # what comes after the summary
+    # What earlier steps said, which may not be true any more.
+    unchecked = [ANSWERS_ON, *project.WHAT_RUNS, phone.OPEN, voice.WORKS]
     try:
-        last = _finish(s)
+        last = _finish(s, unchecked)
     except ApiError as why:
+        if why.status == 0:
+            show_the_way_back(s)
+            raise Stop("The repo manager does not answer any more. To see why, run: "
+                       f"{s.manager_log}\n{GO_ON}") from why
         s.person.say(f"The repo manager could not be asked about the rest: {why.detail}")
+        _forget(s, *unchecked)
         s.skipped.append(("Checking that everything works", "run eyeball setup"))
+        _sum_up(s, [])
+        s.person.gap()
+        show_the_way_back(s)
+        raise Stop("To see what is wrong with the repo manager, run: "
+                   f"{s.manager_log}\n{GO_ON}") from why
     _sum_up(s, last)
 
 
-def _finish(s: Setup) -> list[str]:
+def _finish(s: Setup, unchecked: list[str]) -> list[str]:
+    """Gives what comes after the summary."""
     _restart_the_manager(s)  # first: an old one may not know what follows
     settings = s.api.call("GET", "/api/settings")
     waiting = _restart_projects(s)
@@ -49,13 +63,14 @@ def _finish(s: Setup) -> list[str]:
     project.look_again(s, listed["repos"])
     reached = _look_at_the_phone(s, settings, listed["machine"])
     _look_at_voice(s, settings, listed["repos"], waiting)
+    unchecked.clear()
     _open_the_page(s, listed, reached)
     if reached and not s.upgraded:
         _tell_how_to_connect_a_phone(s, listed["repos"])
         if settings["voice"] and not settings["network"]["tls_cert"]:
             s.person.say("The microphone works in the phone app. In a phone's browser it needs "
                          f"https as well: {_TLS_DOCS}")
-    if s.in_eyeball_terminal and waiting:
+    if any(how == _SEE_THE_END for _, how in s.skipped):
         return ["Projects do not restart from a terminal inside Eyeball, as that would end this "
                 "setup.\nIn a terminal outside Eyeball, run: eyeball setup"]
     return []
@@ -65,8 +80,8 @@ def _finish(s: Setup) -> list[str]:
 
 
 def _restart_the_manager(s: Setup) -> None:
-    """Only where it is needed. `s.restart_manager` alone says little: an upgrade
-    may have just started the new one."""
+    """Only where it is needed: a step marked it, or an interrupted setup left
+    something that shows."""
     network = s.book.read().settings.network
     try:
         machine, lost = s.api.call("GET", "/api/repos")["machine"], False
@@ -78,9 +93,8 @@ def _restart_the_manager(s: Setup) -> None:
     # Where it could not listen as saved, a restart helps only after a change.
     elsewhere = (not machine.get("network_error")
                  and machine.get("network_host", network.host) != network.host)
-    outdated = (s.restart_manager if running is None  # it could not put itself on record
-                else running.version != cli.eyeball_version())
-    if not (lost or machine.get("restart_needed") or elsewhere or outdated):
+    outdated = running is not None and running.version != cli.eyeball_version()
+    if not (s.restart_manager or lost or machine.get("restart_needed") or elsewhere or outdated):
         return
     left = "Restarting the repo manager", f"open {s.api.page} and click Restart the manager"
     s.person.say("Restarting the repo manager. This can take half a minute.")
@@ -127,44 +141,26 @@ def _restart_projects(s: Setup) -> set[str]:
     """Those that still have to restart at the end."""
     rows = _once_started(s)
     for row in rows:
-        if row["state"] == "running_elsewhere" and row["outdated"]:
+        if row["state"] == "running_elsewhere" and (row["outdated"] or s.upgraded):
             s.skipped.append((f"Updating {row['slug']}, which was not started by the repo manager",
                               "restart it where you started it"))
     waiting = [row for row in rows if _has_to_restart(s, row)]
     if not waiting:
         return set()
     if s.in_eyeball_terminal:
-        names = {row["slug"] for row in waiting}
-        s.skipped.append((f"Restarting {', '.join(sorted(names))}", "see the end"))
-        return names
-    restarted, asked = set(), []
-    for row in waiting:
-        # Counted here, as the manager would restart one that has none at once.
-        count = manager_app._open_sessions(Repo(row["slug"], row["path"]), row["port"])
-        if count != 0 or row["slug"] not in s.started_here:
-            asked.append((row, count))
-            continue
-        try:
-            _restart(s, row, False)
-            restarted.add(row["slug"])
-        except ApiError as why:
-            if "sessions" in why.body:  # opened since
-                asked.append((row, why.body["sessions"]))
-            else:
-                _tell_refusal(s, row, why)
-    if asked and _agreed(s, asked):
-        for row, _ in asked:
-            try:
-                _restart(s, row, True)
-                restarted.add(row["slug"])
-            except ApiError as why:
-                _tell_refusal(s, row, why)
+        # A later run knows only what the manager's list tells.
+        seen = sorted(row["slug"] for row in waiting if _is_marked(row))
+        if seen:
+            s.skipped.append((f"Restarting {', '.join(seen)}", _SEE_THE_END))
+        s.skipped.extend(_by_hand(s, row) for row in waiting if not _is_marked(row))
+        return {row["slug"] for row in waiting}
+    restarted = _restart_those_agreed_to(s, waiting)
     up = _come_up(s, restarted)
     left = set()
     for row in waiting:
         slug = row["slug"]
         if slug not in restarted:
-            s.skipped.append((f"Restarting {slug}", f"open {s.api.page} and click {_button(row)}"))
+            s.skipped.append(_by_hand(s, row))
             left.add(slug)
         elif slug not in up:
             s.skipped.append((f"Starting {slug} again after its restart",
@@ -188,9 +184,49 @@ def _once_started(s: Setup) -> list[dict]:
 
 
 def _has_to_restart(s: Setup, row: dict) -> bool:
+    """After an upgrade each one from before does: its version may not tell."""
+    slug = row["slug"]
     if row["state"] == "running":
-        return row["restart_needed"] or row["outdated"] or row["slug"] in s.restart_repos
-    return row["state"] == "starting" and row["slug"] in s.restart_repos
+        return (_is_marked(row) or slug in s.restart_repos
+                or (s.upgraded and slug not in s.started_here))
+    return row["state"] == "starting" and slug in s.restart_repos
+
+
+def _is_marked(row: dict) -> bool:
+    return row["restart_needed"] or row["outdated"]
+
+
+def _restart_those_agreed_to(s: Setup, waiting: list[dict]) -> set[str]:
+    """No terminal ends that the person was not told of. A question can stay
+    open for long and restarts run one after another, so each project is counted
+    again right before its own, and asked about again if there are more."""
+    restarted = set()
+    agreed, asked = [], []
+    for row in waiting:
+        count = _terminals(row)
+        (asked if count != 0 or row["slug"] not in s.started_here else agreed).append((row, count))
+    while agreed or asked:
+        more = []
+        for row, told in agreed:
+            count = _terminals(row)
+            if told is not None and (count is None or count > told):
+                more.append((row, count))
+                continue
+            try:
+                if _restart(s, row, confirm=told != 0):
+                    restarted.add(row["slug"])
+            except ApiError as why:
+                if "sessions" not in why.body:
+                    raise
+                more.append((row, why.body["sessions"]))
+        asked += more
+        agreed = asked if asked and _agreed(s, asked) else []
+        asked = []
+    return restarted
+
+
+def _terminals(row: dict) -> int | None:
+    return manager_app.open_sessions(Repo(row["slug"], row["path"]), row["port"])
 
 
 def _agreed(s: Setup, asked: list[tuple[dict, int | None]]) -> bool:
@@ -206,13 +242,41 @@ def _agreed(s: Setup, asked: list[tuple[dict, int | None]]) -> bool:
     return s.person.yes("Restart them now? Their open terminals end.")
 
 
-def _restart(s: Setup, row: dict, confirm: bool) -> None:
+def _restart(s: Setup, row: dict, confirm: bool) -> bool:
+    """Whether it restarted. Raises only for terminals that nobody agreed to
+    end, and when the manager is gone."""
     s.person.say(f"Restarting {row['slug']}. This can take half a minute.")
-    s.api.call("POST", f"/api/repos/{row['slug']}/restart", {"confirm": confirm})
+    before = _process(row)
+    try:
+        s.api.call("POST", f"/api/repos/{row['slug']}/restart", {"confirm": confirm})
+    except ApiError as why:
+        if "sessions" in why.body:
+            raise
+        if why.status == 0 and _restarted_all_the_same(s, row, before):
+            return True
+        s.person.say(f"{row['slug']} was not restarted: {why.detail}")
+        return False
+    return True
 
 
-def _tell_refusal(s: Setup, row: dict, why: ApiError) -> None:
-    s.person.say(f"{row['slug']} was not restarted: {why.detail}")
+def _process(row: dict) -> tuple[int, str] | None:
+    return next(((one.pid, one.signature) for one in hostservers.live()
+                 if one.slug == row["slug"]), None)
+
+
+def _restarted_all_the_same(s: Setup, row: dict, before: tuple[int, str] | None) -> bool:
+    """After an answer that got lost. One that is down counts too: the one from
+    before has ended, and whether it comes up is seen next."""
+    now = next((one for one in s.api.call("GET", "/api/repos")["repos"]
+                if one["slug"] == row["slug"]), None)
+    if now is None:
+        return False
+    if now["state"] != "running":
+        return True
+    after = _process(row)
+    if before and after:
+        return before != after
+    return _is_marked(row) and not _is_marked(now)
 
 
 def _come_up(s: Setup, slugs: set[str]) -> set[str]:
@@ -229,6 +293,10 @@ def _come_up(s: Setup, slugs: set[str]) -> set[str]:
     return up(listed or s.api.call("GET", "/api/repos"))
 
 
+def _by_hand(s: Setup, row: dict) -> tuple[str, str]:
+    return f"Restarting {row['slug']}", f"open {s.api.page} and click {_button(row)}"
+
+
 def _button(row: dict) -> str:
     """As the manager's page has it."""
     reasons = [word for word, key in (("update", "outdated"), ("apply", "restart_needed"))
@@ -239,10 +307,16 @@ def _button(row: dict) -> str:
 # -- what works now ----------------------------------------------------------------
 
 
-def _replace(s: Setup, line: str, works: bool, left: tuple[str, str] | None,
+def _forget(s: Setup, *starts: str) -> None:
+    """Drops lines that a step said would work."""
+    s.works[:] = [line for line in s.works if not line.startswith(starts)]
+
+
+def _replace(s: Setup, line: str | None, left: tuple[str, str] | None,
              *stale: tuple[str, str]) -> None:
     """Puts what is true now in the place of what a step said before the restart."""
-    s.works[:] = [other for other in s.works if other != line] + [line] * works
+    if line is not None:
+        s.works.append(line)
     s.skipped[:] = [other for other in s.skipped if other not in stale]
     if left is not None:
         s.skipped.append(left)
@@ -251,6 +325,7 @@ def _replace(s: Setup, line: str, works: bool, left: tuple[str, str] | None,
 def _look_at_the_phone(s: Setup, settings: dict, machine: dict) -> bool:
     """Whether other devices reach the running manager. Says what is missing."""
     host = settings["network"]["host"]
+    _forget(s, phone.OPEN)
     if not phone.is_open(settings) or not settings["terminal_password"]:
         return False
     problem = left = None
@@ -264,12 +339,13 @@ def _look_at_the_phone(s: Setup, settings: dict, machine: dict) -> bool:
         left = None if s.upgraded else phone.NOT_CONNECTED
     if problem is not None:
         s.person.say(problem)
-    _replace(s, phone.open_line(host), problem is None, left,
+    _replace(s, phone.open_line(host) if problem is None else None, left,
              phone.NOT_CONNECTED, phone.bad_address(s))
     return problem is None
 
 
 def _look_at_voice(s: Setup, settings: dict, rows: list[dict], waiting: set[str]) -> None:
+    _forget(s, voice.WORKS)
     if not (settings["voice"] and settings["terminal"]):
         return
     status, problem = voice.as_projects_see_it()
@@ -279,8 +355,17 @@ def _look_at_voice(s: Setup, settings: dict, rows: list[dict], waiting: set[str]
         s.person.say("Voice works in your projects once all of them have restarted.")
     elif status != "ready":
         s.person.say("Voice works once transcribe has finished loading its model.")
-    _replace(s, voice.WORKS, problem is None and status == "ready" and not waiting,
-             voice.BROKEN if problem is not None else None, voice.BROKEN)
+    line = None
+    if problem is None and status == "ready" and not waiting:
+        # Those have the settings of whoever started them, which nobody here knows.
+        others = [row["slug"] for row in rows if row["state"] == "running_elsewhere"]
+        if not others:
+            line = voice.WORKS
+        elif len(others) < len(rows):
+            line = f"{voice.WORKS}, except {', '.join(others)}"
+        s.skipped.extend((f"Voice in {slug}, which was not started by the repo manager",
+                          "turn it on where you started it") for slug in others)
+    _replace(s, line, voice.BROKEN if problem is not None else None, voice.BROKEN)
 
 
 # -- the page ----------------------------------------------------------------------
@@ -292,7 +377,7 @@ def _open_the_page(s: Setup, listed: dict, reached: bool) -> None:
             s.person.say(f"The repo manager's page opens in your browser: {s.api.page}")
         else:
             s.person.say(f"Open this address in your browser: {s.api.page}")
-    elif not (reached and _let_a_device_in(s)):
+    elif not (reached and _let_a_device_in(s, listed["machine"]["name"])):
         _tell_the_tunnel(s, listed)
 
 
@@ -320,13 +405,16 @@ def _tell_the_tunnel(s: Setup, listed: dict) -> None:
     ports = [s.api.port]
     if rows:
         ports += [port for port in (rows[0]["port"], rows[0]["preview_port"]) if port]
-    forwards = [word for port in ports for word in ("-L", f"{port}:127.0.0.1:{port}")]
     s.person.say("This computer has no screen. To see the page on another computer that can "
                  "connect here with ssh, run this there and leave it open:")
-    # On the terminal only, as it names the person and the computer.
-    s.person.show("    " + shlex.join(
-        ["ssh", *forwards, f"{_account()}@{listed['machine']['name']}"]))
+    _show_ssh(s, ports, listed["machine"]["name"])
     s.person.say(f"Then open {s.api.page} in the browser there.")
+
+
+def _show_ssh(s: Setup, ports: list[int], computer: str) -> None:
+    """On the terminal only, as it names the person and the computer."""
+    forwards = [word for port in ports for word in ("-L", f"{port}:127.0.0.1:{port}")]
+    s.person.show("    " + shlex.join(["ssh", *forwards, f"{_account()}@{computer}"]))
 
 
 def _account() -> str:
@@ -359,12 +447,14 @@ def _tell_how_to_connect_a_phone(s: Setup, rows: list[dict]) -> None:
 # -- letting a device in -------------------------------------------------------------
 
 
-def _let_a_device_in(s: Setup) -> bool:
+def _let_a_device_in(s: Setup, computer: str) -> bool:
     """False when there is no link to open. Without a screen nobody but setup
     can let the first device in; that one can let in others."""
     try:
         link = s.api.call("GET", "/api/login-link")["url"]
     except ApiError as why:
+        if why.status == 0:
+            raise
         s.person.say(f"No other device can open the page now: {why.detail}")
         return False
     s.person.say("This computer has no screen. To see the repo manager's page, open this link on "
@@ -372,7 +462,7 @@ def _let_a_device_in(s: Setup) -> bool:
                  "in.")
     s.person.show(f"    {link}")
     try:
-        _wait_for_a_device(s)
+        _wait_for_a_device(s, computer)
     except KeyboardInterrupt:
         s.person.show("")  # after the ^C
         s.person.say("Nobody else was let in.")
@@ -380,21 +470,26 @@ def _let_a_device_in(s: Setup) -> bool:
     return True
 
 
-def _wait_for_a_device(s: Setup) -> None:
-    told, silent = False, 0
+def _wait_for_a_device(s: Setup, computer: str) -> None:
+    told = told_refused = False
+    silent_since = None
     while True:
+        start = time.monotonic()
         try:
-            devices = [one for one in s.api.call("GET", "/api/devices")["devices"]
+            answer = s.api.call("GET", "/api/devices", timeout=_LOOK_SECONDS)
+            devices = [one for one in answer["devices"]
                        if one["kind"] == "owner"]
-            silent = 0
+            silent_since = None
         except ApiError as why:
-            silent += 1
-            if why.status or silent >= _SILENT_POLLS:
+            silent_since = start if silent_since is None else silent_since
+            if why.status or time.monotonic() - silent_since >= _SILENT_SECONDS:
                 raise
             devices = []
         pending = [one for one in devices if one["state"] == "pending"]
         for one in pending:
-            _ask_about(s, one)
+            if _ask_about(s, one) is False and not told_refused:
+                told_refused = True
+                _tell_the_refused(s, computer)
         if pending:
             continue  # look at what the answers changed
         if any(one["state"] == "allowed" for one in devices):
@@ -402,15 +497,31 @@ def _wait_for_a_device(s: Setup) -> None:
         if not told:
             told = True
             s.person.say("Waiting for it to open the link. To go on without it, press Ctrl-C.")
+        if devices and not told_refused:  # from an earlier run
+            told_refused = True
+            s.person.say("Every browser that has asked so far was refused.")
+            _tell_the_refused(s, computer)
         time.sleep(_POLL_SECONDS)
 
 
-def _ask_about(s: Setup, device: dict) -> None:
+def _tell_the_refused(s: Setup, computer: str) -> None:
+    """A refusal lasts: the link alone does nothing more in that browser."""
+    s.person.say("A browser that was refused cannot ask again. If it was yours, open the link in "
+                 "a private window or another browser.\n"
+                 "Or, if that computer can connect here with ssh, run this there and leave it "
+                 "open:")
+    _show_ssh(s, [s.api.port], computer)
+    s.person.say(f"Then open {s.api.page} there, click Devices, and click Forget next to the one "
+                 "that is denied. After that, open the link again.")
+
+
+def _ask_about(s: Setup, device: dict) -> bool | None:
+    """Whether it was let in; None if the answer did not count."""
     # Both are what the device says or shows of itself; neither goes in the log.
     s.person.show(f"A device asks to come in: {_plain(device['name'])}, "
                   f"from {_plain(device['last_ip'])}")
-    s.person.say("A device that is let in can see your projects, and with your terminal password it can "
-                 "also run commands here. Say yes only if it is yours.")
+    s.person.say("A device that is let in can see your projects, and with your terminal password "
+                 "it can also run commands here. Say yes only if it is yours.")
     s.person.forget_typed()
     allowed = s.person.yes("Let it in?")
     path = f"/api/devices/{device['id']}"
@@ -423,8 +534,9 @@ def _ask_about(s: Setup, device: dict) -> None:
         if why.status != 404:
             raise
         s.person.say("That device has asked again since, so the answer did not count.")
-        return
+        return None
     s.person.say("It was let in." if allowed else "It was not let in.")
+    return allowed
 
 
 def _plain(text: str | None) -> str:
@@ -439,11 +551,11 @@ def _sum_up(s: Setup, last: list[str]) -> None:
     left_out = dict.fromkeys(f"{what} ({how})" for what, how in s.skipped)
     for title, lines in (("What works:", s.works), ("What was left out:", left_out)):
         if lines:
-            s.person.show("")
+            s.person.gap()
             s.person.say("\n".join([title, *(f"  {line}" for line in lines)]))
-    s.person.show("")
+    s.person.gap()
     s.person.say(f"To upgrade Eyeball later, run: {_INSTALL}\n"
                  "To remove Eyeball, run: eyeball uninstall")
     for line in last:
-        s.person.show("")
+        s.person.gap()
         s.person.say(line)

@@ -50,7 +50,7 @@ def _walk(person: Person, upgraded: bool, previous: str | None) -> int:
         person, found, RepoBook(), upgraded=upgraded, previous=previous,
         in_eyeball_terminal=bool(os.environ.get("EYEBALL_TERMINAL_SESSION")))
     for step in STEPS:
-        person.show("")
+        person.gap()
         try:
             step.run(s)
         except GaveUp as why:

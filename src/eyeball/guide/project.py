@@ -23,7 +23,7 @@ _START_SECONDS = 30.0
 _LOG_LINES = 10
 _UP = ("running", "running_elsewhere")
 _NO_PROJECT = ("A first project", ADD_LATER)
-_ONE_RUNS, _THESE_RUN = "Eyeball is running for ", "Running projects: "
+WHAT_RUNS = _ONE_RUNS, _THESE_RUN = "Eyeball is running for ", "Running projects: "
 # What `eyeball init` answers about a file it cannot read.
 _LEFT_ALONE = re.compile(r"SKIPPED (.+?): (.+?)\. Left it untouched")
 
@@ -115,7 +115,7 @@ def _name_the_projects(s: Setup, rows: list[dict]) -> None:
 
 def look_again(s: Setup, rows: list[dict]) -> None:
     """What works, and a start that was only slow, as they are at the end."""
-    s.works[:] = [line for line in s.works if not line.startswith((_ONE_RUNS, _THESE_RUN))]
+    s.works[:] = [line for line in s.works if not line.startswith(WHAT_RUNS)]
     running = [row["slug"] for row in rows if row["state"] in _UP]
     if running:
         s.works.append(f"{_THESE_RUN}{', '.join(running)}")

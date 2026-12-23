@@ -452,6 +452,32 @@ def test_fingerprint_follows_the_connection_to_transcribe_where_voice_is_on(book
         assert (book.fingerprint("app") != before) is voice
 
 
+def test_a_project_with_its_own_voice_token_follows_that_one(book, tmp_path):
+    folder = _folder(tmp_path, "app")
+    (folder / ".eyeball").mkdir()
+    book.add(folder)
+    _settle(book, voice=True)
+    config.save_voice_user("http://127.0.0.1:7390", "one")
+    (folder / ".eyeball" / "config.json").write_text(json.dumps({"voice": {"token": "own"}}))
+    before = book.fingerprint("app")
+    config.save_voice_user("http://127.0.0.1:7390", "two")
+    assert book.fingerprint("app") == before
+    (folder / ".eyeball" / "config.json").write_text(json.dumps({"voice": {"token": "other"}}))
+    assert book.fingerprint("app") != before
+
+
+def test_a_new_token_in_a_token_file_is_noticed(book, tmp_path):
+    book.add(_folder(tmp_path, "app"))
+    _settle(book, voice=True)
+    token = tmp_path / "token"
+    (config.save_voice_user("http://x", "t")).write_text(json.dumps({"token_file": str(token)}))
+    seen = [book.fingerprint("app")]  # no such file yet
+    for text in ("one", "two"):
+        token.write_text(text)
+        seen.append(book.fingerprint("app"))
+    assert len(set(seen)) == 3
+
+
 def test_an_overridden_setting_is_not_inherited(book, tmp_path):
     book.add(_folder(tmp_path, "app"))
     _change(book, network=Network("10.0.0.1"), terminal=False, voice=False)

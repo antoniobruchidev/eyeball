@@ -125,7 +125,7 @@ def w(monkeypatch, tmp_path):
     with World() as world:
         monkeypatch.setattr(hostservers, "manager", lambda: world.running)
         monkeypatch.setattr(
-            manager_app, "_open_sessions", lambda repo, port: world.sessions.get(repo.slug, 0))
+            manager_app, "open_sessions", lambda repo, port: world.sessions.get(repo.slug, 0))
         yield world
 
 
@@ -145,14 +145,24 @@ def summary(talk):
     return talk.shown.split("What works:")[-1] if "What works:" in talk.shown else talk.shown
 
 
+def stops(w, talk, **settings):
+    s = setup_with(talk, manager_log="the-log-command", **settings)
+    s.api = ManagerApi(w.port)
+    with pytest.raises(Stop) as why:
+        finish.run(s)
+    return s, str(why.value)
+
+
 # -- the manager -----------------------------------------------------------------
 
 
-def test_nothing_restarts_without_a_need(tmp_path, w):
+@pytest.mark.parametrize("marked", [False, True])
+def test_the_manager_restarts_only_when_needed_or_marked(tmp_path, w, marked):
+    """The step that brings it up marks one that an upgrade did not start anew."""
     w.add(row("my-app"))
     talk = Talk(tmp_path)
-    go(w, talk, restart_manager=True)  # an upgrade that had just started the new one
-    assert w.changes == [] and "[y/N]" not in talk.shown
+    go(w, talk, restart_manager=marked)
+    assert w.changes == [("restart", None)] * marked and "[y/N]" not in talk.shown
 
 
 @pytest.mark.parametrize("before", [{"restart_needed": True}, {"network_host": "0.0.0.0"}, "1.0"])
@@ -299,7 +309,7 @@ def test_unless_it_has_open_terminals_now(tmp_path, w, sessions, said):
 
 
 def test_a_terminal_opened_at_the_last_moment_is_not_ended(tmp_path, w, monkeypatch):
-    monkeypatch.setattr(manager_app, "_open_sessions", lambda repo, port: 0)
+    monkeypatch.setattr(manager_app, "open_sessions", lambda repo, port: 0)
     w.add(row("my-app", restart_needed=True))
     w.sessions["my-app"] = 1
     talk = Talk(tmp_path, "")
@@ -321,8 +331,99 @@ def test_those_that_ran_before_are_asked_about_once(tmp_path, w):
     assert "three: it may have open terminals" in asked
     assert "fine" not in asked and "off" not in asked
     assert w.changes == [
-        (f"repos/{slug}/restart", {"confirm": True}) for slug in ("one", "two", "three")]
+        ("repos/one/restart", {"confirm": True}), ("repos/two/restart", {"confirm": False}),
+        ("repos/three/restart", {"confirm": True})]
     assert s.skipped == []
+
+
+@pytest.mark.parametrize("told,later,again", [
+    (0, 1, True), (1, 2, True), (1, None, True), (2, 1, False), (None, 5, False)])
+def test_terminals_opened_while_it_asked_are_asked_about(
+        tmp_path, w, monkeypatch, told, later, again):
+    """More than the person was told of do not end without another yes."""
+    w.add(row("my-app", outdated=True))
+    w.sessions["my-app"] = told
+    talk = Talk(tmp_path, "y", "")
+    yes = talk.person.yes
+
+    def asked(question):
+        answer = yes(question)
+        w.sessions["my-app"] = later
+        return answer
+
+    monkeypatch.setattr(talk.person, "yes", asked)
+    s = go(w, talk)
+    assert talk.shown.count(ASK) == 1 + again
+    assert w.changes == [] if again else w.changes == [("repos/my-app/restart", {"confirm": True})]
+    assert len(s.skipped) == again
+
+
+def test_one_opened_during_the_restart_before_it(tmp_path, w):
+    w.add(row("one", outdated=True), row("two", outdated=True))
+    first = w.answers["POST /api/repos/one/restart"]
+    w.answers["POST /api/repos/one/restart"] = (
+        lambda body: (w.sessions.update(two=1), first(body))[1])
+    talk = Talk(tmp_path, "y", "y")
+    s = go(w, talk)
+    assert "two: no open terminals" in talk.shown and "two: 1 open terminal" in talk.shown
+    assert w.changes == [("repos/one/restart", {"confirm": False}),
+                         ("repos/two/restart", {"confirm": True})]
+    assert s.skipped == []
+
+
+def test_after_an_upgrade_every_project_from_before_has_to_restart(tmp_path, w):
+    """Also with the same version number: a release in the place of a folder."""
+    w.add(row("my-app"), row("mine", "running_elsewhere"))
+    talk = Talk(tmp_path, "")
+    s = go(w, talk, upgraded=True)
+    assert "my-app: no open terminals" in talk.shown and w.changes == []
+    hows = dict(s.skipped)
+    assert hows["Restarting my-app"].endswith("click Restart")
+    assert any("mine" in what for what in hows)
+
+
+def test_in_an_eyeball_terminal_the_page_does_what_the_next_run_would_not_see(tmp_path, w):
+    w.add(row("my-app"))
+    talk = Talk(tmp_path)
+    s = go(w, talk, upgraded=True, in_eyeball_terminal=True)
+    assert dict(s.skipped)["Restarting my-app"].endswith("click Restart")
+    assert OUTSIDE not in talk.shown
+
+
+@pytest.mark.parametrize("restarted", [True, False])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_lost_answer_to_a_restart_is_looked_up(tmp_path, w, monkeypatch, restarted, known):
+    """`known`: whether the list tells that it had to restart."""
+    w.add(row("my-app", outdated=known))
+    process = SimpleNamespace(slug="my-app", pid=1, signature="a")
+    monkeypatch.setattr(hostservers, "live", lambda: [process])
+    done = w.answers["POST /api/repos/my-app/restart"]
+
+    def lost(body):
+        if restarted:
+            done(body)
+            process.signature = "b"
+        raise ConnectionAbortedError
+
+    monkeypatch.setattr(w._server, "handle_error", lambda *_: None)
+    w.answers["POST /api/repos/my-app/restart"] = lost
+    talk = Talk(tmp_path, "y")
+    s = go(w, talk, restart_repos={"my-app"})
+    assert ("was not restarted" in talk.shown) is not restarted
+    assert [what for what, _ in s.skipped] == ([] if restarted else ["Restarting my-app"])
+
+
+def test_one_that_a_lost_restart_left_down_is_not_called_as_before(tmp_path, w, monkeypatch):
+    w.add(row("my-app", outdated=True))
+    monkeypatch.setattr(w._server, "handle_error", lambda *_: None)
+
+    def lost(body):
+        w.rows[0]["state"] = "failed"
+        raise ConnectionAbortedError
+
+    w.answers["POST /api/repos/my-app/restart"] = lost
+    s = go(w, Talk(tmp_path, "y"))
+    assert [what for what, _ in s.skipped] == ["Starting my-app again after its restart"]
 
 
 def test_enter_leaves_them_and_names_the_button_on_the_page(tmp_path, w):
@@ -342,7 +443,7 @@ def test_enter_leaves_them_and_names_the_button_on_the_page(tmp_path, w):
 def test_what_was_marked_restarts_though_the_page_does_not_know(tmp_path, w):
     w.add(row("my-app"))
     go(w, Talk(tmp_path, "y"), restart_repos={"my-app"})
-    assert w.changes == [("repos/my-app/restart", {"confirm": True})]
+    assert w.changes == [("repos/my-app/restart", {"confirm": False})]
 
 
 def test_the_old_version_is_known_only_after_the_manager_restarted(tmp_path, w):
@@ -403,7 +504,7 @@ def test_one_still_starting_is_waited_for(tmp_path, w):
 
     w.answers["GET /api/repos"] = look
     s = go(w, Talk(tmp_path, "y"), restart_repos={"my-app"})
-    assert w.changes == [("repos/my-app/restart", {"confirm": True})] and s.skipped == []
+    assert w.changes == [("repos/my-app/restart", {"confirm": False})] and s.skipped == []
 
 
 def test_one_started_elsewhere_is_left_to_the_person(tmp_path, w):
@@ -440,7 +541,8 @@ def test_without_a_password_it_is_not_called_working(tmp_path, w):
     w.opened().add(row("my-app", remote=True))
     w.settings["terminal_password"] = False
     talk = Talk(tmp_path)
-    assert OPEN not in go(w, talk).works and SCAN not in talk.shown
+    s = go(w, talk, works=[OPEN])
+    assert OPEN not in s.works and SCAN not in talk.shown
 
 
 def test_tailscale_connected_meanwhile_is_not_left_out(tmp_path, w):
@@ -467,6 +569,20 @@ def test_voice_does_not_work_before_the_projects_have_restarted(tmp_path, w, mon
     w.settings.update(terminal=True, voice=True)
     w.add(row("my-app", restart_needed=True))
     assert voice.WORKS not in go(w, Talk(tmp_path, "")).works
+
+
+@pytest.mark.parametrize("others", [[], [row("other")]])
+def test_voice_is_not_promised_for_a_project_of_somebody_elses(tmp_path, w, monkeypatch, others):
+    """Its server may have been started before voice was on, or without it."""
+    monkeypatch.setattr(voice, "as_projects_see_it", lambda: ("ready", None))
+    w.settings.update(terminal=True, voice=True)
+    w.add(row("my-app", "running_elsewhere"), *others)
+    talk = Talk(tmp_path)
+    s = go(w, talk, works=[voice.WORKS])
+    assert voice.WORKS not in s.works
+    assert [line for line in s.works if line.startswith(voice.WORKS)] == (
+        [f"{voice.WORKS}, except my-app"] if others else [])
+    assert any("Voice in my-app" in what and "where" in how for what, how in s.skipped)
 
 
 def test_the_microphone_of_a_phones_browser_needs_https(tmp_path, w, monkeypatch):
@@ -564,6 +680,40 @@ def test_one_that_is_refused_is_denied_and_the_wait_goes_on(tmp_path, w, no_scre
     go(w, talk)
     assert [what for what, _ in w.changes] == ["devices/id-8/deny", "devices/id-4/allow"]
     assert first["state"] == "denied" and talk.shown.count("Let it in?") == 2
+    after = talk.shown.split("Let it in?")[1]
+    _tells_the_two_ways_on(w, after)
+
+
+def _tells_the_two_ways_on(w, text):
+    assert "private window or another browser" in text
+    assert f"ssh -L {w.port}:127.0.0.1:{w.port} " in text
+    assert "Devices" in text and "Forget" in text
+
+
+def test_a_later_run_with_only_refused_devices_says_it_too(
+        tmp_path, w, no_screen, monkeypatch):
+    w.opened()
+    w.devices.append(device("Mine", "denied"))
+
+    def pressed(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(finish.time, "sleep", pressed)
+    talk = Talk(tmp_path)
+    go(w, talk)
+    _tells_the_two_ways_on(w, talk.shown.split("tok-secret-123")[1])
+    assert talk.shown.count("private window") == 1
+
+
+def test_the_wait_ends_when_nothing_answers_for_a_while(tmp_path, w, no_screen, monkeypatch):
+    """A manager that takes a request and never answers it, too."""
+    monkeypatch.setattr(finish, "_SILENT_SECONDS", 0.4)
+    monkeypatch.setattr(finish, "_LOOK_SECONDS", 0.2)
+    w.opened()
+    w.answers["GET /api/devices"] = lambda _: (time.sleep(1), (200, {"devices": []}))[1]
+    start = time.monotonic()
+    _, why = stops(w, Talk(tmp_path))
+    assert "the-log-command" in why and time.monotonic() - start < 3
 
 
 @pytest.mark.parametrize("where", ["waiting", "question"])
@@ -618,8 +768,9 @@ def test_a_manager_that_ends_meanwhile_ends_the_wait(tmp_path, w, no_screen):
     w.opened()
     w.answers["GET /api/devices"] = (500, {"detail": "broken"})
     talk = Talk(tmp_path)
-    go(w, talk)
+    s, _ = stops(w, talk, works=[OPEN])
     assert "broken" in talk.shown and "To remove Eyeball" in talk.shown
+    assert OPEN in s.works  # that was looked at just before
 
 
 # -- the phone -------------------------------------------------------------------
@@ -644,7 +795,7 @@ def test_a_project_that_did_not_restart_cannot_be_scanned_yet(tmp_path, w):
 
 def test_an_upgrade_does_not_explain_the_phone_again(tmp_path, w):
     w.opened().add(row("my-app", remote=True))
-    talk = Talk(tmp_path)
+    talk = Talk(tmp_path, "y")
     s = go(w, talk, upgraded=True)
     assert SCAN not in talk.shown and OPEN in s.works
 
@@ -670,8 +821,40 @@ def test_the_summary(tmp_path, w):
     assert "To remove Eyeball, run: eyeball uninstall" in end
 
 
-def test_it_comes_also_when_the_manager_stops_answering(tmp_path, w):
-    w.answers["GET /api/repos"] = (500, {"detail": "broken"})
+MANAGER = "The repo manager answers on http://127.0.0.1:"
+LINES = ["Claude Code is installed", "Eyeball starts with the computer, before anybody logs in",
+         "Eyeball is running for my-app", OPEN, voice.WORKS]
+
+
+@pytest.mark.parametrize("upgraded", [True, False])
+@pytest.mark.parametrize("what", ["GET /api/repos", "GET /api/settings"])
+def test_an_error_leaves_only_what_is_still_known(tmp_path, w, what, upgraded):
+    w.answers[what] = (500, {"detail": "broken"})
     talk = Talk(tmp_path)
-    go(w, talk, works=["Claude Code is installed"])
+    s, why = stops(w, talk, upgraded=upgraded, previous="the way back",
+                   works=[*LINES, f"{MANAGER}{w.port}"])
     assert "broken" in talk.shown and "To remove Eyeball" in talk.shown
+    assert s.works == LINES[:2]
+    assert "the-log-command" in why
+    assert ("the way back" in talk.shown) is upgraded and "the way back" not in talk.logged
+
+
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_a_manager_that_is_gone_is_a_failed_restart(tmp_path, w, upgraded):
+    w.answers["GET /api/settings"] = lambda _: _gone()
+    w._server.handle_error = lambda *_: None
+    talk = Talk(tmp_path)
+    _, why = stops(w, talk, upgraded=upgraded, previous="the way back", works=LINES)
+    assert "does not answer" in why and "the-log-command" in why
+    assert "What works:" not in talk.shown
+    assert ("the way back" in talk.shown) is upgraded
+
+
+def _gone():
+    raise ConnectionAbortedError
+
+
+def test_the_managers_line_keeps_its_place(tmp_path, w):
+    line = f"{MANAGER}{w.port}"
+    s = go(w, Talk(tmp_path), works=[LINES[0], line, LINES[1]])
+    assert s.works == [LINES[0], line, LINES[1]]

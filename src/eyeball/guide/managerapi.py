@@ -37,8 +37,9 @@ class ManagerApi:
         """Its address on this computer."""
         return f"http://127.0.0.1:{self.port}"
 
-    def call(self, method: str, path: str, body: dict | None = None) -> dict:
-        return self._call(method, path, body, _CHANGE_SECONDS)
+    def call(self, method: str, path: str, body: dict | None = None,
+             timeout: float | None = None) -> dict:
+        return self._call(method, path, body, timeout or _CHANGE_SECONDS)
 
     def wait_for(self, done: Callable[[dict], bool], seconds: float) -> dict | None:
         """Polls the list of repos until `done` says yes to it, and gives that
