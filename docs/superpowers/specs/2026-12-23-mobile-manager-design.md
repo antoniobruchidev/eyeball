@@ -1,6 +1,6 @@
 # The phone app and the repo manager: design
 
-Date: 2026-12-23. Status: draft, waiting for the owner's approval.
+Date: 2026-12-23. Status: approved by the owner on 2026-12-23.
 
 ## Intent
 
