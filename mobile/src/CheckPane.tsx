@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -13,7 +13,9 @@ import {
 } from 'react-native';
 import { Markdown } from './Markdown';
 import { describeError, isApiError, setVerdict } from '@/api';
+import { useDraft, writeDraft } from '@/drafts';
 import { useQueue } from '@/QueueContext';
+import type { OpenRepo } from '@/RepoScreen';
 import { openLink } from '@/openLink';
 import { useCanSeeFiles } from './useCanSeeFiles';
 import { TaskFiles } from './TaskFiles';
@@ -22,6 +24,7 @@ import { useColors } from '@/theme';
 import type { Verdict } from '@/types';
 
 interface Props {
+  repo: OpenRepo;
   id: number;
   /** Leave this task: back on a phone, the next task on a tablet. */
   onDone: () => void;
@@ -29,15 +32,21 @@ interface Props {
   leaveLabel: string;
 }
 
-export function CheckPane({ id, onDone, leaveLabel }: Props) {
+export function CheckPane({ repo, id, onDone, leaveLabel }: Props) {
   const colors = useColors();
-  const { conn, list, appUrl, refresh, markRejected } = useQueue();
+  const { conn, list: selectedList, appUrl, refresh, markRejected } = useQueue();
+  // Under another page the queue may be of another repo.
+  const list = conn === repo.conn ? selectedList : null;
   const filesOk = useCanSeeFiles();
   const task = list ? findTask(list, id) : undefined;
-  const [note, setNote] = useState('');
+  const field = `check ${id}`;
+  const [note, setNote] = useDraft(repo.key, field, '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sending = useRef(false);
+  // Given elsewhere: the note was for that round.
+  const over = list !== null && !task;
+  useEffect(() => { if (over) writeDraft(repo.key, field, '', ''); }, [over, repo.key, field]);
   const buttons = verdictButtons({ note, busy });
 
   async function submit(verdict: Verdict) {
@@ -47,6 +56,7 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
     setError(null);
     try {
       await setVerdict(conn, task.id, verdict, notePayload(note));
+      writeDraft(repo.key, field, '', '');
       onDone();
       refresh();
     } catch (e) {
@@ -107,7 +117,7 @@ export function CheckPane({ id, onDone, leaveLabel }: Props) {
           );
         })()}
         {task.kind === 'probe' && (
-          <Text style={[styles.meta, { color: colors.fail }]}>Probe — run it on a computer, then record the verdict here.</Text>
+          <Text style={[styles.meta, { color: colors.error }]}>Probe — run it on a computer, then record the verdict here.</Text>
         )}
         <Markdown text={task.what_to_check} />
         {/* The route is the owner's: no other role asks for it, or sees a trace of it. */}

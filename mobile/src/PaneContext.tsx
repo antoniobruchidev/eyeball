@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useWindowDimensions } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { isWide } from './layout';
+import { leaveThen } from './unsent';
 
 export type TabName = 'index' | 'repos';
 
@@ -52,8 +53,11 @@ export function useOpenFromList(): (route: string) => void {
   const router = useRouter();
   const { wide } = usePane();
   return useCallback((route: string) => {
-    if (wide && router.canDismiss()) router.dismissAll();
-    router.navigate(route as never);
+    if (!wide || !router.canDismiss()) { router.navigate(route as never); return; }
+    leaveThen(() => {
+      router.dismissAll();
+      router.navigate(route as never);
+    });
   }, [router, wide]);
 }
 

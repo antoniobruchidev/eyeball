@@ -1,0 +1,108 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { getConfig, listTerminalSessions, terminalFlagsOf } from './api';
+import { askPerson } from './askPerson';
+import type { ComputerView, RepoRow } from './computers';
+import { restartRepo, startRepo, stopRepo } from './managerApi';
+import { endsText, failureText, leftText, runPower, type PowerAction } from './repoPower';
+import { runGated } from './services';
+import { useServers } from './ServersContext';
+import { useTerminalLock } from './TerminalLockContext';
+import type { Connection } from './types';
+
+/** The last action on a repo: under way, or failed. */
+export interface Power { action: PowerAction; busy: boolean; error: string | null }
+
+/** The place where the button was pressed. */
+export interface Here {
+  /** Whether the person still looks at it: only then may something be asked. */
+  inFront(): boolean;
+  unlock(conn: Connection): Promise<boolean>;
+}
+
+interface RepoPowerState {
+  of(computer: string, slug: string): Power | null;
+  run(computer: ComputerView, row: RepoRow, action: PowerAction, here: Here): Promise<void>;
+  dismiss(computer: string, slug: string): void;
+}
+
+const Context = createContext<RepoPowerState | null>(null);
+const idOf = (computer: string, slug: string) => `${computer} ${slug}`;
+
+/** How many terminals are open in a repo; null when it can't tell. */
+async function openTerminals(conn: Connection): Promise<number | null> {
+  try {
+    return (await listTerminalSessions(conn)).filter((s) => !s.exited).length;
+  } catch {
+    // One whose terminal is off lists none.
+    return getConfig(conn).then((c) => (terminalFlagsOf(c).terminal ? null : 0), () => null);
+  }
+}
+
+/** Starting, stopping and restarting, kept apart from the pages: a repo that restarts takes its page away meanwhile. */
+export function RepoPowerProvider({ children }: { children: ReactNode }) {
+  const { servers, computers, refresh } = useServers();
+  const { state: lock } = useTerminalLock();
+  const [all, setAll] = useState<Record<string, Power>>({});
+  // For what runs meanwhile, which must see it as it is now.
+  const latest = useRef(all);
+  const put = useCallback((id: string, power: Power | null) => {
+    const { [id]: _, ...rest } = latest.current;
+    latest.current = power ? { ...rest, [id]: power } : rest;
+    setAll(latest.current);
+  }, []);
+
+  // A repo that left the phone, and may come back as another.
+  useEffect(() => {
+    const listed = new Set(computers.flatMap((c) => c.repos.map((r) => idOf(c.id, r.slug))));
+    for (const id of Object.keys(latest.current)) if (!listed.has(id)) put(id, null);
+  }, [computers, put]);
+
+  const run = useCallback(async (computer: ComputerView, row: RepoRow, action: PowerAction, here: Here) => {
+    const id = idOf(computer.id, row.slug);
+    if (latest.current[id]?.busy) return;
+    const { conn } = computer;
+    const repo = servers.find((s) => s.computer === computer.id && s.slug === row.slug);
+    const mine: Power = { action, busy: true, error: null };
+    put(id, mine);
+    const still = () => latest.current[id] === mine;
+    const end = (error: string | null) => { if (still()) put(id, error === null ? null : { action, busy: false, error }); };
+    let left = false;
+    const gated = <T,>(call: (unlock?: string) => Promise<T>) => runGated(call, {
+      token: () => lock.tokenFor(conn),
+      forget: () => lock.forget(conn),
+      ask: async () => {
+        const open = here.inFront() && await here.unlock(conn);
+        if (!open) left = !here.inFront();
+        return open && still();
+      },
+    });
+    try {
+      await runPower(action, {
+        count: async () => (repo ? openTerminals(repo.conn) : null),
+        ask: async (sessions) => here.inFront() && still()
+          && await askPerson(endsText(action === 'stop' ? 'stop' : 'restart', row.name, sessions)) && still(),
+        start: () => gated((u) => startRepo(conn, row.slug, u)),
+        stop: (confirm) => gated((u) => stopRepo(conn, row.slug, confirm, u)),
+        restart: (confirm) => gated((u) => restartRepo(conn, row.slug, confirm, u)),
+      });
+      // What is shown is what the computer lists, never a guess.
+      await refresh();
+      end(left ? leftText(action) : null);
+    } catch (e) {
+      end(failureText(e));
+    }
+  }, [servers, refresh, lock, put]);
+
+  const value = useMemo<RepoPowerState>(() => ({
+    of: (computer, slug) => all[idOf(computer, slug)] ?? null,
+    run,
+    dismiss: (computer, slug) => { if (!latest.current[idOf(computer, slug)]?.busy) put(idOf(computer, slug), null); },
+  }), [all, run, put]);
+  return <Context.Provider value={value}>{children}</Context.Provider>;
+}
+
+export function useRepoPower(): RepoPowerState {
+  const state = useContext(Context);
+  if (!state) throw new Error('useRepoPower must be used inside RepoPowerProvider');
+  return state;
+}

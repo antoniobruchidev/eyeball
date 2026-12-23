@@ -3,8 +3,9 @@ import { useCallback, useRef, type ComponentType } from 'react';
 import { ScrollView, StyleSheet, Text } from 'react-native';
 import type { ComputerView, RepoRow } from './computers';
 import { Button } from './parts';
+import { useQueue } from './QueueContext';
 import { RepoOff } from './RepoState';
-import { nameOf, type RepoStatus } from './repoStatus';
+import { nameOf, stateLine, type RepoStatus } from './repoStatus';
 import { useRepoStatus } from './RepoStatusContext';
 import { gate, keyFromParam, repoHref, type RepoPage } from './serverRoutes';
 import { serverKey, type Server } from './servers';
@@ -43,19 +44,21 @@ export function repoScreen(page: RepoPage | null, Page: ComponentType<{ repo: Op
   return function RepoScreen() {
     const colors = useColors();
     const key = keyFromParam(useLocalSearchParams<{ key: string }>().key);
-    const { ready, servers, computers, selected, roles, select, refresh } = useServers();
+    const { ready, servers, computers, selected, roles, noRole, select, refresh } = useServers();
+    const { refresh: refreshSelected } = useQueue();
     const { statuses } = useRepoStatus();
     const server = servers.find((s) => serverKey(s) === key);
     const status = statuses.find((s) => s.key === key);
     const role = key === null ? undefined : roles[key];
-    const at = gate(page, { known: !!server && !!status, off: server?.off === true, role, ofComputer: !!server?.computer, status: status?.status });
+    const at = gate(page, { known: !!server && !!status, off: server?.off === true, role, noRole: key !== null && noRole[key] === true, ofComputer: !!server?.computer, status: status?.status });
 
     // The checks come from the one queue, which is of the selected repo.
     const usesQueue = page === 'checks' || page === 'check';
     const selectedKey = selected ? serverKey(selected) : null;
     const mine = selectedKey === key;
-    const caughtUp = useRef(!usesQueue);
-    if (mine) caughtUp.current = true;
+    // The repo it had caught up with: this screen may be given another one.
+    const caughtUp = useRef<string | null>(null);
+    if (mine || !usesQueue) caughtUp.current = key;
     useFocusEffect(useCallback(() => {
       if (usesQueue && key && server && !mine) select(key);
     }, [usesQueue, key, server, mine, select]));
@@ -75,21 +78,23 @@ export function repoScreen(page: RepoPage | null, Page: ComponentType<{ repo: Op
     const header = <Stack.Screen options={{ title: page === null || at === 'off' ? repo.name : `${TITLES[page]}, ${repo.name}` }} />;
     if (at === 'off') return <>{header}<RepoOff repo={repo} /></>;
     if (at === 'connecting') {
+      const trouble = status.status !== undefined && status.status !== 'ok';
       return (
         <>
           {header}
           <ScrollView contentContainerStyle={styles.wait}>
-            <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.muted }]}>Connecting…</Text>
-            <Button title="Try again" onPress={() => void refresh()} />
+            <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.muted }]}>{trouble ? stateLine(status) : 'Connecting…'}</Text>
+            <Button title="Try again" onPress={() => { void refresh(); void refreshSelected(); }} />
+            {status.status === 'rejected' && <Button title={`Open ${repo.name}`} onPress={() => router.push(repoHref(repo.key) as never)} />}
           </ScrollView>
         </>
       );
     }
-    return <>{header}{caughtUp.current && <Page repo={repo} />}</>;
+    return <>{header}{caughtUp.current === key && <Page key={key} repo={repo} />}</>;
   };
 }
 
 const styles = StyleSheet.create({
   wait: { padding: 32, gap: 20, alignItems: 'center' },
-  text: { fontSize: 16 },
+  text: { fontSize: 16, textAlign: 'center' },
 });

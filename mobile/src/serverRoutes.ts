@@ -16,25 +16,22 @@ export function mayOpen(role: Role | undefined, page: RepoPage): boolean {
   return pagesFor(role).includes(page);
 }
 
-/** Whether the role in a repo is still on its way, so that a page it may not have yet should wait. Not for a single
- * repo, which may be too old to ever say, nor for one that does not answer. */
-export function unreadYet(role: Role | undefined, ofComputer: boolean, status: ServerStatus | undefined): boolean {
-  return role === undefined && ofComputer && (status === undefined || status === 'ok');
-}
-
 /** What an address in a repo shows. `gone`: the phone no longer has the repo. `off`: it is not to be contacted now.
  * `refused`: the page is not for this role. */
 export type Gate = 'show' | 'connecting' | 'off' | 'gone' | 'refused';
 
-/** `page` null is the page of the repo itself, which waits too: a moment later it would show other rows. */
+/** Only a role that is known is refused: until then the page waits, or a tapped buzz would be lost on a cold start.
+ * `noRole`: its config was read and names none, so it stays with what a tester sees. `page` null is the page of the
+ * repo itself, which waits only where a role is sure to come: it has the way to remove the repo. */
 export function gate(page: RepoPage | null, at: {
-  known: boolean; off: boolean; role: Role | undefined; ofComputer: boolean; status: ServerStatus | undefined;
+  known: boolean; off: boolean; role: Role | undefined; noRole: boolean; ofComputer: boolean; status: ServerStatus | undefined;
 }): Gate {
   if (!at.known) return 'gone';
   if (at.off) return 'off';
-  const may = page !== null && mayOpen(at.role, page);
-  if (!may && unreadYet(at.role, at.ofComputer, at.status)) return 'connecting';
-  return may || page === null ? 'show' : 'refused';
+  const waits = at.role === undefined && !at.noRole;
+  if (page === null) return waits && at.ofComputer && (at.status === undefined || at.status === 'ok') ? 'connecting' : 'show';
+  if (mayOpen(at.role, page)) return 'show';
+  return waits ? 'connecting' : 'refused';
 }
 
 /** The page of a repo (`key` is its `serverKey`), or one of the pages below it. */

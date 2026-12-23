@@ -12,6 +12,7 @@ import {
 import { MAX_COMPUTERS, StateStore } from './computerStore';
 import { ComputerSync } from './computerSync';
 import { asking } from './devices';
+import { forgetDrafts } from './drafts';
 import * as managerApi from './managerApi';
 import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
@@ -32,6 +33,8 @@ interface ServersState {
   summaries: Record<string, ServerSummary>;
   /** Each identified server's token role, once its config has been read. */
   roles: Record<string, Role>;
+  /** Servers whose config was read and names no role: too old to say who they are, or another repo by now. */
+  noRole: Record<string, true>;
   /** The devices that need the owner, as each owner server with remote access lists them. */
   devices: Record<string, Device[]>;
   select(key: string): void;
@@ -91,6 +94,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const [roles, setRoles] = useState<Record<string, Role>>({});
   const rolesRef = useRef<Record<string, Role>>({});
   const [devices, setDevices] = useState<Record<string, Device[]>>({});
+  const [noRole, setNoRole] = useState<Record<string, true>>({});
   const devicePolling = useRef(new Set<string>());
   // Servers that answered the device list with a 404 (no remote access): not asked again this run.
   const noDevices = useRef(new Set<string>());
@@ -121,6 +125,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     if ((rolesRef.current[key] ?? null) === role) return;
     rolesRef.current = role === null ? without(rolesRef.current, key) : { ...rolesRef.current, [key]: role };
     setRoles(rolesRef.current);
+    if (role !== null) setNoRole((prev) => without(prev, key));
     if (role === 'owner') pollOwner.current(key);
   }, []);
 
@@ -134,6 +139,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     }
     setSummaries((prev) => without(prev, ...keys));
     setDevices((prev) => without(prev, ...keys));
+    setNoRole((prev) => without(prev, ...keys));
   }, [setRole]);
 
   const apply = useCallback((state: State, access: Record<string, Access>) => {
@@ -148,6 +154,9 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     setHeld(next);
     const { gone, off } = changedKeys(before, next.servers);
     forgetKeys(gone);
+    // What was typed stays for a repo that only moved to its computer.
+    const left = (s: Server) => !next.servers.some((x) => x.id === s.id && serverKey(x) === serverKey(s));
+    for (const s of before.filter(left)) forgetDrafts(serverKey(s));
     if (off.length > 0) setSummaries((prev) => without(prev, ...off));
   }, [forgetKeys]);
 
@@ -242,9 +251,11 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   const identify = useCallback((conn: Connection, config: unknown) => {
     const identity = identityOf(config);
     const entry = heldRef.current.servers.find((s) => s.conn === conn);
-    if (!identity || !entry) return;
+    if (!entry) return;
+    const none = () => setNoRole((prev) => ({ ...prev, [serverKey(entry)]: true }));
+    if (!identity) { none(); return; }
     // Another repo at that address by now: it speaks for itself only.
-    if (entry.id !== null && entry.id !== identity.id) return;
+    if (entry.id !== null && entry.id !== identity.id) { none(); return; }
     const role = roleOf(config);
     if (entry.computer) {
       // The computer buzzes for its repos.
@@ -476,8 +487,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ ready, servers, computers, selected, summaries, roles, devices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, dismiss, setRoom }),
-    [ready, servers, computers, selected, summaries, roles, devices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, dismiss, setRoom],
+    () => ({ ready, servers, computers, selected, summaries, roles, noRole, devices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, dismiss, setRoom }),
+    [ready, servers, computers, selected, summaries, roles, noRole, devices, select, add, addPending, addComputer, addWaitingComputer, removeComputer, remove, refresh, report, identify, dismiss, setRoom],
   );
 
   return <ServersContext.Provider value={value}>{children}</ServersContext.Provider>;

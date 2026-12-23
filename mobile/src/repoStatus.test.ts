@@ -66,7 +66,7 @@ describe('repoList', () => {
 
 describe('the state of a repo in words', () => {
   const r = (over: Partial<RepoStatus> = {}): RepoStatus => ({
-    key: 'a', name: 'a', computer: 'm1', role: 'owner', off: false, status: 'ok', seenAt: 0, pending: 0, first: null, items: [], room: 0, sessions: [], ...over,
+    key: 'a', name: 'a', computer: 'm1', computerId: 'm1', role: 'owner', off: false, status: 'ok', seenAt: 0, pending: 0, first: null, items: [], room: 0, sessions: [], ...over,
   });
   const item = (kind: 'reply' | 'permission') => ({ id: kind, kind, session_id: null, created_at: '', first_line: '', message: null, path: null, checkout: null, reason: null, is_dir: false });
   const claude = { id: 's', agent: 'claude', exited: false, foreground_agent: 'claude', at_prompt: false, label: null, handoff: null };

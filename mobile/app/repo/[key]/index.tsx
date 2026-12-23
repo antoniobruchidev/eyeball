@@ -1,8 +1,9 @@
 import { router } from 'expo-router';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { askPerson } from '@/askPerson';
 import { asking, askText, ofRepo } from '@/devices';
 import { Button, Heading, Row } from '@/parts';
-import { askPerson, PowerButtons } from '@/RepoState';
+import { PowerButtons } from '@/RepoState';
 import { removeRepoText } from '@/repoPower';
 import { claudeLine, messages, stateLine } from '@/repoStatus';
 import { repoScreen, type OpenRepo } from '@/RepoScreen';

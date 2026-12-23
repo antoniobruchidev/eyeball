@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { resetDeviceGate } from './api';
 import { scanPlan, serverOfBuzz, type RepoRow } from './computers';
+import { readDraft, writeDraft } from './drafts';
 import { openComputer } from './managerApi';
 import { serverKey } from './servers';
 import { ServersProvider, useServers } from './ServersContext';
@@ -389,4 +390,16 @@ it('a repo where no device asks says so, rather than nothing', async () => {
   await refresh();
   await refresh();
   expect(app.devices.aaaa).toEqual([]);
+});
+
+it('what was typed for a repo goes when the repo is removed, not when it moves to its computer', async () => {
+  mockEntries['eyeball.connections'] = JSON.stringify([single]);
+  await start();
+  writeDraft('aaaa', 'room', 'half a line', '');
+  await scan();
+  expect(app.servers[0].computer).toBe(M);
+  expect(readDraft('aaaa', 'room', '')).toBe('half a line');
+  await act(async () => { await app.removeComputer(M); });
+  expect(app.servers).toEqual([]);
+  expect(readDraft('aaaa', 'room', '')).toBe('');
 });

@@ -9,6 +9,7 @@ import { NotificationTaps } from '@/NotificationTaps';
 import { PaneProvider, usePane } from '@/PaneContext';
 import { quietForeground } from '@/push';
 import { QueueProvider } from '@/QueueContext';
+import { RepoPowerProvider } from '@/RepoPowerContext';
 import { RepoStatusProvider } from '@/RepoStatusContext';
 import { ServersProvider } from '@/ServersContext';
 import { Sidebar } from '@/Sidebar';
@@ -67,11 +68,13 @@ export default function RootLayout() {
       <RepoStatusProvider>
         <QueueProvider>
           <TerminalLockProvider>
-            <PaneProvider>
-              <StatusBar style="auto" />
-              <NotificationTaps />
-              <Panes />
-            </PaneProvider>
+            <RepoPowerProvider>
+              <PaneProvider>
+                <StatusBar style="auto" />
+                <NotificationTaps />
+                <Panes />
+              </PaneProvider>
+            </RepoPowerProvider>
           </TerminalLockProvider>
         </QueueProvider>
       </RepoStatusProvider>

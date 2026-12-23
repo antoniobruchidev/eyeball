@@ -6,6 +6,7 @@ import {
   clearRoom, deleteRoomMessage, describeError, getRoom, markRoomRead, roomAudioSource, sendRoomMessage, sendRoomVoice,
 } from '@/api';
 import { relativeTime } from '@/devices';
+import { readDraft, useDraft } from '@/drafts';
 import { startPolling } from '@/polling';
 import { COUNTER_FROM, canDelete, formatElapsed, linkify, MAX_CHARS, roomView, senderLabel, syncRoom } from '@/room';
 import { Icon } from '@/Icon';
@@ -29,8 +30,8 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [revealed, setRevealed] = useState<Set<number>>(new Set());
-  const [draft, setDraft] = useState('');
-  const [secret, setSecret] = useState(false);
+  const [draft, setDraft] = useDraft(key, 'room', '');
+  const [secret, setSecret] = useDraft(key, 'room secret', false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const cache = useRef<RoomMessage[]>([]);
@@ -74,7 +75,8 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
 
   const voice = useVoiceNote(async (clip, durationMs, asSecret) => {
     await sendRoomVoice(conn, clip, durationMs, asSecret);
-    if (alive.current) setSecret(false);
+    // The switch stays for a text that is still being written.
+    if (readDraft(key, 'room', '') === '') setSecret(false);
     void load();
   });
   const sourceOf = useCallback((id: number) => roomAudioSource(connRef.current, id), []);
@@ -87,8 +89,10 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
     setError(null);
     try {
       await sendRoomMessage(conn, body, secret);
-      setDraft('');
-      setSecret(false);
+      if (readDraft(key, 'room', '') === draft) {
+        setDraft('');
+        setSecret(false);
+      }
       void load();
     } catch (e) { fail(e); } finally {
       if (alive.current) setBusy(false);
@@ -170,7 +174,7 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
       {isOwnerView && (
         <View style={[styles.bar, { borderColor: colors.border }]}>
           <Pressable onPress={clear} accessibilityRole="button" hitSlop={8}>
-            <Text style={{ color: colors.fail, fontSize: 14 }}>Clear room</Text>
+            <Text style={{ color: colors.error, fontSize: 14 }}>Clear room</Text>
           </Pressable>
         </View>
       )}

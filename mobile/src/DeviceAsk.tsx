@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Linking, StyleSheet, Text } from 'react-native';
 import type { Device } from './api';
 import { answerAt, askText } from './devices';
@@ -8,6 +9,7 @@ import type { Connection } from './types';
 /** A device that needs the owner, with the way to where that is answered: not here, but in a browser. */
 export function DeviceAsk({ device, repo, manager }: { device: Device; repo: Connection; manager: Connection | null }) {
   const colors = useColors();
+  const [failed, setFailed] = useState(false);
   const { title, detail } = askText(device);
   const { url, where } = answerAt(device.kind, repo, manager);
   return (
@@ -17,7 +19,8 @@ export function DeviceAsk({ device, repo, manager }: { device: Device; repo: Con
       <Text style={[styles.text, { color: colors.text }]}>
         {`Answer on the computer, in ${where} under Devices. Or in this phone’s browser: it may ask you to sign in, and a browser used for the first time has to be let in on the computer itself.`}
       </Text>
-      <Button title="Open in the browser" onPress={() => { Linking.openURL(url).catch(() => {}); }} />
+      <Button title="Open in the browser" onPress={() => { setFailed(false); Linking.openURL(url).catch(() => setFailed(true)); }} />
+      {failed && <Text accessibilityLiveRegion="polite" style={[styles.text, { color: colors.error }]}>The browser could not be opened. Answer on the computer.</Text>}
     </Card>
   );
 }

@@ -6,7 +6,8 @@ const light = {
   text: '#111418',
   muted: '#5b6470',
   border: '#d9dde3',
-  pass: '#1f8a4c',
+  /** These two lie under white text; words on the page itself take `error`. */
+  pass: '#1d8247',
   fail: '#c0392b',
   /** Under way. */
   wait: '#9a5b00',
@@ -23,8 +24,8 @@ const dark: Colors = {
   text: '#e8ebee',
   muted: '#9aa3ad',
   border: '#2c333a',
-  pass: '#2ea164',
-  fail: '#e05545',
+  pass: '#23854f',
+  fail: '#cf4638',
   wait: '#e0a449',
   error: '#ff8a80',
   disabled: '#4a525a',
@@ -43,6 +44,8 @@ export const FILE_COLORS = {
   media: '#e06c9f',
   other: '#6b6b76',
 } as const;
+
+export const schemes = { light, dark };
 
 export function useColors(): Colors {
   return useColorScheme() === 'dark' ? dark : light;

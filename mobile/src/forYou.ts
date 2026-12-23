@@ -81,13 +81,13 @@ export interface Trouble { id: string; text: string; route: string }
 export function troubles(computers: Pick<ComputerView, 'id' | 'name' | 'status' | 'seenAt'>[], repos: RepoStatus[], now: number = Date.now()): Trouble[] {
   const silent = (at: number) => `does not answer${at > 0 ? `, last seen ${relativeTime(new Date(at).toISOString(), now)}` : ''}`;
   const say = { rejected: 'needs its code scanned again', waiting: 'has not let this phone in yet', denied: 'does not allow this phone' };
-  const quietNames = new Set(computers.filter((c) => c.status !== 'ok').map((c) => c.name));
+  const shut = new Set(computers.filter((c) => c.status !== 'ok').map((c) => c.id));
   return [
     ...computers.flatMap((c): Trouble[] => (c.status === undefined || c.status === 'ok' ? [] : [{
       id: c.id, text: `${c.name} ${c.status === 'offline' ? silent(c.seenAt) : say[c.status]}`, route: computerHref(c.id),
     }])),
     // Its computer says it for all of its repos.
-    ...repos.filter((r) => !r.off && r.status !== undefined && r.status !== 'ok' && !(r.computer !== null && quietNames.has(r.computer)))
+    ...repos.filter((r) => !r.off && r.status !== undefined && r.status !== 'ok' && !(r.computerId !== null && shut.has(r.computerId)))
       .map((r): Trouble => ({
         id: r.key,
         text: `${r.name} ${r.status === 'offline' ? silent(r.seenAt) : r.status === 'rejected' ? 'no longer takes this phone’s token' : say[r.status as 'waiting' | 'denied']}`,
@@ -96,11 +96,11 @@ export function troubles(computers: Pick<ComputerView, 'id' | 'name' | 'status' 
   ];
 }
 
-/** What an empty For you says. Null when `troubles` say it all: nobody knows whether something waits. */
-export function quiet(repos: RepoStatus[], computers: Pick<ComputerView, 'status'>[]): string | null {
+/** What an empty For you says. With nobody to answer, `troubles` below it say who is missing. */
+export function quiet(repos: RepoStatus[], computers: Pick<ComputerView, 'status'>[]): string {
   const known = [...repos.filter((r) => !r.off).map((r) => r.status), ...computers.map((c) => c.status)];
   if (known.includes('ok')) return 'Nothing waits for you.';
-  return known.includes(undefined) ? 'Connecting…' : null;
+  return known.includes(undefined) ? 'Connecting…' : 'Nothing else waits for you.';
 }
 
 /** The devices that need the owner. Every repo of a computer lists the same devices of the owner, who are told once. */

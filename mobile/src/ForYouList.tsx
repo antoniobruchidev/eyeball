@@ -48,7 +48,7 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
       ))}
       {part('To check', checks)}
       {part('New', fresh)}
-      {asks.length + checks.length + fresh.length === 0 && shown.quiet && (
+      {asks.length + checks.length + fresh.length === 0 && (
         <Text style={[styles.quiet, { color: colors.muted }]}>{shown.quiet}</Text>
       )}
       {part('Going on', working)}

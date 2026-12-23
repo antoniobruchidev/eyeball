@@ -25,9 +25,10 @@ interface QueueState {
 
 const NO_DECLARATION: Declaration = { tiers: [], roles: [], duties: {} };
 
+type Answers = Pick<QueueState, 'list' | 'error' | 'rejected' | 'access' | 'declaration' | 'appUrl'>;
+const NOTHING: Answers = { list: null, error: null, rejected: false, access: null, declaration: NO_DECLARATION, appUrl: '' };
+
 const POLL_MS = 5000;
-/** How long after a failed config read the next one: until it is read, nobody knows whose token this is. */
-const CONFIG_RETRY_MS = 10_000;
 
 const QueueContext = createContext<QueueState | null>(null);
 
@@ -37,49 +38,65 @@ export function QueueProvider({ children }: { children: ReactNode }) {
   const conn = selected?.conn ?? null;
   // A repo that does not run, or whose computer has not let this phone in, is not asked anything.
   const off = selected?.off === true;
-  const [list, setList] = useState<TaskList | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [rejected, setRejected] = useState(false);
-  const [access, setAccess] = useState<'pending' | 'denied' | null>(null);
-  const [declaration, setDeclaration] = useState<Declaration>(NO_DECLARATION);
-  const [appUrl, setAppUrl] = useState('');
+  // What one repo said must not show under the next, so it is kept with its connection.
+  const [held, setHeld] = useState<{ conn: Connection | null; answers: Answers }>({ conn: null, answers: NOTHING });
+  const answers = held.conn === conn ? held.answers : NOTHING;
   // Updated during render, so a reply landing after a tab switch already sees the new connection.
   const current = useRef<Connection | null>(conn);
   current.current = conn;
   const inFlight = useRef(false);
 
-  // Another server's tasks, error or rejection must not show under this one.
-  useEffect(() => {
-    setList(null);
-    setError(null);
-    setRejected(false);
-    setAccess(null);
-    inFlight.current = false;
+  // Its config says whose token this is, and is read once. A failed read waits until the repo answers for its checks.
+  const config = useRef<'unread' | 'asked' | 'read' | 'failed'>('unread');
+
+  const take = useCallback((change: Partial<Answers>) => {
+    setHeld((prev) => ({ conn, answers: { ...(prev.conn === conn ? prev.answers : NOTHING), ...change } }));
   }, [conn]);
+
+  // One that ran again may have another config.
+  useEffect(() => {
+    inFlight.current = false;
+    config.current = 'unread';
+  }, [conn, off]);
+
+  // The declaration (tiers, roles, duties) is read here too, so an edit to it on the server
+  // shows up after reconnecting or restarting the app, which is acceptable
+  // for a setting that rarely changes.
+  const readConfig = useCallback(() => {
+    if (!conn) return;
+    config.current = 'asked';
+    getConfig(conn).then((c) => {
+      if (current.current !== conn) return;
+      config.current = 'read';
+      identify(conn, c);
+      take({ declaration: declarationOf(c), appUrl: appUrlOf(c) });
+    }, () => { if (current.current === conn) config.current = 'failed'; });
+  }, [conn, identify, take]);
 
   const refresh = useCallback(async () => {
     if (!conn || off || inFlight.current) return;
     inFlight.current = true;
+    if (config.current === 'unread') readConfig();
     try {
       const next = await listTasks(conn);
       // A reply for a connection the user has since replaced is dropped.
       if (current.current !== conn) return;
-      setList(next);
-      setError(null);
-      setAccess(null);
+      take({ list: next, error: null, access: null });
       report(conn, pollSuccess(next));
+      if (config.current === 'failed') readConfig();
     } catch (e) {
       if (current.current !== conn) return;
-      if (isApiError(e, 'unauthorized')) setRejected(true);
+      if (isApiError(e, 'unauthorized')) take({ rejected: true });
       else if (isApiError(e, 'pending') || isApiError(e, 'denied')) {
-        setAccess(e.kind as 'pending' | 'denied');
-        setError(null);
-      } else setError(describeError(e));
+        // A phone the owner has not let in is told nothing: all is read again once it is.
+        config.current = 'failed';
+        take({ access: e.kind as 'pending' | 'denied', error: null, declaration: NO_DECLARATION, appUrl: '' });
+      } else take({ error: describeError(e) });
       report(conn, pollFailure(e));
     } finally {
       if (current.current === conn) inFlight.current = false;
     }
-  }, [conn, off, report]);
+  }, [conn, off, report, take, readConfig]);
 
   // Polls on every screen, not just the queue: an open check has to notice
   // when a verdict given elsewhere takes it out of the queue.
@@ -88,38 +105,12 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     return startPolling(refresh, POLL_MS, AppState);
   }, [conn, off, refresh]);
 
-  // Once per connection, or until it is read: the token's role does not change while it is held.
-  // The declaration (tiers, roles, duties) is read here too, so an edit to it on the server
-  // shows up after reconnecting or restarting the app, which is acceptable
-  // for a setting that rarely changes.
-  useEffect(() => {
-    setDeclaration(NO_DECLARATION);
-    setAppUrl('');
-    // A phone the owner has not let in is told nothing: read again once it is.
-    if (!conn || off || access) return;
-    let live = true;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const read = () => {
-      getConfig(conn).then((c) => {
-        if (!live || current.current !== conn) return;
-        identify(conn, c);
-        setDeclaration(declarationOf(c));
-        setAppUrl(appUrlOf(c));
-      }, () => { if (live) retry = setTimeout(read, CONFIG_RETRY_MS); });
-    };
-    read();
-    return () => { live = false; clearTimeout(retry); };
-  }, [conn, off, identify, access]);
-
   const markRejected = useCallback(() => {
-    setRejected(true);
+    take({ rejected: true });
     if (conn) report(conn, { ok: false, kind: 'unauthorized' });
-  }, [conn, report]);
+  }, [conn, report, take]);
 
-  const value = useMemo(
-    () => ({ ready, conn, list, error, rejected, access, declaration, appUrl, refresh, markRejected }),
-    [ready, conn, list, error, rejected, access, declaration, appUrl, refresh, markRejected],
-  );
+  const value = useMemo(() => ({ ready, conn, ...answers, refresh, markRejected }), [ready, conn, answers, refresh, markRejected]);
 
   return <QueueContext.Provider value={value}>{children}</QueueContext.Provider>;
 }

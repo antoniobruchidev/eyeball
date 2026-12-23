@@ -15,7 +15,9 @@ import { useColors } from '@/theme';
 /** The checks awaiting review, and beside them the open one where there is width. */
 function ChecksScreen({ repo }: { repo: OpenRepo }) {
   const colors = useColors();
-  const { list, error, rejected, access, declaration, refresh } = useQueue();
+  const { conn, list: selectedList, error, rejected, access, declaration, refresh } = useQueue();
+  // Under another page the queue may be of another repo.
+  const list = conn === repo.conn ? selectedList : null;
   // Per-server prefs wait for the id: a migrated entry has none until its first config read.
   const serverId = repo.server.id;
   const [pulling, setPulling] = useState(false);
@@ -162,10 +164,10 @@ function ChecksScreen({ repo }: { repo: OpenRepo }) {
               <Text style={[styles.path, { color: colors.muted }]} numberOfLines={1}>{item.path}</Text>
             )}
             {item.kind === 'probe' ? (
-              <Text style={[styles.roleTag, { color: colors.fail, borderColor: colors.fail }]}>probe</Text>
+              <Text style={[styles.roleTag, { color: colors.error, borderColor: colors.error }]}>probe</Text>
             ) : null}
             {item.priority !== 'normal' && (
-              <Text style={[styles.priority, { color: item.priority === 'high' ? colors.fail : colors.muted }]}>
+              <Text style={[styles.priority, { color: item.priority === 'high' ? colors.error : colors.muted }]}>
                 {item.priority}
               </Text>
             )}
@@ -185,9 +187,10 @@ function ChecksScreen({ repo }: { repo: OpenRepo }) {
         ) : (
           <CheckPane
             key={shown}
+            repo={repo}
             id={shown}
             leaveLabel="Next check"
-            onDone={() => setSelected(nextAfter(tasks, shown) ?? 'none')}
+            onDone={() => setSelected((now) => (now === null || now === shown ? nextAfter(tasks, shown) ?? 'none' : now))}
           />
         )}
       </View>

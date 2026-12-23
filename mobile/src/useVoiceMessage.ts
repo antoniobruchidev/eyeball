@@ -6,6 +6,7 @@ import { AppState } from 'react-native';
 import { isApiError, VoiceUploadError } from './api';
 import { setRecording } from './micState';
 import { startRecording } from './startRecording';
+import { useUnsent } from './unsent';
 import { initialVoice, voiceReducer, type VoiceTarget } from './voiceState';
 
 const DONE_SHOWN_MS = 4000;
@@ -15,7 +16,7 @@ const ERROR_SHOWN_MS = 8000;
 const leaveRecordingMode = () => { setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {}); };
 
 /** Record a message for a Claude session, listen back, then Send or Discard it. Nothing is uploaded
- * before Send; backgrounding the app while recording, or leaving the screen, throws the take away. */
+ * before Send; backgrounding the app while recording, or leaving the screen (which asks first), throws the take away. */
 export function useVoiceMessage(
   send: (target: VoiceTarget, clip: Blob) => Promise<{ text: string; injected: boolean }>,
   /** The terminal is locked: the take is kept for review; unlock, then call `send` again. */
@@ -31,6 +32,8 @@ export function useVoiceMessage(
   sendRef.current = send;
   const lockedRef = useRef(onLocked);
   lockedRef.current = onLocked;
+
+  useUnsent(state.kind === 'recording' || state.kind === 'stopping' || state.kind === 'review');
 
   // Only pause what is playing: on iOS a pause deactivates the shared audio session
   // ~100ms later, which silently cuts off a recording that has just started.

@@ -6,6 +6,8 @@ const mockRouter = { canDismiss: () => true, dismissAll: jest.fn(), navigate: je
 const mockServers = { ready: false, servers: [] as unknown[], computers: [] as unknown[], roles: {} };
 const mockPush: { tap?: (r: unknown) => void; arrive?: (n: unknown) => void; last: unknown } = { last: null };
 jest.mock('expo-router', () => ({ useRouter: () => mockRouter }));
+const mockUnsent = { held: false };
+jest.mock('./unsent', () => ({ holdsRecording: () => mockUnsent.held, leaveThen: (go: () => void) => { if (!mockUnsent.held) go(); } }));
 jest.mock('./ServersContext', () => ({ useServers: () => mockServers }));
 jest.mock('expo-notifications', () => ({
   setNotificationHandler: jest.fn(),
@@ -31,6 +33,7 @@ beforeEach(() => {
   mockRouter.navigate.mockReset();
   mockRouter.push.mockReset();
   mockPush.last = null;
+  mockUnsent.held = false;
   Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true });
 });
 afterEach(() => { act(() => tree.unmount()); tree = undefined as never; });
@@ -74,4 +77,13 @@ it('a file that arrives with the app in front opens on top of what is there', as
   act(() => mockPush.arrive!(notification({ server: ID, kind: 'file' })));
   expect(mockRouter.dismissAll).not.toHaveBeenCalled();
   expect(mockRouter.push.mock.calls).toEqual([[`/repo/${ID}/file?latest=1`]]);
+});
+
+it('takes nobody away from a recording that was not sent', async () => {
+  await show(true);
+  mockUnsent.held = true;
+  act(() => mockPush.arrive!(notification({ server: ID, kind: 'file' })));
+  act(() => mockPush.tap!(tapOn({ server: ID, kind: 'reply' })));
+  expect(mockRouter.dismissAll).not.toHaveBeenCalled();
+  expect(mockRouter.push).not.toHaveBeenCalled();
 });

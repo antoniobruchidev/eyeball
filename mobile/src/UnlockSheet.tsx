@@ -77,8 +77,9 @@ export function UnlockSheet({ wanted, onDone }: { wanted: Connection; onDone: (u
   );
 }
 
-/** `ask(conn)` shows the sheet and settles true once that connection is unlocked, false if it was closed. Render `sheet`. */
-export function useUnlockPrompt(): { ask: (conn: Connection) => Promise<boolean>; sheet: ReactElement | null } {
+/** `ask(conn)` shows the sheet and settles true once that connection is unlocked, false if it was closed, by the person
+ * or with `close()`. Render `sheet`. */
+export function useUnlockPrompt(): { ask: (conn: Connection) => Promise<boolean>; close: () => void; sheet: ReactElement | null } {
   const [wanted, setWanted] = useState<Connection | null>(null);
   const pending = useRef<((unlocked: boolean) => void) | null>(null);
   const ask = useCallback((conn: Connection) => new Promise<boolean>((resolve) => {
@@ -91,8 +92,9 @@ export function useUnlockPrompt(): { ask: (conn: Connection) => Promise<boolean>
     pending.current = null;
     setWanted(null);
   }, []);
+  const close = useCallback(() => done(false), [done]);
   // Keyed so every opening starts with a fresh fingerprint-first sheet.
-  return { ask, sheet: wanted === null ? null : <UnlockSheet key={`${wanted.host}:${wanted.port}`} wanted={wanted} onDone={done} /> };
+  return { ask, close, sheet: wanted === null ? null : <UnlockSheet key={`${wanted.host}:${wanted.port}`} wanted={wanted} onDone={done} /> };
 }
 
 const styles = StyleSheet.create({

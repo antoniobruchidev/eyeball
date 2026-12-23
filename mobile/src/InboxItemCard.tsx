@@ -9,7 +9,6 @@ export function InboxItemCard({ item, playing, onOpen, onDismiss }: { item: Inbo
   const colors = useColors();
   const question = item.kind === 'permission';
   const text = (question ? item.message : item.kind === 'file' ? item.reason || item.path : null) || item.first_line || '(empty)';
-  const act = question ? 'Open' : item.kind === 'reply' ? 'Listen' : 'Open';
   return (
     <View style={[styles.card, { borderColor: playing ? colors.text : colors.border, backgroundColor: colors.card }]}>
       <Pressable onPress={onOpen} accessibilityRole="button" style={styles.body}
@@ -18,7 +17,7 @@ export function InboxItemCard({ item, playing, onOpen, onDismiss }: { item: Inbo
         <Text style={[styles.text, { color: colors.text }]} numberOfLines={question ? 6 : 3}>{text}</Text>
       </Pressable>
       <View style={styles.buttons}>
-        <Button title={act} tone={question ? 'go' : 'plain'} onPress={onOpen} />
+        <Button title={item.kind === 'reply' ? 'Listen' : 'Open'} tone={question ? 'go' : 'plain'} onPress={onOpen} />
         <Button title="Dismiss" onPress={onDismiss} />
       </View>
     </View>

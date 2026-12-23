@@ -7,10 +7,11 @@ import type { Server } from './servers';
 const conn = { host: 'my-box.example.ts.net', port: 7317, token: 't', secure: true, device: 'd' };
 const mockServers = { ready: true, selected: { id: 'aaaa', project: 'My app', conn } as Server | null, report: jest.fn(), identify: jest.fn() };
 const mockConfig = jest.fn();
+const mockTasks = jest.fn();
 jest.mock('./ServersContext', () => ({ useServers: () => mockServers }));
 jest.mock('./api', () => ({
   ...jest.requireActual('./api'),
-  listTasks: jest.fn(async () => ({ tasks: [], counts: {} })),
+  listTasks: (...a: unknown[]) => mockTasks(...a),
   getConfig: (...a: unknown[]) => mockConfig(...a),
 }));
 
@@ -22,7 +23,9 @@ const pass = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsy
 beforeEach(() => {
   jest.useFakeTimers();
   jest.clearAllMocks();
-  mockConfig.mockReset();
+  mockConfig.mockReset().mockResolvedValue({ server_id: 'aaaa', project: 'My app' });
+  mockTasks.mockReset().mockResolvedValue({ tasks: [], counts: {} });
+  mockServers.selected = { id: 'aaaa', project: 'My app', conn };
   Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true });
 });
 afterEach(async () => { await act(async () => { tree.unmount(); }); jest.useRealTimers(); });
@@ -39,4 +42,42 @@ it('reads the config again while it fails, or the page would say Connecting for 
   const asked = mockConfig.mock.calls.length;
   await pass(60_000);
   expect(mockConfig.mock.calls.length).toBe(asked);
+});
+
+it('a repo that does not answer is asked for its checks alone, and for its config as soon as it does', async () => {
+  const no = new ApiError('unreachable', 'no');
+  mockConfig.mockRejectedValue(no);
+  mockTasks.mockRejectedValue(no);
+  await act(async () => { tree = create(<QueueProvider><Probe /></QueueProvider>); });
+  await pass(60_000);
+  expect(mockConfig).toHaveBeenCalledTimes(1);
+  mockConfig.mockResolvedValue({ server_id: 'aaaa', project: 'My app' });
+  mockTasks.mockResolvedValue({ tasks: [], counts: {} });
+  await pass(5000);
+  expect(mockServers.identify).toHaveBeenCalledTimes(1);
+});
+
+it('asks nothing in the background', async () => {
+  let change = (_: string) => {};
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_t, f) => { change = f as never; return { remove: () => {} } as never; });
+  mockConfig.mockRejectedValue(new ApiError('server', 'no'));
+  await act(async () => { tree = create(<QueueProvider><Probe /></QueueProvider>); });
+  await pass(6000);
+  act(() => change('background'));
+  mockConfig.mockClear();
+  await pass(60_000);
+  expect(mockConfig).not.toHaveBeenCalled();
+});
+
+it('the checks of one repo are never shown for the next, not even for one render', async () => {
+  mockTasks.mockResolvedValue({ tasks: [{ id: 5 }], counts: {} });
+  const seen: string[] = [];
+  const Look = () => { const q = useQueue(); seen.push(`${q.conn?.host} ${q.list?.tasks.length ?? '-'}`); return null; };
+  await act(async () => { tree = create(<QueueProvider><Look /></QueueProvider>); });
+  expect(seen.at(-1)).toBe('my-box.example.ts.net 1');
+  mockTasks.mockReturnValue(new Promise(() => {}));
+  mockServers.selected = { id: 'bbbb', project: 'other', conn: { ...conn, host: 'other' } };
+  seen.length = 0;
+  await act(async () => { tree.update(<QueueProvider><Look /></QueueProvider>); });
+  expect(new Set(seen)).toEqual(new Set(['other -']));
 });

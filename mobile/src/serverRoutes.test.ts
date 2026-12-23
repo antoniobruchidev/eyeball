@@ -1,5 +1,5 @@
 import {
-  checkHref, computerHref, gate, keyFromParam, mayOpen, movedTo, pagesFor, repoHref, unreadYet, type RepoPage,
+  checkHref, computerHref, gate, keyFromParam, mayOpen, movedTo, pagesFor, repoHref, type RepoPage,
 } from './serverRoutes';
 
 const ALL: RepoPage[] = ['claude', 'checks', 'check', 'room', 'terminal', 'files', 'file', 'services', 'device'];
@@ -62,20 +62,8 @@ describe('addresses of app 1.0.0', () => {
   });
 });
 
-describe('unreadYet', () => {
-  it('a page a buzz opened waits for the role of a computer\'s repo, or it would be refused', () => {
-    expect(unreadYet(undefined, true, undefined)).toBe(true);
-    expect(unreadYet(undefined, true, 'ok')).toBe(true);
-  });
-  it('waits for nothing that may never come', () => {
-    expect(unreadYet(undefined, true, 'offline')).toBe(false);
-    expect(unreadYet(undefined, false, undefined)).toBe(false);
-    expect(unreadYet('tester', true, 'ok')).toBe(false);
-  });
-});
-
 describe('gate', () => {
-  const at = { known: true, off: false, role: 'owner' as const, ofComputer: true, status: 'ok' as const };
+  const at = { known: true, off: false, role: 'owner' as const, noRole: false, ofComputer: true, status: 'ok' as const };
   it('shows a page to whoever may open it', () => {
     expect(gate('terminal', at)).toBe('show');
     expect(gate(null, at)).toBe('show');
@@ -83,7 +71,12 @@ describe('gate', () => {
   });
   it('a link to another page leads a tester or probe to the page of the repo', () => {
     for (const role of ['tester', 'probe'] as const) expect(gate('terminal', { ...at, role })).toBe('refused');
-    expect(gate('files', { ...at, role: undefined, ofComputer: false })).toBe('refused');
+  });
+  it.each([undefined, 'ok', 'offline', 'waiting', 'rejected'] as const)('refuses nobody whose role is not known yet, on their own or of a computer (%s)', (status) => {
+    for (const ofComputer of [true, false]) {
+      expect(gate('claude', { ...at, role: undefined, ofComputer, status })).toBe('connecting');
+      expect(gate('claude', { ...at, role: undefined, noRole: true, ofComputer, status })).toBe('refused');
+    }
   });
   it('waits while the role is on its way, and asks nothing of a repo that does not run', () => {
     expect(gate('terminal', { ...at, role: undefined })).toBe('connecting');

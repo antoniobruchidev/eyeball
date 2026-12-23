@@ -11,7 +11,7 @@ const session = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 'sess', agent: 'claude', exited: false, foreground_agent: 'claude', at_prompt: false, label: null, handoff: null, ...over,
 });
 const repo = (key: string, over: Partial<RepoStatus> = {}): RepoStatus => ({
-  key, name: key, computer: 'my-box', role: 'owner', off: false, status: 'ok', seenAt: NOW, pending: 0, first: null, items: [], room: 0,
+  key, name: key, computer: 'my-box', computerId: 'm1', role: 'owner', off: false, status: 'ok', seenAt: NOW, pending: 0, first: null, items: [], room: 0,
   sessions: [], ...over,
 });
 const ids = (lines: { key: string }[]) => lines.map((l) => l.key);
@@ -106,19 +106,23 @@ describe('what is said when there is little to say', () => {
   });
   it('a repo of its own that does not answer; one of a computer only while the computer does', () => {
     const silent = { status: 'offline' as const, seenAt: 0 };
-    expect(troubles([box], [repo('a', { ...silent, computer: null }), repo('b', silent)], NOW).map((t) => [t.text, t.route])).toEqual([
+    expect(troubles([box], [repo('a', { ...silent, computer: null, computerId: null }), repo('b', silent)], NOW).map((t) => [t.text, t.route])).toEqual([
       ['a does not answer', '/repo/a'], ['b does not answer', '/repo/b'],
     ]);
     expect(troubles([{ ...box, status: 'offline' }], [repo('b', silent)], NOW)).toHaveLength(1);
-    expect(troubles([], [repo('c', { computer: null, status: 'rejected' })], NOW)[0].text).toBe('c no longer takes this phone’s token');
+    expect(troubles([], [repo('c', { computer: null, computerId: null, status: 'rejected' })], NOW)[0].text).toBe('c no longer takes this phone’s token');
+  });
+  it('two computers of one name: only the silent one speaks for its repos', () => {
+    const r = repo('b', { status: 'offline', seenAt: 0, computerId: 'm2' });
+    expect(troubles([{ ...box, status: 'offline', seenAt: 0 }, { ...box, id: 'm2' }], [r], NOW).map((t) => t.id)).toEqual(['m1', 'b']);
   });
   it('says that nothing waits only when somebody said so', () => {
     expect(quiet([repo('a')], [])).toBe('Nothing waits for you.');
     expect(quiet([repo('a', { status: undefined })], [])).toBe('Connecting…');
-    expect(quiet([repo('a', { status: 'offline' })], [])).toBeNull();
+    expect(quiet([repo('a', { status: 'offline' })], [])).toBe('Nothing else waits for you.');
     expect(quiet([repo('a', { off: true })], [{ status: 'ok' }])).toBe('Nothing waits for you.');
     expect(quiet([repo('a', { off: true, status: undefined })], [{ status: undefined }])).toBe('Connecting…');
-    expect(quiet([], [{ status: 'waiting' }])).toBeNull();
+    expect(quiet([], [{ status: 'waiting' }])).toBe('Nothing else waits for you.');
   });
 });
 

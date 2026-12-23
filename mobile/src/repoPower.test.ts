@@ -1,6 +1,7 @@
 import { ApiError } from './api';
 import type { ComputerView, RepoState } from './computers';
-import { endsText, failureText, logEnd, powerFor, removeComputerText, removeRepoText, runPower } from './repoPower';
+import type { Stopped } from './managerApi';
+import { endsText, failureText, logEnd, powerFor, removeComputerText, removeRepoText, runPower, type PowerAction } from './repoPower';
 
 const box = (over: Partial<Pick<ComputerView, 'name' | 'status' | 'terminalLock'>> = {}) => ({ name: 'my-box', status: 'ok' as const, terminalLock: 'required' as const, ...over });
 
@@ -30,6 +31,8 @@ describe('what ends', () => {
   it('names the terminals and Claude in them', () => {
     expect(endsText('stop', 'my-app', 1)).toEqual({ title: 'Stop my-app?', body: 'Its open terminal ends, and Claude if it runs there.', button: 'Stop' });
     expect(endsText('restart', 'my-app', 3)).toEqual({ title: 'Restart my-app?', body: 'Its 3 open terminals end, and Claude if it runs there.', button: 'Restart' });
+    expect(endsText('stop', 'my-app', 0).body).toBe('No terminal is open. Testers can’t reach it until you start it again.');
+    expect(endsText('restart', 'my-app', 0).body).toBe('No terminal is open. It is back in a moment.');
     expect(endsText('stop', 'my-app', null).body).toMatch(/not known.*Any that are open end/);
   });
   it('removing says what goes and what stays', () => {
@@ -60,35 +63,40 @@ describe('logEnd', () => {
 });
 
 describe('runPower', () => {
-  const steps = (answer: 'yes' | 'no', first: { done: true } | { done: false; sessions: number | null }) => {
+  const steps = (answer: 'yes' | 'no', count: number | null, first: Stopped = { done: true }) => {
     const log: string[] = [];
+    const end = (what: string) => async (confirm: boolean) => { log.push(`${what} ${confirm}`); return confirm ? { done: true as const } : first; };
     return {
       log,
       deps: {
-        start: async () => { log.push('start'); },
-        stop: async (confirm: boolean) => { log.push(`stop ${confirm}`); return confirm ? { done: true as const } : first; },
-        restart: async (confirm: boolean) => { log.push(`restart ${confirm}`); return confirm ? { done: true as const } : first; },
+        start: async () => { log.push('start'); }, stop: end('stop'), restart: end('restart'), count: async () => count,
         ask: async (sessions: number | null) => { log.push(`ask ${sessions}`); return answer === 'yes'; },
       },
     };
   };
-  it('stops only after the person has read what ends', async () => {
-    const yes = steps('yes', { done: false, sessions: 2 });
-    await runPower('stop', yes.deps);
-    expect(yes.log).toEqual(['stop false', 'ask 2', 'stop true']);
-    const no = steps('no', { done: false, sessions: null });
-    await runPower('restart', no.deps);
-    expect(no.log).toEqual(['restart false', 'ask null']);
+  const run = async (action: PowerAction, ...of: Parameters<typeof steps>) => {
+    const s = steps(...of);
+    await runPower(action, s.deps);
+    return s.log;
+  };
+  it('asks once before it stops or restarts, whatever is open', async () => {
+    expect(await run('stop', 'yes', 2)).toEqual(['ask 2', 'stop true']);
+    expect(await run('restart', 'yes', null)).toEqual(['ask null', 'restart true']);
+    expect(await run('stop', 'yes', 0)).toEqual(['ask 0', 'stop false']);
   });
-  it('asks nothing when nothing ends, or when it starts', async () => {
-    const s = steps('no', { done: true });
-    await runPower('stop', s.deps);
-    await runPower('start', s.deps);
-    expect(s.log).toEqual(['stop false', 'start']);
+  it('a no leaves all as it is', async () => {
+    expect(await run('restart', 'no', 0)).toEqual(['ask 0']);
+  });
+  it('asks again only if a terminal was opened since', async () => {
+    expect(await run('stop', 'yes', 0, { done: false, sessions: 1 })).toEqual(['ask 0', 'stop false', 'ask 1', 'stop true']);
+    expect(await run('stop', 'yes', 0, { done: false, sessions: null })).toEqual(['ask 0', 'stop false', 'stop true']);
+  });
+  it('asks nothing when it starts', async () => {
+    expect(await run('start', 'no', 0)).toEqual(['start']);
   });
   it('a closed unlock sheet ends it there', async () => {
-    const s = steps('yes', { done: true });
+    const s = steps('yes', 0);
     await runPower('stop', { ...s.deps, stop: async () => { s.log.push('locked'); return null; } });
-    expect(s.log).toEqual(['locked']);
+    expect(s.log).toEqual(['ask 0', 'locked']);
   });
 });

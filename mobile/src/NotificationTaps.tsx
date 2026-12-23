@@ -5,6 +5,7 @@ import { AppState } from 'react-native';
 import { claimTap, opensOnArrival, routeForNotification } from './push';
 import { useServers } from './ServersContext';
 import { openFromOutside } from './tapRoute';
+import { holdsRecording, leaveThen } from './unsent';
 
 /** A tapped buzz opens what it is about, whether the app was running or the tap started it. Nothing starts playing. */
 export function NotificationTaps() {
@@ -18,7 +19,7 @@ export function NotificationTaps() {
       if (!claimTap(response)) return;
       const { servers: s, computers: c, roles: r } = now.current;
       const route = routeForNotification(response.notification.request.content.data, s, c, r);
-      if (route) openFromOutside(router, route);
+      if (route) leaveThen(() => openFromOutside(router, route));
     };
     // A sent file opens by itself when it arrives with the app in front; it was not shown as a banner. What was open
     // stays under it.
@@ -26,7 +27,8 @@ export function NotificationTaps() {
       // Only in front: a notification received in the background is the tap's to open.
       if (AppState.currentState !== 'active') return;
       const route = opensOnArrival(n.request.content.data, now.current.servers);
-      if (route) router.push(route as never);
+      // Nor does it come between the person and a recording: it waits in For you.
+      if (route && !holdsRecording()) router.push(route as never);
     };
     const first = Notifications.getLastNotificationResponse();
     if (first) {

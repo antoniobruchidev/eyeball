@@ -1,4 +1,5 @@
 import { describeError, isApiError } from './api';
+import type { Question } from './askPerson';
 import type { ComputerView, RepoState } from './computers';
 import type { Stopped } from './managerApi';
 
@@ -22,15 +23,16 @@ export function powerFor(state: RepoState, computer: Pick<ComputerView, 'name' |
   return { actions, why: null };
 }
 
-export interface Question { title: string; body: string; button: string }
+export const TITLE: Record<PowerAction, string> = { start: 'Start', stop: 'Stop', restart: 'Restart' };
+export const UNDER_WAY: Record<PowerAction, string> = { start: 'Starting…', stop: 'Stopping…', restart: 'Restarting…' };
 
-/** What stopping ends. `sessions` null: the computer could not tell. */
+/** What stopping ends. `sessions` null: the repo could not tell. */
 export function endsText(action: 'stop' | 'restart', name: string, sessions: number | null): Question {
-  const button = action === 'stop' ? 'Stop' : 'Restart';
   const body = sessions === null ? 'It is not known whether terminals are open there. Any that are open end, and Claude if it runs in them.'
+    : sessions === 0 ? `No terminal is open. ${action === 'stop' ? 'Testers can’t reach it until you start it again.' : 'It is back in a moment.'}`
     : sessions === 1 ? 'Its open terminal ends, and Claude if it runs there.'
       : `Its ${sessions} open terminals end, and Claude if it runs there.`;
-  return { title: `${button} ${name}?`, body, button };
+  return { title: `${TITLE[action]} ${name}?`, body, button: TITLE[action] };
 }
 
 const STAYS = 'and it no longer buzzes here. Nothing changes on the computer.';
@@ -49,6 +51,9 @@ export function failureText(e: unknown): string {
   return isApiError(e, 'unreachable') && e.timedOut ? 'The computer has not answered yet. Once it does, its state is shown here.' : describeError(e);
 }
 
+/** The terminal password was needed after the person had left, where it is not asked for. */
+export const leftText = (action: PowerAction) => `Nothing was done: the terminal password was still needed. Press ${TITLE[action]} again.`;
+
 /** The last lines of a log, or null when it has none. */
 export function logEnd(log: string[], lines: number): string | null {
   let end = log.length;
@@ -56,18 +61,23 @@ export function logEnd(log: string[], lines: number): string | null {
   return end === 0 ? null : log.slice(Math.max(0, end - lines), end).join('\n');
 }
 
-/** Each step gives null when the person closed the unlock sheet. */
+/** Starting, stopping and restarting give null when the unlock sheet was closed. */
 export interface PowerSteps {
   start(): Promise<unknown>;
   stop(confirm: boolean): Promise<Stopped | null>;
   restart(confirm: boolean): Promise<Stopped | null>;
+  /** How many terminals are open now; null when nobody knows. */
+  count(): Promise<number | null>;
   /** Shows what ends, and settles with the answer. */
   ask(sessions: number | null): Promise<boolean>;
 }
 
-/** Starts, stops or restarts. The computer first says what would end, and is told to go on only after a yes. */
+/** Starts, or asks and then stops or restarts. If none was said to be open, the computer checks that once more, and
+ * the person is asked again about one opened since. */
 export async function runPower(action: PowerAction, steps: PowerSteps): Promise<void> {
   if (action === 'start') { await steps.start(); return; }
-  const first = await steps[action](false);
-  if (first && !first.done && await steps.ask(first.sessions)) await steps[action](true);
+  const open = await steps.count();
+  if (!await steps.ask(open)) return;
+  const first = await steps[action](open !== 0);
+  if (first && !first.done && (first.sessions === null || await steps.ask(first.sessions))) await steps[action](true);
 }

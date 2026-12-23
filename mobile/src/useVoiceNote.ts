@@ -8,6 +8,7 @@ import { AppState } from 'react-native';
 import { setRecording } from './micState';
 import { clampDuration, MAX_NOTE_MS } from './room';
 import { startRecording } from './startRecording';
+import { useUnsent } from './unsent';
 
 export type NoteState = 'idle' | 'asking' | 'recording' | 'sending';
 
@@ -15,7 +16,7 @@ export type NoteState = 'idle' | 'asking' | 'recording' | 'sending';
 const leaveRecordingMode = () => { setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {}); };
 
 /** Record a voice note (AAC in MP4), stopping itself at the server's limit, and hand it to `send` with its
- * client-measured length. Backgrounding the app or leaving the screen discards a recording: nothing is sent
+ * client-measured length. Backgrounding the app or leaving the screen discards a recording, the latter after a question: nothing is sent
  * that was not stopped on purpose (or run out the clock). */
 export function useVoiceNote(send: (clip: Blob, durationMs: number, secret: boolean) => Promise<void>) {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -35,6 +36,8 @@ export function useVoiceNote(send: (clip: Blob, durationMs: number, secret: bool
     setState(next);
     setRecording(next === 'asking' || next === 'recording');
   }, []);
+
+  useUnsent(state === 'recording');
 
   const discard = useCallback(() => {
     generation.current += 1;

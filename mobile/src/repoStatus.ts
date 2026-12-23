@@ -14,6 +14,7 @@ export interface RepoStatus {
   name: string;
   /** The name of its computer; null for a single repo. */
   computer: string | null;
+  computerId: string | null;
   role: Role | undefined;
   /** Not contacted now, so nothing is known of it. */
   off: boolean;
@@ -52,6 +53,7 @@ export function repoStatuses({ servers, computers, summaries, roles, sessions }:
       key,
       name: names.filter((n) => n === name).length > 1 ? `${name} on ${computer ?? s.conn.host}` : name,
       computer,
+      computerId: s.computer ?? null,
       role: roles[key],
       off: s.off === true,
       status: known?.status,
