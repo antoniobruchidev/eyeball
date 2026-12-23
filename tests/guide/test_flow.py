@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from eyeball import adoption, cli, config, hostservers, manager, runner, voice_setup
-from eyeball.guide import claude, finish, flow, managerapi, service, voice
+from eyeball.guide import claude, finish, flow, managerapi, service, upgrade, voice
 from eyeball.guide.managerapi import ManagerApi
 from eyeball.guide.person import GaveUp, Person, Stop
 from eyeball.machine import Machine
@@ -624,3 +624,55 @@ def test_interrupted_there_the_next_run_ends_the_same(house, at):
     assert flow.main(False, None) == 0
     assert house.end == _expected(house)
     assert house.sent.count("POST /api/repos") == 1
+
+
+# -- an upgrade that was cut short ---------------------------------------------------
+
+
+def _cut_short(version, *command):
+    path = upgrade.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join([version, *command]) + "\n")
+    return path
+
+
+def test_an_upgrade_that_was_cut_short_goes_on(talk, monkeypatch):
+    """The versions may be the same, so the running manager can't tell."""
+    monkeypatch.setattr(cli, "eyeball_version", lambda: "0.2.0")
+    note, seen = _cut_short("0.2.0", "uv tool install --force '/home/me/my app'"), []
+    _steps(monkeypatch, seen.append, lambda s: seen.append(note.exists()))
+    assert flow.main(False, None) == 0
+    assert (seen[0].upgraded, seen[0].previous) == (
+        True, "uv tool install --force '/home/me/my app'")
+    assert seen[1] and not note.exists()
+    assert flow.main(False, None) == 0 and seen[2].upgraded is False
+
+
+@pytest.mark.parametrize("end,code", [(Stop("No."), 1), (KeyboardInterrupt(), 130)])
+def test_it_is_still_noted_after_a_setup_that_did_not_finish(talk, monkeypatch, end, code):
+    note = _cut_short("0.2.0", "")
+    _steps(monkeypatch, _raising(end))
+    assert flow.main(True, None) == code and note.exists()
+
+
+@pytest.mark.parametrize("version,command,upgraded,previous", [
+    ("0.3.0", "uv tool install --force /x", False, None),  # that version is not the one here
+    ("0.2.0", "", True, None), ("0.2.0", "uv tool install \x1b[2J", True, None),
+    ("", "", False, None)])
+def test_what_is_noted_counts_only_for_this_version(
+        talk, monkeypatch, version, command, upgraded, previous):
+    monkeypatch.setattr(cli, "eyeball_version", lambda: "0.2.0")
+    note, seen = _cut_short(version, command), []
+    _steps(monkeypatch, seen.append)
+    assert flow.main(False, None) == 0
+    assert (seen[0].upgraded, seen[0].previous) == (upgraded, previous)
+    assert not note.exists()
+
+
+def test_what_the_script_says_wins_over_what_is_noted(talk, monkeypatch):
+    monkeypatch.setattr(cli, "eyeball_version", lambda: "0.2.0")
+    _cut_short("0.2.0", "uv tool install --force /old")
+    seen = []
+    _steps(monkeypatch, seen.append)
+    assert flow.main(True, "the way back") == 0
+    assert seen[0].previous == "the way back"

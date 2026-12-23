@@ -101,6 +101,18 @@ def test_an_upgrade_that_does_not_answer_names_the_way_back(tmp_path, machine):
     assert "the way back" not in talk.logged  # it may hold an address with a password
 
 
+@pytest.mark.parametrize("command,says", [
+    ("uv tool install --force https://github.com/x/releases/download/v0.1.0/x.whl", False),
+    ("uv tool install --force /home/me/eyeball", True)])
+def test_the_way_back_to_a_folder_says_that_it_may_have_changed(
+        tmp_path, machine, command, says):
+    machine.fake.answers.clear()
+    talk = Talk(tmp_path)
+    with pytest.raises(Stop):
+        service.run(setup_with(talk, upgraded=True, previous=command))
+    assert ("may have changed since" in talk.shown) is says
+
+
 @pytest.mark.parametrize("refusal,upgraded,shows", [
     (manager.DidNotStart("the repo manager did not start"), True, True),
     (manager.DidNotStart("the repo manager did not start"), False, False),

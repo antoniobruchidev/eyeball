@@ -27,7 +27,7 @@ from ..repobook import Repo, RepoBook
 from ..runner import LINGER_OFF, DetachedManager, RunnerError, SystemdManager, SystemdRunner
 from ..supervisor import Owned, Supervisor, process_signature
 from ..termlock import config_dir
-from . import voice
+from . import upgrade, voice
 from .person import Person, Stop, find_program, plain
 
 _AGAIN = "To finish, run: eyeball uninstall"
@@ -39,6 +39,7 @@ _CONFIG_FILES = (
     "manager.json", "manager-running.json", "service.env", "setup.log", "transcribe.json",
     "machine_id", "remote_token", "host.sqlite", "terminal_password", "terminal_failures.json",
     "adoption.json", "adoption.batch", "unit-reload-pending", "detached-*.json",
+    upgrade.NAME,
 )
 _BESIDE_THEM = ("{}", "{}.lock", "{}-wal", "{}-shm", "{}-journal", ".{}.*.tmp")
 _CONFIG_NAMES = (*(form.format(name) for name in _CONFIG_FILES for form in _BESIDE_THEM),
@@ -468,6 +469,7 @@ class _Uninstall:
                 if self.systemd and self.runner.remove_template():
                     self.person.say("The service of the projects is removed.")
                 self._disconnect_voice()
+                upgrade.path().unlink(missing_ok=True)  # or a new install would go on with it
                 if delete:
                     self._delete_logs()
                 if delete or not self.had_config:

@@ -9,7 +9,7 @@ from .. import runner
 from ..repobook import RepoBook
 from ..runner import RunnerError
 from ..termlock import config_dir
-from . import claude, finish, phone, project, service, voice
+from . import claude, finish, phone, project, service, upgrade, voice
 from .person import GaveUp, Person, Stop
 from .state import GO_ON, Setup
 
@@ -25,8 +25,12 @@ def main(upgraded: bool, previous: str | None) -> int:
         return _refuse("eyeball setup asks questions, so it needs a terminal. "
                        "Open one and run: eyeball setup")
     person = Person(config_dir() / "setup.log", sys.stdin, sys.stdout)
+    if not upgraded and (left := upgrade.unfinished()):
+        upgraded, previous = True, left.previous
     try:
-        return _walk(person, upgraded, previous)
+        code = _walk(person, upgraded, previous)
+        upgrade.finished()
+        return code
     except Stop as why:
         person.say(str(why))
         return 1

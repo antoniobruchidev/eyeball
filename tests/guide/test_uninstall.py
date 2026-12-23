@@ -15,7 +15,7 @@ import pytest
 
 from eyeball import (
     adoption, cli, config, hostservers, manager, runner, supervisor, voice_setup)
-from eyeball.guide import uninstall
+from eyeball.guide import uninstall, upgrade
 from eyeball.guide.person import Person
 from eyeball.install import setup
 from eyeball.repobook import Repo, RepoBook
@@ -937,3 +937,12 @@ def test_an_eyeball_that_is_a_file_is_told_before_the_question(box, typed):
     assert file.read_text() == "mine"
     assert (box.projects[0] / setup.SKILL).exists() == (typed == "")
     assert "Eyeball is removed." in box.shown
+
+
+@pytest.mark.parametrize("typed", ["", "delete"])
+def test_a_note_of_an_unfinished_upgrade_goes(box, typed):
+    """The next install would count as that upgrade, and ask nothing."""
+    upgrade.path().write_text("0.2.0\n\n")
+    box.answers[DELETE] = [typed]
+    assert box.go() == 0
+    assert not upgrade.path().exists() and config_dir().exists() == (typed == "")

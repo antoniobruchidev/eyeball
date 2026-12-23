@@ -75,6 +75,9 @@ def show_the_way_back(s: Setup) -> None:
     if s.upgraded and s.previous:
         s.person.say("To go back to the version you had before, run:")
         s.person.show(f"    {s.previous}")  # an address in it may hold a password
+        if "/releases/download/" not in s.previous:
+            s.person.say("This installs what that folder or address holds now, which may have "
+                         "changed since.")
 
 
 def _let_projects_find_claude(s: Setup) -> None:

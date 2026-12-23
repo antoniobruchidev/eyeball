@@ -22,6 +22,10 @@ own store version numbers; each release says which app versions it pairs with.
   or another computer to every repo at once.
 - The manager can take over Eyeball services you set up by hand, keeping their
   ports and settings, and puts the old one back if the new one doesn't start.
+- One command installs Eyeball on Linux, without git, Node or a Python of the
+  right version: `curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash`.
+  It then starts `eyeball setup`. The same command upgrades Eyeball later, or goes
+  on with an install that was interrupted.
 - `eyeball setup` walks you through installing Claude Code and the repo
   manager, starts your first project, lets your phone and other computers in over
   Tailscale, and sets up talking to Claude by voice. At the end it opens the
