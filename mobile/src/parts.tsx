@@ -68,15 +68,15 @@ export function Card({ children }: { children: ReactNode }) {
 }
 
 /** `go`: the way on. `no`: something ends or goes. `busy` shows that it is under way. */
-export function Button({ title, onPress, tone = 'plain', disabled = false, busy = false, label, wide = false }: {
-  title: string; onPress: () => void; tone?: 'plain' | 'go' | 'no'; disabled?: boolean; busy?: boolean; label?: string; wide?: boolean;
+export function Button({ title, onPress, onPressIn, tone = 'plain', disabled = false, busy = false, label, wide = false }: {
+  title: string; onPress: () => void; onPressIn?: () => void; tone?: 'plain' | 'go' | 'no'; disabled?: boolean; busy?: boolean; label?: string; wide?: boolean;
 }) {
   const colors = useColors();
   const bg = tone === 'go' ? colors.pass : tone === 'no' ? colors.fail : colors.page;
   const fg = tone === 'plain' ? colors.text : colors.onAccent;
   const still = disabled || busy;
   return (
-    <Pressable onPress={onPress} disabled={still} accessibilityRole="button" accessibilityLabel={label ?? title} accessibilityState={{ disabled: still, busy }}
+    <Pressable onPress={onPress} onPressIn={onPressIn} disabled={still} accessibilityRole="button" accessibilityLabel={label ?? title} accessibilityState={{ disabled: still, busy }}
       style={({ pressed }) => [styles.button, wide && styles.wide, { backgroundColor: bg, borderColor: tone === 'plain' ? colors.border : bg },
         (still || pressed) && { opacity: 0.55 }]}>
       {busy && <ActivityIndicator size="small" color={fg} />}
@@ -105,10 +105,11 @@ export function LogEnd({ text }: { text: string }) {
 }
 
 /** A square button that is only an icon. */
-export function IconButton({ name, label, onPress }: { name: Parameters<typeof Icon>[0]['name']; label: string; onPress: () => void }) {
+export function IconButton({ name, label, onPress, disabled = false }: { name: Parameters<typeof Icon>[0]['name']; label: string; onPress: () => void; disabled?: boolean }) {
   const colors = useColors();
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => [styles.iconButton, pressed && { opacity: 0.5 }]}>
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
+      style={({ pressed }) => [styles.iconButton, (pressed || disabled) && { opacity: 0.5 }]}>
       <Icon name={name} color={colors.text} size={22} />
     </Pressable>
   );

@@ -27,6 +27,13 @@ own store version numbers; each release says which app versions it pairs with.
   first says what ends, and shows the end of the log when a repo could not start.
 - The phone app keeps a half-written note or message while its repo stops or
   restarts, and asks before it throws away a recording you have not sent.
+- In the phone app you talk to Claude as in a chat: its replies and your messages
+  in one place, typed or spoken, with Start Claude where it is not running. A repo
+  set up before needs **Update for the phone chat** once, and until then shows the
+  finished replies as before.
+- When Claude asks for permission, the phone app shows the whole command, change,
+  plan or choice, and you answer it there, in the chat or on **For you**, once the
+  terminal is unlocked. What is too long to show can only be denied there.
 
 ### Changed
 
@@ -36,6 +43,8 @@ own store version numbers; each release says which app versions it pairs with.
   the page. This takes the place of Home, Catch up and the tabs of a repo.
 - Letting a new device in, forgetting one and changing a token are now done in
   the browser. The phone app says who asks and opens the right page.
+- A voice message that the locked terminal refused stays on the phone after you
+  unlock. It is sent when you tap Send again.
 - **Buzz my phone** off now stops only the buzz. Claude's replies and permission
   questions are still kept, and wait in the app.
 - **Connect phone** on the repo manager's page now shows one code for the whole

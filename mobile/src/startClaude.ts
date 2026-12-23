@@ -18,8 +18,8 @@ export function whereToStart(sessions: AgentSession[], wanted?: string): string 
 /** Starts Claude as the terminal's own button does, and gives the terminal it is in; null when the unlock was closed. */
 export async function startClaude(steps: StartSteps, wanted?: string): Promise<string | null> {
   const now = await steps.list();
-  // Started somewhere else in the meantime.
-  const running = now.find((s) => claudeButton(s).kind === 'mic');
+  // Started by someone else in the meantime. Where one terminal is meant, only what runs there counts.
+  const running = now.find((s) => claudeButton(s).kind === 'mic' && (wanted === undefined || s.id === wanted));
   if (running) return running.id;
   const id = whereToStart(now, wanted) ?? (await steps.open())?.id;
   if (id === undefined) return null;

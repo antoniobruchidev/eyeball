@@ -1,9 +1,10 @@
-import type { Device, InboxItem } from './api';
+import type { Device, InboxItem, Question } from './api';
+import type { AskRead } from './ask';
 import type { ComputerView } from './computers';
 import { askText, relativeTime } from './devices';
 import { itemRoute } from './inbox';
 import { lastSeen, messages, nameOf, type RepoStatus } from './repoStatus';
-import { computerHref, repoHref } from './serverRoutes';
+import { chatHref, computerHref, repoHref } from './serverRoutes';
 import { serverKey, type Server } from './servers';
 import { claudeRunning } from './terminalSessions';
 
@@ -20,16 +21,20 @@ export interface Line {
   lastSeen: number | null;
 }
 
+/** `question`: what the card asks; null where only the notice of it is known. */
+export interface AskLine extends Line { who: string; session: string | null; question: Question | null; readAt: number }
+
 /** The lines of For you, by part. */
-export interface ForYou { asks: Line[]; checks: Line[]; fresh: Line[]; working: Line[] }
+export interface ForYou { asks: AskLine[]; checks: Line[]; fresh: Line[]; working: Line[] }
 
 const time = (i: InboxItem) => Date.parse(i.created_at) || 0;
 
 /** What waits for the person, from what is known of each repo. `repos` come in the order of the Repos page, and the
- * lines of a part keep it, so that they do not change places; only the questions go by age. */
-export function forYou(repos: RepoStatus[]): ForYou {
+ * lines of a part keep it, so that they do not change places; only the questions go by age. `reads`: the questions of
+ * the terminals that have a notice, by repo and session. */
+export function forYou(repos: RepoStatus[], reads: Record<string, AskRead> = {}): ForYou {
   const out: ForYou = { asks: [], checks: [], fresh: [], working: [] };
-  const asked: { at: number; line: Line }[] = [];
+  const asked: { at: number; line: AskLine }[] = [];
   for (const r of repos) {
     // One that was stopped waits for nothing, and one that turned this phone away has nothing to show it.
     if (r.off || (r.status !== undefined && r.status !== 'ok' && r.status !== 'offline')) continue;
@@ -39,9 +44,17 @@ export function forYou(repos: RepoStatus[]): ForYou {
     });
     const of = (kind: InboxItem['kind']) => (r.role === 'owner' ? r.items.filter((i) => i.kind === kind).sort((a, b) => time(b) - time(a)) : []);
     const [questions, replies, files] = [of('permission'), of('reply'), of('file')];
-    for (const q of questions) {
-      const l = line('ask', `Claude in ${name} asks`, q.message || q.first_line || 'It needs your permission', repoHref(key, 'terminal', { session: q.session_id }));
-      asked.push({ at: time(q), line: { ...l, id: `${l.id} ${q.id}` } });
+    const ask = (id: string, at: number, what: string, session: string | null, question: Question | null, readAt: number) => {
+      const l = line('ask', `Claude in ${name} asks`, what, repoHref(key, 'terminal', { session }));
+      asked.push({ at, line: { ...l, id: `${l.id} ${id}`, who: `Claude in ${name}`, session, question, readAt } });
+    };
+    for (const session of new Set(questions.map((i) => i.session_id))) {
+      const read = reads[`${key} ${session}`];
+      for (const q of read?.questions ?? []) if (!q.hidden) ask(q.id, Date.parse(q.at) || 0, '', session, q, read.at);
+      for (const i of questions) {
+        // One whose question is known stands there as the question, or is over.
+        if (i.session_id === session && !read?.of[i.id]) ask(i.id, time(i), i.message || i.first_line || 'It needs your permission', session, null, 0);
+      }
     }
     if (r.pending > 0) {
       const first = r.first ?? '';
@@ -49,12 +62,13 @@ export function forYou(repos: RepoStatus[]): ForYou {
     }
     if (replies.length > 0) {
       const title = replies.length === 1 ? 'Claude has replied' : `${replies.length} replies from Claude`;
-      out.fresh.push(line('reply', `${name}: ${title}`, replies[0].first_line, repoHref(key, 'claude')));
+      out.fresh.push(line('reply', `${name}: ${title}`, replies[0].first_line,
+        replies[0].session_id ? chatHref(key, replies[0].session_id, replies[0].id) : repoHref(key, 'claude', { all: '1' })));
     }
     if (files.length > 0) {
       const [f] = files;
       const title = files.length > 1 ? `Claude sent ${files.length} files` : `Claude sent a ${f.is_dir ? 'folder' : 'file'}`;
-      out.fresh.push(line('file', `${name}: ${title}`, f.path ?? f.first_line, (files.length === 1 && itemRoute(key, f)) || repoHref(key, 'claude')));
+      out.fresh.push(line('file', `${name}: ${title}`, f.path ?? f.first_line, (files.length === 1 && itemRoute(key, f)) || repoHref(key, 'claude', { all: '1' })));
     }
     if (r.room > 0) out.fresh.push(line('room', `${name}: ${messages(r.room)}`, 'In the room', repoHref(key, 'room')));
     if (r.role === 'owner' && questions.length === 0 && replies.length === 0 && claudeRunning(r.sessions ?? [])) {

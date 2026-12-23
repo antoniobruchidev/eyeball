@@ -6,6 +6,7 @@ import { QueueProvider } from './QueueContext';
 import { repoScreen } from './RepoScreen';
 import { RepoStatusProvider } from './RepoStatusContext';
 import { ServersProvider } from './ServersContext';
+import { TerminalLockProvider } from './TerminalLockContext';
 
 /** The whole way of a tap that starts the app: from the notification to the page, with nothing known but what is stored. */
 const mockNav = { path: '/', look: new Set<() => void>(), go(to: string) { mockNav.path = to; for (const f of mockNav.look) f(); } };
@@ -47,7 +48,7 @@ const pass = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsy
 async function tap(kind: string) {
   mockLast.tap = { notification: { request: { identifier: `cold${(n += 1)}`, content: { data: { server: 'aaaa', kind } } } } };
   await act(async () => {
-    tree = create(<ServersProvider><RepoStatusProvider><QueueProvider><NotificationTaps /><Front /></QueueProvider></RepoStatusProvider></ServersProvider>);
+    tree = create(<ServersProvider><TerminalLockProvider><RepoStatusProvider><QueueProvider><NotificationTaps /><Front /></QueueProvider></RepoStatusProvider></TerminalLockProvider></ServersProvider>);
   });
 }
 

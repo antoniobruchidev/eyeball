@@ -30,7 +30,6 @@ export function useClaudeVoice({ conn }: OpenRepo) {
   const { ask, sheet } = useUnlockPrompt();
   const now = useRef({ conn, lock });
   now.current = { conn, lock };
-  const voiceRef = useRef<ReturnType<typeof useVoiceMessage> | null>(null);
   const voice = useVoiceMessage(useCallback(async (target: VoiceTarget, clip: Blob) => {
     const { conn: c, lock: { state } } = now.current;
     try {
@@ -41,9 +40,8 @@ export function useClaudeVoice({ conn }: OpenRepo) {
       throw e;
     }
   }, []), useCallback(() => {
-    // The take stays in review; once unlocked it is sent again, once.
-    void ask(now.current.conn).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
+    // The take stays in review. It was meant for that moment, so it is not sent by the unlock.
+    void ask(now.current.conn);
   }, [ask]));
-  voiceRef.current = voice;
-  return { voice, sheet, locked: lock.needsUnlock(conn), unlock: () => ask(conn) };
+  return { voice, sheet, locked: lock.needsUnlock(conn), unlock: () => ask(conn), ask };
 }

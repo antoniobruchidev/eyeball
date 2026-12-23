@@ -17,7 +17,7 @@ function clock(ms: number): string {
 }
 
 /** One repo's running Claude sessions, with the button that records a message for the chosen one. */
-export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession, voice, locked, onUnlock }: {
+export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession, voice, locked, onUnlock, blocked = false }: {
   serverKey: string;
   title: string;
   sessions: AgentSession[];
@@ -28,12 +28,14 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
   /** The terminal is locked on this computer: the record button asks for an unlock first. */
   locked: boolean;
   onUnlock: () => void;
+  /** Nothing may be sent to Claude now. */
+  blocked?: boolean;
 }) {
   const colors = useColors();
   const { state } = voice;
   const mine = 'target' in state && state.target?.server === serverKey;
   const here: VoiceState = mine ? state : { kind: 'idle' };
-  const free = canRecord(state) && session !== '';
+  const free = canRecord(state) && session !== '' && !blocked;
   const recording = here.kind === 'recording';
 
   const onRecordPress = () => {
@@ -71,9 +73,9 @@ export function ClaudeVoiceCard({ serverKey, title, sessions, session, onSession
               style={[styles.action, { borderColor: colors.border }]}>
               <Text style={{ color: here.kind === 'sending' ? colors.disabled : colors.muted }}>Discard</Text>
             </Pressable>
-            <Pressable onPress={voice.send} disabled={here.kind === 'sending'} accessibilityRole="button"
+            <Pressable onPress={voice.send} disabled={here.kind === 'sending' || blocked} accessibilityRole="button"
               accessibilityLabel="Send your message to Claude"
-              style={[styles.action, { backgroundColor: colors.pass, borderColor: colors.pass }]}>
+              style={[styles.action, { backgroundColor: colors.pass, borderColor: colors.pass }, blocked && { opacity: 0.4 }]}>
               <Text style={{ color: colors.onAccent, fontWeight: '600' }}>{here.kind === 'sending' ? 'Sending…' : 'Send'}</Text>
             </Pressable>
           </View>

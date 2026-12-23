@@ -142,7 +142,7 @@ it('the checks wait until the queue is of this repo, and select it', () => {
 it('every page of a repo goes through the gate, under its own name', () => {
   const root = join(__dirname, '../app/repo/[key]');
   const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.tsx')).sort();
-  expect(files).toEqual(['check/[id].tsx', 'checks.tsx', 'claude/index.tsx', 'device.tsx', 'file.tsx', 'files.tsx', 'index.tsx', 'room.tsx', 'services.tsx', 'terminal.tsx']);
+  expect(files).toEqual(['check/[id].tsx', 'checks.tsx', 'claude/[session].tsx', 'claude/index.tsx', 'device.tsx', 'file.tsx', 'files.tsx', 'index.tsx', 'room.tsx', 'services.tsx', 'terminal.tsx']);
   for (const f of files) {
     const page = f === 'index.tsx' ? 'null' : `'${f.replace(/(\/.*)?(\.tsx)?$/, '')}'`;
     expect(readFileSync(join(root, f), 'utf8')).toContain(`export default repoScreen(${page}, `);

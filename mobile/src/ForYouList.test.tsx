@@ -1,0 +1,37 @@
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { ForYouList } from './ForYouList';
+
+const mockState = { lines: {} as Record<string, unknown>, readAsks: jest.fn() };
+jest.mock('./RepoStatusContext', () => ({ useRepoStatus: () => ({ statuses: [], lines: mockState.lines, readAsks: mockState.readAsks }) }));
+jest.mock('./ServersContext', () => ({ useServers: () => ({ servers: [{ id: 'r', key: 'r', conn: { host: 'h' } }], computers: [], devices: {}, refresh: async () => {} }) }));
+jest.mock('./PaneContext', () => ({ useOpenPath: () => null, isOpen: () => false }));
+const mockAsk = jest.fn(async () => true);
+jest.mock('./UnlockSheet', () => ({ useUnlockPrompt: () => ({ ask: mockAsk, sheet: null }) }));
+const mockLock = { token: undefined as string | undefined, tokenFor: () => mockLock.token, forget: jest.fn() };
+jest.mock('./TerminalLockContext', () => ({ useTerminalLock: () => ({ state: mockLock }) }));
+const mockAnswer = jest.fn(async (..._a: unknown[]) => {});
+jest.mock('./api', () => ({ ...jest.requireActual('./api'), answerQuestion: (_c: unknown, ...a: unknown[]) => mockAnswer(...a) }));
+
+const line = (id: string, over: object) => ({ id, key: 'r', title: 'Claude in shop asks', detail: 'It needs your permission', route: `/t/${id}`, lastSeen: null, who: 'Claude in shop', session: 's', question: null, readAt: 0, ...over });
+const q = (input: object | null) => ({ id: 'q1', tool: 'Bash', input, cut: false, answerable: true, hidden: false, at: '' });
+const onOpen = jest.fn();
+let tree: ReactTestRenderer;
+const el = (asks: object[]) => { mockState.lines = { asks, checks: [], fresh: [], working: [] }; return <ForYouList onOpen={onOpen} />; };
+const button = (label: string) => tree.root.findAll((x) => x.props.accessibilityLabel === label && x.props.onPress)[0];
+beforeEach(() => { jest.useFakeTimers(); jest.clearAllMocks(); mockLock.token = undefined; });
+afterEach(() => { act(() => tree.unmount()); jest.useRealTimers(); });
+
+it('a question is unlocked and answered in the list; one that is not known leads to its terminal', async () => {
+  act(() => { tree = create(el([line('q1', { question: q(null) }), line('p', {})])); });
+  expect(button('Deny')).toBeUndefined();
+  act(() => button('Unlock to see and answer').props.onPress());
+  expect(mockAsk).toHaveBeenCalledWith({ host: 'h' });
+  mockLock.token = 'U';
+  act(() => tree.update(el([line('q1', { question: q({ command: 'npm test' }), readAt: 1 }), line('p', {})])));
+  act(() => { jest.advanceTimersByTime(600); });
+  await act(async () => { button('Deny').props.onPressIn(); button('Deny').props.onPress(); });
+  expect(mockAnswer.mock.calls).toEqual([['s', 'q1', { allow: false }, 'U']]);
+  expect(mockState.readAsks).toHaveBeenCalled();
+  act(() => button('Open the terminal: Claude in shop asks').props.onPress());
+  expect(onOpen).toHaveBeenCalledWith('/t/p');
+});

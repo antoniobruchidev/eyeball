@@ -33,6 +33,11 @@ it('where Claude runs by now, that is the one, and nothing is typed', async () =
   await expect(startClaude(s)).resolves.toBe('c');
   expect(s.type).not.toHaveBeenCalled();
 });
+it('Claude in another terminal is no reason not to start it in the one that was meant', async () => {
+  const s = steps([[claude('c'), shell('b')]]);
+  await expect(startClaude(s, 'b')).resolves.toBe('b');
+  expect(s.type.mock.calls[0][0]).toBe('b');
+});
 it('something was started there in the meantime: nothing is typed, and it says so', async () => {
   await expect(startClaude(steps([[shell('b')], [busy('b')]]))).rejects.toThrow('Something else was started in that terminal meanwhile. Nothing was done.');
 });

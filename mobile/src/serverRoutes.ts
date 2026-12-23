@@ -45,6 +45,11 @@ export function checkHref(key: string, id: number): string {
   return `${repoHref(key, 'check')}/${id}`;
 }
 
+/** The chat with Claude in one terminal, at one of its replies if `item` names it. */
+export function chatHref(key: string, session: string, item?: string): string {
+  return `${repoHref(key, 'claude')}/${encodeURIComponent(session)}${item ? `?item=${encodeURIComponent(item)}` : ''}`;
+}
+
 export function computerHref(id: string): string {
   return `/computer/${encodeURIComponent(id)}`;
 }

@@ -3,7 +3,8 @@ import {
 } from 'expo-audio';
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { AppState } from 'react-native';
-import { isApiError, VoiceUploadError } from './api';
+import { isApiError } from './api';
+import { voiceRefusal } from './chat';
 import { setRecording } from './micState';
 import { startRecording } from './startRecording';
 import { useUnsent } from './unsent';
@@ -19,7 +20,7 @@ const leaveRecordingMode = () => { setAudioModeAsync({ allowsRecording: false, p
  * before Send; backgrounding the app while recording, or leaving the screen (which asks first), throws the take away. */
 export function useVoiceMessage(
   send: (target: VoiceTarget, clip: Blob) => Promise<{ text: string; injected: boolean }>,
-  /** The terminal is locked: the take is kept for review; unlock, then call `send` again. */
+  /** The terminal is locked: the take is kept for review, and goes only with a new tap on Send. */
   onLocked?: (target: VoiceTarget) => void,
 ) {
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -80,11 +81,7 @@ export function useVoiceMessage(
         const result = await sendRef.current(target, clip);
         dispatch({ type: 'sent', text: result.text, injected: result.injected });
       })().catch((e) => {
-        dispatch({
-          type: 'failed',
-          message: e instanceof Error ? e.message : 'could not send the voice message',
-          transcript: e instanceof VoiceUploadError ? e.transcript : null,
-        });
+        dispatch({ type: 'failed', ...voiceRefusal(e) });
         if (isApiError(e, 'locked')) lockedRef.current?.(target);
       });
     }

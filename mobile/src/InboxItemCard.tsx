@@ -1,11 +1,15 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { InboxItem } from './api';
 import { ageOf, kindLabel } from './inbox';
+import { Markdown } from './Markdown';
 import { Button } from './parts';
 import { useColors } from './theme';
 
-/** One thing Claude left: a question opens its terminal, a file the file, a reply is read aloud. */
-export function InboxItemCard({ item, playing, onOpen, onDismiss }: { item: InboxItem; playing: boolean; onOpen: () => void; onDismiss: () => void }) {
+/** One thing Claude left: a question opens its terminal, a file the file, a reply is read aloud. `onRead` shows all of a
+ * reply, which then comes as `whole`. */
+export function InboxItemCard({ item, playing, onOpen, onDismiss, onRead, whole }: {
+  item: InboxItem; playing: boolean; onOpen: () => void; onDismiss: () => void; onRead?: () => void; whole?: string;
+}) {
   const colors = useColors();
   const question = item.kind === 'permission';
   const text = (question ? item.message : item.kind === 'file' ? item.reason || item.path : null) || item.first_line || '(empty)';
@@ -14,9 +18,11 @@ export function InboxItemCard({ item, playing, onOpen, onDismiss }: { item: Inbo
       <Pressable onPress={onOpen} accessibilityRole="button" style={styles.body}
         accessibilityHint={question ? 'Opens the terminal' : item.kind === 'file' ? 'Opens the file' : 'Reads the reply aloud'}>
         <Text style={[styles.meta, { color: question ? colors.error : colors.muted }]}>{`${kindLabel(item)}, ${ageOf(item.created_at, Date.now())}`}</Text>
-        <Text style={[styles.text, { color: colors.text }]} numberOfLines={question ? 6 : 3}>{text}</Text>
+        {whole === undefined && <Text style={[styles.text, { color: colors.text }]} numberOfLines={question ? 6 : 3}>{text}</Text>}
       </Pressable>
+      {whole !== undefined && <Markdown text={whole} document />}
       <View style={styles.buttons}>
+        {onRead && whole === undefined && <Button title="Read" onPress={onRead} />}
         <Button title={item.kind === 'reply' ? 'Listen' : 'Open'} tone={question ? 'go' : 'plain'} onPress={onOpen} />
         <Button title="Dismiss" onPress={onDismiss} />
       </View>

@@ -157,7 +157,6 @@ function TerminalScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
     ]);
   };
 
-  const voiceRef = useRef<ReturnType<typeof useVoiceMessage> | null>(null);
   const voice = useVoiceMessage(useCallback(async (target: VoiceTarget, clip: Blob) => {
     const c = connRef.current;
     try {
@@ -168,11 +167,9 @@ function TerminalScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
       throw e;
     }
   }, []), useCallback(() => {
-    // The take stays in review; once unlocked it is sent again, once.
-    const c = connRef.current;
-    void ask(c).then((unlocked) => { if (unlocked) voiceRef.current?.send(); });
+    // The take stays in review. It was meant for that moment, so it is not sent by the unlock.
+    void ask(connRef.current);
   }, [ask]));
-  voiceRef.current = voice;
 
   const ids = useMemo(() => (sessions ?? []).map((s) => s.id), [sessions]);
   const idsRef = useRef(ids);

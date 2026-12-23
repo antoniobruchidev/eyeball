@@ -65,9 +65,9 @@ export default function RootLayout() {
   }, []);
   return (
     <ServersProvider>
-      <RepoStatusProvider>
-        <QueueProvider>
-          <TerminalLockProvider>
+      <TerminalLockProvider>
+        <RepoStatusProvider>
+          <QueueProvider>
             <RepoPowerProvider>
               <PaneProvider>
                 <StatusBar style="auto" />
@@ -75,9 +75,9 @@ export default function RootLayout() {
                 <Panes />
               </PaneProvider>
             </RepoPowerProvider>
-          </TerminalLockProvider>
-        </QueueProvider>
-      </RepoStatusProvider>
+          </QueueProvider>
+        </RepoStatusProvider>
+      </TerminalLockProvider>
     </ServersProvider>
   );
 }

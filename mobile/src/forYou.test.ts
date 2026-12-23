@@ -1,4 +1,5 @@
-import type { AgentSession, Device, InboxItem } from './api';
+import type { AgentSession, Device, InboxItem, Question } from './api';
+import { readAsks } from './ask';
 import { badge, deviceNotices, forYou, lineLabel, quiet, troubles } from './forYou';
 import type { RepoStatus } from './repoStatus';
 
@@ -30,6 +31,21 @@ describe('forYou', () => {
     expect(asks[0]).toMatchObject({ title: 'Claude in a asks', detail: 'Run the tests?', route: '/repo/a/terminal?session=s%201' });
     expect(asks[1].detail).toBe('line of mid');
   });
+  const q = (id: string, minutesAgo: number, over: Partial<Question> = {}): Question => ({
+    id, tool: 'Bash', input: null, cut: false, answerable: true, hidden: false, at: new Date(NOW - minutesAgo * 60_000).toISOString(), ...over,
+  });
+  it('asks: the questions themselves where they were read, each once, in place of their notices', () => {
+    const items = [item('p1', 'permission', 9)];
+    const { asks } = forYou([repo('a', { items })], { 'a sess': readAsks(undefined, [q('q1', 9), q('q2', 1)], items, 5) });
+    expect(asks.map((l) => [l.id, l.question?.id, l.session, l.readAt])).toEqual([['ask a q1', 'q1', 'sess', 5], ['ask a q2', 'q2', 'sess', 5]]);
+  });
+  it('asks: one that was put away, or is answered, has no line; a notice of no known question keeps its own', () => {
+    const items = [item('p1', 'permission', 9), item('late', 'permission', 3)];
+    const hidden = readAsks(undefined, [q('q1', 9, { hidden: true })], items, 5);
+    expect(forYou([repo('a', { items })], { 'a sess': hidden }).asks.map((l) => [l.id, l.question])).toEqual([['ask a late', null]]);
+    expect(forYou([repo('a', { items })], { 'a sess': readAsks(hidden, [], items, 6) }).asks.map((l) => l.id)).toEqual(['ask a late']);
+    expect(badge(forYou([repo('a', { items })], { 'a sess': hidden }))).toBe(1);
+  });
   it('to check: one line per repo in the order given, however many checks it has', () => {
     const { checks } = forYou([repo('b', { pending: 1199, first: 'Pay button' }), repo('a', { pending: 1, first: 'Search' }), repo('c')]);
     expect(checks).toHaveLength(2);
@@ -42,7 +58,7 @@ describe('forYou', () => {
       repo('b', { room: 1 }),
     ]);
     expect(fresh.map((l) => [l.title, l.detail, l.route])).toEqual([
-      ['a: 2 replies from Claude', 'line of r2', '/repo/a/claude'],
+      ['a: 2 replies from Claude', 'line of r2', '/repo/a/claude/sess?item=r2'],
       ['a: Claude sent a file', 'docs/plan.md', '/repo/a/file?item=f1'],
       ['a: 2 new messages', 'In the room', '/repo/a/room'],
       ['b: 1 new message', 'In the room', '/repo/b/room'],
@@ -50,8 +66,8 @@ describe('forYou', () => {
   });
   it('one reply is named for what it is; several files lead to the page that lists them; a folder to the tree', () => {
     const lines = (items: InboxItem[]) => forYou([repo('a', { items })]).fresh.map((l) => [l.title, l.route]);
-    expect(lines([item('r', 'reply', 1)])).toEqual([['a: Claude has replied', '/repo/a/claude']]);
-    expect(lines([item('f', 'file', 1, { path: 'x' }), item('g', 'file', 2, { path: 'y' })])).toEqual([['a: Claude sent 2 files', '/repo/a/claude']]);
+    expect(lines([item('r', 'reply', 1)])).toEqual([['a: Claude has replied', '/repo/a/claude/sess?item=r']]);
+    expect(lines([item('f', 'file', 1, { path: 'x' }), item('g', 'file', 2, { path: 'y' })])).toEqual([['a: Claude sent 2 files', '/repo/a/claude?all=1']]);
     expect(lines([item('f', 'file', 1, { path: 'docs', is_dir: true })])).toEqual([['a: Claude sent a folder', '/repo/a/files?prefix=docs']]);
   });
   it('going on: where Claude runs and nothing of it waits', () => {

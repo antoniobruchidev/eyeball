@@ -1,0 +1,50 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { describeError, isApiError, listTerminalSessions, openTerminalSession, terminalSocketHeaders, terminalSocketUrl, terminalTicket } from './api';
+import { START_CLAUDE } from './claudeButton';
+import { typeOnce } from './quietTyping';
+import type { OpenRepo } from './RepoScreen';
+import { runGated } from './services';
+import { ShellSocket, type WebSocketCtor } from './shellSocket';
+import { markStarted, startClaude } from './startClaude';
+import { useTerminalLock } from './TerminalLockContext';
+import type { Connection } from './types';
+
+/** Starts Claude in a terminal of a repo without opening its page. `ask` shows the unlock. */
+export function useStartClaude({ conn }: OpenRepo, ask: (conn: Connection) => Promise<boolean>, onStarted: (session: string) => void) {
+  const { state: lock } = useTerminalLock();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const running = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+
+  const start = useCallback(async (wanted?: string) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError(null);
+    const gate = { token: () => lock.tokenFor(conn), forget: () => lock.forget(conn), ask: () => ask(conn) };
+    try {
+      const id = await startClaude({
+        list: () => listTerminalSessions(conn),
+        open: () => runGated((unlock) => openTerminalSession(conn, unlock), gate),
+        type: async (session, may) => {
+          const ticket = await runGated((unlock) => terminalTicket(conn, session, unlock), gate);
+          if (ticket === null) return null;
+          return typeOnce((events) => new ShellSocket({
+            url: terminalSocketUrl(conn, ticket), headers: terminalSocketHeaders(conn), WebSocketImpl: WebSocket as unknown as WebSocketCtor, ...events,
+          }), START_CLAUDE, may);
+        },
+      }, wanted);
+      if (id === null) return;
+      markStarted(id);
+      if (alive.current) onStarted(id);
+    } catch (e) {
+      if (alive.current) setError(isApiError(e) || !(e instanceof Error) ? describeError(e) : e.message);
+    } finally {
+      running.current = false;
+      if (alive.current) setBusy(false);
+    }
+  }, [conn, lock, ask, onStarted]);
+  return { start, busy, error };
+}

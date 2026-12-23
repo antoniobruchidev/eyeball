@@ -1,19 +1,32 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { deviceNotices, lineLabel, quiet, troubles, type Line } from './forYou';
 import { isOpen, useOpenPath } from './PaneContext';
 import { Button, Card, Heading, Row } from './parts';
+import { QuestionCard } from './QuestionCard';
 import { lastSeen } from './repoStatus';
 import { useRepoStatus } from './RepoStatusContext';
+import { serverKey } from './servers';
 import { useServers } from './ServersContext';
 import { useColors } from './theme';
+import { useUnlockPrompt } from './UnlockSheet';
 import { useSteady } from './useSteady';
+
+/** How long a word about a card that has gone stands there. */
+const SAID_MS = 6000;
 
 /** What waits for the person, from every repo. */
 export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
   const colors = useColors();
   const { servers, computers, devices, refresh } = useServers();
-  const { statuses, lines } = useRepoStatus();
+  const { statuses, lines, readAsks } = useRepoStatus();
+  const { ask, sheet } = useUnlockPrompt();
+  const [said, setSaid] = useState<string | null>(null);
+  useEffect(() => {
+    if (said === null) return;
+    const timer = setTimeout(() => setSaid(null), SAID_MS);
+    return () => clearTimeout(timer);
+  }, [said]);
   const path = useOpenPath();
   const [pulling, setPulling] = useState(false);
   const now = useMemo(() => ({
@@ -35,17 +48,29 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
   };
 
   return (
+    <>
     <ScrollView {...touch} contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void onPull()} />}>
-      {asks.map((l) => (
-        <Card key={l.id}>
-          <View accessible accessibilityLabel={lineLabel(l)} style={styles.words}>
-            <Text style={[styles.title, { color: colors.text }]}>{l.title}</Text>
-            <Text style={[styles.detail, { color: colors.text }]} numberOfLines={4}>{l.detail}</Text>
-            {l.lastSeen ? <Text style={[styles.detail, { color: colors.muted }]}>{lastSeen(l.lastSeen)}</Text> : null}
-          </View>
-          <Button title="Open" tone="go" label={`Open the terminal: ${l.title}`} onPress={() => onOpen(l.route)} />
-        </Card>
-      ))}
+      {asks.map((l) => {
+        const conn = servers.find((s) => serverKey(s) === l.key)?.conn;
+        if (l.question && l.session && conn) {
+          return (
+            <QuestionCard key={l.id} repo={l.key} conn={conn} session={l.session} title={l.who} question={l.question} readAt={l.readAt}
+              onUnlock={() => void ask(conn)} onTerminal={() => onOpen(l.route)} onChange={readAsks} onSaid={setSaid} />
+          );
+        }
+        return (
+          <Card key={l.id}>
+            <View accessible accessibilityLabel={lineLabel(l)} style={styles.words}>
+              <Text style={[styles.title, { color: colors.text }]}>{l.title}</Text>
+              <Text style={[styles.detail, { color: colors.text }]} numberOfLines={4}>{l.detail}</Text>
+              {l.lastSeen ? <Text style={[styles.detail, { color: colors.muted }]}>{lastSeen(l.lastSeen)}</Text> : null}
+            </View>
+            <Button title="Open" tone="go" label={`Open the terminal: ${l.title}`} onPress={() => onOpen(l.route)} />
+          </Card>
+        );
+      })}
+      {/* Under the cards: above them it would move the next one. */}
+      {said && <Text accessibilityLiveRegion="polite" style={[styles.detail, { color: colors.text }]}>{said}</Text>}
       {part('To check', checks)}
       {part('New', fresh)}
       {asks.length + checks.length + fresh.length === 0 && (
@@ -61,6 +86,8 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
         </View>
       )}
     </ScrollView>
+    {sheet}
+    </>
   );
 }
 
