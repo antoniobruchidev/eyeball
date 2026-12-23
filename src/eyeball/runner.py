@@ -83,9 +83,11 @@ class Runner(Protocol):
 
     def restart(self, slug: str) -> None: ...
 
-    def set_boot(self, slug: str, on: bool) -> str | None:
+    def set_boot(self, slug: str, on: bool, linger: bool = True) -> str | None:
         """Start the repo with the machine, or not; a command the user must
-        run for it to work, or None."""
+        run for it to work, or None. `linger`: where the system lets anybody
+        do that for themselves, also have it start before a login. That goes
+        for all services of the user, so the guided setup asks for it."""
 
     def boot_problem(self) -> tuple[str, list[str] | None] | None:
         """Why what is set to start with the machine would not start before
@@ -488,6 +490,11 @@ class _Systemd:
             return False
         return True
 
+    def _boot_command(self, linger: bool) -> str | None:
+        """What the user must run for services to start without a login, or
+        None. With `linger`, only where doing it for them was refused."""
+        return None if (self._linger() if linger else self._lingers()) else _LINGER
+
 
 class SystemdRunner(_Systemd, Runner):
     """Each repo an instance of the user unit `eyeball-repo@.service`."""
@@ -562,7 +569,7 @@ class SystemdRunner(_Systemd, Runner):
         self._forget_failures(unit)
         self._systemctl("restart", unit)
 
-    def set_boot(self, slug: str, on: bool) -> str | None:
+    def set_boot(self, slug: str, on: bool, linger: bool = True) -> str | None:
         unit = self._unit(slug)
         if not on:
             template = self._unit_dir / _TEMPLATE_NAME
@@ -572,7 +579,7 @@ class SystemdRunner(_Systemd, Runner):
             return None
         self.install_template()
         self._systemctl("enable", unit)
-        return None if self._linger() else _LINGER
+        return self._boot_command(linger)
 
     def has_service(self, name: str) -> bool:
         _check(name)
@@ -640,13 +647,13 @@ class SystemdManager(_Systemd):
         """Write the unit file if it is missing or different; whether it did."""
         return self._write_unit(MANAGER_UNIT, "Eyeball manager", "manager")
 
-    def start(self, again: bool) -> str | None:
-        """Start it, now and at boot, or with `again` restart it; as `set_boot`,
-        a command the user must run, or None."""
+    def start(self, again: bool, linger: bool = True) -> str | None:
+        """Start it, now and at boot, or with `again` restart it; `linger` and
+        what it gives are as in `set_boot`."""
         self._forget_failures(MANAGER_UNIT)
         self._systemctl("enable", MANAGER_UNIT)
         self._systemctl("restart" if again else "start", MANAGER_UNIT)
-        return None if self._linger() else _LINGER
+        return self._boot_command(linger)
 
     def request_restart(self) -> None:
         """Ask for a restart without waiting: the caller is what it ends."""
@@ -888,7 +895,7 @@ class DetachedRunner(Runner):
         self.stop(slug)
         self.start(slug)
 
-    def set_boot(self, slug: str, on: bool) -> str | None:
+    def set_boot(self, slug: str, on: bool, linger: bool = True) -> str | None:
         self._check(slug)
         raise RunnerError("starting with the machine needs systemd, which is not available here")
 

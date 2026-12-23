@@ -68,7 +68,7 @@ def test_a_folder_is_set_up_started_and_marked_for_boot(tmp_path, m, folder):
     s = go(m, talk)
     assert (folder / ".mcp.json").exists() and (folder / ".claude/settings.json").exists()
     assert ".eyeball/" in (folder / ".gitignore").read_text()
-    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True)]
+    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True, "no linger")]
     [repo] = m.book.read().repos
     assert (repo.slug, repo.path, repo.at_boot) == ("my-app", str(folder), True)
     assert s.started_here == {"my-app"} and s.skipped == []
@@ -246,7 +246,7 @@ def test_a_project_left_half_done_is_offered_on_the_next_run(tmp_path, m, folder
 
     s = go(m, Talk(tmp_path, "y"))
     assert (folder / ".mcp.json").exists() and s.started_here == {"my-app"}
-    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True)]
+    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True, "no linger")]
     assert s.skipped == [] and len(m.book.read().repos) == 1
 
 
@@ -257,7 +257,7 @@ def test_one_that_was_not_started_yet_is_offered_too(tmp_path, m, folder):
     s = go(m, Talk(tmp_path, ""))
     assert m.runner.calls == [] and "none of them is running" in s.skipped[0][0]
     s = go(m, Talk(tmp_path, "y"))
-    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True)]
+    assert m.runner.calls == [("start", "my-app"), ("set_boot", "my-app", True, "no linger")]
     assert s.skipped == [] and s.started_here == {"my-app"}
 
 
@@ -524,7 +524,7 @@ def test_one_that_is_slow_is_not_called_failed(tmp_path, m, folder, monkeypatch)
     m.runner.does_not_serve = True
     s, why = gives_up(m, Talk(tmp_path, str(folder), "y"))
     assert "did not start" not in why and "still" in why and s.works == []
-    assert m.runner.calls[-1] == ("set_boot", "my-app", True) and m.book.read().repos[0].at_boot
+    assert m.runner.calls[-1] == ("set_boot", "my-app", True, "no linger") and m.book.read().repos[0].at_boot
     assert "computer" not in why and len(s.skipped) == 1
 
 

@@ -349,6 +349,12 @@ def test_boot_without_linger_turns_it_on(tmp_path):
     assert len(run.said("loginctl", "enable-linger")) == 1
 
 
+def test_boot_can_leave_linger_to_whoever_asks_the_person(tmp_path):
+    repos, run = systemd(tmp_path, show_user=(0, "Linger=no\n", ""))
+    assert repos.set_boot("my-app", True, linger=False) == 'loginctl enable-linger "$USER"'
+    assert run.said("enable", UNIT) and not run.said("enable-linger")
+
+
 @pytest.mark.parametrize("refusal", [
     (1, "", "Access denied"),
     FileNotFoundError(2, "No such file"),

@@ -375,8 +375,9 @@ def _left(s: Setup, slug: str, why: str, how: str, at_boot: bool) -> GaveUp:
 
 
 def _start_with_the_computer(s: Setup, slug: str) -> None:
+    """Whether that is also before anybody logs in, the person has answered."""
     try:
-        s.api.call("PUT", f"/api/repos/{slug}/boot", {"on": True})
+        s.api.call("PUT", f"/api/repos/{slug}/boot", {"on": True, "linger": False})
     except ApiError as why:
         s.person.say(f"{slug} will not start with the computer: {why.detail}")
         s.skipped.append(_boot_to_do(s, slug))

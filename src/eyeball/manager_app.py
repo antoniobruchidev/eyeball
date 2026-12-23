@@ -66,6 +66,7 @@ class ConfirmBody(BaseModel):
 
 class BootBody(BaseModel):
     on: bool
+    linger: bool = True  # see Runner.set_boot
 
 
 class _Settings(BaseModel):
@@ -439,13 +440,13 @@ class _Repos:
 
     # -- at boot, removing --------------------------------------------------
 
-    def set_boot(self, slug: str, on: bool) -> str | None:
+    def set_boot(self, slug: str, on: bool, linger: bool) -> str | None:
         with self._changing(slug) as repo:
             if not self.runner.boot_supported:
                 raise Conflict("starting at boot is not available on this system")
             if on:
                 self._need_folder(repo)  # else it would fail at every boot
-            command = self.runner.set_boot(slug, on)
+            command = self.runner.set_boot(slug, on, linger)
             self.book.update(lambda book: replace(book, repos=tuple(
                 replace(r, at_boot=on) if r.slug == slug else r for r in book.repos
             )))
@@ -1147,7 +1148,7 @@ def create_manager_app(
 
     @app.put("/api/repos/{slug}/boot", dependencies=gated)
     def set_boot(slug: str, body: BootBody):
-        return {"command": repos.set_boot(slug, body.on)}
+        return {"command": repos.set_boot(slug, body.on, body.linger)}
 
     @app.delete("/api/repos/{slug}", status_code=204, dependencies=gated)
     def remove_repo(slug: str, confirm: bool = False):

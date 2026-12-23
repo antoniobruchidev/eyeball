@@ -466,18 +466,19 @@ def install(run=subprocess.run) -> int:
 
 def bring_up(run=subprocess.run) -> Installed:
     """`install` for a caller that talks to the owner itself: prints nothing,
-    raises Refused with the reason, and never replaces a saved PATH, which may
-    have been edited in Settings."""
+    raises Refused with the reason, never replaces a saved PATH, which may
+    have been edited in Settings, and leaves it to the caller to have services
+    start without a login."""
     try:
         with _no_move():
-            return _bring_up(run, replace_path=False, say=lambda _: None)
+            return _bring_up(run, replace_path=False, linger=False, say=lambda _: None)
     except (repobook.Corrupt, RunnerError, OSError) as exc:
         raise Refused(" ".join(str(exc).splitlines())) from exc
 
 
 def _install(run) -> int:
     try:
-        done = _bring_up(run, replace_path=True, say=print)
+        done = _bring_up(run, replace_path=True, linger=True, say=print)
         if done.as_service:
             print("The repo manager is installed and starts with this machine.")
             if done.boot_command is not None:
@@ -494,7 +495,9 @@ def _install(run) -> int:
         return _fail(exc)
 
 
-def _bring_up(run, replace_path: bool, say: Callable[[str], None]) -> Installed:
+def _bring_up(
+    run, replace_path: bool, linger: bool, say: Callable[[str], None]
+) -> Installed:
     port = _port()
     settings = RepoBook().read().settings
     if isinstance(runner_mod.detect(run), SystemdRunner):
@@ -504,7 +507,7 @@ def _bring_up(run, replace_path: bool, say: Callable[[str], None]) -> Installed:
         _save_path(repeated and replace_path, say)
         changed = unit.install()
         with _starting():
-            command = unit.start(again=changed and pid is not None)
+            command = unit.start(again=changed and pid is not None, linger=linger)
         return Installed(port, f"journalctl --user -u {MANAGER_UNIT}", command, True, settings)
     process = DetachedManager()
     pid = process.pid(process.NAME)

@@ -81,8 +81,8 @@ class FakeRunner:
     def restart(self, slug):
         self._did("restart", slug)
 
-    def set_boot(self, slug, on):
-        self._did("set_boot", slug, on)
+    def set_boot(self, slug, on, linger=True):
+        self._did("set_boot", slug, on, *([] if linger else ["no linger"]))
         return self.boot_command
 
     def boot_problem(self):

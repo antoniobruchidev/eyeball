@@ -832,8 +832,11 @@ def test_install_refuses_beside_a_manager_run_by_hand_or_a_taken_port(monkeypatc
 
 
 def test_bringing_it_up_tells_what_is_missing_and_prints_nothing(monkeypatch, capsys):
-    run = _systemd(monkeypatch, show_user=(0, "Linger=no\n", ""), enable_linger=(1, "", "no"))
+    """Many systems let anybody turn lingering on for themselves. The guided
+    setup asks first, so nothing may do it before the answer."""
+    run = _systemd(monkeypatch, show_user=(0, "Linger=no\n", ""))
     found = manager.bring_up(run)
+    assert not run.said("enable-linger")
     assert found.port == manager._port() and UNIT in found.log
     assert found.boot_command == 'loginctl enable-linger "$USER"'
     assert run.said("enable", UNIT) and run.said("start", UNIT)
