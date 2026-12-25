@@ -1,4 +1,4 @@
-import { AppState, FlatList, TextInput } from 'react-native';
+import { AppState, FlatList, StyleSheet, TextInput } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { ApiError, type InboxItem } from './api';
 import { ChatPage } from './ChatPage';
@@ -282,4 +282,11 @@ describe('the place in the list', () => {
     await press('New messages');
     expect(button('New messages')).toBeUndefined();
   });
+});
+
+test('with little room, as with the keyboard open, the cards give way and not the field below them', async () => {
+  mockApi.chat.mockResolvedValue(page({ questions: [question('q1')] }));
+  await show();
+  const dock = tree.root.findAll((x) => x.props.testID === 'dock')[0];
+  expect(StyleSheet.flatten(dock.props.style).flexShrink).toBe(1);
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, AppState, FlatList, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View,
+  Alert, AppState, FlatList, Linking, Pressable, StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native';
 import {
   clearRoom, deleteRoomMessage, describeError, getRoom, markRoomRead, roomAudioSource, sendRoomMessage, sendRoomVoice,
@@ -10,6 +10,7 @@ import { readDraft, sendOnce, useDraft, useSending } from '@/drafts';
 import { startPolling } from '@/polling';
 import { COUNTER_FROM, canDelete, formatElapsed, linkify, MAX_CHARS, roomView, senderLabel, syncRoom } from '@/room';
 import { Icon } from '@/Icon';
+import { KeyboardSpace } from '@/KeyboardSpace';
 import { Button } from '@/parts';
 import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { useServers } from '@/ServersContext';
@@ -168,7 +169,7 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
   };
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
+    <KeyboardSpace>
       {isOwnerView && (
         <View style={[styles.bar, { borderColor: colors.border }]}>
           <Pressable onPress={clear} accessibilityRole="button" hitSlop={8}>
@@ -237,7 +238,7 @@ function RoomScreen({ repo: { key, conn } }: { repo: OpenRepo }) {
           </Pressable>
         </View>
       </View>
-    </KeyboardAvoidingView>
+    </KeyboardSpace>
   );
 }
 

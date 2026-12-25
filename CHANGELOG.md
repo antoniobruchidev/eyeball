@@ -60,6 +60,9 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Fixed
 
+- On Android the keyboard no longer covers what you write in the phone app: messages
+  to Claude, your own answers, notes on checks, the room, the terminal and its
+  password.
 - A phone you denied no longer gets a repo's buzzes.
 - A voice message no longer answers "Yes" to a permission question Claude has
   been waiting on. From the moment the question appears, voice messages are not

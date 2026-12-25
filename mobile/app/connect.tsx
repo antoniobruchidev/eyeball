@@ -2,7 +2,6 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -15,6 +14,7 @@ import { ConnectIntro } from '@/ConnectIntro';
 import { ComputerScan } from '@/ComputerScan';
 import { parseConnectLink, parsePairAllLink } from '@/connectLink';
 import { DEFAULT_PORT, parseConnection } from '@/connection';
+import { KeyboardSpace } from '@/KeyboardSpace';
 import { checkEntry, failureLines, saveOutcomes, summarizeOutcomes, type PairOutcome } from '@/pairAll';
 import { backToList } from '@/RepoScreen';
 import { sameAddress, serverKey } from '@/servers';
@@ -331,7 +331,7 @@ function ConnectRepo() {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardSpace>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <Text style={label}>Address</Text>
         <TextInput
@@ -380,7 +380,7 @@ function ConnectRepo() {
         </Pressable>
         {unlockPrompt.sheet}
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardSpace>
   );
 }
 

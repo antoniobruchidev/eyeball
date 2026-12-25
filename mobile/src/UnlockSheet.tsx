@@ -1,5 +1,5 @@
 import { ReactElement, useCallback, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { unlockGroup } from './computers';
 import { Icon } from './Icon';
 import { useServers } from './ServersContext';
@@ -40,7 +40,7 @@ export function UnlockSheet({ wanted, onDone }: { wanted: Connection; onDone: (u
   return (
     <Modal transparent animationType="slide" onRequestClose={() => onDone(false)}>
       <Pressable style={styles.scrim} onPress={() => onDone(false)} accessibilityLabel="Close" />
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView behavior="padding">
       <View style={[styles.sheet, { backgroundColor: colors.page, borderColor: colors.border }]}>
         <Text style={[styles.title, { color: colors.text }]}>Unlock the terminal</Text>
         <Text style={{ color: colors.muted }}>{group.label}</Text>

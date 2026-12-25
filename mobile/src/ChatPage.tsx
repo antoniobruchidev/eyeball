@@ -1,12 +1,13 @@
 import { router, useFocusEffect } from 'expo-router';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AppState, FlatList, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type ViewToken } from 'react-native';
+import { AppState, FlatList, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, type ViewToken } from 'react-native';
 import { isApiError, sendText, type ChatMessage } from './api';
 import { atEnd, blockOf, claudeIn, gapText, readyText, timeline, type Entry } from './chat';
 import { claudeButton, voiceOffReason } from './claudeButton';
 import { ClaudeBeforeChat } from './ClaudeBeforeChat';
 import { ClaudeVoiceCard } from './ClaudeVoiceCard';
 import { useDraft } from './drafts';
+import { KeyboardSpace } from './KeyboardSpace';
 import { Markdown } from './Markdown';
 import { NoticeCard } from './NoticeCard';
 import { Button, IconButton } from './parts';
@@ -185,7 +186,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
   };
 
   return (
-    <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
+    <KeyboardSpace>
       {status.status !== 'ok' ? between(stateLine(status), 'error') : unread && between(unread, 'error')}
       {elsewhere > 0 && <View style={styles.bar}><Button title={`${elsewhere} more from other terminals`} onPress={() => router.push(repoHref(key, 'claude', { all: '1' }) as never)} /></View>}
       <View style={styles.fill}>
@@ -215,7 +216,8 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
       {chat?.working && end === null && open.length + unlisted.length === 0 && between('Claude is working…')}
       {waits && between('Claude is starting…')}
       {cards.error && between(cards.error, 'error')}
-      <View style={{ maxHeight: height * 0.6 }}
+      {/* With the keyboard open there may be less room than that: then it scrolls, and the field below stays in sight. */}
+      <View testID="dock" style={{ maxHeight: height * 0.6, flexShrink: 1 }}
         onLayout={({ nativeEvent: { layout: { y, height: h } } }) => {
           if (dock.current !== '' && dock.current !== `${y} ${h}`) setMoved((n) => n + 1);
           dock.current = `${y} ${h}`;
@@ -262,7 +264,7 @@ function Conversation({ repo, session, item: wanted, onStarted, read: { chat, en
       )}
       <PlayerPanel state={aloud.state} dispatch={aloud.dispatch} />
       {sheet}
-    </KeyboardAvoidingView>
+    </KeyboardSpace>
   );
 }
 

@@ -10,6 +10,7 @@ import { claudeAction, claudeButton, orphanedTake, START_CLAUDE, voiceOffReason 
 import { startPolling } from '@/polling';
 import { runGated } from '@/services';
 import { Icon } from '@/Icon';
+import { KeyboardSpace } from '@/KeyboardSpace';
 import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { keepCurrent, nextIndex } from '@/shellCarousel';
 import { ShellView, type ShellViewHandle } from '@/ShellView';
@@ -298,7 +299,7 @@ function TerminalScreen({ repo: { key, conn, computer } }: { repo: OpenRepo }) {
         : `Claude unavailable: ${button.reason}`;
 
   return (
-    <View style={styles.fill}>
+    <KeyboardSpace>
       <View {...swipe.panHandlers} style={[styles.bar, { borderColor: colors.border, backgroundColor: colors.page }]}>
         {barButton('Prev', () => step(-1), 'Previous terminal', at <= 0)}
         <Text style={[styles.label, { color: colors.text }]} numberOfLines={1}>{tabLabel(session)}</Text>
@@ -378,7 +379,7 @@ function TerminalScreen({ repo: { key, conn, computer } }: { repo: OpenRepo }) {
         )}
       </View>
       {sheet}
-    </View>
+    </KeyboardSpace>
   );
 }
 

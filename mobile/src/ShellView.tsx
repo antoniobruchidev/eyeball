@@ -1,6 +1,6 @@
 import { Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import {
-  BackHandler, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions, View,
+  BackHandler, Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions, View,
 } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { terminalSocketHeaders, terminalSocketUrl, terminalTicket } from './api';
@@ -185,7 +185,7 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
 
   const reconnectable = phase === 'reconnect' || phase === 'dropped' || phase === 'refused';
   return (
-    <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View style={styles.fill}>
       <View style={styles.fill}>
         <WebView
           ref={web}
@@ -222,7 +222,7 @@ export function ShellView({ conn, session, unlockToken, onLocked, onEnded, ref }
         )}
       </View>
       <KeyBar ctrlOn={ctrlOn} onKey={onKey} onCtrl={onCtrl} />
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

@@ -1,8 +1,6 @@
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Linking,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +8,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardSpace } from './KeyboardSpace';
 import { Markdown } from './Markdown';
 import { isApiError, setVerdict } from '@/api';
 import { checkField, sendOnce, useDraft, useSending, writeDraft } from '@/drafts';
@@ -80,7 +79,7 @@ export function CheckPane({ repo, id, onDone, leaveLabel }: Props) {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardSpace>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <Text style={[styles.title, { color: colors.text }]}>{task.title}</Text>
         <Text style={[styles.meta, { color: colors.muted }]} selectable>
@@ -147,7 +146,7 @@ export function CheckPane({ repo, id, onDone, leaveLabel }: Props) {
           </Pressable>
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardSpace>
   );
 }
 
