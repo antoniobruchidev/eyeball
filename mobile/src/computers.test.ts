@@ -271,7 +271,7 @@ describe('nextAccess', () => {
   });
   it('an unreachable manager leaves its running repos in reach, but undoes no refusal', () => {
     expect(nextAccess(undefined, 'unreachable')).toMatchObject({ status: 'offline', open: true });
-    expect(nextAccess(was(true), 'unreachable')).toMatchObject({ status: 'offline', open: true });
+    expect(nextAccess({ ...was(true), missed: true }, 'unreachable')).toMatchObject({ status: 'offline', open: true });
     const refused = nextAccess(was(true), 'unauthorized');
     expect(nextAccess(refused, 'unreachable')).toMatchObject({ status: 'offline', open: false });
   });
@@ -404,4 +404,12 @@ describe('words', () => {
     expect(offLine('running', 'rejected')).toMatch(/^Scan .* again/);
     expect(offLine('running', undefined)).toBe('Connecting…');
   });
+});
+
+it('one answer that is missing does not make a computer unreachable; a second in a row does', () => {
+  const ok = nextAccess(undefined, 'ok', 'none');
+  const once = nextAccess(ok, 'unreachable');
+  expect(once).toMatchObject({ status: 'ok', open: true, lock: 'none' });
+  expect(nextAccess(once, 'unreachable')).toMatchObject({ status: 'offline', open: true });
+  expect(nextAccess(nextAccess(once, 'ok', 'none'), 'unreachable').status).toBe('ok');
 });

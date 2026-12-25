@@ -1,5 +1,6 @@
 import type { AppStateStatus } from 'react-native';
 import { isApiError, UnlockRefused } from './api';
+import { lanes } from './lanes';
 import type { Connection } from './types';
 
 export type UnlockResult =
@@ -48,6 +49,8 @@ export class TerminalLockState {
   private prompting = 0;
   /** Bumped whenever a background locks everything, so an unlock that was mid-flight knows it is stale. */
   private epoch = 0;
+  /** Where the phone's lock was passed for a password that is now being typed. It ends with the unlock or a background. */
+  private passed: { host: string; epoch: number } | null = null;
   private listeners = new Set<() => void>();
 
   constructor(private deps: LockDeps) {}
@@ -79,23 +82,32 @@ export class TerminalLockState {
     }
   }
 
-  /** The phone's own lock, then the password: typed now, still in memory, or remembered. Or why there is none. */
+  /** The phone's own lock, asked for once, and the password: typed now, still in memory, or remembered. Or why there
+   * is none. The secure store asks for the lock itself where it holds one. */
   private async passwordFor(host: string, password: string | null, stale: () => boolean): Promise<{ pw: string; fromStore: boolean } | UnlockResult> {
     if (!(await this.deps.hasScreenLock())) return { kind: 'no_screen_lock' };
     if (stale()) return INTERRUPTED;
-    const authed = await this.prompted(() => this.deps.authenticate()).catch(() => false);
-    if (!authed) return { kind: 'biometric_failed' };
-    if (stale()) return INTERRUPTED;
-
-    let fromStore = false;
-    let pw = password;
-    if (pw === null) pw = this.typed.get(host) ?? null;
+    const pw = password ?? this.typed.get(host) ?? null;
     if (pw === null) {
-      pw = await this.prompted(() => this.deps.secure.get(rememberKey(host))).catch(() => null);
-      fromStore = pw !== null;
+      let cancelled = false;
+      const kept = await this.prompted(() => this.deps.secure.get(rememberKey(host))).catch((e) => {
+        cancelled = e instanceof Error && /cancel/i.test(e.message);
+        return null;
+      });
+      if (stale()) return INTERRUPTED;
+      if (kept !== null) return { pw: kept, fromStore: true };
+      if (cancelled) return { kind: 'biometric_failed' };
+    }
+    const passed = password !== null && this.passed?.host === host && this.passed.epoch === this.epoch;
+    if (!passed) {
+      this.passed = null;
+      const authed = await this.prompted(() => this.deps.authenticate()).catch(() => false);
+      if (!authed) return { kind: 'biometric_failed' };
       if (stale()) return INTERRUPTED;
     }
-    return pw === null ? { kind: 'need_password' } : { pw, fromStore };
+    if (pw !== null) return { pw, fromStore: false };
+    this.passed = { host, epoch: this.epoch };
+    return { kind: 'need_password' };
   }
 
   /** Unlocks one server. A token that arrives after a background is locked again, and `INTERRUPTED` returned. */
@@ -124,6 +136,7 @@ export class TerminalLockState {
   /** Keeps the password that worked: in memory, and in the secure store if it was typed with "Remember" on. */
   private async keep(host: string, pw: string, typedNow: boolean, remember: boolean): Promise<void> {
     this.typed.set(host, pw);
+    this.passed = null;
     if (typedNow) {
       if (remember) await this.prompted(() => this.deps.secure.set(rememberKey(host), pw)).catch(() => {});
       else await this.deps.secure.del(rememberKey(host)).catch(() => {});
@@ -184,7 +197,9 @@ export class TerminalLockState {
       if (stale()) return INTERRUPTED;
     }
     if (!taken) return this.refused(manager.host, last, got.fromStore);
-    await Promise.all(left.map((conn) => this.open(conn, pw, stale).catch((e) => { failed.set(connKey(conn), e); })));
+    // A few at a time: those that had to wait their turn would run out of time, and stay locked.
+    const run = lanes();
+    await Promise.all(left.map((conn) => run(async () => { if (!stale()) await this.open(conn, pw, stale); }).catch((e) => { failed.set(connKey(conn), e); })));
     if (stale()) return INTERRUPTED;
     await this.keep(manager.host, pw, password !== null, remember);
     if (stale()) return INTERRUPTED;

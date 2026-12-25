@@ -109,3 +109,16 @@ it('a refresh during a poll asks once more after it, as the poll may be older th
   expect([answers.length, done]).toEqual([2, 2]);
   expect(queue.list?.tasks).toEqual([]);
 });
+
+it('with a list on screen, one missing answer says nothing, and a second in a row does', async () => {
+  await act(async () => { tree = create(<QueueProvider><Probe /></QueueProvider>); });
+  await pass(0);
+  mockTasks.mockRejectedValue(new ApiError('unreachable', "Can't reach my-box"));
+  await pass(5000);
+  expect(queue.error).toBeNull();
+  await pass(5000);
+  expect(queue.error).not.toBeNull();
+  mockTasks.mockResolvedValue({ tasks: [], counts: {} });
+  await pass(5000);
+  expect(queue.error).toBeNull();
+});

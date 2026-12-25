@@ -14,6 +14,7 @@ import { ComputerSync } from './computerSync';
 import { asking } from './devices';
 import { forgetDrafts, keepChecks } from './drafts';
 import * as managerApi from './managerApi';
+import { lanesTo } from './lanes';
 import { startPolling } from './polling';
 import { getPushToken, knownPushToken, shouldRegister } from './push';
 import {
@@ -108,6 +109,8 @@ export function ServersProvider({ children }: { children: ReactNode }) {
   // Whether everything up to the last change is stored.
   const saving = useRef<Promise<boolean>>(Promise.resolve(true));
   const polling = useRef(new Set<string>());
+  // Repos whose questions of a round are waiting or under way.
+  const rounds = useRef(new Set<string>());
   const inboxPolling = useRef(new Set<string>());
   const roomPolling = useRef(new Set<string>());
   // Items taken off here, by server key and id: a list asked for before that would bring them back.
@@ -177,7 +180,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
     const prev = access[id];
     const next = change(prev);
     if (!state.computers.some((c) => c.id === id)) return;
-    if (prev && prev.status === next.status && prev.open === next.open && prev.lock === next.lock) return;
+    if (prev && prev.status === next.status && prev.open === next.open && prev.lock === next.lock && prev.missed === next.missed) return;
     apply(state, { ...access, [id]: next });
     // Its repos have waited for this.
     if (next.open && !prev?.open) pollServers.current();
@@ -300,9 +303,10 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       return isCurrent(started, now, serverKey(s), generation.current)
         && now.some((x) => serverKey(x) === serverKey(s) && !x.off && sameLogin(x.conn, s.conn));
     };
-    const pollOne = async (s: Server) => {
+    /** Resolves false when it does not answer. */
+    const pollOne = async (s: Server): Promise<boolean> => {
       const key = serverKey(s);
-      if (polling.current.has(key)) return;
+      if (polling.current.has(key)) return true;
       polling.current.add(key);
       const started = generation.current;
       try {
@@ -325,6 +329,7 @@ export function ServersProvider({ children }: { children: ReactNode }) {
           result = pollFailure(e);
         }
         if (still(s, started)) setSummary(key, result);
+        return result.ok || result.kind !== 'unreachable';
       } finally {
         polling.current.delete(key);
       }
@@ -360,20 +365,30 @@ export function ServersProvider({ children }: { children: ReactNode }) {
       const now = asking(list?.devices ?? []);
       setDevices((prev) => (now.length === 0 && prev[key]?.length === 0 ? prev : { ...prev, [key]: now }));
     });
+    /** All that is asked of one repo, one after the other: so they share a connection, and one that is away costs one wait. */
+    const pollAll = async (key: string) => {
+      const s = heldRef.current.servers.find((x) => serverKey(x) === key);
+      if (!s || s.off) return;
+      // The selected tab is QueueProvider's: it polls, reports and identifies it.
+      if (s !== selectedRef.current && !(await pollOne(s))) return;
+      // Its inbox is counted here, with everyone else's.
+      await pollInbox(s);
+      await pollRoom(s);
+      await pollDevices(s);
+    };
     pollServers.current = () => {
       for (const s of heldRef.current.servers) {
-        if (s.off) continue;
-        // The selected tab is QueueProvider's: it polls, reports and identifies it.
-        if (s !== selectedRef.current) void pollOne(s);
-        // Its inbox is counted here, with everyone else's.
-        void pollInbox(s);
-        void pollRoom(s);
-        void pollDevices(s);
+        const key = serverKey(s);
+        if (s.off || rounds.current.has(key)) continue;
+        rounds.current.add(key);
+        void lanesTo(s.conn.host)(() => pollAll(key)).finally(() => rounds.current.delete(key));
       }
     };
     pollOwner.current = (key) => {
       const s = heldRef.current.servers.find((x) => serverKey(x) === key);
       if (!s || s.off) return;
+      // Its round asks for these next.
+      if (polling.current.has(key)) return;
       void pollInbox(s);
       void pollDevices(s);
     };

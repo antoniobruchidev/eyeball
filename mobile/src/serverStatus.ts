@@ -6,7 +6,9 @@ export type ServerStatus = 'ok' | 'offline' | 'rejected' | 'waiting' | 'denied';
 
 /** What the last answers of a repo said. `pending` is the checks awaiting review and `first` the title of the first;
  * `items` the undismissed replies, files and questions (owner only); `seenAt` when it last answered, 0 for never. */
-export interface ServerSummary { status: ServerStatus; pending: number; first: string | null; items: InboxItem[]; room: number; seenAt: number }
+export interface ServerSummary { status: ServerStatus; pending: number; first: string | null; items: InboxItem[]; room: number; seenAt: number;
+  /** The last question went unanswered. One such answer is often only a slow network, so it is the second that counts. */
+  missed?: true }
 
 export type PollFailure = { ok: false; kind: 'unauthorized' | 'unreachable' | 'pending' | 'denied' | 'other' };
 export type PollResult = { ok: true; pending: number; first: string | null } | PollFailure;
@@ -26,10 +28,10 @@ export function pollFailure(e: unknown): PollFailure {
 /** One that does not answer keeps what was known; a phone turned away is shown no checks. An error on the computer
  * says nothing new, so it changes nothing. */
 export function summarize(prev: ServerSummary = NOTHING, result: PollResult, now: number): ServerSummary {
-  if (result.ok) return { ...prev, status: 'ok', pending: result.pending, first: result.first, seenAt: now };
+  if (result.ok) return { ...prev, status: 'ok', pending: result.pending, first: result.first, seenAt: now, missed: undefined };
   switch (result.kind) {
     case 'other': return prev === NOTHING ? { ...prev, status: 'offline' } : prev;
-    case 'unreachable': return { ...prev, status: 'offline' };
+    case 'unreachable': return prev.status === 'ok' && prev.seenAt > 0 && !prev.missed ? { ...prev, missed: true } : { ...prev, status: 'offline' };
     case 'pending': return { ...prev, status: 'waiting', pending: 0, first: null };
     case 'denied': return { ...prev, status: 'denied', pending: 0, first: null };
     case 'unauthorized': return { ...prev, status: 'rejected', pending: 0, first: null };

@@ -856,7 +856,7 @@ export async function unlockTerminal(conn: Connection, password: string): Promis
     method: 'POST',
     headers: apiHeaders(conn, true),
     body: JSON.stringify({ password }),
-  });
+  }, TAP_TIMEOUT_MS);
   if (res.status === 401 || landedOnLogin(res.url)) throw new ApiError('unauthorized', 'Token rejected');
   // A phone that is not let in says nothing about the password.
   const refusal = await deviceRefusal(res);

@@ -414,3 +414,24 @@ it('also in a repo that is not the selected one a note goes with the round of it
   expect(readDraft('bbbb', checkField({ id: 1 }), '')).toBe('half a note');
   expect(readDraft('bbbb', checkField({ id: 2 }), '')).toBe('');
 });
+
+it('asks a few repos of a computer at a time, so that none runs out of time waiting for its turn', async () => {
+  net.repos = Array.from({ length: 11 }, (_, i) => repo({ slug: `r${i}`, server_id: `id${i}`, name: `R${i}`, port: 7400 + i }));
+  await start();
+  await scan();
+  await refresh();
+  net.calls = [];
+  let now = 0;
+  let most = 0;
+  (globalThis as { fetch: unknown }).fetch = async (url: string, init: never) => {
+    const counted = !url.includes(':7307');
+    if (counted) most = Math.max(most, now += 1);
+    await new Promise((r) => setImmediate(r));
+    try { return await fakeFetch(url, init); } finally { if (counted) now -= 1; }
+  };
+  await refresh();
+  for (let i = 0; i < 10; i += 1) await settle();
+  expect(most).toBe(3);
+  expect(new Set(net.calls.filter((c) => c.at.endsWith('/api/inbox')).map((c) => c.at)).size).toBe(11);
+  expect(Object.values(app.summaries).map((s) => s.status)).toEqual(Array(11).fill('ok'));
+});

@@ -63,6 +63,11 @@ own store version numbers; each release says which app versions it pairs with.
 - On Android the keyboard no longer covers what you write in the phone app: messages
   to Claude, your own answers, notes on checks, the room, the terminal and its
   password.
+- On a slow connection the phone app no longer says so easily that it can't reach a
+  repo: it asks fewer repos at a time, and one late answer no longer counts.
+  Unlocking the terminal also has more time, and no longer leaves some repos locked.
+- The phone app asks for your fingerprint once when you unlock the terminal, no longer
+  twice. Only saving the password with **Remember on this phone** may ask once more.
 - A phone you denied no longer gets a repo's buzzes.
 - A voice message no longer answers "Yes" to a permission question Claude has
   been waiting on. From the moment the question appears, voice messages are not

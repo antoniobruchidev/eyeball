@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { getChat, listTerminalSessions, ONLY_QUESTIONS, type AgentSession, type InboxItem, type Question } from './api';
 import { readAsks as readAsksOf, type AskRead } from './ask';
 import { forYou, type ForYou } from './forYou';
+import { lanesTo } from './lanes';
 import { startPolling } from './polling';
 import { repoStatuses, type RepoStatus } from './repoStatus';
 import { useServers } from './ServersContext';
@@ -50,7 +51,7 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
       if (s.id === null || s.off || now.current.roles[key] !== 'owner') continue;
       if (asking.current.has(key) || !(wanted.includes(null) || wanted.includes(key))) continue;
       asking.current.add(key);
-      listTerminalSessions(s.conn)
+      lanesTo(s.conn.host)(() => listTerminalSessions(s.conn))
         // One that does not answer keeps what was known.
         .then((list) => setSessions((prev) => ({ ...prev, [key]: list })), () => {})
         .finally(() => asking.current.delete(key));

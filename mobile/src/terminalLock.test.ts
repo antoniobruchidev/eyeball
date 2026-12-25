@@ -180,6 +180,59 @@ describe('TerminalLockState', () => {
     expect(deps.unlockServer).toHaveBeenCalledWith(a1, 'saved');
   });
 
+  describe('the fingerprint is asked for once', () => {
+    it('reading the remembered password asks for it, so the app does not', async () => {
+      const { deps, store, state } = make();
+      store.set(rememberKey(a1.host), 'pw');
+      await expect(state.unlockHost(a1.host, [a1], null, false)).resolves.toEqual({ kind: 'ok' });
+      expect(deps.secure.get).toHaveBeenCalledTimes(1);
+      expect(deps.authenticate).not.toHaveBeenCalled();
+    });
+
+    it('typing the password it opened the field for asks no second time, but a background in between does', async () => {
+      const { deps, state } = make();
+      await expect(state.unlockHost(a1.host, [a1], null, false)).resolves.toEqual({ kind: 'need_password' });
+      await expect(state.unlockHost(a1.host, [a1], 'pw', false)).resolves.toEqual({ kind: 'ok' });
+      expect(deps.authenticate).toHaveBeenCalledTimes(1);
+      await expect(state.unlockHost(a1.host, [a1], 'pw', false)).resolves.toEqual({ kind: 'ok' });
+      expect(deps.authenticate).toHaveBeenCalledTimes(2);
+
+      state.onAppState('background');
+      await state.unlockHost(a1.host, [a1], null, false);
+      state.onAppState('background');
+      await state.unlockHost(a1.host, [a1], 'pw', false);
+      expect(deps.authenticate).toHaveBeenCalledTimes(4);
+    });
+
+    it('nor after a wrong one; it holds for that computer only', async () => {
+      const unlockServer = jest.fn(async (c: Connection, pw: string) => { if (pw !== 'pw') throw new UnlockRefused('wrong', 4); return `tok-${c.port}`; });
+      const { deps, state } = make({ unlockServer });
+      await state.unlockHost(a1.host, [a1], null, false);
+      await expect(state.unlockHost(a1.host, [a1], 'px', false)).resolves.toMatchObject({ kind: 'wrong' });
+      await expect(state.unlockHost(a1.host, [a1], 'pw', false)).resolves.toEqual({ kind: 'ok' });
+      expect(deps.authenticate).toHaveBeenCalledTimes(1);
+      await state.unlockHost(a1.host, [a1], null, false);
+      await state.unlockHost(b.host, [b], 'pw', false);
+      expect(deps.authenticate).toHaveBeenCalledTimes(3);
+    });
+
+    it('one that was cancelled is not asked again at once', async () => {
+      const { deps, state } = make();
+      (deps.secure.get as jest.Mock).mockRejectedValue(new Error('User canceled the authentication'));
+      await expect(state.unlockHost(a1.host, [a1], null, false)).resolves.toEqual({ kind: 'biometric_failed' });
+      expect(deps.authenticate).not.toHaveBeenCalled();
+      expect(deps.unlockServer).not.toHaveBeenCalled();
+    });
+
+    it('a store that cannot be read leaves typing the password', async () => {
+      const { deps, state } = make();
+      (deps.secure.get as jest.Mock).mockRejectedValue(new Error('Could not decrypt'));
+      await expect(state.unlockHost(a1.host, [a1], null, false)).resolves.toEqual({ kind: 'need_password' });
+      await expect(state.unlockHost(a1.host, [a1], 'pw', false)).resolves.toEqual({ kind: 'ok' });
+      expect(deps.authenticate).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('rejected remembered password is deleted', async () => {
     const { store, state } = make({ unlockServer: jest.fn(async () => { throw new UnlockRefused('wrong', 2); }) });
     store.set(rememberKey(a1.host), 'old');

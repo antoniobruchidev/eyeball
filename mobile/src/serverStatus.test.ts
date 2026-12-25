@@ -1,6 +1,6 @@
 import { ApiError } from './api';
 import type { InboxItem } from './api';
-import { isCurrent, needsConfig, pollFailure, summarize, withInbox, withRoom, type ServerSummary } from './serverStatus';
+import { isCurrent, needsConfig, pollFailure, summarize, withInbox, withRoom, type PollResult, type ServerSummary } from './serverStatus';
 import { removeServer, upsertServer, type Server } from './servers';
 
 const conn = { host: '10.0.0.2', port: 7317, token: 'tok', secure: false };
@@ -23,7 +23,8 @@ describe('summarize', () => {
     expect(summarize(was, { ok: true, pending: 0, first: null }, 5000)).toEqual({ ...was, pending: 0, first: null, seenAt: 5000 });
   });
   it('a repo that does not answer keeps what was known, and when that was', () => {
-    expect(summarize(was, { ok: false, kind: 'unreachable' }, 5000)).toEqual({ ...was, status: 'offline' });
+    const missed = { ...was, missed: true as const };
+    expect(summarize(missed, { ok: false, kind: 'unreachable' }, 5000)).toEqual({ ...missed, status: 'offline' });
     expect(summarize(undefined, { ok: false, kind: 'unreachable' }, 5000)).toEqual({ ...nothing, status: 'offline' });
   });
   it.each([['pending', 'waiting'], ['denied', 'denied'], ['unauthorized', 'rejected']] as const)('a phone turned away (%s) sees no checks', (kind, status) => {
@@ -92,5 +93,23 @@ describe('needsConfig', () => {
   });
   it('a failed read waits for the server to answer again', () => {
     expect(needsConfig(ID_A, new Set(), new Set([ID_A]))).toBe(false);
+  });
+});
+
+describe('one answer that is missing', () => {
+  const ok = summarize(undefined, { ok: true, pending: 2, first: 'x' }, 1000);
+  const missed: PollResult = { ok: false, kind: 'unreachable' };
+
+  it('does not make a repo unreachable; a second in a row does', () => {
+    const once = summarize(ok, missed, 6000);
+    expect(once).toMatchObject({ status: 'ok', pending: 2, seenAt: 1000 });
+    expect(summarize(once, missed, 11_000)).toMatchObject({ status: 'offline', pending: 2, seenAt: 1000 });
+    const back = summarize(once, { ok: true, pending: 2, first: 'x' }, 11_000);
+    expect(summarize(back, missed, 16_000).status).toBe('ok');
+  });
+
+  it('counts at once for one that was not in reach', () => {
+    expect(summarize(undefined, missed, 1).status).toBe('offline');
+    expect(summarize(summarize(undefined, missed, 1), missed, 2).status).toBe('offline');
   });
 });

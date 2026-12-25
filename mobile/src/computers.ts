@@ -59,6 +59,8 @@ export interface Access {
   /** Whether its repos may be contacted: the manager has let this phone in, and nothing since says otherwise. */
   open: boolean;
   lock: TerminalLock | null;
+  /** The last question went unanswered; the second in a row counts. */
+  missed?: true;
 }
 
 /** A computer as the screens see it. `status` is undefined before the first answer of this launch. */
@@ -252,7 +254,7 @@ export function nextAccess(prev: Access | undefined, result: 'ok' | PollFailure[
     case 'unauthorized': return { ...kept, status: 'rejected', open: false };
     case 'pending': return { ...kept, status: 'waiting', open: false };
     case 'denied': return { ...kept, status: 'denied', open: false };
-    case 'unreachable': return { ...kept, status: 'offline' };
+    case 'unreachable': return prev?.status === 'ok' && !prev.missed ? { ...prev, missed: true } : { ...kept, status: 'offline' };
     case 'other': return { ...kept, status: prev?.status ?? 'offline' };
   }
 }

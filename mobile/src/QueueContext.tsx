@@ -53,6 +53,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
 
   // Its config says whose token this is, and is read once. A failed read waits until the repo answers for its checks.
   const config = useRef<'unread' | 'asked' | 'read' | 'failed'>('unread');
+  // One missing answer is often only a slow network: with a list on screen, the second in a row is said.
+  const missed = useRef(true);
 
   const take = useCallback((change: Partial<Answers>) => {
     setHeld((prev) => ({ conn, answers: { ...(prev.conn === conn ? prev.answers : NOTHING), ...change } }));
@@ -63,6 +65,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     running.current = null;
     following.current = null;
     config.current = 'unread';
+    missed.current = true;
   }, [conn, off]);
 
   // The declaration (tiers, roles, duties) is read here too, so an edit to it on the server
@@ -87,6 +90,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
       // A reply for a connection the user has since replaced is dropped.
       if (current.current !== conn) return;
       if (key !== null) keepChecks(key, next.tasks);
+      missed.current = false;
       take({ list: next, error: null, access: null });
       report(conn, pollSuccess(next));
       if (config.current === 'failed') readConfig();
@@ -97,7 +101,8 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         // A phone the owner has not let in is told nothing: all is read again once it is.
         config.current = 'failed';
         take({ access: e.kind as 'pending' | 'denied', error: null, declaration: NO_DECLARATION, appUrl: '' });
-      } else take({ error: describeError(e) });
+      } else if (missed.current || !isApiError(e, 'unreachable')) take({ error: describeError(e) });
+      missed.current = true;
       report(conn, pollFailure(e));
     }
   }, [conn, key, report, take, readConfig]);
