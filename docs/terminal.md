@@ -11,6 +11,7 @@ only. For a repo that [the repo manager](manager.md#settings) runs, turn on
 - [Using it](#using-it)
   - [Where it opens](#where-it-opens)
   - [Window size and text size](#window-size-and-text-size)
+  - [Copying and pasting](#copying-and-pasting)
 - [Sessions](#sessions)
   - [Sessions outlive the browser tab](#sessions-outlive-the-browser-tab)
   - [Several viewers at once](#several-viewers-at-once)
@@ -47,6 +48,15 @@ that Claude hands to you, and [voice input](voice-input.md).
 Making the window bigger also makes the text bigger, and the session is
 told its new size. Collapsing the window to the dock disconnects this
 viewer only. Sessions keep running and reattach when you open it again.
+
+### Copying and pasting
+
+Drag to select, then copy with Cmd+C on a Mac. While Claude or another
+program uses the mouse itself, hold Shift while dragging, or Option on a Mac.
+
+Claude can also copy by itself. A browser may refuse that, always on a plain
+`http` page from another computer. A **Copy** button then appears above the
+terminal.
 
 ## Sessions
 

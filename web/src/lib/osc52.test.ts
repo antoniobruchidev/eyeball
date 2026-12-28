@@ -42,4 +42,12 @@ describe('attachOsc52Copy', () => {
     expect(writeText).not.toHaveBeenCalled()
     term.dispose()
   })
+  it('hands over the text when the browser refuses the copy', async () => {
+    const term = new Terminal()
+    const onRefused = vi.fn()
+    attachOsc52Copy(term, vi.fn().mockRejectedValue(new Error('no click')), onRefused)
+    await new Promise<void>(r => term.write(`\x1b]52;c;${b64('hello')}\x07`, r))
+    await vi.waitFor(() => expect(onRefused).toHaveBeenCalledWith('hello'))
+    term.dispose()
+  })
 })

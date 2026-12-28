@@ -1,3 +1,4 @@
+import { copyOnClick, writeClipboard } from '../lib/clipboard'
 import { attachOsc52Copy } from '../lib/osc52'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FitAddon } from '@xterm/addon-fit'
@@ -18,6 +19,9 @@ const PHONE_WIDTH = 700
 // The server closes a socket with this when its unlock ended (idle, locked,
 // revoked); it is neither the 1013 slow-viewer drop nor a finished shell.
 const LOCKED_CLOSE_CODE = 4002
+// A program's copy this soon after a click or key in the terminal is the
+// viewer's own; any other (a replay on attach, another viewer's) is not.
+const OWN_COPY_MS = 10_000
 
 export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange }: {
   fontSize: number
@@ -60,6 +64,10 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
   // exited" and must not be worded like it. Cleared as soon as a fresh
   // attach starts, whether from the Reattach button or a tab switch.
   const [evicted, setEvicted] = useState(false)
+  // What a program copied and the browser refused to: behind a Copy button,
+  // whose click the browser does accept.
+  const [uncopied, setUncopied] = useState<{ text: string; failed: boolean } | null>(null)
+  const lastInputRef = useRef(-Infinity)
   // Guards the + button against a double tap opening two real shells
   // before the first openSession() round-trip returns — there is a hard
   // cap of 10 sessions per repo (MAX_SESSIONS), so accidental creates
@@ -231,10 +239,20 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
       fontSize,
       theme: { background: '#12141a' },
       scrollback: 5000,
+      // While a program has the mouse, Shift+drag selects anyway, but not on
+      // a Mac: there it is Option+drag, and only with this.
+      macOptionClickForcesSelection: true,
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
-    attachOsc52Copy(term)
+    attachOsc52Copy(
+      term,
+      text => writeClipboard(text).then(() => setUncopied(null)),
+      text => {
+        if (performance.now() - lastInputRef.current > OWN_COPY_MS) return
+        setUncopied({ text, failed: false })
+      },
+    )
     term.open(hostRef.current)
     fit.fit()
     // A finished tab is a record, not a shell: typing into it would reach
@@ -311,6 +329,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
 
   useEffect(() => {
     activeIdRef.current = activeId
+    setUncopied(null)
     if (activeId) attach(activeId).catch(e => {
       if (e instanceof LockedError) lock()
       else setError('could not attach')
@@ -324,6 +343,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
   // sequence so its onclose is treated as stale.
   useEffect(() => {
     if (unlocked) return
+    setUncopied(null)
     attachSeq.current += 1
     socketRef.current?.close()
     socketRef.current = null
@@ -365,6 +385,13 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
   const send = (data: string) => {
     if (isFinished() || !unlockedRef.current) return
     sendIfOpen(socketRef.current, new TextEncoder().encode(data))
+  }
+  const noteInput = () => { lastInputRef.current = performance.now() }
+  const copyRefused = async () => {
+    if (!uncopied) return
+    const done = await copyOnClick(uncopied.text)
+    setUncopied(current => current !== uncopied ? current : done ? null : { ...uncopied, failed: true })
+    if (done) termRef.current?.focus()
   }
   const active = sessions.find(s => s.id === activeId)
   const activeFinished = active?.exited === true
@@ -467,8 +494,23 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
           </button>
         </p>
       )}
+      {uncopied && (
+        <p className="terminal-uncopied" role="status">
+          {uncopied.failed
+            ? 'This browser does not allow copying here. Select the text with Shift+drag (Option+drag on a Mac) and copy it.'
+            : 'The browser held back this copy.'}{' '}
+          {!uncopied.failed && <button className="link-button" onClick={() => void copyRefused()}>Copy</button>}
+          <button className="link-button" onClick={() => setUncopied(null)}>Dismiss</button>
+        </p>
+      )}
       <div className="terminal-clip">
-        <div className="terminal-host" ref={hostRef} />
+        <div
+          className="terminal-host"
+          ref={hostRef}
+          onPointerDownCapture={noteInput}
+          onPointerUpCapture={noteInput}
+          onKeyDownCapture={noteInput}
+        />
       </div>
       {phone && (
         <div className="terminal-keys">

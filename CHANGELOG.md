@@ -9,6 +9,13 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Fixed
+
+- Copying from the dashboard terminal works on a Mac: hold Option and drag to
+  select while Claude is running, then press Cmd+C.
+- When the browser refuses a copy that Claude makes in the terminal, a Copy
+  button appears instead of nothing happening.
+
 ## [0.2.1] - 2026-12-23
 
 Paired with the phone app 1.0.0 (iOS and Android).
