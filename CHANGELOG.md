@@ -60,6 +60,10 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Fixed
 
+- Copying from the dashboard terminal works on a Mac: hold Option and drag to
+  select while Claude is running, then press Cmd+C.
+- When the browser refuses a copy that Claude makes in the terminal, a Copy
+  button appears instead of nothing happening.
 - On Android the keyboard no longer covers what you write in the phone app: messages
   to Claude, your own answers, notes on checks, the room, the terminal and its
   password.

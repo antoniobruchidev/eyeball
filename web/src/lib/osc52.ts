@@ -7,6 +7,7 @@
  * Write only: a read request (`?`) is never answered, so nothing running in
  * the terminal can read the viewer's clipboard. */
 import type { Terminal } from '@xterm/xterm'
+import { writeClipboard } from './clipboard'
 
 const MAX_BASE64 = 1024 * 1024
 
@@ -26,16 +27,17 @@ export function osc52Text(data: string): string | null {
   }
 }
 
-/** Copy what a program sends with OSC 52 to the browser clipboard. */
+/** Copy what a program sends with OSC 52 to the browser clipboard. That needs
+ * https and, in some browsers, a click at that very moment, so a refusal is
+ * normal: `onRefused` gets the text, to offer it behind a button. */
 export function attachOsc52Copy(
   term: Terminal,
-  writeText: (text: string) => Promise<void> = t => navigator.clipboard.writeText(t),
+  writeText: (text: string) => Promise<void> = writeClipboard,
+  onRefused: (text: string) => void = () => {},
 ): void {
   term.parser.registerOscHandler(52, data => {
     const text = osc52Text(data)
-    // Needs https and a recent click; when the browser refuses there is
-    // nothing useful to show inside someone else's program.
-    if (text !== null) writeText(text).catch(() => {})
+    if (text !== null) writeText(text).catch(() => onRefused(text))
     return true
   })
 }

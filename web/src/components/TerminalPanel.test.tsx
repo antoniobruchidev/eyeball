@@ -10,6 +10,8 @@ import * as lockLib from '../lib/terminalLock'
 const xterm = vi.hoisted(() => ({
   written: [] as string[],
   onData: null as ((data: string) => void) | null,
+  options: null as Record<string, unknown> | null,
+  osc52: null as ((data: string) => boolean) | null,
 }))
 
 // xterm needs a real layout engine, so it is stubbed; the panel's own
@@ -21,7 +23,13 @@ vi.mock('@xterm/xterm', () => ({
     cols = 80
     rows = 24
     loadAddon() {}
-    parser = { registerOscHandler() { return { dispose() {} } } }
+    constructor(options: Record<string, unknown>) { this.options = options; xterm.options = options }
+    parser = {
+      registerOscHandler(_code: number, handler: (data: string) => boolean) {
+        xterm.osc52 = handler
+        return { dispose() {} }
+      },
+    }
     open() {}
     write(chunk: unknown) { if (typeof chunk === 'string') xterm.written.push(chunk) }
     reset() {}
@@ -273,5 +281,40 @@ describe('TerminalPanel lock', () => {
     await waitFor(() => expect(lockLib.hasToken()).toBe(false))
     expect(await screen.findByLabelText('terminal password')).toBeTruthy()
     expect(screen.queryByText('the terminal is locked')).toBeNull()
+  })
+})
+
+describe('TerminalPanel copying', () => {
+  const setClipboard = (value: unknown) =>
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value })
+  const show = async () => {
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
+    const view = render(<TerminalPanel fontSize={14} refreshTick={0} />)
+    await screen.findByText('s1')
+    return view.container.querySelector('.terminal-host') as HTMLElement
+  }
+  afterEach(() => setClipboard(undefined))
+
+  it('lets Option+drag select on a Mac while a program has the mouse', async () => {
+    await show()
+    expect(xterm.options?.macOptionClickForcesSelection).toBe(true)
+  })
+
+  it('offers a Copy button when the browser refuses, and copies on its click', async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('no click')).mockResolvedValue(undefined)
+    setClipboard({ writeText })
+    const host = await show()
+    fireEvent.pointerUp(host)
+    act(() => { xterm.osc52?.(`c;${btoa('hello')}`) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull())
+    expect(writeText).toHaveBeenLastCalledWith('hello')
+  })
+
+  it('offers nothing for a copy nobody here just made, such as a replay', async () => {
+    setClipboard(undefined)
+    await show()
+    await act(async () => { xterm.osc52?.(`c;${btoa('old')}`) })
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull()
   })
 })
