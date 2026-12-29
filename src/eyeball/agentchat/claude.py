@@ -34,6 +34,12 @@ Ask = Callable[[dict], Awaitable[dict]]  # Question -> Answer
 MODES = {"default": "Asks first", "acceptEdits": "Accepts edits", "plan": "Plans", "auto": "Automatic"}
 
 _KINDS = {"AskUserQuestion": "choice", "ExitPlanMode": "plan"}
+# In place of the tools' names, which say little to a person.
+_TITLES = {
+    "Bash": "Claude wants to run a command",
+    "AskUserQuestion": "Claude has a question",
+    "ExitPlanMode": "Claude has made a plan",
+}
 _SAVED = {
     "userSettings": "for all repos, on this computer",
     "projectSettings": "for this repo, for everyone who uses it",
@@ -435,7 +441,7 @@ class ClaudeAgent:
             "id": id,
             "kind": kind,
             "tool": tool,
-            "title": context.title or f"Claude wants to use {context.display_name or tool}",
+            "title": context.title or _TITLES.get(tool) or f"Claude wants to use {context.display_name or tool}",
             "input": copy.deepcopy(input),
             "why": why,
             "always": _always(offered),

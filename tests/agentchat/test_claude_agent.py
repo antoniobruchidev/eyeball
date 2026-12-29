@@ -348,8 +348,18 @@ def test_what_happens_to_the_question_does_not_change_what_runs():
 def test_a_title_is_made_where_claude_sends_none():
     _, question = answered(Owner(allow()), "mcp__x__y", {}, display_name="Read page")
     assert question["title"] == "Claude wants to use Read page"
-    _, question = answered(Owner(allow()), "Bash", BASH)
-    assert question["title"] == "Claude wants to use Bash"
+    _, question = answered(Owner(allow()), "WebFetch", {})
+    assert question["title"] == "Claude wants to use WebFetch"
+
+
+@pytest.mark.parametrize(("tool", "title"), [
+    ("Bash", "Claude wants to run a command"), ("AskUserQuestion", "Claude has a question"),
+    ("ExitPlanMode", "Claude has made a plan"),
+])
+def test_what_claude_asks_most_has_a_title_in_plain_words(tool, title):
+    # Claude Code names these by the tool, if at all.
+    _, question = answered(Owner(allow()), tool, {"questions": []}, display_name=tool)
+    assert question["title"] == title
 
 
 def test_two_requests_for_one_call_are_two_questions():
