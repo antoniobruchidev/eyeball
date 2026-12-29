@@ -17,8 +17,8 @@ from .chats import KEEP_ITEMS
 from .claude_items import history
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
-# The entry point of a Claude started by the SDK, as Eyeball's own chats are.
-_OWN = "sdk-py"
+# The entry point of a Claude started by the SDK, as the chats of every Eyeball server are.
+_BY_THE_SDK = "sdk-py"
 
 
 def list_claude(repo_root: Path) -> list[dict]:
@@ -83,7 +83,7 @@ def whereabouts(terminals: terminal.Registry) -> Callable[[str], dict | None]:
 
     def find(session_id: str) -> dict | None:
         pids = [pid for pid, record in records.items()
-                if record["sessionId"] == session_id and record.get("entrypoint") != _OWN]
+                if record["sessionId"] == session_id and not _is_a_chat_here(pid, record)]
         for pid in pids:
             if pid in members:
                 return {"where": "terminal", "terminal_id": members[pid]}
@@ -92,6 +92,12 @@ def whereabouts(terminals: terminal.Registry) -> Callable[[str], dict | None]:
         return {"where": "unknown"} if doubt else None
 
     return find
+
+
+def _is_a_chat_here(pid: int, record: dict) -> bool:
+    """Whether it is the program of one of this server's own chats, which know their sessions themselves. One of another
+    server's, or one that a crashed server left behind, is not: its parent is another process."""
+    return record.get("entrypoint") == _BY_THE_SDK and supervisor.parent_pid(pid) == os.getpid()
 
 
 def _records() -> dict[int, dict]:

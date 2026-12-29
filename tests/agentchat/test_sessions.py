@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import uuid
@@ -192,11 +193,34 @@ def test_open_outside_the_dashboard(claude_home, start):
 
 
 @needs_proc
-def test_a_record_of_eyeballs_own_chat_does_not_count(claude_home, start):
-    pid = start()
+def test_a_record_of_a_chat_of_this_server_does_not_count(claude_home, start):
+    pid = start()  # this server's child, as its chats' programs are
     record(claude_home, pid, entrypoint="sdk-py")
     assert where_open(SESSION, Terminals()) is None
-    assert where_open(SESSION, Terminals(("t1", pid))) is None
+
+
+@needs_proc
+def test_a_chat_of_another_eyeball_counts_as_open_elsewhere(claude_home):
+    """Of a worktree's dashboard, or of a server that crashed and left its Claude behind."""
+    other_server = subprocess.Popen(
+        ["/bin/sh", "-c", "sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, start_new_session=True, text=True)
+    try:
+        pid = int(other_server.stdout.readline())
+        record(claude_home, pid, entrypoint="sdk-py")
+        assert where_open(SESSION, Terminals()) == {"where": "elsewhere"}
+        assert where_open(SESSION, Terminals(("t1", other_server.pid))) == {"where": "terminal", "terminal_id": "t1"}
+    finally:
+        os.killpg(other_server.pid, signal.SIGKILL)
+        other_server.wait()
+        other_server.stdout.close()
+
+
+def test_a_chat_whose_server_cannot_be_told_counts_as_open_elsewhere(claude_home, monkeypatch):
+    record(claude_home, os.getpid(), entrypoint="sdk-py")
+    monkeypatch.setattr("eyeball.supervisor._HAS_PROC", False)
+    monkeypatch.setenv("PATH", "")  # nor is there a `ps`
+    monkeypatch.setattr("eyeball.supervisor.process_signature", lambda pid: "x")
+    assert where_open(SESSION, Terminals()) == {"where": "elsewhere"}
 
 
 def test_a_record_of_a_dead_process_does_not_count(claude_home):

@@ -234,6 +234,24 @@ def _signature_via_ps(pid: int) -> str | None:
     return result.stdout.strip() or None
 
 
+def parent_pid(pid: int) -> int | None:
+    """The process that started `pid`, or whoever took it over; None if that
+    cannot be told."""
+    try:
+        if _HAS_PROC:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            return int(stat.rpartition(")")[2].split()[1])
+        result = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        return int(result.stdout)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 # Processes a Supervisor stopped tracking while they were still alive —
 # `aclose()` on a service nobody asked to stop. In production this set
 # stays empty: nothing calls `aclose()`. `eyeball serve` tears down
