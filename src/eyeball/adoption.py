@@ -711,7 +711,7 @@ def _still_enabled(draft: _Draft, listed: Repo) -> str:
     if not draft.was_enabled or draft.runtime_only:
         return ""
     who = "both this service and the manager's start" if listed.at_boot else "this service starts"
-    ends = ", which also stops it now and ends its terminal sessions" if draft.was_active else ""
+    ends = ", which also stops it now and ends its terminal sessions and chats" if draft.was_active else ""
     now = ["--now"] if draft.was_active else []
     command = shlex.join(["systemctl", "--user", "disable", *now, draft.unit])
     return (f". When the machine starts, {who}, and only one of the two can have the repo's "

@@ -262,8 +262,8 @@ def _the_real_manager_and_project_restart(tmp_path, before):
         terminal.wait_for(_VOICE)
         terminal.type("\n")
         terminal.wait_for("The repo manager has restarted.", 60)
-        terminal.wait_for("my-app: no open terminals")
-        terminal.wait_for("Restart them now? Their open terminals end. [y/N] ")
+        terminal.wait_for("my-app: no open terminals or chats")
+        terminal.wait_for("Restart them now? Their open terminals and chats end. [y/N] ")
         terminal.type("y\n")
         shown = terminal.wait_for("eyeball uninstall", 60)
         assert _ended(terminal) == 0

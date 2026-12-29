@@ -461,8 +461,8 @@ def test_open_terminals_are_told_and_new_ones_asked_about(box):
         before = box.end()[0]
         assert box.go() == 0
         first, second = box.shown.split("More terminals were opened meanwhile.")
-        assert "my-app: 1 open terminal\n" in first and "shop: 2 open terminals" in second
-        assert "shop: " not in first.split("These open terminals end")[1]
+        assert "my-app: 1 open terminal or chat\n" in first and "shop: 2 open terminals or chats" in second
+        assert "shop: " not in first.split("These open terminals and chats end")[1]
         assert box.end()[0].items() >= before.items() and "Nothing was changed." in second
     finally:
         for one in (server, *more):

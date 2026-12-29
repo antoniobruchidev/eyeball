@@ -249,7 +249,7 @@ Your checks, their history and your settings stay. After an upgrade, setup asks
 nothing about parts you never set up.
 
 It restarts the repo manager, and asks before it restarts your projects,
-because their open terminals end. If you say no, use **Restart to update** on
+because their open terminals and chats end. If you say no, use **Restart to update** on
 the manager's page when it suits you.
 
 What you started yourself, with `eyeball serve` or a service of your own, setup

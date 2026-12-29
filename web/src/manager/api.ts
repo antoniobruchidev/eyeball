@@ -26,14 +26,14 @@ export class TooLongError extends Error {
 /** Other devices do not reach this manager, so it has none to list. */
 export class NoDevicesError extends Error {}
 
-/** Stopping would end this many terminal sessions; null: nobody could count
+/** Stopping would end this many terminal sessions and chats; null: nobody could count
  * them. Sending the same again with `confirm` goes ahead. */
 export class SessionsError extends Error {
   readonly sessions: number | null
   /** The same for each service, where several were to be stopped. */
   readonly units: Record<string, number | null>
   constructor(sessions: number | null, units: Record<string, number | null> = {}) {
-    super('open terminal sessions would end')
+    super('open terminal sessions and chats would end')
     this.sessions = sessions
     this.units = units
   }

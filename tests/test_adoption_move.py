@@ -1002,7 +1002,7 @@ def test_an_enabled_service_of_a_listed_repo_says_how_to_switch_it_off(
     assert ("both this service and the manager's start" in plan.blocked) is at_boot
     now = "--now " if active else ""
     assert plan.blocked.endswith(f"\nsystemctl --user disable {now}{OLD}")
-    assert ("ends its terminal sessions" in plan.blocked) is active
+    assert ("ends its terminal sessions and chats" in plan.blocked) is active
     off = old(UnitFileState="disabled")
     assert off.listed and "disable" not in off.blocked
 
@@ -1079,7 +1079,7 @@ def test_a_session_opened_during_the_batch_keeps_only_that_service(
     assert api.post(OLD, OTHER, sessions={OLD: 1, OTHER: 1}).status_code == 202
     results = api.done()["results"]
     assert results[OLD]["moved"] is False
-    assert "a terminal session was opened there meanwhile" in results[OLD]["message"]
+    assert "a terminal session or chat was opened there meanwhile" in results[OLD]["message"]
     assert results[OTHER] == OTHER_MOVED
     assert systemd.state(OLD) == (True, "enabled")
 

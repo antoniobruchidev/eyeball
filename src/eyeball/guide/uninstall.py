@@ -368,12 +368,12 @@ class _Uninstall:
         lines = []
         for project in (*self.projects, *self.orphans.values()):
             if project.terminals is None:
-                lines.append(f"  {project.slug}: it may have open terminals")
+                lines.append(f"  {project.slug}: it may have open terminals or chats")
             elif project.terminals:
-                what = "terminal" if project.terminals == 1 else "terminals"
+                what = "terminal or chat" if project.terminals == 1 else "terminals or chats"
                 lines.append(f"  {project.slug}: {project.terminals} open {what}")
         if lines:
-            self.person.say("\n".join(["These open terminals end, with what runs in them:",
+            self.person.say("\n".join(["These open terminals and chats end, with what runs in them:",
                                        *lines]))
 
     def _agreed(self) -> bool:

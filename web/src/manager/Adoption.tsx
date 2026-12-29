@@ -516,8 +516,8 @@ function Facts({ service, name, network }: { service: OldService; name: string; 
 }
 
 function sessionsText(sessions: number | null): string {
-  if (sessions === null) return 'open terminal sessions cannot be told'
-  return `${sessions === 0 ? 'no' : sessions} open terminal ${sessions === 1 ? 'session' : 'sessions'}`
+  if (sessions === null) return 'open terminal sessions and chats cannot be told'
+  return `${sessions === 0 ? 'no' : sessions} open terminal ${sessions === 1 ? 'session or chat' : 'sessions or chats'}`
 }
 
 /** What will happen, before it does. */
@@ -540,10 +540,10 @@ function Asked({ asked, found, whole, replaced, first }: {
       <ul>
         {asked.map(([name, sessions]) => <li key={name}>{name}: {sessionsText(sessions)}</li>)}
       </ul>
-      <p>Terminal sessions in {one ? 'this repo' : 'these repos'} will end, including any Claude session.</p>
+      <p>Terminal sessions and chats in {one ? 'this repo' : 'these repos'} will end, including any Claude session.</p>
       <p>
         {one ? 'It is checked again just before.' : 'Each repo is checked again when its turn comes.'} If
-        another session was opened there, it stays as it is.
+        another terminal or chat was opened there, it stays as it is.
       </p>
       <p>
         {one ? 'Its' : 'Each'} dashboard is gone for a moment and comes back on the same address.

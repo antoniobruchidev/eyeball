@@ -148,9 +148,9 @@ describe('what a row does', () => {
   })
 
   it.each([
-    [2, '2 open terminal sessions will end, including any Claude session'],
-    [1, '1 open terminal session will end, including any Claude session'],
-    [null, 'Open terminal sessions could not be counted. Any that are open will end, including any Claude session'],
+    [2, '2 open terminal sessions or chats will end, including any Claude session'],
+    [1, '1 open terminal session or chat will end, including any Claude session'],
+    [null, 'Open terminal sessions and chats could not be counted. Any that are open will end, including any Claude session'],
   ])('Stop with sessions %s asks, and confirming resends with confirm', async (sessions, text) => {
     const calls = serve({
       'POST /api/repos/my-app/stop': ({ body }) =>
@@ -197,7 +197,7 @@ describe('what a row does', () => {
     expect(first.textContent).toContain('was started in a terminal')
     letSettle()
     fireEvent.click(within(first).getByRole('button', { name: 'Stop my-app' }))
-    expect(await screen.findByText(/1 open terminal session will end/)).toBeTruthy()
+    expect(await screen.findByText(/1 open terminal session or chat will end/)).toBeTruthy()
     expect(calls.map(c => c.body)).toEqual([{ confirm: false }])
   })
 

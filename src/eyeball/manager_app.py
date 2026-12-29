@@ -527,7 +527,7 @@ class _Repos:
 
     @staticmethod
     def sessions_of(plan: adoption.Plan) -> int | None:
-        """How many terminal sessions end if this unit stops; None if unknown."""
+        """How many terminal sessions and chats end if this unit stops; None if unknown."""
         if not plan.was_active:
             return 0
         if not plan.repo.path:
@@ -816,8 +816,8 @@ class _Adoptions:
             sessions = repos.sessions_of(plan)
             if not _agreed(sessions, unit, body.sessions):
                 why = (
-                    "whether terminal sessions are open there cannot be told any more"
-                    if sessions is None else "a terminal session was opened there meanwhile")
+                    "whether terminal sessions or chats are open there cannot be told any more"
+                    if sessions is None else "a terminal session or chat was opened there meanwhile")
                 return f"{why}; adopt it again to go on"
             with repos.locked(plan.repo.slug):
                 return adoption.adopt(
@@ -1114,7 +1114,7 @@ def create_manager_app(
     @app.exception_handler(_Unconfirmed)
     async def _unconfirmed(_: Request, exc: _Unconfirmed):
         return JSONResponse(status_code=409, content={
-            "detail": "open terminal sessions would end; confirm to go on",
+            "detail": "open terminal sessions and chats would end; confirm to go on",
             "sessions": exc.sessions,
             **({} if exc.units is None else {"units": exc.units}),
         })

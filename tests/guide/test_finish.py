@@ -20,7 +20,7 @@ from .fakes import FakeManager, Talk, nothing_real, program, setup_with  # noqa:
 pytestmark = pytest.mark.usefixtures("nothing_real")
 
 LINK = "http://my-box.example.ts.net:7307/login?token=tok-secret-123"
-ASK = "Restart them now? Their open terminals end. [y/N]"
+ASK = "Restart them now? Their open terminals and chats end. [y/N]"
 PAIR = "eyeball://connect?host=my-box.example.ts.net&manager=c2VjcmV0"
 SCAN = "Scan it with your phone's camera"
 SHOW = "Show a code to connect a phone now? [y/N]"
@@ -326,7 +326,7 @@ def test_one_started_in_this_run_restarts_without_a_question(tmp_path, w):
 
 
 @pytest.mark.parametrize("sessions,said", [
-    (1, "my-app: 1 open terminal"), (None, "my-app: it may have open terminals")])
+    (1, "my-app: 1 open terminal or chat"), (None, "my-app: it may have open terminals or chats")])
 def test_unless_it_has_open_terminals_now(tmp_path, w, sessions, said):
     w.add(row("my-app", restart_needed=True))
     w.sessions["my-app"] = sessions
@@ -343,7 +343,7 @@ def test_a_terminal_opened_at_the_last_moment_is_not_ended(tmp_path, w, monkeypa
     w.sessions["my-app"] = 1
     talk = Talk(tmp_path, "")
     s = go(w, talk, started_here={"my-app"})
-    assert "my-app: 1 open terminal" in talk.shown and ASK in talk.shown
+    assert "my-app: 1 open terminal or chat" in talk.shown and ASK in talk.shown
     assert w.changes == [("repos/my-app/restart", {"confirm": False})]  # which was refused
     assert w.rows[0]["restart_needed"] and len(s.skipped) == 1
 
@@ -356,8 +356,8 @@ def test_those_that_ran_before_are_asked_about_once(tmp_path, w):
     s = go(w, talk)
     asked = talk.shown.split(ASK)[0]
     assert talk.shown.count("[y/N]") == 1
-    assert "one: 2 open terminals" in asked and "two: no open terminals" in asked
-    assert "three: it may have open terminals" in asked
+    assert "one: 2 open terminals or chats" in asked and "two: no open terminals or chats" in asked
+    assert "three: it may have open terminals or chats" in asked
     assert "fine" not in asked and "off" not in asked
     assert w.changes == [
         ("repos/one/restart", {"confirm": True}), ("repos/two/restart", {"confirm": False}),
@@ -394,7 +394,7 @@ def test_one_opened_during_the_restart_before_it(tmp_path, w):
         lambda body: (w.sessions.update(two=1), first(body))[1])
     talk = Talk(tmp_path, "y", "y")
     s = go(w, talk)
-    assert "two: no open terminals" in talk.shown and "two: 1 open terminal" in talk.shown
+    assert "two: no open terminals or chats" in talk.shown and "two: 1 open terminal or chat" in talk.shown
     assert w.changes == [("repos/one/restart", {"confirm": False}),
                          ("repos/two/restart", {"confirm": True})]
     assert s.skipped == []
@@ -405,7 +405,7 @@ def test_after_an_upgrade_every_project_from_before_has_to_restart(tmp_path, w):
     w.add(row("my-app"), row("mine", "running_elsewhere"))
     talk = Talk(tmp_path, "")
     s = go(w, talk, upgraded=True)
-    assert "my-app: no open terminals" in talk.shown and w.changes == []
+    assert "my-app: no open terminals or chats" in talk.shown and w.changes == []
     hows = dict(s.skipped)
     assert hows["Restarting my-app"].endswith("click Restart")
     assert any("mine" in what for what in hows)

@@ -251,14 +251,14 @@ def _terminals(row: dict) -> int | None:
 def _agreed(s: Setup, asked: list[tuple[dict, int | None]]) -> bool:
     def terminals(count: int | None) -> str:
         if count is None:
-            return "it may have open terminals"
-        return f"{count or 'no'} open {'terminal' if count == 1 else 'terminals'}"
+            return "it may have open terminals or chats"
+        return f"{count or 'no'} open {'terminal or chat' if count == 1 else 'terminals or chats'}"
 
     s.person.say("\n".join([
         "These projects have to restart before they use the new version or the new settings:",
         *(f"  {row['slug']}: {terminals(count)}" for row, count in asked)]))
     s.person.forget_typed()
-    return s.person.yes("Restart them now? Their open terminals end.")
+    return s.person.yes("Restart them now? Their open terminals and chats end.")
 
 
 def _restart(s: Setup, row: dict, confirm: bool) -> bool:

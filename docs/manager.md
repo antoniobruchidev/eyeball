@@ -128,8 +128,8 @@ warning and is added all the same. Your home folder can't be added.
 
 - **Open** opens the repo's dashboard in a new tab, under the host name you
   used for the manager. The dashboard links back with **All repos**.
-- **Stop** ends the repo's [terminal sessions](terminal.md#when-serve-stops),
-  including any Claude session in them. If some are open, the page says how
+- **Stop** ends the repo's [terminal sessions](terminal.md#when-serve-stops) and
+  [chats](chat.md#when-a-chat-ends), including any Claude session in them. If some are open, the page says how
   many and asks first. Restart and Remove ask the same.
 - **server failed** comes with the last lines of the log. The whole log is in
   `journalctl --user -u eyeball-repo@my-app`, where `my-app` is the repo's
@@ -340,8 +340,8 @@ The page says how many it found, with a **Review** button.
 
 - The manager must be installed as a service, with `eyeball manager install`.
   One you started in a terminal can't move anything.
-- Moving a repo ends its terminal sessions, including any Claude session.
-  Finish your work there first, and don't open terminals in those repos until
+- Moving a repo ends its terminal sessions and chats, including any Claude session.
+  Finish your work there first, and don't open terminals or chats in those repos until
   the move is over.
 - With several services, move one first and see that it works.
 
@@ -358,15 +358,15 @@ The page says how many it found, with a **Review** button.
    for the whole machine**. They then replace the machine's current address
    settings, for the manager's page and every repo without a custom address
    too. Otherwise each repo keeps them as its custom address.
-4. Click **Adopt**, or **Adopt all**. The page lists the open terminal
-   sessions and asks once more.
+4. Click **Adopt**, or **Adopt all**. The page counts the open terminal
+   sessions and chats and asks once more.
 
 They move one after the other. The manager stops and disables the old
 service, starts the repo itself on the same ports, and waits up to a minute
 for it to answer. A service that wasn't running is moved and not started.
 You can close the window meanwhile.
 
-If a terminal is opened in a repo after you agreed, that repo is normally
+If a terminal or chat is opened in a repo after you agreed, that repo is normally
 left alone and the page says so. One opened in the last moment before the
 stop still ends.
 
@@ -380,7 +380,7 @@ repo's log no longer holds the login links for testers and probes; see
 If the repo doesn't answer in time, the manager undoes the move: the repo is
 taken off the list, its ports are put back, and the old service is enabled
 and started again. The page shows the reason with the end of the log. The
-terminal sessions that ended don't come back. If you ticked **Use these for
+terminal sessions and chats that ended don't come back by themselves. If you ticked **Use these for
 the whole machine**, that setting stays.
 
 If the machine loses power or the manager is killed in the middle, the

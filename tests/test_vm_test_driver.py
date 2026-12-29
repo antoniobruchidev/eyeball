@@ -100,7 +100,7 @@ def test_what_other_computers_could_reach():
 @pytest.mark.parametrize("pattern,file,text", [
     (driver.SET_UP, "guide/project.py", "Set up this project and start Eyeball for it?"),
     (driver.START, "guide/project.py", "Start Eyeball for this project?"),
-    (driver.RESTART, "guide/finish.py", "Restart them now? Their open terminals end."),
+    (driver.RESTART, "guide/finish.py", "Restart them now? Their open terminals and chats end."),
     (driver.PHONE, "guide/phone.py", "Will you use Eyeball from your phone or another computer?"),
     (driver.VOICE, "guide/voice.py", "Do you want to talk to Claude by voice?"),
     (driver.REMOVE, "guide/uninstall.py", "Remove Eyeball from this computer?")])
