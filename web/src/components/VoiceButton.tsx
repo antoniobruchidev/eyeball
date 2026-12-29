@@ -19,9 +19,16 @@ type Phase =
  * types it into the session that was active when recording STARTED, so
  * switching tabs while talking cannot redirect the words. With `onText` the
  * session is a chat, and its words are handed on instead of sent. */
-export function VoiceButton({ sessionId, onText, locked = false, onLockedClip, onUnlocked }: {
+export function VoiceButton({ sessionId, onText, onBusy, onKeep, onLost, locked = false, onLockedClip, onUnlocked }: {
   sessionId: string | null
+  /** This and the three below are for a chat. They are called also after this has gone, as with a lock or the end of the
+   * chat: a recording still under way then is ended and its words are fetched all the same. See `Speech`. */
   onText?: (text: string) => void
+  onBusy?: (busy: boolean) => void
+  /** The clip was refused because the device is locked. */
+  onKeep?: (clip: Blob) => void
+  /** Why there are no words, once this cannot say so itself any more. */
+  onLost?: (why: string) => void
   /** The panel is locked: the button hides unless it holds a clip or a recording. */
   locked?: boolean
   /** Told when a clip is waiting on an unlock, so the panel keeps this
@@ -46,17 +53,34 @@ export function VoiceButton({ sessionId, onText, locked = false, onLockedClip, o
     stream.current = null
   }
 
-  const onTextRef = useRef(onText)
-  onTextRef.current = onText
-  const send = useCallback(async (clip: Blob, target: string) => {
+  const chat = useRef({ onText, onBusy, onKeep, onLost })
+  chat.current = { onText, onBusy, onKeep, onLost }
+  const fetchWords = useCallback(async (clip: Blob, target: string) => {
+    const say = (kind: 'done' | 'error', message: string) => {
+      if (unmounted.current) chat.current.onLost?.(message)
+      else setPhase({ kind, message })
+    }
     try {
-      if (onTextRef.current) {
-        const text = (await speak(target, clip)).trim()
-        if (unmounted.current) return
-        setPhase(text ? { kind: 'idle' } : { kind: 'done', message: 'nothing heard' })
-        if (text) onTextRef.current(text)
-        return
+      const text = (await speak(target, clip)).trim()
+      if (text) {
+        chat.current.onText?.(text)
+        setPhase({ kind: 'idle' })
+      } else {
+        say('done', 'nothing heard')
       }
+    } catch (e) {
+      if (e instanceof LockedError) {
+        chat.current.onKeep?.(clip)
+        setPhase({ kind: 'idle' })
+      } else {
+        say('error', e instanceof Error ? e.message : 'voice input failed')
+      }
+    }
+    chat.current.onBusy?.(false)
+  }, [])
+  const send = useCallback(async (clip: Blob, target: string) => {
+    if (chat.current.onText) return fetchWords(clip, target)
+    try {
       const result = await sendVoice(target, clip)
       if (!unmounted.current) {
         setPhase({ kind: 'done', message: result.injected ? `sent: ${result.text}` : 'nothing heard' })
@@ -72,22 +96,25 @@ export function VoiceButton({ sessionId, onText, locked = false, onLockedClip, o
         : e instanceof Error ? e.message : 'voice input failed'
       setPhase({ kind: 'error', message })
     }
-  }, [])
+  }, [fetchWords])
 
   const start = async () => {
     if (!sessionId) return
     const target = sessionId
     setPhase({ kind: 'starting' })
+    chat.current.onBusy?.(true)
     let media: MediaStream
     try {
       media = await navigator.mediaDevices.getUserMedia({ audio: true })
     } catch {
+      chat.current.onBusy?.(false)
       if (!unmounted.current) setPhase({ kind: 'error', message: 'microphone permission was refused' })
       return
     }
     if (unmounted.current) {
       // The permission prompt outlived the window: nobody is left to stop it.
       media.getTracks().forEach(track => track.stop())
+      chat.current.onBusy?.(false)
       return
     }
     stream.current = media
@@ -99,12 +126,13 @@ export function VoiceButton({ sessionId, onText, locked = false, onLockedClip, o
       rec.onstop = () => {
         // Stopping the tracks is what turns off the phone's recording indicator.
         release()
-        if (unmounted.current) return
+        if (unmounted.current && !chat.current.onText) return
         void send(new Blob(chunks, { type: rec.mimeType }), target)
       }
       rec.start()
     } catch {
       release()
+      chat.current.onBusy?.(false)
       setPhase({ kind: 'error', message: 'could not start recording' })
       return
     }
@@ -149,6 +177,7 @@ export function VoiceButton({ sessionId, onText, locked = false, onLockedClip, o
     unmounted.current = false
     return () => {
       unmounted.current = true
+      if (chat.current.onText) recorder.current?.stop()
       recorder.current = null
       release()
     }

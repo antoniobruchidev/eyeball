@@ -759,7 +759,8 @@ def test_a_pick_still_waiting_when_an_approval_decides_makes_it_a_no(second):
         await asyncio.gather(*begun)
     outcome, modes, _, events = approved_after(picks(), during_approval=pick_twice)
     assert isinstance(outcome, PermissionResultDeny)
-    assert modes == ["acceptEdits", "default", "plan", second] and notes(events) == [PICK_FAILED]
+    assert modes == ["acceptEdits", "default", "plan", second]
+    assert notes(events) == ["You picked another mode meanwhile, so the plan was not approved."]
 
 
 @pytest.mark.parametrize("ask_for", ["permission", "choice"])

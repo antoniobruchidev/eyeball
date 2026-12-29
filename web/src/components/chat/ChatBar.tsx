@@ -11,11 +11,15 @@ type Attempt = (what: () => Promise<void>) => Promise<void>
 
 /** Above a running chat: its branch, mode and model, the way to a terminal, and what runs in the background. It has
  * to be in an element that can hold the focus. */
-export function ChatBar({ id, state, moving, onToTerminal }: {
+export function ChatBar({ id, state, connected, moving, speaking, onToTerminal }: {
   id: string
   state: ChatState
+  /** Without a connection a change would not show here. */
+  connected: boolean
   /** On its way to a terminal, or asking about it. */
   moving: boolean
+  /** A recording's words are not in the field yet. */
+  speaking: boolean
   onToTerminal: () => void
 }) {
   const [problem, setProblem] = useState<string | null>(null)
@@ -23,7 +27,7 @@ export function ChatBar({ id, state, moving, onToTerminal }: {
   const models = state.models.map(each => ({ value: each.value, name: visible(each.name, true) }))
   if (model === null) models.unshift({ value: '', name: 'Default model' })
   else if (!models.some(each => each.value === model)) models.unshift({ value: model, name: visible(model, true) })
-  const why = whyNotToTerminal(state)
+  const why = whyNotToTerminal(state, speaking)
 
   const attempt: Attempt = async what => {
     try {
@@ -42,13 +46,13 @@ export function ChatBar({ id, state, moving, onToTerminal }: {
         {branch && <span className="chat-branch" title={visible(branch, true)}><Visible text={branch} oneLine /></span>}
         {mode !== null && (
           <Setting
-            label="Mode" value={mode} attempt={attempt} onPick={value => changeSettings(id, { mode: value })}
+            label="Mode" value={mode} off={!connected} attempt={attempt} onPick={value => changeSettings(id, { mode: value })}
             options={Object.entries(MODES).map(([value, name]) => ({ value, name }))}
           />
         )}
         {state.models.length > 0 && (
           <Setting
-            label="Model" value={model ?? ''} attempt={attempt} onPick={value => changeSettings(id, { model: value })}
+            label="Model" value={model ?? ''} off={!connected} attempt={attempt} onPick={value => changeSettings(id, { model: value })}
             options={models}
           />
         )}
@@ -72,19 +76,20 @@ export function ChatBar({ id, state, moving, onToTerminal }: {
 }
 
 /** Shows what the server says, also while a change is on its way: it may be refused. */
-function Setting({ label, value, options, attempt, onPick }: {
+function Setting({ label, value, off, options, attempt, onPick }: {
   label: string
   value: string
+  off: boolean
   options: { value: string; name: string }[]
   attempt: Attempt
   onPick: (value: string) => Promise<void>
 }) {
   const [changing, setChanging] = useState(false)
   const control = useRef<HTMLSelectElement>(null)
-  useKeptFocus(control, changing)
+  useKeptFocus(control, changing || off)
   return (
     <select
-      ref={control} aria-label={label} title={label} value={value} disabled={changing}
+      ref={control} aria-label={label} title={label} value={value} disabled={changing || off}
       onChange={async event => {
         const picked = event.target.value
         setChanging(true)

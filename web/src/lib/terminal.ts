@@ -152,7 +152,8 @@ export function peekOffset(cursorY: number, rowHeight: number): number {
   return rows === 0 ? 0 : -rows * rowHeight
 }
 
-/** A new shell that prints its greeting or prompt could garble what is typed into it: it has to be silent this long. */
+/** A new shell that prints its greeting or prompt could garble what is typed into it: once it has said something, it has
+ * to be silent this long. */
 const QUIET_MS = 300
 const QUIET_WITHIN_MS = 3000
 const OPENS_WITHIN_MS = 10_000
@@ -172,27 +173,25 @@ function typeOnceQuiet(socket: WebSocket, text: string): Promise<boolean> {
     const end = () => {
       clearTimeout(quiet)
       clearTimeout(limit)
+      socket.onmessage = null
       socket.close()
       resolve(typed)
     }
     const type = () => {
-      clearTimeout(quiet)
       clearTimeout(limit)
       typed = sendIfOpen(socket, new TextEncoder().encode(text))
       limit = setTimeout(end, QUIET_MS)  // not at once, so that it is on its way
     }
-    const heard = () => {
+    let limit = setTimeout(end, OPENS_WITHIN_MS)
+    socket.onopen = () => {
+      clearTimeout(limit)
+      limit = setTimeout(end, QUIET_WITHIN_MS)
+    }
+    socket.onmessage = () => {
       if (typed) return
       clearTimeout(quiet)
       quiet = setTimeout(type, QUIET_MS)
     }
-    let limit = setTimeout(end, OPENS_WITHIN_MS)
-    socket.onopen = () => {
-      clearTimeout(limit)
-      limit = setTimeout(type, QUIET_WITHIN_MS)
-      heard()
-    }
-    socket.onmessage = heard
     socket.onclose = end
   })
 }

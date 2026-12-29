@@ -20,7 +20,8 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
 const REST = {
-  hidden: false, onLive: () => {}, voice: false, terminalLock: 'none', onTerminal: () => {}, onChat: () => {},
+  hidden: false, onLive: () => {}, voice: false,
+  speech: { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }, terminalLock: 'none', onTerminal: () => {}, onChat: () => {},
   onMoved: () => {}, onResumed: () => {},
 } as const
 const show = async (props: Partial<Parameters<typeof ChatView>[0]> = {}) => {

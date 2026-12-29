@@ -16,9 +16,9 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   commands: [], queue: [], background: [], reason: null, ...over,
 })
 const onToTerminal = vi.fn()
-const bar = (over: Partial<ChatState> = {}, moving = false) => (
+const bar = (over: Partial<ChatState> = {}, { moving = false, speaking = false, connected = true } = {}) => (
   <div tabIndex={-1} data-testid="view">
-    <ChatBar id="c_1" state={state(over)} moving={moving} onToTerminal={onToTerminal} />
+    <ChatBar id="c_1" state={state(over)} moving={moving} speaking={speaking} connected={connected} onToTerminal={onToTerminal} />
   </div>
 )
 const select = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name })
@@ -91,6 +91,13 @@ describe('the bar', () => {
     expect(screen.queryByRole('combobox')).toBeNull()
   })
 
+  it('has its settings off while the connection is lost, as a change would not show', () => {
+    const { rerender } = render(bar({}, { connected: false }))
+    expect([select('Mode').disabled, select('Model').disabled]).toEqual([true, true])
+    rerender(bar())
+    expect([select('Mode').disabled, select('Model').disabled]).toEqual([false, false])
+  })
+
   it('keeps its keys from the dashboard', () => {
     const heard = vi.fn()
     window.addEventListener('keydown', heard)
@@ -112,11 +119,17 @@ describe('Open in terminal', () => {
     expect(button('Open in terminal').title).toBe(why)
   })
 
+  it('is off while spoken words are on their way', () => {
+    render(bar({}, { speaking: true }))
+    expect(button('Open in terminal').disabled).toBe(true)
+    expect(button('Open in terminal').title).toBe('Your recording is not in the field yet.')
+  })
+
   it('is on between turns, and off while the chat moves', () => {
     const { rerender } = render(bar())
     fireEvent.click(button('Open in terminal'))
     expect(onToTerminal).toHaveBeenCalledTimes(1)
-    rerender(bar({}, true))
+    rerender(bar({}, { moving: true }))
     expect(button('Open in terminal').disabled).toBe(true)
   })
 })

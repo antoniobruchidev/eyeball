@@ -38,6 +38,11 @@ export function withWords(text: string, words: string, start: number, end: numbe
   return { text: spoken + trail + after, cursor: spoken.length }
 }
 
+/** The same for a draft whose field is not there: they come to its end. */
+export function withWordsAtEnd(draft: Draft, words: string): Draft {
+  return { ...draft, text: withWords(draft.text, words, draft.text.length, draft.text.length).text }
+}
+
 /** What to say of messages that would be lost: those that wait, and the one in the field. */
 export function unsentFact(waiting: number, writing: boolean): string | null {
   const messages = `${waiting} message${waiting === 1 ? '' : 's'}`

@@ -5,6 +5,7 @@ import * as api from '../../lib/chatApi'
 import type { ChatItem, ChatState } from '../../lib/chatApi'
 import { NO_DRAFT } from '../../lib/chatDraft'
 import * as terminal from '../../lib/terminal'
+import type { Speech } from '../../lib/useSpeech'
 import { ChatView } from './ChatView'
 
 vi.mock('../../lib/chatApi', async original => ({
@@ -31,11 +32,14 @@ const onChat = vi.fn()
 const onMoved = vi.fn()
 const onResumed = vi.fn()
 
-function Held({ text }: { text: string }) {
+let write: (text: string) => void
+const SPEECH = { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }
+function Held({ text, speech = SPEECH }: { text: string; speech?: Speech }) {
   const [draft, setDraft] = useState({ ...NO_DRAFT, text })
+  write = words => setDraft(now => ({ ...now, text: words }))
   return (
     <ChatView
-      id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false}
+      id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech}
       terminalLock="none" onTerminal={onTerminal} onChat={onChat} onMoved={onMoved} onResumed={onResumed}
     />
   )
@@ -113,6 +117,32 @@ describe('moving a chat to a terminal', () => {
     expect(screen.getByRole('alert').textContent).toBe('10 terminal sessions are already open.')
     await click('Open in terminal')
     expect(toTerminal).toHaveBeenLastCalledWith('c_1', {})
+  })
+
+  it.each(['end_background', 'anyway'] as const)('names what came into the field while %s was asked', async asked => {
+    toTerminal.mockRejectedValueOnce(needs(asked, { background: [] }))
+    await show()
+    await click('Open in terminal')
+    act(() => write('spoken meanwhile'))
+    await yes(asked === 'anyway' ? 'Open anyway' : 'End and open')
+    expect(toTerminal).toHaveBeenCalledTimes(1)
+    expect(question()!.textContent).toContain('Your message has not been sent.')
+    await yes('Go on')
+    expect(toTerminal).toHaveBeenLastCalledWith('c_1', { [asked]: true })
+  })
+
+  it('names other unsent words again, but not those that were named', async () => {
+    toTerminal.mockRejectedValueOnce(needs('anyway')).mockRejectedValueOnce(needs('end_background', { background: [] }))
+    await show({}, { text: 'half' })
+    await click('Open in terminal')
+    await yes('Go on')
+    await yes('Open anyway')
+    expect(toTerminal).toHaveBeenCalledTimes(2)
+    gives({ queue: [{ id: 'm', text: 'from another window', held: true }] })
+    await yes('End and open')
+    expect(question()!.textContent).toContain('1 message and the one you are writing have not been sent.')
+    await yes('Go on')
+    expect(toTerminal).toHaveBeenLastCalledWith('c_1', { anyway: true, end_background: true })
   })
 
   it('names messages that were not sent, and keeps them for those who stay', async () => {

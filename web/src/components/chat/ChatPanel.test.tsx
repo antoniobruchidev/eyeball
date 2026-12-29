@@ -7,7 +7,7 @@ import { ChatPanel } from './ChatPanel'
 
 vi.mock('../../lib/chatApi', async original => ({
   ...(await original<typeof api>()), listChats: vi.fn(), closeChat: vi.fn(), chatTicket: vi.fn(),
-  openChatSocket: vi.fn(), answerQuestion: vi.fn(), toTerminal: vi.fn(), openChat: vi.fn(),
+  openChatSocket: vi.fn(), answerQuestion: vi.fn(), toTerminal: vi.fn(), openChat: vi.fn(), speak: vi.fn(),
 }))
 const list = vi.mocked(api.listChats)
 const close = vi.mocked(api.closeChat)
@@ -377,5 +377,134 @@ describe('a chat that goes on elsewhere', () => {
     await click('Open in terminal')
     expect(tab('Chat c').getAttribute('aria-selected')).toBe('true')
     expect(screen.getAllByRole('tab')).toHaveLength(2)
+  })
+})
+
+describe('a recording', () => {
+  const speak = vi.mocked(api.speak)
+  let answers: { resolve: (words: string) => void; reject: (error: Error) => void }[]
+  let holds: boolean
+  let changed: () => void
+  const setLock = (locked: boolean) => act(async () => { holds = !locked; changed() })
+  const note: ChatItem = { id: 'n1', t: 'note', text: 'Claude ended by itself.', offer: 'resume' }
+  const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
+  const click = (name: string) => act(async () => { fireEvent.click(button(name)) })
+  const record = () => click('record a voice message')
+  const stop = () => click('stop recording')
+  const field = () => screen.getByLabelText<HTMLTextAreaElement>('Write to Claude')
+  const answer = (words: string) => act(async () => answers.shift()!.resolve(words))
+  const refuse = (error: Error) => act(async () => answers.shift()!.reject(error))
+  const begin = async () => {
+    list.mockResolvedValue([row('a'), row('b')])
+    await show({ voice: true, terminalLock: 'required' })
+    fireEvent.click(tab('Chat a'))
+    gives('a', { session_id: 's' })
+    fireEvent.change(field(), { target: { value: 'half' } })
+    await record()
+  }
+
+  beforeEach(() => {
+    answers = []
+    holds = true
+    speak.mockReset().mockImplementation(() => new Promise((resolve, reject) => { answers.push({ resolve, reject }) }))
+    vi.spyOn(lockLib, 'hasToken').mockImplementation(() => holds)
+    const listeners = new Set<() => void>()
+    changed = () => listeners.forEach(fn => fn())
+    vi.spyOn(lockLib, 'subscribe').mockImplementation(fn => { listeners.add(fn); return () => { listeners.delete(fn) } })
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) }, configurable: true,
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      mimeType = 'audio/webm'
+      ondataavailable?: (event: { data: Blob }) => void
+      onstop?: () => void
+      start() {}
+      stop() {
+        this.ondataavailable?.({ data: new Blob(['clip']) })
+        this.onstop?.()
+      }
+    })
+  })
+
+  it('holds back a move until its words are there', async () => {
+    await begin()
+    expect(button('Open in terminal').disabled).toBe(true)
+    await stop()
+    expect(button('Open in terminal').disabled).toBe(true)
+    await answer('words')
+    expect(field().value).toBe('half words')
+    expect(button('Open in terminal').disabled).toBe(false)
+  })
+
+  it('is named before its tab is closed, also when only its words are missing', async () => {
+    confirm.mockReturnValue(false)
+    await begin()
+    fireEvent.change(field(), { target: { value: '' } })
+    await closeTab('Chat a')
+    await stop()
+    await closeTab('Chat a')
+    gives('a', { status: 'ended' }, [note])
+    await closeTab('Chat a')
+    expect(confirm.mock.calls.map(call => call[0])).toEqual([
+      'Your recording is not in the field yet. End it?', 'Your recording is not in the field yet. End it?',
+      'Your recording is not in the field yet. Close it?',
+    ])
+    expect(close).not.toHaveBeenCalled()
+    await answer('words')
+  })
+
+  it.each(['while recording', 'while its words are awaited'])('survives a lock %s, for the chat it was made in', async when => {
+    await begin()
+    if (when !== 'while recording') await stop()
+    await setLock(true)
+    await refuse(new lockLib.LockedError())
+    expect(screen.getByText('Your recording is kept. Its words come into the chat after you unlock.')).toBeTruthy()
+    expect(speak).toHaveBeenCalledTimes(1)
+    await setLock(false)
+    expect(speak).toHaveBeenCalledTimes(2)
+    expect(speak.mock.calls[1]).toEqual(['a', speak.mock.calls[0][1]])
+    gives('a', { session_id: 's' })
+    expect(button('Open in terminal').disabled).toBe(true)
+    await answer('words')
+    expect(field().value).toBe('half words')
+    expect(button('Open in terminal').disabled).toBe(false)
+  })
+
+  it('is kept through a second lock, and lost only with a reason', async () => {
+    await begin()
+    await stop()
+    await setLock(true)
+    await refuse(new lockLib.LockedError())
+    await setLock(false)
+    await setLock(true)
+    await refuse(new lockLib.LockedError())
+    await setLock(false)
+    expect(speak).toHaveBeenCalledTimes(3)
+    gives('a', { session_id: 's' })
+    await refuse(new Error('transcribe is not running'))
+    expect(screen.getByRole('alert').textContent).toBe('Your recording was lost: transcribe is not running')
+    expect(field().value).toBe('half')
+    await record()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each(['while recording', 'while its words are awaited'])('goes to the unsent words when the chat ends %s', async when => {
+    await begin()
+    if (when !== 'while recording') await stop()
+    gives('a', { session_id: 's', status: 'ended' }, [note])
+    // Resumed now, the new chat would not get them.
+    expect([button('Resume').disabled, button('Open in terminal').disabled]).toEqual([true, true])
+    await answer('words')
+    expect(screen.getByText('Not sent').parentElement!.textContent).toContain('half words')
+    expect([button('Resume').disabled, button('Open in terminal').disabled]).toEqual([false, false])
+  })
+
+  it('is said to be lost when an ended chat gets no words', async () => {
+    await begin()
+    await stop()
+    gives('a', { session_id: 's', status: 'ended' }, [note])
+    await refuse(new api.GoneError('There is no such chat.'))
+    expect(screen.getByRole('alert').textContent).toBe('Your recording was lost: There is no such chat.')
   })
 })

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { closeChat, GoneError, listChats } from '../../lib/chatApi'
 import type { ChatRow, ChatState } from '../../lib/chatApi'
-import { added, NO_DRAFT, unsentFact } from '../../lib/chatDraft'
+import { added, NO_DRAFT, unsentFact, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
+import { useSpeech } from '../../lib/useSpeech'
 import { watchChats } from '../../lib/watchChats'
 import { UnlockPrompt } from '../UnlockPrompt'
 import { ChatView } from './ChatView'
@@ -68,9 +69,12 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
     setDrafts(all => ({ ...all, [id]: change(all[id] ?? NO_DRAFT) }))
   }, [])
 
+  const speech = useSpeech(unlocked, (id, words) => onDraft(id, now => withWordsAtEnd(now, words)))
+
   const tabs = chats.map(chat => ({
     ...tabOf(chat, unlocked ? live[chat.id] : undefined, unlocked),
     writing: Boolean(drafts[chat.id]?.text.trim()),
+    speaking: speech.of(chat.id).busy,
   }))
 
   // In one place for all chats: a tab that is not shown says nothing itself.
@@ -167,6 +171,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
         <div className="terminal-locked">
           <p>Locked{terminalLock === 'required' ? '. Type the terminal password to continue.' : '.'}</p>
           <UnlockPrompt onUnlocked={() => {}} noPassword={terminalLock === 'no_password'} />
+          {speech.waits && <p>Your recording is kept. Its words come into the chat after you unlock.</p>}
         </div>
       )}
       <p className="sr-only" role="status" aria-label="Questions">{news.join(' ')}</p>
@@ -174,7 +179,8 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
       {unlocked && chats.map(chat => (
         <ChatView
           key={chat.id} id={chat.id} hidden={chat.id !== activeId}
-          draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive} terminalLock={terminalLock} voice={voice}
+          draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive} terminalLock={terminalLock}
+          voice={voice} speech={speech.of(chat.id)}
           onTerminal={terminalId => onTerminal?.(terminalId)} onChat={chatId => { void goTo(chatId) }}
           onMoved={onMoved} onResumed={onResumed}
         />
@@ -202,10 +208,12 @@ interface Tab {
   waiting: number
   /** Whether the field holds something. */
   writing: boolean
+  /** Whether a recording's words are not in the field yet. */
+  speaking: boolean
 }
 
 /** By the socket while there is one, else by the list. */
-function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Omit<Tab, 'writing'> {
+function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Omit<Tab, 'writing' | 'speaking'> {
   const now = live?.connected && live.state ? live.state : chat
   return {
     id: chat.id,
@@ -217,13 +225,15 @@ function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Om
 }
 
 /** What to ask before a chat is ended; null if nothing would be lost. */
-function closingQuestion({ status, background, waiting, writing }: Tab): string | null {
-  if (status === 'ended') return null
+function closingQuestion({ status, background, waiting, writing, speaking }: Tab): string | null {
+  const recording = 'Your recording is not in the field yet.'
+  if (status === 'ended') return speaking ? `${recording} Close it?` : null
   const facts: string[] = []
   if (status === 'working') facts.push('Claude is still working.')
   if (status === 'asking') facts.push('Claude is waiting for your answer.')
   if (background.length > 0) facts.push(`Still running in the background: ${background.join(', ')}.`)
   const unsent = unsentFact(waiting, writing)
   if (unsent) facts.push(unsent)
+  if (speaking) facts.push(recording)
   return facts.length > 0 ? `${facts.join(' ')} End it?` : null
 }

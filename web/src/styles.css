@@ -533,7 +533,8 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-write { flex: none; position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px;
   padding: 8px 14px; background: var(--bg); border-top: 1px solid var(--line); }
 .chat-composer[inert] .chat-write > * { opacity: .5; }
-.chat-unknown { flex: none; padding: 4px 14px 8px; }
+.chat-unknown, .chat-hearing { flex: none; padding: 4px 14px 8px; }
+.chat-about.chat-unknown, .chat-hearing { margin: 0; }
 /* Over the chat, so that nothing moves; not higher than what is above the field. */
 .chat-commands { position: absolute; left: 14px; right: 14px; bottom: 100%; max-height: min(240px, calc(100cqh - 100%));
   overflow-y: auto; background: var(--bg-rail); border: 1px solid var(--line); border-radius: 6px 6px 0 0;

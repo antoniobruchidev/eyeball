@@ -3,9 +3,10 @@ import type { KeyboardEvent } from 'react'
 import { NoAnswerError, sendMessage, stopChat, takeBack } from '../../lib/chatApi'
 import type { ChatState } from '../../lib/chatApi'
 import { commandsFor, unknownCommand } from '../../lib/chatCommands'
-import { added, withWords } from '../../lib/chatDraft'
+import { added, withWords, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { LockedError } from '../../lib/terminalLock'
+import type { Speech } from '../../lib/useSpeech'
 import { whyNotToTerminal } from '../../lib/useToTerminal'
 import { VoiceButton } from '../VoiceButton'
 import { Visible } from './Visible'
@@ -18,13 +19,14 @@ interface Props {
   onDraft: (change: (draft: Draft) => Draft) => void
   /** Whether the server can turn speech into text. */
   voice: boolean
+  speech: Speech
   /** On its way to a terminal, or asking about it: what were written now could be lost. */
   moving: boolean
   onToTerminal: () => void
 }
 
 /** Where the owner writes, with the messages that wait to be sent. */
-export function ChatComposer({ id, state, draft, onDraft, voice, moving, onToTerminal }: Props) {
+export function ChatComposer({ id, state, draft, onDraft, voice, speech, moving, onToTerminal }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const busy = useRef(false)  // the same, for a second Enter before the next render
@@ -41,6 +43,7 @@ export function ChatComposer({ id, state, draft, onDraft, voice, moving, onToTer
   const possible = commandsFor(draft.text, state.commands)
   const commands = dismissed ? [] : possible
   const at = Math.min(chosen, commands.length - 1)
+  const starting = state.status === 'starting'  // it has not said yet which commands it has
   const unknown = refused === draft.text ? unknownCommand(draft.text, state.commands) : null
 
   // Dismissed is this one word; the next one has its list again.
@@ -83,7 +86,10 @@ export function ChatComposer({ id, state, draft, onDraft, voice, moving, onToTer
 
   const hear = (words: string) => {
     const el = field.current
-    if (!el) return
+    if (!el) {  // gone with a lock or the end of the chat
+      onDraft(now => withWordsAtEnd(now, words))
+      return
+    }
     const [start, end] = wasIn.current ? [el.selectionStart, el.selectionEnd] : [el.value.length, el.value.length]
     const { text, cursor: after } = withWords(el.value, words, start, end)
     write(text, after)
@@ -94,8 +100,7 @@ export function ChatComposer({ id, state, draft, onDraft, voice, moving, onToTer
   const send = async (anyway = false) => {
     const { text } = draft
     if (busy.current || !text.trim()) return
-    // While Claude is starting it has not said which commands it has.
-    if (!anyway && state.status !== 'starting' && unknownCommand(text, state.commands)) {
+    if (!anyway && unknownCommand(text, state.commands)) {
       setRefused(text)
       return
     }
@@ -158,7 +163,7 @@ export function ChatComposer({ id, state, draft, onDraft, voice, moving, onToTer
     void send()
   }
 
-  const whyNot = whyNotToTerminal(state)
+  const whyNot = whyNotToTerminal(state, speech.busy)
   return (
     <div className="chat-composer" inert={moving}>
       {state.queue.length > 0 && (
@@ -179,7 +184,8 @@ export function ChatComposer({ id, state, draft, onDraft, voice, moving, onToTer
         </div>
       )}
       {error && <p className="terminal-error" role="alert">{error}</p>}
-      {unknown && (
+      {unknown && starting && <p className="chat-about chat-unknown" role="status">Claude is still starting.</p>}
+      {unknown && !starting && (
         <div ref={offer} className="chat-unknown">
           <p className="chat-about" role="status">{unknown} works only in a terminal.</p>
           <div className="chat-answers">
@@ -214,7 +220,11 @@ export function ChatComposer({ id, state, draft, onDraft, voice, moving, onToTer
           onKeyDown={onKeyDown} onFocus={() => { wasIn.current = true; setDismissed(false) }}
           onBlur={() => setDismissed(true)}
         />
-        {voice && <VoiceButton sessionId={id} onText={hear} />}
+        {voice && (
+          <VoiceButton
+            sessionId={id} onText={hear} onBusy={speech.onBusy} onKeep={speech.onKeep} onLost={speech.onLost}
+          />
+        )}
         {(state.status === 'working' || state.status === 'asking') && (
           <button type="button" className="button" disabled={stopping} onClick={() => { void stop() }}>Stop</button>
         )}

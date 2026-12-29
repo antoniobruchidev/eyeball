@@ -76,6 +76,64 @@ describe('VoiceButton with onText', () => {
     expect(screen.getByRole('status').textContent).toBe('the recording is empty')
   })
 
+  describe('and what becomes of the clip', () => {
+    const told: unknown[] = []
+    const begin = async () => {
+      told.length = 0
+      const view = render(<VoiceButton
+        sessionId="c_1" onText={text => told.push(text)} onBusy={busy => told.push(busy)}
+        onKeep={clip => told.push(clip)} onLost={why => told.push(`lost: ${why}`)}
+      />)
+      await act(async () => { fireEvent.click(button()) })
+      return view
+    }
+    const stop = () => act(async () => { fireEvent.click(button()) })
+    const lock = () => new Response(JSON.stringify({ detail: 'locked', locked: true }), { status: 403 })
+
+    it('says that it is busy from the first click to the words', async () => {
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ text: 'words' })))
+      await begin()
+      expect(told).toEqual([true])
+      await stop()
+      expect(told).toEqual([true, 'words', false])
+    })
+
+    it('is not busy any more after a refusal', async () => {
+      ;(navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('denied'))
+      await begin()
+      expect(told).toEqual([true, false])
+    })
+
+    it('hands on a clip that was refused for the lock', async () => {
+      fetchMock.mockResolvedValue(lock())
+      await begin()
+      await stop()
+      expect(told).toEqual([true, expect.any(Blob), false])
+      expect(screen.queryByRole('status')).toBeNull()
+    })
+
+    it.each(['recording', 'waiting for the words'])('goes on when the button goes away while %s', async when => {
+      let answer = (_: Response) => {}
+      fetchMock.mockReturnValue(new Promise(resolve => { answer = resolve }))
+      const view = await begin()
+      if (when !== 'recording') await stop()
+      view.unmount()
+      expect(track.stop).toHaveBeenCalled()
+      await act(async () => answer(new Response(JSON.stringify({ text: 'words' }))))
+      expect(told).toEqual([true, 'words', false])
+    })
+
+    it.each([
+      [{ text: '' }, 200, 'lost: nothing heard'], [{ detail: 'There is no such chat.' }, 404, 'lost: There is no such chat.'],
+    ])('says why there are no words when the button has gone: %j', async (body, status, said) => {
+      fetchMock.mockResolvedValue(new Response(JSON.stringify(body), { status }))
+      const view = await begin()
+      view.unmount()
+      await act(async () => {})
+      expect(told).toEqual([true, said, false])
+    })
+  })
+
   it('keeps the focus while the clip is away, and takes no click then', async () => {
     fetchMock.mockReturnValue(new Promise(() => {}))
     render(<VoiceButton sessionId="c_1" onText={() => {}} />)

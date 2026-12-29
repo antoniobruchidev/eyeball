@@ -8,6 +8,7 @@ import { NO_CARD } from '../../lib/chatQuestion'
 import { openSessionWith } from '../../lib/terminal'
 import { LockedError } from '../../lib/terminalLock'
 import { useChat } from '../../lib/useChat'
+import type { Speech } from '../../lib/useSpeech'
 import { useStartChat } from '../../lib/useStartChat'
 import { useToTerminal, whyNotToTerminal } from '../../lib/useToTerminal'
 import { visible } from '../../lib/visible'
@@ -38,6 +39,7 @@ interface Props {
   terminalLock: 'none' | 'required' | 'no_password'
   /** Whether the server can turn speech into text. */
   voice: boolean
+  speech: Speech
   /** Show the Terminal window on this tab. */
   onTerminal: (terminalId: string) => void
   /** Show this other chat. */
@@ -53,7 +55,7 @@ const NEAR_END = 24
 
 /** One chat: what was said, and the field to go on. */
 export function ChatView({
-  id, draft, onDraft, hidden, onLive, terminalLock, voice, onTerminal, onChat, onMoved, onResumed,
+  id, draft, onDraft, hidden, onLive, terminalLock, voice, speech, onTerminal, onChat, onMoved, onResumed,
 }: Props) {
   const { view, connected, gone, loadEarlier } = useChat(id)
   const { state } = view
@@ -67,7 +69,7 @@ export function ChatView({
   const ended = gone || state?.status === 'ended'
   const news = ended ? '' : newsOf(view.items)
   const move = useToTerminal({
-    id, state, draft: draft.text, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
+    id, state, draft: draft.text, speaking: speech.busy, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
   })
   const start = useStartChat({ terminalLock, onTerminal, onChat: chat => onResumed(id, chat) })
   const [signingIn, setSigningIn] = useState(false)
@@ -75,7 +77,7 @@ export function ChatView({
   const startAsk = start.ask?.kind === 'unlock' ? null : start.ask  // the window itself asks for the password
   const ask = move.ask ?? startAsk
   const busy = move.moving || start.starting || signingIn
-  const problem = move.problem ?? start.problem ?? signInProblem
+  const problem = move.problem ?? start.problem ?? signInProblem ?? (speech.lost && `Your recording was lost: ${speech.lost}`)
   const root = useRef<HTMLDivElement>(null)
   useFocusInside(root, ask, busy)
 
@@ -157,17 +159,17 @@ export function ChatView({
   }
 
   const showOffer = (offer: NonNullable<NoteItem['offer']>) => {
-    const button = (words: string, what: () => void) => (
-      <button type="button" className="button" disabled={busy || ask !== null} onClick={() => begin(what)}>{words}</button>
+    const button = (words: string, what: () => void, off = false) => (
+      <button type="button" className="button" disabled={busy || ask !== null || off} onClick={() => begin(what)}>{words}</button>
     )
-    const canMove = state !== null && !gone && whyNotToTerminal(state) === null
+    const canMove = state !== null && !gone && whyNotToTerminal(state, false) === null
     return (
       <div className="chat-answers">
         {offer === 'sign_in' && button('Sign in from a terminal', () => { void signIn() })}
         {offer === 'resume' && ended && button('Resume', () => {
           void start.start(state?.session_id ? { session_id: state.session_id } : {})
-        })}
-        {(offer === 'terminal' || (offer === 'resume' && ended)) && canMove && button('Open in terminal', move.begin)}
+        }, speech.busy)}
+        {(offer === 'terminal' || (offer === 'resume' && ended)) && canMove && button('Open in terminal', move.begin, speech.busy)}
       </div>
     )
   }
@@ -175,7 +177,10 @@ export function ChatView({
   return (
     <div ref={root} className="chat-view" role="tabpanel" tabIndex={-1} style={{ display: hidden ? 'none' : undefined }}>
       {state && !ended && (
-        <ChatBar id={id} state={state} moving={busy || ask !== null} onToTerminal={() => begin(move.begin)} />
+        <ChatBar
+          id={id} state={state} connected={connected} moving={busy || ask !== null} speaking={speech.busy}
+          onToTerminal={() => begin(move.begin)}
+        />
       )}
       <div className="chat-list" ref={list} onScroll={measure}>
         {view.earlier && (
@@ -197,6 +202,7 @@ export function ChatView({
         />
       </div>
       <p className="chat-status" role="status" aria-label="Chat">{statusText(state, connected, ended)}</p>
+      {ended && speech.busy && <p className="chat-about chat-hearing" role="status">Your recording is being written down.</p>}
       {problem && <p className="terminal-error" role="alert">{problem}</p>}
       {ask && (
         <div className="chat-ask" onKeyDown={event => stayOnEscape(event, stay)}>
@@ -209,7 +215,7 @@ export function ChatView({
         : state && (
           <ChatComposer
             id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} voice={voice}
-            moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
+            speech={speech} moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
           />
         )}
     </div>

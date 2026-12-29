@@ -47,6 +47,7 @@ _PLAN_WITHOUT_MODE = "The mode could not be changed, so the plan was not approve
 _PLANNING_AGAIN = "You went back to planning, so the plan was not approved."
 _PLAN_WHILE_TAKING_BACK = "The mode was just being set back, so the plan was not approved."
 _PLAN_AFTER_FAILED_PICK = "The mode you picked could not be set, so the plan was not approved."
+_PLAN_BEFORE_PICK = "You picked another mode meanwhile, so the plan was not approved."
 _PLAN_AFTER_OTHER_CHANGE = "The mode changed meanwhile, so the plan was not approved."
 _YES_WHILE_TAKING_BACK = "The mode was being changed, so this was not allowed."
 _PLAN_OF_ENDED_CHAT = "The chat ended, so the plan was not approved."
@@ -334,8 +335,10 @@ class ClaudeAgent:
             async with self._changing_mode:
                 if self._nothing_allowed():
                     return self._why_nothing_allowed()
-                if self._failed_picks != failed_picks or self._picks_under_way:
+                if self._failed_picks != failed_picks:
                     return await self._plan_again(_PLAN_AFTER_FAILED_PICK)
+                if self._picks_under_way:
+                    return await self._plan_again(_PLAN_BEFORE_PICK)
                 if self._mode != self._chosen_mode:
                     return await self._plan_again(_PLAN_AFTER_OTHER_CHANGE)
                 return _PLANNING_AGAIN if self._mode == "plan" else None

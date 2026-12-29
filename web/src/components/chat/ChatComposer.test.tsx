@@ -24,12 +24,13 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   models: [], commands: [], queue: [], background: [], reason: null, ...over,
 })
 const onToTerminal = vi.fn()
+const SPEECH = { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }
 function Held({ state, start = '' }: { state: ChatState; start?: string }) {
   const [draft, setDraft] = useState<Draft>({ text: start, asked: [], cards: {} })
   return (
     <>
       <ChatComposer
-        id="c_1" state={state} draft={draft} onDraft={setDraft} voice moving={false} onToTerminal={onToTerminal}
+        id="c_1" state={state} draft={draft} onDraft={setDraft} voice speech={SPEECH} moving={false} onToTerminal={onToTerminal}
       />
       <output>{draft.asked.map(message => message.id).join()}</output>
     </>
@@ -306,10 +307,25 @@ describe('a command that Claude does not list', () => {
     expect(screen.getByText('Stop Claude or answer it first.')).toBeTruthy()
   })
 
-  it('cannot be told while Claude is starting', async () => {
-    render(<Held state={state({ status: 'starting' })} start="/compact" />)
+  it('cannot be told while Claude is starting, so any command is kept until then', async () => {
+    const { rerender } = render(<Held state={state({ status: 'starting' })} start="/compact now" />)
     await press({})
-    expect(send).toHaveBeenCalledWith('c_1', '/compact')
+    expect(send).not.toHaveBeenCalled()
+    expect(field().value).toBe('/compact now')
+    expect(screen.getByText('Claude is still starting.')).toBeTruthy()
+    expect(words('/compact')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send anyway' })).toBeNull()
+    rerender(<Held state={state({ commands })} />)
+    expect(screen.queryByText('Claude is still starting.')).toBeNull()
+    expect(words('/compact')).toBeNull()
+    await press({})
+    expect(send).toHaveBeenCalledWith('c_1', '/compact now')
+  })
+
+  it.each(['hello', '/etc/hosts is wrong'])('is not what %j is: that goes out while Claude is starting', async text => {
+    render(<Held state={state({ status: 'starting' })} start={text} />)
+    await press({})
+    expect(send).toHaveBeenCalledWith('c_1', text)
   })
 })
 

@@ -210,13 +210,18 @@ describe('openSessionWith', () => {
   })
   afterEach(() => vi.useRealTimers())
 
-  it('types the command once the new shell has said what it says, and leaves', async () => {
+  const says = () => FakeSocket.last.onmessage?.({ data: new ArrayBuffer(1) })
+
+  it('types the command once the new shell has said something and is silent, and leaves', async () => {
     const opened = openSessionWith('claude')
     await wait(0)
     const socket = FakeSocket.last
     socket.onopen!()
+    await wait(2000)
+    expect(socket.sent).toEqual([])  // a slow shell has not said anything yet
+    says()
     await wait(200)
-    socket.onmessage!({ data: new ArrayBuffer(1) })
+    says()
     await wait(200)
     expect(socket.sent).toEqual([])
     await wait(100)
@@ -226,15 +231,18 @@ describe('openSessionWith', () => {
     expect(socket.closed).toBe(true)
   })
 
-  it('does not wait for ever for a shell that goes on printing', async () => {
-    void openSessionWith('claude')
+  it.each(['says nothing', 'goes on printing'])('types nothing into a shell that %s for 3 seconds', async how => {
+    const opened = openSessionWith('claude')
     await wait(0)
     FakeSocket.last.onopen!()
     for (let i = 0; i < 31; i += 1) {
-      FakeSocket.last.onmessage!({ data: new ArrayBuffer(1) })
+      if (how === 'goes on printing') says()
       await wait(100)
     }
-    expect(FakeSocket.last.sent).toEqual(['claude\r'])
+    await expect(opened).resolves.toEqual({ id: 'abc123', typed: false })
+    await wait(1000)
+    expect(FakeSocket.last.sent).toEqual([])
+    expect(FakeSocket.last.closed).toBe(true)
   })
 
   it.each(['closes', 'never opens'])('says that nothing was typed if the connection %s', async how => {
