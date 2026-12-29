@@ -371,6 +371,58 @@ def test_stop_keeps_waiting_messages_and_does_not_send_them():
     with_chat(run)
 
 
+def test_only_the_owner_releases_what_stop_held():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await chat.send("two")
+        await chat.send("three")
+        await chat.stop()
+        await agent.tell(STOPPED)
+        await chat.send("result", sender="eyeball")
+        await settle()
+        assert agent.sent == ["one", "result"]
+        await agent.tell(DONE)
+        assert agent.sent == ["one", "result"]
+        assert waiting(chat) == ["two", "three"]
+        assert chat.state()["status"] == "idle"
+        await chat.send("four")
+        for _ in range(3):
+            await agent.tell(DONE)
+        assert agent.sent == ["one", "result", "two", "three", "four"]
+    with_chat(run)
+
+
+def test_eyeball_messages_after_stop_wait_for_the_turn_and_then_pass_the_held_ones():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await chat.send("two")
+        await chat.send("before", sender="eyeball")  # waiting when Stop comes, so held too
+        await chat.stop()
+        await chat.send("first", sender="eyeball")
+        await chat.send("second", sender="eyeball")
+        await settle()
+        assert agent.sent == ["one"]
+        await agent.tell(STOPPED)
+        assert agent.sent == ["one", "first"]
+        await agent.tell(DONE)
+        assert agent.sent == ["one", "first", "second"]
+        await agent.tell(DONE)
+        assert waiting(chat) == ["two", "before"]
+    with_chat(run)
+
+
+def test_an_eyeball_message_waits_in_order_when_nothing_is_held():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await chat.send("two")
+        await chat.send("result", sender="eyeball")
+        await chat.send("three")
+        for _ in range(3):
+            await agent.tell(DONE)
+        assert agent.sent == ["one", "two", "result", "three"]
+    with_chat(run)
+
+
 def test_stop_holds_messages_also_if_the_turn_just_ended_by_itself():
     async def run(chat, agent, chats):
         await chat.send("one")

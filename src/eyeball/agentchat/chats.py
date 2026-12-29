@@ -67,7 +67,7 @@ class Chat:
         self._items: dict[str, dict] = {item["id"]: item for item in copy.deepcopy(items)}
         self._earlier = earlier
         self._waiting: list[_Message] = []
-        self._held = False  # after Stop, waiting messages stay until another is sent
+        self._held: set[str] = set()  # ids of messages that waited at Stop: they stay until the owner sends another
         self._turn_runs = False
         self._stopping = False  # from Stop to the end of the turn
         self._open: dict[str, asyncio.Future] = {}  # id of an open question -> where its answer goes
@@ -193,7 +193,8 @@ class Chat:
             raise ValidationError("a message cannot be empty")
         message = _Message(f"m_{secrets.token_hex(4)}", text, sender)
         self._waiting.append(message)
-        self._held = False
+        if sender == "owner":
+            self._held.clear()
         self._send_next()
         self._tell_state()
         return message.id
@@ -210,9 +211,12 @@ class Chat:
 
     def _send_next(self) -> None:
         """Sends the first waiting message if it can go now. Whoever calls this tells the state."""
-        if self._status() != "idle" or self._sending or self._held or not self._waiting:
+        if self._status() != "idle" or self._sending:
             return
-        message = self._waiting.pop(0)
+        message = next((message for message in self._waiting if message.id not in self._held), None)
+        if message is None:
+            return
+        self._waiting.remove(message)
         self._title = self._title or " ".join(message.text.split())[:_TITLE_LENGTH]
         self._turn_runs = True
         shown = message.text.removeprefix(FROM_EYEBALL) if message.sender == "eyeball" else message.text
@@ -227,7 +231,7 @@ class Chat:
             log.warning("A message did not reach the program: %s", type(error).__name__)
             if not self._over:
                 self._turn_over()
-                self._held = True
+                self._hold_waiting()
                 self._note("This message could not be sent.")
         finally:
             self._sending = None
@@ -235,17 +239,20 @@ class Chat:
             self._send_next()
             self._tell_state()
 
+    def _hold_waiting(self) -> None:
+        self._held = {message.id for message in self._waiting}
+
     def _turn_over(self) -> None:
         self._turn_runs = self._stopping = False
 
     async def stop(self) -> None:
-        """Ends the turn that runs and answers what is asked with no. Waiting messages stay until the next one is sent.
+        """Ends the turn that runs and answers what is asked with no. What waits is held until the owner sends another.
 
         Between turns the program is left alone: it would end its background work instead.
         """
         if self._over or self._stopping or not (self._turn_runs or self._open):
             return
-        self._held = True
+        self._hold_waiting()
         self._stopping = self._turn_runs
         self._close_questions()
         self._tell_state()
