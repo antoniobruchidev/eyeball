@@ -122,7 +122,7 @@ describe('other items', () => {
       { id: 'n', t: 'note', text: 'Claude ended.', offer: 'resume' },
       { id: 'q', t: 'question', question: {
         id: 'q', kind: 'permission', tool: 'Bash', title: 'Claude wants to run a command', input: {}, why: null,
-        always: null, state: 'open', answer: null,
+        always: null, mode_after: null, state: 'open', answer: null,
       } },
     ]} />)
     expect(screen.getByText('Claude ended.')).toBeTruthy()

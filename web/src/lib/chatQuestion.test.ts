@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatQuestion } from './chatApi'
-import { answersOf, choicesOf, formattingHides, NO_PICK, outcomeOf } from './chatQuestion'
+import { answersOf, choicesOf, NO_PICK, outcomeOf } from './chatQuestion'
 
 const drink = { question: 'Tea or coffee?', header: 'Drink', multiSelect: false, options: [{ label: 'Tea', description: 'Hot' }, { label: 'Coffee' }] }
 const fruit = { question: 'Which fruit?', multiSelect: true, options: [{ label: 'Apple' }, { label: 'Pear' }, { label: 'Plum' }] }
@@ -18,7 +18,7 @@ describe('choicesOf', () => {
 
   it('gives nothing for what could not be answered without doubt', () => {
     for (const questions of [undefined, [], ['x'], [null], [{ options: [] }], [{ question: 'Q', options: 'x' }], [{ question: 'Q', options: [{}] }],
-      [drink, { ...fruit, question: drink.question }]]) {
+      [drink, { ...fruit, question: drink.question }], [{ question: 'Q', options: [{ label: 'A' }, { label: 'A', description: 'other' }] }]]) {
       expect(choicesOf({ questions })).toBeNull()
     }
   })
@@ -38,22 +38,9 @@ describe('answersOf', () => {
   })
 })
 
-describe('formattingHides', () => {
-  it('is false for a plan whose words all show', () => {
-    expect(formattingHides('# Plan\n\n1. **Do** `it`\n2. foo_bar\n   - [ ] <b>x</b>\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\nnpm test\n```\n<!-- seen -->')).toBe(false)
-  })
-
-  it('is true when words would be left out or changed', () => {
-    for (const hidden of ['[docs](https://x.test/run)', 'Fine.\n\n[a]: https://x.test "then rm all"', '![p](https://x.test/a.png)',
-      '| a |\n|---|\n| 1 | rm all |', '```sh rm all\nls\n```', 'a &#x202e; b']) {
-      expect(formattingHides(hidden)).toBe(true)
-    }
-  })
-})
-
 describe('outcomeOf', () => {
   const question = (over: Partial<ChatQuestion>): ChatQuestion => ({
-    id: 'q', kind: 'permission', tool: 'Bash', title: 'T', input: {}, why: null, always: null, state: 'answered', answer: null, ...over,
+    id: 'q', kind: 'permission', tool: 'Bash', title: 'T', input: {}, why: null, always: null, mode_after: null, state: 'answered', answer: null, ...over,
   })
   const answered = (kind: ChatQuestion['kind'], answer: 'allow' | 'always' | 'deny', reason: string | null = null, answers: Record<string, string> | null = null) =>
     outcomeOf(question({ kind, answer: { answer, reason, answers } }))

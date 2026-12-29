@@ -85,6 +85,11 @@ export function parseDocument(text: string): Block[] {
   return blocksOf(docMd, text)
 }
 
+/** What `parseDocument` makes its blocks of. */
+export function documentTokens(text: string): Token[] {
+  return docMd.parse(text, {})
+}
+
 function blocksOf(parser: MarkdownIt, text: string): Block[] {
   const root: Block[] = []
   // Where blocks go: the root, a list item, or a quote. A list frame holds

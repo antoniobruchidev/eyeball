@@ -259,12 +259,14 @@ class ClaudeAgent:
         actual = answer["mode"] if answer else None
         return actual if actual in MODES else None
 
-    async def _change_mode(self, mode: str) -> None:
+    async def _change_mode(self, mode: str) -> str:
+        """The mode that is then in effect."""
         actual = await self._set_mode(mode)
         if actual is None:
             self._take_mode_back()
             raise EyeballError(_MODE_UNCHANGED)
         self._note_mode(actual)
+        return actual
 
     def _note_mode(self, mode: str) -> None:
         if mode == self._mode:
@@ -331,6 +333,10 @@ class ClaudeAgent:
         why = context.decision_reason
         if context.auto_mode_unchecked:
             why = f"{why} {_UNCHECKED}" if why else _UNCHECKED
+        # Decided now, since the owner approves what the question says, whatever mode is set meanwhile.
+        mode_after = None
+        if kind == "plan":
+            mode_after = self._mode_before_plan if self._mode == "plan" else self._mode
         answer = await self._ask({
             "id": uuid.uuid4().hex,  # not the call's id: one call may be asked about twice
             "kind": kind,
@@ -339,6 +345,7 @@ class ClaudeAgent:
             "input": copy.deepcopy(input),
             "why": why,
             "always": _always(offered),
+            "mode_after": mode_after,
             "state": "open",
             "answer": None,
         })
@@ -353,8 +360,8 @@ class ClaudeAgent:
                 return PermissionResultAllow(updated_input={**input, "answers": answer["answers"]})
             case "plan", "allow":
                 # First the mode, then the yes: if it cannot be set, the plan is not carried out.
-                before = self._mode_before_plan if self._mode == "plan" else self._mode
-                await self._change_mode(before)
+                if await self._change_mode(mode_after) != mode_after:
+                    return PermissionResultDeny(message=_NOT_ALLOWED)
                 # `allowedPrompts` asks for commands to be allowed with the plan. The owner said yes to the plan only.
                 return PermissionResultAllow(
                     updated_input={key: value for key, value in input.items() if key != "allowedPrompts"})

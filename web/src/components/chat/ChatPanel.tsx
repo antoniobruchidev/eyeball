@@ -53,6 +53,12 @@ export function ChatPanel({ terminalLock = 'none', onAsking }: {
     writing: Boolean(drafts[chat.id]?.text.trim()),
   }))
 
+  // In one place for all chats: a tab that is not shown says nothing itself.
+  const news = unlocked ? tabs.flatMap(({ id, label }) => {
+    const its = live[id]?.news
+    return its ? [id === activeId ? its : `${label}: ${its}`] : []
+  }) : []
+
   const asking = tabs.some(tab => tab.status === 'asking')
   useEffect(() => { if (listed) onAsking?.(asking) }, [listed, asking, onAsking])
 
@@ -102,6 +108,7 @@ export function ChatPanel({ terminalLock = 'none', onAsking }: {
           <UnlockPrompt onUnlocked={() => {}} noPassword={terminalLock === 'no_password'} />
         </div>
       )}
+      <p className="sr-only" role="status" aria-label="Questions">{news.join(' ')}</p>
       {unlocked && listed && chats.length === 0 && <p className="window-empty">No chat is open.</p>}
       {unlocked && chats.map(chat => (
         <ChatView

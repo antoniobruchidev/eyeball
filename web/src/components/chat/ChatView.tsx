@@ -12,7 +12,13 @@ import { ChatItems } from './ChatItems'
 import { ChatQuestion } from './ChatQuestion'
 
 /** What a tab knows of its chat by its socket. */
-export interface ChatLive { state: ChatState | null; connected: boolean; gone: boolean }
+export interface ChatLive {
+  state: ChatState | null
+  connected: boolean
+  gone: boolean
+  /** What a screen reader says of its open questions. */
+  news: string
+}
 
 interface Props {
   id: string
@@ -37,7 +43,9 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
   const lastCard = useRef<HTMLElement | null>(null)
   const onceSeen = useRef<(() => void) | null>(null)
 
-  useEffect(() => { onLive(id, { state, connected, gone }) }, [id, state, connected, gone, onLive])
+  const ended = gone || state?.status === 'ended'
+  const news = ended ? '' : newsOf(view.items)
+  useEffect(() => { onLive(id, { state, connected, gone, news }) }, [id, state, connected, gone, news, onLive])
 
   useEffect(() => {
     if (settled(draft, view) !== draft) onDraft(id, now => settled(now, view))
@@ -91,7 +99,6 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
     }
   }
 
-  const ended = gone || state?.status === 'ended'
   return (
     <div className="chat-view" role="tabpanel" style={{ display: hidden ? 'none' : undefined }}>
       <div className="chat-list" ref={list} onScroll={measure}>
@@ -113,7 +120,6 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
           )}
         />
       </div>
-      <p className="sr-only" role="status" aria-label="Questions">{ended ? '' : newsOf(view.items)}</p>
       <p className="chat-status" role="status" aria-label="Chat">{statusText(state, connected, ended)}</p>
       {ended
         ? <Unsent texts={[...(state?.queue ?? []).map(message => message.text), draft.text]} />
@@ -133,7 +139,6 @@ function statusText(state: ChatState | null, connected: boolean, ended: boolean)
   }
 }
 
-/** What a screen reader says when a question comes. */
 function newsOf(items: ChatItem[]): string {
   const open = items.flatMap(item => (item.t === 'question' && item.question.state === 'open' ? [item.question] : []))
   if (open.length === 0) return ''

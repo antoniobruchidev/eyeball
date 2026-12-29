@@ -10,6 +10,7 @@ Items, questions and answers are plain dicts because they go to the browser as J
           {"id": str, "t": "note", "text": str, "offer": "sign_in" | "resume" | "terminal" | None}
     Question: {"id": str, "kind": "permission" | "choice" | "plan", "tool": str, "title": str,
                "input": dict, "why": str | None, "always": {"rules": [str], "saved": str} | None,
+               "mode_after": str | None,  # for a plan: the mode that its approval sets
                "state": "open" | "answered" | "gone", "answer": Answer | None}
     Answer: {"answer": "allow" | "always" | "deny", "reason": str | None,
              "answers": {question text: str} | None}

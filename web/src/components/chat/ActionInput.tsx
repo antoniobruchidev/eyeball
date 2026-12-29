@@ -7,7 +7,7 @@ export function ActionInput({ tool, input }: { tool: string; input: Record<strin
     const { command, description, ...rest } = input
     return (
       <>
-        {description !== undefined && <p className="chat-about"><Visible text={asText(description)} /></p>}
+        {description !== undefined && <p className="chat-about">Claude's description: <Visible text={asText(description)} /></p>}
         <TextBox text={command as string} />
         <Rest input={rest} />
       </>
@@ -54,11 +54,11 @@ export function Rest({ input }: { input: Record<string, unknown> }) {
 }
 
 /** Text in a box that scrolls, and says so when there may be more than is seen. */
-export function TextBox({ text }: { text: string }) {
+export function TextBox({ text, oneLine }: { text: string; oneLine?: boolean }) {
   return (
     <>
       <Size lines={text.replace(/\n$/, '').split('\n').length} characters={text.length} />
-      <pre className="chat-box"><Visible text={text} /></pre>
+      <pre className="chat-box"><Visible text={text} oneLine={oneLine} /></pre>
     </>
   )
 }

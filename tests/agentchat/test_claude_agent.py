@@ -336,7 +336,7 @@ def test_allow_passes_the_input_on_unchanged():
     assert outcome == PermissionResultAllow(updated_input=BASH)
     assert question.pop("id")
     assert question == {"kind": "permission", "tool": "Bash", "title": "Claude wants to run npm", "input": BASH,
-                        "why": "Not in a rule.", "always": None, "state": "open", "answer": None}
+                        "why": "Not in a rule.", "always": None, "mode_after": None, "state": "open", "answer": None}
 
 
 def test_what_happens_to_the_question_does_not_change_what_runs():
@@ -531,6 +531,43 @@ def test_an_approved_plan_returns_to_the_mode_before_it():
         assert outcome == PermissionResultAllow(updated_input=PLAN)
         assert calls == [("set_permission_mode", before)]
         assert events == [ModeEvent(before)]
+
+
+def test_a_plan_names_the_mode_that_approving_brings_back():
+    planning = server_info(current_permission_mode="plan")
+    for modes, info, after in ((["plan"], None, "default"), (["acceptEdits", "plan"], None, "acceptEdits"),
+                               (["auto"], None, "auto"), ([], planning, "default")):
+        owner = Owner(allow())
+        plan_after(modes, owner, info)
+        assert owner.questions[0]["mode_after"] == after
+
+
+def test_a_mode_changed_while_a_plan_is_asked_about_does_not_change_what_was_said():
+    async def run():
+        client = FakeClient()
+
+        async def ask(question):
+            assert question["mode_after"] == "acceptEdits"
+            await agent.set_mode("auto")
+            return allow()
+
+        async with running(client, ask) as agent:
+            await agent.set_mode("acceptEdits")
+            await agent.set_mode("plan")
+            outcome = await client.ask("ExitPlanMode", PLAN)
+            return outcome, client.calls[-1]
+    outcome, last = asyncio.run(run())
+    assert isinstance(outcome, PermissionResultAllow)
+    assert last == ("set_permission_mode", "acceptEdits")
+
+
+def test_a_plan_after_which_another_mode_would_hold_is_a_no():
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="plan"))
+        client.mode_answers = [{"mode": "auto"}]
+        async with running(client, Owner(allow())):
+            return await client.ask("ExitPlanMode", PLAN)
+    assert isinstance(asyncio.run(run()), PermissionResultDeny)
 
 
 def test_keep_planning_is_a_deny_with_the_owners_words():

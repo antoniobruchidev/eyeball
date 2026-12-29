@@ -112,19 +112,16 @@ describe('ChatView', () => {
     expect(list.scrollTop).toBe(230)
   })
 
-  it('announces a new question, and answers it under its own id', async () => {
+  it('answers a question under its own id', async () => {
     vi.useFakeTimers()
     await show()
     const ask = (id: string): ChatItem => ({ id, t: 'question', question: {
-      id, kind: 'permission', tool: 'Bash', title: 'Claude wants to run a command', input: { command: id }, why: null, always: null,
+      id, kind: 'permission', tool: 'Bash', title: 'Claude wants to run a command', input: { command: id }, why: null, always: null, mode_after: null,
       state: 'open', answer: null,
     } })
-    const news = () => screen.getByRole('status', { name: 'Questions' }).textContent
-    expect(news()).toBe('')
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     gives({ f: 'snapshot', state: state({ status: 'asking' }), items: [ask('q_1')], earlier: false })
-    expect(news()).toBe('Claude wants to run a command')
     gives({ f: 'item', item: ask('q_2') })
-    expect(news()).toBe('2 questions are open. The newest: Claude wants to run a command')
     await act(async () => { await vi.advanceTimersByTimeAsync(600) })
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Deny' })[1]) })
     expect(vi.mocked(api.answerQuestion).mock.calls).toEqual([['c_1', 'q_2', { answer: 'deny', reason: null, answers: null }]])
@@ -138,7 +135,7 @@ describe('ChatView', () => {
     const list = container.querySelector('.chat-list')!
     layOut(list)
     const ask = (id: string, state: 'open' | 'answered'): ChatItem => ({ id, t: 'question', question: {
-      id, kind: 'permission', tool: 'Bash', title: 'Run it?', input: {}, why: null, always: null, state,
+      id, kind: 'permission', tool: 'Bash', title: 'Run it?', input: {}, why: null, always: null, mode_after: null, state,
       answer: state === 'open' ? null : { answer: 'allow', reason: null, answers: null },
     } })
     gives({ f: 'snapshot', state: state(), items: [reply('1'), ask('q_1', 'answered'), reply('2'), reply('3')], earlier: false })
@@ -156,7 +153,7 @@ describe('ChatView', () => {
       return this === list ? 40 : 340
     })
     gives({ f: 'snapshot', state: state(), earlier: false, items: [reply('1'), reply('2'), reply('3'), { id: 'q', t: 'question', question: {
-      id: 'q', kind: 'plan', tool: 'ExitPlanMode', title: 'Plan', input: { plan: 'x' }, why: null, always: null, state: 'open', answer: null,
+      id: 'q', kind: 'plan', tool: 'ExitPlanMode', title: 'Plan', input: { plan: 'x' }, why: null, always: null, mode_after: null, state: 'open', answer: null,
     } }] })
     expect(list.scrollTop).toBe(300)
     gives({ f: 'item', item: reply('4') })
@@ -168,10 +165,9 @@ describe('ChatView', () => {
   it('no longer asks once the chat is over', async () => {
     await show()
     gives({ f: 'snapshot', earlier: false, state: state({ status: 'ended' }), items: [{ id: 'q', t: 'question', question: {
-      id: 'q', kind: 'permission', tool: 'Bash', title: 'Run it?', input: {}, why: null, always: null, state: 'open', answer: null,
+      id: 'q', kind: 'permission', tool: 'Bash', title: 'Run it?', input: {}, why: null, always: null, mode_after: null, state: 'open', answer: null,
     } }] })
     expect(screen.getByText('No longer asked')).toBeTruthy()
-    expect(screen.getByRole('status', { name: 'Questions' }).textContent).toBe('')
   })
 
   it('puts a message whose taking back had no answer into the field, once', async () => {
@@ -263,6 +259,6 @@ describe('ChatView', () => {
     await show({ onLive })
     expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe('This chat has ended.')
     expect(screen.queryByRole('textbox')).toBeNull()
-    expect(onLive).toHaveBeenLastCalledWith('c_1', { state: null, connected: false, gone: true })
+    expect(onLive).toHaveBeenLastCalledWith('c_1', { state: null, connected: false, gone: true, news: '' })
   })
 })

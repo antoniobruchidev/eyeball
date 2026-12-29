@@ -5,6 +5,11 @@ import { unlockHeaders } from './terminalLock'
 /** The chats with Claude: what the server's `agentchat/model.py` and
  * `chats.py` send, and one function for each of its routes. */
 
+/** The modes' names: `MODES` in the server's `agentchat/claude.py`. */
+export const MODES: Record<string, string> = {
+  default: 'Asks first', acceptEdits: 'Accepts edits', plan: 'Plans', auto: 'Automatic',
+}
+
 export interface ChatAnswer {
   answer: 'allow' | 'always' | 'deny'
   reason: string | null
@@ -20,6 +25,8 @@ export interface ChatQuestion {
   input: Record<string, unknown>
   why: string | null
   always: { rules: string[]; saved: string } | null
+  /** For a plan: the mode that its approval sets. */
+  mode_after: string | null
   state: 'open' | 'answered' | 'gone'
   answer: ChatAnswer | null
 }

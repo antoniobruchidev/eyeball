@@ -1,8 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { answerQuestion, NoAnswerError } from '../../lib/chatApi'
+import type { MouseEvent } from 'react'
+import { answerQuestion, MODES, NoAnswerError } from '../../lib/chatApi'
 import type { ChatAnswer, ChatQuestion as Question } from '../../lib/chatApi'
-import { answersOf, choicesOf, formattingHides, outcomeOf, unsentOf } from '../../lib/chatQuestion'
+import { answersOf, choicesOf, lacksWords, outcomeOf, unsentOf } from '../../lib/chatQuestion'
 import type { CardDraft } from '../../lib/chatQuestion'
+import { formattingHides } from '../../lib/formattingHides'
 import { LockedError } from '../../lib/terminalLock'
 import { useStandsStill } from '../../lib/useStandsStill'
 import { visible } from '../../lib/visible'
@@ -22,7 +24,7 @@ interface Props {
   onFold?: () => void
 }
 
-const TOO_SOON = 'That click came too soon after this card moved, so nothing was sent. Click again.'
+const TOO_SOON = 'That click came too soon after this card moved or came into view, so nothing was sent. Click again.'
 const MAY_HAVE_ARRIVED = ' If your answer arrived, this card will show it. If not, answer again.'
 
 /** Something Claude wants to do or to know. What is allowed here runs on the
@@ -82,16 +84,16 @@ function OpenCard({ chatId, question, card, onCard, onSend }: Omit<Props, 'over'
   const [rulesShown, setRulesShown] = useState(false)
   const buttons = useRef<HTMLDivElement>(null)
   const foot = useRef<HTMLDivElement>(null)
-  const still = useStandsStill(buttons, rulesShown)
+  const still = useStandsStill(buttons)
 
   // At the end of the list there is no room below for what comes up.
   useEffect(() => {
     if (problem || rulesShown) foot.current?.scrollIntoView?.({ block: 'nearest' })
   }, [problem, rulesShown])
 
-  const send = async (answer: ChatAnswer) => {
+  const send = async (event: MouseEvent, answer: ChatAnswer) => {
     if (busy.current) return
-    if (!still.counts()) {
+    if (!still.counts(event)) {
       setProblem({ text: TOO_SOON, failed: false })
       return
     }
@@ -111,9 +113,11 @@ function OpenCard({ chatId, question, card, onCard, onSend }: Omit<Props, 'over'
       setProblem({ text: text + (e instanceof NoAnswerError ? MAY_HAVE_ARRIVED : ''), failed: true })
     }
   }
-  const allow = (answers: ChatAnswer['answers'] = null) => send({ answer: 'allow', reason: null, answers })
-  const button = (words: string, act: () => Promise<void>, ready = true) => (
-    <button type="button" className="button" disabled={sending || !ready} onClick={() => { void act() }}>{words}</button>
+  const button = (words: string, answer: Partial<ChatAnswer> & Pick<ChatAnswer, 'answer'>, ready = true) => (
+    <button
+      type="button" className="button" disabled={sending || !ready}
+      onClick={event => { void send(event, { reason: null, answers: null, ...answer }) }}
+    >{words}</button>
   )
 
   const choices = kind === 'choice' ? choicesOf(question.input) : null
@@ -135,27 +139,33 @@ function OpenCard({ chatId, question, card, onCard, onSend }: Omit<Props, 'over'
           onChange={event => { const reason = event.target.value; onCard(now => ({ ...now, reason })) }}
         />
       </label>
+      {choices && lacksWords(card.picks) && (
+        <p className="chat-about">"Your own words" is chosen, but nothing is written there.</p>
+      )}
+      {planOf(question) !== null && question.mode_after && (
+        <p className="chat-about">
+          After you approve, the chat goes back to "{MODES[question.mode_after] ?? question.mode_after}".
+        </p>
+      )}
       <div ref={foot}>
         <div ref={buttons} onPointerDown={still.press}>
           <div className="chat-answers">
-            {kind === 'permission' && button('Allow once', () => allow())}
+            {kind === 'permission' && button('Allow once', { answer: 'allow' })}
             {kind === 'permission' && always && (
               <button
                 type="button" className="button" disabled={sending} aria-expanded={rulesShown}
                 onClick={() => setRulesShown(!rulesShown)}
               >Always allow...</button>
             )}
-            {kind === 'plan' && planOf(question) !== null && button('Approve', () => allow())}
-            {choices && button('Send', () => allow(answers), answers !== null)}
-            {button(kind === 'plan' ? 'Keep planning' : 'Deny',
-              () => send({ answer: 'deny', reason: card.reason.trim() || null, answers: null }))}
+            {planOf(question) !== null && button('Approve', { answer: 'allow' })}
+            {choices && button('Send', { answer: 'allow', answers }, answers !== null)}
+            {button(kind === 'plan' ? 'Keep planning' : 'Deny', { answer: 'deny', reason: card.reason.trim() || null })}
           </div>
           {always && rulesShown && (
             <div className="chat-rules">
               <p className="chat-about">Allows this, and from now on without a question:</p>
               <Rules always={always} />
-              {button(always.rules.length === 1 ? 'Set this rule' : 'Set these rules',
-                () => send({ answer: 'always', reason: null, answers: null }))}
+              {button(always.rules.length === 1 ? 'Set this rule' : 'Set these rules', { answer: 'always' })}
             </div>
           )}
         </div>
@@ -220,11 +230,12 @@ function ChoiceRest({ input }: { input: Question['input'] }) {
 }
 
 /** Null if there is none to read, and so none to approve. */
-function planOf({ input: { plan } }: Question): string | null {
-  return typeof plan === 'string' && plan.trim() ? plan : null
+function planOf({ kind, input: { plan } }: Question): string | null {
+  return kind === 'plan' && typeof plan === 'string' && plan.trim() ? plan : null
 }
 
 function Plan({ question }: { question: Question }) {
+  const [asWritten, setAsWritten] = useState(false)
   const plan = planOf(question)
   if (plan === null) {
     return (
@@ -236,21 +247,22 @@ function Plan({ question }: { question: Question }) {
   }
   const { plan: _, allowedPrompts, ...rest } = question.input
   const text = visible(plan.replaceAll('\r\n', '\n'))
+  const hides = formattingHides(text)
   return (
     <>
-      {formattingHides(text)
-        ? (
-          <>
-            <p className="chat-about">Shown as written, because formatting would leave out a part of it.</p>
-            <TextBox text={plan} />
-          </>
-        )
-        : <Markdown text={text} document copy />}
+      {hides
+        ? <p className="chat-about">Shown as written, because formatting could leave out a part of it.</p>
+        : (
+          <button type="button" className="chat-fold" onClick={() => setAsWritten(!asWritten)}>
+            {asWritten ? 'Show formatted' : 'Show as written'}
+          </button>
+        )}
+      {hides || asWritten ? <TextBox text={plan} /> : <Markdown text={text} document copy />}
       <Rest input={rest} />
       {allowedPrompts !== undefined && (
         <>
           <Rest input={{ allowedPrompts }} />
-          <p className="chat-about">Approving the plan does not allow these. Claude asks for each.</p>
+          <p className="chat-about">Approving the plan does not allow these.</p>
         </>
       )}
     </>
@@ -260,7 +272,7 @@ function Plan({ question }: { question: Question }) {
 function Rules({ always }: { always: NonNullable<Question['always']> }) {
   return (
     <>
-      {always.rules.map((rule, i) => <pre key={i} className="chat-box"><Visible text={rule} oneLine /></pre>)}
+      {always.rules.map((rule, i) => <TextBox key={i} text={rule} oneLine />)}
       <p className="chat-about">Saved {always.saved}.</p>
     </>
   )

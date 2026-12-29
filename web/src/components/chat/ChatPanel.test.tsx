@@ -73,6 +73,23 @@ describe('tabs', () => {
     expect(onAsking).toHaveBeenLastCalledWith(true)
   })
 
+  it('announces a new question, also one of a chat that is not shown', async () => {
+    list.mockResolvedValue([row('a'), row('b')])
+    await show()
+    const ask = (id: string, title: string): ChatItem => ({ id, t: 'question', question: {
+      id, kind: 'permission', tool: 'Bash', title, input: {}, why: null, always: null, mode_after: null, state: 'open', answer: null,
+    } })
+    const news = () => screen.getByRole('status', { name: 'Questions' }).textContent
+    fireEvent.click(tab('Chat a'))
+    expect(news()).toBe('')
+    gives('a', { status: 'asking' }, [ask('1', 'Run it?')])
+    expect(news()).toBe('Run it?')
+    gives('b', { status: 'asking' }, [ask('2', 'Edit it?'), ask('3', 'Write it?')])
+    expect(news()).toBe('Run it? Chat b: 2 questions are open. The newest: Write it?')
+    gives('b', { status: 'ended' }, [ask('2', 'Edit it?')])
+    expect(news()).toBe('Run it?')
+  })
+
   it('keeps what was typed on a card through another tab, a lost connection and a lock', async () => {
     vi.spyOn(lockLib, 'hasToken').mockReturnValue(true)
     let changed = () => {}
@@ -80,7 +97,7 @@ describe('tabs', () => {
     list.mockResolvedValue([row('a'), row('b')])
     await show({ terminalLock: 'required' })
     const item: ChatItem = { id: 'q', t: 'question', question: {
-      id: 'q', kind: 'permission', tool: 'Bash', title: 'Run it?', input: { command: 'ls' }, why: null, always: null, state: 'open', answer: null,
+      id: 'q', kind: 'permission', tool: 'Bash', title: 'Run it?', input: { command: 'ls' }, why: null, always: null, mode_after: null, state: 'open', answer: null,
     } }
     const reason = () => screen.getByLabelText<HTMLTextAreaElement>('Reason, if you deny').value
     fireEvent.click(tab('Chat a'))

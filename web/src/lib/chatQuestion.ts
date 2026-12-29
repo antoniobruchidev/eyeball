@@ -1,5 +1,4 @@
 import type { ChatQuestion } from './chatApi'
-import { parseDocument } from './markdown'
 
 /** What a question's card is made of, apart from its looks. */
 
@@ -10,8 +9,8 @@ export interface Option { label: string; description: string; preview: string; m
 /** Without options it takes own words only. */
 export interface Choice { question: string; header: string; several: boolean; options: Option[]; more: Fields }
 
-/** The questions of an AskUserQuestion. Null if its shape is not known, or if two have the same text: the answers go
- * by that. */
+/** The questions of an AskUserQuestion. Null if its shape is not known, or if two questions, or two options of one,
+ * have the same text: the answers go by that. */
 export function choicesOf(input: Fields): Choice[] | null {
   const { questions } = input
   if (!Array.isArray(questions) || questions.length === 0) return null
@@ -26,6 +25,7 @@ function choiceOf(from: unknown): Choice | null {
   if (!Array.isArray(listed)) return null
   const options = listed.map(optionOf)
   if (!options.every(option => option !== null)) return null
+  if (new Set(options.map(option => option.label)).size < options.length) return null
   const { texts: { header }, more } = textsOf(others, ['header'])
   const { multiSelect, ...rest } = more
   const known = multiSelect === undefined || typeof multiSelect === 'boolean'
@@ -73,6 +73,9 @@ export function answersOf(choices: Choice[], picks: Pick[]): Record<string, stri
   return answers.every(([, answer]) => answer.trim()) ? Object.fromEntries(answers) : null
 }
 
+/** Whether own words are chosen for a question, and not written. */
+export const lacksWords = (picks: Pick[]) => picks.some(({ own, text }) => own && !text.trim())
+
 /** What became of a question that is over, in short. */
 export function outcomeOf({ kind, state, answer }: ChatQuestion): string {
   if (state === 'answered' && answer) {
@@ -92,24 +95,4 @@ export function outcomeOf({ kind, state, answer }: ChatQuestion): string {
 export function unsentOf({ answer }: ChatQuestion, { reason, picks }: CardDraft): string[] {
   const sent = [answer?.reason, ...Object.values(answer?.answers ?? {})].join('\n')
   return [reason, ...picks.map(pick => pick.text)].map(text => text.trim()).filter(text => text && !sent.includes(text))
-}
-
-/** Whether a document loses words by its formatting, such as the address of a link or a cell without a column. */
-export function formattingHides(text: string): boolean {
-  const left = new Map<string, number>()
-  const count = (words: string, by: number) => {
-    for (const [word] of words.matchAll(/[\p{L}\p{N}]+/gu)) left.set(word, (left.get(word) ?? 0) + by)
-  }
-  // A list's numbers are shown, but are not text of it.
-  count(text.replace(/^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)+/gm, ''), 1)
-  count(textIn(parseDocument(text)), -1)
-  return [...left.values()].some(times => times > 0)
-}
-
-/** All that Markdown.tsx shows of its blocks: their text and the language of code. */
-function textIn(node: object): string {
-  return Object.entries(node).map(([key, value]) => {
-    if (typeof value === 'object' && value !== null) return textIn(value)
-    return key === 'v' || key === 'lang' ? value : ''
-  }).join(' ')
 }

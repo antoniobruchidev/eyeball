@@ -466,7 +466,7 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-note { color: var(--muted); font-size: 13px; }
 .chat-question { outline: none; }
 .chat-question.is-open { padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; }
-.chat-question-title { margin: 0 0 4px; font-weight: 600; }
+.chat-question-title { white-space: pre-wrap; margin: 0 0 4px; font-weight: 600; }
 .chat-question .chat-text { margin: 4px 0; }
 .chat-outcome { margin-left: 8px; color: var(--text); }
 /* A sign that hides in a text, written out. */
@@ -476,6 +476,7 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-choice legend { padding: 0; font-weight: 600; white-space: pre-wrap; }
 .chat-option { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; }
 .chat-option input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.chat-option-label, .chat-option-about, .chat-outcome { white-space: pre-wrap; }
 .chat-option-about { display: block; color: var(--muted); font-size: 13px; }
 .chat-question textarea { flex: 1; min-width: 0; max-height: 120px; field-sizing: content; resize: none;
   background: var(--bg-rail); border: 1px solid var(--line); border-radius: 4px; color: var(--text);
@@ -490,7 +491,7 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-action { margin: 8px 0 0 4px; padding-left: 10px; border-left: 2px solid var(--line); }
 .chat-action-head { display: flex; gap: 8px; font-size: 12px; }
 .chat-failed { color: var(--fail-strong); font-weight: 600; }
-.chat-about { margin: 4px 0; color: var(--muted); font-size: 12px; }
+.chat-about { white-space: pre-wrap; margin: 4px 0; color: var(--muted); font-size: 12px; }
 .chat-box { max-height: 300px; overflow: auto; margin: 4px 0; padding: 6px 8px; background: var(--bg-rail);
   border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 12px;
   white-space: pre-wrap; }

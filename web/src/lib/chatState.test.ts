@@ -13,7 +13,7 @@ const action = (id: string, done = true): ChatItem =>
   ({ id, t: 'action', tool: 'Bash', input: {}, result: done ? '' : null, failed: false, done })
 const question = (id: string, open: boolean): ChatItem => ({
   id, t: 'question', question: {
-    id, kind: 'permission', tool: 'Bash', title: 'Run?', input: {}, why: null, always: null,
+    id, kind: 'permission', tool: 'Bash', title: 'Run?', input: {}, why: null, always: null, mode_after: null,
     state: open ? 'open' : 'answered', answer: null,
   },
 })

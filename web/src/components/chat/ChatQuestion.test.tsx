@@ -13,7 +13,7 @@ const answer = vi.mocked(api.answerQuestion)
 
 const bash = (over: Partial<Question> = {}): Question => ({
   id: 'q_1', kind: 'permission', tool: 'Bash', title: 'Claude wants to run a command', input: { command: 'npm run build' },
-  why: null, always: null, state: 'open', answer: null, ...over,
+  why: null, always: null, mode_after: null, state: 'open', answer: null, ...over,
 })
 const RULE = { rules: ['Bash(npm run build:*)'], saved: 'for this repo, on this computer only' }
 const TEA = { question: 'Tea or coffee?', header: 'Drink', multiSelect: false, options: [{ label: 'Tea', description: 'Hot leaves' }, { label: 'Coffee', description: '' }] }
@@ -44,6 +44,7 @@ const boxes = (container: Element) => [...container.querySelectorAll('.chat-box'
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   answer.mockReset().mockResolvedValue(undefined)
 })
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
@@ -59,9 +60,9 @@ describe('what a card shows', () => {
   it('is everything else that came with it, and why it is asked', async () => {
     const { container } = await show(bash({
       why: 'Nothing has checked this call.',
-      input: { command: 'ls', description: 'List it', timeout: 9, run_in_background: true, dangerouslyDisableSandbox: true, odd: { a: 1 } },
+      input: { command: 'ls', description: 'List  it', timeout: 9, run_in_background: true, dangerouslyDisableSandbox: true, odd: { a: 1 } },
     }))
-    for (const text of ['Bash', 'List it', '"timeout": 9', '"run_in_background": true', '"dangerouslyDisableSandbox": true', '"a": 1', 'Nothing has checked this call.']) {
+    for (const text of ['Bash', 'Claude\'s description: List  it', '"timeout": 9', '"run_in_background": true', '"dangerouslyDisableSandbox": true', '"a": 1', 'Nothing has checked this call.']) {
       expect(container.textContent).toContain(text)
     }
   })
@@ -144,6 +145,12 @@ describe('a permission', () => {
   })
 })
 
+it('says how long a rule is that may not fit its box', async () => {
+  await show(bash({ always: { ...RULE, rules: [`Bash(${'x'.repeat(394)})`] } }))
+  await click('Always allow...')
+  expect(screen.getByText('400 characters')).toBeTruthy()
+})
+
 describe('a choice', () => {
   it('of one', async () => {
     await show(choice(TEA))
@@ -171,6 +178,16 @@ describe('a choice', () => {
     expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Tea' }).checked).toBe(false)
     await click('Send')
     expect(answer.mock.calls[0][2]).toEqual(said({ answers: { 'Tea or coffee?': 'Water' } }))
+  })
+
+  it('says why it cannot be sent while own words are chosen and not written', async () => {
+    await show(choice(FRUIT))
+    const why = '"Your own words" is chosen, but nothing is written there.'
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Pear' }))
+    expect(screen.queryByText(why)).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Your own words' }))
+    expect(button('Send').disabled).toBe(true)
+    expect(screen.getByText(why)).toBeTruthy()
   })
 
   it('is sent only once each question has an answer', async () => {
@@ -218,7 +235,22 @@ describe('a plan', () => {
     const { container } = await show(plan({ plan: 'Do it', allowedPrompts: [{ tool: 'Bash', prompt: 'run anything' }], planFilePath: '/p.md' }))
     expect(container.textContent).toContain('run anything')
     expect(container.textContent).toContain('/p.md')
-    expect(screen.getByText('Approving the plan does not allow these. Claude asks for each.')).toBeTruthy()
+    expect(screen.getByText('Approving the plan does not allow these.')).toBeTruthy()
+  })
+
+  it('can always be read as written', async () => {
+    const { container } = await show(plan({ plan: '**Do** it' }))
+    expect(boxes(container)).toEqual([])
+    fireEvent.click(button('Show as written'))
+    expect(boxes(container)).toEqual(['**Do** it'])
+    fireEvent.click(button('Show formatted'))
+    expect(container.querySelector('strong')).not.toBeNull()
+  })
+
+  it('says to which mode the chat goes back', async () => {
+    await show({ ...plan({ plan: 'Do it' }), mode_after: 'acceptEdits' })
+    const line = screen.getByText('After you approve, the chat goes back to "Accepts edits".')
+    expect(line.compareDocumentPosition(button('Approve')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('is shown as written when formatting would hide a part', async () => {
@@ -310,7 +342,7 @@ describe('a click that was not meant for the card', () => {
     await wait(300)
     await click('Allow once')
     expect(answer).not.toHaveBeenCalled()
-    expect(screen.getByText('That click came too soon after this card moved, so nothing was sent. Click again.')).toBeTruthy()
+    expect(screen.getByText('That click came too soon after this card moved or came into view, so nothing was sent. Click again.')).toBeTruthy()
     await wait(600)
     await click('Allow once')
     expect(answer).toHaveBeenCalledTimes(1)
@@ -335,6 +367,36 @@ describe('a click that was not meant for the card', () => {
     await wait(400)
     fireEvent.pointerDown(button('Allow once'))
     await wait(300)
+    await click('Allow once')
+    expect(answer).not.toHaveBeenCalled()
+  })
+
+  it('does nothing until the buttons have been uncovered for a while', async () => {
+    const { container } = render(<Cards questions={[bash()]} />)
+    const cover = document.body.appendChild(document.createElement('div'))
+    let onTop: Element = cover
+    Object.assign(document, { elementFromPoint: () => onTop })
+    try {
+      await wait(5000)
+      onTop = container.querySelector('.chat-answers')!
+      await click('Allow once')
+      await wait(300)
+      await click('Allow once')
+      expect(answer).not.toHaveBeenCalled()
+      await wait(300)
+      await click('Allow once')
+      expect(answer).toHaveBeenCalledTimes(1)
+    } finally {
+      cover.remove()
+      Reflect.deleteProperty(document, 'elementFromPoint')
+    }
+  })
+
+  it('does nothing when it brought the browser window to the front', async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    render(<Cards questions={[bash()]} />)
+    await wait(5000)
+    vi.mocked(document.hasFocus).mockReturnValue(true)
     await click('Allow once')
     expect(answer).not.toHaveBeenCalled()
   })
