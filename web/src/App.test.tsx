@@ -117,6 +117,46 @@ it('opens the Terminal window on the tab that a chat was moved to', async () => 
   expect(screen.queryByRole('tab', { name: 'Moves on' })).toBeNull()
 })
 
+it('keeps an open Claude window and its draft while Claude Code is not found for a moment, as in an update', async () => {
+  for (const fn of Object.values(api)) {
+    if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))
+  }
+  vi.mocked(api.subscribe).mockReturnValue(() => {})
+  vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
+  localStorage.clear()
+  const chat = {
+    id: 'c', status: 'idle', title: 'Stays', session_id: 's', mode: 'default', model: null, branch: null, reason: null,
+    background: [], handoffs: [], models: [], commands: [], queue: [],
+  }
+  vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => new Response(JSON.stringify(
+    url === '/api/chats/c/ticket' ? { ticket: 't' } : how?.method === 'POST' ? chat : { chats: [chat] }))))
+  vi.stubGlobal('WebSocket', class {
+    onmessage?: (event: object) => void
+    constructor() {
+      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ f: 'snapshot', state: chat, items: [], earlier: false }) }))
+    }
+    close() {}
+  })
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Claude' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat' }))
+  fireEvent.change(await screen.findByLabelText('Write to Claude'), { target: { value: 'half a thought' } })
+  const reload = async (config: object) => {
+    const reads = vi.mocked(api.getConfig).mock.calls.length
+    vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, ...config })
+    fireEvent.focus(window)
+    await waitFor(() => expect(vi.mocked(api.getConfig).mock.calls.length).toBeGreaterThan(reads))
+    await new Promise(resolve => setTimeout(resolve))
+  }
+  await reload({ chat_agents: [] })
+  expect(screen.getByDisplayValue('half a thought')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Claude' })).toBeTruthy()
+  // Nothing of it for one who is not the owner any more.
+  await reload({ chat_agents: [], role: 'tester', terminal: false })
+  await waitFor(() => expect(screen.queryByDisplayValue('half a thought')).toBeNull())
+  expect(screen.queryByRole('button', { name: 'Claude' })).toBeNull()
+})
+
 it('shows on the dock that a chat asks something, with one list request at a time', async () => {
   for (const fn of Object.values(api)) {
     if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))

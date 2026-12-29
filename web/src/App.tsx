@@ -445,7 +445,14 @@ export default function App() {
   const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
-  const claudeOn = config?.chat_agents?.includes('claude') === true
+  const claudeListed = config?.chat_agents?.includes('claude') === true
+  // While Claude Code is updated it is not found for a moment. That must not
+  // take an open window away, with the drafts in it.
+  const [claudeWasListed, setClaudeWasListed] = useState(false)
+  if (claudeListed && !claudeWasListed) setClaudeWasListed(true)
+  const isTester = config?.role === 'tester' || config?.role === 'probe'
+  const claudeOn = claudeListed
+    || (claudeWasListed && terminalOn && !isTester && windows.mounted.includes('claude'))
   // The Claude window reads the list of chats itself once it has been open.
   const [claudeAsks, setClaudeAsks] = useState(false)
   const claudeUnseen = claudeOn && !windows.mounted.includes('claude')
@@ -477,7 +484,6 @@ export default function App() {
   }
   // Both restricted tokens get the same reduced dashboard; only the owner
   // sees host controls. Probe visibility is decided by the server.
-  const isTester = config?.role === 'tester' || config?.role === 'probe'
   // Device approval is the owner's alone; a tester never even asks.
   const configLoaded = config !== null
   useEffect(() => {
