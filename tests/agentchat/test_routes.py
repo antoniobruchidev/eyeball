@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import threading
 import time
 from functools import partial
@@ -15,11 +16,12 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from eyeball import api, config, manager_app, store, terminal, termlock
-from eyeball.agentchat import routes
+from eyeball.agentchat import reading, routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
 from eyeball.agentchat.claude_items import CLEARED
 from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, SessionEvent, TaskEvent
+from eyeball.agentchat.reading import HistoryReader
 from eyeball.agentchat.trust import Trust
 from eyeball.devices import DeviceGate
 from eyeball.repobook import Repo
@@ -646,6 +648,108 @@ def test_earlier_items_go_on_into_the_session_before_clear(here, repo, home, age
     assert before("m3:0") == (["q0", "a1", "q2"], False)  # of the session before
     assert before("m7:0") == (["q0", "a1", "q2", "a3", CLEARED, "q4", "b5", "q6"], False)
     assert here.get(f"/api/chats/{chat}/earlier?before=m9:0").status_code == 404
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """The sessions that are read, and what happens while one is."""
+    class Reads(list):
+        meanwhile = staticmethod(lambda: None)
+
+    done, read = Reads(), HistoryReader.read
+
+    async def noted(self, session_ids, *args):
+        done.append(session_ids)
+        await asyncio.to_thread(done.meanwhile)
+        return await read(self, session_ids, *args)
+
+    monkeypatch.setattr(HistoryReader, "read", noted)
+    return done
+
+
+def test_a_session_is_read_only_once_nothing_refuses(app, here, repo, home, agents, reads):
+    write_session(home, repo)
+
+    def refused(**body):
+        answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION, **body})
+        assert (answer.status_code, reads) == (409, [])
+        return answer.json()
+
+    yes = refused()["starts"]["digest"]
+    assert refused(trust="another")["needs"] == "trust"
+    running(home, os.getpid())
+    assert refused(trust=yes)["needs"] == "anyway"
+    (home / "sessions" / f"{os.getpid()}.json").unlink()
+    chats = [new_chat(here, trust=digest(here))] + [new_chat(here) for _ in range(MAX_CHATS - 1)]
+    assert "already open" in refused()["detail"]
+    here.delete(f"/api/chats/{chats[0]}")
+    new_chat(here, session_id=SESSION)
+    assert reads == [[SESSION]]
+    # One that runs already is not read again.
+    assert here.post("/api/chats", json={"agent": "claude", "session_id": SESSION}).status_code == 200
+    assert reads == [[SESSION]]
+
+
+def test_a_session_opened_in_a_terminal_while_it_is_read_is_not_opened_twice(app, here, repo, home, agents, trusted, reads):
+    write_session(home, repo)
+    tab = here.post("/api/terminal/sessions").json()["id"]
+    reads.meanwhile = lambda: running(home, app.state.terminals.get(tab).pid)
+    answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (answer.status_code, answer.json().get("needs")) == (409, "terminal")
+    assert agents.made == []
+
+
+def test_a_device_locked_while_a_session_is_read_starts_nothing(remote, here, device, repo, home, agents, trusted, reads):
+    write_session(home, repo)
+    headers = unlock(remote, device)
+    reads.meanwhile = lambda: remote.post("/api/terminal/lock", headers=headers)
+    answer = remote.post("/api/chats", json={"agent": "claude", "session_id": SESSION}, headers=headers)
+    assert answer.json() == LOCKED and agents.made == []
+
+
+def test_a_session_that_cannot_be_read_is_said_plainly(here, repo, home, agents, trusted, monkeypatch):
+    write_session(home, repo)
+    monkeypatch.setattr(reading, "_COMMAND", ("/bin/false",))
+    answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (answer.status_code, agents.made) == (502, [])
+    assert answer.json()["detail"] == "What was said in this session could not be read. Try again."
+
+
+@pytest.mark.parametrize("what", ["resume", "earlier"])
+def test_a_browser_that_leaves_ends_the_reading(app, here, repo, home, agents, trusted, monkeypatch, tmp_path, what):
+    write_session(home, repo)
+    path, body = "/api/chats", json.dumps({"agent": "claude", "session_id": SESSION}).encode()
+    if what == "earlier":
+        path, body = f"/api/chats/{new_chat(here, session_id=SESSION)}/earlier", b""
+    made = len(agents.made)
+    note = tmp_path / "pid"
+    slow = tmp_path / "slow.py"
+    slow.write_text(f"import os, time; open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(60)")
+    monkeypatch.setattr(reading, "_COMMAND", (sys.executable, str(slow)))
+
+    async def leave():
+        messages = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive():
+            if messages:
+                return messages.pop()
+            while not note.exists() or not note.read_text():
+                await asyncio.sleep(0.01)
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            pass
+        scope = {"type": "http", "method": "GET" if what == "earlier" else "POST", "path": path, "raw_path": path.encode(),
+                 "root_path": "", "scheme": "http", "query_string": b"before=m1:0", "http_version": "1.1",
+                 "headers": [(b"host", HOST.encode()), (api.DASHBOARD_HEADER.lower().encode(), b"1"),
+                             (b"content-type", b"application/json")],
+                 "client": ("127.0.0.1", 50000), "server": ("localhost", 7317), "asgi": {"version": "3.0"}}
+        await asyncio.wait_for(app(scope, receive, send), 10)
+
+    on_loop(here, leave)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(note.read_text()), 0)
+    assert len(agents.made) == made
 
 
 def test_what_was_said_before_compacting_is_said_to_be_out_of_reach(here, repo, home, agents, trusted):

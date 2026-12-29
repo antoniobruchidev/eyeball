@@ -12,7 +12,7 @@ import json
 import logging
 import shutil
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Annotated
 from weakref import WeakValueDictionary
@@ -31,7 +31,8 @@ from ..handoff import MAX_REQUEST_BYTES
 from .chats import Chat, Chats, Viewer
 from .claude import MODES, Ask, ClaudeAgent, chat_env
 from .claude_items import note
-from .sessions import check_id, claude_history, earlier_history, list_claude, where_open, whereabouts
+from .reading import HistoryReader
+from .sessions import check_id, list_claude, where_open, whereabouts
 from .trust import Trust, what_starts
 
 AGENT = "claude"
@@ -129,6 +130,24 @@ def _needs(what: str, detail: str, **more) -> _Answer:
     return _Answer(status_code=409, content={"detail": detail, "needs": what, **more})
 
 
+async def _unless_left[T](request: Request, work: Coroutine[None, None, T]) -> T:
+    """What `work` gives; it is ended if the browser leaves meanwhile. The request's body has to be read already."""
+    async def until_left() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    working, left = asyncio.create_task(work), asyncio.create_task(until_left())
+    try:
+        await asyncio.wait([working, left], return_when=asyncio.FIRST_COMPLETED)
+        if not working.done():
+            raise HTTPException(status_code=499, detail="The browser has left.")
+        return working.result()
+    finally:
+        for task in (working, left):
+            task.cancel()
+        await asyncio.gather(working, left, return_exceptions=True)
+
+
 def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.Registry, tickets: terminal.TicketBook,
                lock: termlock.TerminalLock, eyeball_dir: Path, voice_client, from_dashboard: Callable,
                unlock_required: Callable, open_handoff: Callable[[str, bytes], Awaitable[dict]],
@@ -136,6 +155,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
     repo_root = Path(eyeball_dir).resolve().parent
     # Held while a session is opened in a chat or moved to a terminal: only one program may write to it.
     session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+    reader = HistoryReader(lambda: (stops := getattr(app.state, "should_stop", None)) is not None and stops())
     trusted_start: asyncio.Task[Chat | _Answer] | None = None  # the new chat that a yes to the trust question is starting
 
     def owner(request: Request) -> None:
@@ -205,7 +225,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         if session_id is None:
             return await open_new(body, unlock)
         async with session_lock(session_id):
-            return await resume(session_id, body, unlock)
+            return await resume(session_id, body, unlock, request)
 
     def session_lock(session_id: str) -> asyncio.Lock:
         return session_locks.setdefault(session_id, asyncio.Lock())
@@ -243,31 +263,45 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         return started if isinstance(started, _Answer) else started.state()
 
     async def start_if_trusted(yes: str, unlock: str | None) -> Chat | _Answer:
-        return await without_trust(yes) or await trust_and_start(unlock, repo_root)
+        if question := await without_trust(yes):
+            return question
+        still_unlocked(unlock)
+        await asyncio.to_thread(trust.add, repo_root)
+        return await start(unlock, repo_root)
 
-    async def resume(session_id: str, body: OpenBody, unlock: str | None):
+    async def resume(session_id: str, body: OpenBody, unlock: str | None, request: Request):
         if chat := chats.by_session(session_id):
             return await running(chat, session_id)
         rows = await asyncio.to_thread(list_claude, repo_root)
         row = next((row for row in rows if row["session_id"] == session_id), None)
         if row is None:
             raise NotFound("That session is not one of this repo's.")
-        items, earlier = await asyncio.to_thread(claude_history, session_id, row["cwd"])
         trusted = await asyncio.to_thread(trust.has, repo_root)
-        # Looked at last: whatever opens the session after this is not seen.
-        found = await asyncio.to_thread(where_open, session_id, terminals)
-        if chat := chats.by_session(session_id):  # it has only now said which session it has
-            return await running(chat, session_id)
-        if found is None and may_be_a_first_turns(row):
-            found = {"where": "unknown"}
-        if refusal := elsewhere(found, anyway=True):  # a terminal comes before the question of trust
-            return refusal
-        if not trusted and (question := await without_trust(body.trust)):
-            return question
-        if refusal := elsewhere(found, body.anyway):
-            return refusal
-        begin = start if trusted else trust_and_start
-        return (await begin(unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
+
+        async def refusal(asks_for_trust: bool) -> _Answer | None:
+            # Looked at last: whatever opens the session after this is not seen.
+            found = await asyncio.to_thread(where_open, session_id, terminals)
+            if chat := chats.by_session(session_id):  # it has only now said which session it has
+                return await running(chat, session_id)
+            if found is None and may_be_a_first_turns(row):
+                found = {"where": "unknown"}
+            if terminal := elsewhere(found, anyway=True):  # it comes before the question of trust
+                return terminal
+            if asks_for_trust and (question := await without_trust(body.trust)):
+                return question
+            return elsewhere(found, body.anyway)
+
+        if refused := await refusal(asks_for_trust=not trusted):
+            return refused
+        chats.check_room(session_id)
+        still_unlocked(unlock)
+        if not trusted:
+            await asyncio.to_thread(trust.add, repo_root)
+        items, earlier = await _unless_left(request, reader.read([session_id], row["cwd"]))
+        # A long session took seconds to read.
+        if refused := await refusal(asks_for_trust=False):
+            return refused
+        return (await start(unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
 
     def elsewhere(found: dict | None, anyway: bool) -> _Answer | None:
         """The refusal for a session that `where_open` found. One in a dashboard terminal is never opened twice."""
@@ -286,12 +320,6 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         """A new chat's session may be in the list a moment before the chat knows that it is its own."""
         return time.time() - row["changed"] < _JUST_WRITTEN_SECONDS and any(
             state["session_id"] is None and state["status"] in ("working", "asking") for state in chats.list())
-
-    async def trust_and_start(unlock: str | None, *args) -> Chat:
-        """Only for a request that said yes, and that nothing else holds up."""
-        still_unlocked(unlock)
-        await asyncio.to_thread(trust.add, repo_root)
-        return await start(unlock, *args)
 
     async def start(unlock: str | None, cwd: Path, session_id: str | None = None, title: str = "",
                     items: list[dict] = (), earlier: bool = False) -> Chat:
@@ -349,17 +377,18 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
     # What is said in one
 
     @router.get("/{chat_id}/earlier")
-    async def earlier_items(chat_id: str, unlock: Unlock, before: str = ""):
+    async def earlier_items(chat_id: str, request: Request, unlock: Unlock, before: str = ""):
         chat = find(chat_id)
         if chat.session_id is None:
             raise NotFound("That message is not in this session.")
         try:
-            items, earlier = await asyncio.to_thread(earlier_history, chat.sessions(), str(chat.cwd), before)
+            items, earlier = await _unless_left(request, reader.read(chat.sessions(), str(chat.cwd), before))
         except NotFound:
             if not chat.compacted:
                 raise
             # The SDK reads a session only from its last summary on.
             items, earlier = [note(f"before_{before}", OUT_OF_REACH).item], False
+        still_unlocked(unlock)
         return {"items": items, "earlier": earlier}
 
     @router.post("/{chat_id}/messages")

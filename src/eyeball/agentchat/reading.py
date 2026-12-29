@@ -1,0 +1,112 @@
+"""Reads what was said in a session, in a program of its own.
+
+A long session's file takes seconds and more than a gigabyte to read, which Python then does not all give back. So a
+short-lived child reads it, one at a time per server, and hands over the one page that was asked for.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import signal
+import sys
+from collections.abc import Callable
+
+from ..errors import EyeballError, NotFound
+
+LIMIT_SECONDS = 60
+_LOOK_SECONDS = 0.25  # how often to look whether the server is ending
+# -P: the folder it is started from must not be a source of modules.
+_COMMAND = (sys.executable, "-P", "-m", "eyeball.agentchat.reading")
+# Where git and Claude's files are, and Eyeball itself. No keys and tokens.
+_NEEDED = ("PATH", "HOME", "CLAUDE_CONFIG_DIR", "PYTHONPATH")
+_FAILED = "What was said in this session could not be read. Try again."
+_TOO_LONG = "Reading what was said in this session took too long. Try again."
+_ENDING = "Eyeball is ending. Open the session again afterwards."
+
+log = logging.getLogger(__name__)
+
+Page = tuple[list[dict], bool]
+
+
+class HistoryReader:
+    def __init__(self, stopping: Callable[[], bool] = lambda: False) -> None:
+        """`stopping`: whether the server is ending, which waits for its requests and so would wait for the child."""
+        self._stopping = stopping
+        self._turn: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+    async def read(self, session_ids: list[str], cwd: str, before: str | None = None) -> Page:
+        """The last page of the first session, or the one before the item `before`, which may also be in one of the
+        others: see `sessions.earlier_history`. If this is cancelled, the child has ended when it returns."""
+        reading = asyncio.create_task(self._in_turn(session_ids, cwd, before))
+        try:
+            while not reading.done():
+                if self._stopping():
+                    raise EyeballError(_ENDING)
+                await asyncio.wait([reading], timeout=_LOOK_SECONDS)
+            return reading.result()
+        finally:
+            if not reading.done():
+                reading.cancel()
+                await asyncio.wait([reading])
+
+    async def _in_turn(self, session_ids: list[str], cwd: str, before: str | None) -> Page:
+        async with self._lock():
+            try:
+                async with asyncio.timeout(LIMIT_SECONDS):
+                    code, out = await _run({"session_ids": session_ids, "cwd": cwd, "before": before})
+            except TimeoutError:
+                log.warning("A session could not be read: it took over %s seconds", LIMIT_SECONDS)
+                raise EyeballError(_TOO_LONG) from None
+        try:
+            answer = json.loads(out) if code == 0 else None
+            if answer == "not found":
+                raise NotFound("That message is not in this session.")
+            return answer["items"], answer["earlier"]
+        except (ValueError, TypeError, KeyError):
+            log.warning("A session could not be read: exit code %s", code)
+            raise EyeballError(_FAILED) from None
+
+    def _lock(self) -> asyncio.Lock:
+        """One for each event loop: an app that is started again has another."""
+        loop = asyncio.get_running_loop()
+        if self._turn is None or self._turn[0] is not loop:
+            self._turn = loop, asyncio.Lock()
+        return self._turn[1]
+
+
+async def _run(asked: dict) -> tuple[int, bytes]:
+    try:
+        # Apart from the terminal and in a group of its own, with the git it calls.
+        child = await asyncio.create_subprocess_exec(
+            *_COMMAND, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,  # an error's text could hold some of the chat
+            env={name: os.environ[name] for name in _NEEDED if name in os.environ}, cwd="/", start_new_session=True)
+    except OSError as error:
+        log.warning("A session could not be read: %s", type(error).__name__)
+        raise EyeballError(_FAILED) from None
+    try:
+        out, _ = await child.communicate(json.dumps(asked).encode())
+        return child.returncode, out
+    finally:
+        if child.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            await child.wait()
+
+
+def _main() -> None:
+    from .sessions import earlier_history  # only the child needs it
+
+    asked = json.load(sys.stdin)
+    try:
+        items, earlier = earlier_history(asked["session_ids"], asked["cwd"], asked["before"])
+        answer = {"items": items, "earlier": earlier}
+    except NotFound:
+        answer = "not found"
+    json.dump(answer, sys.stdout)  # in ASCII: a text may hold half an emoji
+
+
+if __name__ == "__main__":
+    _main()

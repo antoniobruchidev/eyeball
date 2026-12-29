@@ -1,6 +1,6 @@
 """A repo's Claude sessions: which there are, what was said in them, and where one is open already.
 
-Everything here reads files and processes, so call it off the event loop.
+Everything here reads files and processes, so call it off the event loop. What was said is read through `reading`.
 """
 
 import json
@@ -76,7 +76,7 @@ def _denied(session_id: str) -> set[str]:
     return denied
 
 
-def earlier_history(session_ids: list[str], cwd: str, before: str) -> tuple[list[dict], bool]:
+def earlier_history(session_ids: list[str], cwd: str, before: str | None) -> tuple[list[dict], bool]:
     """As `claude_history`, for a chat that went from session to session by /clear. `session_ids`: the newest first."""
     for place, session_id in enumerate(session_ids):
         try:

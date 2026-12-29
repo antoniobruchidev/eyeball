@@ -567,9 +567,7 @@ class Chats:
             if not chat._over:
                 return await self._opened(chat)
             await self.close(chat.id)  # two programs must not write to one session
-        self._check_not_closed()
-        if sum(not chat._gone for chat in self._chats.values()) >= MAX_CHATS:
-            raise Conflict(f"{MAX_CHATS} chats are already open. Close one before starting another.")
+        self.check_room()
         chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder, self._settings)
         try:
             chat._agent = self._make_agent(chat, chat._ask)
@@ -578,6 +576,13 @@ class Chats:
         self._chats[chat.id] = chat
         chat._starting = asyncio.create_task(self._start(chat))
         return await self._opened(chat)
+
+    def check_room(self, resume: str | None = None) -> None:
+        """Raises if no chat could be opened now. `resume`: its session, whose ended chat would make room."""
+        self._check_not_closed()
+        if sum(not chat._gone and (resume is None or chat.session_id != resume)
+               for chat in self._chats.values()) >= MAX_CHATS:
+            raise Conflict(f"{MAX_CHATS} chats are already open. Close one before starting another.")
 
     def get(self, chat_id: str) -> Chat | None:
         return self._chats.get(chat_id)
