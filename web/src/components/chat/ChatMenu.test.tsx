@@ -99,12 +99,11 @@ describe('the menu', () => {
     expect(openChat).not.toHaveBeenCalled()
   })
 
-  it('offers Open window only while chats run', async () => {
-    chats.mockResolvedValue([{ ...state('c1'), status: 'ended' } as ChatRow])
+  it('offers Open window while the server lists any chat, an ended one too', async () => {
     await show()
     expect(screen.queryByRole('menuitem', { name: 'Open window' })).toBeNull()
     fireEvent.click(chip())
-    chats.mockResolvedValue([state('c1')])
+    chats.mockResolvedValue([{ ...state('c1'), status: 'ended' } as ChatRow])
     fireEvent.click(chip())
     await settle()
     await pick('Open window')
@@ -429,5 +428,149 @@ describe('keys and clicks', () => {
     await key('p')
     window.removeEventListener('keydown', heard)
     expect(heard).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the focus is lost from the menu', () => {
+  const heard = vi.fn<(event: Event) => void>()
+  beforeEach(() => { heard.mockReset(); window.addEventListener('keydown', heard) })
+  afterEach(() => window.removeEventListener('keydown', heard))
+  const lose = () => act(() => (document.activeElement as HTMLElement).blur())
+
+  it('can hold the focus itself, so that a click on its text keeps it', async () => {
+    await show()
+    expect(menu()!.parentElement!.getAttribute('tabindex')).toBe('-1')
+  })
+
+  it('keeps every key from the dashboard, and closes on Escape', async () => {
+    openChat.mockRejectedValueOnce(needs('trust', '?', { starts: STARTS }))
+    await show()
+    await pick('New chat')
+    await lose()
+    expect(document.activeElement).toBe(document.body)
+    await key('p')
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    await key('Escape')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(chip())
+    expect(heard).not.toHaveBeenCalled()
+  })
+
+  it('leaves the keys to the dashboard again once closed', async () => {
+    await show()
+    await key('Escape')
+    await key('p')
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes it back when the list is read again without the focused session', async () => {
+    openChat.mockRejectedValue(new api.GoneError('x'))
+    await show()
+    await pick('Resume session')
+    act(() => item(/^Copy on a Mac/).focus())
+    sessions.mockResolvedValue([session('s2')])
+    await pick(/^Copy on a Mac/)
+    expect(menu()!.parentElement!.contains(document.activeElement)).toBe(true)
+    await key('Escape')
+    expect(menu()).toBeNull()
+  })
+})
+
+describe('when the device locks', () => {
+  const lockNow = async (view: Awaited<ReturnType<typeof show>>) => {
+    vi.mocked(lockLib.hasToken).mockReturnValue(false)
+    view.rerender(<Harness terminalLock="required" />)
+    await settle()
+  }
+  beforeEach(() => { vi.spyOn(lockLib, 'hasToken').mockReturnValue(true) })
+
+  it('keeps no titles', async () => {
+    sessions.mockResolvedValue(Array.from({ length: 11 }, (_, i) => session(`n${i}`)))
+    const view = await show('required')
+    await pick('Resume session')
+    expect(screen.getByRole('textbox')).toBeTruthy()
+    await lockNow(view)
+    expect(screen.queryByText(/Session n/)).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('keeps no titles from a list that was still on its way', async () => {
+    openChat.mockRejectedValue(new api.GoneError('x'))
+    const view = await show('required')
+    let answer!: (rows: SessionRow[]) => void
+    sessions.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await pick('Resume session')
+    await pick(/^Copy on a Mac/)
+    await lockNow(view)
+    await act(async () => answer([session('late')]))
+    expect(screen.queryByText(/Session late/)).toBeNull()
+  })
+
+  it('drops a standing question', async () => {
+    openChat.mockRejectedValueOnce(needs('trust', '?', { starts: STARTS }))
+    const view = await show('required')
+    await pick('New chat')
+    await lockNow(view)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByText(/curl/)).toBeNull()
+  })
+})
+
+describe('when the sessions could not be listed', () => {
+  beforeEach(() => { sessions.mockRejectedValue(new Error('broken list')) })
+
+  it('says why Continue last is off', async () => {
+    await show()
+    expect(isOff(item(/^Continue last/))).toBe(true)
+    expect(item(/^Continue last/).textContent).toBe('Continue lastbroken list')
+  })
+
+  it('reads again for Resume session, and shows the error if that fails too', async () => {
+    await show()
+    sessions.mockRejectedValue(new Error('still broken'))
+    await pick('Resume session')
+    expect(sessions).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('alert').textContent).toBe('still broken')
+    expect(screen.queryByText('Loading...')).toBeNull()
+  })
+
+  it('shows the list once it can be read', async () => {
+    await show()
+    sessions.mockResolvedValue([session('s2')])
+    await pick('Resume session')
+    expect(item(/^Session s2/)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('answers that come late', () => {
+  it('says that there is no session, also when the menu was closed while the list was read', async () => {
+    vi.spyOn(lockLib, 'unlock').mockImplementation(async () => {})
+    let answer!: (rows: SessionRow[]) => void
+    sessions.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await show('required')
+    await pick('Continue last')
+    fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+    await click('Unlock')
+    fireEvent.click(chip())
+    await act(async () => answer([]))
+    expect(screen.getByText('No sessions in this repo yet.')).toBeTruthy()
+    fireEvent.click(chip())
+    fireEvent.click(chip())
+    expect(screen.queryByText('No sessions in this repo yet.')).toBeNull()
+  })
+
+  it('ends the unlock prompt when the list of a gone session was refused as locked', async () => {
+    vi.spyOn(lockLib, 'unlock').mockImplementation(async () => {})
+    openChat.mockRejectedValue(new api.GoneError('x'))
+    await show()
+    await pick('Resume session')
+    sessions.mockRejectedValueOnce(new lockLib.LockedError())
+    await pick(/^Copy on a Mac/)
+    fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+    await click('Unlock')
+    await settle()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(menu()).toBeTruthy()
   })
 })

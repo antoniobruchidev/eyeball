@@ -45,12 +45,14 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
   const holdsToken = useSyncExternalStore(subscribe, hasToken)
   const unlocked = terminalLock === 'none' || holdsToken
   const [sessions, setSessions] = useState<SessionRow[] | null>(null)
-  const [running, setRunning] = useState(false)
+  const [hasChats, setHasChats] = useState(false)
   const [listShown, setListShown] = useState(false)
   const [filter, setFilter] = useState('')
   const [ask, setAsk] = useState<Ask | null>(null)
   const [starting, setStarting] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
+  const [reads, setReads] = useState(0)  // moves to have the list read again
   const busy = useRef(false)  // as `starting`, for a second click before the next render
   const asked = useRef(ask)  // for a password that is accepted after the question has gone
   asked.current = ask
@@ -79,6 +81,7 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
   const readSessions = async () => {
     const rows = await listChatSessions()
     setSessions(rows)
+    setListError(null)
     return rows
   }
 
@@ -107,7 +110,8 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
         setProblem('That session is not there any more.')
         setListShown(true)
         show()
-        await readSessions().catch(again => fail(again, () => {}))
+        // After an unlock the list is read by itself: only the prompt has to go.
+        await readSessions().catch(again => fail(again, () => setAsk(null)))
       } else {
         fail(e, () => { void start(how) })
       }
@@ -134,8 +138,12 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
         setStarting(false)
       }
     }
-    if (rows.length > 0) await start({ session_id: rows[0].session_id })
-    else setProblem(NO_SESSIONS)
+    if (rows.length > 0) {
+      await start({ session_id: rows[0].session_id })
+    } else {
+      setProblem(NO_SESSIONS)
+      show()
+    }
   }
 
   /** A choice from the menu, after the unlock where one is needed. */
@@ -146,35 +154,58 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     else setAsk({ kind: 'unlock', then })
   }
 
+  const toggleList = () => {
+    if (listShown) {
+      setListShown(false)
+      return
+    }
+    choose(() => {
+      setAsk(null)
+      setListShown(true)
+      if (listError) setReads(n => n + 1)
+    })
+  }
+
   // Each opening starts afresh: nothing said yes to is kept.
   useEffect(() => {
     if (open) return
     setSessions(null)
-    setRunning(false)
+    setHasChats(false)
     setListShown(false)
     setFilter('')
     setAsk(null)
     setProblem(null)
+    setListError(null)
   }, [open])
+
+  // On a locked device nothing that names a session stays, nor a question that was asked before.
+  useLayoutEffect(() => {
+    if (unlocked) return
+    setSessions(null)
+    setFilter('')
+    setListError(null)
+    setAsk(current => (current?.kind === 'unlock' ? current : null))
+  }, [unlocked, ask])
 
   useEffect(() => {
     if (!open) return
     let left = false
     // Without the list of chats only "Open window" is missing.
-    listChats().then(chats => { if (!left) setRunning(chats.some(chat => chat.status !== 'ended')) }, () => {})
+    listChats().then(chats => { if (!left) setHasChats(chats.length > 0) }, () => {})
     return () => { left = true }
   }, [open])
 
   useEffect(() => {
     if (!open || !unlocked) return
     let left = false
+    setListError(null)
     listChatSessions().then(
       rows => { if (!left) setSessions(rows) },
       // When locked, the entries ask for the password.
-      e => { if (!left && !(e instanceof LockedError)) setProblem(e instanceof Error ? e.message : 'could not list the sessions') },
+      e => { if (!left && !(e instanceof LockedError)) setListError(e instanceof Error ? e.message : 'could not list the sessions') },
     )
     return () => { left = true }
-  }, [open, unlocked])
+  }, [open, unlocked, reads])
 
   // Into the menu, or into what it asks; but not away from somewhere else the owner has gone meanwhile.
   useLayoutEffect(() => {
@@ -183,6 +214,11 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     const first = ask?.kind === 'unlock' ? 'input, [data-cancel]' : ask ? '[data-cancel]' : '[role="menuitem"]'
     root.current?.querySelector<HTMLElement>(first)?.focus()
   }, [open, ask])
+
+  // A list read again may take the focused row with it.
+  useLayoutEffect(() => {
+    if (open && document.activeElement === document.body) root.current?.focus()
+  }, [open, sessions])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -198,6 +234,22 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     window.addEventListener('resize', place)
     return () => window.removeEventListener('resize', place)
   }, [open])
+
+  // Keys that come from outside the menu, as when the focus was lost. None may reach the dashboard's shortcuts, which
+  // listen on the window; those from inside end at `onKeyDown`.
+  useEffect(() => {
+    if (!open) return
+    const heard = (event: globalThis.KeyboardEvent) => {
+      event.stopPropagation()
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      const at = event.target as Node
+      close()
+      if (at === document.body || root.current?.parentElement?.contains(at)) chip()?.focus()
+    }
+    document.addEventListener('keydown', heard)
+    return () => document.removeEventListener('keydown', heard)
+  }, [open, close])
 
   useEffect(() => {
     if (!open) return
@@ -239,11 +291,12 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     stops[next].focus()
   }
 
-  const newest = sessions?.[0]
+  const listed = unlocked ? sessions : null  // also a list that arrives after the lock shows nothing
+  const newest = listed?.[0]
   // On a locked device there is no list to wait for: the password comes first.
   const noLast = unlocked && !newest
   const wanted = filter.trim().toLowerCase()
-  const matching = sessions?.filter(row => `${row.title}\n${row.branch ?? ''}`.toLowerCase().includes(wanted)) ?? []
+  const matching = listed?.filter(row => `${row.title}\n${row.branch ?? ''}`.toLowerCase().includes(wanted)) ?? []
 
   const entry = (label: ReactNode, onPick: () => void, more: { off?: boolean; expanded?: boolean } = {}) => (
     <button
@@ -257,9 +310,9 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
 
   if (!open) return null
   return (
-    <div ref={root} className="chat-menu" onKeyDown={onKeyDown}>
+    <div ref={root} className="chat-menu" tabIndex={-1} onKeyDown={onKeyDown}>
       {starting && <p className="chat-menu-note" role="status">Starting Claude...</p>}
-      {problem && <p className="terminal-error" role="alert">{problem}</p>}
+      {(problem ?? listError) && <p className="terminal-error" role="alert">{problem ?? listError}</p>}
       {ask?.kind === 'unlock' && (
         <div role="dialog" aria-label="Unlock to use Claude" className="chat-menu-ask">
           <p>Locked{terminalLock === 'required' ? '. Type the terminal password to continue.' : '.'}</p>
@@ -293,16 +346,13 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
             <>
               Continue last
               {newest && <span className="chat-menu-about"><Visible text={newest.title} oneLine /></span>}
+              {!newest && listError && <span className="chat-menu-about">{listError}</span>}
             </>,
             () => choose(() => { void continueLast(sessions) }),
             { off: noLast },
           )}
-          {entry(
-            'Resume session',
-            () => (listShown ? setListShown(false) : choose(() => { setAsk(null); setListShown(true) })),
-            { expanded: listShown },
-          )}
-          {listShown && sessions && sessions.length > FILTER_ABOVE && (
+          {entry('Resume session', toggleList, { expanded: listShown })}
+          {listShown && listed && listed.length > FILTER_ABOVE && (
             <input
               className="chat-menu-filter" aria-label="Filter sessions" placeholder="Filter"
               value={filter} onChange={event => setFilter(event.target.value)}
@@ -310,9 +360,9 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
           )}
           {listShown && (
             <div role="group" aria-label="Sessions" className="chat-menu-sessions">
-              {sessions === null && !problem && <p className="chat-menu-note">Loading...</p>}
-              {sessions?.length === 0 && <p className="chat-menu-note">{NO_SESSIONS}</p>}
-              {sessions !== null && sessions.length > 0 && matching.length === 0 && (
+              {listed === null && !listError && <p className="chat-menu-note">Loading...</p>}
+              {listed?.length === 0 && <p className="chat-menu-note">{NO_SESSIONS}</p>}
+              {listed !== null && listed.length > 0 && matching.length === 0 && (
                 <p className="chat-menu-note">No session matches.</p>
               )}
               {matching.map(row => (
@@ -323,7 +373,7 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
               ))}
             </div>
           )}
-          {running && entry('Open window', () => { done(); onWindow() })}
+          {hasChats && entry('Open window', () => { done(); onWindow() })}
         </div>
       )}
     </div>

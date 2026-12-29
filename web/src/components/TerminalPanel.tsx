@@ -314,9 +314,10 @@ export function TerminalPanel({
         if (cancelled) return
         if (e instanceof LockedError) lock()
         else setError(e instanceof Error ? e.message : 'could not open a terminal')
+        onShown?.()  // a tab asked for is not waited for
       })
     return () => { cancelled = true }
-  }, [unlocked, booted])
+  }, [unlocked, booted, onShown])
 
   // The app saw the server's set of tabs or a handoff change.
   useEffect(() => {
@@ -329,8 +330,9 @@ export function TerminalPanel({
   useEffect(() => {
     if (!show || !booted || !unlocked) return
     refresh()
-      .then(() => { setActiveId(show); onShown?.() })
+      .then(() => setActiveId(show))
       .catch(e => setError(e instanceof Error ? e.message : 'could not list the terminals'))
+      .finally(() => onShown?.())
   }, [show, booted, unlocked, refresh, onShown])
 
   // An auto-focused handoff tab may sit beyond the strip's edge. Only when

@@ -339,4 +339,24 @@ describe('a tab asked for from outside', () => {
     rerender(<TerminalPanel fontSize={14} refreshTick={0} show="s2" onShown={() => {}} />)
     await waitFor(() => expect(active('s2')).toContain('is-active'))
   })
+
+  it('is let go when the listing fails, so that it can be asked for again', async () => {
+    const list = vi.mocked(terminalLib.listSessions)
+    list.mockResolvedValue([row({ id: 's1' })])
+    const onShown = vi.fn()
+    const { rerender } = render(<TerminalPanel fontSize={14} refreshTick={0} />)
+    await screen.findByText('s1')
+    list.mockRejectedValue(new Error('no listing'))
+    rerender(<TerminalPanel fontSize={14} refreshTick={0} show="s2" onShown={onShown} />)
+    await screen.findByText('no listing')
+    expect(onShown).toHaveBeenCalledTimes(1)
+  })
+
+  it('is let go when the window cannot list at all', async () => {
+    vi.mocked(terminalLib.listSessions).mockRejectedValue(new Error('no listing'))
+    const onShown = vi.fn()
+    render(<TerminalPanel fontSize={14} refreshTick={0} show="s2" onShown={onShown} />)
+    await screen.findByText('no listing')
+    expect(onShown).toHaveBeenCalledTimes(1)
+  })
 })
