@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
@@ -34,6 +35,7 @@ AGENT = "claude"
 MAX_BODY_BYTES = 64 * 1024
 # What `api` has an answer for. Anything else is answered here, or its text would go to the log.
 _ANSWERED = (NotFound, ValidationError, PermissionDenied, Conflict, BodyTooLarge, HTTPException)
+_JUST_WRITTEN_SECONDS = 60
 _TRY_AGAIN = 1013  # to the browser: come back with a new ticket, or learn that the chat is gone
 
 log = logging.getLogger(__name__)
@@ -219,8 +221,8 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         return (await asyncio.shield(trusted_start)).state()
 
     async def resume(session_id: str, body: OpenBody, unlock: str | None):
-        if chat := chats.by_session(session_id):  # it may still be starting
-            return _Answer((await chats.open(AGENT, chat.cwd, session_id, "", [], False)).state())
+        if chat := chats.by_session(session_id):
+            return await running(chat, session_id)
         rows = await asyncio.to_thread(list_claude, repo_root)
         row = next((row for row in rows if row["session_id"] == session_id), None)
         if row is None:
@@ -229,6 +231,10 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         trusted = await asyncio.to_thread(trust.has, repo_root)
         # Looked at last: whatever opens the session after this is not seen.
         found = await asyncio.to_thread(where_open, session_id, terminals)
+        if chat := chats.by_session(session_id):  # it has only now said which session it has
+            return await running(chat, session_id)
+        if found is None and may_be_a_first_turns(row):
+            found = {"where": "unknown"}
         if found and found["where"] == "terminal":
             return _needs("terminal", "This session is open in a terminal.", terminal_id=found["terminal_id"])
         if not trusted and not body.trust:
@@ -238,6 +244,15 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
                           where=found["where"])
         begin = start if trusted else trust_and_start
         return (await begin(unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
+
+    async def running(chat: Chat, session_id: str) -> _Answer:
+        # `open` waits if it is still starting.
+        return _Answer((await chats.open(AGENT, chat.cwd, session_id, "", [], False)).state())
+
+    def may_be_a_first_turns(row: dict) -> bool:
+        """A new chat's session may be in the list a moment before the chat knows that it is its own."""
+        return time.time() - row["changed"] < _JUST_WRITTEN_SECONDS and any(
+            state["session_id"] is None and state["status"] in ("working", "asking") for state in chats.list())
 
     async def trust_and_start(unlock: str | None, *args) -> Chat:
         """Only for a request that said yes, and that nothing else holds up."""

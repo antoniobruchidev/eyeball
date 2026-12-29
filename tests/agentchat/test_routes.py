@@ -17,7 +17,7 @@ from eyeball import api, config, manager_app, store, terminal, termlock
 from eyeball.agentchat import routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
-from eyeball.agentchat.model import ItemEvent, TaskEvent, TurnEnd
+from eyeball.agentchat.model import ItemEvent, SessionEvent, TaskEvent
 from eyeball.agentchat.trust import Trust
 from eyeball.devices import DeviceGate
 from eyeball.repobook import Repo
@@ -374,6 +374,49 @@ def test_a_running_session_gives_its_chat(here, repo, home, agents, trusted):
     first = new_chat(here, session_id=SESSION)
     again = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
     assert (again.status_code, again.json()["id"], len(agents.made)) == (200, first, 1)
+
+
+def test_continue_last_in_the_first_turn_gives_the_running_chat(here, repo, home, agents, trusted):
+    chat = new_chat(here)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "hello"})
+    write_session(home, repo)
+
+    # The file is there before Claude has said which session it has.
+    unsure = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (unsure.status_code, unsure.json()["needs"], unsure.json()["where"]) == (409, "anyway", "unknown")
+    assert len(agents.made) == 1
+
+    on_loop(here, agents.made[0].tell, SessionEvent(SESSION))
+    [last] = [row for row in here.get("/api/chats/sessions?agent=claude").json()["sessions"]
+              if row["session_id"] == SESSION]
+    assert last["open"] == {"where": "chat", "chat_id": chat}
+    again = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (again.status_code, again.json()["id"], len(agents.made)) == (200, chat, 1)
+
+
+def test_an_older_session_opens_during_the_first_turn_of_another_chat(here, repo, home, agents, trusted):
+    here.post(f"/api/chats/{new_chat(here)}/messages", json={"text": "hello"})
+    write_session(home, repo)
+    old = time.time() - 3600
+    [path] = home.glob("projects/*/*.jsonl")
+    os.utime(path, (old, old))
+    new_chat(here, session_id=SESSION)
+
+
+def test_a_session_that_a_chat_has_told_meanwhile_gives_that_chat(here, repo, home, agents, trusted, monkeypatch):
+    """The chat learns its session while the request still reads the list."""
+    chat = new_chat(here)
+    write_session(home, repo)
+    read = routes.list_claude
+
+    def late(root):
+        rows = read(root)
+        on_loop(here, agents.made[0].tell, SessionEvent(SESSION))
+        return rows
+
+    monkeypatch.setattr(routes, "list_claude", late)
+    answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (answer.status_code, answer.json()["id"], len(agents.made)) == (200, chat, 1)
 
 
 def test_a_session_resumed_twice_at_once_gives_one_chat(here, repo, home, agents, trusted):

@@ -10,6 +10,7 @@ from claude_agent_sdk import (
     ResultMessage,
     SessionMessage,
     StreamEvent,
+    SystemMessage,
     TaskNotificationMessage,
     TaskStartedMessage,
     TaskUpdatedMessage,
@@ -19,7 +20,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from .model import Event, ItemEvent, PieceEvent, TaskEvent, TurnEnd, TurnStart
+from .model import Event, ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 
 CUT = "[This is only the beginning.]"
 _RESULT_BYTES = 64 * 1024
@@ -49,11 +50,29 @@ class Items:
         self._unfinished: dict[str, list[str]] = {}  # id of a reply that is being written -> its pieces
         self._actions: dict[str, dict] = {}
         self._tasks: dict[str, str] = {}
+        self._session: str | None = None  # the one named last
 
     def feed(self, message) -> list[Event]:
         """The events of one live SDK message; [] for what is not shown."""
         if getattr(message, "parent_tool_use_id", None):  # a helper's own work
             return []
+        return [*self._new_session(message), *self._shown(message)]
+
+    def _new_session(self, message) -> list[Event]:
+        """The init message, at the start of each turn, is the first to name it. After /clear it is another one."""
+        match message:
+            case SystemMessage(subtype="init"):
+                session_id = message.data.get("session_id")
+            case StreamEvent() | AssistantMessage() | ResultMessage():
+                session_id = message.session_id
+            case _:
+                return []
+        if not session_id or session_id == self._session:
+            return []
+        self._session = session_id
+        return [SessionEvent(session_id)]
+
+    def _shown(self, message) -> list[Event]:
         match message:
             case StreamEvent():
                 return self._piece(message.event)

@@ -11,7 +11,7 @@ from claude_agent_sdk import SessionMessage
 
 from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, WAITING_SECONDS, Chats
 from eyeball.agentchat.claude_items import history
-from eyeball.agentchat.model import ItemEvent, ModeEvent, PieceEvent, TaskEvent, TurnEnd, TurnStart
+from eyeball.agentchat.model import ItemEvent, ModeEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
 
 from .fake_agent import FakeAgents, settle
@@ -767,6 +767,35 @@ def test_the_session_is_the_one_of_the_latest_turn():
         await agent.tell(TurnEnd(None, False))
         assert chat.session_id == "s1"
     with_chat(run, resume="s0")
+
+
+def test_a_new_chat_has_its_session_in_the_first_turn():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        viewer = chat.view()
+        viewer.queue.get_nowait()
+        await agent.tell(SessionEvent("s1"))
+        assert chats.by_session("s1") is chat and chat.state()["status"] == "working"
+        assert viewer.queue.get_nowait() == {"f": "state", "state": chat.state()}
+        assert await start(chats, resume="s1") is chat
+        await agent.tell(SessionEvent("s1"))
+        assert viewer.queue.empty()  # nothing new
+        await agent.tell(DONE)
+        await agent.tell(SessionEvent("s2"))  # after /clear
+        assert (chats.by_session("s1"), chats.by_session("s2")) == (None, chat)
+        assert chat.state()["status"] == "idle"  # it begins no turn, as it ended none
+    with_chat(run)
+
+
+def test_two_chats_never_have_one_session():
+    async def run(first, agent, chats):
+        second = await start(chats, resume="s1")
+        await agent.tell(SessionEvent("s1"), TurnEnd("s1", False))
+        assert first.session_id is None and chats.by_session("s1") is second
+        await chats.close(second.id)
+        await agent.tell(TurnEnd("s1", False))  # the next turn asks again
+        assert chats.by_session("s1") is first
+    with_chat(run)
 
 
 def test_the_branch_follows_the_folder(tmp_path):

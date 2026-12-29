@@ -24,7 +24,7 @@ from claude_agent_sdk.types import PermissionRuleValue
 from eyeball import chat_hook
 from eyeball.agentchat import claude
 from eyeball.agentchat.claude import MODES, ClaudeAgent, chat_env
-from eyeball.agentchat.model import Ended, ItemEvent, ModeEvent, PieceEvent, TurnEnd
+from eyeball.agentchat.model import Ended, ItemEvent, ModeEvent, PieceEvent, SessionEvent, TurnEnd
 from eyeball.errors import EyeballError, ValidationError
 
 from .fake_sdk import NEVER, FakeClient, mode_status, result, server_info
@@ -73,7 +73,8 @@ async def running(client, ask=None, **changes):
 
 
 async def next_events(agent, count):
-    events = agent.events()
+    """Without the session's name, which test_claude_items.py is about."""
+    events = (event async for event in agent.events() if not isinstance(event, SessionEvent))
     return [await asyncio.wait_for(anext(events), 2) for _ in range(count)]
 
 
@@ -493,10 +494,9 @@ def plan_after(modes, owner, info=None):
             outcome = await client.ask("ExitPlanMode", PLAN)
             calls = client.calls[before:]
             client.play(result())
-            events = agent.events()
-            seen = [await anext(events)]
+            seen = await next_events(agent, 1)
             while not isinstance(seen[-1], TurnEnd):
-                seen.append(await anext(events))
+                seen += await next_events(agent, 1)
             return outcome, calls, seen[:-1]
     return asyncio.run(run())
 

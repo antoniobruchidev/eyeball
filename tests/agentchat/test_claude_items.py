@@ -3,6 +3,7 @@
 from claude_agent_sdk import (
     TERMINAL_TASK_STATUSES,
     AssistantMessage,
+    ConversationResetMessage,
     ResultMessage,
     SessionMessage,
     StreamEvent,
@@ -18,7 +19,7 @@ from claude_agent_sdk import (
 )
 
 from eyeball.agentchat.claude_items import CUT, Items, history
-from eyeball.agentchat.model import ItemEvent, PieceEvent, TaskEvent, TurnEnd, TurnStart
+from eyeball.agentchat.model import ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 
 
 def assistant(*blocks, mid="m1", **kw):
@@ -46,9 +47,14 @@ def result(tool_use_id, content, is_error=None, **kw):
     return UserMessage(content=[ToolResultBlock(tool_use_id, content, is_error)], **kw)
 
 
-def feed(*messages):
+def feed_all(*messages):
     items = Items()
     return [event for message in messages for event in items.feed(message)]
+
+
+def feed(*messages):
+    """Without the session's name, which only its own tests are about."""
+    return [event for event in feed_all(*messages) if not isinstance(event, SessionEvent)]
 
 
 def reply(id, text, done=True):
@@ -185,6 +191,37 @@ def test_errors_become_notes():
     events = feed(assistant(TextBlock("Limit reached, resets at 5pm"), mid="m2", error="rate_limit"))
     assert events == [ItemEvent({"id": "m2:0", "t": "note", "offer": None,
                                  "text": "Limit reached, resets at 5pm"})]
+
+
+def named(session_id):
+    """Each kind of message that names the session, in the order they come in a turn."""
+    return [SystemMessage(subtype="init", data={"session_id": session_id}),
+            StreamEvent(uuid="u", session_id=session_id, event={"type": "message_start", "message": {"id": "m1"}}),
+            assistant(TextBlock("Hi"), session_id=session_id),
+            ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                          session_id=session_id)]
+
+
+def test_the_first_message_that_names_a_session_tells_it_before_all_else():
+    for place in range(4):
+        events = feed_all(*named("s1")[place:])
+        assert events[0] == SessionEvent("s1")
+        assert [event for event in events if isinstance(event, SessionEvent)] == [SessionEvent("s1")]
+        assert events[-1] == TurnEnd("s1", False)
+
+
+def test_a_new_session_after_clear_is_told_once():
+    reset = ConversationResetMessage(new_conversation_id="c2", uuid="u", session_id="s1")
+    events = feed_all(*named("s1"), reset, *named("s2"), *named("s2"))
+    assert [event for event in events if isinstance(event, SessionEvent)] == [SessionEvent("s1"), SessionEvent("s2")]
+    assert events.index(SessionEvent("s2")) == events.index(TurnEnd("s1", False)) + 1
+
+
+def test_a_helper_or_a_message_without_a_name_tells_no_session():
+    helper = StreamEvent(uuid="u", session_id="h", event={"type": "message_start", "message": {"id": "h"}},
+                         parent_tool_use_id="t1")
+    assert feed_all(helper, assistant(TextBlock("Hi"), session_id="h", parent_tool_use_id="t1")) == []
+    assert feed_all(SystemMessage(subtype="init", data={}), assistant(TextBlock("Hi"))) == [reply("m1:0", "Hi")]
 
 
 def test_the_end_of_a_turn_names_the_session():

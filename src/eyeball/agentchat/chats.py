@@ -18,7 +18,19 @@ from .. import gitctx
 from ..errors import Conflict, EyeballError, NotFound, ValidationError
 from .claude import Ask
 from .claude_items import FROM_EYEBALL
-from .model import Agent, AgentInfo, Ended, Event, ItemEvent, ModeEvent, PieceEvent, TaskEvent, TurnEnd, TurnStart
+from .model import (
+    Agent,
+    AgentInfo,
+    Ended,
+    Event,
+    ItemEvent,
+    ModeEvent,
+    PieceEvent,
+    SessionEvent,
+    TaskEvent,
+    TurnEnd,
+    TurnStart,
+)
 
 MAX_CHATS = 10
 IDLE_SECONDS = 8 * 3600
@@ -51,7 +63,7 @@ class Chat:
     """One agent's program and what is said with it. Made by `Chats`."""
 
     def __init__(self, agent_name: str, cwd: Path, session_id: str | None, title: str, items: list[dict],
-                 earlier: bool, clock: Callable[[], float]) -> None:
+                 earlier: bool, clock: Callable[[], float], holder: Callable[[str], "Chat | None"]) -> None:
         self.id = f"c_{secrets.token_hex(4)}"
         self.agent_name = agent_name
         self.session_id = session_id
@@ -59,6 +71,7 @@ class Chat:
         self.token = secrets.token_urlsafe(32)
         self._agent: Agent | None = None
         self._clock = clock
+        self._holder = holder  # of a session: the chat that has it
         self._last_used = clock()
         self._title = title
         self._branch: str | None = None
@@ -400,8 +413,12 @@ class Chat:
             case ModeEvent():
                 self._mode = event.mode
                 self._tell_state()
+            case SessionEvent():
+                if self._take_session(event.session_id):
+                    self._tell_state()
             case TurnEnd():
-                self.session_id = event.session_id or self.session_id
+                if event.session_id:
+                    self._take_session(event.session_id)
                 self._turn_over()
                 self._send_next()
                 self._tell_state()
@@ -411,6 +428,17 @@ class Chat:
             case Ended():
                 self._gone = True
                 self._end(event.reason)
+
+    def _take_session(self, session_id: str) -> bool:
+        """Whether it is a new one. Never one that another chat has: that one may be writing to it. It is asked for
+        again at the end of each turn."""
+        if session_id == self.session_id:
+            return False
+        if self._holder(session_id):
+            log.warning("A chat's program has the session of another chat.")
+            return False
+        self.session_id = session_id
+        return True
 
     def _note_turn(self) -> None:
         """A turn may also begin without a message, as when background work is done."""
@@ -452,7 +480,7 @@ class Chats:
         self._check_not_closed()
         if sum(not chat._gone for chat in self._chats.values()) >= MAX_CHATS:
             raise Conflict(f"{MAX_CHATS} chats are already open. Close one before starting another.")
-        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock)
+        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder)
         try:
             chat._agent = self._make_agent(chat, chat._ask)
         except Exception as error:
