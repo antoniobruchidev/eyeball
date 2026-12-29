@@ -47,6 +47,11 @@ def result(tool_use_id, content, is_error=None, **kw):
     return UserMessage(content=[ToolResultBlock(tool_use_id, content, is_error)], **kw)
 
 
+def turn_result(denials):
+    return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                         session_id="s", permission_denials=denials)
+
+
 def feed_all(*messages):
     items = Items()
     return [event for message in messages for event in items.feed(message)]
@@ -345,6 +350,16 @@ def test_an_action_the_owner_denied_says_so_live_and_in_history():
     assert "denied" not in failed.item
     [cut] = items.cut_off()
     assert cut.item["denied"] is True
+
+    items = Items()  # by a rule of the settings: nobody was asked, and only the end of the turn tells it
+    items.feed(assistant(use("t1"), use("t2"), use("t3")))
+    items.feed(result("t1", "Permission denied", True))
+    items.feed(result("t2", "exit 1", True))
+    ended = items.feed(turn_result([{"tool_name": "Bash", "tool_use_id": id} for id in ("t1", "t3", "gone")] + ["odd"]))
+    assert [(event.item["id"], event.item.get("denied")) for event in ended if isinstance(event, ItemEvent)] == [
+        ("t3", True), ("t1", True)]
+    assert isinstance(ended[-1], TurnEnd)
+    assert not any(isinstance(event, ItemEvent) for event in items.feed(turn_result([{"tool_use_id": "t1"}])))
 
     stored_items = history([
         stored("assistant", [{"type": "tool_use", "id": id, "name": "Bash", "input": {}} for id in ("t1", "t2")], mid="m1"),

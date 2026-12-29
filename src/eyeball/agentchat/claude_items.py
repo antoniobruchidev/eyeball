@@ -55,6 +55,7 @@ class Items:
         self._actions: dict[str, dict] = {}
         self._tasks: dict[str, str] = {}
         self._denied: set[str] = set()  # ids of actions
+        self._failed: dict[str, dict] = {}  # of this turn, by id: some may turn out to be denied
         self._session: str | None = None  # the one named last
 
     def feed(self, message) -> list[Event]:
@@ -98,7 +99,13 @@ class Items:
             case SystemMessage(subtype="compact_boundary") if not message.data.get("parent_tool_use_id"):
                 return [Compacted()]
             case ResultMessage():
-                return [*self.cut_off(), TurnEnd(message.session_id, False)]
+                self.deny(*(denial.get("tool_use_id") for denial in message.permission_denials or []
+                            if isinstance(denial, dict)))
+                events = self.cut_off()
+                # Those a rule of the settings denied: nobody was asked, so it is known only now.
+                events += [self._over(action, failed=True) for id, action in self._failed.items() if id in self._denied]
+                self._failed.clear()
+                return [*events, TurnEnd(message.session_id, False)]
         return []
 
     def cut_off(self) -> list[Event]:
@@ -162,7 +169,10 @@ class Items:
         action = self._actions.pop(tool_use_id, None)
         if action is None:
             return []
-        return [self._over({**action, "result": _cut(_text(content))}, failed=bool(is_error))]
+        action = {**action, "result": _cut(_text(content))}
+        if is_error and tool_use_id not in self._denied:
+            self._failed[tool_use_id] = action
+        return [self._over(action, failed=bool(is_error))]
 
     def _over(self, action: dict, *, failed: bool) -> ItemEvent:
         denied = {"denied": True} if failed and action["id"] in self._denied else {}
