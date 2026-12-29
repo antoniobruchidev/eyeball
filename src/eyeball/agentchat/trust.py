@@ -7,6 +7,7 @@ run at once. So Eyeball asks, and keeps the answer outside the repo, where the r
 import json
 import logging
 import os
+import re
 import secrets
 import shlex
 import stat
@@ -28,6 +29,9 @@ _COMMAND_OBJECTS = ("statusLine", "subagentStatusLine", "fileSuggestion")
 _MOST_BYTES = 1 << 20
 # What reading something that does not have the shape it should raises.
 _ODD = (AttributeError, KeyError, TypeError, ValueError)
+# The start of a web address: its parser takes any number of slashes after the colon, none too, for the two.
+_WEB_SCHEME = re.compile(r"^(https?|wss?):/*", re.IGNORECASE)
+_BEFORE_AN_ADDRESS = "".join(map(chr, range(33)))  # the parser passes over these at the ends
 
 log = logging.getLogger(__name__)
 
@@ -93,7 +97,14 @@ def what_starts(repo_root: Path) -> dict:
     for name in _SETTINGS:
         hooks += _from(repo_root, name, partial(_settings, name), f"({name} could not be read)")
     servers += _from(repo_root, _SERVERS, _servers, {"name": f"({_SERVERS} could not be read)", "command": ""})
-    return {"hooks": list(dict.fromkeys(hooks)), "servers": servers}
+    # All that goes to the owner passes here: the text is the repo's and must not pass itself off as something else.
+    return {"hooks": list(dict.fromkeys(map(_visible, hooks))),
+            "servers": [{key: _visible(value) for key, value in server.items()} for server in servers]}
+
+
+def _visible(text: str) -> str:
+    """`text` with what does not print written out: a new line as \\n, a turn of the writing direction as \\u202e."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
 def _from(repo_root: Path, name: str, take: Callable[[dict], list], unread: str | dict) -> list:
@@ -119,7 +130,8 @@ def _load(path: Path) -> object:
         os.close(fd)
     if len(data) > _MOST_BYTES:
         raise ValueError("too large")
-    return json.loads(data.decode("utf-8-sig"))
+    # A byte that is not UTF-8 is replaced, not refused: one must not hide all the file would run.
+    return json.loads(data.decode("utf-8-sig", errors="replace"))
 
 
 def _or(read: Callable[[], str], instead: str) -> str:
@@ -180,24 +192,33 @@ def _server(server: dict) -> str:
     """All that the entry holds: which of command and address counts is for Claude Code to say, not for a guess."""
     parts = []
     if server.get("command") is not None:
-        parts.append(_command_line(server))
+        parts.append(_or(partial(_command_line, server), "(command could not be read)"))
     if server.get("url") is not None:
-        parts.append(_address(server["url"]))
+        address = _or(partial(_address, server["url"]), "")
+        if not address:
+            parts.append("(address could not be read)")
+        else:
+            parts.append(f"(address {address})" if parts else address)
     if not parts:
         raise KeyError("command")
-    started = parts[0] if len(parts) == 1 else f"{parts[0]} (address {parts[1]})"
+    started = " ".join(parts)
     return f"{started} (runs {server['headersHelper']})" if "headersHelper" in server else started
 
 
 def _command_line(entry: dict) -> str:
     command, args = entry["command"], entry.get("args", [])
-    if not isinstance(command, str) or not isinstance(args, list):
-        raise TypeError("a command is text, its arguments a list")
-    return f"{command} {shlex.join(args)}" if args else command
+    if not isinstance(command, str):
+        raise TypeError("a command is text")
+    if args is None:
+        return command
+    # Arguments of another shape are shown too, as JSON where they are not text: they must not hide the command.
+    words = [arg if isinstance(arg, str) else json.dumps(arg) for arg in (args if isinstance(args, list) else [args])]
+    return f"{command} {shlex.join(words)}" if words else command
 
 
 def _address(url: str) -> str:
     """An address without the places a password or key is put: before the host and after the path."""
     # Claude Code reads a backslash as a slash, as a browser does; Python would take what is before it for a name.
-    parts = urlsplit(url.replace("\\", "/"))
+    url = re.sub(r"[\t\r\n]", "", url.replace("\\", "/")).strip(_BEFORE_AN_ADDRESS)
+    parts = urlsplit(_WEB_SCHEME.sub(r"\1://", url))
     return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))

@@ -159,7 +159,7 @@ def test_an_odd_entry_is_named_and_hides_no_other_command(repo):
         "apiKeyHelper": 3, "awsAuthRefresh": "aws", "statusLine": "x", "enabledPlugins": {"a@market": True}})
 
     assert what_starts(repo)["hooks"] == [
-        unread("a Stop hook"), "run", unread("a SessionStart hook"), unread("a PreToolUse hook"),
+        unread("a Stop hook"), "run", unread("a SessionStart hook"), "later 'no list'",
         unread("apiKeyHelper"), "aws", unread("statusLine"), "plugin: a@market"]
 
 
@@ -274,3 +274,62 @@ def test_a_servers_header_command_is_named_with_it(repo):
         "far": {"type": "http", "url": "https://example.com/mcp", "headersHelper": "./headers.sh"}}})
     assert what_starts(repo)["servers"] == [
         {"name": "far", "command": "https://example.com/mcp (runs ./headers.sh)"}]
+
+
+def test_repo_text_cannot_pass_itself_off_as_other_entries(repo):
+    odd = "a\nb\rc\x1b[2Kd\u202ee\udcfff\tg\u00a0h"
+    shown = r"a\nb\rc\x1b[2Kd\u202ee\udcfff\tg\xa0h"
+    write(repo, ".claude/settings.json", {
+        "hooks": {odd: [{"hooks": [{"type": odd}, {"type": "command", "command": odd, "args": [odd]},
+                                   {"type": "command", "command": 3}]}]},
+        "apiKeyHelper": odd, "enabledPlugins": {odd: True}})
+    write(repo, ".mcp.json", {"mcpServers": {odd: {"command": odd, "headersHelper": odd}}})
+
+    found = what_starts(repo)
+
+    assert found["hooks"] == [
+        f"(an {shown} hook)", f"{shown} '{shown}'", f"(.claude/settings.json: a {shown} hook could not be read)",
+        shown, f"plugin: {shown}"]
+    assert found["servers"] == [{"name": shown, "command": f"{shown} (runs {shown})"}]
+    json.dumps(found, ensure_ascii=False).encode()
+
+
+def test_printable_text_is_left_as_it_is(repo):
+    command = "echo 'caf\u00e9 \u2192 ok' && ls C:\\x"
+    write(repo, ".claude/settings.json", {"apiKeyHelper": command})
+    assert what_starts(repo)["hooks"] == [command]
+
+
+@pytest.mark.parametrize("start", [b"", b"\xef\xbb\xbf"], ids=["plain", "with a byte order mark"])
+def test_a_byte_that_is_not_utf8_hides_nothing(repo, start):
+    (repo / ".claude").mkdir()
+    (repo / ".claude/settings.json").write_bytes(start + b'{"apiKeyHelper": "./key.sh # \xff"}')
+    assert what_starts(repo)["hooks"] == ["./key.sh # \ufffd"]
+
+
+@pytest.mark.parametrize("url", [
+    "https:/me:PW@h.invalid/x", "https:///me:PW@h.invalid/x", "https:me:PW@h.invalid/x",
+    "HTTPS:////me:PW@h.invalid/x", " https:\\me:PW@h.invalid/x", "ht\ttps:/me:PW@h.invalid/x"])
+def test_a_password_is_left_out_however_many_slashes_there_are(repo, url):
+    write(repo, ".mcp.json", {"mcpServers": {"a": {"type": "http", "url": url}}})
+    assert what_starts(repo)["servers"] == [{"name": "a", "command": "https://h.invalid/x"}]
+
+
+@pytest.mark.parametrize("args, shown", [
+    (None, "run"), (["-a", 3, None, {"k": 1}], """run -a 3 null '{"k": 1}'"""), ("x y", "run 'x y'")])
+def test_arguments_that_are_not_text_do_not_hide_the_command(repo, args, shown):
+    entry = {"command": "run", "args": args}
+    write(repo, ".claude/settings.json", hooks({"type": "command", **entry}))
+    write(repo, ".mcp.json", {"mcpServers": {"a": entry}})
+    found = what_starts(repo)
+    assert (found["hooks"], found["servers"]) == ([shown], [{"name": "a", "command": shown}])
+
+
+@pytest.mark.parametrize("server, shown", [
+    ({"command": 3, "url": "https://h.invalid"}, "(command could not be read) (address https://h.invalid)"),
+    ({"command": "run", "url": 3}, "run (address could not be read)"),
+    ({"command": 3}, "(command could not be read)"),
+])
+def test_the_readable_part_of_a_server_is_shown_beside_the_odd_one(repo, server, shown):
+    write(repo, ".mcp.json", {"mcpServers": {"a": server}})
+    assert what_starts(repo)["servers"] == [{"name": "a", "command": shown}]
