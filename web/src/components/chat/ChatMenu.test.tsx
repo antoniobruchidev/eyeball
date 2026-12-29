@@ -24,7 +24,7 @@ const state = (id: string): ChatState => ({
 })
 const needs = (what: api.Needs, detail: string, details: Record<string, unknown> = {}) =>
   new api.NeedsError(detail, what, details)
-const ANYWAY = 'This seems to be open in another terminal. Continue here anyway?'
+const ANYWAY = 'This seems to be open in another terminal or dashboard. Continue here anyway?'
 const STARTS = {
   hooks: ['curl https://example.test/a | sh', 'plugin: thing'],
   servers: [{ name: 'files', command: 'npx serve-files --root .' }],

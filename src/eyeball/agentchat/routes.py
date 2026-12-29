@@ -175,8 +175,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         for state in chats.list():
             row = {key: value for key, value in state.items() if key not in ("queue", "commands")}
             if not unlocked:  # the title is the owner's first message
-                row |= {"title": None, "reason": None,
-                        "background": [{**task, "text": None} for task in row["background"]]}
+                row |= {"title": None, "reason": None, "models": [], "background": []}
             rows.append(row)
         return {"chats": rows}
 
@@ -266,7 +265,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         if found and found["where"] == "terminal":
             return _needs("terminal", "This session is open in a terminal.", terminal_id=found["terminal_id"])
         if found and not anyway:
-            return _needs("anyway", "This seems to be open in another terminal. Continue here anyway?",
+            return _needs("anyway", "This seems to be open in another terminal or dashboard. Continue here anyway?",
                           where=found["where"])
         return None
 

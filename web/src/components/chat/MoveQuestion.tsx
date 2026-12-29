@@ -27,7 +27,7 @@ export function MoveQuestion({ ask, onYes, onStay }: { ask: MoveAsk; onYes: () =
     case 'anyway':
       return (
         <Question key="anyway" yes="Open anyway" {...common}>
-          <p>This session seems to be open in another terminal. Open it in a new terminal anyway?</p>
+          <p>This session seems to be open in another terminal or dashboard. Open it in a new terminal anyway?</p>
         </Question>
       )
   }

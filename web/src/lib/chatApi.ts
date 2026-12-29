@@ -67,11 +67,8 @@ export interface ChatState {
   reason: string | null
 }
 
-/** A chat in the list. On a locked device its texts are null. */
-export type ChatRow = Omit<ChatState, 'queue' | 'commands' | 'title' | 'background'> & {
-  title: string | null
-  background: { id: string; text: string | null }[]
-}
+/** A chat in the list. On a locked device the title and the reason are null, and `models` and `background` empty. */
+export type ChatRow = Omit<ChatState, 'queue' | 'commands' | 'title'> & { title: string | null }
 
 export type ChatFrame =
   | { f: 'snapshot'; state: ChatState; items: ChatItem[]; earlier: boolean }

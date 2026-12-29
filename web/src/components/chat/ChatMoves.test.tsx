@@ -110,7 +110,7 @@ describe('moving a chat to a terminal', () => {
     await show()
     await click('Open in terminal')
     expect(question()!.textContent).toContain(
-      'This session seems to be open in another terminal. Open it in a new terminal anyway?')
+      'This session seems to be open in another terminal or dashboard. Open it in a new terminal anyway?')
     await yes('Open anyway')
     await yes('End and open')
     expect(toTerminal.mock.calls.map(call => call[1])).toEqual([{}, { anyway: true }, { anyway: true, end_background: true }])

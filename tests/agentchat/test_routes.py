@@ -287,7 +287,8 @@ def test_the_list_shows_a_locked_device_no_text(remote, here, device, agents, tr
     assert SECRET not in locked.text and "npm run dev" not in locked.text
     [row] = locked.json()["chats"]
     assert (row["id"], row["title"], row["reason"], row["status"]) == (chat, None, None, "working")
-    assert row["background"] == [{"id": "t1", "text": None}]
+    assert row["background"] == row["models"] == []  # what the locked window shows needs neither
+    assert opened == mine and mine[0]["models"] and mine[0]["background"] == [{"id": "t1", "text": "npm run dev"}]
     assert opened == mine and mine[0]["title"] == SECRET
     assert "queue" not in mine[0] and "commands" not in mine[0]
 
@@ -458,6 +459,7 @@ def test_an_unclear_session_warns_and_anyway_goes_on(here, repo, home, agents, t
     running(home, os.getpid())
     outside = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
     assert (outside.json()["needs"], outside.json()["where"]) == ("anyway", "elsewhere")
+    assert outside.json()["detail"] == "This seems to be open in another terminal or dashboard. Continue here anyway?"
     assert agents.made == []
     new_chat(here)  # a new one is never asked about
     new_chat(here, session_id=SESSION, anyway=True)

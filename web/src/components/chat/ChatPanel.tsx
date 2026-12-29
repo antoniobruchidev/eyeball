@@ -216,7 +216,7 @@ interface Tab {
   id: string
   label: string
   status: ChatRow['status']
-  background: (string | null)[]
+  background: string[]
   /** How many messages wait to be sent. */
   waiting: number
   /** Whether the field holds something. */
