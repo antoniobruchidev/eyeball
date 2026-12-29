@@ -1197,6 +1197,21 @@ def test_a_chat_that_ends_unused_says_so_to_whoever_looks_on(waits, seconds, rea
     asyncio.run(run())
 
 
+def test_the_state_says_which_messages_stop_holds():
+    async def run(chat, agent, chats):
+        def held():
+            return {message["text"]: message["held"] for message in chat.state()["queue"]}
+
+        await chat.send("one")
+        await chat.send("two")
+        assert held() == {"two": False}
+        viewer = chat.view()
+        await chat.stop()
+        assert held() == {"two": True}
+        assert frames(viewer)[-1]["state"]["queue"][0]["held"] is True
+    with_chat(run)
+
+
 def test_the_end_of_background_work_counts_as_use():
     async def run():
         now = 0

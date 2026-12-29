@@ -114,7 +114,8 @@ class Chat:
             "model": self._model,
             "models": self._info.models if self._info else [],
             "commands": self._info.commands if self._info else [],
-            "queue": [{"id": message.id, "text": message.text} for message in self._waiting],
+            "queue": [{"id": message.id, "text": message.text, "held": message.id in self._held}
+                      for message in self._waiting],
             "background": [{"id": id, "text": text} for id, text in self._background.items()],
             "reason": self._reason,
         }

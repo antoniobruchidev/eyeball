@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  answerQuestion, changeSettings, chatTicket, closeChat, earlier, GoneError, listChats, listChatSessions, NeedsError,
+  answerQuestion, changeSettings, chatTicket, closeChat, earlier, GoneError, listChats, listChatSessions, NeedsError, NoAnswerError,
   openChat, openChatSocket, sendMessage, speak, stopChat, stopTask, takeBack, toTerminal,
 } from './chatApi'
 import { LockedError } from './terminalLock'
@@ -72,6 +72,18 @@ describe('chatApi', () => {
     const other = await failure(takeBack('c_1', 'm_1'))
     expect(other).not.toBeInstanceOf(NeedsError)
     expect(other).toMatchObject({ message: 'That message has been sent.' })
+  })
+
+  it('knows when the server gave no answer, so what was asked may have been done', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    expect(await failure(sendMessage('c_1', 'hi'))).toBeInstanceOf(NoAnswerError)
+    // Something in between answered instead, or the answer broke off.
+    for (const status of [200, 502]) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>', { status })))
+      expect(await failure(takeBack('c_1', 'm_1'))).toBeInstanceOf(NoAnswerError)
+    }
+    answers(409, { detail: 'This chat has ended.' })
+    expect(await failure(sendMessage('c_1', 'hi'))).not.toBeInstanceOf(NoAnswerError)
   })
 
   it('opens the socket of the chats with the ticket', () => {

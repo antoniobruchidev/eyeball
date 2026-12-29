@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { closeChat, GoneError, listChats } from '../../lib/chatApi'
 import type { ChatRow } from '../../lib/chatApi'
+import { NO_DRAFT } from '../../lib/chatDraft'
+import type { Draft } from '../../lib/chatDraft'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
 import { UnlockPrompt } from '../UnlockPrompt'
@@ -25,7 +27,7 @@ export function ChatPanel({ terminalLock = 'none' }: {
   const [activeId, setActiveId] = useState<string | null>(null)
   const [live, setLive] = useState<Record<string, ChatLive>>({})
   // Here and nowhere else, so they outlive a tab change and a lock but not the page.
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [listError, setListError] = useState<string | null>(null)
   const [closeError, setCloseError] = useState<string | null>(null)
   const closed = useRef(new Set<string>())
@@ -60,11 +62,14 @@ export function ChatPanel({ terminalLock = 'none' }: {
   }, [chats])
 
   const onLive = useCallback((id: string, now: ChatLive) => setLive(all => ({ ...all, [id]: now })), [])
-  const onDraft = useCallback((id: string, change: (draft: string) => string) => {
-    setDrafts(all => ({ ...all, [id]: change(all[id] ?? '') }))
+  const onDraft = useCallback((id: string, change: (draft: Draft) => Draft) => {
+    setDrafts(all => ({ ...all, [id]: change(all[id] ?? NO_DRAFT) }))
   }, [])
 
-  const tabs = chats.map(chat => tabOf(chat, unlocked ? live[chat.id] : undefined, unlocked))
+  const tabs = chats.map(chat => ({
+    ...tabOf(chat, unlocked ? live[chat.id] : undefined, unlocked),
+    writing: Boolean(drafts[chat.id]?.text.trim()),
+  }))
 
   const close = async (tab: Tab) => {
     const question = closingQuestion(tab)
@@ -81,7 +86,7 @@ export function ChatPanel({ terminalLock = 'none' }: {
     setCloseError(null)
     closed.current.add(tab.id)
     setChats(all => all.filter(chat => chat.id !== tab.id))
-    onDraft(tab.id, () => '')
+    onDraft(tab.id, () => NO_DRAFT)
   }
 
   return (
@@ -116,7 +121,7 @@ export function ChatPanel({ terminalLock = 'none' }: {
       {unlocked && chats.map(chat => (
         <ChatView
           key={chat.id} id={chat.id} hidden={chat.id !== activeId}
-          draft={drafts[chat.id] ?? ''} onDraft={onDraft} onLive={onLive}
+          draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive}
         />
       ))}
     </section>
@@ -140,10 +145,12 @@ interface Tab {
   background: (string | null)[]
   /** How many messages wait to be sent. */
   waiting: number
+  /** Whether the field holds something. */
+  writing: boolean
 }
 
 /** By the socket while there is one, else by the list. */
-function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Tab {
+function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Omit<Tab, 'writing'> {
   const now = live?.connected && live.state ? live.state : chat
   return {
     id: chat.id,
@@ -155,12 +162,15 @@ function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Ta
 }
 
 /** What to ask before a chat is ended; null if nothing would be lost. */
-function closingQuestion({ status, background, waiting }: Tab): string | null {
+function closingQuestion({ status, background, waiting, writing }: Tab): string | null {
   if (status === 'ended') return null
   const facts: string[] = []
   if (status === 'working') facts.push('Claude is still working.')
   if (status === 'asking') facts.push('Claude is waiting for your answer.')
   if (background.length > 0) facts.push(`Still running in the background: ${background.join(', ')}.`)
-  if (waiting > 0) facts.push(waiting === 1 ? '1 message has not been sent.' : `${waiting} messages have not been sent.`)
+  const messages = `${waiting} message${waiting === 1 ? '' : 's'}`
+  if (waiting > 0 && writing) facts.push(`${messages} and the one you are writing have not been sent.`)
+  else if (waiting > 0) facts.push(`${messages} ${waiting === 1 ? 'has' : 'have'} not been sent.`)
+  else if (writing) facts.push('Your message has not been sent.')
   return facts.length > 0 ? `${facts.join(' ')} End it?` : null
 }

@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ChatState } from '../../lib/chatApi'
+import { settled } from '../../lib/chatDraft'
+import type { Draft } from '../../lib/chatDraft'
 import { LockedError } from '../../lib/terminalLock'
 import { useChat } from '../../lib/useChat'
 import { ChatComposer } from './ChatComposer'
@@ -11,8 +13,8 @@ export interface ChatLive { state: ChatState | null; connected: boolean; gone: b
 
 interface Props {
   id: string
-  draft: string
-  onDraft: (id: string, change: (draft: string) => string) => void
+  draft: Draft
+  onDraft: (id: string, change: (draft: Draft) => Draft) => void
   /** Another tab is shown. */
   hidden: boolean
   onLive: (id: string, live: ChatLive) => void
@@ -29,8 +31,13 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
   const [error, setError] = useState<string | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
+  const onceSeen = useRef<(() => void) | null>(null)
 
   useEffect(() => { onLive(id, { state, connected, gone }) }, [id, state, connected, gone, onLive])
+
+  useEffect(() => {
+    if (settled(draft, view) !== draft) onDraft(id, now => settled(now, view))
+  }, [id, draft, view, onDraft])
 
   const follow = () => {
     if (list.current && atEnd.current) list.current.scrollTop = list.current.scrollHeight
@@ -40,14 +47,19 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
   // docked window: what came meanwhile is followed once it has one.
   useEffect(() => {
     if (!list.current || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(follow)
+    const observer = new ResizeObserver(() => {
+      if (isSeen()) onceSeen.current?.()
+      follow()
+    })
     observer.observe(list.current)
     return () => observer.disconnect()
   }, [])
 
-  const onScroll = () => {
+  const isSeen = () => list.current !== null && list.current.clientHeight > 0
+  // Also after a fold: what grows or shrinks causes no scroll event.
+  const measure = () => {
     const el = list.current
-    if (el && el.clientHeight > 0) atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_END
+    if (el && isSeen()) atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_END
   }
 
   const showEarlier = async () => {
@@ -55,6 +67,8 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
     setError(null)
     try {
       const add = await loadEarlier()
+      // In a hidden tab or a docked window there is no position to hold.
+      if (!isSeen()) await new Promise<void>(resolve => { onceSeen.current = resolve })
       const el = list.current
       if (!el) return
       const fromEnd = el.scrollHeight - el.scrollTop
@@ -70,18 +84,18 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
   const ended = gone || state?.status === 'ended'
   return (
     <div className="chat-view" role="tabpanel" style={{ display: hidden ? 'none' : undefined }}>
-      <div className="chat-list" ref={list} onScroll={onScroll}>
+      <div className="chat-list" ref={list} onScroll={measure}>
         {view.earlier && (
           <button type="button" className="chat-earlier" disabled={loading} onClick={() => { void showEarlier() }}>
             Earlier messages
           </button>
         )}
         {error && <p className="terminal-error" role="alert">{error}</p>}
-        <ChatItems items={view.items} />
+        <ChatItems items={view.items} onFold={measure} />
       </div>
       <p className="chat-status" role="status" aria-label="Chat">{statusText(state, connected, ended)}</p>
       {ended
-        ? <Unsent texts={[...(state?.queue ?? []).map(message => message.text), draft]} />
+        ? <Unsent texts={[...(state?.queue ?? []).map(message => message.text), draft.text]} />
         : state && <ChatComposer id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} />}
     </div>
   )
@@ -103,7 +117,7 @@ function Unsent({ texts }: { texts: string[] }) {
   const written = texts.filter(text => text.trim())
   if (written.length === 0) return null
   return (
-    <div className="chat-composer">
+    <div className="chat-unsent">
       <div className="chat-who">Not sent</div>
       {written.map((text, i) => <div key={i} className="chat-text">{text}</div>)}
     </div>

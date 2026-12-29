@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { summary, together } from '../../lib/chatActions'
 import type { ActionItem, ChatItem, ReplyItem } from '../../lib/chatApi'
 import { CopyButton } from '../CopyButton'
@@ -6,9 +6,16 @@ import { Markdown } from '../Markdown'
 import { ActionInput } from './ActionInput'
 
 /** What was said and done, from top to bottom. Everything in it is text. */
-export function ChatItems({ items }: { items: ChatItem[] }) {
+export function ChatItems({ items, onFold }: {
+  items: ChatItem[]
+  /** After actions were folded or unfolded, when the page has its new height. */
+  onFold?: () => void
+}) {
   // By the actions' ids, not by run: a run that others join, at either end, stays open.
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set())
+  const folded = useRef(onFold)
+  folded.current = onFold
+  useLayoutEffect(() => folded.current?.(), [unfolded])
   const fold = (actions: ActionItem[], open: boolean) => setUnfolded(current => {
     const next = new Set(current)
     for (const { id } of actions) {

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../lib/chatApi'
 import type { ChatState } from '../../lib/chatApi'
+import type { Draft } from '../../lib/chatDraft'
 import { ChatComposer } from './ChatComposer'
 
 vi.mock('../../lib/chatApi', async original => ({
@@ -16,9 +17,15 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   models: [], commands: [], queue: [], background: [], reason: null, ...over,
 })
 function Held({ state, start = '' }: { state: ChatState; start?: string }) {
-  const [draft, setDraft] = useState(start)
-  return <ChatComposer id="c_1" state={state} draft={draft} onDraft={setDraft} />
+  const [draft, setDraft] = useState<Draft>({ text: start, asked: [] })
+  return (
+    <>
+      <ChatComposer id="c_1" state={state} draft={draft} onDraft={setDraft} />
+      <output>{draft.asked.map(message => message.id).join()}</output>
+    </>
+  )
 }
+const waits = (id: string, text: string, held = false) => ({ id, text, held })
 const field = () => screen.getByRole<HTMLTextAreaElement>('textbox')
 const type = (value: string) => fireEvent.change(field(), { target: { value } })
 const press = (init: object) => act(async () => { fireEvent.keyDown(field(), { key: 'Enter', ...init }) })
@@ -72,6 +79,52 @@ describe('ChatComposer', () => {
     expect(field().value).toBe(' two')
   })
 
+  it('shows that a message is on its way, and keeps the next one with its Enter', async () => {
+    let sent = (_id: string) => {}
+    send.mockReturnValue(new Promise(resolve => { sent = resolve }))
+    render(<Held state={state()} start="one" />)
+    await press({})
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Sending…' }).disabled).toBe(true)
+    type('one two')
+    await press({})
+    expect(send).toHaveBeenCalledTimes(1)
+    await act(async () => { sent('m_1') })
+    expect(field().value).toBe(' two')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false)
+  })
+
+  it('says that a message may have arrived when the server gave no answer', async () => {
+    send.mockRejectedValueOnce(new api.NoAnswerError())
+    render(<Held state={state()} start="hello" />)
+    await click('Send')
+    expect(field().value).toBe('hello')
+    expect(screen.getByRole('alert').textContent)
+      .toBe('Eyeball did not answer. Your message may have arrived: look in the chat before you send it again.')
+  })
+
+  it('remembers a message whose taking back had no answer, until it is asked for again', async () => {
+    takeBack.mockRejectedValueOnce(new api.NoAnswerError())
+    render(<Held start="draft" state={state({ status: 'working', queue: [waits('m_1', 'first')] })} />)
+    await click('Take back')
+    expect(document.querySelector('output')!.textContent).toBe('m_1')
+    expect(field().value).toBe('draft')
+    // The first try did take it: the server does not have it now, and the state will say so.
+    takeBack.mockRejectedValueOnce(new api.GoneError('That message is not waiting any more.'))
+    await click('Take back')
+    expect(document.querySelector('output')!.textContent).toBe('m_1')
+    takeBack.mockResolvedValue('first')
+    await click('Take back')
+    expect(document.querySelector('output')!.textContent).toBe('')
+    expect(field().value).toBe('draft\n\nfirst')
+  })
+
+  it('keeps the field and its buttons outside the box that the waiting messages scroll in', () => {
+    render(<Held state={state({ status: 'working', queue: [waits('m_1', 'first')] })} />)
+    const box = screen.getByText('first').closest('.chat-queue')!
+    expect(box.contains(field())).toBe(false)
+    expect(box.contains(screen.getByRole('button', { name: 'Stop' }))).toBe(false)
+  })
+
   it('keeps the text and says why when it could not be sent', async () => {
     send.mockRejectedValueOnce(new Error('request too large'))
     render(<Held state={state()} start="hello" />)
@@ -86,7 +139,7 @@ describe('ChatComposer', () => {
   it('takes a waiting message back into the field, behind what is there', async () => {
     takeBack.mockResolvedValue('second')
     render(<Held start="draft" state={state({
-      status: 'working', queue: [{ id: 'm_1', text: 'first' }, { id: 'm_2', text: 'second' }],
+      status: 'working', queue: [waits('m_1', 'first'), waits('m_2', 'second')],
     })} />)
     expect(screen.getByText('first')).toBeTruthy()
     const buttons = screen.getAllByRole('button', { name: 'Take back' })
@@ -98,18 +151,17 @@ describe('ChatComposer', () => {
 
   it('says so when it is too late to take one back', async () => {
     takeBack.mockRejectedValue(new Error('That message has been sent.'))
-    render(<Held start="draft" state={state({ status: 'working', queue: [{ id: 'm_1', text: 'first' }] })} />)
+    render(<Held start="draft" state={state({ status: 'working', queue: [waits('m_1', 'first')] })} />)
     await click('Take back')
     expect(screen.getByRole('alert').textContent).toBe('That message has been sent.')
     expect(field().value).toBe('draft')
   })
 
   it('says what the waiting messages wait for', () => {
-    const queue = [{ id: 'm_1', text: 'first' }]
-    const { rerender } = render(<Held state={state({ status: 'working', queue })} />)
-    expect(screen.getByText('Waits for its turn')).toBeTruthy()
-    rerender(<Held state={state({ status: 'idle', queue })} />)
-    expect(screen.getByText('Not sent. It goes out before your next message')).toBeTruthy()
+    render(<Held state={state({ status: 'working', queue: [waits('m_1', 'a', true), waits('m_2', 'b')] })} />)
+    const [held, next] = [...document.querySelectorAll('.chat-waiting')].map(each => each.textContent)
+    expect(held).toContain('Held back. Goes out with your next message.')
+    expect(next).toContain('Waits for its turn.')
   })
 
   it('shows Stop while Claude works or asks, beside Send', async () => {

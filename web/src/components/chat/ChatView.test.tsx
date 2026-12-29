@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../lib/chatApi'
 import type { ChatFrame, ChatItem, ChatState } from '../../lib/chatApi'
+import type { Draft } from '../../lib/chatDraft'
+import { NO_DRAFT } from '../../lib/chatDraft'
 import { ChatView } from './ChatView'
 
 vi.mock('../../lib/chatApi', async original => ({
@@ -16,7 +19,7 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
 const show = async (props: Partial<Parameters<typeof ChatView>[0]> = {}) => {
-  const view = render(<ChatView id="c_1" draft="" onDraft={() => {}} hidden={false} onLive={() => {}} {...props} />)
+  const view = render(<ChatView id="c_1" draft={NO_DRAFT} onDraft={() => {}} hidden={false} onLive={() => {}} {...props} />)
   await act(async () => {})
   return view
 }
@@ -37,6 +40,16 @@ beforeEach(() => {
   })
 })
 
+let resized: () => void
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resized = callback }
+    observe() {}
+    disconnect() {}
+  })
+})
+afterEach(() => { vi.unstubAllGlobals() })
+
 describe('ChatView', () => {
   it('follows new text only while scrolled to the end', async () => {
     const { container } = await show()
@@ -54,6 +67,65 @@ describe('ChatView', () => {
     fireEvent.scroll(list)
     gives({ f: 'item', item: reply('6') })
     expect(list.scrollTop).toBe(600)
+  })
+
+  it('stays with an action unfolded at the end when more comes', async () => {
+    const { container } = await show()
+    const list = container.querySelector('.chat-list')!
+    Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(list, 'scrollHeight', {
+      configurable: true, get: () => 400 + container.querySelectorAll('pre').length * 300,
+    })
+    gives({
+      f: 'snapshot', state: state(), earlier: false,
+      items: [{ id: 'a', t: 'action', tool: 'Bash', input: { command: 'ls' }, result: 'x', failed: false, done: true }],
+    })
+    list.scrollTop = 200
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    gives({ f: 'item', item: reply('1') })
+    expect(list.scrollTop).toBe(200)
+    // Folded, the end is in sight again.
+    fireEvent.click(screen.getByRole('button', { expanded: true }))
+    gives({ f: 'item', item: reply('2') })
+    expect(list.scrollTop).toBe(400)
+  })
+
+  it('puts earlier messages that came while another tab was shown on top once it is seen again', async () => {
+    const { container } = await show()
+    const list = container.querySelector('.chat-list')!
+    layOut(list)
+    gives({ f: 'snapshot', state: state(), items: ['3', '4', '5', '6'].map(id => reply(id)), earlier: true })
+    list.scrollTop = 30
+    fireEvent.scroll(list)
+    let page = (_page: { items: ChatItem[]; earlier: boolean }) => {}
+    vi.mocked(api.earlier).mockReturnValue(new Promise(resolve => { page = resolve }))
+    fireEvent.click(screen.getByRole('button', { name: 'Earlier messages' }))
+    for (const size of ['clientHeight', 'scrollHeight']) {
+      Object.defineProperty(list, size, { configurable: true, get: () => 0 })
+    }
+    await act(async () => { page({ items: [reply('1'), reply('2')], earlier: false }) })
+    expect(container.querySelectorAll('.md')).toHaveLength(4)
+    layOut(list)
+    await act(async () => { resized() })
+    expect(container.querySelectorAll('.md')).toHaveLength(6)
+    expect(list.scrollTop).toBe(230)
+  })
+
+  it('puts a message whose taking back had no answer into the field, once', async () => {
+    const lost = { id: 'm_1', text: 'waited' }
+    function Held() {
+      const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost] })
+      return <ChatView id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} />
+    }
+    render(<Held />)
+    await act(async () => {})
+    const field = () => screen.getByRole<HTMLTextAreaElement>('textbox').value
+    gives({ f: 'snapshot', state: state({ queue: [{ ...lost, held: false }] }), items: [], earlier: false })
+    expect(field()).toBe('draft')
+    gives({ f: 'state', state: state() })
+    expect(field()).toBe('draft\n\nwaited')
+    gives({ f: 'state', state: state() })
+    expect(field()).toBe('draft\n\nwaited')
   })
 
   it('loads earlier messages on top without moving what is being read', async () => {
@@ -95,10 +167,10 @@ describe('ChatView', () => {
   })
 
   it('shows an ended chat with its reason, no field, and the words that never went out', async () => {
-    await show({ draft: 'half a thought' })
+    await show({ draft: { text: 'half a thought', asked: [] } })
     gives({
       f: 'snapshot', items: [reply('1')], earlier: false,
-      state: state({ status: 'ended', reason: 'Claude ended with exit code 1.', queue: [{ id: 'm', text: 'waited' }] }),
+      state: state({ status: 'ended', reason: 'Claude ended with exit code 1.', queue: [{ id: 'm', text: 'waited', held: false }] }),
     })
     expect(screen.getByRole('status', { name: 'Chat' }).textContent)
       .toBe('This chat has ended. Claude ended with exit code 1.')

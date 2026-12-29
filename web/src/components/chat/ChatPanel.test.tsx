@@ -158,7 +158,7 @@ describe('closing a tab', () => {
   })
 
   it('names all that would be lost', async () => {
-    const queue = [{ id: '1', text: 'x' }, { id: '2', text: 'y' }]
+    const queue = [{ id: '1', text: 'x', held: false }, { id: '2', text: 'y', held: false }]
     expect(await asks({ queue })).toBe('2 messages have not been sent. End it?')
     expect(await asks({ queue: queue.slice(1) })).toBe('1 message has not been sent. End it?')
     expect(await asks({ status: 'working', queue: queue.slice(1) }))
@@ -168,11 +168,31 @@ describe('closing a tab', () => {
       .toBe('Still running in the background: npm run dev, a helper. End it?')
   })
 
+  it('asks too when something is written that was not sent', async () => {
+    const asked = async (over: Partial<ChatState>) => {
+      list.mockResolvedValue([row('a')])
+      const view = await show()
+      gives('a', over)
+      confirm.mockReturnValue(false)
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'half a thought' } })
+      await closeTab('Chat a')
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('half a thought')
+      view.unmount()
+      return confirm.mock.lastCall?.[0]
+    }
+    const queue = [{ id: '1', text: 'x', held: false }, { id: '2', text: 'y', held: false }]
+    expect(await asked({})).toBe('Your message has not been sent. End it?')
+    expect(await asked({ status: 'working' })).toBe('Claude is still working. Your message has not been sent. End it?')
+    expect(await asked({ queue })).toBe('2 messages and the one you are writing have not been sent. End it?')
+    expect(await asked({ queue: queue.slice(1) })).toBe('1 message and the one you are writing have not been sent. End it?')
+    expect(close).not.toHaveBeenCalled()
+  })
+
   it('does not ask for an idle or an ended chat', async () => {
     list.mockResolvedValue([row('a'), row('b')])
     await show()
     gives('a')
-    gives('b', { status: 'ended', queue: [{ id: '1', text: 'x' }] })
+    gives('b', { status: 'ended', queue: [{ id: '1', text: 'x', held: false }] })
     await closeTab('Chat a')
     await closeTab('Chat b')
     expect(confirm).not.toHaveBeenCalled()

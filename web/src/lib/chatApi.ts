@@ -51,8 +51,8 @@ export interface ChatState {
   model: string | null
   models: { value: string; name: string }[]
   commands: { name: string; description: string }[]
-  /** Messages that wait to be sent. */
-  queue: { id: string; text: string }[]
+  /** Messages that wait to be sent. `held`: until the owner sends another. */
+  queue: { id: string; text: string; held: boolean }[]
   background: { id: string; text: string }[]
   /** Why it ended, if not on purpose. */
   reason: string | null
@@ -103,20 +103,35 @@ export class NeedsError extends Error {
 /** The chat, or what was asked for in it, is not there any more. */
 export class GoneError extends Error {}
 
+/** The server may or may not have done what was asked: the request, or the
+ * answer to it, was lost on the way. */
+export class NoAnswerError extends Error {
+  constructor() {
+    super('Eyeball did not answer.')
+  }
+}
+
 async function call<T>(method: string, path: string, body?: object): Promise<T> {
-  return answered<T>(await fetch(`/api/chats${path}`, {
+  return answered<T>(fetch(`/api/chats${path}`, {
     method,
     headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
     body: body && JSON.stringify(body),
   }))
 }
 
-async function answered<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const { detail, needs, ...details } = await response.clone().json().catch(() => ({}))
-    if (typeof needs === 'string') throw new NeedsError(detail, needs as Needs, details)
-    if (response.status === 404) throw new GoneError(detail ?? response.statusText)
+async function answered<T>(request: Promise<Response>): Promise<T> {
+  let response: Response
+  let body
+  try {
+    response = await request
+    body = await response.clone().json()  // all of the server's answers are JSON
+  } catch {
+    throw new NoAnswerError()
   }
+  if (response.ok) return body as T
+  const { detail, needs, ...details } = body
+  if (typeof needs === 'string') throw new NeedsError(detail, needs as Needs, details)
+  if (response.status === 404) throw new GoneError(detail)
   return gatedJson<T>(Promise.resolve(response))
 }
 
@@ -187,10 +202,9 @@ export async function toTerminal(id: string, how: { end_background?: true; anywa
 
 /** The words of a clip. Nothing is sent to Claude. */
 export async function speak(id: string, clip: Blob): Promise<string> {
-  const response = await fetch(`/api/chats${at(id, '/voice')}`, {
+  return (await answered<{ text: string }>(fetch(`/api/chats${at(id, '/voice')}`, {
     method: 'POST',
     headers: { ...DASHBOARD_HEADERS, ...unlockHeaders(), 'content-type': clip.type || 'application/octet-stream' },
     body: clip,
-  })
-  return (await answered<{ text: string }>(response)).text
+  }))).text
 }
