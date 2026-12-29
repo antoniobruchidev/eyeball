@@ -67,6 +67,8 @@ export function ChatView({
   const onceSeen = useRef<(() => void) | null>(null)
 
   const ended = gone || state?.status === 'ended'
+  // After a restart of Eyeball no note says why it ended, nor offers to go on.
+  const canResume = gone && Boolean(state?.session_id) && !view.items.some(item => item.t === 'note' && item.offer === 'resume')
   const news = ended ? '' : newsOf(view.items)
   const move = useToTerminal({
     id, state, draft: draft.text, speaking: speech.busy, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
@@ -120,7 +122,7 @@ export function ChatView({
     // A question that does not fit is read from its top, not from its buttons.
     el.scrollTop = isNew && card.offsetHeight > el.clientHeight ? card.offsetTop - el.offsetTop : el.scrollHeight
   }
-  useLayoutEffect(follow, [view])
+  useLayoutEffect(follow, [view, canResume])
   // The list also gets smaller, and has no size at all in a hidden tab or a
   // docked window: what came meanwhile is followed once it has one.
   useEffect(() => {
@@ -200,6 +202,12 @@ export function ChatView({
             />
           )}
         />
+        {canResume && (
+          <div className="chat-item chat-note">
+            <span>Eyeball was started anew, or the chat was closed elsewhere.</span>
+            {showOffer('resume')}
+          </div>
+        )}
       </div>
       <p className="chat-status" role="status" aria-label="Chat">{statusText(state, connected, ended)}</p>
       {ended && speech.busy && <p className="chat-about chat-hearing" role="status">Your recording is being written down.</p>}

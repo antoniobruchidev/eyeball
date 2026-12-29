@@ -23,7 +23,7 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
 const note = (text: string, offer: 'sign_in' | 'resume' | 'terminal' | null): ChatItem => ({ id: text, t: 'note', text, offer })
 const needs = (what: api.Needs, details: Record<string, unknown> = {}) => new api.NeedsError('The server says so.', what, details)
 
-let socket: { onmessage?: (event: { data: string }) => void; close(): void }
+let socket: { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
 const gives = (over: Partial<ChatState> = {}, items: ChatItem[] = []) => act(() => socket.onmessage?.({
   data: JSON.stringify({ f: 'snapshot', state: state(over), items, earlier: false }),
 }))
@@ -207,6 +207,23 @@ describe('what a note offers', () => {
     await click('Resume')
     expect(openChat.mock.calls).toEqual([[{ session_id: 's_1' }]])
     expect(onResumed.mock.calls).toEqual([['c_1', state({ id: 'c_2' })]])
+  })
+
+  it('resumes a chat that Eyeball no longer has, as after a restart', async () => {
+    await show({ status: 'working' }, { items: [note('hello', null)] })
+    vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
+    await act(async () => { socket.onclose?.({ code: 1006 }); await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe('This chat has ended.')
+    await click('Resume')
+    expect(openChat.mock.calls).toEqual([[{ session_id: 's_1' }]])
+    expect(onResumed).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers Resume once where a note offers it already', async () => {
+    await show(ended, { items })
+    vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
+    await act(async () => { socket.onclose?.({ code: 1006 }); await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getAllByRole('button', { name: 'Resume' })).toHaveLength(1)
   })
 
   it('starts anew where the ended chat had no session yet', async () => {
