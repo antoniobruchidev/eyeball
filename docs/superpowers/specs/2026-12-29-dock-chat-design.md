@@ -162,7 +162,8 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
   take it. It is shown as coming from Eyeball. It never arrives while a question is open.
 - The hooks of the phone's present chat (`eyeball chat`, `ask`, `reply`, `notify`) must do nothing in these chats, or
   every message and question would come twice. Today they and `open_interactive_command` go by the same variables in the
-  environment, so chats get their own, which only the tool and `eyeball handoffs` know.
+  environment, so chats get their own, which only the tool knows. The result
+  of a command reaches a busy Claude through a hook inside Eyeball's own program (tried), not through `eyeball handoffs`.
 - The phone's rule that a question can't be answered from the computer itself does not hold for these chats (see "Who
   may use it").
 - Until the phone step, a chat's questions don't buzz the phone, which could not answer them. (Call.)
