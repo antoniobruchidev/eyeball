@@ -7,7 +7,7 @@ import * as api from './lib/api'
 vi.mock('./lib/api')
 vi.mock('./components/TerminalPanel', () => ({ TerminalPanel: () => null }))  // xterm needs a canvas
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const CONFIG = {
   base_url: 'http://localhost:3000', port: 7317, preview_port: 7318, terminal: true, role: 'owner' as const,
@@ -45,12 +45,11 @@ it('opens the Claude window from the dock, only where the server has chats', asy
   expect(screen.queryByRole('button', { name: 'Claude' })).toBeNull()
   without.unmount()
 
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"chats": []}')))
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))  // the list of chats
   vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
   render(<App />)
   fireEvent.click(await screen.findByRole('button', { name: 'Claude' }))
-  expect(await screen.findByText('No chat is open.')).toBeTruthy()
-  vi.unstubAllGlobals()
+  expect(await screen.findByRole('tablist', { name: 'Chats' })).toBeTruthy()
 })
 
 it('a device that has to wait for the owner again is told so, with a button to reload', async () => {

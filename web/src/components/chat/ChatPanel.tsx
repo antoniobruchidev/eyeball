@@ -21,6 +21,7 @@ export function ChatPanel({ terminalLock = 'none' }: {
   // The server's list, and after it the chats it no longer has: they stay, as
   // ended, until the owner closes them.
   const [chats, setChats] = useState<ChatRow[]>([])
+  const [listed, setListed] = useState(false)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [live, setLive] = useState<Record<string, ChatLive>>({})
   // Here and nowhere else, so they outlive a tab change and a lock but not the page.
@@ -28,26 +29,31 @@ export function ChatPanel({ terminalLock = 'none' }: {
   const [listError, setListError] = useState<string | null>(null)
   const [closeError, setCloseError] = useState<string | null>(null)
   const closed = useRef(new Set<string>())
-  const listSeq = useRef(0)
 
-  const refresh = useCallback(async () => {
-    const seq = ++listSeq.current
-    try {
-      const fresh = await listChats()
-      if (seq !== listSeq.current) return
-      setListError(null)
-      setChats(known => withFresh(known, fresh).filter(chat => !closed.current.has(chat.id)))
-    } catch (e) {
-      if (seq === listSeq.current) setListError(e instanceof Error ? e.message : 'could not list the chats')
-    }
-  }, [])
-
-  // At once when the lock changes too: a locked device gets no titles.
+  // At once when the lock changes too: a locked device gets no titles. The
+  // next read waits for the one before, however long that takes.
   useEffect(() => {
-    void refresh()
-    const timer = setInterval(() => void refresh(), LIST_MS)
-    return () => clearInterval(timer)
-  }, [refresh, unlocked])
+    let left = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read = async () => {
+      try {
+        const fresh = await listChats()
+        if (left) return
+        setListError(null)
+        setListed(true)
+        setChats(known => withFresh(known, fresh).filter(chat => !closed.current.has(chat.id)))
+      } catch (e) {
+        if (left) return
+        setListError(e instanceof Error ? e.message : 'could not list the chats')
+      }
+      timer = setTimeout(() => void read(), LIST_MS)
+    }
+    void read()
+    return () => {
+      left = true
+      clearTimeout(timer)
+    }
+  }, [unlocked])
 
   useEffect(() => {
     setActiveId(current => (chats.some(chat => chat.id === current) ? current : chats.at(-1)?.id ?? null))
@@ -106,7 +112,7 @@ export function ChatPanel({ terminalLock = 'none' }: {
           <UnlockPrompt onUnlocked={() => {}} noPassword={terminalLock === 'no_password'} />
         </div>
       )}
-      {unlocked && chats.length === 0 && <p className="window-empty">No chat is open.</p>}
+      {unlocked && listed && chats.length === 0 && <p className="window-empty">No chat is open.</p>}
       {unlocked && chats.map(chat => (
         <ChatView
           key={chat.id} id={chat.id} hidden={chat.id !== activeId}

@@ -59,6 +59,30 @@ describe('tabs', () => {
     expect(within(tab('Chat c')).queryByRole('img')).toBeNull()
   })
 
+  it('waits for a slow list, and does not say meanwhile that there is no chat', async () => {
+    let answer = (_rows: ChatRow[]) => {}
+    list.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await show()
+    await poll()
+    await poll()
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('No chat is open.')).toBeNull()
+    await act(async () => { answer([row('a')]) })
+    expect(tab('Chat a')).toBeTruthy()
+    await poll()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('says why the list could not be read, and reads it again', async () => {
+    list.mockRejectedValueOnce(new Error('Failed to fetch'))
+    await show()
+    expect(screen.getByRole('alert').textContent).toBe('Failed to fetch')
+    expect(screen.queryByText('No chat is open.')).toBeNull()
+    await poll()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByText('No chat is open.')).toBeTruthy()
+  })
+
   it('finds chats started elsewhere, and stays on the tab in use', async () => {
     list.mockResolvedValue([row('a')])
     await show()
