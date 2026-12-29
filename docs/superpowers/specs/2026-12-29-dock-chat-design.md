@@ -92,20 +92,22 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 
 ## Sessions
 
-- The list comes from the agent itself: Claude's library and Codex's `thread/list`. It holds the sessions of the repo
-  and its git worktrees, also those started in a terminal, newest first, with title, date and branch where known.
+- The list comes from the agent itself: Claude's library and Codex's `thread/list`. It holds the sessions of the repo,
+  its subfolders and its present git worktrees, also those started in a terminal, newest first, with title, date and
+  branch where known. The library's own filter misses subfolders, so Eyeball filters the full list by folder.
   Eyeball's own automatic runs, such as the screener's, are left out.
 - **Continue last** takes the newest. If it is open somewhere, it goes there.
 - A resumed chat shows the last 200 messages and loads earlier ones on request. Eyeball keeps no copy of any chat: the
   agent's own files are the record.
-- A session continues in the folder it was started in. If a worktree is gone, the session can be read but not
-  continued, and says why.
+- A session continues in the folder it was started in. Sessions of a worktree that is gone are not listed. (Call.)
 - Closing the window or the browser stops nothing. Closing a tab ends the agent's program, after a question if it is
   working; the session stays in the list.
+- **Background work** (a dev server, a helper) can go on after a reply. The window lists it, each with its own Stop;
+  the Stop of a turn leaves it alone. Closing the tab or Open in terminal first names what would end. (Call.)
 - A restart of Eyeball ends running chats. They are in the list afterwards. The restart notices that count open
   terminals count these too.
-- At most 10 chats run at once. One without use ends after eight hours, one that waits for an answer after three days,
-  as terminals do. (Call.)
+- At most 10 chats run at once. One without use ends after eight hours; one that waits for an answer, or has
+  background work, after three days. (Call.)
 
 ### One place at a time
 
@@ -113,9 +115,12 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
   `codex resume <id>`. While the agent works or asks, it says to stop or answer first.
 - A session open in a dashboard terminal is marked so in the list, and a click goes to that tab. Once Claude has ended
   there, it can be resumed in the chat.
-- One open outside Eyeball is marked too where it can be told. Claude keeps a record per running session
-  (`~/.claude/sessions`), but that file is not documented. So it is only used to warn: "This seems to be open in
-  another terminal. Continue here anyway?" Codex refuses a second writer by itself.
+- Eyeball tells this from Claude's own record of running sessions (`~/.claude/sessions`), whose process it finds among
+  the terminal's, and from the phone chat's hooks where a repo has them. The record is not documented, so nothing
+  relies on it alone: where Claude runs in a dashboard terminal and its session can't be told, resuming any session
+  warns first. A new chat never does. (Call.)
+- One open outside Eyeball gets the same warning where the record shows it: "This seems to be open in another terminal.
+  Continue here anyway?" Codex refuses a second writer by itself.
 - Several browser windows and the phone may show one chat. They are viewers of the same program, and an answer in one
   shows in all.
 
@@ -123,6 +128,9 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 
 - The agent asks what it would ask in a terminal. The same settings apply, those of the user, the project and the
   local file, so what is always allowed there is allowed here, with the same hooks, plugins and skills.
+- **Trust.** In a terminal Claude first asks whether to trust a new folder; started by a program it does not, and the
+  project's hooks run at once. So the first chat in a repo asks this in the window, names the hooks and servers the
+  project would start, and starts nothing before a yes. Eyeball remembers it for the repo and its worktrees. (Call.)
 - A card shows all of what it wants to do: the whole command, or the change as a diff. Nothing is shortened without
   saying so.
 - **Allow once** and **Deny**, with room for a reason, are always there. **Always allow...** appears when the agent
@@ -150,9 +158,13 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 ## Working with the rest of Eyeball
 
 - `open_interactive_command` works from a chat. The tab opens in the Terminal window, and the result comes to the chat
-  as soon as the agent can take it. The same quiet rules apply while a question is open.
+  by itself: at once if the agent is idle, which starts a new turn as in the terminal today, and otherwise when it can
+  take it. It is shown as coming from Eyeball. It never arrives while a question is open.
 - The hooks of the phone's present chat (`eyeball chat`, `ask`, `reply`, `notify`) must do nothing in these chats, or
-  every message and question would come twice.
+  every message and question would come twice. Today they and `open_interactive_command` go by the same variables in the
+  environment, so chats get their own, which only the tool and `eyeball handoffs` know.
+- The phone's rule that a question can't be answered from the computer itself does not hold for these chats (see "Who
+  may use it").
 - Until the phone step, a chat's questions don't buzz the phone, which could not answer them. (Call.)
 
 ## Server parts
@@ -162,7 +174,8 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 - **Chats belong to the repo's server**, beside its terminals. A browser follows a chat by a websocket with the
   terminal's tickets, and gets what it missed when it comes back.
 - **Claude:** the library starts the owner's installed and signed-in `claude`, never a copy of its own. The library
-  brings one of 312 MB, so it is installed from its source package, which has none (tried). Eyeball never shows a
+  brings one of 312 MB, so it is installed from its source package, which has none (tried); every way of
+  installing Eyeball has to see to that. Eyeball never shows a
   sign-in: if `claude` is not signed in, the chat offers a terminal tab in which the owner does it.
 - **Codex:** `codex app-server` over stdin and stdout. Its commands may change between versions, so Eyeball checks the
   version at start and names the one it needs.
@@ -187,6 +200,10 @@ Anthropic doesn't allow other products to offer its sign-in or use its plans for
 allow a person to use their own plan with the unmodified `claude`, which is what this does, but does not speak of an
 open source program like Eyeball. The library is also under Anthropic's Commercial Terms. Ask Anthropic before a public
 release contains this. Using it on the owner's own computer doesn't wait for that.
+
+**Until there is an answer** the code stays on its own branch, not pushed, since the repo is public and people install
+from it. It is installed only on the owner's computer. Other releases go on without it. Afterwards it comes in as a
+normal part. (Proposed; the owner's to decide.)
 
 ## Testing
 
