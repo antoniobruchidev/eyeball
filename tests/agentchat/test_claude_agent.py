@@ -742,6 +742,26 @@ def test_a_pick_sent_before_the_yes_and_not_carried_out_makes_it_a_no_too():
     assert isinstance(outcome, PermissionResultDeny) and said == [PICK_FAILED]
 
 
+@pytest.mark.parametrize("second", ["plan", "auto"])
+def test_a_pick_still_waiting_when_an_approval_decides_makes_it_a_no(second):
+    async def pick_twice(agent):
+        client, begun = agent._client, []
+        set_mode = client.set_permission_mode
+
+        async def slow(mode):
+            client.set_permission_mode = set_mode
+            begun.append(asyncio.create_task(agent.set_mode(second)))  # by now the approval waits for its second turn
+            await asyncio.sleep(0.01)
+            return await set_mode(mode)
+
+        client.set_permission_mode = slow
+        await agent.set_mode("default")
+        await asyncio.gather(*begun)
+    outcome, modes, _, events = approved_after(picks(), during_approval=pick_twice)
+    assert isinstance(outcome, PermissionResultDeny)
+    assert modes == ["acceptEdits", "default", "plan", second] and notes(events) == [PICK_FAILED]
+
+
 @pytest.mark.parametrize("ask_for", ["permission", "choice"])
 def test_a_yes_that_comes_to_nothing_as_a_mode_is_taken_back_says_so(ask_for):
     choice = {"questions": [{"question": "Tea?", "header": "T", "multiSelect": False, "options": []}]}

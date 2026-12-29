@@ -103,6 +103,7 @@ class ClaudeAgent:
         self._chosen_mode = "default"  # the last one the owner picked or approved, or that was taken back to
         self._mode_after_plan = "default"  # the last of those that was not "plan"
         self._failed_picks = 0  # picks of the owner's that were not carried out as asked, so far
+        self._picks_under_way = 0  # those that wait for their turn too
         self._changing_mode = asyncio.Lock()  # the owner's changes, one at a time and in their order
         self._open_plans: set[str] = set()  # ids of the questions
         self._stopping = False
@@ -200,6 +201,7 @@ class ClaudeAgent:
         if mode not in MODES:
             raise ValidationError(f"mode must be one of {', '.join(MODES)}")
         actual = None
+        self._picks_under_way += 1
         try:
             async with self._changing_mode:
                 actual = await self._set_mode(mode)
@@ -210,6 +212,7 @@ class ClaudeAgent:
                 # Another mode than the one picked is not the owner's choice.
                 self._choose_mode(mode if actual == mode else "default")
         finally:
+            self._picks_under_way -= 1
             if actual != mode:
                 self._failed_picks += 1
 
@@ -280,8 +283,8 @@ class ClaudeAgent:
     # Modes
     #
     # Each change of the owner's holds the lock until Claude has answered, a pick as well as an approval. An approval
-    # then takes the lock a second time: the lock is fair, so the picks made meanwhile have been dealt with by then. If
-    # one of them was not carried out as asked, the approval is a no.
+    # then takes the lock a second time: the lock is fair, so the picks made up to then have been dealt with. If one of
+    # them was not carried out as asked, or if another pick waits behind the approval by now, the approval is a no.
     # What Claude Code reports by itself, and the taking back of a mode, do not wait for the lock.
 
     async def _set_mode(self, mode: str) -> str | None:
@@ -331,7 +334,7 @@ class ClaudeAgent:
             async with self._changing_mode:
                 if self._nothing_allowed():
                     return self._why_nothing_allowed()
-                if self._failed_picks != failed_picks:
+                if self._failed_picks != failed_picks or self._picks_under_way:
                     return await self._plan_again(_PLAN_AFTER_FAILED_PICK)
                 if self._mode != self._chosen_mode:
                     return await self._plan_again(_PLAN_AFTER_OTHER_CHANGE)
