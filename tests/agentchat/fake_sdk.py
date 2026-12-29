@@ -37,6 +37,7 @@ class FakeClient:
         self.options = None
         self.calls: list[tuple] = []
         self.mode_answers: list = []  # instead of the mode asked for; exceptions are raised, NEVER does not come
+        self.mode_set = lambda mode: None  # called just before the answer to a mode asked for goes out
         self.running = False  # from the end of connect() on, as with the real one
         self.may_connect = asyncio.Event()  # connect() waits for it
         self.may_connect.set()
@@ -109,6 +110,7 @@ class FakeClient:
             await asyncio.Event().wait()
         if isinstance(answer, Exception):
             raise answer
+        self.mode_set(mode)
         return answer
 
     async def set_model(self, model: str) -> None:

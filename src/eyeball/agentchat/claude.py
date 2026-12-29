@@ -45,6 +45,10 @@ _NOT_ALLOWED = "This could not be allowed."
 _MODE_UNCHANGED = "Claude did not change its mode."
 _PLAN_WITHOUT_MODE = "The mode could not be changed, so the plan was not approved."
 _PLANNING_AGAIN = "You went back to planning, so the plan was not approved."
+_PLAN_WHILE_TAKING_BACK = "The mode was just being set back, so the plan was not approved."
+_PLAN_OF_ENDED_CHAT = "The chat ended, so the plan was not approved."
+_ENDED_FOR_BYPASS = "Claude switched to a mode that asks no questions, so the chat was ended."
+_ENDED_FOR_MODE = "The mode could not be set, so the chat was ended."
 _UNCHECKED = "Nothing has checked this call."
 _TAKE_BACK_SECONDS = 5  # the SDK itself would wait a minute
 # The SDK's own limit of 1 MB ends the chat at the first bigger message, such as a picture Claude reads.
@@ -92,10 +96,10 @@ class ClaudeAgent:
         self._launching: asyncio.Task | None = None
         self._launch_cancelled = False
         self._taking_back: set[asyncio.Task] = set()  # while there is one, Claude may be in a mode that asks nothing
-        self._mode = "default"
-        self._mode_before_plan = "default"
-        self._changing_mode = asyncio.Lock()  # one at a time, in the order they were asked for
-        self._picks = 0  # how many modes the owner has picked that are not in effect yet
+        self._mode = "default"  # the one in effect, whoever set it
+        self._chosen_mode = "default"  # the last one the owner picked or approved, or that was taken back to
+        self._mode_after_plan = "default"  # the last of those that was not "plan"
+        self._changing_mode = asyncio.Lock()  # the owner's changes, one at a time and in their order
         self._open_plans: set[str] = set()  # ids of the questions
         self._stopping = False
         self._closing = False
@@ -152,6 +156,7 @@ class ClaudeAgent:
             await self._disconnect()
             raise
         self._mode = mode
+        self._choose_mode(mode)
         self._reader = asyncio.create_task(self._read())
         return started
 
@@ -190,12 +195,14 @@ class ClaudeAgent:
     async def set_mode(self, mode: str) -> None:
         if mode not in MODES:
             raise ValidationError(f"mode must be one of {', '.join(MODES)}")
-        self._picks += 1
-        try:
-            async with self._changing_mode:
-                await self._change_mode(mode)
-        finally:
-            self._picks -= 1
+        async with self._changing_mode:
+            actual = await self._set_mode(mode)
+            if actual is None:
+                self._take_mode_back("default", reason=_ENDED_FOR_BYPASS)
+                raise EyeballError(_MODE_UNCHANGED)
+            self._note_mode(actual)
+            # Another mode than the one picked is not the owner's choice.
+            self._choose_mode(mode if actual == mode else "default")
 
     async def set_model(self, model: str) -> None:
         await self._client.set_model(model)
@@ -262,6 +269,10 @@ class ClaudeAgent:
             log.warning("Claude could not be ended: %s", type(error).__name__)
 
     # Modes
+    #
+    # Each change of the owner's holds the lock until Claude has answered, a pick as well as an approval. An approval
+    # then takes the lock a second time: the lock is fair, so the picks made meanwhile have been carried out by then.
+    # What Claude Code reports by itself, and the taking back of a mode, do not wait for the lock.
 
     async def _set_mode(self, mode: str) -> str | None:
         """Asks for a mode; the one that is then in effect, which may be another. None: not one of `MODES`."""
@@ -269,46 +280,58 @@ class ClaudeAgent:
         actual = answer["mode"] if answer else None
         return actual if actual in MODES else None
 
-    async def _change_mode(self, mode: str) -> str:
-        """The mode that is then in effect."""
-        actual = await self._set_mode(mode)
-        if actual is None:
-            self._take_mode_back()
-            raise EyeballError(_MODE_UNCHANGED)
-        self._note_mode(actual)
-        return actual
+    async def _try_mode(self, mode: str, seconds: float | None = None) -> str | None:
+        """As `_set_mode`; None also if Claude refuses, or does not answer in time."""
+        try:
+            async with asyncio.timeout(seconds):
+                return await self._set_mode(mode)
+        except Exception as error:
+            log.warning("Claude did not change its mode: %s", type(error).__name__)
+            return None
 
     def _note_mode(self, mode: str) -> None:
-        if mode == self._mode:
-            return
-        if mode == "plan":
-            self._mode_before_plan = self._mode
-        self._mode = mode
-        self._events.put_nowait(ModeEvent(mode))
-        for id in self._open_plans:
-            self._events.put_nowait(PlanModeEvent(id, self._mode_after_plan()))
+        if mode != self._mode:
+            self._mode = mode
+            self._events.put_nowait(ModeEvent(mode))
 
-    def _mode_after_plan(self) -> str:
-        """The mode that approving a plan sets: the one before planning, or the one that has replaced planning."""
-        return self._mode_before_plan if self._mode == "plan" else self._mode
+    def _choose_mode(self, mode: str) -> None:
+        self._chosen_mode = mode
+        if mode in ("plan", self._mode_after_plan):
+            return
+        self._mode_after_plan = mode
+        for id in self._open_plans:
+            self._events.put_nowait(PlanModeEvent(id, mode))
 
     async def _end_planning(self) -> str | None:
-        """Sets the mode after a plan. A mode that the owner picks meanwhile wins. Why it did not work, if so."""
+        """Sets the mode after a plan. A mode that the owner picks meanwhile wins. If the plan must not be carried
+        out: why."""
+        begun = False
         try:
             async with self._changing_mode:
-                after = self._mode_after_plan()
-                if await self._change_mode(after) != after:
-                    return _PLAN_WITHOUT_MODE
-            picked = self._picks > 0
-            while self._picks:
-                async with self._changing_mode:  # the picks were there first
-                    pass
-        except Exception as error:
-            log.warning("The mode after a plan could not be set: %s", type(error).__name__)
+                if self._nothing_allowed():
+                    return self._why_nothing_allowed()
+                begun, mode = True, self._mode_after_plan
+                if await self._try_mode(mode) != mode:
+                    return await self._plan_again()
+                self._note_mode(mode)
+                self._choose_mode(mode)
+            async with self._changing_mode:
+                if self._nothing_allowed():
+                    return self._why_nothing_allowed()
+                if self._mode != self._chosen_mode:
+                    return await self._plan_again()
+                return _PLANNING_AGAIN if self._mode == "plan" else None
+        except asyncio.CancelledError:  # Claude Code has taken the request back
+            if begun and not self._taking_back:
+                self._take_mode_back("plan", "default", reason=_ENDED_FOR_MODE)
+            raise
+
+    async def _plan_again(self) -> str:
+        """For a plan that is not approved, since the mode after it is not in effect. What to tell the owner."""
+        await asyncio.wait([self._take_mode_back("plan", "default", reason=_ENDED_FOR_MODE)])
+        if self._over or self._mode == "plan":
             return _PLAN_WITHOUT_MODE
-        if self._mode == "plan":
-            return _PLANNING_AGAIN if picked else _PLAN_WITHOUT_MODE
-        return None
+        return f'{_PLAN_WITHOUT_MODE} The chat is now in "{MODES[self._mode]}".'
 
     def _follow_mode(self, message) -> None:
         """Claude Code says when its mode changes: by a plan it begins itself, or by a hook of the settings."""
@@ -316,24 +339,25 @@ class ClaudeAgent:
         if mode in MODES:
             self._note_mode(mode)
         elif mode is not None:
-            self._take_mode_back()
+            self._take_mode_back("default", reason=_ENDED_FOR_BYPASS)
 
-    def _take_mode_back(self) -> None:
-        # Not awaited: the answer comes only while messages are read.
-        task = asyncio.create_task(self._back_to_default())
+    def _take_mode_back(self, *modes: str, reason: str) -> asyncio.Task:
+        """Asks for these modes until one is in effect; without one the chat is ended. Until then nothing is allowed."""
+        # Not awaited where messages are read: the answer comes only while they are.
+        task = asyncio.create_task(self._back_to(modes, reason))
         self._taking_back.add(task)
         task.add_done_callback(self._taking_back.discard)
+        return task
 
-    async def _back_to_default(self) -> None:
-        try:
-            async with asyncio.timeout(_TAKE_BACK_SECONDS):
-                mode = await self._set_mode("default")
-        except Exception:
-            mode = None
-        if mode:
-            self._note_mode(mode)
+    async def _back_to(self, modes: tuple[str, ...], reason: str) -> None:
+        for mode in modes:
+            if await self._try_mode(mode, _TAKE_BACK_SECONDS) == mode:
+                self._note_mode(mode)
+                self._choose_mode(mode)
+                return
+        if self._over:
             return
-        self._reason = "Claude switched to a mode that asks no questions, so the chat was ended."
+        self._reason = reason
         self._over = True
         await self._try_disconnect()
 
@@ -358,6 +382,9 @@ class ClaudeAgent:
     def _nothing_allowed(self) -> bool:
         return self._over or bool(self._taking_back)
 
+    def _why_nothing_allowed(self) -> str:
+        return _PLAN_OF_ENDED_CHAT if self._over else _PLAN_WHILE_TAKING_BACK
+
     async def _put_to_owner(self, tool: str, input: dict,
                             context: ToolPermissionContext) -> PermissionResultAllow | PermissionResultDeny:
         kind = _KINDS.get(tool, "permission")
@@ -378,7 +405,7 @@ class ClaudeAgent:
             "input": copy.deepcopy(input),
             "why": why,
             "always": _always(offered),
-            "mode_after": self._mode_after_plan() if kind == "plan" else None,
+            "mode_after": self._mode_after_plan if kind == "plan" else None,
             "state": "open",
             "answer": None,
         }

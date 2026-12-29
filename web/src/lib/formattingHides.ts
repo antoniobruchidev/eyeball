@@ -90,17 +90,25 @@ function isRow(source: string, cells: string[]): boolean {
 }
 
 /** Whether a line of text can be put together again from what is drawn of it
- * and clear signs for bold and code. Links, italics and escapes can not. */
+ * and clear signs for bold and code. Links, italics and escapes can not, nor
+ * spaces that are drawn as one. */
 function isWhole({ content, children }: Token): boolean {
   let whole = ''
+  let drawn = ''
   for (const token of children ?? []) {
     switch (token.type) {
-      case 'text': whole += token.content; break
+      case 'text':
+        whole += token.content
+        drawn += token.content
+        break
       case 'softbreak':
-      case 'hardbreak': whole += '\n'; break
+      case 'hardbreak':
+        whole += '\n'
+        drawn += '\n'
+        break
       case 'code_inline':
-        if (/\s{2}/.test(token.content)) return false  // drawn as one space
         whole += token.markup + token.content + token.markup
+        drawn += token.content
         break
       case 'strong_open':
       case 'strong_close':
@@ -110,6 +118,6 @@ function isWhole({ content, children }: Token): boolean {
       default: return false
     }
   }
-  if (UNCLEAR_BOLD.test(whole)) return false
+  if (UNCLEAR_BOLD.test(whole) || / {2}|\t/.test(drawn.replace(/[ \t]*\n[ \t]*/g, '\n'))) return false
   return whole.replaceAll(BOLD, '**').replaceAll(BOLD_END, '**') === content.replace(/[ \t]*\n[ \t]*/g, '\n')
 }

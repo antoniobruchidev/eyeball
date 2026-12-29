@@ -1,6 +1,7 @@
 """ClaudeAgent against a scripted SDK client: what it starts, what it lets Claude do, what it reports."""
 
 import asyncio
+import threading
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -234,22 +235,14 @@ def test_the_mode_claude_reports_counts_not_the_one_asked_for():
 
 @pytest.mark.parametrize("answer", [None, {"mode": "bypassPermissions"}])
 def test_an_answer_with_no_allowed_mode_is_taken_back_too(answer):
-    async def by_the_owner(agent, client):
-        with pytest.raises(EyeballError):
-            await agent.set_mode("acceptEdits")
-
-    async def by_a_plan(agent, client):
-        assert isinstance(await client.ask("ExitPlanMode", PLAN), PermissionResultDeny)
-        assert notes(await next_events(agent, 1)) == [NOT_APPROVED]
-
-    async def run(change):
+    async def run():
         client = FakeClient(server_info(current_permission_mode="plan"))
         client.mode_answers = [answer]
-        async with running(client, Owner(allow())) as agent:
-            await change(agent, client)
+        async with running(client) as agent:
+            with pytest.raises(EyeballError):
+                await agent.set_mode("acceptEdits")
             return await next_events(agent, 1), client.calls[-1]
-    for change in (by_the_owner, by_a_plan):
-        assert asyncio.run(run(change)) == ([ModeEvent("default")], ("set_permission_mode", "default"))
+    assert asyncio.run(run()) == ([ModeEvent("default")], ("set_permission_mode", "default"))
 
 
 def test_a_mode_changed_by_claude_itself_is_reported_once():
@@ -600,7 +593,7 @@ def notes(events):
 
 @pytest.mark.parametrize(("picked", "told"), [
     (["default"], ["default"]), (["auto", "default"], ["auto", "default"]),
-    (["default", "plan"], ["default", "default"]),  # planning goes on, and what was picked before it comes back
+    (["default", "plan"], ["default"]),  # planning goes on, and what was picked before it comes back
     (["plan"], []),  # it is planning already
 ])
 def test_a_mode_picked_while_a_plan_is_asked_about_wins_and_is_told(picked, told):
@@ -651,11 +644,127 @@ def test_an_approval_under_way_is_a_no_if_the_owner_goes_back_to_planning():
     assert notes(events) == ["You went back to planning, so the plan was not approved."]
 
 
-@pytest.mark.parametrize("answer", [Exception("refused"), {"mode": "auto"}, None])
-def test_a_plan_whose_mode_cannot_be_set_is_a_no_that_the_owner_sees(answer):
-    outcome, _, _, events = approved_after(picks(), mode_answers=[answer])
+REFUSED = [Exception("refused"), {"mode": "auto"}, {"mode": "bypassPermissions"}, None]
+
+
+@pytest.mark.parametrize("answer", REFUSED)
+def test_a_plan_whose_mode_cannot_be_set_is_a_no_and_planning_goes_on(answer):
+    outcome, modes, _, events = approved_after(picks(), mode_answers=[answer])
     assert isinstance(outcome, PermissionResultDeny)
+    assert modes == ["acceptEdits", "plan"]
     assert notes(events) == [NOT_APPROVED]
+    assert [event.mode for event in events if isinstance(event, ModeEvent)] == ["acceptEdits", "plan"]  # from before
+
+
+@pytest.mark.parametrize("answer", REFUSED)
+def test_a_plan_whose_mode_cannot_be_set_ends_in_asks_first_if_planning_cannot_go_on(answer):
+    outcome, modes, _, events = approved_after(picks(), mode_answers=[{"mode": "auto"}, answer])
+    assert isinstance(outcome, PermissionResultDeny)
+    assert modes == ["acceptEdits", "plan", "default"]
+    assert notes(events) == [f'{NOT_APPROVED} The chat is now in "Asks first".']
+    assert [event.mode for event in events if isinstance(event, ModeEvent)][-1] == "default"
+
+
+def reports(mode):
+    async def report(agent):
+        agent._client.play(mode_status(mode))
+        await asyncio.sleep(0.02)
+    return report
+
+
+def test_a_mode_that_claude_reports_by_itself_changes_nothing_for_a_plan():
+    outcome, modes, told, events = approved_after(reports("auto"))
+    assert isinstance(outcome, PermissionResultAllow)
+    assert modes == ["acceptEdits"] and told == []
+    assert [event.mode for event in events if isinstance(event, ModeEvent)][-2:] == ["auto", "acceptEdits"]
+
+
+def test_a_mode_that_claude_reports_during_an_approval_makes_it_a_no():
+    async def pick_that_fails(agent):
+        agent._client.mode_set = lambda mode: agent._client.play(mode_status("auto")) if mode == "acceptEdits" else None
+        with pytest.raises(Exception, match="refused"):
+            await agent.set_mode("default")
+    outcome, modes, _, events = approved_after(
+        picks(), during_approval=pick_that_fails, mode_answers=[{"mode": "acceptEdits"}, Exception("refused")])
+    assert isinstance(outcome, PermissionResultDeny)
+    assert modes == ["acceptEdits", "default", "plan"] and notes(events) == [NOT_APPROVED]
+
+
+def test_an_approval_that_claude_takes_back_goes_back_to_planning():
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="plan"))
+        async with running(client, Owner(allow())) as agent:
+            client.mode_answers = [NEVER]
+            asking = asyncio.create_task(client.ask("ExitPlanMode", PLAN))
+            while not client.mode_answers == []:
+                await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            asking.cancel()
+            await asyncio.wait([asking])
+            await asyncio.sleep(0.01)
+            return asking.cancelled(), client.calls[-2:], agent._mode
+    assert asyncio.run(run()) == (
+        True, [("set_permission_mode", "default"), ("set_permission_mode", "plan")], "plan")
+
+
+def test_a_chat_whose_mode_is_not_known_after_an_approval_is_ended():
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="plan"))
+        async with running(client, Owner(allow())) as agent:
+            client.mode_answers = [Exception("refused")] * 3
+            outcome = await client.ask("ExitPlanMode", PLAN)
+            return outcome, (await asyncio.wait_for(rest(agent), 2))[-1]
+    outcome, end = asyncio.run(run())
+    assert isinstance(outcome, PermissionResultDeny)
+    assert end == Ended("The mode could not be set, so the chat was ended.")
+
+
+def test_a_mode_that_is_taken_back_is_what_a_plan_then_brings():
+    outcome, modes, told, _ = approved_after(reports("bypassPermissions"))
+    assert isinstance(outcome, PermissionResultAllow)
+    assert told == ["default"] and modes == ["default", "default"]
+
+
+def test_a_pick_cancelled_as_the_approval_goes_on_does_not_stop_the_server():
+    def run():
+        async def cancelled(agent):
+            pick = asyncio.create_task(agent.set_mode("default"))
+            await asyncio.sleep(0)
+            agent._client.mode_set = lambda mode: pick.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pick
+        outcomes.append(approved_after(picks(), during_approval=cancelled))
+    outcomes = []
+    thread = threading.Thread(target=run, daemon=True)  # a loop that spins could not be stopped by its own timeout
+    thread.start()
+    thread.join(5)
+    assert outcomes, "the approval never ended"
+    outcome, modes, _, _ = outcomes[0]
+    assert isinstance(outcome, PermissionResultAllow) and modes == ["acceptEdits"]
+
+
+def test_an_approval_that_comes_to_nothing_as_a_mode_is_taken_back_says_so():
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="plan"))
+        async with running(client, Owner(allow())) as agent:
+            set_mode = client.set_permission_mode
+
+            async def reported_too(mode):
+                answer = await set_mode(mode)
+                client.set_permission_mode = never
+                client.play(mode_status("bypassPermissions"))
+                await asyncio.sleep(0.01)
+                return answer
+
+            async def never(mode):
+                await asyncio.Event().wait()
+
+            client.set_permission_mode = reported_too
+            outcome = await client.ask("ExitPlanMode", PLAN)
+            return outcome, notes(await next_events(agent, 1) + await next_events(agent, 1))
+    outcome, said = asyncio.run(run())
+    assert isinstance(outcome, PermissionResultDeny)
+    assert said == ["The mode was just being set back, so the plan was not approved."]
 
 
 def test_the_mode_of_a_plan_that_is_answered_is_told_no_more():

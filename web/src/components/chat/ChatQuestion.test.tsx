@@ -394,6 +394,55 @@ describe('a click that was not meant for the card', () => {
     }
   })
 
+  describe('at a place on the button', () => {
+    const clickAt = async (clientX: number, clientY: number) => {
+      const at = { clientX, clientY, detail: 1, bubbles: true }
+      fireEvent(button('Allow once'), new MouseEvent('pointerdown', at))
+      await act(async () => { fireEvent.click(button('Allow once'), at) })
+    }
+    let covered: (x: number, y: number) => boolean
+
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 100, 200, 30))
+      Object.assign(document, { elementFromPoint: (x: number, y: number) =>
+        covered(x, y) ? document.body : document.querySelector('.chat-answers') })
+      return () => Reflect.deleteProperty(document, 'elementFromPoint')
+    })
+
+    it.each([[2, 115], [20, 115], [39, 128]])('does nothing until %i,%i has been uncovered for a while', async (x, y) => {
+      covered = x => x < 40  // the edge of a window
+      await show(bash())
+      await clickAt(x, y)
+      covered = () => false
+      await clickAt(x, y)
+      await wait(300)
+      await clickAt(x, y)
+      expect(answer).not.toHaveBeenCalled()
+      await wait(300)
+      await clickAt(x, y)
+      expect(answer).toHaveBeenCalledTimes(1)
+    })
+
+    it('does nothing if only the place it was pressed at was covered', async () => {
+      covered = x => x < 40
+      await show(bash())
+      covered = () => false
+      fireEvent(button('Allow once'), new MouseEvent('pointerdown', { clientX: 20, clientY: 115, bubbles: true }))
+      await act(async () => { fireEvent.click(button('Allow once'), { clientX: 150, clientY: 115, detail: 1 }) })
+      expect(answer).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['another window lies over the rest', (x: number) => x < 120, 150, 115],
+      ['the rest is scrolled out of sight', (_x: number, y: number) => y > 118, 100, 105],
+    ])('counts where it is in sight, even if %s', async (_, hidden, x, y) => {
+      covered = hidden
+      await show(bash())
+      await clickAt(x, y)
+      expect(answer).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('does nothing when it brought the browser window to the front', async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false)
     render(<Cards questions={[bash()]} />)
