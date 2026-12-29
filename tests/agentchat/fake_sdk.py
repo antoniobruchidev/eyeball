@@ -8,6 +8,7 @@ import asyncio
 from claude_agent_sdk import ResultMessage, SystemMessage, ToolPermissionContext
 
 _END = object()
+NEVER = object()
 
 
 def server_info(**changes) -> dict:
@@ -35,7 +36,11 @@ class FakeClient:
         self.info = info or server_info()
         self.options = None
         self.calls: list[tuple] = []
-        self.mode_answers: list = []  # instead of the mode asked for; an exception is raised
+        self.mode_answers: list = []  # instead of the mode asked for; exceptions are raised, NEVER does not come
+        self.running = False  # from the end of connect() on, as with the real one
+        self.may_connect = asyncio.Event()  # connect() waits for it
+        self.may_connect.set()
+        self.disconnect_errors: list[Exception] = []
         self.reader_must_go_on = False  # interrupt() returns only after one more message was read
         self._messages: asyncio.Queue = asyncio.Queue()
         self._read = asyncio.Event()
@@ -65,9 +70,16 @@ class FakeClient:
 
     async def connect(self) -> None:
         self.calls.append(("connect",))
+        await self.may_connect.wait()
+        self.running = True
 
     async def disconnect(self) -> None:
         self.calls.append(("disconnect",))
+        if not self.running:  # the real one finds nothing to end while connect() is still starting the program
+            return
+        if self.disconnect_errors:
+            raise self.disconnect_errors.pop(0)
+        self.running = False
         self.end()
 
     async def get_server_info(self) -> dict:
@@ -93,6 +105,8 @@ class FakeClient:
     async def set_permission_mode(self, mode: str) -> dict | None:
         self.calls.append(("set_permission_mode", mode))
         answer = self.mode_answers.pop(0) if self.mode_answers else {"mode": mode}
+        if answer is NEVER:
+            await asyncio.Event().wait()
         if isinstance(answer, Exception):
             raise answer
         return answer

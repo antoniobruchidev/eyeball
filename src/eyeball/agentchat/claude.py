@@ -41,11 +41,14 @@ _SAVED = {
     "session": "for this chat only",
 }
 _NO = "The owner said no."
-_NO_ANSWER = "The owner could not be asked."
+_NOT_ALLOWED = "This could not be allowed."
+_MODE_UNCHANGED = "Claude did not change its mode."
 _UNCHECKED = "Nothing has checked this call."
+_TAKE_BACK_SECONDS = 5  # the SDK itself would wait a minute
 # The SDK's own limit of 1 MB ends the chat at the first bigger message, such as a picture Claude reads.
 _LARGEST_MESSAGE = 64 * 1024 * 1024
 
+log = logging.getLogger(__name__)
 # The SDK logs a line of Claude's output that it cannot read. Chat text stays out of every log.
 logging.getLogger("claude_agent_sdk").setLevel(logging.CRITICAL)
 
@@ -84,7 +87,9 @@ class ClaudeAgent:
         self._events: asyncio.Queue[Event] = asyncio.Queue()
         self._reader: asyncio.Task | None = None
         self._disconnecting: asyncio.Task | None = None
-        self._taking_back: asyncio.Task | None = None
+        self._launching: asyncio.Task | None = None
+        self._launch_cancelled = False
+        self._taking_back: set[asyncio.Task] = set()  # while there is one, Claude may be in a mode that asks nothing
         self._mode = "default"
         self._mode_before_plan = "default"
         self._stopping = False
@@ -94,29 +99,58 @@ class ClaudeAgent:
         self._last_stderr = ""
 
     async def start(self) -> AgentInfo:
-        """Starts Claude. Raises if it cannot, or if it does not leave a mode that asks nothing."""
+        """Starts Claude. Raises if it cannot, if it does not leave a mode that asks nothing, or if the chat is closed
+        meanwhile."""
+        if not self._closing:
+            self._launching = asyncio.create_task(self._launch())
+            try:
+                await asyncio.wait([self._launching])
+            except asyncio.CancelledError:
+                await self.close()  # it may just have come up
+                raise
+            finally:
+                if self._reader is None:
+                    self._over = True
+                    self._events.put_nowait(Ended(None))
+        if self._closing:
+            raise EyeballError("The chat was closed while it started.")
+        return self._launching.result()
+
+    async def _launch(self) -> AgentInfo:
+        """In a task of its own, since the SDK ends a program that is only half started if its connect() is cancelled,
+        and not by disconnect()."""
         try:
             await self._client.connect()
-            if self._closing:
-                raise EyeballError("The chat was closed while it started.")
             info = await self._client.get_server_info() or {}
             mode = info.get("current_permission_mode")
-            self._mode = mode if mode in MODES else await self._set_mode("default")
+            if mode not in MODES:
+                mode = await self._set_mode("default")
+            if mode is None:
+                raise EyeballError(_MODE_UNCHANGED)
+            # `info` also holds the account: only what is named here leaves this method. It does not say which model
+            # is in use.
+            started = AgentInfo(
+                mode=mode,
+                model=None,
+                models=[{"value": model["value"], "name": model.get("displayName") or model["value"]}
+                        for model in info.get("models") or [] if model.get("value")],
+                commands=[{"name": command["name"], "description": command.get("description") or ""}
+                          for command in info.get("commands") or [] if command.get("name")],
+            )
         except BaseException:
-            self._over = True
             await self._disconnect()
-            self._events.put_nowait(Ended(None))
             raise
+        self._mode = mode
         self._reader = asyncio.create_task(self._read())
-        # `info` also holds the account: only what is named here leaves this method. It does not say which model
-        # is in use.
-        return AgentInfo(
-            mode=self._mode,
-            model=None,
-            models=[{"value": model["value"], "name": model["displayName"]} for model in info.get("models", [])],
-            commands=[{"name": command["name"], "description": command["description"]}
-                      for command in info.get("commands", [])],
-        )
+        return started
+
+    async def _stop_launching(self) -> None:
+        if not self._launch_cancelled:  # once: a second time would cut short the SDK's cleaning up
+            self._launch_cancelled = True
+            self._launching.cancel()
+        await asyncio.wait([self._launching])
+        if not self._launching.cancelled():
+            self._launching.exception()  # looked at, or asyncio logs it; start() says that the chat was closed
 
     async def events(self) -> AsyncIterator[Event]:
         """Everything that happens, for one listener, up to and with `Ended`."""
@@ -145,16 +179,20 @@ class ClaudeAgent:
     async def set_mode(self, mode: str) -> None:
         if mode not in MODES:
             raise ValidationError(f"mode must be one of {', '.join(MODES)}")
-        self._note_mode(await self._set_mode(mode))
+        await self._change_mode(mode)
 
     async def set_model(self, model: str) -> None:
         await self._client.set_model(model)
 
     async def close(self) -> None:
         self._closing = self._over = True
-        await self._disconnect()
-        if self._reader:
-            await asyncio.wait([self._reader])
+        if self._launching:
+            await self._stop_launching()
+        try:
+            await self._disconnect()
+        finally:
+            if self._reader:
+                await asyncio.wait([self._reader])
 
     # Reading
 
@@ -171,10 +209,14 @@ class ClaudeAgent:
         except Exception as error:
             reason = self._why(error)
         self._over = True
-        await self._disconnect()  # if only the reading broke, Claude must not go on unseen
-        for event in self._items.cut_off():
-            self._events.put_nowait(event)
-        self._events.put_nowait(Ended(None if self._closing else self._reason or reason))
+        for task in self._taking_back:
+            task.cancel()
+        try:
+            await self._try_disconnect()  # if only the reading broke, Claude must not go on unseen
+        finally:
+            for event in self._items.cut_off():
+                self._events.put_nowait(event)
+            self._events.put_nowait(Ended(None if self._closing else self._reason or reason))
 
     def _was_stopped(self, result: ResultMessage) -> bool:
         """Whether Stop ended this turn: it may also have come just after the turn had finished by itself."""
@@ -194,20 +236,32 @@ class ClaudeAgent:
         self._last_stderr = line.strip() or self._last_stderr
 
     async def _disconnect(self) -> None:
-        """Ends the program, once, whoever asks for it and however often."""
-        if self._disconnecting is None:
+        """Ends the program, once, whoever asks for it and however often; again only if it failed."""
+        done = self._disconnecting
+        if done is None or done.done() and (done.cancelled() or done.exception()):
             self._disconnecting = asyncio.create_task(self._client.disconnect())
         await asyncio.shield(self._disconnecting)
 
+    async def _try_disconnect(self) -> None:
+        try:
+            await self._disconnect()
+        except Exception as error:
+            log.warning("Claude could not be ended: %s", type(error).__name__)
+
     # Modes
 
-    async def _set_mode(self, mode: str) -> str:
-        """Asks for a mode; the one that is then in effect, which may be another."""
+    async def _set_mode(self, mode: str) -> str | None:
+        """Asks for a mode; the one that is then in effect, which may be another. None: not one of `MODES`."""
         answer = await self._client.set_permission_mode(mode)
         actual = answer["mode"] if answer else None
-        if actual not in MODES:
-            raise EyeballError("Claude did not change its mode.")
-        return actual
+        return actual if actual in MODES else None
+
+    async def _change_mode(self, mode: str) -> None:
+        actual = await self._set_mode(mode)
+        if actual is None:
+            self._take_mode_back()
+            raise EyeballError(_MODE_UNCHANGED)
+        self._note_mode(actual)
 
     def _note_mode(self, mode: str) -> None:
         if mode == self._mode:
@@ -223,32 +277,47 @@ class ClaudeAgent:
         if mode in MODES:
             self._note_mode(mode)
         elif mode is not None:
-            # Not awaited: the answer comes only while messages are read.
-            self._taking_back = asyncio.create_task(self._take_mode_back())
+            self._take_mode_back()
 
-    async def _take_mode_back(self) -> None:
+    def _take_mode_back(self) -> None:
+        # Not awaited: the answer comes only while messages are read.
+        task = asyncio.create_task(self._back_to_default())
+        self._taking_back.add(task)
+        task.add_done_callback(self._taking_back.discard)
+
+    async def _back_to_default(self) -> None:
         try:
-            self._note_mode(await self._set_mode("default"))
+            async with asyncio.timeout(_TAKE_BACK_SECONDS):
+                mode = await self._set_mode("default")
         except Exception:
-            self._reason = "Claude switched to a mode that asks no questions, so the chat was ended."
-            self._over = True
-            await self._disconnect()
+            mode = None
+        if mode:
+            self._note_mode(mode)
+            return
+        self._reason = "Claude switched to a mode that asks no questions, so the chat was ended."
+        self._over = True
+        await self._try_disconnect()
 
     # Questions
 
     async def _may_use(self, tool: str, input: dict,
                        context: ToolPermissionContext) -> PermissionResultAllow | PermissionResultDeny:
         """The SDK's `can_use_tool`: Claude Code waits for the answer and runs nothing before a yes."""
+        if self._nothing_allowed():
+            return PermissionResultDeny(message=_NOT_ALLOWED)
         try:
             result = await self._put_to_owner(tool, input, context)
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():  # Claude Code has taken the request back
                 raise
-            result = PermissionResultDeny(message=_NO_ANSWER)
+            result = PermissionResultDeny(message=_NOT_ALLOWED)
         except Exception:
-            result = PermissionResultDeny(message=_NO_ANSWER)
-        # The chat may have ended while the owner was thinking.
-        return PermissionResultDeny(message=_NO_ANSWER) if self._over else result
+            result = PermissionResultDeny(message=_NOT_ALLOWED)
+        # That may have changed while the owner was thinking.
+        return PermissionResultDeny(message=_NOT_ALLOWED) if self._nothing_allowed() else result
+
+    def _nothing_allowed(self) -> bool:
+        return self._over or bool(self._taking_back)
 
     async def _put_to_owner(self, tool: str, input: dict,
                             context: ToolPermissionContext) -> PermissionResultAllow | PermissionResultDeny:
@@ -282,9 +351,11 @@ class ClaudeAgent:
             case "plan", "allow":
                 # First the mode, then the yes: if it cannot be set, the plan is not carried out.
                 before = self._mode_before_plan if self._mode == "plan" else self._mode
-                self._note_mode(await self._set_mode(before))
-                return PermissionResultAllow(updated_input=input)
-        return PermissionResultDeny(message=_NO_ANSWER)
+                await self._change_mode(before)
+                # `allowedPrompts` asks for commands to be allowed with the plan. The owner said yes to the plan only.
+                return PermissionResultAllow(
+                    updated_input={key: value for key, value in input.items() if key != "allowedPrompts"})
+        return PermissionResultDeny(message=_NOT_ALLOWED)
 
     async def _after_tool(self, input: dict, tool_use_id: str | None, context: dict) -> dict:
         """The hook after each action: hands Claude what came in while it works."""

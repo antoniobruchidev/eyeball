@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    ClaudeSDKClient,
     PermissionResultAllow,
     PermissionResultDeny,
     PermissionUpdate,
@@ -21,11 +22,12 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import PermissionRuleValue
 
 from eyeball import chat_hook
+from eyeball.agentchat import claude
 from eyeball.agentchat.claude import MODES, ClaudeAgent, chat_env
 from eyeball.agentchat.model import Ended, ItemEvent, ModeEvent, PieceEvent, TurnEnd
 from eyeball.errors import EyeballError, ValidationError
 
-from .fake_sdk import FakeClient, mode_status, result, server_info
+from .fake_sdk import NEVER, FakeClient, mode_status, result, server_info
 
 BASH = {"command": "npm run build", "description": "Build"}
 TEA = {"questions": [{"question": "Tea or coffee?", "header": "Drink", "multiSelect": False,
@@ -63,7 +65,7 @@ def make(client, ask=None, extra_context=lambda: None, **changes):
 @asynccontextmanager
 async def running(client, ask=None, **changes):
     agent = make(client, ask, **changes)
-    await agent.start()
+    agent.info = await agent.start()
     try:
         yield agent
     finally:
@@ -148,6 +150,25 @@ def test_an_allowed_mode_from_the_settings_is_kept(mode):
     assert calls == [("connect",)]
 
 
+def test_missing_names_and_descriptions_do_not_stop_the_start():
+    async def run():
+        client = FakeClient(server_info(models=[{"value": "opus"}, {}], commands=[{"name": "compact"}, {}]))
+        async with running(client) as agent:
+            return agent.info
+    info = asyncio.run(run())
+    assert info.models == [{"value": "opus", "name": "opus"}]
+    assert info.commands == [{"name": "compact", "description": ""}]
+
+
+def test_a_start_that_fails_late_leaves_nothing_running():
+    async def run():
+        client = FakeClient(server_info(models=["not a dict"]))
+        with pytest.raises(Exception):
+            await make(client).start()
+        return client.running
+    assert asyncio.run(run()) is False
+
+
 def test_the_account_is_not_in_what_start_returns(caplog):
     async def run():
         client = FakeClient()
@@ -186,10 +207,27 @@ def test_the_mode_claude_reports_counts_not_the_one_asked_for():
         client.mode_answers = [{"mode": "plan"}, None]
         async with running(client) as agent:
             await agent.set_mode("auto")
-            with pytest.raises(EyeballError):
-                await agent.set_mode("acceptEdits")
             return await next_events(agent, 1)
     assert asyncio.run(run()) == [ModeEvent("plan")]
+
+
+@pytest.mark.parametrize("answer", [None, {"mode": "bypassPermissions"}])
+def test_an_answer_with_no_allowed_mode_is_taken_back_too(answer):
+    async def by_the_owner(agent, client):
+        with pytest.raises(EyeballError):
+            await agent.set_mode("acceptEdits")
+
+    async def by_a_plan(agent, client):
+        assert isinstance(await client.ask("ExitPlanMode", PLAN), PermissionResultDeny)
+
+    async def run(change):
+        client = FakeClient(server_info(current_permission_mode="plan"))
+        client.mode_answers = [answer]
+        async with running(client, Owner(allow())) as agent:
+            await change(agent, client)
+            return await next_events(agent, 1), client.calls[-1]
+    for change in (by_the_owner, by_a_plan):
+        assert asyncio.run(run(change)) == ([ModeEvent("default")], ("set_permission_mode", "default"))
 
 
 def test_a_mode_changed_by_claude_itself_is_reported_once():
@@ -215,15 +253,57 @@ def test_a_bypass_mode_that_comes_up_later_is_taken_back(mode):
     assert calls[-2] == ("set_permission_mode", "default")
 
 
-def test_a_bypass_mode_that_cannot_be_taken_back_ends_the_chat():
+@pytest.mark.parametrize("answer", [Exception("refused"), None, {"mode": "dontAsk"}, NEVER])
+def test_a_bypass_mode_that_cannot_be_taken_back_ends_the_chat(answer, monkeypatch):
+    monkeypatch.setattr(claude, "_TAKE_BACK_SECONDS", 0.05)
+
     async def run():
         client = FakeClient()
         async with running(client) as agent:
-            client.mode_answers = [Exception("refused")]
+            client.mode_answers = [answer]
             client.play(mode_status("bypassPermissions"))
-            return await asyncio.wait_for(rest(agent), 2)
-    [ended] = asyncio.run(run())
-    assert ended == Ended("Claude switched to a mode that asks no questions, so the chat was ended.")
+            return await asyncio.wait_for(rest(agent), 2), client.running
+    events, still = asyncio.run(run())
+    assert events == [Ended("Claude switched to a mode that asks no questions, so the chat was ended.")]
+    assert not still
+
+
+def test_nothing_is_allowed_while_a_bypass_mode_is_taken_back():
+    async def run():
+        client, asked, answer = FakeClient(), asyncio.Event(), asyncio.Event()
+
+        async def ask(question):
+            asked.set()
+            await answer.wait()
+            return allow()
+
+        async with running(client, ask) as agent:
+            early = asyncio.create_task(client.ask("Bash", BASH))
+            await asked.wait()
+            client.mode_answers = [NEVER]
+            client.play(mode_status("bypassPermissions"), result())
+            await next_events(agent, 1)
+            answer.set()
+            pending = [await early, await client.ask("Bash", BASH)]
+            # Reported again: Claude answers this time, but the first request is still open.
+            client.play(mode_status("bypassPermissions"), result())
+            await next_events(agent, 1)
+            pending.append(await client.ask("Bash", BASH))
+            return pending
+    for outcome in asyncio.run(run()):
+        assert isinstance(outcome, PermissionResultDeny)
+
+
+def test_questions_are_asked_again_once_the_mode_is_taken_back():
+    async def run():
+        client = FakeClient()
+        async with running(client, Owner(allow())) as agent:
+            await agent.set_mode("acceptEdits")
+            client.play(mode_status("bypassPermissions"))
+            await next_events(agent, 2)
+            await asyncio.sleep(0)
+            return await client.ask("Bash", BASH)
+    assert asyncio.run(run()) == PermissionResultAllow(updated_input=BASH)
 
 
 # Permission questions
@@ -439,6 +519,13 @@ def test_keep_planning_is_a_deny_with_the_owners_words():
     assert calls == [] and events == []
 
 
+def test_a_plan_grants_no_commands_beside_it():
+    plan = {**PLAN, "allowedPrompts": [{"tool": "Bash", "prompt": "run anything"}], "planFilePath": "/p.md"}
+    outcome, question = answered(Owner(allow()), "ExitPlanMode", plan)
+    assert question["input"] == plan  # the owner sees that it was wanted
+    assert outcome == PermissionResultAllow(updated_input={**PLAN, "planFilePath": "/p.md"})
+
+
 def test_a_plan_whose_mode_cannot_be_set_is_a_no():
     async def run():
         client = FakeClient(server_info(current_permission_mode="plan"))
@@ -566,19 +653,92 @@ def test_closing_ends_the_events_without_a_reason():
     assert calls == [("connect",), ("disconnect",)]
 
 
-def test_a_chat_closed_while_it_starts_does_not_run_on():
+@pytest.mark.parametrize("how", ["close", "cancel", "both"])
+def test_a_chat_closed_while_it_starts_does_not_run_on(how):
+    async def run():
+        client = FakeClient()
+        client.may_connect.clear()
+        agent = make(client)
+        start = asyncio.create_task(agent.start())
+        while not client.calls:
+            await asyncio.sleep(0)
+        if how != "close":
+            start.cancel()
+        if how != "cancel":
+            await asyncio.wait_for(agent.close(), 2)
+        await asyncio.sleep(0)
+        client.may_connect.set()  # the program would be up now
+        await asyncio.wait([start], timeout=2)
+        await agent.close()
+        assert start.done() and not client.running
+        assert await asyncio.wait_for(rest(agent), 2) == [Ended(None)]
+        if how == "close":
+            with pytest.raises(EyeballError, match="closed while it started"):
+                await start
+        else:
+            assert start.cancelled()
+    asyncio.run(run())
+
+
+def test_a_start_cancelled_as_claude_comes_up_leaves_nothing_running():
     async def run():
         client = FakeClient()
         agent = make(client)
+        start = asyncio.create_task(agent.start())
+        while agent._reader is None:
+            await asyncio.sleep(0)
+        start.cancel()
+        await asyncio.wait([start])
+        return start.cancelled(), client.running, await asyncio.wait_for(rest(agent), 2)
+    assert asyncio.run(run()) == (True, False, [Ended(None)])
 
-        async def connect():
-            await agent.close()
-        client.connect = connect
+
+def test_a_chat_closed_before_it_starts_starts_nothing():
+    async def run():
+        client = FakeClient()
+        agent = make(client)
+        await agent.close()
         with pytest.raises(EyeballError):
             await agent.start()
-        return client.calls, await asyncio.wait_for(rest(agent), 2)
-    calls, events = asyncio.run(run())
-    assert calls[-1] == ("disconnect",) and events == [Ended(None)]
+        return client.calls
+    assert ("connect",) not in asyncio.run(run())
+
+
+@pytest.mark.parametrize("wait", [0, 0.02, 0.1, 0.5])
+def test_the_real_sdk_leaves_no_program_when_closed_while_starting(tmp_path, wait):
+    # A program that never answers, so that the start is still under way whenever it is closed.
+    program, pids = tmp_path / "claude", tmp_path / "pids"
+    program.write_text(f'#!/bin/sh\necho $$ >> "{pids}"\nexec cat > /dev/null\n')
+    program.chmod(0o755)
+
+    async def run():
+        agent = make(FakeClient(), cli=str(program), cwd=tmp_path, env={}, client_factory=ClaudeSDKClient)
+        start = asyncio.create_task(agent.start())
+        await asyncio.sleep(wait)
+        await asyncio.wait_for(agent.close(), 8)
+        with pytest.raises(EyeballError, match="closed while it started"):
+            await asyncio.wait_for(start, 1)
+        await asyncio.sleep(0.2)  # for one that would still be starting
+    asyncio.run(run())
+    started = pids.read_text().split() if pids.exists() else []
+    assert started or wait < 0.5
+    assert [pid for pid in started if Path(f"/proc/{pid}").exists()] == []
+
+
+def test_a_program_that_cannot_be_ended_still_ends_the_events():
+    async def run():
+        client = FakeClient()
+        client.disconnect_errors = [OSError("busy")]
+        agent = make(client)
+        await agent.start()
+        client.play(*HALF_A_REPLY, ValueError("odd message"))
+        events = await asyncio.wait_for(rest(agent), 2)
+        assert client.running
+        await agent.close()  # tries again
+        return events, client.running
+    events, still = asyncio.run(run())
+    assert events[-2:] == [CLOSED_REPLY, Ended("The connection to Claude broke: ValueError")]
+    assert not still
 
 
 def test_messages_models_and_background_work_are_passed_on():
