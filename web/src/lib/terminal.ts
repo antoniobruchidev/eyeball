@@ -50,10 +50,12 @@ export async function ticketFor(id: string): Promise<string> {
   return body.ticket
 }
 
-export function wsUrl(ticket: string, origin: string = window.location.origin): string {
+export function wsUrl(
+  ticket: string, origin: string = window.location.origin, path = '/api/terminal/ws',
+): string {
   const url = new URL(origin)
   const scheme = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${scheme}//${url.host}/api/terminal/ws?ticket=${encodeURIComponent(ticket)}`
+  return `${scheme}//${url.host}${path}?ticket=${encodeURIComponent(ticket)}`
 }
 
 /** The one place that opens the terminal socket.

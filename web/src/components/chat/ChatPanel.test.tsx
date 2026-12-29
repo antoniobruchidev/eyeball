@@ -1,0 +1,200 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../../lib/chatApi'
+import type { ChatRow, ChatState } from '../../lib/chatApi'
+import * as lockLib from '../../lib/terminalLock'
+import { ChatPanel } from './ChatPanel'
+
+vi.mock('../../lib/chatApi', async original => ({
+  ...(await original<typeof api>()), listChats: vi.fn(), closeChat: vi.fn(), chatTicket: vi.fn(),
+  openChatSocket: vi.fn(),
+}))
+const list = vi.mocked(api.listChats)
+const close = vi.mocked(api.closeChat)
+
+const row = (id: string, over: Partial<ChatRow> = {}): ChatRow => ({
+  id, agent: 'claude', session_id: null, title: `Chat ${id}`, branch: null, status: 'idle', mode: null, model: null,
+  models: [], background: [], reason: null, ...over,
+})
+type Socket = { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
+let sockets: Record<string, Socket>
+const gives = (id: string, over: Partial<ChatState> = {}) => act(() => sockets[id].onmessage?.({
+  data: JSON.stringify({
+    f: 'snapshot', items: [], earlier: false,
+    state: { ...row(id), queue: [], commands: [], ...over },
+  }),
+}))
+const show = async (props: Partial<Parameters<typeof ChatPanel>[0]> = {}) => {
+  const view = render(<ChatPanel {...props} />)
+  await act(async () => {})
+  return view
+}
+const tab = (name: RegExp | string) => screen.getByRole('tab', { name })
+const closeTab = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name: `Close ${name}` })) })
+const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+const confirm = vi.fn()
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  sockets = {}
+  list.mockReset().mockResolvedValue([])
+  close.mockReset().mockResolvedValue(undefined)
+  vi.mocked(api.chatTicket).mockReset().mockImplementation(async id => id)
+  vi.mocked(api.openChatSocket).mockReset().mockImplementation(id => {
+    sockets[id] = { close() {} }
+    return sockets[id] as unknown as WebSocket
+  })
+  confirm.mockReset().mockReturnValue(true)
+  vi.stubGlobal('confirm', confirm)
+})
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+describe('tabs', () => {
+  it('has one for each chat, with a dot for one that asks', async () => {
+    list.mockResolvedValue([row('a'), row('b', { title: '' }), row('c')])
+    await show()
+    expect(screen.getAllByRole('tab').map(each => each.textContent)).toEqual(['Chat a', 'New chat', 'Chat c'])
+    gives('a', { status: 'asking' })
+    expect(within(tab(/Chat a/)).getByRole('img', { name: 'waits for your answer' })).toBeTruthy()
+    expect(within(tab('Chat c')).queryByRole('img')).toBeNull()
+  })
+
+  it('finds chats started elsewhere, and stays on the tab in use', async () => {
+    list.mockResolvedValue([row('a')])
+    await show()
+    list.mockResolvedValue([row('a'), row('b')])
+    await poll()
+    expect(tab('Chat a').getAttribute('aria-selected')).toBe('true')
+    expect(tab('Chat b').getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('shows a chat that was closed elsewhere as ended, and closes it without a question', async () => {
+    list.mockResolvedValue([row('a')])
+    await show()
+    gives('a', { status: 'working' })
+    list.mockResolvedValue([])
+    vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
+    close.mockRejectedValue(new api.GoneError('There is no such chat.'))
+    act(() => sockets.a.onclose?.({ code: 1013 }))
+    await poll()
+    expect(screen.getByText('This chat has ended.')).toBeTruthy()
+    await closeTab('Chat a')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(screen.queryByRole('tab')).toBeNull()
+  })
+
+  it('keeps each draft while another tab is shown, and through a lock', async () => {
+    vi.spyOn(lockLib, 'hasToken').mockReturnValue(true)
+    let changed = () => {}
+    vi.spyOn(lockLib, 'subscribe').mockImplementation(fn => { changed = fn; return () => {} })
+    list.mockResolvedValue([row('a'), row('b')])
+    await show({ terminalLock: 'required' })
+    gives('a')
+    gives('b')
+    fireEvent.click(tab('Chat a'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'for a' } })
+    fireEvent.click(tab('Chat b'))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('')
+    fireEvent.click(tab('Chat a'))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('for a')
+
+    vi.mocked(lockLib.hasToken).mockReturnValue(false)
+    await act(async () => { changed() })
+    expect(screen.queryByDisplayValue('for a')).toBeNull()
+    vi.mocked(lockLib.hasToken).mockReturnValue(true)
+    await act(async () => { changed() })
+    gives('a')
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('for a')
+  })
+})
+
+describe('closing a tab', () => {
+  const asks = async (over: Partial<ChatState>) => {
+    list.mockResolvedValue([row('a')])
+    const view = await show()
+    gives('a', over)
+    confirm.mockReturnValue(false)
+    await closeTab('Chat a')
+    expect(close).not.toHaveBeenCalled()
+    view.unmount()
+    return confirm.mock.lastCall?.[0]
+  }
+
+  it('asks first while Claude works, and ends the chat on a yes', async () => {
+    expect(await asks({ status: 'working' })).toBe('Claude is still working. End it?')
+    confirm.mockReturnValue(true)
+    list.mockResolvedValue([row('a'), row('b')])
+    await show()
+    gives('a', { status: 'working' })
+    await closeTab('Chat a')
+    expect(close).toHaveBeenCalledWith('a')
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    await poll()  // a list from before the end does not bring it back
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+  })
+
+  it('names all that would be lost', async () => {
+    const queue = [{ id: '1', text: 'x' }, { id: '2', text: 'y' }]
+    expect(await asks({ queue })).toBe('2 messages have not been sent. End it?')
+    expect(await asks({ queue: queue.slice(1) })).toBe('1 message has not been sent. End it?')
+    expect(await asks({ status: 'working', queue: queue.slice(1) }))
+      .toBe('Claude is still working. 1 message has not been sent. End it?')
+    expect(await asks({ status: 'asking' })).toBe('Claude is waiting for your answer. End it?')
+    expect(await asks({ background: [{ id: 't', text: 'npm run dev' }, { id: 'u', text: 'a helper' }] }))
+      .toBe('Still running in the background: npm run dev, a helper. End it?')
+  })
+
+  it('does not ask for an idle or an ended chat', async () => {
+    list.mockResolvedValue([row('a'), row('b')])
+    await show()
+    gives('a')
+    gives('b', { status: 'ended', queue: [{ id: '1', text: 'x' }] })
+    await closeTab('Chat a')
+    await closeTab('Chat b')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('No chat is open.')).toBeTruthy()
+  })
+
+  it('keeps the tab and says why when it could not be ended', async () => {
+    list.mockResolvedValue([row('a')])
+    close.mockRejectedValue(new Error('Claude could not be ended. Try again.'))
+    await show()
+    gives('a')
+    await closeTab('Chat a')
+    expect(screen.getByRole('alert').textContent).toBe('Claude could not be ended. Try again.')
+    expect(tab('Chat a')).toBeTruthy()
+  })
+})
+
+describe('on a locked device', () => {
+  it('asks for the terminal password, names no chat and opens no socket', async () => {
+    list.mockResolvedValue([row('a', { title: null, status: 'asking' })])
+    await show({ terminalLock: 'required' })
+    expect(screen.getByLabelText('terminal password')).toBeTruthy()
+    expect(tab(/^Claude/)).toBeTruthy()
+    expect(within(tab(/^Claude/)).getByRole('img', { name: 'waits for your answer' })).toBeTruthy()
+    expect(api.chatTicket).not.toHaveBeenCalled()
+  })
+
+  it('takes the chat and its title off the screen when the lock falls', async () => {
+    vi.spyOn(lockLib, 'hasToken').mockReturnValue(true)
+    let changed = () => {}
+    vi.spyOn(lockLib, 'subscribe').mockImplementation(fn => { changed = fn; return () => {} })
+    list.mockResolvedValue([row('a')])
+    await show({ terminalLock: 'required' })
+    gives('a')
+    expect(screen.queryByLabelText('terminal password')).toBeNull()
+    list.mockReturnValue(new Promise(() => {}))
+    vi.mocked(lockLib.hasToken).mockReturnValue(false)
+    await act(async () => { changed() })
+    expect(screen.queryByText('Chat a')).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByLabelText('terminal password')).toBeTruthy()
+  })
+
+  it('says how to set a password when the computer has none', async () => {
+    await show({ terminalLock: 'no_password' })
+    expect(screen.getByText(/eyeball terminal-password/)).toBeTruthy()
+  })
+})

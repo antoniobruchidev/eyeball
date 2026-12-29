@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { copyOnClick } from '../lib/clipboard'
 
-/** Copies `text` exactly, also over plain http (see lib/clipboard.ts). */
+/** Copies `text` exactly, also over plain http (see lib/clipboard.ts). Not
+ * there for an empty text: the way for plain http says it copied that. */
 export function CopyButton({ text, what }: { text: string; what: 'code' | 'reply' }) {
   const [result, setResult] = useState<'copied' | 'refused' | null>(null)
   const timer = useRef<number | undefined>(undefined)
@@ -23,6 +24,7 @@ export function CopyButton({ text, what }: { text: string; what: 'code' | 'reply
     if (done) timer.current = window.setTimeout(() => setResult(null), 2000)
   }
 
+  if (text === '') return null
   const copied = result === 'copied'
   return (
     <>

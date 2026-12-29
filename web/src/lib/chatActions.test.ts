@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest'
+import { changedLines, summary, together } from './chatActions'
+import type { ActionItem, ChatItem } from './chatApi'
+
+let count = 0
+const action = (tool: string, input: Record<string, unknown> = {}, over: Partial<ActionItem> = {}): ActionItem =>
+  ({ id: `a${count++}`, t: 'action', tool, input, result: '', failed: false, done: true, ...over })
+
+describe('summary', () => {
+  it('counts what was done, in the order it began', () => {
+    expect(summary([
+      action('Read', { file_path: 'a' }), action('Read', { file_path: 'b' }), action('Bash'),
+      action('Read', { file_path: 'c' }),
+    ])).toBe('Read 3 files, ran 1 command')
+  })
+
+  it('counts a file once however often it was read or changed', () => {
+    expect(summary([
+      action('Read', { file_path: 'a' }), action('Read', { file_path: 'a' }),
+      action('Edit', { file_path: 'a' }), action('Write', { file_path: 'a' }),
+    ])).toBe('Read 1 file, changed 1 file')
+  })
+
+  it('names a tool it does not know, also one called like a built-in property', () => {
+    expect(summary([action('mcp__x__y'), action('mcp__x__y'), action('constructor')]))
+      .toBe('Used mcp__x__y 2 times, used constructor')
+  })
+
+  it('says in words what failed and what still runs', () => {
+    expect(summary([action('Bash', {}, { failed: true }), action('Bash', {}, { done: false, result: null })]))
+      .toBe('Ran 2 commands, 1 failed, 1 still running')
+  })
+})
+
+describe('together', () => {
+  it('puts actions in a row into one entry', () => {
+    const items: ChatItem[] = [
+      action('Read'), action('Bash'), { id: 'r', t: 'reply', text: 'x', done: true }, action('Bash'),
+    ]
+    expect(together(items).map(entry => Array.isArray(entry) ? entry.length : entry.id)).toEqual([2, 'r', 1])
+  })
+})
+
+describe('changedLines', () => {
+  it('sets removed and added lines apart from those that stay', () => {
+    expect(changedLines('a\nb\nc', 'a\nB\nB2\nc')).toEqual([
+      { sign: ' ', text: 'a' }, { sign: '-', text: 'b' }, { sign: '+', text: 'B' }, { sign: '+', text: 'B2' },
+      { sign: ' ', text: 'c' },
+    ])
+  })
+
+  it('knows an empty side as no line, and a repeated line as one more', () => {
+    expect(changedLines('', 'a\n')).toEqual([{ sign: '+', text: 'a' }, { sign: '+', text: '' }])
+    expect(changedLines('a', 'a\na')).toEqual([{ sign: ' ', text: 'a' }, { sign: '+', text: 'a' }])
+  })
+})

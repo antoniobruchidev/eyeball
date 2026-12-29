@@ -14,6 +14,14 @@ describe('visiblePanels', () => {
   })
 })
 
+describe('the Claude window', () => {
+  it('renders only where chats exist', () => {
+    const ctx = { hasPreview: false, terminal: true }
+    expect(visiblePanels(['claude', 'queue'], ctx)).toEqual(['queue'])
+    expect(visiblePanels(['claude', 'queue'], { ...ctx, claude: true })).toEqual(['claude', 'queue'])
+  })
+})
+
 describe('applyNoteIntent', () => {
   it('focuses the note for f', () => {
     const target = { focus: vi.fn(), adopt: vi.fn() }

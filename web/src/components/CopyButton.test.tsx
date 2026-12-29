@@ -23,6 +23,13 @@ describe('CopyButton', () => {
     expect(screen.getByRole('button', { name: 'Copy reply' }).textContent).toBe('Copy')
   })
 
+  it('is not there for an empty text, which plain http could not copy', () => {
+    const { container, rerender } = render(<CopyButton text="" what="code" />)
+    expect(container.innerHTML).toBe('')
+    rerender(<CopyButton text=" " what="code" />)
+    expect(screen.getByRole('button', { name: 'Copy code' })).toBeTruthy()
+  })
+
   it('copies its text and announces "Copied" for two seconds', async () => {
     render(<CopyButton text={'  a\n\n\tb'} what="code" />)
     const status = screen.getByRole('status')

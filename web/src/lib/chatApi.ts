@@ -1,0 +1,196 @@
+import { DASHBOARD_HEADERS, gatedJson } from './api'
+import { wsUrl } from './terminal'
+import { unlockHeaders } from './terminalLock'
+
+/** The chats with Claude: what the server's `agentchat/model.py` and
+ * `chats.py` send, and one function for each of its routes. */
+
+export interface ChatAnswer {
+  answer: 'allow' | 'always' | 'deny'
+  reason: string | null
+  /** For a choice: the text of each question, and what was answered. */
+  answers: Record<string, string> | null
+}
+
+export interface ChatQuestion {
+  id: string
+  kind: 'permission' | 'choice' | 'plan'
+  tool: string
+  title: string
+  input: Record<string, unknown>
+  why: string | null
+  always: { rules: string[]; saved: string } | null
+  state: 'open' | 'answered' | 'gone'
+  answer: ChatAnswer | null
+}
+
+export interface UserItem { id: string; t: 'user'; text: string; from: 'owner' | 'eyeball' }
+export interface ReplyItem { id: string; t: 'reply'; text: string; done: boolean }
+export interface ActionItem {
+  id: string
+  t: 'action'
+  tool: string
+  input: Record<string, unknown>
+  result: string | null
+  failed: boolean
+  done: boolean
+}
+export interface QuestionItem { id: string; t: 'question'; question: ChatQuestion }
+export interface NoteItem { id: string; t: 'note'; text: string; offer: 'sign_in' | 'resume' | 'terminal' | null }
+export type ChatItem = UserItem | ReplyItem | ActionItem | QuestionItem | NoteItem
+
+export interface ChatState {
+  id: string
+  agent: string
+  session_id: string | null
+  /** Empty until the first message. */
+  title: string
+  branch: string | null
+  status: 'starting' | 'idle' | 'working' | 'asking' | 'ended'
+  mode: string | null
+  model: string | null
+  models: { value: string; name: string }[]
+  commands: { name: string; description: string }[]
+  /** Messages that wait to be sent. */
+  queue: { id: string; text: string }[]
+  background: { id: string; text: string }[]
+  /** Why it ended, if not on purpose. */
+  reason: string | null
+}
+
+/** A chat in the list. On a locked device its texts are null. */
+export type ChatRow = Omit<ChatState, 'queue' | 'commands' | 'title' | 'background'> & {
+  title: string | null
+  background: { id: string; text: string | null }[]
+}
+
+export type ChatFrame =
+  | { f: 'snapshot'; state: ChatState; items: ChatItem[]; earlier: boolean }
+  | { f: 'state'; state: ChatState }
+  | { f: 'item'; item: ChatItem }
+  | { f: 'piece'; id: string; text: string }
+
+export interface ChatPage { items: ChatItem[]; earlier: boolean }
+
+export interface SessionRow {
+  session_id: string
+  title: string
+  branch: string | null
+  cwd: string
+  /** Seconds since 1970. */
+  changed: number
+  open:
+    | { where: 'chat'; chat_id: string }
+    | { where: 'terminal'; terminal_id: string }
+    | { where: 'elsewhere' | 'unknown' }
+    | null
+}
+
+export type Needs = 'trust' | 'terminal' | 'anyway' | 'chat' | 'end_background'
+
+/** Not done: the owner has to say something first, or go elsewhere. */
+export class NeedsError extends Error {
+  readonly needs: Needs
+  /** The rest of the answer, such as `starts` or `terminal_id`. */
+  readonly details: Record<string, unknown>
+  constructor(message: string, needs: Needs, details: Record<string, unknown>) {
+    super(message)
+    this.needs = needs
+    this.details = details
+  }
+}
+
+/** The chat, or what was asked for in it, is not there any more. */
+export class GoneError extends Error {}
+
+async function call<T>(method: string, path: string, body?: object): Promise<T> {
+  return answered<T>(await fetch(`/api/chats${path}`, {
+    method,
+    headers: { ...DASHBOARD_HEADERS, ...unlockHeaders() },
+    body: body && JSON.stringify(body),
+  }))
+}
+
+async function answered<T>(response: Response): Promise<T> {
+  if (!response.ok) {
+    const { detail, needs, ...details } = await response.clone().json().catch(() => ({}))
+    if (typeof needs === 'string') throw new NeedsError(detail, needs as Needs, details)
+    if (response.status === 404) throw new GoneError(detail ?? response.statusText)
+  }
+  return gatedJson<T>(Promise.resolve(response))
+}
+
+const at = (id: string, rest = '') => `/${encodeURIComponent(id)}${rest}`
+
+export async function listChats(): Promise<ChatRow[]> {
+  return (await call<{ chats: ChatRow[] }>('GET', '')).chats
+}
+
+export async function listChatSessions(): Promise<SessionRow[]> {
+  return (await call<{ sessions: SessionRow[] }>('GET', '/sessions?agent=claude')).sessions
+}
+
+/** A new chat, or the one of a session. `trust` and `anyway` are the owner's
+ * yes to what a NeedsError asked. */
+export function openChat(how: { session_id?: string; trust?: true; anyway?: true } = {}): Promise<ChatState> {
+  return call('POST', '', { agent: 'claude', ...how })
+}
+
+export async function closeChat(id: string): Promise<void> {
+  await call('DELETE', at(id))
+}
+
+/** For one socket, within seconds: fetch it right before opening that. */
+export async function chatTicket(id: string): Promise<string> {
+  return (await call<{ ticket: string }>('POST', at(id, '/ticket'))).ticket
+}
+
+export function openChatSocket(ticket: string): WebSocket {
+  return new WebSocket(wsUrl(ticket, undefined, '/api/chats/ws'))
+}
+
+/** The items before the reply or action `before`. */
+export function earlier(id: string, before: string): Promise<ChatPage> {
+  return call('GET', at(id, `/earlier?before=${encodeURIComponent(before)}`))
+}
+
+/** Sends it, or lets it wait its turn. Its id. */
+export async function sendMessage(id: string, text: string): Promise<string> {
+  return (await call<{ id: string }>('POST', at(id, '/messages'), { text })).id
+}
+
+/** The text of a message that was still waiting, and now is not. */
+export async function takeBack(id: string, messageId: string): Promise<string> {
+  return (await call<{ text: string }>('DELETE', at(id, `/messages${at(messageId)}`))).text
+}
+
+export async function stopChat(id: string): Promise<void> {
+  await call('POST', at(id, '/stop'))
+}
+
+export async function stopTask(id: string, taskId: string): Promise<void> {
+  await call('POST', at(id, `/tasks${at(taskId)}/stop`))
+}
+
+export async function answerQuestion(id: string, questionId: string, answer: ChatAnswer): Promise<void> {
+  await call('POST', at(id, `/questions${at(questionId)}/answer`), answer)
+}
+
+export async function changeSettings(id: string, settings: { mode?: string; model?: string }): Promise<void> {
+  await call('PUT', at(id, '/settings'), settings)
+}
+
+/** Ends the chat and opens its session in a terminal tab, whose id it gives. */
+export async function toTerminal(id: string, how: { end_background?: true; anyway?: true } = {}): Promise<string> {
+  return (await call<{ terminal_id: string }>('POST', at(id, '/terminal'), how)).terminal_id
+}
+
+/** The words of a clip. Nothing is sent to Claude. */
+export async function speak(id: string, clip: Blob): Promise<string> {
+  const response = await fetch(`/api/chats${at(id, '/voice')}`, {
+    method: 'POST',
+    headers: { ...DASHBOARD_HEADERS, ...unlockHeaders(), 'content-type': clip.type || 'application/octet-stream' },
+    body: clip,
+  })
+  return (await answered<{ text: string }>(response)).text
+}

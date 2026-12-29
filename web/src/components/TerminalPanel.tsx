@@ -11,14 +11,11 @@ import {
 import { TERMINAL_CLASS } from '../lib/hotkeys'
 import { VoiceButton, VoiceOff } from './VoiceButton'
 import { UnlockPrompt } from './UnlockPrompt'
-import { hasToken, lock, LockedError, subscribe } from '../lib/terminalLock'
+import { hasToken, lock, LOCKED_CLOSE_CODE, LockedError, subscribe } from '../lib/terminalLock'
 import { finishedMarker, newHandoffTabs, tabBadge, tabLabel, visibleTabs } from '../lib/terminalTabs'
 import type { TerminalSession, VoiceStatus } from '../types'
 
 const PHONE_WIDTH = 700
-// The server closes a socket with this when its unlock ended (idle, locked,
-// revoked); it is neither the 1013 slow-viewer drop nor a finished shell.
-const LOCKED_CLOSE_CODE = 4002
 // A program's copy this soon after a click or key in the terminal is the
 // viewer's own; any other (a replay on attach, another viewer's) is not.
 const OWN_COPY_MS = 10_000

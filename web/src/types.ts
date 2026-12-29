@@ -111,6 +111,8 @@ export interface Config {
   port: number
   preview_port: number
   terminal: boolean
+  /** The agents to chat with (owner only, where the terminal is on); absent from older servers. */
+  chat_agents?: string[]
   /** The terminal's voice button is on (owner only); absent from older servers. */
   voice?: boolean
   /** Why voice is on or off (owner only, server run with --voice); absent otherwise. */

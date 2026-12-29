@@ -183,7 +183,7 @@ describe('persistence', () => {
     expect(l.open).toEqual(['queue'])
     expect(l.rects).toEqual({})
     expect(PANELS).toEqual([
-      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files',
+      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files', 'claude',
     ])
   })
 
@@ -199,6 +199,16 @@ describe('persistence', () => {
     expect(l.order).not.toContain('commands')
     expect(l.order).not.toContain('hidden')
     expect(Object.keys(l.rects)).not.toContain('commands')
+  })
+
+  it('still loads a layout saved before there was a Claude window', () => {
+    const rects = { terminal: { x: 5, y: 6, w: 700, h: 300 } }
+    window.localStorage.setItem('eyeball.layout', JSON.stringify({
+      open: ['terminal'], order: PANELS.filter(id => id !== 'claude'), rects, v: 2,
+    }))
+    const l = readLayout()
+    expect(l).toEqual({ open: ['terminal'], order: PANELS, rects })
+    expect(openPanel(l, 'claude', B).rects.claude).toMatchObject({ w: 640, h: 640 })
   })
 
   it('sizes the Queue for its list and its pane', () => {

@@ -6,10 +6,10 @@
  */
 
 export type PanelId =
-  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'files'
+  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'files' | 'claude'
 
 export const PANELS: PanelId[] = [
-  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files',
+  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files', 'claude',
 ]
 
 /** A service's log, detached from the Services panel into its own window.
@@ -54,6 +54,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   devices: 'Devices',
   room: 'Room',
   files: 'Files',
+  claude: 'Claude',
 }
 
 /** The size at which a panel's content renders at scale 1. Fixed numbers
@@ -68,6 +69,7 @@ export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
   devices: { w: 760, h: 420 },
   room: { w: 520, h: 600 },
   files: { w: 430, h: 600 },
+  claude: { w: 640, h: 640 },
 }
 
 export const LOG_SIZE = { w: 640, h: 360 }
@@ -124,6 +126,7 @@ export function defaultRect(id: WindowId, b: Bounds, stagger = 0): Rect {
     case 'devices': return at(16, 16)
     case 'room': return at(b.w - w - 16, 16)
     case 'files': return at(16, 16)
+    case 'claude': return at(b.w - w - 16, 16)
   }
 }
 

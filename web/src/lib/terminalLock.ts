@@ -5,6 +5,9 @@
 
 export const UNLOCK_HEADER = 'x-eyeball-terminal-unlock'
 export const HIDDEN_GRACE_MS = 30_000
+/** The server closes a socket with this when its unlock ended (idle, locked,
+ * revoked); it is neither the 1013 slow-viewer drop nor a finished shell. */
+export const LOCKED_CLOSE_CODE = 4002
 
 const DASHBOARD_HEADERS = {
   'content-type': 'application/json',

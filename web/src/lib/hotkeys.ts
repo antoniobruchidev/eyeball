@@ -8,9 +8,11 @@
  * session tabs count too: a `p` typed after clicking one must reach nobody
  * rather than pass the selected task. */
 export const TERMINAL_CLASS = 'terminal-panel'
+/** The Claude window, whose tabs and buttons count for the same reason. */
+export const CHAT_CLASS = 'chat-panel'
 
 export function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return true
-  return target.closest(`.${TERMINAL_CLASS}`) !== null
+  return target.closest(`.${TERMINAL_CLASS}, .${CHAT_CLASS}`) !== null
 }

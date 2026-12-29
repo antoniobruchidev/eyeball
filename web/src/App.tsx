@@ -24,6 +24,7 @@ import { BuzzSwitch } from './components/BuzzSwitch'
 import { RolesField } from './components/RolesField'
 import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
+import { ChatPanel } from './components/chat/ChatPanel'
 import { TerminalPanel } from './components/TerminalPanel'
 import { useGatedAction } from './components/useGatedAction'
 import { useHandoffWatch } from './lib/useHandoffWatch'
@@ -441,6 +442,7 @@ export default function App() {
   const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
+  const claudeOn = config?.chat_agents?.includes('claude') === true
   // A handoff tab Claude opened must be seen without anyone going looking.
   const { tick: terminalTick, onEvent: onTerminalsEvent } = useHandoffWatch(terminalOn, () => openWindow('terminal'))
   terminalsRef.current = onTerminalsEvent
@@ -491,6 +493,7 @@ export default function App() {
   })
   const ctx = {
     hasPreview: selectedHasPreview, terminal: terminalOn, devices: devicesOn, files: filesOn,
+    claude: claudeOn,
   }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
@@ -509,6 +512,7 @@ export default function App() {
     },
     { id: 'services' as const },
     ...(terminalOn ? [{ id: 'terminal' as const }] : []),
+    ...(claudeOn ? [{ id: 'claude' as const }] : []),
     ...(devicesOn ? [{ id: 'devices' as const, badge: waiting(deviceList.devices).length }] : []),
     ...(filesOn ? [{ id: 'files' as const }] : []),
     // Owner and testers alike; the badge is a count, never a preview of text.
@@ -592,6 +596,8 @@ export default function App() {
             tick={roomTick} onRead={refreshUnread}
           />
         )
+      case 'claude':
+        return <ChatPanel terminalLock={config?.terminal_lock} />
       case 'terminal':
         return (
           <TerminalPanel

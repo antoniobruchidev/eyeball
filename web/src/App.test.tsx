@@ -34,6 +34,25 @@ it('keeps the All repos link and the terminal after the base URL is saved', asyn
   expect(screen.getAllByText('Terminal').length).toBeGreaterThan(0)
 })
 
+it('opens the Claude window from the dock, only where the server has chats', async () => {
+  for (const fn of Object.values(api)) {
+    if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))
+  }
+  vi.mocked(api.subscribe).mockReturnValue(() => {})
+  vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: [] })
+  const without = render(<App />)
+  await screen.findByRole('button', { name: 'Terminal' })
+  expect(screen.queryByRole('button', { name: 'Claude' })).toBeNull()
+  without.unmount()
+
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"chats": []}')))
+  vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Claude' }))
+  expect(await screen.findByText('No chat is open.')).toBeTruthy()
+  vi.unstubAllGlobals()
+})
+
 it('a device that has to wait for the owner again is told so, with a button to reload', async () => {
   for (const fn of Object.values(api)) {
     if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))

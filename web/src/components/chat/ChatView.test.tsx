@@ -1,0 +1,119 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../../lib/chatApi'
+import type { ChatFrame, ChatItem, ChatState } from '../../lib/chatApi'
+import { ChatView } from './ChatView'
+
+vi.mock('../../lib/chatApi', async original => ({
+  ...(await original<typeof api>()), chatTicket: vi.fn(), openChatSocket: vi.fn(), earlier: vi.fn(),
+}))
+
+let socket: { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
+const gives = (frame: ChatFrame) => act(() => socket.onmessage?.({ data: JSON.stringify(frame) }))
+const state = (over: Partial<ChatState> = {}): ChatState => ({
+  id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, model: null,
+  models: [], commands: [], queue: [], background: [], reason: null, ...over,
+})
+const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
+const show = async (props: Partial<Parameters<typeof ChatView>[0]> = {}) => {
+  const view = render(<ChatView id="c_1" draft="" onDraft={() => {}} hidden={false} onLive={() => {}} {...props} />)
+  await act(async () => {})
+  return view
+}
+/** Each item is 100 high in a list of 200, as jsdom lays nothing out. */
+const layOut = (list: Element) => {
+  Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => 200 })
+  Object.defineProperty(list, 'scrollHeight', {
+    configurable: true, get: () => list.querySelectorAll('.chat-item').length * 100,
+  })
+}
+
+beforeEach(() => {
+  vi.mocked(api.chatTicket).mockReset().mockResolvedValue('t')
+  vi.mocked(api.earlier).mockReset()
+  vi.mocked(api.openChatSocket).mockReset().mockImplementation(() => {
+    socket = { close() {} }
+    return socket as unknown as WebSocket
+  })
+})
+
+describe('ChatView', () => {
+  it('follows new text only while scrolled to the end', async () => {
+    const { container } = await show()
+    const list = container.querySelector('.chat-list')!
+    layOut(list)
+    gives({ f: 'snapshot', state: state(), items: ['1', '2', '3', '4'].map(id => reply(id)), earlier: false })
+    expect(list.scrollTop).toBe(400)
+
+    list.scrollTop = 50
+    fireEvent.scroll(list)
+    gives({ f: 'item', item: reply('5') })
+    expect(list.scrollTop).toBe(50)
+
+    list.scrollTop = 300
+    fireEvent.scroll(list)
+    gives({ f: 'item', item: reply('6') })
+    expect(list.scrollTop).toBe(600)
+  })
+
+  it('loads earlier messages on top without moving what is being read', async () => {
+    const { container } = await show()
+    const list = container.querySelector('.chat-list')!
+    layOut(list)
+    gives({ f: 'snapshot', state: state(), items: ['3', '4', '5', '6'].map(id => reply(id)), earlier: true })
+    list.scrollTop = 30
+    fireEvent.scroll(list)
+    let page = (_page: { items: ChatItem[]; earlier: boolean }) => {}
+    vi.mocked(api.earlier).mockReturnValue(new Promise(resolve => { page = resolve }))
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Earlier messages' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(vi.mocked(api.earlier).mock.calls).toEqual([['c_1', '3']])
+    gives({ f: 'item', item: reply('7') })
+    await act(async () => { page({ items: [reply('1'), reply('2'), reply('3')], earlier: false }) })
+    expect([...container.querySelectorAll('.md')].map(el => el.textContent)).toEqual(['1', '2', '3', '4', '5', '6', '7'])
+    expect(list.scrollTop).toBe(230)
+    expect(screen.queryByRole('button', { name: 'Earlier messages' })).toBeNull()
+  })
+
+  it('says why earlier messages could not be loaded, and lets try again', async () => {
+    await show()
+    gives({ f: 'snapshot', state: state(), items: [reply('3')], earlier: true })
+    vi.mocked(api.earlier).mockRejectedValue(new Error('That message is not in this session.'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Earlier messages' })) })
+    expect(screen.getByRole('alert').textContent).toBe('That message is not in this session.')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Earlier messages' }).disabled).toBe(false)
+  })
+
+  it('says what Claude does, and when the connection is lost', async () => {
+    await show()
+    expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe('Connecting…')
+    gives({ f: 'snapshot', state: state({ status: 'working' }), items: [], earlier: false })
+    expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe('Claude is working…')
+    act(() => socket.onclose?.({ code: 1006 }))
+    expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe('Connection lost. Trying again…')
+  })
+
+  it('shows an ended chat with its reason, no field, and the words that never went out', async () => {
+    await show({ draft: 'half a thought' })
+    gives({
+      f: 'snapshot', items: [reply('1')], earlier: false,
+      state: state({ status: 'ended', reason: 'Claude ended with exit code 1.', queue: [{ id: 'm', text: 'waited' }] }),
+    })
+    expect(screen.getByRole('status', { name: 'Chat' }).textContent)
+      .toBe('This chat has ended. Claude ended with exit code 1.')
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Take back' })).toBeNull()
+    expect(screen.getByText('waited')).toBeTruthy()
+    expect(screen.getByText('half a thought')).toBeTruthy()
+  })
+
+  it('shows a chat that is gone as ended', async () => {
+    vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
+    const onLive = vi.fn()
+    await show({ onLive })
+    expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe('This chat has ended.')
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(onLive).toHaveBeenLastCalledWith('c_1', { state: null, connected: false, gone: true })
+  })
+})
