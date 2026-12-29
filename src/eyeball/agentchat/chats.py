@@ -18,10 +18,11 @@ from typing import Protocol
 from .. import gitctx
 from ..errors import Conflict, EyeballError, NotFound, ValidationError
 from .claude import Ask
-from .claude_items import FROM_EYEBALL
+from .claude_items import CLEARED, FROM_EYEBALL, SUMMED_UP, note
 from .model import (
     Agent,
     AgentInfo,
+    Compacted,
     Ended,
     Event,
     ItemEvent,
@@ -41,6 +42,7 @@ KEEP_ITEMS = 200
 
 _TITLE_LENGTH = 60
 _FRAMES_BEHIND = 256
+_CLEAR = ("/clear", "/reset", "/new")  # one command by its three names
 _CLOSED_MEANWHILE = "The chat was closed while it started."
 _DENY = {"answer": "deny", "reason": None, "answers": None}
 
@@ -76,8 +78,12 @@ class Chat:
         self.id = f"c_{secrets.token_hex(4)}"
         self.agent_name = agent_name
         self.session_id = session_id
+        self.compacted = False
         self.cwd = cwd
         self.token = secrets.token_urlsafe(32)
+        self._cleared: list[str] = []  # the sessions it had before /clear
+        self._session_named = False  # by the program itself
+        self._clearing = False  # the message sent last was /clear
         self._agent: Agent | None = None
         self._clock = clock
         self._holder = holder  # of a session: the chat that has it
@@ -129,6 +135,10 @@ class Chat:
             "background": [{"id": id, "text": text} for id, text in self._background.items()],
             "reason": self._reason,
         }
+
+    def sessions(self) -> list[str]:
+        """The one it has and those from before each /clear, the newest first."""
+        return [id for id in (self.session_id, *reversed(self._cleared)) if id]
 
     def token_matches(self, supplied: bytes) -> bool:
         # Bytes on both sides: compare_digest raises on text that is not ASCII.
@@ -219,7 +229,7 @@ class Chat:
             self._earlier = True
 
     def _note(self, text: str, offer: str | None = None) -> None:
-        self._put({"id": f"n_{secrets.token_hex(4)}", "t": "note", "text": text, "offer": offer})
+        self._put({**note(f"n_{secrets.token_hex(4)}", text).item, "offer": offer})
 
     # Messages
 
@@ -272,6 +282,7 @@ class Chat:
         self._waiting.remove(message)
         self._title = self._title or " ".join(message.text.split())[:_TITLE_LENGTH]
         self._turn_runs = True
+        self._clearing = message.text.split()[0] in _CLEAR
         shown = message.text.removeprefix(FROM_EYEBALL) if message.sender == "eyeball" else message.text
         self._put({"id": message.id, "t": "user", "text": shown, "from": message.sender})
         # In a task of its own: a browser that leaves must not cut a message in half.
@@ -427,8 +438,8 @@ class Chat:
     def _begin(self, info: AgentInfo) -> None:
         self._info, self._mode, self._model = info, info.mode, info.model
         self._keep_settings()
-        for note in info.notes:
-            self._note(note)
+        for text in info.notes:
+            self._note(text)
         self._listening = asyncio.create_task(self._listen())
         self._send_next()
         self._tell_state()
@@ -466,6 +477,9 @@ class Chat:
                 if event.question_id in self._open:
                     item = self._items[event.question_id]
                     self._put({**item, "question": {**item["question"], "mode_after": event.mode_after}})
+            case Compacted():
+                self.compacted = True
+                self._note(SUMMED_UP)
             case SessionEvent():
                 if self._take_session(event.session_id):
                     self._tell_state()
@@ -485,11 +499,16 @@ class Chat:
     def _take_session(self, session_id: str) -> bool:
         """Whether it is a new one. Never one that another chat has: that one may be writing to it. It is asked for
         again at the end of each turn."""
+        named, self._session_named = self._session_named, True
         if session_id == self.session_id:
             return False
         if self._holder(session_id):
             log.warning("A chat's program has the session of another chat.")
             return False
+        # A program that was only just started could also give the session it goes on with another id.
+        if self.session_id and (named or self._clearing):
+            self._cleared.append(self.session_id)
+            self._put(note(f"cleared_{session_id}", CLEARED).item)
         self.session_id = session_id
         self._keep_settings()
         return True

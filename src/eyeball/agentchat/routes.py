@@ -30,13 +30,15 @@ from ..errors import Conflict, EyeballError, NotFound, PermissionDenied, Termina
 from ..handoff import MAX_REQUEST_BYTES
 from .chats import Chat, Chats, Viewer
 from .claude import MODES, Ask, ClaudeAgent, chat_env
-from .sessions import check_id, claude_history, list_claude, where_open, whereabouts
+from .claude_items import note
+from .sessions import check_id, claude_history, earlier_history, list_claude, where_open, whereabouts
 from .trust import Trust, what_starts
 
 AGENT = "claude"
 MAX_BODY_BYTES = 64 * 1024
 # What `api` has an answer for. Anything else is answered here, or its text would go to the log.
 _ANSWERED = (NotFound, ValidationError, PermissionDenied, Conflict, BodyTooLarge, HTTPException)
+OUT_OF_REACH = "What came before this was summed up by Claude and cannot be shown here."
 _JUST_WRITTEN_SECONDS = 60
 _TRY_AGAIN = 1013  # to the browser: come back with a new ticket, or learn that the chat is gone
 
@@ -343,7 +345,13 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         chat = find(chat_id)
         if chat.session_id is None:
             raise NotFound("That message is not in this session.")
-        items, earlier = await asyncio.to_thread(claude_history, chat.session_id, str(chat.cwd), before)
+        try:
+            items, earlier = await asyncio.to_thread(earlier_history, chat.sessions(), str(chat.cwd), before)
+        except NotFound:
+            if not chat.compacted:
+                raise
+            # The SDK reads a session only from its last summary on.
+            items, earlier = [note(f"before_{before}", OUT_OF_REACH).item], False
         return {"items": items, "earlier": earlier}
 
     @router.post("/{chat_id}/messages")

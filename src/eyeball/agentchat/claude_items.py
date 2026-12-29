@@ -4,6 +4,8 @@ Claude Code sends, and stores, one message per content block, all with the API's
 "<message id>:<place of its block in the whole message>", so it is the same live and in history.
 """
 
+from collections.abc import Collection
+
 from claude_agent_sdk import (
     TERMINAL_TASK_STATUSES,
     AssistantMessage,
@@ -20,8 +22,10 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from .model import Event, ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
+from .model import Compacted, Event, ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 
+CLEARED = "Claude no longer knows what is above."
+SUMMED_UP = "Claude goes on from a summary of what was said before this."
 CUT = "[This is only the beginning.]"
 _RESULT_BYTES = 64 * 1024
 # These are shown as question cards, not as actions.
@@ -50,6 +54,7 @@ class Items:
         self._unfinished: dict[str, list[str]] = {}  # id of a reply that is being written -> its pieces
         self._actions: dict[str, dict] = {}
         self._tasks: dict[str, str] = {}
+        self._denied: set[str] = set()  # ids of actions
         self._session: str | None = None  # the one named last
 
     def feed(self, message) -> list[Event]:
@@ -57,6 +62,10 @@ class Items:
         if getattr(message, "parent_tool_use_id", None):  # a helper's own work
             return []
         return [*self._new_session(message), *self._shown(message)]
+
+    def deny(self, *action_ids: str) -> None:
+        """These were not allowed, which their results do not tell from a failure."""
+        self._denied.update(action_ids)
 
     def _new_session(self, message) -> list[Event]:
         """The init message, at the start of each turn, is the first to name it. After /clear it is another one."""
@@ -86,6 +95,8 @@ class Items:
                 return [TaskEvent(message.task_id, message.description, True)]
             case TaskNotificationMessage() | TaskUpdatedMessage() if message.status in TERMINAL_TASK_STATUSES:
                 return [TaskEvent(message.task_id, self._tasks.get(message.task_id, ""), False)]
+            case SystemMessage(subtype="compact_boundary") if not message.data.get("parent_tool_use_id"):
+                return [Compacted()]
             case ResultMessage():
                 return [*self.cut_off(), TurnEnd(message.session_id, False)]
         return []
@@ -93,7 +104,7 @@ class Items:
     def cut_off(self) -> list[Event]:
         """Closes what is still open: Claude may not finish it once it is stopped or gone."""
         events: list[Event] = [_reply(id, "".join(pieces), done=True) for id, pieces in self._unfinished.items()]
-        events += [ItemEvent({**action, "failed": True, "done": True}) for action in self._actions.values()]
+        events += [self._over(action, failed=True) for action in self._actions.values()]
         self._unfinished.clear()
         self._actions.clear()
         return events
@@ -151,12 +162,17 @@ class Items:
         action = self._actions.pop(tool_use_id, None)
         if action is None:
             return []
-        return [ItemEvent({**action, "result": _cut(_text(content)), "failed": bool(is_error), "done": True})]
+        return [self._over({**action, "result": _cut(_text(content))}, failed=bool(is_error))]
+
+    def _over(self, action: dict, *, failed: bool) -> ItemEvent:
+        denied = {"denied": True} if failed and action["id"] in self._denied else {}
+        return ItemEvent({**action, "failed": failed, "done": True, **denied})
 
 
-def history(messages: list[SessionMessage]) -> list[dict]:
-    """The items of a session read from its file, from its beginning on."""
+def history(messages: list[SessionMessage], denied: Collection[str] = ()) -> list[dict]:
+    """The items of a session read from its file, from its beginning on. `denied`: ids of actions."""
     converter = Items()
+    converter.deny(*denied)
     items: dict[str, dict] = {}  # by id, so a result replaces its action where it stands
     for message in messages:
         if message.parent_tool_use_id or not isinstance(message.message, dict):
@@ -169,6 +185,8 @@ def history(messages: list[SessionMessage]) -> list[dict]:
             raws = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
             events = [event for raw in raws if raw.get("type") == "tool_result"
                       for event in converter._result(raw["tool_use_id"], raw.get("content"), raw.get("is_error"))]
+            if any(_is_summary(raw.get("text", "")) for raw in raws):
+                events.append(note(message.uuid, SUMMED_UP))
             typed = [raw for raw in raws if raw.get("type") != "tool_result"
                      and not _by_a_program(raw.get("text", ""))]
             if typed:
@@ -182,9 +200,15 @@ def history(messages: list[SessionMessage]) -> list[dict]:
 
 
 def _by_a_program(text: str) -> bool:
-    if text.startswith(_SUMMARY_NOTE):
-        return _SUMMARY in text
-    return text.startswith((*_NOT_TYPED, _SUMMARY))
+    return text.startswith(_NOT_TYPED) or _is_summary(text)
+
+
+def _is_summary(text: str) -> bool:
+    return text.startswith(_SUMMARY) or text.startswith(_SUMMARY_NOTE) and _SUMMARY in text
+
+
+def note(id: str, text: str) -> ItemEvent:
+    return ItemEvent({"id": id, "t": "note", "text": text, "offer": None})
 
 
 def _block(raw: dict) -> TextBlock | ToolUseBlock | None:

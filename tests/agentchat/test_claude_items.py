@@ -18,8 +18,8 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from eyeball.agentchat.claude_items import CUT, Items, history
-from eyeball.agentchat.model import ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
+from eyeball.agentchat.claude_items import CUT, SUMMED_UP, Items, history
+from eyeball.agentchat.model import Compacted, ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 
 
 def assistant(*blocks, mid="m1", **kw):
@@ -309,7 +309,7 @@ def test_history_leaves_out_what_no_person_wrote():
     ]
 
 
-def test_history_leaves_out_summaries_and_interruptions():
+def test_history_shows_a_summary_only_as_a_note_and_leaves_out_interruptions():
     summary = "This session is being continued from a previous conversation that ran out of context."
     preamble = "<artifact-content-authored-by-others/>\nThe summarized conversation included ...\n"
     stopped = [{"type": "text", "text": "[Request interrupted by user]"}]
@@ -322,7 +322,36 @@ def test_history_leaves_out_summaries_and_interruptions():
         stored("user", for_a_tool, uuid="d"),
         stored("user", quoting, uuid="e"),
     ])
-    assert past == [{"id": "e", "t": "user", "text": quoting, "from": "owner"}]
+    assert past == [{"id": id, "t": "note", "text": SUMMED_UP, "offer": None} for id in "ab"] + [
+        {"id": "e", "t": "user", "text": quoting, "from": "owner"}]
+
+
+def test_compacting_is_told_when_it_happens():
+    assert feed(SystemMessage(subtype="compact_boundary", data={"uuid": "u1", "compact_metadata": {}})) == [
+        Compacted()]
+    assert feed(SystemMessage(subtype="compact_boundary", data={"parent_tool_use_id": "t1"})) == []  # a helper's
+
+
+def test_an_action_the_owner_denied_says_so_live_and_in_history():
+    def use(id):
+        return ToolUseBlock(id, "Bash", {})
+    items = Items()
+    items.feed(assistant(use("t1"), use("t2"), use("t3")))
+    items.deny("t1")
+    items.deny("t3")
+    [denied] = items.feed(result("t1", "The owner said no.", True))
+    [failed] = items.feed(result("t2", "exit 1", True))
+    assert denied.item["denied"] is True and denied.item["failed"] is True
+    assert "denied" not in failed.item
+    [cut] = items.cut_off()
+    assert cut.item["denied"] is True
+
+    stored_items = history([
+        stored("assistant", [{"type": "tool_use", "id": id, "name": "Bash", "input": {}} for id in ("t1", "t2")], mid="m1"),
+        stored("user", [{"type": "tool_result", "tool_use_id": id, "content": "no", "is_error": True}
+                        for id in ("t1", "t2")], uuid="u1"),
+    ], denied={"t1"})
+    assert [item.get("denied") for item in stored_items] == [True, None]
 
 
 def test_an_unknown_message_is_ignored():

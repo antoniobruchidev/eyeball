@@ -443,6 +443,13 @@ class ClaudeAgent:
     async def _may_use(self, tool: str, input: dict,
                        context: ToolPermissionContext) -> PermissionResultAllow | PermissionResultDeny:
         """The SDK's `can_use_tool`: Claude Code waits for the answer and runs nothing before a yes."""
+        result = await self._decide(tool, input, context)
+        if isinstance(result, PermissionResultDeny) and context.tool_use_id:
+            self._items.deny(context.tool_use_id)
+        return result
+
+    async def _decide(self, tool: str, input: dict,
+                      context: ToolPermissionContext) -> PermissionResultAllow | PermissionResultDeny:
         if self._nothing_allowed():
             return PermissionResultDeny(message=_NOT_ALLOWED)
         try:

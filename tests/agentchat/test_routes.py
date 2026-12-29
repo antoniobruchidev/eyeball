@@ -18,7 +18,8 @@ from eyeball import api, config, manager_app, store, terminal, termlock
 from eyeball.agentchat import routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
-from eyeball.agentchat.model import ItemEvent, ModeEvent, SessionEvent, TaskEvent
+from eyeball.agentchat.claude_items import CLEARED
+from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, SessionEvent, TaskEvent
 from eyeball.agentchat.trust import Trust
 from eyeball.devices import DeviceGate
 from eyeball.repobook import Repo
@@ -155,11 +156,11 @@ def unlock(client, device):
     return {**device, api.UNLOCK_HEADER: answer.json()["token"]}
 
 
-def write_session(home, cwd, id=SESSION, texts=("hello",)):
+def write_session(home, cwd, id=SESSION, texts=("hello",), first=0):
     folder = home / "projects" / "".join(c if c.isalnum() else "-" for c in str(cwd))
     folder.mkdir(parents=True, exist_ok=True)
     lines, parent = [], None
-    for number, text in enumerate(texts):
+    for number, text in enumerate(texts, first):
         role = "assistant" if number % 2 else "user"
         content = [{"type": "text", "text": text}] if number % 2 else text
         entry = {"type": role, "uuid": f"00000000-0000-4000-8000-{number:012}", "parentUuid": parent, "sessionId": id,
@@ -601,6 +602,33 @@ def test_earlier_items_come_from_the_sessions_file(here, repo, home, trusted):
     for before in ("?before=../x", "?before=", ""):
         assert here.get(f"/api/chats/{chat}/earlier{before}").status_code == 404
     assert here.get(f"/api/chats/{new_chat(here)}/earlier?before=m3:0").status_code == 404
+
+
+def test_earlier_items_go_on_into_the_session_before_clear(here, repo, home, agents, trusted):
+    write_session(home, repo, texts=["q0", "a1", "q2", "a3"])
+    write_session(home, repo, OTHER, texts=["q4", "b5", "q6", "b7"], first=4)
+    chat = new_chat(here, session_id=SESSION)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "/clear"})
+    on_loop(here, agents.made[0].tell, SessionEvent(OTHER))
+
+    def before(id):
+        answer = here.get(f"/api/chats/{chat}/earlier?before={id}").json()
+        return [item["text"] for item in answer["items"]], answer["earlier"]
+
+    assert before("m3:0") == (["q0", "a1", "q2"], False)  # of the session before
+    assert before("m7:0") == (["q0", "a1", "q2", "a3", CLEARED, "q4", "b5", "q6"], False)
+    assert here.get(f"/api/chats/{chat}/earlier?before=m9:0").status_code == 404
+
+
+def test_what_was_said_before_compacting_is_said_to_be_out_of_reach(here, repo, home, agents, trusted):
+    """Claude's own file gives only what came after."""
+    write_session(home, repo, texts=["q0", "a1"])
+    chat = new_chat(here, session_id=SESSION)
+    on_loop(here, agents.made[0].tell, Compacted())
+    answer = here.get(f"/api/chats/{chat}/earlier?before=m9:0")
+    assert answer.status_code == 200 and answer.json()["earlier"] is False
+    [note] = answer.json()["items"]
+    assert (note["t"], note["text"]) == ("note", routes.OUT_OF_REACH)
 
 
 def test_closing_a_chat_ends_its_program(here, agents, trusted):

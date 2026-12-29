@@ -117,6 +117,23 @@ def test_a_before_that_is_not_there_is_refused(tmp_path, claude_home):
         claude_history(SESSION, str(tmp_path), before="m9:0")
 
 
+def test_history_knows_which_action_was_denied(tmp_path, claude_home):
+    def use(id):
+        return {"type": "tool_use", "id": id, "name": "Bash", "input": {}}
+
+    def came_back(id):
+        return "user", {"content": [{"type": "tool_result", "tool_use_id": id, "content": "no", "is_error": True}]}
+    store(claude_home, tmp_path, [("assistant", {"id": "m1", "content": [use("t1"), use("t2")]}),
+                                  came_back("t1"), came_back("t2")], SESSION)
+    [path] = claude_home.glob("projects/*/*.jsonl")
+    lines = path.read_text().splitlines()
+    lines[1] = json.dumps({**json.loads(lines[1]), "toolDenialKind": "permission-rule"}, separators=(",", ":"))
+    path.write_text("\n".join([*lines, '{"toolDenialKind": broken']) + "\n")
+
+    items, _ = claude_history(SESSION, str(tmp_path))
+    assert [item.get("denied") for item in items] == [True, None]
+
+
 @pytest.mark.parametrize("bad", ["../x", "", SESSION + "/..", SESSION.replace("-", ""), "{" + SESSION + "}",
                                  SESSION + "\n"])
 def test_a_session_id_is_a_uuid(bad):

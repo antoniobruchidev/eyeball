@@ -10,8 +10,8 @@ import pytest
 from claude_agent_sdk import SessionMessage
 
 from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, WAITING_SECONDS, Chats
-from eyeball.agentchat.claude_items import history
-from eyeball.agentchat.model import ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
+from eyeball.agentchat.claude_items import CLEARED, SUMMED_UP, history
+from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
 
 from .fake_agent import FakeAgents, settle
@@ -1322,3 +1322,46 @@ def test_what_could_not_be_set_again_is_said_in_the_chat():
         assert [(item["t"], item["text"]) for item in items(chat)] == [("note", "The mode is another.")]
         await chats.close_all()
     asyncio.run(run())
+
+
+# What Claude no longer knows
+
+def note_texts(chat):
+    return [item["text"] for item in items(chat) if item["t"] == "note"]
+
+
+def test_after_clear_the_chat_says_what_claude_no_longer_knows():
+    async def test(chat, agent, chats):
+        await chat.send("hi")
+        await agent.tell(SessionEvent("s1"), reply(), DONE)
+        assert note_texts(chat) == []
+        await chat.send("/clear")
+        await agent.tell(SessionEvent("s2"), TurnEnd("s2", False))
+        assert note_texts(chat) == [CLEARED] and items(chat)[-1]["t"] == "note"
+        assert chat.sessions() == ["s2", "s1"]
+    with_chat(test)
+
+
+def test_clear_as_the_first_message_of_a_resumed_chat_is_told_too():
+    async def test(chat, agent, chats):
+        await chat.send("/clear")
+        await agent.tell(SessionEvent("s2"))
+        assert note_texts(chat) == [CLEARED]
+    with_chat(test, resume="s1", items=[reply().item])
+
+
+def test_a_resumed_session_that_only_got_another_id_is_not_said_to_be_forgotten():
+    async def test(chat, agent, chats):
+        await chat.send("hi")
+        await agent.tell(SessionEvent("s2"))
+        assert note_texts(chat) == [] and chat.sessions() == ["s2"]
+    with_chat(test, resume="s1", items=[reply().item])
+
+
+def test_compacting_is_said_in_the_chat():
+    async def test(chat, agent, chats):
+        assert not chat.compacted
+        await agent.tell(Compacted())
+        assert note_texts(chat) == [SUMMED_UP] and chat.compacted
+        assert chat.state()["status"] == "idle"
+    with_chat(test)

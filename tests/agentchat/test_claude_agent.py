@@ -21,7 +21,9 @@ from claude_agent_sdk import (
     ResultError,
     StreamEvent,
     TextBlock,
+    ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
 )
 from claude_agent_sdk.types import PermissionRuleValue
 
@@ -465,6 +467,19 @@ def test_deny_carries_the_reason():
     for reason, message in ((None, "The owner said no."), ("  ", "The owner said no."), ("Use make", "Use make")):
         outcome, _ = answered(Owner({"answer": "deny", "reason": reason, "answers": None}), "Bash", BASH)
         assert outcome == PermissionResultDeny(message=message)
+
+
+@pytest.mark.parametrize("answer, denied", [({"answer": "deny", "reason": None, "answers": None}, True),
+                                            (RuntimeError(), True), (allow(), None)])
+def test_what_was_not_allowed_is_shown_as_denied(answer, denied):
+    async def run():
+        client = FakeClient()
+        async with running(client, Owner(answer)) as agent:
+            client.play(AssistantMessage([ToolUseBlock("t1", "Bash", BASH)], "claude", message_id="m1"))
+            await client.ask("Bash", BASH, tool_use_id="t1")
+            client.play(UserMessage([ToolResultBlock("t1", "x", True)]))
+            return (await next_events(agent, 2))[-1].item
+    assert asyncio.run(run()).get("denied") is denied
 
 
 def test_always_sets_only_the_rules_that_were_shown():

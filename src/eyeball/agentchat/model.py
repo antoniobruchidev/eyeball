@@ -5,7 +5,7 @@ Items, questions and answers are plain dicts because they go to the browser as J
     item: {"id": str, "t": "user", "text": str, "from": "owner" | "eyeball"}
           {"id": str, "t": "reply", "text": str, "done": bool}
           {"id": str, "t": "action", "tool": str, "input": dict, "result": str | None,
-           "failed": bool, "done": bool}
+           "failed": bool, "done": bool}  # and "denied": True for one that was not allowed
           {"id": str, "t": "question", "question": Question}
           {"id": str, "t": "note", "text": str, "offer": "sign_in" | "resume" | "terminal" | None}
     Question: {"id": str, "kind": "permission" | "choice" | "plan", "tool": str, "title": str,
@@ -46,6 +46,11 @@ class SessionEvent:
 
 
 @dataclass
+class Compacted:
+    """The agent goes on from a summary of what was said so far."""
+
+
+@dataclass
 class TurnStart:
     """The agent has begun to work, perhaps by itself. May come several times in one turn."""
 
@@ -73,7 +78,8 @@ class Ended:
     reason: str | None  # None: closed on purpose
 
 
-Event = ItemEvent | PieceEvent | TaskEvent | SessionEvent | TurnStart | TurnEnd | ModeEvent | PlanModeEvent | Ended
+Event = (ItemEvent | PieceEvent | TaskEvent | SessionEvent | Compacted | TurnStart | TurnEnd | ModeEvent
+         | PlanModeEvent | Ended)
 
 
 @dataclass

@@ -14,7 +14,7 @@ from claude_agent_sdk import get_session_messages, list_sessions
 from .. import files, supervisor, terminal
 from ..errors import NotFound, ValidationError
 from .chats import KEEP_ITEMS
-from .claude_items import history
+from .claude_items import CLEARED, history, note
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # The entry point of a Claude started by the SDK, as the chats of every Eyeball server are.
@@ -43,7 +43,7 @@ def claude_history(session_id: str, cwd: str, before: str | None = None) -> tupl
 
     A page begins with a reply or an action, as a running chat's items do: only their ids are the same there.
     """
-    items = history(get_session_messages(session_id, cwd))
+    items = history(get_session_messages(session_id, cwd), _denied(session_id))
     if before is not None:
         end = next((place for place, item in enumerate(items)
                     if item["id"] == before and item["t"] in ("reply", "action")), None)
@@ -55,6 +55,39 @@ def claude_history(session_id: str, cwd: str, before: str | None = None) -> tupl
     if too_many > 0:
         start = next((place for place in range(too_many, len(items)) if items[place]["t"] in ("reply", "action")), 0)
     return items[start:], start > 0
+
+
+def _denied(session_id: str) -> set[str]:
+    """The ids of the session's actions that were not allowed. The SDK leaves out the mark that Claude Code's file has."""
+    denied = set()
+    for path in _claude_home().glob(f"projects/*/{session_id}.jsonl"):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                for line in lines:
+                    if '"toolDenialKind"' not in line:
+                        continue
+                    try:
+                        denied |= {block["tool_use_id"] for block in json.loads(line)["message"]["content"]
+                                   if block.get("type") == "tool_result"}
+                    except (ValueError, TypeError, KeyError, AttributeError):  # only what a chat says of it depends on this
+                        continue
+        except OSError:
+            continue
+    return denied
+
+
+def earlier_history(session_ids: list[str], cwd: str, before: str) -> tuple[list[dict], bool]:
+    """As `claude_history`, for a chat that went from session to session by /clear. `session_ids`: the newest first."""
+    for place, session_id in enumerate(session_ids):
+        try:
+            items, earlier = claude_history(session_id, cwd, before)
+        except NotFound:
+            continue
+        if not earlier and place + 1 < len(session_ids):
+            above, earlier = claude_history(session_ids[place + 1], cwd)
+            items = [*above, note(f"cleared_{session_id}", CLEARED).item, *items]
+        return items, earlier
+    raise NotFound("That message is not in this session.")
 
 
 def check_id(session_id: str) -> str:
@@ -94,6 +127,10 @@ def whereabouts(terminals: terminal.Registry) -> Callable[[str], dict | None]:
     return find
 
 
+def _claude_home() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
 def _is_a_chat_here(pid: int, record: dict) -> bool:
     """Whether it is the program of one of this server's own chats, which know their sessions themselves. One of another
     server's, or one that a crashed server left behind, is not: its parent is another process."""
@@ -102,9 +139,8 @@ def _is_a_chat_here(pid: int, record: dict) -> bool:
 
 def _records() -> dict[int, dict]:
     """Claude's readable records of the sessions that run now, by pid."""
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     records = {}
-    for path in home.glob("sessions/*.json"):
+    for path in _claude_home().glob("sessions/*.json"):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
             pid, _ = int(record["pid"]), str(record["sessionId"])
