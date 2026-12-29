@@ -82,3 +82,71 @@ describe('Markdown', () => {
     expect(screen.getAllByRole('button')).toHaveLength(2)
   })
 })
+
+describe('what a reply hides', () => {
+  const show = (text: string, copy = true) => render(<Markdown text={text} document copy={copy} />).container
+  const notes = (container: Element) => [...container.querySelectorAll('.md-hidden')].map(each => each.textContent)
+
+  it('is said under the block of code that has it, and Copy gives the exact text', async () => {
+    const container = show('Run:\n\n```sh\nrm a\u202e\u200b\u200b\n```\n\n```\nls\n```')
+    expect(notes(container)).toEqual(['This code has characters that you cannot see: \\u202e, \\u200b. Copy takes them along.'])
+    expect(container.querySelector('.md-code')!.contains(container.querySelector('.md-hidden'))).toBe(true)
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Copy code' })[0]) })
+    expect(copyOnClick).toHaveBeenLastCalledWith('rm a\u202e\u200b\u200b')
+  })
+
+  it('is said under the reply when its text has it, also in what is not drawn', () => {
+    const said = ['This text has characters that you cannot see: \\u200b. Copy takes them along.']
+    expect(notes(show('pay\u200bpal'))).toEqual(said)
+    expect(notes(show('- a\n  > `x\u200b`'))).toEqual(said)
+    expect(notes(show('[a](https://example.com "\u200b")'))).toEqual(said)
+    expect(notes(show('pay\u200bpal\n\n- list\n\n      in\u200bcode'))).toHaveLength(2)
+  })
+
+  it('is no more than a list of the first few', () => {
+    const all = Array.from({ length: 30 }, (_, i) => String.fromCodePoint(0xe0041 + i)).join('')
+    expect(notes(show(`a${all}`))[0]).toMatch(/^This text has characters that you cannot see: (\\U000e00\w\w, ){7}\\U000e00\w\w and 22 others\./)
+  })
+
+  it('is said only for replies', () => {
+    expect(notes(show('pay\u200bpal\n\n```\na\u202e\n```', false))).toEqual([])
+    expect(notes(show('All plain.\n\n```\nls\r\n```'))).toEqual([])
+  })
+})
+
+describe('a link in a reply', () => {
+  const show = (text: string) => render(<Markdown text={text} document copy />).container.querySelector('p')!
+
+  it('shows its address after other words, and once if it is written out', () => {
+    expect(show('See [the docs](https://example.com/a).').textContent).toBe('See the docs (https://example.com/a).')
+    expect(show('[**bold** `code`](https://example.com)').textContent).toBe('bold code (https://example.com)')
+    for (const same of ['<https://example.com/a>', '[https://example.com](https://example.com/)', '[example.com/a](https://example.com/a)',
+      '[https://example.com/città](https://example.com/citt%C3%A0)']) {
+      expect(show(same).textContent).not.toContain('(')
+    }
+  })
+
+  it('is named by its address when its text looks like another one', () => {
+    const p = show('Go to [https://bank.example](https://evil.example/x).')
+    expect(p.querySelector('a')!.textContent).toBe('https://evil.example/x')
+    expect(p.textContent).toBe('Go to https://evil.example/x (written as “https://bank.example”).')
+    for (const text of ['www.bank.example', 'bank.example', 'log in at bank.example/login', '`https://bank.example`',
+      'http\u200bs://bank.example', 'https://bаnk.example', 'https://evil.example/x?to=1', 'bank\u2024example', 'https:⁄⁄bank']) {
+      expect(show(`[${text}](https://evil.example/x)`).querySelector('a')!.textContent).toBe('https://evil.example/x')
+    }
+  })
+
+  it('shows letters of other scripts in a host as they are looked up', () => {
+    const p = show('<https://bаnk.example>')  // the second letter is Cyrillic
+    expect(p.querySelector('a')!.textContent).toContain('https://xn--')
+  })
+
+  it('writes out what hides in its text', () => {
+    expect(show('[bank.example\u202e](https://evil.example)').textContent).toContain('“bank.example\\u202e”')
+  })
+
+  it('stays as it is outside a reply', () => {
+    const { container } = render(<Markdown text="[docs](https://example.com)" document />)
+    expect(container.textContent).toBe('docs')
+  })
+})

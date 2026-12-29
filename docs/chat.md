@@ -127,6 +127,12 @@ restart of Eyeball cut off has its **Copy** only after you resume the chat. It a
 plain `http` page from another computer; only there, Windows line ends become
 plain ones.
 
+If a reply or a block of code has characters that you can't see, such as one that
+turns the writing direction, a line under it names them. Copy takes them along.
+
+A link shows its address beside its words. If the words themselves look like an
+address and it goes to another one, you see the real one first.
+
 ### Commands that start with a slash
 
 Type `/` to see Claude's commands, such as `/compact` or `/clear`. After `/clear`

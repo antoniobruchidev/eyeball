@@ -184,6 +184,8 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
   color: var(--muted); }
 .md hr { border: none; border-top: 1px solid var(--line); margin: .8em 0; }
 .md a { color: var(--accent); }
+.md-href { overflow-wrap: anywhere; }
+.md .md-hidden { margin: 4px 0 .55em; color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
 .verdict-prior { color: var(--fail); font-size: 13px; margin: 0 0 10px; }
 .verdict-prior { white-space: pre-wrap; }
 .verdict-prior--passed { color: var(--pass); }
