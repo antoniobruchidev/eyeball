@@ -1,9 +1,10 @@
 # Interactive commands
 
 Some commands can't run inside Claude's own shell: `sudo`, a password
-prompt, `ssh` asking for a passphrase, a login that opens a browser. With
-the [terminal](terminal.md) on, Claude can hand such a command to you
-instead of printing it for you to copy. Back to the [README](../README.md).
+prompt, `ssh` asking for a passphrase, a login that opens a browser. Others
+are yours to run: one Claude is not allowed to, or one you want to run
+yourself. With the [terminal](terminal.md) on, Claude opens such a command
+for you instead of printing it for you to copy. Back to the [README](../README.md).
 
 ## Contents
 

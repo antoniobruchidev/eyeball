@@ -9,6 +9,12 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Changed
+
+- Claude opens a terminal tab for every command it wants you to run, not only for
+  passwords and logins, instead of giving you text to copy. Run `eyeball init`
+  again in each repo you set up before.
+
 ### Fixed
 
 - Copying from the dashboard terminal works on a Mac: hold Option and drag to

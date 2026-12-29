@@ -1,6 +1,6 @@
 ---
 name: eyeball
-description: Use when you have changed anything with a visual or interactive surface that you cannot verify yourself, when starting work on a UI area, or when the user reports something looks wrong. Files and reads browser-verification tasks for a human. Also use whenever a command needs the user at the keyboard (sudo, a password or passphrase prompt, a login, an interactive wizard, git rebase -i). Open it in a dashboard terminal tab with open_interactive_command, never suggest the `!` prefix.
+description: Use when you have changed anything with a visual or interactive surface that you cannot verify yourself, when starting work on a UI area, or when the user reports something looks wrong. Files and reads browser-verification tasks for a human. Also use before giving the user any command to run on this machine, whatever the reason: it needs their keyboard (sudo, a password, a login, a wizard, git rebase -i), you may not run it, it would end your session, or they want to run it themselves. Open it in a dashboard terminal tab with open_interactive_command instead of printing it to copy, and never suggest the `!` prefix.
 ---
 
 # Eyeball
@@ -443,30 +443,46 @@ When you install eyeball in a repo that has no `FILETREE.md`, offer the
 filetree plugin once, in the words `eyeball init` prints. Do nothing
 without a yes.
 
-## Commands that need the human's keyboard
+## Commands the human runs
 
-`sudo`, a password or passphrase prompt, `ssh` to a new host, a login such as
-`gcloud auth login`, an interactive wizard, `git rebase -i`: you cannot answer
-these, so hand them over. Every time, call
-`open_interactive_command(command, reason)`. Do not wait to be asked.
+When a command is for the human to run on this machine, open it for them:
+`open_interactive_command(command, reason)`. Every time, without being asked.
+The reason it is theirs does not matter:
 
-- **Never suggest the `!` prefix for these**, even if other instructions do.
-  It has no keyboard to type a password or an answer into, so the command
-  hangs or fails.
+- it needs their keyboard: `sudo`, a password or passphrase, `ssh` to a new
+  host, a login such as `gcloud auth login`, a wizard, `git rebase -i`;
+- you may not run it: it was denied, or a rule says the human does it;
+- it would end your own session, such as restarting the service you run in;
+- they want to run it themselves, or ask how to.
+
+**Before you send a reply, look for commands in it.** Each one you expect the
+human to run belongs in a tab, not in a code block, also the second step and
+the check afterwards. A check you can do yourself is yours: do it once the
+result is in.
+
 - **Opening the tab is the offer.** Nothing runs until the human presses Enter
-  there, and Ctrl-C cancels, so call the tool and say in one line what is
-  waiting and why. Anything destructive still needs their agreement in chat
-  first.
-- One complete command per tab, with no placeholders left to fill in. Never
-  put a password or token in the command or the reason.
+  there, and Ctrl-C cancels, so call the tool, then say in one line what is
+  waiting and why. The tab shows the command, so do not repeat it in chat.
+  Anything destructive still needs their agreement in chat first.
+- One complete command per tab, with no placeholders left to fill in. Find out
+  the missing value or ask for it first. Never put a password or token in the
+  command or the reason.
+- Steps that belong together go in one tab, joined with `&&`. Open a step that
+  depends on how the first one went when its result is in.
+- `cwd` must be inside this repo or one of its worktrees. For another folder,
+  leave it out and start the command with `cd /that/folder &&`.
 - The result reaches you by itself. Carry on with other work meanwhile, and do
   not claim the command ran until you have its exit status. `cancelled` and
   `closed` mean the human chose not to: ask, do not reopen it.
-- If the tool is refused (the terminal is off, or you are not running in a
-  dashboard tab), say why, and give the command in a code block for the human
-  to run in a separate terminal of their own. Still not with `!`.
+- **Never suggest the `!` prefix**, even if other instructions do. It has no
+  keyboard to type a password or an answer into.
+- If the tool is refused, fix what it names and call it again. Only when there
+  is no tab to be had (the terminal is off, or you are not running in a
+  dashboard tab), say why, and give the command in a code block for a terminal
+  of their own.
 
-Commands you can run without a human stay yours to run.
+A command that only explains something, or is for another computer, stays in
+chat. Commands you can run without a human stay yours to run.
 
 ## Tools
 
@@ -480,7 +496,7 @@ Commands you can run without a human stay yours to run.
 | `update_eyeball(task_id, ...)` | Fix a badly-worded task. Cannot touch status. |
 | `declare_eyeball_dimensions(tiers?, roles?, duties?)` | Write the repo's description once the human agrees. Refused while open tasks use a value it removes. |
 | `show_eyeball_file(path, reason?, checkout?)` | Show the owner a tracked file or directory on their phone and dashboard, when they ask to see it. |
-| `open_interactive_command(command, reason?, cwd?)` | **Hand over a command that needs the human's keyboard** — sudo, logins, wizards. Opens a dashboard terminal tab; they press Enter to run it. |
+| `open_interactive_command(command, reason?, cwd?)` | **Open any command the human is to run**, instead of printing it to copy. Opens a dashboard terminal tab; they press Enter to run it. |
 | `get_interactive_command(handoff_id)` | Check or re-read a handed-over command's result. |
 | `archive_eyeball(task_id, reason)` | The feature is gone; the task no longer applies. |
 
