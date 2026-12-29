@@ -1,8 +1,9 @@
-"""What a browser can do with the chats: `/api/chats`.
+"""What a browser can do with the chats, `/api/chats`, and what a chat's own Claude can: open commands for the owner.
 
 Whoever gets past the guards here runs commands on this computer, so they are those of the terminal's routes in
-`api.create_app`, in the same order: the dashboard's header, the owner, the unlock. No request body, title or chat
-text goes to a log from here, nor the text of an error, which could hold some.
+`api.create_app`, in the same order: the dashboard's header, the owner, the unlock. For Claude, which is no browser:
+this computer only, and the chat's token. No request body, title or chat text goes to a log from here, nor the text of
+an error, which could hold some.
 """
 
 import asyncio
@@ -11,7 +12,7 @@ import json
 import logging
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated
 from weakref import WeakValueDictionary
@@ -26,6 +27,7 @@ from .. import remoteauth, terminal, termlock, voice
 from ..access import TERMINAL_LOCKED_CODE, _is_unlocked, _origin_ok, _owner_only, _unlock_key
 from ..bodies import BodyTooLarge, read_capped
 from ..errors import Conflict, EyeballError, NotFound, PermissionDenied, TerminalLocked, ValidationError
+from ..handoff import MAX_REQUEST_BYTES
 from .chats import Chat, Chats, Viewer
 from .claude import MODES, Ask, ClaudeAgent, chat_env
 from .sessions import check_id, claude_history, list_claude, where_open, whereabouts
@@ -46,12 +48,13 @@ def claude_cli() -> str | None:
     return shutil.which("claude")
 
 
-def agent_maker(base_url: str) -> Callable[[Chat, Ask], ClaudeAgent]:
-    """What `Chats` starts a chat's program with. `base_url`: this server's address on this computer."""
+def agent_maker(base_url: str, results_for: Callable[[str], str | None]) -> Callable[[Chat, Ask], ClaudeAgent]:
+    """What `Chats` starts a chat's program with. `base_url`: this server's address on this computer. `results_for`:
+    how the commands ended that the chat with that id handed over, for Claude to read while it works."""
     def make(chat: Chat, ask: Ask) -> ClaudeAgent:
         env = chat_env(chat.id, chat.token, f"{base_url}/api/chats/{chat.id}")
         return ClaudeAgent(cli=_need_cli(), cwd=chat.cwd, resume=chat.session_id, env=env, ask=ask,
-                           extra_context=lambda: None)
+                           extra_context=lambda: results_for(chat.id))
     return make
 
 
@@ -126,7 +129,8 @@ def _needs(what: str, detail: str, **more) -> _Answer:
 
 def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.Registry, tickets: terminal.TicketBook,
                lock: termlock.TerminalLock, eyeball_dir: Path, voice_client, from_dashboard: Callable,
-               unlock_required: Callable) -> None:
+               unlock_required: Callable, open_handoff: Callable[[str, bytes], Awaitable[dict]],
+               read_handoff: Callable[[str, str], dict]) -> None:
     repo_root = Path(eyeball_dir).resolve().parent
     # Held while a session is opened in a chat or moved to a terminal: only one program may write to it.
     session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -415,6 +419,31 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
             return unavailable(str(error))
         return {"text": voice.clean_transcript(text)}
 
+    # What its Claude asks for
+
+    # Without the guards for browsers: each route here has to call `from_its_claude` first.
+    claude_router = APIRouter(prefix="/api/chats", route_class=_Route, default_response_class=_Answer)
+
+    async def from_its_claude(chat_id: str, request: Request, limit: int) -> bytes:
+        """The body, once it is known that the chat's own program sent it: the lock of the terminal's hook routes."""
+        if remoteauth.is_remote(request.scope):
+            raise PermissionDenied("Claude asks from this computer only")
+        chat = find(chat_id)
+        if chat.state()["status"] == "ended":
+            raise NotFound("This chat has ended.")
+        if not chat.token_matches(request.headers.get("x-eyeball-chat-token", "").encode("latin-1", "replace")):
+            raise PermissionDenied("wrong chat token")
+        return await read_capped(request, limit, "request")
+
+    @claude_router.post("/{chat_id}/handoffs", status_code=201)
+    async def open_command(chat_id: str, request: Request):
+        return await open_handoff(chat_id, await from_its_claude(chat_id, request, MAX_REQUEST_BYTES))
+
+    @claude_router.get("/{chat_id}/handoffs/{handoff_id}")
+    async def read_command(chat_id: str, handoff_id: str, request: Request):
+        await from_its_claude(chat_id, request, 0)
+        return read_handoff(chat_id, handoff_id)
+
     # Looking on
 
     @router.post("/{chat_id}/ticket")
@@ -464,7 +493,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
 
     # Not `include_router`, which hides the routes in one entry: the list of all routes, and the test that every one
     # is open or closed to testers on purpose, have to see them.
-    app.router.routes.extend(router.routes)
+    app.router.routes.extend([*router.routes, *claude_router.routes])
 
 
 def _watch(lock: termlock.TerminalLock, holder: str | None, locked: asyncio.Event) -> Callable[[], None]:

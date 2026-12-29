@@ -1,13 +1,14 @@
 """Interactive command handoffs: a command Claude cannot run itself is put
 in a dashboard terminal tab for the owner to run with Enter.
 
-The Claude session that asked (the requester) gets the outcome back once,
-by whichever path gets there first: hook context at its next tool step
-while it is busy, or a short wake-up message pasted into its own tab while
-it is idle. The wake-up is the dangerous half — it types into Claude's
-prompt with the owner's authority — so it never carries command output,
-and it holds back whenever it could land badly. Results live in memory
-only; see the design spec for why."""
+The Claude session that asked (the requester: a terminal tab or a chat)
+gets the outcome back once, by whichever path gets there first: hook
+context at its next tool step while it is busy, or a short wake-up message
+while it is idle, sent to the chat or pasted into its own tab. The
+wake-up is the dangerous half — it types into Claude's prompt with the
+owner's authority — so it never carries command output, and it holds
+back whenever it could land badly. Results live in memory only; see the
+design spec for why."""
 from __future__ import annotations
 
 import asyncio
@@ -20,13 +21,17 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from secrets import token_hex
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from . import files, questions, terminal, voice
 from .errors import ValidationError
 
+if TYPE_CHECKING:  # it loads the SDK, which `eyeball handoff-run` can do without
+    from .agentchat.chats import Chat, Chats
+
 log = logging.getLogger(__name__)
 
+MAX_REQUEST_BYTES = 16 * 1024
 MAX_COMMAND_CHARS = 4096
 MAX_REASON_CHARS = 200
 # Roughly one screen, which is what the owner saw when it ended.
@@ -36,6 +41,9 @@ TAIL_MAX_BYTES = 4096
 # mid-draft there; a wake-up would be submitted along with their words.
 WAKE_QUIET_SECONDS = 30.0
 WAKE_TICK_SECONDS = 1.0
+# A message that did not reach a chat shows there, so it is not tried again
+# at every tick.
+CHAT_RETRY_SECONDS = 30.0
 
 # Events from the requester's Claude Code hooks that mean "a turn is under
 # way": a result can go out as context on the spot, and nobody may paste.
@@ -210,8 +218,9 @@ class Handoffs:
     requester how its handoffs ended."""
 
     def __init__(self, registry: terminal.Registry, eyeball_dir: Path, book: questions.Book,
-                 clock=time.monotonic):
+                 clock=time.monotonic, chats: Chats | None = None):
         self.registry = registry
+        self.chats = chats
         self.questions = book  # says when nothing may be typed
         self.dir = Path(eyeball_dir) / "handoffs"
         # The same clock as the registry's sessions, since the quiet window
@@ -223,6 +232,11 @@ class Handoffs:
         # The outcome watchers, held so none is garbage-collected mid-await
         # (the event loop keeps only weak references to tasks).
         self._watchers: set[asyncio.Task] = set()
+        # Messages to chats, held for the same reason, and the ids of the
+        # handoffs they tell of: neither delivered nor to be told again yet.
+        self._messages: set[asyncio.Task] = set()
+        self._on_the_way: set[str] = set()
+        self._retry_at: dict[str, float] = {}  # by chat, after a failure
 
     def _validate(self, command: str, reason: str | None, cwd: str) -> Path:
         if not command.strip():
@@ -335,10 +349,10 @@ class Handoffs:
         return self._by_session.get(session_id)
 
     def _pending(self) -> dict[str, list[Handoff]]:
-        """Finished, undelivered handoffs, by requester."""
+        """Finished handoffs, neither delivered nor on the way, by requester."""
         pending: dict[str, list[Handoff]] = {}
         for h in self._handoffs.values():
-            if h.outcome is not None and not h.delivered:
+            if h.outcome is not None and not h.delivered and h.id not in self._on_the_way:
                 pending.setdefault(h.requester, []).append(h)
         return pending
 
@@ -349,20 +363,34 @@ class Handoffs:
             return None
         state = self._requesters.setdefault(requester, _Requester())
         state.idle = name == "Stop"
+        return None if state.idle else self._as_context(requester)
+
+    def for_busy(self, requester: str) -> str | None:
+        """The same for a chat, called at each step of its turn."""
+        chat = self._chat(requester)
+        return self._as_context(requester) if chat and chat.takes_context() else None
+
+    def _chat(self, requester: str) -> Chat | None:
+        return self.chats.get(requester) if self.chats is not None else None
+
+    def _as_context(self, requester: str) -> str | None:
         pending = self._pending().get(requester)
-        if state.idle or not pending:
+        if not pending:
             return None
         for h in pending:
             h.delivered = True
         return context_text(pending)
 
     def tick(self) -> None:
-        """Wake each idle requester that has results waiting, with one paste."""
+        """Wake each idle requester that has results waiting, with one message."""
         now = self._clock()
         for requester, pending in self._pending().items():
             # One requester's failure must not hold back everyone else's.
             try:
-                self._wake(requester, pending, now)
+                if chat := self._chat(requester):
+                    self._wake_chat(chat, pending, now)
+                else:
+                    self._wake(requester, pending, now)
             except Exception:
                 log.exception("handoff wake-up for session %s failed", requester)
 
@@ -392,6 +420,33 @@ class Handoffs:
         state.idle = False
         for h in pending:
             h.delivered = True
+
+    def _wake_chat(self, chat: Chat, pending: list[Handoff], now: float) -> None:
+        if now < self._retry_at.get(chat.id, now) or not chat.takes_message_now():
+            return
+        self._on_the_way.update(h.id for h in pending)
+        task = asyncio.create_task(self._send_to_chat(chat, pending))
+        self._messages.add(task)
+        task.add_done_callback(self._messages.discard)
+
+    async def _send_to_chat(self, chat: Chat, pending: list[Handoff]) -> None:
+        """Delivered only once the message has reached Claude."""
+        try:
+            # Since the tick, Claude may have read one, or the owner written:
+            # behind their message this one could be held or taken back.
+            unread = [h for h in pending if not h.delivered]
+            if not unread or not chat.takes_message_now():
+                return
+            await chat.send(wake_text(unread), sender="eyeball")
+            if await chat.handed_over():
+                for h in unread:
+                    h.delivered = True
+            else:
+                self._retry_at[chat.id] = self._clock() + CHAT_RETRY_SECONDS
+        except Exception as error:  # its text could hold some of the chat
+            log.error("handoff wake-up for chat %s failed: %s", chat.id, type(error).__name__)
+        finally:
+            self._on_the_way.difference_update(h.id for h in pending)
 
     async def run(self) -> None:
         while True:

@@ -657,6 +657,7 @@ def test_create_refuses_a_checkout_that_is_not_a_worktree(filed, tmp_path):
 
 import asyncio
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -666,12 +667,13 @@ from eyeball.errors import EyeballError
 @pytest.fixture
 def fake_eyeball(monkeypatch):
     seen = []
-    reply = {"status": 201, "body": {"id": "h1", "session_id": "s2"}}
+    token_header = ["x-eyeball-reply-token"]
+    reply = {"status": 201, "body": {"id": "h1", "session_id": "s2"}, "token_header": token_header}
 
     class Handler(BaseHTTPRequestHandler):
         def _go(self):
             n = int(self.headers.get("content-length") or 0)
-            seen.append((self.command, self.path, self.headers.get("x-eyeball-reply-token"),
+            seen.append((self.command, self.path, self.headers.get(token_header[0]),
                          json.loads(self.rfile.read(n)) if n else None))
             raw = json.dumps(reply["body"]).encode()
             self.send_response(reply["status"])
@@ -709,7 +711,7 @@ def _hdata(result):
 def test_handoff_refuses_outside_a_terminal_tab(project, monkeypatch):
     for v in ("EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL"):
         monkeypatch.delenv(v, raising=False)
-    with pytest.raises(Exception, match="Claude is not running inside an eyeball terminal tab, "
+    with pytest.raises(Exception, match="Claude is not running inside a dashboard terminal tab or chat, "
                        "so eyeball cannot hand this over. Print the command for the owner instead."):
         _hcall(project, "open_interactive_command", command="gh auth login")
 
@@ -752,6 +754,29 @@ def test_get_returns_the_handoff(project, fake_eyeball):
     out = _hdata(_hcall(project, "get_interactive_command", handoff_id="h1"))
     assert out["outcome"] == "exit"
     assert seen[0][:3] == ("GET", "/api/terminal/sessions/s1/handoffs/h1", "tok")
+
+
+def test_a_chat_uses_its_own_routes_and_token_whatever_else_is_set(project, fake_eyeball, monkeypatch):
+    seen, reply = fake_eyeball
+    reply["token_header"][0] = "x-eyeball-chat-token"
+    server = os.environ["EYEBALL_REPLY_URL"].split("/api/")[0]
+    monkeypatch.setenv("EYEBALL_CHAT_ID", "c_1")
+    monkeypatch.setenv("EYEBALL_CHAT_TOKEN", "chat-tok")
+    monkeypatch.setenv("EYEBALL_CHAT_URL", f"{server}/api/chats/c_1")
+    _hcall(project, "open_interactive_command", command="x")
+    _hcall(project, "get_interactive_command", handoff_id="h1")
+    assert [call[:3] for call in seen] == [("POST", "/api/chats/c_1/handoffs", "chat-tok"),
+                                           ("GET", "/api/chats/c_1/handoffs/h1", "chat-tok")]
+
+
+def test_a_chat_without_its_token_does_not_pass_for_a_terminal(project, fake_eyeball, monkeypatch):
+    seen, _ = fake_eyeball
+    monkeypatch.setenv("EYEBALL_CHAT_ID", "c_1")
+    for name in ("EYEBALL_CHAT_TOKEN", "EYEBALL_CHAT_URL"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(Exception, match="terminal tab or chat"):
+        _hcall(project, "open_interactive_command", command="x")
+    assert seen == []
 
 
 def test_unreachable_server_is_a_clear_refusal(project, monkeypatch):

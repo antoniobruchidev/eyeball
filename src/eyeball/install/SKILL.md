@@ -478,8 +478,8 @@ result is in.
   keyboard to type a password or an answer into.
 - If the tool is refused, fix what it names and call it again. Only when there
   is no tab to be had (the terminal is off, or you are not running in a
-  dashboard tab), say why, and give the command in a code block for a terminal
-  of their own.
+  dashboard tab or chat), say why, and give the command in a code block for a
+  terminal of their own.
 
 A command that only explains something, or is for another computer, stays in
 chat. Commands you can run without a human stay yours to run.

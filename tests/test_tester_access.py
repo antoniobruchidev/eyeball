@@ -106,6 +106,8 @@ TESTER_REFUSED = {
     ("PUT", "/api/chats/{chat_id}/settings"),
     ("POST", "/api/chats/{chat_id}/terminal"),
     ("POST", "/api/chats/{chat_id}/voice"),
+    ("POST", "/api/chats/{chat_id}/handoffs"),
+    ("GET", "/api/chats/{chat_id}/handoffs/{handoff_id}"),
 }
 SOCKETS = {("WS", "/api/terminal/ws"), ("WS", "/api/chats/ws")}
 SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",

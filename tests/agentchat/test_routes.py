@@ -926,6 +926,123 @@ def test_a_chat_goes_to_one_terminal_and_not_to_a_chat_meanwhile(app, here, repo
     assert len(app.state.terminals.live_sessions()) == 1 and len(agents.made) == 1
 
 
+# Commands for the owner
+
+CHAT_TOKEN = "x-eyeball-chat-token"
+
+
+@pytest.fixture
+def program(here):
+    """Claude's own program on this computer: no browser, so it has no header of the dashboard and no cookie."""
+    client = TestClient(here.app, base_url=f"http://{HOST}", client=("127.0.0.1", 50001))
+    client.portal = here.portal
+    return client
+
+
+def hand_over(program, app, chat, token=None, **body):
+    built = app.state.chats.get(chat)
+    return program.post(f"/api/chats/{chat}/handoffs", headers={CHAT_TOKEN: token or built.token},
+                        json={"command": "sudo true", "reason": None, "cwd": str(built.cwd), **body})
+
+
+def close_tab(here, app, tab):
+    """The owner closes the command's tab: that too is a result."""
+    assert here.delete(f"/api/terminal/sessions/{tab}").status_code == 200
+    wait_for(lambda: app.state.handoffs.for_session(tab).outcome)
+
+
+def test_claude_opens_a_command_from_a_chat_and_is_told_how_it_ended(app, here, program, agents, trusted):
+    chat = new_chat(here)
+    answer = hand_over(program, app, chat, reason="needs a password")
+    assert answer.status_code == 201
+    made = answer.json()
+    assert made.keys() == {"id", "session_id"}
+    tabs = {row["id"]: row for row in here.get("/api/terminal/sessions").json()["sessions"]}
+    tab = tabs[made["session_id"]]["handoff"]
+    assert (tab["id"], tab["command"], tab["reason"], tab["state"]) == (
+        made["id"], "sudo true", "needs a password", "waiting")
+    close_tab(here, app, made["session_id"])
+    wait_for(lambda: agents.made[0].sent)
+    assert made["id"] in agents.made[0].sent[0]
+    url = f"/api/chats/{chat}/handoffs/{made['id']}"
+    read = program.get(url, headers={CHAT_TOKEN: app.state.chats.get(chat).token})
+    assert read.status_code == 200 and read.json()["outcome"] == "closed"
+
+
+def test_a_chat_reads_only_its_own_commands(app, here, program, trusted):
+    first, second = new_chat(here), new_chat(here)
+    made = hand_over(program, app, first).json()["id"]
+    tokens = {chat: app.state.chats.get(chat).token for chat in (first, second)}
+
+    def read(chat, token):
+        return program.get(f"/api/chats/{chat}/handoffs/{made}", headers={CHAT_TOKEN: token}).status_code
+
+    assert read(first, tokens[first]) == 200
+    assert read(second, tokens[second]) == 404
+    assert read(first, tokens[second]) == 403
+
+
+@pytest.mark.parametrize("token", [None, "wrong", b"\xe9"])
+def test_a_command_needs_the_chats_token(app, here, program, trusted, token):
+    chat = new_chat(here)
+    headers = {} if token is None else {CHAT_TOKEN: token}
+    for method, path in [("POST", "handoffs"), ("GET", "handoffs/h_1")]:
+        # Not the dashboard either, header or not.
+        for client in (program, here):
+            assert client.request(method, f"/api/chats/{chat}/{path}", headers=headers).status_code == 403
+    assert app.state.terminals.live_sessions() == []
+
+
+def test_a_command_comes_from_this_computer_only(app, remote, here, device, trusted):
+    chat = new_chat(here)
+    headers = {**unlock(remote, device), CHAT_TOKEN: app.state.chats.get(chat).token}
+    for method, path in [("POST", "handoffs"), ("GET", "handoffs/h_1")]:
+        assert remote.request(method, f"/api/chats/{chat}/{path}", headers=headers).status_code == 403
+    assert app.state.terminals.live_sessions() == []
+
+
+def test_a_chats_commands_have_the_terminals_limits(app, here, program, agents, trusted, caplog):
+    chat = new_chat(here)
+    assert hand_over(program, app, chat, command=SECRET + "x" * 20_000).status_code == 413
+    for wrong in ({"command": SECRET + "x" * 5000}, {"command": 1}, {"cwd": "/"}, {"command": SECRET + "\x1b[2K"}):
+        assert hand_over(program, app, chat, **wrong).status_code == 422, wrong
+    for _ in range(terminal.MAX_SESSIONS):
+        assert hand_over(program, app, chat, command=SECRET).status_code == 201
+    assert hand_over(program, app, chat).status_code == 409
+    assert SECRET not in caplog.text
+
+
+def test_a_chat_that_is_over_opens_nothing_and_its_tab_keeps_the_result(app, here, program, agents, trusted):
+    chat = new_chat(here)
+    tab = hand_over(program, app, chat).json()["session_id"]
+    on_loop(here, agents.made[0].die, "Claude ended by itself.")
+    assert hand_over(program, app, chat).status_code == 404
+    close_tab(here, app, tab)
+    here.portal.call(app.state.handoffs.tick)
+    assert agents.made[0].sent == [] and app.state.handoffs.for_session(tab).state() == "finished"
+
+
+def test_a_result_reaches_a_busy_claude_through_its_hook(repo, lock, trusted, monkeypatch):
+    fakes = []
+
+    def factory(options):
+        fakes.append(FakeClient().connect_with(options))
+        return fakes[-1]
+
+    monkeypatch.setattr(routes, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
+    built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
+    with open_client(built, client=("127.0.0.1", 50000)) as client:
+        chat = new_chat(client)
+        client.post(f"/api/chats/{chat}/messages", json={"text": "hi"})
+        made = hand_over(client, built, chat).json()
+        close_tab(client, built, made["session_id"])
+        [helper, first, again] = [client.portal.call(partial(fakes[0].after_tool, **input))
+                                  for input in ({"agent_id": "a1"}, {}, {})]
+    assert helper == {} and again == {}
+    assert made["id"] in first["hookSpecificOutput"]["additionalContext"]
+    assert [call for call in fakes[0].calls if call[0] == "query"] == [("query", "hi")]
+
+
 # All of it
 
 def test_no_answer_holds_the_account(repo, home, lock, trusted, monkeypatch):

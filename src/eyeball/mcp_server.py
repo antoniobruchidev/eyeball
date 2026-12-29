@@ -453,19 +453,19 @@ def _is_file(checkout: Path, rel: str) -> bool:
 
 
 _NOT_IN_TERMINAL = (
-    "Claude is not running inside an eyeball terminal tab, so eyeball cannot "
-    "hand this over. Print the command for the owner instead."
+    "Claude is not running inside a dashboard terminal tab or chat, so eyeball "
+    "cannot hand this over. Print the command for the owner instead."
 )
 _UNREACHABLE = "eyeball serve is not reachable; print the command for the owner instead."
 _NO_TERMINAL = (
-    "eyeball serve is not running with --terminal, or this terminal tab has closed. "
+    "eyeball serve is not running with --terminal, or this terminal tab or chat has closed. "
     "Print the command for the owner instead."
 )
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
-        return None  # a 3xx becomes an HTTPError; the token never leaves the reply URL
+        return None  # a 3xx becomes an HTTPError; the token never leaves the server's URL
 
 
 # Loopback only: never route through an environment proxy, never follow a
@@ -474,15 +474,18 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 
 def _handoff_call(method: str, suffix: str, body: dict | None = None) -> dict:
-    """Call the requester's handoff routes with its reply token. Env is read
-    at call time: the MCP server is a child of the Claude that runs in the tab."""
-    session = os.environ.get("EYEBALL_TERMINAL_SESSION")
-    token = os.environ.get("EYEBALL_REPLY_TOKEN")
-    url = os.environ.get("EYEBALL_REPLY_URL")
-    if not (session and token and url):
+    """Call the requester's handoff routes with its token. Env is read at call
+    time: the MCP server is a child of the Claude that runs in the tab or chat."""
+    if requester := os.environ.get("EYEBALL_CHAT_ID"):
+        header, token = "x-eyeball-chat-token", os.environ.get("EYEBALL_CHAT_TOKEN")
+        base = os.environ.get("EYEBALL_CHAT_URL")
+    else:
+        requester = os.environ.get("EYEBALL_TERMINAL_SESSION")
+        header, token = "x-eyeball-reply-token", os.environ.get("EYEBALL_REPLY_TOKEN")
+        base = os.environ.get("EYEBALL_REPLY_URL", "").removesuffix("/replies")
+    if not (requester and token and base):
         raise ValidationError(_NOT_IN_TERMINAL)
-    base = url.removesuffix("/replies")
-    headers = {"x-eyeball-reply-token": token}
+    headers = {header: token}
     data = None
     if body is not None:
         data = json.dumps(body).encode()
@@ -742,7 +745,7 @@ def build_server(start: Path, cwd: Path | None = None) -> FastMCP:
     def open_interactive_command_tool(
         command: str, reason: str | None = None, cwd: str | None = None
     ) -> dict:
-        """Open a command for the owner to run, in a new eyeball dashboard terminal tab. Call it whenever you would otherwise print a command for them to copy and run on this machine: it needs their keyboard (sudo, passwords, logins, wizards, `git rebase -i`), you may not run it, it would end your own session, or they want to run it themselves. Do not use it for commands you can run yourself. Nothing runs until the owner presses Enter in the new tab. The result (exit status and output tail) arrives by itself; you can also read it with get_interactive_command. command: the exact shell command. reason: one short line saying why, shown to the owner. cwd: directory to run in, inside this repo or its worktrees (default: your working directory; relative paths resolve against it); for any other directory start the command with `cd /that/folder &&`. Works only when you run inside an eyeball terminal tab."""
+        """Open a command for the owner to run, in a new eyeball dashboard terminal tab. Call it whenever you would otherwise print a command for them to copy and run on this machine: it needs their keyboard (sudo, passwords, logins, wizards, `git rebase -i`), you may not run it, it would end your own session, or they want to run it themselves. Do not use it for commands you can run yourself. Nothing runs until the owner presses Enter in the new tab. The result (exit status and output tail) arrives by itself; you can also read it with get_interactive_command. command: the exact shell command. reason: one short line saying why, shown to the owner. cwd: directory to run in, inside this repo or its worktrees (default: your working directory; relative paths resolve against it); for any other directory start the command with `cd /that/folder &&`. Works only when you run inside a dashboard terminal tab or chat."""
         return open_interactive_command(cwd_default, command, reason, cwd)
 
     @mcp.tool(name="get_interactive_command")

@@ -119,6 +119,10 @@ class Chat:
             "reason": self._reason,
         }
 
+    def token_matches(self, supplied: bytes) -> bool:
+        # Bytes on both sides: compare_digest raises on text that is not ASCII.
+        return secrets.compare_digest(supplied, self.token.encode())
+
     def snapshot(self) -> dict:
         return {"f": "snapshot", "state": self.state(), "items": list(self._items.values()), "earlier": self._earlier}
 
@@ -218,6 +222,22 @@ class Chat:
         self._tell_state()
         return message.id
 
+    def takes_message_now(self) -> bool:
+        """Whether a message of Eyeball's would go to the program at once, with no wait."""
+        return self._status() == "idle" and not self._sending
+
+    async def handed_over(self) -> bool:
+        """Waits for the message that is on its way. Whether it reached the program."""
+        sending = self._sending
+        if sending is None:
+            return False
+        await asyncio.wait([sending])
+        return not sending.cancelled() and sending.result()
+
+    def takes_context(self) -> bool:
+        """Whether the program can be given something within its turn: not while it asks, nor once Stop was pressed."""
+        return not (self._over or self._open or self._stopping)
+
     def take_back(self, message_id: str) -> str:
         for message in self._waiting:
             if message.id == message_id:
@@ -243,9 +263,12 @@ class Chat:
         # In a task of its own: a browser that leaves must not cut a message in half.
         self._sending = asyncio.create_task(self._hand_over(message.text))
 
-    async def _hand_over(self, text: str) -> None:
+    async def _hand_over(self, text: str) -> bool:
+        """Whether the program has got it."""
+        arrived = False
         try:
             await self._agent.send(text)
+            arrived = True
         except Exception as error:
             log.warning("A message did not reach the program: %s", type(error).__name__)
             if not self._over:
@@ -257,6 +280,7 @@ class Chat:
         if self._status() == "idle":  # the turn never began, or is over already
             self._send_next()
             self._tell_state()
+        return arrived
 
     def _hold_waiting(self) -> None:
         self._held = {message.id for message in self._waiting}

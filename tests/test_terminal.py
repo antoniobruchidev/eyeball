@@ -1093,12 +1093,13 @@ def test_without_a_base_url_there_is_no_reply_url(tmp_path):
     run(go())
 
 
-def test_children_do_not_inherit_stale_reply_variables(tmp_path, monkeypatch):
-    monkeypatch.setenv("EYEBALL_REPLY_TOKEN", "stale")
-    monkeypatch.setenv("EYEBALL_REPLY_URL", "http://stale")
-    monkeypatch.setenv("EYEBALL_TERMINAL_SESSION", "stale")
+def test_children_do_not_inherit_the_variables_of_a_terminal_or_chat_the_server_runs_in(tmp_path, monkeypatch):
+    names = ("EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL", "EYEBALL_TERMINAL_SESSION",
+             "EYEBALL_CHAT_ID", "EYEBALL_CHAT_TOKEN", "EYEBALL_CHAT_URL")
+    for name in names:
+        monkeypatch.setenv(name, "stale")
     env = terminal.child_env()
-    assert not any(k in env for k in ("EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL", "EYEBALL_TERMINAL_SESSION"))
+    assert not any(name in env for name in names)
 
 
 def test_add_reply_stores_segments_and_tells_only_passive_viewers(tmp_path):

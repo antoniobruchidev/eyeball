@@ -3,7 +3,10 @@ from pathlib import Path
 
 import pytest
 
+from agentchat.fake_agent import FakeAgents, settle as settle_chat
 from eyeball import handoff, questions, terminal, voice
+from eyeball.agentchat.chats import Chats
+from eyeball.agentchat.model import TurnEnd
 from eyeball.errors import ValidationError
 
 
@@ -59,12 +62,13 @@ def claude_inside(monkeypatch):
     return agent
 
 
-def setup(tmp_path, now=None):
+def setup(tmp_path, now=None, chats=None):
     eyeball_dir = tmp_path / ".eyeball"
     eyeball_dir.mkdir(exist_ok=True)
     registry = FakeRegistry(tmp_path)
     clock = now if now is not None else [1000.0]
-    hs = handoff.Handoffs(registry, eyeball_dir, questions.Book(lambda: clock[0]), clock=lambda: clock[0])
+    hs = handoff.Handoffs(registry, eyeball_dir, questions.Book(lambda: clock[0]), clock=lambda: clock[0],
+                          chats=chats)
     # The requester: the Claude session that asked for the handoff.
     requester = FakeSession("req")
     registry.sessions["req"] = requester
@@ -603,3 +607,201 @@ def test_run_survives_a_failing_tick(tmp_path, monkeypatch, caplog):
 
     run(go())
     assert "tick broke" in caplog.text
+
+
+# A chat that asked
+
+QUESTION = {"id": "q1", "kind": "permission", "tool": "Bash", "title": "Claude wants to run a command",
+            "input": {"command": "npm test"}, "why": None, "always": None, "state": "open", "answer": None}
+ALLOW = {"answer": "allow", "reason": None, "answers": None}
+
+
+def with_chat(tmp_path, test):
+    """Runs `test(chat, agent, hs, finish, clock)`; `finish(...)` is a command of that chat that has ended."""
+    async def go():
+        agents = FakeAgents()
+        chats = Chats(agents)
+        hs, registry, _, clock = setup(tmp_path, chats=chats)
+        chat = await chats.open("claude", tmp_path, None, "", [], False)
+
+        async def finish(**options):
+            return await finished(hs, registry, tmp_path, requester=chat.id, **options)
+
+        try:
+            await asyncio.wait_for(test(chat, agents.made[0], hs, finish, clock), 10)
+        finally:
+            agents.made[0].open_gates()
+            await chats.close_all()
+    run(go())
+
+
+async def tick(hs):
+    hs.tick()
+    await settle_chat()
+
+
+def test_an_idle_chat_is_told_once_and_without_output(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        first, second = await finish(output=b"SECRET"), await finish(command="ssh box")
+        hs.tick()
+        hs.tick()  # before the first message is on its way
+        await settle_chat()
+        assert agent.sent == [handoff.wake_text([first, second])]
+        assert "SECRET" not in agent.sent[0]
+        [item] = chat.snapshot()["items"]
+        assert item["from"] == "eyeball" and item["text"].startswith("Handed-over commands finished")
+        assert first.delivered and second.delivered
+        assert hs.for_busy(chat.id) is None
+        await agent.tell(TurnEnd("s1", False))
+        await tick(hs)
+        assert len(agent.sent) == 1
+    with_chat(tmp_path, go)
+
+
+def test_a_busy_chat_gets_the_result_in_its_turn_once(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        await chat.send("hi")
+        h = await finish(output=b"Logged in\r\n")
+        await tick(hs)
+        assert agent.sent == ["hi"] and chat.state()["queue"] == [] and not h.delivered
+        assert hs.for_busy("c_other") is None
+        assert hs.for_busy(chat.id) == handoff.context_text([h])
+        assert h.delivered and hs.for_busy(chat.id) is None
+        await agent.tell(TurnEnd("s1", False))
+        await tick(hs)
+        assert agent.sent == ["hi"]
+    with_chat(tmp_path, go)
+
+
+def test_a_turn_that_ends_before_the_hook_leaves_the_result_to_the_tick(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        await chat.send("hi")
+        h = await finish()
+        await agent.tell(TurnEnd("s1", False))
+        await tick(hs)
+        assert agent.sent == ["hi", handoff.wake_text([h])]
+    with_chat(tmp_path, go)
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+def test_an_open_question_in_a_chat_holds_the_result(tmp_path, taken_back):
+    async def go(chat, agent, hs, finish, clock):
+        await chat.send("hi")
+        asked = asyncio.create_task(agent.ask(QUESTION))
+        await settle_chat()
+        h = await finish()
+        await tick(hs)
+        assert hs.for_busy(chat.id) is None
+        assert agent.sent == ["hi"] and chat.state()["queue"] == [] and not h.delivered
+        if taken_back:
+            asked.cancel()
+            await settle_chat()
+        else:
+            chat.answer("q1", ALLOW)
+        assert h.id in hs.for_busy(chat.id)
+    with_chat(tmp_path, go)
+
+
+def test_a_question_outside_a_turn_holds_the_message_too(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        asked = asyncio.create_task(agent.ask(QUESTION))
+        await settle_chat()
+        h = await finish()
+        await tick(hs)
+        assert agent.sent == []
+        chat.answer("q1", ALLOW)
+        await asked
+        await tick(hs)
+        assert agent.sent == [handoff.wake_text([h])]
+    with_chat(tmp_path, go)
+
+
+def test_a_stopped_chat_is_told_after_the_turn_and_what_stop_held_stays(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        await chat.send("hi")
+        await chat.send("later")
+        h = await finish()
+        await chat.stop()
+        assert hs.for_busy(chat.id) is None  # the turn that would read it is ending
+        await agent.tell(TurnEnd("s1", True))
+        await tick(hs)
+        assert agent.sent == ["hi", handoff.wake_text([h])]
+        assert [message["text"] for message in chat.state()["queue"]] == ["later"]
+    with_chat(tmp_path, go)
+
+
+def test_a_message_on_its_way_is_not_sent_or_handed_out_again(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        agent.gates["send"] = asyncio.Event()
+        h = await finish()
+        await tick(hs)
+        assert not h.delivered
+        await tick(hs)
+        assert hs.for_busy(chat.id) is None
+        agent.open_gates()
+        await settle_chat()
+        assert h.delivered and agent.sent == [handoff.wake_text([h])]
+    with_chat(tmp_path, go)
+
+
+def test_a_message_of_the_owner_that_is_faster_goes_first(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        h = await finish()
+        hs.tick()
+        await chat.send("hi")
+        await settle_chat()
+        assert agent.sent == ["hi"] and chat.state()["queue"] == []
+        assert h.id in hs.for_busy(chat.id)
+    with_chat(tmp_path, go)
+
+
+def test_a_result_read_before_the_message_goes_is_not_announced(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        h = await finish()
+        hs.tick()
+        assert hs.get(chat.id, h.id) is h
+        await settle_chat()
+        assert agent.sent == []
+    with_chat(tmp_path, go)
+
+
+def test_a_send_that_fails_is_tried_again_but_not_every_second(tmp_path, caplog):
+    async def go(chat, agent, hs, finish, clock):
+        agent.errors["send"] = RuntimeError("SECRET")
+        h = await finish()
+        await tick(hs)
+        assert not h.delivered and len(agent.sent) == 1
+        await tick(hs)
+        assert len(agent.sent) == 1
+        del agent.errors["send"]
+        clock[0] += handoff.CHAT_RETRY_SECONDS
+        await tick(hs)
+        assert h.delivered and agent.sent == [handoff.wake_text([h])] * 2
+        assert "SECRET" not in caplog.text and h.command not in caplog.text
+    with_chat(tmp_path, go)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_chat_that_is_over_is_told_nothing(tmp_path, closed, caplog):
+    async def go(chat, agent, hs, finish, clock):
+        if closed:
+            await hs.chats.close(chat.id)
+        else:
+            await agent.die("Claude ended by itself.")
+        h = await finish(output=b"done")
+        await tick(hs)
+        assert agent.sent == [] and hs.for_busy(chat.id) is None
+        assert hs.for_session(h.session_id) is h and h.state() == "finished"
+        assert (h.tail, h.delivered) == ("done", False) and caplog.text == ""
+    with_chat(tmp_path, go)
+
+
+def test_a_chat_that_ends_while_it_is_told_raises_nothing(tmp_path, caplog):
+    async def go(chat, agent, hs, finish, clock):
+        agent.gates["send"] = asyncio.Event()
+        h = await finish()
+        await tick(hs)
+        await agent.die("Claude ended by itself.")
+        await tick(hs)
+        assert not h.delivered and len(agent.sent) == 1 and caplog.text == ""
+    with_chat(tmp_path, go)

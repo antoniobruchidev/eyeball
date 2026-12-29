@@ -998,10 +998,11 @@ def child_env() -> dict:
     # be told properly via TIOCSWINSZ.
     env.pop("COLUMNS", None)
     env.pop("LINES", None)
-    # A serve started from inside an eyeball terminal must not hand its
-    # parent's reply credentials to its own children; `Registry.create` sets
+    # A serve started from inside an eyeball terminal or chat must not hand
+    # its parent's credentials to its own children; `Registry.create` sets
     # each session's own.
-    for stale in ("EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL"):
+    for stale in ("EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL",
+                  "EYEBALL_CHAT_ID", "EYEBALL_CHAT_TOKEN", "EYEBALL_CHAT_URL"):
         env.pop(stale, None)
     return env
 

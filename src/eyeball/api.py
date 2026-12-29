@@ -909,17 +909,19 @@ def create_app(
         else None
     )
     app.state.questions = questions_mod.Book() if terminal else None
-    # Handoffs open terminal tabs, so they exist only alongside the registry.
-    app.state.handoffs = (
-        handoff_mod.Handoffs(app.state.terminals, eyeball_dir, app.state.questions,
-                             clock=app.state.terminals.clock)
-        if terminal
-        else None
-    )
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
     # Claude's chats run commands as the terminal does, so they exist only where it does.
     app.state.chats = (
-        Chats(chat_routes.agent_maker(f"http://127.0.0.1:{live_ports[0]}" if live_ports else ""))
+        Chats(chat_routes.agent_maker(
+            f"http://127.0.0.1:{live_ports[0]}" if live_ports else "",
+            results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id)))
+        if terminal
+        else None
+    )
+    # Handoffs open terminal tabs, so they exist only alongside the registry.
+    app.state.handoffs = (
+        handoff_mod.Handoffs(app.state.terminals, eyeball_dir, app.state.questions,
+                             clock=app.state.terminals.clock, chats=app.state.chats)
         if terminal
         else None
     )
@@ -2386,8 +2388,6 @@ def create_app(
                     buzz("permission")
             return item_id
 
-        MAX_HANDOFF_BYTES = 16 * 1024
-
         def _handoff_body(raw: bytes) -> dict:
             try:
                 body = json.loads(raw)
@@ -2397,9 +2397,9 @@ def create_app(
                 raise HTTPException(status_code=422, detail="the body is a JSON object")
             return body
 
-        @app.post("/api/terminal/sessions/{requester}/handoffs", status_code=201)
-        async def open_handoff(requester: str, request: Request):
-            _, raw = await _from_the_requester(requester, request, MAX_HANDOFF_BYTES, "request")
+        # The next two are for a chat's routes too: `requester` is a terminal
+        # session's id or a chat's, already proven by its token.
+        async def _open_handoff(requester: str, raw: bytes) -> dict:
             body = _handoff_body(raw)
             command, reason, cwd = body.get("command"), body.get("reason"), body.get("cwd")
             if not (isinstance(command, str) and isinstance(cwd, str)
@@ -2415,9 +2415,22 @@ def create_app(
                 raise HTTPException(status_code=422, detail=str(exc)) from None
             return {"id": h.id, "session_id": h.session_id}
 
+        def _read_handoff(requester: str, handoff_id: str) -> dict:
+            h = handoffs.get(requester, handoff_id)
+            if h is None:
+                raise NotFound(f"no handoff {handoff_id!r}")
+            return h.public()
+
+        @app.post("/api/terminal/sessions/{requester}/handoffs", status_code=201)
+        async def open_handoff(requester: str, request: Request):
+            _, raw = await _from_the_requester(
+                requester, request, handoff_mod.MAX_REQUEST_BYTES, "request")
+            return await _open_handoff(requester, raw)
+
         @app.post("/api/terminal/sessions/{requester}/handoffs/events")
         async def post_handoff_event(requester: str, request: Request):
-            session, raw = await _from_the_requester(requester, request, MAX_HANDOFF_BYTES, "event")
+            session, raw = await _from_the_requester(
+                requester, request, handoff_mod.MAX_REQUEST_BYTES, "event")
             body = _handoff_body(raw)
             name = body.get("event")
             if not isinstance(name, str):
@@ -2429,10 +2442,7 @@ def create_app(
         @app.get("/api/terminal/sessions/{requester}/handoffs/{handoff_id}")
         async def get_handoff(requester: str, handoff_id: str, request: Request):
             await _from_the_requester(requester, request, 0, "request")
-            h = handoffs.get(requester, handoff_id)
-            if h is None:
-                raise NotFound(f"no handoff {handoff_id!r}")
-            return h.public()
+            return _read_handoff(requester, handoff_id)
 
         @app.get(
             "/api/terminal/sessions/{session_id}/replies/{reply_id}",
@@ -2775,7 +2785,7 @@ def create_app(
             # Tickets of their own: a flood of one kind must not use up the other's.
             terminals=terminals, tickets=terminal_mod.TicketBook(), lock=lock, eyeball_dir=eyeball_dir,
             voice_client=app.state.voice_client, from_dashboard=_from_the_dashboard,
-            unlock_required=_unlock_required,
+            unlock_required=_unlock_required, open_handoff=_open_handoff, read_handoff=_read_handoff,
         )
 
     # -- the room: one chat between the owner and the allowed devices --------
