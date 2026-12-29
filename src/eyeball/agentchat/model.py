@@ -39,6 +39,11 @@ class TaskEvent:
 
 
 @dataclass
+class TurnStart:
+    """The agent has begun to work, perhaps by itself. May come several times in one turn."""
+
+
+@dataclass
 class TurnEnd:
     session_id: str | None
     stopped: bool
@@ -54,7 +59,7 @@ class Ended:
     reason: str | None  # None: closed on purpose
 
 
-Event = ItemEvent | PieceEvent | TaskEvent | TurnEnd | ModeEvent | Ended
+Event = ItemEvent | PieceEvent | TaskEvent | TurnStart | TurnEnd | ModeEvent | Ended
 
 
 @dataclass

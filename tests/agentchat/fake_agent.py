@@ -14,6 +14,7 @@ class FakeAgent:
         self.chat = chat
         self.ask = ask
         self.calls: list[tuple] = []
+        self.finished: list[str] = []  # method names of the calls that went through
         self.errors: dict[str, Exception] = {}  # method name -> what it raises
         self.gates: dict[str, asyncio.Event] = {}  # method name -> what it waits for
         self.running = False
@@ -23,6 +24,10 @@ class FakeAgent:
     @property
     def sent(self) -> list[str]:
         return [call[1] for call in self.calls if call[0] == "send"]
+
+    def open_gates(self) -> None:
+        for gate in self.gates.values():
+            gate.set()
 
     async def tell(self, *events) -> None:
         """The program tells these; returns once the chat has taken them in."""
@@ -40,6 +45,7 @@ class FakeAgent:
             await gate.wait()
         if error := self.errors.get(call[0]):
             raise error
+        self.finished.append(call[0])
 
     # What model.Agent has:
 

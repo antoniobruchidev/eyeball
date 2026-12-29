@@ -19,7 +19,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
-from .model import Event, ItemEvent, PieceEvent, TaskEvent, TurnEnd
+from .model import Event, ItemEvent, PieceEvent, TaskEvent, TurnEnd, TurnStart
 
 CUT = "[This is only the beginning.]"
 _RESULT_BYTES = 64 * 1024
@@ -83,6 +83,7 @@ class Items:
         kind = event.get("type")
         if kind == "message_start":
             self._streaming = event["message"]["id"]
+            return [TurnStart()]
         elif kind == "content_block_start" and event["content_block"]["type"] == "text":
             self._streamed.setdefault(self._streaming, []).append(event["index"])
             self._unfinished[f"{self._streaming}:{event['index']}"] = []
@@ -156,6 +157,8 @@ def history(messages: list[SessionMessage]) -> list[dict]:
         else:
             continue
         items.update((event.item["id"], event.item) for event in events)
+    # An action that never got its result: Claude was ended in the middle of it.
+    items.update((event.item["id"], event.item) for event in converter.cut_off())
     return list(items.values())
 
 

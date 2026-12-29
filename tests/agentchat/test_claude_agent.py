@@ -558,8 +558,8 @@ def test_replies_are_read_while_stop_is_sent():
             client.play(*HALF_A_REPLY)
             await asyncio.wait_for(agent.stop(), 2)  # nobody takes the events meanwhile
             client.play(result(subtype="error_during_execution", terminal_reason="aborted_streaming"))
-            return await next_events(agent, 4)
-    assert asyncio.run(run())[1:] == [PieceEvent("m1:0", "One, tw"), CLOSED_REPLY, TurnEnd("s1", True)]
+            return await next_events(agent, 5)
+    assert asyncio.run(run())[2:] == [PieceEvent("m1:0", "One, tw"), CLOSED_REPLY, TurnEnd("s1", True)]
 
 
 def test_only_the_turn_that_was_stopped_says_so():
@@ -645,7 +645,7 @@ def test_closing_ends_the_events_without_a_reason():
         agent = make(client)
         await agent.start()
         client.play(*HALF_A_REPLY)
-        await next_events(agent, 2)
+        await next_events(agent, 3)
         await asyncio.gather(agent.close(), agent.close())
         return await asyncio.wait_for(rest(agent), 2), client.calls
     events, calls = asyncio.run(run())

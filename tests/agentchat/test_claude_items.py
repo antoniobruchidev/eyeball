@@ -18,7 +18,7 @@ from claude_agent_sdk import (
 )
 
 from eyeball.agentchat.claude_items import CUT, Items, history
-from eyeball.agentchat.model import ItemEvent, PieceEvent, TaskEvent, TurnEnd
+from eyeball.agentchat.model import ItemEvent, PieceEvent, TaskEvent, TurnEnd, TurnStart
 
 
 def assistant(*blocks, mid="m1", **kw):
@@ -67,9 +67,16 @@ def stored(type, content, uuid="u1", mid=None, **kw):
     return SessionMessage(type=type, uuid=uuid, session_id="s", message=message, **kw)
 
 
+def test_a_message_that_begins_shows_that_a_turn_runs():
+    assert feed(message_start()) == [TurnStart()]
+    helper = stream({"type": "message_start", "message": {"id": "h"}}, parent="t1")
+    assert feed(helper) == []
+
+
 def test_a_reply_grows_in_pieces_and_ends_as_the_whole_text():
     assert feed(message_start(), block_start(0), delta(0, "Hel"), delta(0, "lo"),
                 assistant(TextBlock("Hello"))) == [
+        TurnStart(),
         reply("m1:0", "", done=False),
         PieceEvent("m1:0", "Hel"),
         PieceEvent("m1:0", "lo"),
@@ -99,7 +106,7 @@ def test_a_block_the_sdk_drops_does_not_move_the_places():
     # redacted_thinking is not one of the SDK's block types: its message arrives empty.
     events = feed(message_start(), block_start(0, "redacted_thinking"), assistant(),
                   block_start(1), assistant(TextBlock("Hi")))
-    assert events == [reply("m1:1", "", done=False), reply("m1:1", "Hi")]
+    assert events == [TurnStart(), reply("m1:1", "", done=False), reply("m1:1", "Hi")]
     assert feed(assistant(), assistant(TextBlock("Hi"))) == [reply("m1:1", "Hi")]
 
 
@@ -145,7 +152,7 @@ def test_thinking_is_not_shown():
     assert feed(message_start(), block_start(0, "thinking"),
                 stream({"type": "content_block_delta", "index": 0,
                         "delta": {"type": "thinking_delta", "thinking": "hm"}}),
-                assistant(ThinkingBlock("hm", "sig"))) == []
+                assistant(ThinkingBlock("hm", "sig"))) == [TurnStart()]
 
 
 def test_questions_and_plans_are_not_shown_twice():
@@ -284,3 +291,12 @@ def test_history_leaves_out_summaries_and_interruptions():
 def test_an_unknown_message_is_ignored():
     assert feed(SystemMessage(subtype="init", data={}), object()) == []
     assert history([stored("assistant", "not a list", mid="m1")]) == []
+
+
+def test_an_action_cut_off_in_history_is_closed_where_it_stands():
+    items = history([
+        stored("assistant", [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}], mid="m1"),
+        stored("user", "Go on", uuid="u2"),
+    ])
+    assert items == [action("t1", "Bash", {}, failed=True, done=True).item,
+                     {"id": "u2", "t": "user", "text": "Go on", "from": "owner"}]

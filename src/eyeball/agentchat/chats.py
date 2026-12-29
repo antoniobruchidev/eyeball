@@ -18,7 +18,7 @@ from .. import gitctx
 from ..errors import Conflict, EyeballError, NotFound, ValidationError
 from .claude import Ask
 from .claude_items import FROM_EYEBALL
-from .model import Agent, AgentInfo, Ended, Event, ItemEvent, ModeEvent, PieceEvent, TaskEvent, TurnEnd
+from .model import Agent, AgentInfo, Ended, Event, ItemEvent, ModeEvent, PieceEvent, TaskEvent, TurnEnd, TurnStart
 
 MAX_CHATS = 10
 IDLE_SECONDS = 8 * 3600
@@ -27,6 +27,7 @@ KEEP_ITEMS = 200
 
 _TITLE_LENGTH = 60
 _FRAMES_BEHIND = 256
+_CLOSED_MEANWHILE = "The chat was closed while it started."
 _DENY = {"answer": "deny", "reason": None, "answers": None}
 
 log = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class Chat:
         self._reason: str | None = None
         self._viewers: set[Viewer] = set()
         self._sending: asyncio.Task | None = None
+        self._interrupting: asyncio.Task | None = None
         self._listening: asyncio.Task | None = None
         self._looking_up: asyncio.Task | None = None
         # These are for `Chats`:
@@ -85,6 +87,7 @@ class Chat:
         self._handed_out = False  # whether one of them has got the chat
         self._closing: asyncio.Task | None = None
         self._gone = False  # the program has ended
+        self._dropped = False  # off the list: no viewer is told anything any more
 
     def state(self) -> dict:
         return {
@@ -121,7 +124,10 @@ class Chat:
         """A viewer whose queue holds a snapshot, and from now on what is new."""
         viewer = Viewer()
         viewer.queue.put_nowait(self.snapshot())
-        self._viewers.add(viewer)
+        if self._dropped:
+            viewer.queue.put_nowait(None)
+        else:
+            self._viewers.add(viewer)
         return viewer
 
     def leave(self, viewer: Viewer) -> None:
@@ -250,21 +256,35 @@ class Chat:
 
         Between turns the program is left alone: it would end its background work instead.
         """
-        if self._over or self._stopping or not (self._turn_runs or self._open):
+        if self._over or not (self._turn_runs or self._open) or self._stopping and self._interrupting:
             return
         self._hold_waiting()
         self._stopping = self._turn_runs
         self._close_questions()
         self._tell_state()
-        if self._sending:  # or Stop would overtake the message
-            await asyncio.wait([self._sending])
         if not self._stopping:
             return
-        try:
-            await self._agent.stop()
-        except BaseException:
-            self._stopping = False
-            raise
+        # In a task of its own: it goes on even if the one who asked is gone.
+        interrupting = self._interrupting = asyncio.create_task(self._interrupt())
+        await asyncio.wait([interrupting])
+        if not interrupting.cancelled() and (error := interrupting.result()):
+            raise error
+
+    async def _interrupt(self) -> Exception | None:
+        """Returns what went wrong, since there may be nobody left to raise it to."""
+        error = None
+        if self._sending:  # or Stop would overtake the message
+            await asyncio.wait([self._sending])
+        if self._stopping:
+            try:
+                await self._agent.stop()
+            except Exception as raised:
+                error = raised
+        if self._interrupting is asyncio.current_task():  # else a later turn is being stopped already
+            self._interrupting = None
+            if error:
+                self._stopping = False
+        return error
 
     # Questions
 
@@ -357,7 +377,12 @@ class Chat:
             self._take(event)
 
     def _take(self, event: Event) -> None:
+        if self._over:  # only the program's end still counts
+            self._gone = self._gone or isinstance(event, Ended)
+            return
         match event:
+            case TurnStart():
+                self._note_turn()
             case ItemEvent():
                 self._put(copy.deepcopy(event.item))
                 self._note_turn()
@@ -388,8 +413,8 @@ class Chat:
                 self._end(event.reason)
 
     def _note_turn(self) -> None:
-        """A turn may also begin without a message, as when background work is done: then only its items show it."""
-        if not self._turn_runs and not self._over:
+        """A turn may also begin without a message, as when background work is done."""
+        if not self._turn_runs:
             self._turn_runs = True
             self._tell_state()
 
@@ -402,7 +427,7 @@ class Chat:
         self._turn_over()
         self._background.clear()
         self._close_questions()
-        for task in (self._sending, self._looking_up):
+        for task in (self._sending, self._interrupting, self._looking_up):
             if task:
                 task.cancel()
         if reason:
@@ -415,6 +440,7 @@ class Chats:
         self._make_agent = make_agent
         self._clock = clock
         self._chats: dict[str, Chat] = {}  # a chat being closed stays in here until its program has ended
+        self._closed = False
 
     async def open(self, agent: str, cwd: Path, resume: str | None, title: str, items: list[dict],
                    earlier: bool) -> Chat:
@@ -423,6 +449,7 @@ class Chats:
             if not chat._over:
                 return await self._opened(chat)
             await self.close(chat.id)  # two programs must not write to one session
+        self._check_not_closed()
         if sum(not chat._gone for chat in self._chats.values()) >= MAX_CHATS:
             raise Conflict(f"{MAX_CHATS} chats are already open. Close one before starting another.")
         chat = Chat(agent, cwd, resume, title, items, earlier, self._clock)
@@ -457,6 +484,8 @@ class Chats:
             raise EyeballError(f"{_program(chat)} could not be ended. Try again.")
 
     async def close_all(self) -> None:
+        """Ends all chats, for good: none can be opened afterwards."""
+        self._closed = True
         await asyncio.gather(*(self.close(id) for id in self._chats), return_exceptions=True)
 
     async def reap(self) -> None:
@@ -485,6 +514,9 @@ class Chats:
             chat._openers -= 1
         if chat._start_error:
             raise EyeballError(chat._start_error)
+        self._check_not_closed()
+        if chat._closing:
+            raise EyeballError(_CLOSED_MEANWHILE)
         chat._handed_out = True
         return chat
 
@@ -500,7 +532,7 @@ class Chats:
                 self._drop(chat)
                 return
         if chat._over:  # whoever closes it also takes it off the list
-            chat._start_error = "The chat was closed while it started."
+            chat._start_error = _CLOSED_MEANWHILE
         else:
             chat._begin(info)
 
@@ -517,8 +549,12 @@ class Chats:
         self._drop(chat)
         return True
 
+    def _check_not_closed(self) -> None:
+        if self._closed:
+            raise Conflict("Eyeball is ending. Start the chat again afterwards.")
+
     def _drop(self, chat: Chat) -> None:
-        chat._gone = True
+        chat._gone = chat._dropped = True
         self._chats.pop(chat.id, None)
         for viewer in list(chat._viewers):
             chat._let_go(viewer)
