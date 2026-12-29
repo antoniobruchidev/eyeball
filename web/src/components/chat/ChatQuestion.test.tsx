@@ -361,6 +361,15 @@ describe('a card that is over', () => {
     expect(screen.queryByRole('radio')).toBeNull()
   })
 
+  it('leaves the focus on its line when that is opened', async () => {
+    await show(bash({ state: 'gone' }))
+    const line = screen.getByRole('button', { expanded: false })
+    line.focus()
+    fireEvent.click(line)
+    fireEvent.click(line)
+    expect(document.activeElement).toBe(line)
+  })
+
   it('shows the rule that was set', async () => {
     const { container } = await show(bash({ always: RULE, state: 'answered', answer: said({ answer: 'always' }) }))
     expect(screen.getByText('Always allowed')).toBeTruthy()

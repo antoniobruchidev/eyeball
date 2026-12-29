@@ -47,7 +47,11 @@ export function ChatQuestion({ chatId, question, over, card, onCard, onFold }: P
   // typed would be one of the dashboard's shortcuts.
   const keepFocus = () => group.current?.focus({ preventScroll: true })
   const hadFocus = group.current?.contains(document.activeElement) === true
-  useLayoutEffect(() => { if (!open && hadFocus) keepFocus() }, [open, hadFocus])
+  const wasOpen = useRef(open)
+  useLayoutEffect(() => {
+    if (wasOpen.current && !open && hadFocus) keepFocus()
+    wasOpen.current = open
+  }, [open, hadFocus])
 
   const title = <Visible text={question.title} oneLine />
   return (
