@@ -17,7 +17,7 @@ Items, questions and answers are plain dicts because they go to the browser as J
 """
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 
@@ -82,10 +82,12 @@ class AgentInfo:
     model: str | None
     models: list[dict]  # {"value", "name"}
     commands: list[dict]  # {"name", "description"}
+    notes: list[str] = field(default_factory=list)  # for the owner: what it could not be started with
 
 
 class Agent(Protocol):
-    async def start(self) -> AgentInfo: ...
+    async def start(self, mode: str | None = None, model: str | None = None) -> AgentInfo:
+        """`mode` and `model`: what the session had before; None if that is not known."""
     def events(self) -> AsyncIterator[Event]: ...
     async def send(self, text: str) -> None: ...
     async def stop(self) -> None: ...

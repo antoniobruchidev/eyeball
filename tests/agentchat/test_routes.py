@@ -18,7 +18,7 @@ from eyeball import api, config, manager_app, store, terminal, termlock
 from eyeball.agentchat import routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
-from eyeball.agentchat.model import ItemEvent, SessionEvent, TaskEvent
+from eyeball.agentchat.model import ItemEvent, ModeEvent, SessionEvent, TaskEvent
 from eyeball.agentchat.trust import Trust
 from eyeball.devices import DeviceGate
 from eyeball.repobook import Repo
@@ -460,6 +460,20 @@ def test_an_unclear_session_warns_and_anyway_goes_on(here, repo, home, agents, t
     assert agents.made == []
     new_chat(here)  # a new one is never asked about
     new_chat(here, session_id=SESSION, anyway=True)
+
+
+def test_the_mode_and_model_of_a_session_outlive_the_server(repo, home, lock, trusted):
+    write_session(home, repo)
+    made = FakeAgents()
+    for _ in range(2):
+        built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
+        built.state.chats._make_agent = made
+        with open_client(built, client=("127.0.0.1", 50000)) as client:
+            chat = new_chat(client, session_id=SESSION)
+            on_loop(client, made.made[-1].tell, ModeEvent("acceptEdits"))
+            assert client.put(f"/api/chats/{chat}/settings", json={"model": "opus"}).status_code == 200
+    assert [agent.wanted for agent in made.made] == [(None, None), ("acceptEdits", "opus")]
+    assert "hello" not in (repo / ".eyeball" / "chat_settings.json").read_text()  # no text, no title
 
 
 def test_a_session_of_another_repo_is_not_found(here, tmp_path, home, agents, trusted):

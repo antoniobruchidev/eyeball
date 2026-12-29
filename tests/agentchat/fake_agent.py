@@ -18,6 +18,8 @@ class FakeAgent:
         self.errors: dict[str, Exception] = {}  # method name -> what it raises
         self.gates: dict[str, asyncio.Event] = {}  # method name -> what it waits for
         self.running = False
+        self.wanted: tuple = (None, None)  # the mode and model it was started with
+        self.start_notes: list[str] = []
         self._closed = asyncio.Event()
         self._events: asyncio.Queue = asyncio.Queue()
 
@@ -49,8 +51,9 @@ class FakeAgent:
 
     # What model.Agent has:
 
-    async def start(self) -> AgentInfo:
+    async def start(self, mode=None, model=None) -> AgentInfo:
         """As ClaudeAgent's: closed before or meanwhile, it raises."""
+        self.wanted = (mode, model)
         if not self._closed.is_set():
             called = asyncio.create_task(self._called("start"))
             closed = asyncio.create_task(self._closed.wait())
@@ -63,8 +66,8 @@ class FakeAgent:
         if self._closed.is_set():
             raise EyeballError("The chat was closed while it started.")
         self.running = True
-        return AgentInfo("default", None, [{"value": "opus", "name": "Opus"}],
-                         [{"name": "compact", "description": ""}])
+        return AgentInfo(mode or "default", model, [{"value": "opus", "name": "Opus"}],
+                         [{"name": "compact", "description": ""}], self.start_notes)
 
     async def events(self):
         while True:

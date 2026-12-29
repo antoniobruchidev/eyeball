@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from .. import gitctx
 from ..errors import Conflict, EyeballError, NotFound, ValidationError
@@ -60,11 +61,18 @@ class _Message:
     sender: str
 
 
+class Settings(Protocol):
+    """See `settings.SessionSettings`."""
+    def get(self, session_id: str) -> tuple[str | None, str | None]: ...
+    def put(self, session_id: str, mode: str, model: str | None) -> None: ...
+
+
 class Chat:
     """One agent's program and what is said with it. Made by `Chats`."""
 
     def __init__(self, agent_name: str, cwd: Path, session_id: str | None, title: str, items: list[dict],
-                 earlier: bool, clock: Callable[[], float], holder: Callable[[str], "Chat | None"]) -> None:
+                 earlier: bool, clock: Callable[[], float], holder: Callable[[str], "Chat | None"],
+                 settings: Settings | None = None) -> None:
         self.id = f"c_{secrets.token_hex(4)}"
         self.agent_name = agent_name
         self.session_id = session_id
@@ -73,6 +81,7 @@ class Chat:
         self._agent: Agent | None = None
         self._clock = clock
         self._holder = holder  # of a session: the chat that has it
+        self._settings = settings
         self._last_used = clock()
         self._title = title
         self._branch: str | None = None
@@ -387,7 +396,13 @@ class Chat:
         self._check_not_over()
         await self._agent.set_model(model)
         self._model = model
+        self._keep_settings()
         self._tell_state()
+
+    def _keep_settings(self) -> None:
+        """For when the session is resumed. What is in effect counts, whoever set it."""
+        if self._settings is not None and self.session_id and self._mode:
+            self._settings.put(self.session_id, self._mode, self._model)
 
     async def stop_task(self, task_id: str) -> None:
         if task_id not in self._background:
@@ -411,6 +426,9 @@ class Chat:
 
     def _begin(self, info: AgentInfo) -> None:
         self._info, self._mode, self._model = info, info.mode, info.model
+        self._keep_settings()
+        for note in info.notes:
+            self._note(note)
         self._listening = asyncio.create_task(self._listen())
         self._send_next()
         self._tell_state()
@@ -442,6 +460,7 @@ class Chat:
                 self._tell_state()
             case ModeEvent():
                 self._mode = event.mode
+                self._keep_settings()
                 self._tell_state()
             case PlanModeEvent():
                 if event.question_id in self._open:
@@ -472,6 +491,7 @@ class Chat:
             log.warning("A chat's program has the session of another chat.")
             return False
         self.session_id = session_id
+        self._keep_settings()
         return True
 
     def _note_turn(self) -> None:
@@ -498,8 +518,10 @@ class Chat:
 
 
 class Chats:
-    def __init__(self, make_agent: Callable[[Chat, Ask], Agent], clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, make_agent: Callable[[Chat, Ask], Agent], clock: Callable[[], float] = time.monotonic,
+                 settings: Settings | None = None) -> None:
         self._make_agent = make_agent
+        self._settings = settings  # what each session's last chat had
         self._clock = clock
         self._chats: dict[str, Chat] = {}  # a chat being closed stays in here until its program has ended
         self._closed = False
@@ -514,7 +536,7 @@ class Chats:
         self._check_not_closed()
         if sum(not chat._gone for chat in self._chats.values()) >= MAX_CHATS:
             raise Conflict(f"{MAX_CHATS} chats are already open. Close one before starting another.")
-        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder)
+        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder, self._settings)
         try:
             chat._agent = self._make_agent(chat, chat._ask)
         except Exception as error:
@@ -592,7 +614,10 @@ class Chats:
         """Never raises: what went wrong is in `_start_error`, for all who wait."""
         try:
             await chat._read_branch()
-            info = None if chat._over else await chat._agent.start()
+            before = (None, None)
+            if self._settings is not None and chat.session_id:
+                before = self._settings.get(chat.session_id)
+            info = None if chat._over else await chat._agent.start(*before)
         except (Exception, asyncio.CancelledError) as error:
             if not chat._over:
                 chat._start_error = _why_not_started(chat, error)

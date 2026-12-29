@@ -8,6 +8,7 @@ import copy
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 
 from claude_agent_sdk import (
@@ -120,9 +121,9 @@ class ClaudeAgent:
         self._over = False  # from here on nothing is allowed any more
         self._reason: str | None = None
 
-    async def start(self) -> AgentInfo:
-        """Starts Claude. Raises if it cannot, if it does not leave a mode that asks nothing, or if the chat is closed
-        meanwhile."""
+    async def start(self, mode: str | None = None, model: str | None = None) -> AgentInfo:
+        """Starts Claude, with the mode and model that the session had before if they are known. Raises if it cannot,
+        if it does not leave a mode that asks nothing, or if the chat is closed meanwhile."""
         if not self._closing:
             self._launching = asyncio.create_task(self._launch())
             try:
@@ -137,13 +138,55 @@ class ClaudeAgent:
         if self._closing:
             raise EyeballError("The chat was closed while it started.")
         try:
-            return self._launching.result()
+            started = self._launching.result()
         except CLINotFoundError as error:
             raise EyeballError("Claude Code was not found on this computer.") from error
         except ProcessError as error:
             if error.exit_code is None:
                 raise
             raise EyeballError(f"Claude could not be started: it ended with exit code {error.exit_code}.") from error
+        try:
+            return await self._as_before(started, mode, model)
+        except BaseException:
+            await self.close()
+            raise
+
+    async def _as_before(self, started: AgentInfo, mode: str | None, model: str | None) -> AgentInfo:
+        """Sets what the session had before. A mode that cannot be set leaves "Asks first", not the one of the owner's
+        settings, which may ask less."""
+        notes = []
+        if model is not None and not await self._try_model(model, started.models):
+            notes.append(f'The model "{model}" could not be set again. This chat uses the one from your settings.')
+            model = None
+        if mode is not None and not await self._try_mode_of_before(mode):
+            had = f'This chat was in "{MODES[mode]}", which could not be set again.' if mode in MODES else (
+                "The mode this chat had is not known.")
+            notes.append(f'{had} It is now in "{MODES["default"]}".')
+        return replace(started, mode=self._mode, model=model, notes=notes)
+
+    async def _try_model(self, model: str, models: list[dict]) -> bool:
+        if models and model not in [each["value"] for each in models]:
+            return False
+        try:
+            async with asyncio.timeout(_TAKE_BACK_SECONDS):
+                await self._client.set_model(model)
+        except Exception as error:
+            log.warning("Claude did not change its model: %s", type(error).__name__)
+            return False
+        return True
+
+    async def _try_mode_of_before(self, mode: str) -> bool:
+        """Whether that mode is set; else it is "default". Raises if neither can be."""
+        self._mode_after_plan = "default"  # not the one of the settings: which mode was before a plan is not known
+        async with self._changing_mode:
+            if mode in MODES and await self._try_mode(mode, _TAKE_BACK_SECONDS) == mode:
+                self._note_mode(mode)
+                self._choose_mode(mode)
+                return True
+            await asyncio.wait([self._take_mode_back("default", reason=_MODE_UNCHANGED)])
+        if self._over:
+            raise EyeballError(self._reason or "Claude ended by itself.")
+        return False
 
     async def _launch(self) -> AgentInfo:
         """In a task of its own, since the SDK ends a program that is only half started if its connect() is cancelled,

@@ -1277,3 +1277,48 @@ def test_no_chat_text_in_the_log(caplog):
     with_chat(run)
     assert "RuntimeError" in caplog.text
     assert "secret" not in caplog.text
+
+
+# What a session is resumed with
+
+class Remembered(dict):
+    def get(self, session_id):
+        return super().get(session_id, (None, None))
+
+    def put(self, session_id, mode, model):
+        self[session_id] = (mode, model)
+
+
+def test_a_session_is_resumed_with_the_mode_and_model_its_chat_had():
+    async def run():
+        agents, remembered = FakeAgents(), Remembered()
+        chats = Chats(agents, settings=remembered)
+        chat = await start(chats)
+        first = agents.made[0]
+        assert first.wanted == (None, None) and remembered == {}  # it has no session yet
+        await first.tell(SessionEvent("s1"))
+        assert remembered == {"s1": ("default", None)}
+        await first.tell(ModeEvent("plan"))
+        await chat.set_model("opus")
+        await first.tell(SessionEvent("s2"))  # after /clear
+        await first.tell(ModeEvent("acceptEdits"))
+        assert remembered == {"s1": ("plan", "opus"), "s2": ("acceptEdits", "opus")}
+        await chats.close(chat.id)
+
+        again = await start(chats, resume="s2")
+        assert agents.made[1].wanted == ("acceptEdits", "opus")
+        assert (again.state()["mode"], again.state()["model"]) == ("acceptEdits", "opus")
+        await start(chats, resume="s9")
+        assert agents.made[2].wanted == (None, None)
+        await chats.close_all()
+    asyncio.run(run())
+
+
+def test_what_could_not_be_set_again_is_said_in_the_chat():
+    async def run():
+        agents = FakeAgents(lambda agent: agent.start_notes.append("The mode is another."))
+        chats = Chats(agents)
+        chat = await start(chats, resume="s1")
+        assert [(item["t"], item["text"]) for item in items(chat)] == [("note", "The mode is another.")]
+        await chats.close_all()
+    asyncio.run(run())

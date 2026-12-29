@@ -155,6 +155,70 @@ def test_an_allowed_mode_from_the_settings_is_kept(mode):
     assert calls == [("connect",)]
 
 
+def started_with(mode, model=None, client=None):
+    """What start() returns, what Claude was asked for, and the mode a plan would then go back to."""
+    client = client or FakeClient(server_info(current_permission_mode="auto"))
+
+    async def run():
+        agent = make(client)
+        info = await agent.start(mode, model)
+        calls = client.calls[1:]
+        await agent.close()
+        return info, calls, agent._mode_after_plan
+    return asyncio.run(run())
+
+
+def test_a_resumed_chat_starts_with_its_model_and_then_its_mode():
+    info, calls, _ = started_with("default", "opus")
+    assert (info.mode, info.model, info.notes) == ("default", "opus", [])
+    assert calls == [("set_model", "opus"), ("set_permission_mode", "default")]  # the model may change the mode
+
+
+@pytest.mark.parametrize("answers", [[Exception("refused")], [None], [{"mode": "acceptEdits"}],
+                                     [{"mode": "bypassPermissions"}]])
+def test_a_mode_that_cannot_be_set_again_leaves_the_chat_asking_first(answers):
+    client = FakeClient(server_info(current_permission_mode="acceptEdits"))
+    client.mode_answers = answers
+    info, calls, _ = started_with("auto", client=client)
+    assert info.mode == "default" and calls[-1] == ("set_permission_mode", "default")
+    assert info.notes == ['This chat was in "Automatic", which could not be set again. It is now in "Asks first".']
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", "somethingNew", ""])
+def test_a_mode_that_asks_nothing_is_never_set_again(mode):
+    info, calls, _ = started_with(mode)
+    assert info.mode == "default" and calls == [("set_permission_mode", "default")]
+    assert info.notes == ['The mode this chat had is not known. It is now in "Asks first".']
+
+
+def test_a_start_whose_mode_cannot_be_made_safe_fails(monkeypatch):
+    monkeypatch.setattr(claude, "_TAKE_BACK_SECONDS", 0.05)
+    client = FakeClient(server_info(current_permission_mode="auto"))
+    client.mode_answers = [NEVER, NEVER]
+    with pytest.raises(EyeballError):
+        started_with("default", client=client)
+    assert ("disconnect",) in client.calls and not client.running
+
+
+def test_a_model_that_cannot_be_set_again_is_told():
+    client = FakeClient()
+    client.model_error = Exception("refused")
+    says = ['The model "opus" could not be set again. This chat uses the one from your settings.']
+    info, _, _ = started_with("default", "opus", client)
+    assert (info.model, info.notes) == (None, says)
+    info, calls, _ = started_with("default", "gone")  # one that Claude does not name any more
+    assert info.notes == [says[0].replace("opus", "gone")] and ("set_model", "gone") not in calls
+
+
+def test_a_plan_of_a_resumed_chat_never_goes_back_to_a_mode_from_the_settings():
+    assert started_with("plan")[2] == "default"
+
+
+def test_nothing_known_changes_nothing_at_the_start():
+    info, calls, _ = started_with(None)
+    assert (info.mode, info.notes, calls) == ("auto", [], [])
+
+
 def test_missing_names_and_descriptions_do_not_stop_the_start():
     async def run():
         client = FakeClient(server_info(models=[{"value": "opus"}, {}], commands=[{"name": "compact"}, {}]))

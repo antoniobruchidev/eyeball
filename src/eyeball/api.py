@@ -67,6 +67,7 @@ from .access import (
 )
 from .agentchat import routes as chat_routes
 from .agentchat.chats import Chats
+from .agentchat.settings import SessionSettings
 from .agentchat.trust import Trust
 from .bodies import BodyTooLarge, read_capped
 from .errors import (
@@ -914,7 +915,8 @@ def create_app(
     app.state.chats = (
         Chats(chat_routes.agent_maker(
             f"http://127.0.0.1:{live_ports[0]}" if live_ports else "",
-            results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id)))
+            results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id)),
+            settings=SessionSettings(eyeball_dir / "chat_settings.json"))
         if terminal
         else None
     )
