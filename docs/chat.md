@@ -254,9 +254,9 @@ before, back to the last summary Claude went on from: what is older can't be sho
 
 Eyeball keeps no copy of your chats: Claude Code's own files on your computer are
 the only record. Of each session it notes only the mode and the model, in
-`~/.config/eyeball/chat_settings`. Your messages, Claude's replies, the titles of sessions and the
-data of your account are never written to Eyeball's logs. Once a session is in a
-terminal, the [log of that terminal](terminal.md#session-logs) holds what was on
+`~/.config/eyeball/chat_settings`. Your messages, Claude's replies, the titles of
+sessions and the data of your account are never written to Eyeball's logs. Once a
+session is in a terminal, the [log of that terminal](terminal.md#session-logs) holds what was on
 its screen.
 
 Links and pictures in a reply load nothing by themselves.

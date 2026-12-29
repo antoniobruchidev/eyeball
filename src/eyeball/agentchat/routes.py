@@ -158,7 +158,8 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
     # Held while a session is opened in a chat or moved to a terminal: only one program may write to it.
     session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
     reader = HistoryReader(lambda: (stops := getattr(app.state, "should_stop", None)) is not None and stops())
-    trusted_start: asyncio.Task[Chat | _Answer] | None = None  # the new chat that a yes to the trust question is starting
+    # The new chat that a yes to the trust question is starting.
+    trusted_start: asyncio.Task[Chat | _Answer] | None = None
 
     def owner(request: Request) -> None:
         # The second lock: the middleware refuses a tester already.
@@ -247,7 +248,8 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         starts = await asyncio.to_thread(what_starts, repo_root)
         if yes == starts["digest"]:
             return None
-        return _needs("trust", "Do you trust the files in this repo? They may start commands and allow things without asking.", starts=starts)
+        return _needs("trust", "Do you trust the files in this repo? They may start commands and allow things without "
+                               "asking.", starts=starts)
 
     async def open_new(body: OpenBody, unlock: str | None):
         nonlocal trusted_start
