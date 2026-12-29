@@ -52,6 +52,18 @@ describe('actions', () => {
     expect(container.textContent).toContain('"file_path": 7')
   })
 
+  it('says "Denied", not "Failed", of what was not allowed', () => {
+    const { container } = render(<ChatItems showQuestion={() => null} items={[
+      action('1', 'Bash', { command: 'a' }, { failed: true, denied: true, result: 'The owner said no.' }),
+      action('2', 'Bash', { command: 'b' }, { failed: true, denied: true, result: null }),
+    ]} />)
+    unfold()
+    expect(screen.getAllByText('Denied')).toHaveLength(2)
+    expect(container.textContent).not.toContain('Failed')
+    expect(container.textContent).toContain('The owner said no.')
+    expect(container.textContent).toContain('Was not run.')
+  })
+
   it('says in words what failed, what runs and what never finished', () => {
     render(<ChatItems showQuestion={() => null} items={[
       action('1', 'Bash', { command: 'a' }, { failed: true, result: 'boom' }),

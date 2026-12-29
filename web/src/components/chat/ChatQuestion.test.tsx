@@ -67,6 +67,27 @@ describe('what a card shows', () => {
     }
   })
 
+  it('leaves out of a change only that it does not replace all, which is the rule', async () => {
+    const change = { file_path: '/a', old_string: 'x', new_string: 'y' }
+    const { container, now } = await show(bash({ tool: 'Edit', input: { ...change, replace_all: false, odd: false } }))
+    expect(container.textContent).not.toContain('replace_all')
+    expect(container.textContent).toContain('"odd": false')
+    now(bash({ tool: 'Edit', input: { ...change, replace_all: 'false' } }))
+    expect(container.textContent).toContain('"replace_all": "false"')
+    now(bash({ tool: 'mcp__x', input: { replace_all: false } }))
+    expect(container.textContent).toContain('"replace_all": false')
+  })
+
+  it('names the file of a plan in a plain line, and shows all else that came with it', async () => {
+    const { container, now } = await show(plan({ plan: 'Do it', planFilePath: '/plans/a\u202eb.md', odd: 1 }))
+    const lines = [...container.querySelectorAll('p')].map(line => line.textContent)
+    expect(lines).toContain('The plan is in this file: /plans/a\\u202eb.md')
+    expect(container.textContent).not.toContain('planFilePath')
+    expect(container.textContent).toContain('"odd": 1')
+    now(plan({ plan: 'Do it', planFilePath: { a: 1 } }))
+    expect(container.textContent).toContain('"planFilePath"')
+  })
+
   it('is a change with its whole path, removed and added lines apart', async () => {
     const path = `/${'deep/'.repeat(40)}a.ts`
     const { container } = await show(

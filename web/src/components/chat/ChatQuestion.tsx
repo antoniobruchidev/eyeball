@@ -245,7 +245,8 @@ function Plan({ question }: { question: Question }) {
       </>
     )
   }
-  const { plan: _, allowedPrompts, ...rest } = question.input
+  const { plan: _, allowedPrompts, planFilePath: file, ...others } = question.input
+  const rest = file === undefined || typeof file === 'string' ? others : { ...others, planFilePath: file }
   const text = visible(plan.replaceAll('\r\n', '\n'))
   const hides = formattingHides(text)
   return (
@@ -258,6 +259,9 @@ function Plan({ question }: { question: Question }) {
           </button>
         )}
       {hides || asWritten ? <TextBox text={plan} /> : <Markdown text={text} document copy />}
+      {typeof file === 'string' && (
+        <p className="chat-about">The plan is in this file: <span><Visible text={file} oneLine /></span></p>
+      )}
       <Rest input={rest} />
       {allowedPrompts !== undefined && (
         <>

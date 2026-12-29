@@ -30,6 +30,12 @@ describe('summary', () => {
     expect(summary([action('Bash', {}, { failed: true }), action('Bash')])).toBe('Ran 2 commands, 1 failed')
   })
 
+  it('does not say of what was denied that it ran or failed', () => {
+    const denied = action('Bash', {}, { failed: true, denied: true })
+    expect(summary([denied])).toBe('1 action denied')
+    expect(summary([action('Bash', {}, { failed: true }), denied, denied])).toBe('Ran 1 command, 1 failed, 2 actions denied')
+  })
+
   it('does not say that a command ran which may still wait for the owner to allow it', () => {
     const open = action('Bash', {}, { done: false, result: null })
     expect(summary([open])).toBe('1 action not done yet')

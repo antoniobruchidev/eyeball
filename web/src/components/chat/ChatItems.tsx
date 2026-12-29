@@ -79,7 +79,7 @@ const Action = memo(function Action({ action }: { action: ActionItem }) {
     <div className="chat-action">
       <div className="chat-action-head">
         <span>{action.tool}</span>
-        {action.failed && <span className="chat-failed">Failed</span>}
+        {action.failed && <span className="chat-failed">{action.denied ? 'Denied' : 'Failed'}</span>}
       </div>
       <ActionInput tool={action.tool} input={action.input} />
       {action.result
@@ -91,5 +91,6 @@ const Action = memo(function Action({ action }: { action: ActionItem }) {
 
 function withoutResult(action: ActionItem): string {
   if (!action.done) return 'Still running.'
+  if (action.denied) return 'Was not run.'
   return action.result === null ? 'Did not finish.' : 'No output.'
 }

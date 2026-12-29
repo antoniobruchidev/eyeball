@@ -40,6 +40,8 @@ export interface ActionItem {
   input: Record<string, unknown>
   result: string | null
   failed: boolean
+  /** It was not allowed, so it did not run. `failed` is true then too. */
+  denied?: boolean
   done: boolean
 }
 export interface QuestionItem { id: string; t: 'question'; question: ChatQuestion }

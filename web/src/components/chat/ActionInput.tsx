@@ -42,6 +42,7 @@ function changeOf(tool: string, input: Record<string, unknown>) {
   if (typeof path !== 'string') return null
   if (tool === 'Edit') {
     const { old_string: before, new_string: after, ...rest } = others
+    if (rest.replace_all === false) delete rest.replace_all  // as if it were not there
     return typeof before === 'string' && typeof after === 'string' ? { path, before, after, rest } : null
   }
   const { content: after, ...rest } = others

@@ -25,10 +25,10 @@ const KINDS = new Map<string, Kind>([
 ])
 
 /** "Read 3 files, ran 1 command, 1 failed". An action that is not done may still wait for the owner to allow it: it is
- * not said to have been carried out. */
+ * not said to have been carried out, nor is one that was denied. */
 export function summary(actions: ActionItem[]): string {
   const counts = new Map<Kind | string, Set<unknown>>()
-  for (const action of actions.filter(each => each.done)) {
+  for (const action of actions.filter(each => each.done && !each.denied)) {
     const kind = KINDS.get(action.tool) ?? action.tool
     const file = action.input.file_path ?? action.input.notebook_path
     const one = typeof kind === 'object' && kind.files && file !== undefined ? file : action
@@ -37,9 +37,11 @@ export function summary(actions: ActionItem[]): string {
   const parts = [...counts].map(([kind, { size }]) => typeof kind === 'object'
     ? kind.said(size)
     : `used ${kind}${size === 1 ? '' : ` ${size} times`}`)
-  const failed = actions.filter(action => action.failed).length
+  const failed = actions.filter(action => action.failed && !action.denied).length
+  const denied = actions.filter(action => action.denied).length
   const open = actions.filter(action => !action.done).length
   if (failed) parts.push(`${failed} failed`)
+  if (denied) parts.push(`${plural(denied, 'action')} denied`)
   if (open) parts.push(`${plural(open, 'action')} not done yet`)
   const text = parts.join(', ')
   return text.charAt(0).toUpperCase() + text.slice(1)
