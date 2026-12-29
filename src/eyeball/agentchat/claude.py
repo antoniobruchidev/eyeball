@@ -50,6 +50,7 @@ _NO = "The owner said no."
 _NOT_ALLOWED = "This could not be allowed."
 _MODE_UNCHANGED = "Claude did not change its mode."
 _MODE_REFUSED = "Claude did not take this mode. Not every model and account has every mode."
+_MODE_UNANSWERED = "Claude did not answer, so the mode may not have changed."
 _PLAN_WITHOUT_MODE = "The mode could not be changed, so the plan was not approved."
 _PLANNING_AGAIN = "You went back to planning, so the plan was not approved."
 _PLAN_WHILE_TAKING_BACK = "The mode was just being set back, so the plan was not approved."
@@ -216,7 +217,7 @@ class ClaudeAgent:
                     actual = await self._set_mode(mode)
                 except Exception as error:
                     log.warning("Claude did not change its mode: %s", type(error).__name__)
-                    raise EyeballError(_MODE_REFUSED) from error
+                    raise EyeballError(_MODE_REFUSED if _is_refusal(error) else _MODE_UNANSWERED) from error
                 if actual is None:
                     self._take_mode_back("default", reason=_ENDED_FOR_BYPASS)
                     raise EyeballError(_MODE_UNCHANGED)
@@ -480,6 +481,12 @@ class ClaudeAgent:
         if not text:
             return {}
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+
+
+def _is_refusal(error: Exception) -> bool:
+    """Whether Claude Code itself said no. The SDK has no class for that: it raises a bare Exception, and for a timeout
+    one too, but with its cause. A lost connection has a class of its own."""
+    return type(error) is Exception and not isinstance(error.__cause__, TimeoutError)
 
 
 def _offered_rules(suggestions: list[PermissionUpdate]) -> list[PermissionUpdate]:

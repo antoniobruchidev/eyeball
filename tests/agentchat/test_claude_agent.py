@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    CLIConnectionError,
     CLIJSONDecodeError,
     CLINotFoundError,
     ClaudeSDKClient,
@@ -231,6 +232,30 @@ def test_the_mode_claude_reports_counts_not_the_one_asked_for():
             await agent.set_mode("auto")
             return await next_events(agent, 1)
     assert asyncio.run(run()) == [ModeEvent("plan")]
+
+
+def timed_out():
+    error = Exception("Control request timeout: set_permission_mode")  # as the SDK says it
+    error.__cause__ = TimeoutError()
+    return error
+
+
+@pytest.mark.parametrize("error, words", [
+    (Exception("Cannot set permission mode to auto"),
+     "Claude did not take this mode. Not every model and account has every mode."),
+    (timed_out(), "Claude did not answer, so the mode may not have changed."),
+    (CLIConnectionError("not connected"), "Claude did not answer, so the mode may not have changed."),
+    (ProcessError("gone", exit_code=1), "Claude did not answer, so the mode may not have changed."),
+])
+def test_only_a_refusal_is_put_down_to_the_model_or_the_account(error, words):
+    async def run():
+        client = FakeClient()
+        client.mode_answers = [error]
+        async with running(client) as agent:
+            with pytest.raises(EyeballError) as raised:
+                await agent.set_mode("auto")
+            return str(raised.value)
+    assert asyncio.run(run()) == words
 
 
 @pytest.mark.parametrize("answer", [None, {"mode": "bypassPermissions"}])
