@@ -39,6 +39,9 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Changed
 
+- Claude opens a terminal tab for every command it wants you to run, not only for
+  passwords and logins, instead of giving you text to copy. Run `eyeball init`
+  again in each repo you set up before.
 - To get what is new in the phone app, install version 1.1.0 over the old one; your
   connected repos stay. If you stay on 1.0.0, it goes on working as before.
 - The phone app opens on **For you**: what waits for you in all repos, with
