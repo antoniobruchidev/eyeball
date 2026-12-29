@@ -214,6 +214,8 @@ def test_a_record_of_a_chat_of_this_server_does_not_count(claude_home, start):
     pid = start()  # this server's child, as its chats' programs are
     record(claude_home, pid, entrypoint="sdk-py")
     assert where_open(SESSION, Terminals()) is None
+    # A terminal's program is this server's child too, and may have inherited the entry point.
+    assert where_open(SESSION, Terminals(("t1", pid))) == {"where": "terminal", "terminal_id": "t1"}
 
 
 @needs_proc

@@ -115,12 +115,11 @@ def whereabouts(terminals: terminal.Registry) -> Callable[[str], dict | None]:
              or bool(live) and not terminal._HAS_PROC)  # a terminal's processes cannot be listed here
 
     def find(session_id: str) -> dict | None:
-        pids = [pid for pid, record in records.items()
-                if record["sessionId"] == session_id and not _is_a_chat_here(pid, record)]
+        pids = [pid for pid, record in records.items() if record["sessionId"] == session_id]
         for pid in pids:
             if pid in members:
                 return {"where": "terminal", "terminal_id": members[pid]}
-        if pids:
+        if any(not _is_a_chat_here(pid, records[pid]) for pid in pids):
             return {"where": "elsewhere"}
         return {"where": "unknown"} if doubt else None
 
@@ -133,7 +132,8 @@ def _claude_home() -> Path:
 
 def _is_a_chat_here(pid: int, record: dict) -> bool:
     """Whether it is the program of one of this server's own chats, which know their sessions themselves. One of another
-    server's, or one that a crashed server left behind, is not: its parent is another process."""
+    server's, or one that a crashed server left behind, is not: its parent is another process. Not for a program in a
+    terminal, which is this server's child too."""
     return record.get("entrypoint") == _BY_THE_SDK and supervisor.parent_pid(pid) == os.getpid()
 
 
