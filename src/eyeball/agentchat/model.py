@@ -10,7 +10,7 @@ Items, questions and answers are plain dicts because they go to the browser as J
           {"id": str, "t": "note", "text": str, "offer": "sign_in" | "resume" | "terminal" | None}
     Question: {"id": str, "kind": "permission" | "choice" | "plan", "tool": str, "title": str,
                "input": dict, "why": str | None, "always": {"rules": [str], "saved": str} | None,
-               "mode_after": str | None,  # for a plan: the mode that its approval sets
+               "mode_after": str | None,  # for a plan: the mode that approving it sets
                "state": "open" | "answered" | "gone", "answer": Answer | None}
     Answer: {"answer": "allow" | "always" | "deny", "reason": str | None,
              "answers": {question text: str} | None}
@@ -62,11 +62,18 @@ class ModeEvent:
 
 
 @dataclass
+class PlanModeEvent:
+    """Another mode is what approving that open plan now sets."""
+    question_id: str
+    mode_after: str
+
+
+@dataclass
 class Ended:
     reason: str | None  # None: closed on purpose
 
 
-Event = ItemEvent | PieceEvent | TaskEvent | SessionEvent | TurnStart | TurnEnd | ModeEvent | Ended
+Event = ItemEvent | PieceEvent | TaskEvent | SessionEvent | TurnStart | TurnEnd | ModeEvent | PlanModeEvent | Ended
 
 
 @dataclass

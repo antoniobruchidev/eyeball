@@ -26,7 +26,7 @@ from claude_agent_sdk import (
 
 from ..errors import EyeballError, ValidationError
 from .claude_items import Items
-from .model import AgentInfo, Ended, Event, ModeEvent, TurnEnd
+from .model import AgentInfo, Ended, Event, ItemEvent, ModeEvent, PlanModeEvent, TurnEnd
 
 Ask = Callable[[dict], Awaitable[dict]]  # Question -> Answer
 
@@ -43,6 +43,8 @@ _SAVED = {
 _NO = "The owner said no."
 _NOT_ALLOWED = "This could not be allowed."
 _MODE_UNCHANGED = "Claude did not change its mode."
+_PLAN_WITHOUT_MODE = "The mode could not be changed, so the plan was not approved."
+_PLANNING_AGAIN = "You went back to planning, so the plan was not approved."
 _UNCHECKED = "Nothing has checked this call."
 _TAKE_BACK_SECONDS = 5  # the SDK itself would wait a minute
 # The SDK's own limit of 1 MB ends the chat at the first bigger message, such as a picture Claude reads.
@@ -92,6 +94,9 @@ class ClaudeAgent:
         self._taking_back: set[asyncio.Task] = set()  # while there is one, Claude may be in a mode that asks nothing
         self._mode = "default"
         self._mode_before_plan = "default"
+        self._changing_mode = asyncio.Lock()  # one at a time, in the order they were asked for
+        self._picks = 0  # how many modes the owner has picked that are not in effect yet
+        self._open_plans: set[str] = set()  # ids of the questions
         self._stopping = False
         self._closing = False
         self._over = False  # from here on nothing is allowed any more
@@ -185,7 +190,12 @@ class ClaudeAgent:
     async def set_mode(self, mode: str) -> None:
         if mode not in MODES:
             raise ValidationError(f"mode must be one of {', '.join(MODES)}")
-        await self._change_mode(mode)
+        self._picks += 1
+        try:
+            async with self._changing_mode:
+                await self._change_mode(mode)
+        finally:
+            self._picks -= 1
 
     async def set_model(self, model: str) -> None:
         await self._client.set_model(model)
@@ -275,6 +285,30 @@ class ClaudeAgent:
             self._mode_before_plan = self._mode
         self._mode = mode
         self._events.put_nowait(ModeEvent(mode))
+        for id in self._open_plans:
+            self._events.put_nowait(PlanModeEvent(id, self._mode_after_plan()))
+
+    def _mode_after_plan(self) -> str:
+        """The mode that approving a plan sets: the one before planning, or the one that has replaced planning."""
+        return self._mode_before_plan if self._mode == "plan" else self._mode
+
+    async def _end_planning(self) -> str | None:
+        """Sets the mode after a plan. A mode that the owner picks meanwhile wins. Why it did not work, if so."""
+        try:
+            async with self._changing_mode:
+                after = self._mode_after_plan()
+                if await self._change_mode(after) != after:
+                    return _PLAN_WITHOUT_MODE
+            picked = self._picks > 0
+            while self._picks:
+                async with self._changing_mode:  # the picks were there first
+                    pass
+        except Exception as error:
+            log.warning("The mode after a plan could not be set: %s", type(error).__name__)
+            return _PLAN_WITHOUT_MODE
+        if self._mode == "plan":
+            return _PLANNING_AGAIN if picked else _PLAN_WITHOUT_MODE
+        return None
 
     def _follow_mode(self, message) -> None:
         """Claude Code says when its mode changes: by a plan it begins itself, or by a hook of the settings."""
@@ -333,22 +367,25 @@ class ClaudeAgent:
         why = context.decision_reason
         if context.auto_mode_unchecked:
             why = f"{why} {_UNCHECKED}" if why else _UNCHECKED
-        # Decided now, since the owner approves what the question says, whatever mode is set meanwhile.
-        mode_after = None
+        id = uuid.uuid4().hex  # not the call's id: one call may be asked about twice
         if kind == "plan":
-            mode_after = self._mode_before_plan if self._mode == "plan" else self._mode
-        answer = await self._ask({
-            "id": uuid.uuid4().hex,  # not the call's id: one call may be asked about twice
+            self._open_plans.add(id)
+        question = {
+            "id": id,
             "kind": kind,
             "tool": tool,
             "title": context.title or f"Claude wants to use {context.display_name or tool}",
             "input": copy.deepcopy(input),
             "why": why,
             "always": _always(offered),
-            "mode_after": mode_after,
+            "mode_after": self._mode_after_plan() if kind == "plan" else None,
             "state": "open",
             "answer": None,
-        })
+        }
+        try:
+            answer = await self._ask(question)
+        finally:
+            self._open_plans.discard(id)
         match kind, answer["answer"]:
             case _, "deny":
                 return PermissionResultDeny(message=(answer.get("reason") or "").strip() or _NO)
@@ -360,7 +397,9 @@ class ClaudeAgent:
                 return PermissionResultAllow(updated_input={**input, "answers": answer["answers"]})
             case "plan", "allow":
                 # First the mode, then the yes: if it cannot be set, the plan is not carried out.
-                if await self._change_mode(mode_after) != mode_after:
+                if problem := await self._end_planning():
+                    note = {"id": uuid.uuid4().hex, "t": "note", "text": problem, "offer": None}
+                    self._events.put_nowait(ItemEvent(note))
                     return PermissionResultDeny(message=_NOT_ALLOWED)
                 # `allowedPrompts` asks for commands to be allowed with the plan. The owner said yes to the plan only.
                 return PermissionResultAllow(

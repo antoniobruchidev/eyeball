@@ -247,10 +247,12 @@ describe('a plan', () => {
     expect(container.querySelector('strong')).not.toBeNull()
   })
 
-  it('says to which mode the chat goes back', async () => {
-    await show({ ...plan({ plan: 'Do it' }), mode_after: 'acceptEdits' })
+  it('says to which mode the chat goes back, also when that changes', async () => {
+    const { now } = await show({ ...plan({ plan: 'Do it' }), mode_after: 'acceptEdits' })
     const line = screen.getByText('After you approve, the chat goes back to "Accepts edits".')
     expect(line.compareDocumentPosition(button('Approve')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    now({ ...plan({ plan: 'Do it' }), mode_after: 'default' })
+    expect(line.textContent).toBe('After you approve, the chat goes back to "Asks first".')
   })
 
   it('is shown as written when formatting would hide a part', async () => {

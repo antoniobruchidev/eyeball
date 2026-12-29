@@ -11,7 +11,7 @@ from claude_agent_sdk import SessionMessage
 
 from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, WAITING_SECONDS, Chats
 from eyeball.agentchat.claude_items import history
-from eyeball.agentchat.model import ItemEvent, ModeEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
+from eyeball.agentchat.model import ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
 
 from .fake_agent import FakeAgents, settle
@@ -25,7 +25,7 @@ STOPPED = TurnEnd("s1", True)
 
 def question(id="q1", **changes):
     return {"id": id, "kind": "permission", "tool": "Bash", "title": "Claude wants to run a command",
-            "input": {"command": "npm test"}, "why": None, "always": None, "state": "open", "answer": None, **changes}
+            "input": {"command": "npm test"}, "why": None, "always": None, "mode_after": None, "state": "open", "answer": None, **changes}
 
 
 def choice(*texts, id="q1"):
@@ -251,6 +251,26 @@ def test_the_first_answer_counts():
         assert await call == counted
         assert card(chat) == question(state="answered", answer=counted)
         assert chat.state()["status"] == "working"
+    with_chat(run)
+
+
+def test_an_open_plan_follows_the_mode_that_its_approval_would_set():
+    async def run(chat, agent, chats):
+        viewers = [chat.view(), chat.view()]
+        plan = question(kind="plan", tool="ExitPlanMode", input={"plan": "Do it"}, mode_after="acceptEdits")
+        call = await asking(agent, plan)
+        sent = [frames(viewer) for viewer in viewers]
+        before = json.dumps(sent)
+        await agent.tell(PlanModeEvent("q1", "default"))
+        for viewer in viewers:
+            assert [frame["item"]["question"] for frame in frames(viewer)] == [{**plan, "mode_after": "default"}]
+        assert json.dumps(sent) == before
+        chat.answer("q1", ALLOW)
+        assert await call == ALLOW
+        answered = card(chat)
+        # One that comes late does not open the question again.
+        await agent.tell(PlanModeEvent("q1", "auto"), PlanModeEvent("unknown", "auto"))
+        assert card(chat) == answered == {**plan, "mode_after": "default", "state": "answered", "answer": ALLOW}
     with_chat(run)
 
 

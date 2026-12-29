@@ -26,6 +26,7 @@ from .model import (
     ItemEvent,
     ModeEvent,
     PieceEvent,
+    PlanModeEvent,
     SessionEvent,
     TaskEvent,
     TurnEnd,
@@ -442,6 +443,10 @@ class Chat:
             case ModeEvent():
                 self._mode = event.mode
                 self._tell_state()
+            case PlanModeEvent():
+                if event.question_id in self._open:
+                    item = self._items[event.question_id]
+                    self._put({**item, "question": {**item["question"], "mode_after": event.mode_after}})
             case SessionEvent():
                 if self._take_session(event.session_id):
                     self._tell_state()
