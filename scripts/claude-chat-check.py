@@ -133,6 +133,7 @@ async def check(cli: str, repo: Path, model: str) -> None:
             await talk.agent.stop()
         end = await talk.until(lambda event: isinstance(event, TurnEnd))
         said = await talk.turn("Which word did I ask you to remember? One word.")
+        print(f"        Stop: {'the turn was stopped' if end.stopped else 'the turn had ended by itself'}", flush=True)
         row("stop and go on", end.stopped and not talk.seen[-1].stopped and "PINEAPPLE" in said, said)
 
         talk.answers = {"Bash": allow}

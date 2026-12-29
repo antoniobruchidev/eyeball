@@ -154,7 +154,8 @@ This is about a Claude in a terminal. The next part is about the other kind.
 A [chat with Claude](chat.md) can run commands, so it has the locks of the
 terminal: it exists only where the terminal is on, it is for you alone, and another
 device needs the terminal password. Until then that device sees that a chat is
-there, but no title, no text and no question.
+there, whether Claude works or waits for an answer, and the chat's branch, mode,
+model and session id. It gets no title, no text and no question.
 
 On the computer itself nothing is asked, as with the terminal. So a program that
 runs as you could answer a question there. That is no new way in: it can already

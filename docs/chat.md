@@ -107,14 +107,17 @@ field. What you say goes into the field, so you can read it before you send it.
 ### Copying
 
 Every code block has its own **Copy**, and so has every reply. You get exactly
-the text of the block, without line numbers or prompt signs. It also works on a
+the text of the block, without line numbers or prompt signs. A reply that a
+restart of Eyeball cut off has its **Copy** only after you resume the chat. It also works on a
 plain `http` page from another computer; only there, Windows line ends become
 plain ones.
 
 ### Commands that start with a slash
 
 Type `/` to see Claude's commands, such as `/compact` or `/clear`. After `/clear`
-Claude no longer knows what was said before, although you can still read it above.
+Claude no longer knows what was said before, although you can still read it above:
+the chat says so at that place. It also says where Claude went on from a summary,
+as after `/compact`, or by itself in a long chat.
 A command that Claude doesn't have here, such as `/login`, works only in a
 terminal: the chat says so and offers to go there.
 
@@ -131,8 +134,13 @@ The bar at the top has two menus. The first says how much Claude asks:
 
 There is no mode here that asks nothing at all.
 
-A chat starts in the mode and with the model that your own Claude Code settings
-name. That is also so when you resume one: pick them again if you had others.
+A new chat starts in the mode and with the model that your own Claude Code
+settings name. If they name a mode that asks nothing, it starts in Asks first.
+
+A resumed chat goes on in the mode and with the model it had. If one of them can't
+be set again, the chat says so, and without its mode it is in Asks first. A session
+that this dashboard has not had in a chat, such as one from a terminal, starts like
+a new one. In a terminal, Claude starts as your settings say.
 
 ### Background work
 
@@ -179,8 +187,8 @@ session open in one place:
 
 - One that is open in a chat or in a terminal of the dashboard is marked in the
   list. A click takes you there.
-- One that seems to be open elsewhere, such as in a terminal outside Eyeball,
-  brings a warning first. It is your call then.
+- One that seems to be open elsewhere, such as in a terminal outside Eyeball or in
+  a chat of another dashboard, brings a warning first. It is your call then.
 - If Claude runs in a dashboard terminal and Eyeball can't tell which session it
   has, as while it asks its first questions there, you get the same warning.
 
@@ -204,14 +212,15 @@ under **Resume session**. Nothing is lost in either direction.
 - At most ten chats run at once.
 
 A resumed chat shows the last 200 messages. **Earlier messages** brings the ones
-before.
+before, back to the last summary Claude went on from: what is older can't be shown.
 
 ## Privacy and other devices
 
 ### What is kept
 
 Eyeball keeps no copy of your chats: Claude Code's own files on your computer are
-the only record. Your messages, Claude's replies, the titles of sessions and the
+the only record. Of each session it notes only the mode and the model, in the repo's
+`.eyeball` folder. Your messages, Claude's replies, the titles of sessions and the
 data of your account are never written to Eyeball's logs. Once a session is in a
 terminal, the [log of that terminal](terminal.md#session-logs) holds what was on
 its screen.
@@ -222,8 +231,9 @@ Links and pictures in a reply load nothing by themselves.
 
 In a browser on another device the chat needs the
 [terminal password](terminal.md#the-remote-lock), with the same lock as the
-terminal. Until you enter it the page shows that a chat is there, but no title
-and no text. On the computer itself nothing is asked. See
+terminal. Until you enter it, that device sees that a chat is there, whether Claude
+works or waits for you, and the chat's branch, mode, model and session id. It sees no
+title and no text. On the computer itself nothing is asked. See
 [Security](security.md#the-chat-in-the-dashboard).
 
 ## What is not there yet
