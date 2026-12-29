@@ -29,7 +29,7 @@ from ..bodies import BodyTooLarge, read_capped
 from ..errors import Conflict, EyeballError, NotFound, PermissionDenied, TerminalLocked, ValidationError
 from ..handoff import MAX_REQUEST_BYTES
 from .chats import Chat, Chats, Viewer
-from .claude import MODES, Ask, ClaudeAgent, chat_env
+from .claude import MODES, Ask, ClaudeAgent, chat_env, leave_outer_session
 from .claude_items import note
 from .reading import HistoryReader
 from .sessions import check_id, list_claude, where_open, whereabouts
@@ -54,6 +54,8 @@ def claude_cli() -> str | None:
 def agent_maker(base_url: str, results_for: Callable[[str], str | None]) -> Callable[[Chat, Ask], ClaudeAgent]:
     """What `Chats` starts a chat's program with. `base_url`: this server's address on this computer. `results_for`:
     how the commands ended that the chat with that id handed over, for Claude to read while it works."""
+    leave_outer_session()
+
     def make(chat: Chat, ask: Ask) -> ClaudeAgent:
         env = chat_env(chat.id, chat.token, f"{base_url}/api/chats/{chat.id}")
         return ClaudeAgent(cli=_need_cli(), cwd=chat.cwd, resume=chat.session_id, env=env, ask=ask,

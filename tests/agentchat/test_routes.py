@@ -1246,6 +1246,25 @@ def test_no_answer_holds_the_account(repo, home, lock, trusted, monkeypatch):
     assert fakes[0].options.cwd == repo and fakes[0].options.resume is None
 
 
+def test_claude_gets_nothing_of_the_session_that_started_the_server(repo, claude, lock, trusted, monkeypatch, tmp_path):
+    """A server started by a Claude: its chats are no part of that one's session."""
+    of_the_session = ["CLAUDECODE", "AI_AGENT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
+                      "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_EFFORT", "CLAUDE_CODE_EXECPATH"]
+    of_the_owner = ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_TMPDIR",
+                    "CLAUDE_CODE_OAUTH_TOKEN"]
+    for name in [*of_the_session, *of_the_owner]:
+        monkeypatch.setenv(name, "from outside")
+    seen = tmp_path / "seen"
+    claude.write_text(f"#!/bin/sh\nenv > {seen}\nexit 1\n")
+    built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
+    with open_client(built, client=("127.0.0.1", 50000)) as client:
+        assert client.post("/api/chats", json={"agent": "claude"}).status_code == 502
+    env = dict(line.split("=", 1) for line in seen.read_text().splitlines() if "=" in line)
+    assert env.keys() & set(of_the_session) == set()
+    assert [env[name] for name in of_the_owner] == ["from outside"] * len(of_the_owner)
+    assert env["CLAUDE_CONFIG_DIR"] and env["EYEBALL_CHAT_ID"] and env["CLAUDE_CODE_ENTRYPOINT"] == "sdk-py"
+
+
 def test_serve_ending_ends_every_program(app, agents, trusted):
     with open_client(app, client=("127.0.0.1", 50000)) as client:
         for _ in range(2):

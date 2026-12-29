@@ -6,6 +6,7 @@ Whatever is unclear here is a no: an answer that is not known, an error while as
 import asyncio
 import copy
 import logging
+import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
@@ -67,6 +68,20 @@ _TAKE_BACK_SECONDS = 5  # the SDK itself would wait a minute
 # The SDK's own limit of 1 MB ends the chat at the first bigger message, such as a picture Claude reads.
 _LARGEST_MESSAGE = 64 * 1024 * 1024
 
+# What Claude Code gives the programs it starts, to tell them of its own session. A server that was started by a Claude, as
+# in its terminal or by a hook, would hand it on, and the chats' Claude would take itself for a part of that session: its
+# child, with its id, its inbox and the key to that. By name, and not all that begins with CLAUDE: an owner sets others on
+# purpose, such as CLAUDE_CONFIG_DIR, CLAUDE_CODE_TMPDIR, CLAUDE_ENV_FILE, CLAUDE_CODE_USE_BEDROCK or a sign-in token.
+# From code.claude.com/docs/en/env-vars and hooks, and from what 2.1.358 was seen to set.
+_OF_ANOTHER_SESSION = (
+    "CLAUDECODE", "AI_AGENT", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_PID", "CLAUDE_EFFORT",
+    "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_PERSONS_COREDUMP_FILTER",
+    "CLAUDE_JOB_DIR", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA",
+    "CLAUDE_CODE_SDK_READS_SESSION_STATE", "CLAUDE_AGENT_SDK_VERSION",
+)
+
 log = logging.getLogger(__name__)
 # The SDK logs a line of Claude's output that it cannot read. Chat text stays out of every log.
 logging.getLogger("claude_agent_sdk").setLevel(logging.CRITICAL)
@@ -82,6 +97,13 @@ def chat_env(chat_id: str, token: str, url: str) -> dict[str, str]:
         "EYEBALL_CHAT_ID": chat_id, "EYEBALL_CHAT_TOKEN": token, "EYEBALL_CHAT_URL": url,
         "EYEBALL_TERMINAL_SESSION": "", "EYEBALL_REPLY_TOKEN": "", "EYEBALL_REPLY_URL": "",
     }
+
+
+def leave_outer_session() -> None:
+    """Drops what this process inherited of another Claude's session. From the process itself, since the SDK hands its
+    whole environment on, and can add to it or empty a variable but not leave one out."""
+    for name in _OF_ANOTHER_SESSION:
+        os.environ.pop(name, None)
 
 
 class ClaudeAgent:
