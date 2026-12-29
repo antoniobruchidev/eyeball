@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk import SessionMessage
 
-from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, WAITING_SECONDS, Chats
+from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, NOT_SAVED, WAITING_SECONDS, Chats
 from eyeball.agentchat.claude_items import CLEARED, SUMMED_UP, history
 from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
@@ -1282,11 +1282,17 @@ def test_no_chat_text_in_the_log(caplog):
 # What a session is resumed with
 
 class Remembered(dict):
+    saves = True
+
     def get(self, session_id):
         return super().get(session_id, (None, None))
 
     def put(self, session_id, mode, model):
         self[session_id] = (mode, model)
+        return self.saves
+
+    def touch(self, session_id):
+        pass
 
 
 def test_a_session_is_resumed_with_the_mode_and_model_its_chat_had():
@@ -1312,6 +1318,60 @@ def test_a_session_is_resumed_with_the_mode_and_model_its_chat_had():
         assert agents.made[2].wanted == (None, None)
         await chats.close_all()
     asyncio.run(run())
+
+
+def test_what_could_not_be_set_again_is_not_forgotten():
+    """The next resume tries once more."""
+    async def run():
+        def fall_back(agent):
+            agent.start_notes.append("The mode is another.")
+            agent.starts_in = ("default", None)
+        remembered = Remembered(s1=("auto", "opus"))
+        agents = FakeAgents(fall_back)
+        chats = Chats(agents, settings=remembered)
+        chat = await start(chats, resume="s1")
+        agent = agents.made[0]
+        await agent.tell(ModeEvent("default", fallback=True))
+        assert chat.state()["mode"] == "default" and remembered == {"s1": ("auto", "opus")}
+        await agent.tell(SessionEvent("s1"), SessionEvent("s2"))  # after /clear
+        assert remembered["s2"] == ("auto", "opus")
+
+        await chat.set_model("haiku")
+        assert remembered["s2"] == ("auto", "haiku")
+        await chat.set_mode("default")  # now the owner says it: no event comes, since it is in effect already
+        assert remembered["s2"] == ("default", "haiku")
+        await chats.close_all()
+    asyncio.run(run())
+
+
+def test_the_mode_that_a_pick_led_to_is_kept_and_a_failed_pick_is_not():
+    async def test(chat, agent, chats):
+        remembered = chat._settings = Remembered()
+        await agent.tell(SessionEvent("s1"))
+        agent.sets_mode = "plan"
+        await chat.set_mode("auto")
+        assert remembered["s1"] == ("plan", None)
+        agent.errors["set_mode"] = EyeballError("no")
+        with pytest.raises(EyeballError):
+            await chat.set_mode("auto")
+        assert remembered["s1"] == ("plan", None)
+    with_chat(test)
+
+
+def test_a_choice_that_could_not_be_saved_is_told_once():
+    async def test(chat, agent, chats):
+        remembered = chat._settings = Remembered()
+        await agent.tell(SessionEvent("s1"))
+        remembered.saves = False
+        await chat.set_mode("plan")
+        await chat.set_model("opus")
+        assert note_texts(chat) == [NOT_SAVED]
+        remembered.saves = True
+        await chat.set_mode("auto")
+        remembered.saves = False
+        await chat.set_mode("plan")
+        assert note_texts(chat) == [NOT_SAVED, NOT_SAVED]
+    with_chat(test)
 
 
 def test_what_could_not_be_set_again_is_said_in_the_chat():

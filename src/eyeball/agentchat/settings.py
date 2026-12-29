@@ -7,6 +7,7 @@ Nothing that was said is kept here, nor a title.
 import json
 import logging
 import os
+import secrets
 from pathlib import Path
 
 from .. import atomic
@@ -14,50 +15,101 @@ from .. import atomic
 MOST_SESSIONS = 500
 UNREADABLE = "unreadable"  # in place of a mode: there may have been one. It is no mode, so it is never set.
 
+_DAMAGED = (ValueError, RecursionError)
+_ANYTHING = object()  # the file could not say
+
 log = logging.getLogger(__name__)
 
 
 class SessionSettings:
-    """For one server: what it wrote itself counts, whether or not it reached the file."""
+    """The file may be another server's too, as when two run for one repo: it is read each time, and written under a
+    lock with only the one session changed. While it cannot be read, or a damaged one lies beside it, a session that it
+    does not name is not taken for one that nothing is known of."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
-        self._sessions: dict[str, dict] | None = None  # by id, the one used last at the end
-        self._broken = False
+        # What could not be written, by session, with what the file said then: another server's later word counts more.
+        self._unsaved: dict[str, tuple[dict, object]] = {}
 
     def get(self, session_id: str) -> tuple[str | None, str | None]:
         """Mode and model; None for what is not known."""
-        kept = self._read().get(session_id)
-        if kept is None:
-            return (UNREADABLE if self._broken else None), None
-        return kept["mode"], kept["model"]
-
-    def put(self, session_id: str, mode: str, model: str | None) -> None:
-        sessions = self._read()
-        new = {"mode": mode, "model": model}
-        if sessions.get(session_id) == new and next(reversed(sessions)) == session_id:
-            return
-        sessions.pop(session_id, None)
-        sessions[session_id] = new
-        while len(sessions) > MOST_SESSIONS:
-            del sessions[next(iter(sessions))]
         try:
-            with atomic.temp_beside(self._path, json.dumps({"sessions": sessions})) as whole:
-                os.replace(whole, self._path)
+            sessions = self._read()
+        except (OSError, *_DAMAGED) as error:
+            log.warning("The modes of earlier chats could not be read: %s", type(error).__name__)
+            sessions = None
+        said = _ANYTHING if sessions is None else sessions.get(session_id)
+        kept = self._unsaved_of(session_id, said) or (None if said is _ANYTHING else said)
+        if kept:
+            return kept["mode"], kept["model"]
+        return (UNREADABLE if sessions is None or self._was_damaged() else None), None
+
+    def put(self, session_id: str, mode: str, model: str | None) -> bool:
+        """Whether it is saved. If not, it still counts for this server."""
+        new = {"mode": mode, "model": model}
+        try:
+            self._write(session_id, new)
+            return True
         except OSError as error:
-            log.warning("The mode of a chat could not be kept for after a restart: %s", type(error).__name__)
+            log.warning("The mode of a chat could not be saved: %s", type(error).__name__)
+        try:
+            said = self._read().get(session_id)
+        except (OSError, *_DAMAGED):
+            said = _ANYTHING
+        self._unsaved[session_id] = new, said
+        return False
+
+    def touch(self, session_id: str) -> None:
+        """The session is used again, so others go before it when there are too many."""
+        try:
+            self._write(session_id, None)
+        except OSError as error:
+            log.warning("The use of a chat could not be noted: %s", type(error).__name__)
+
+    def _write(self, session_id: str, new: dict | None) -> None:
+        with atomic.file_lock(self._path):
+            try:
+                sessions = self._read()
+                unsaved = {id: self._unsaved_of(id, sessions.get(id)) for id in self._unsaved}
+            except _DAMAGED:
+                if new is None:
+                    return
+                self._set_aside()
+                sessions, unsaved = {}, {id: kept for id, (kept, _) in self._unsaved.items()}
+            before = list(sessions.items())
+            sessions |= {id: kept for id, kept in unsaved.items() if kept}
+            now = new or sessions.get(session_id)
+            if now:
+                sessions.pop(session_id, None)
+                sessions[session_id] = now
+            while len(sessions) > MOST_SESSIONS:
+                del sessions[next(iter(sessions))]
+            if list(sessions.items()) != before:
+                with atomic.temp_beside(self._path, json.dumps({"sessions": sessions})) as whole:
+                    os.replace(whole, self._path)
+        self._unsaved.clear()
+
+    def _unsaved_of(self, session_id: str, said: object) -> dict | None:
+        """What could not be written for that session, unless the file, which now has `said`, was changed since."""
+        kept, then = self._unsaved.get(session_id, (None, None))
+        return kept if _ANYTHING in (said, then) or said == then else None
+
+    def _set_aside(self) -> None:
+        """Keeps a damaged file. As long as it is there, it is known that something is missing."""
+        aside = self._path.with_name(f"{self._path.name}.broken-{secrets.token_hex(4)}")
+        os.chmod(self._path, 0o600)
+        os.replace(self._path, aside)
+        log.warning("The modes of earlier chats were damaged. The file is now %s", aside)
+
+    def _was_damaged(self) -> bool:
+        return any(self._path.parent.glob(f"{self._path.name}.broken-*"))
 
     def _read(self) -> dict[str, dict]:
-        if self._sessions is None:
-            self._sessions = {}
-            try:
-                self._sessions = _checked(json.loads(self._path.read_text(encoding="utf-8")))
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, RecursionError) as error:
-                self._broken = True
-                log.warning("The modes of earlier chats could not be read: %s", type(error).__name__)
-        return self._sessions
+        """By id, the one used last at the end. Raises OSError, or one of `_DAMAGED`."""
+        try:
+            return _checked(json.loads(self._path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return {}
 
 
 def _checked(data: object) -> dict[str, dict]:

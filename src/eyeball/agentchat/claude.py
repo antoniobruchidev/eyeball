@@ -109,6 +109,7 @@ class ClaudeAgent:
         self._launching: asyncio.Task | None = None
         self._launch_cancelled = False
         self._taking_back: set[asyncio.Task] = set()  # while there is one, Claude may be in a mode that asks nothing
+        self._falling_back: set[asyncio.Task] = set()  # those of them that end a mode nobody may have
         self._mode = "default"  # the one in effect, whoever set it
         self._chosen_mode = "default"  # the last one the owner picked or approved, or that was taken back to
         self._mode_after_plan = "default"  # the last of those that was not "plan"
@@ -116,6 +117,7 @@ class ClaudeAgent:
         self._picks_under_way = 0  # those that wait for their turn too
         self._changing_mode = asyncio.Lock()  # the owner's changes, one at a time and in their order
         self._open_plans: set[str] = set()  # ids of the questions
+        self._resuming = False  # while the mode and model of before are being set
         self._stopping = False
         self._closing = False
         self._over = False  # from here on nothing is allowed any more
@@ -145,11 +147,14 @@ class ClaudeAgent:
             if error.exit_code is None:
                 raise
             raise EyeballError(f"Claude could not be started: it ended with exit code {error.exit_code}.") from error
+        self._resuming = True
         try:
             return await self._as_before(started, mode, model)
         except BaseException:
             await self.close()
             raise
+        finally:
+            self._resuming = False
 
     async def _as_before(self, started: AgentInfo, mode: str | None, model: str | None) -> AgentInfo:
         """Sets what the session had before. A mode that cannot be set leaves "Asks first", not the one of the owner's
@@ -249,7 +254,8 @@ class ClaudeAgent:
     async def stop_task(self, task_id: str) -> None:
         await self._client.stop_task(task_id)
 
-    async def set_mode(self, mode: str) -> None:
+    async def set_mode(self, mode: str) -> str:
+        """The mode that is now in effect, which may be another."""
         if mode not in MODES:
             raise ValidationError(f"mode must be one of {', '.join(MODES)}")
         actual = None
@@ -267,6 +273,7 @@ class ClaudeAgent:
                 self._note_mode(actual)
                 # Another mode than the one picked is not the owner's choice.
                 self._choose_mode(mode if actual == mode else "default")
+                return actual
         finally:
             self._picks_under_way -= 1
             if actual != mode:
@@ -361,7 +368,7 @@ class ClaudeAgent:
     def _note_mode(self, mode: str) -> None:
         if mode != self._mode:
             self._mode = mode
-            self._events.put_nowait(ModeEvent(mode))
+            self._events.put_nowait(ModeEvent(mode, fallback=self._resuming or bool(self._falling_back)))
 
     def _choose_mode(self, mode: str) -> None:
         self._chosen_mode = mode
@@ -424,6 +431,9 @@ class ClaudeAgent:
         task = asyncio.create_task(self._back_to(modes, reason))
         self._taking_back.add(task)
         task.add_done_callback(self._taking_back.discard)
+        if modes == ("default",):  # not after a plan that was not approved: there it counts as the owner's no
+            self._falling_back.add(task)
+            task.add_done_callback(self._falling_back.discard)
         return task
 
     async def _back_to(self, modes: tuple[str, ...], reason: str) -> None:

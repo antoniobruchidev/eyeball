@@ -186,6 +186,48 @@ def test_a_mode_that_cannot_be_set_again_leaves_the_chat_asking_first(answers):
     assert info.notes == ['This chat was in "Automatic", which could not be set again. It is now in "Asks first".']
 
 
+def test_modes_that_nobody_chose_are_marked_as_fallback():
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="acceptEdits"))
+        client.mode_answers = [Exception("refused")]
+        agent = make(client)
+        await agent.start("auto", None)
+        seen = await next_events(agent, 1)
+        assert await agent.set_mode("acceptEdits") == "acceptEdits"
+        client.play(mode_status("bypassPermissions"))
+        seen += await next_events(agent, 2)
+        await agent.close()
+        return seen
+    assert asyncio.run(run()) == [
+        ModeEvent("default", fallback=True), ModeEvent("acceptEdits"), ModeEvent("default", fallback=True)]
+
+
+def test_where_a_plan_that_was_not_approved_leads_is_no_fallback():
+    """Else the chat would be resumed in the mode after the plan, though the plan was not approved."""
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            await agent.set_mode("acceptEdits")
+            client.mode_answers = [Exception("refused"), {"mode": "default"}]
+            await agent._plan_again("why")
+            return await next_events(agent, 2)
+    assert asyncio.run(run()) == [ModeEvent("acceptEdits"), ModeEvent("default")]
+
+
+def test_a_mode_that_comes_with_the_model_at_a_resume_is_no_choice_either():
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="auto"))
+        client.model_set = lambda: client.play(mode_status("default"))  # that model has no "auto"
+        client.mode_answers = [Exception("refused")]
+        agent = make(client)
+        await agent.start("auto", "opus")
+        await asyncio.sleep(0.01)
+        seen = await next_events(agent, 1)
+        await agent.close()
+        return seen
+    assert asyncio.run(run()) == [ModeEvent("default", fallback=True)]
+
+
 @pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", "somethingNew", ""])
 def test_a_mode_that_asks_nothing_is_never_set_again(mode):
     info, calls, _ = started_with(mode)
@@ -333,7 +375,7 @@ def test_an_answer_with_no_allowed_mode_is_taken_back_too(answer):
             with pytest.raises(EyeballError):
                 await agent.set_mode("acceptEdits")
             return await next_events(agent, 1), client.calls[-1]
-    assert asyncio.run(run()) == ([ModeEvent("default")], ("set_permission_mode", "default"))
+    assert asyncio.run(run()) == ([ModeEvent("default", fallback=True)], ("set_permission_mode", "default"))
 
 
 def test_a_mode_changed_by_claude_itself_is_reported_once():
@@ -355,7 +397,7 @@ def test_a_bypass_mode_that_comes_up_later_is_taken_back(mode):
             events = await next_events(agent, 2)
             return events, client.calls
     events, calls = asyncio.run(run())
-    assert events == [ModeEvent("acceptEdits"), ModeEvent("default")]
+    assert events == [ModeEvent("acceptEdits"), ModeEvent("default", fallback=True)]
     assert calls[-2] == ("set_permission_mode", "default")
 
 

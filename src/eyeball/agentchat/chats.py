@@ -43,6 +43,8 @@ KEEP_ITEMS = 200
 _TITLE_LENGTH = 60
 _FRAMES_BEHIND = 256
 _CLEAR = ("/clear", "/reset", "/new")  # one command by its three names
+NOT_SAVED = ("The mode and model of this chat could not be saved. After a restart of Eyeball, look at them before you go "
+             "on.")
 _CLOSED_MEANWHILE = "The chat was closed while it started."
 _DENY = {"answer": "deny", "reason": None, "answers": None}
 
@@ -66,7 +68,8 @@ class _Message:
 class Settings(Protocol):
     """See `settings.SessionSettings`."""
     def get(self, session_id: str) -> tuple[str | None, str | None]: ...
-    def put(self, session_id: str, mode: str, model: str | None) -> None: ...
+    def put(self, session_id: str, mode: str, model: str | None) -> bool: ...
+    def touch(self, session_id: str) -> None: ...
 
 
 class Chat:
@@ -88,6 +91,8 @@ class Chat:
         self._clock = clock
         self._holder = holder  # of a session: the chat that has it
         self._settings = settings
+        self._kept: tuple[str | None, str | None] = (None, None)  # the mode and model to resume it with
+        self._save_failed = False
         self._last_used = clock()
         self._title = title
         self._branch: str | None = None
@@ -400,20 +405,26 @@ class Chat:
     async def set_mode(self, mode: str) -> None:
         """The state follows when the program says which mode it is in: it may be another."""
         self._check_not_over()
-        await self._agent.set_mode(mode)
+        self._keep_settings(mode=await self._agent.set_mode(mode))
         self._used()
 
     async def set_model(self, model: str) -> None:
         self._check_not_over()
         await self._agent.set_model(model)
         self._model = model
-        self._keep_settings()
+        self._keep_settings(model=model)
         self._tell_state()
 
-    def _keep_settings(self) -> None:
-        """For when the session is resumed. What is in effect counts, whoever set it."""
-        if self._settings is not None and self.session_id and self._mode:
-            self._settings.put(self.session_id, self._mode, self._model)
+    def _keep_settings(self, mode: str | None = None, model: str | None = None) -> None:
+        """For when the session is resumed: what is in effect, but for what nobody chose. After a mode that could not be
+        set again, that one is still kept, and tried the next time."""
+        self._kept = mode or self._kept[0], model or self._kept[1]
+        if self._settings is None or not self.session_id or not self._kept[0]:
+            return
+        saved = self._settings.put(self.session_id, *self._kept)
+        if not saved and not self._save_failed:
+            self._note(NOT_SAVED)
+        self._save_failed = not saved
 
     async def stop_task(self, task_id: str) -> None:
         if task_id not in self._background:
@@ -437,7 +448,10 @@ class Chat:
 
     def _begin(self, info: AgentInfo) -> None:
         self._info, self._mode, self._model = info, info.mode, info.model
-        self._keep_settings()
+        if self._kept[0] is None:
+            self._keep_settings(info.mode, info.model)
+        elif self._settings is not None and self.session_id:
+            self._settings.touch(self.session_id)
         for text in info.notes:
             self._note(text)
         self._listening = asyncio.create_task(self._listen())
@@ -471,7 +485,8 @@ class Chat:
                 self._tell_state()
             case ModeEvent():
                 self._mode = event.mode
-                self._keep_settings()
+                if not event.fallback:
+                    self._keep_settings(mode=event.mode)
                 self._tell_state()
             case PlanModeEvent():
                 if event.question_id in self._open:
@@ -633,10 +648,9 @@ class Chats:
         """Never raises: what went wrong is in `_start_error`, for all who wait."""
         try:
             await chat._read_branch()
-            before = (None, None)
             if self._settings is not None and chat.session_id:
-                before = self._settings.get(chat.session_id)
-            info = None if chat._over else await chat._agent.start(*before)
+                chat._kept = self._settings.get(chat.session_id)
+            info = None if chat._over else await chat._agent.start(*chat._kept)
         except (Exception, asyncio.CancelledError) as error:
             if not chat._over:
                 chat._start_error = _why_not_started(chat, error)

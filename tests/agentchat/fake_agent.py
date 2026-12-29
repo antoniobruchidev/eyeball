@@ -20,6 +20,8 @@ class FakeAgent:
         self.running = False
         self.wanted: tuple = (None, None)  # the mode and model it was started with
         self.start_notes: list[str] = []
+        self.starts_in: tuple | None = None  # the mode and model it starts with, if not those wanted
+        self.sets_mode: str | None = None  # the mode set_mode() leads to, if not the one asked for
         self._closed = asyncio.Event()
         self._events: asyncio.Queue = asyncio.Queue()
 
@@ -66,6 +68,7 @@ class FakeAgent:
         if self._closed.is_set():
             raise EyeballError("The chat was closed while it started.")
         self.running = True
+        mode, model = self.starts_in or (mode, model)
         return AgentInfo(mode or "default", model, [{"value": "opus", "name": "Opus"}],
                          [{"name": "compact", "description": ""}], self.start_notes)
 
@@ -87,6 +90,7 @@ class FakeAgent:
 
     async def set_mode(self, mode):
         await self._called("set_mode", mode)
+        return self.sets_mode or mode
 
     async def set_model(self, model):
         await self._called("set_model", model)

@@ -138,9 +138,17 @@ A new chat starts in the mode and with the model that your own Claude Code
 settings name. If they name a mode that asks nothing, it starts in Asks first.
 
 A resumed chat goes on in the mode and with the model it had. If one of them can't
-be set again, the chat says so, and without its mode it is in Asks first. A session
-that this dashboard has not had in a chat, such as one from a terminal, starts like
-a new one. In a terminal, Claude starts as your settings say.
+be set again, the chat says so, and without its mode it is in Asks first. The next
+time you resume it, Eyeball tries again. The chat also tells you if your choice
+couldn't be saved.
+
+A session that this dashboard has not had in a chat, such as one from a terminal,
+starts like a new one. In a terminal, Claude starts as your settings say.
+
+Eyeball keeps the modes and models in `chat_settings.json` in the repo's `.eyeball`
+folder. A damaged one is put aside as `chat_settings.json.broken-...`. As long as
+that is there, a session whose mode isn't known is resumed in Asks first and says
+so. Delete the file that was put aside to end that.
 
 ### Background work
 
@@ -233,7 +241,7 @@ In a browser on another device the chat needs the
 [terminal password](terminal.md#the-remote-lock), with the same lock as the
 terminal. Until you enter it, that device sees that a chat is there, whether Claude
 works or waits for you, and the chat's branch, mode, model and session id. It sees no
-title and no text. On the computer itself nothing is asked. See
+title, no text and nothing of what runs in the background. On the computer itself nothing is asked. See
 [Security](security.md#the-chat-in-the-dashboard).
 
 ## What is not there yet
