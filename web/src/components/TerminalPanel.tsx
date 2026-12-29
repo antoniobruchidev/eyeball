@@ -312,9 +312,13 @@ export function TerminalPanel({
       })
       .catch(e => {
         if (cancelled) return
-        if (e instanceof LockedError) lock()
-        else setError(e instanceof Error ? e.message : 'could not open a terminal')
-        onShown?.()  // a tab asked for is not waited for
+        // A tab asked for waits for the unlock, but not for a listing that failed.
+        if (e instanceof LockedError) {
+          lock()
+        } else {
+          setError(e instanceof Error ? e.message : 'could not open a terminal')
+          onShown?.()
+        }
       })
     return () => { cancelled = true }
   }, [unlocked, booted, onShown])
@@ -330,9 +334,15 @@ export function TerminalPanel({
   useEffect(() => {
     if (!show || !booted || !unlocked) return
     refresh()
-      .then(() => setActiveId(show))
-      .catch(e => setError(e instanceof Error ? e.message : 'could not list the terminals'))
-      .finally(() => onShown?.())
+      .then(() => { setActiveId(show); onShown?.() })
+      .catch(e => {
+        if (e instanceof LockedError) {
+          lock()  // the tab is shown after the unlock
+        } else {
+          setError(e instanceof Error ? e.message : 'could not list the terminals')
+          onShown?.()
+        }
+      })
   }, [show, booted, unlocked, refresh, onShown])
 
   // An auto-focused handoff tab may sit beyond the strip's edge. Only when

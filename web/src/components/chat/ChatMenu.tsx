@@ -100,6 +100,10 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
       if (e instanceof NeedsError && needs === 'terminal') {
         done()
         onTerminal(e.details.terminal_id as string)
+      } else if ((needs === 'trust' || needs === 'anyway') && terminalLock !== 'none' && !hasToken()) {
+        // Locked meanwhile: the password first, then the same choice, and the server asks again.
+        setAsk({ kind: 'unlock', then: () => { void start(how) } })
+        show()
       } else if (e instanceof NeedsError && needs === 'trust') {
         setAsk({ kind: 'trust', starts: e.details.starts as Starts, how })
         show()
@@ -184,8 +188,9 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     setSessions(null)
     setFilter('')
     setListError(null)
+    setListShown(false)
     setAsk(current => (current?.kind === 'unlock' ? current : null))
-  }, [unlocked, ask])
+  }, [unlocked])
 
   useEffect(() => {
     if (!open) return

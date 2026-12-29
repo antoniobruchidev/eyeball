@@ -359,4 +359,34 @@ describe('a tab asked for from outside', () => {
     await screen.findByText('no listing')
     expect(onShown).toHaveBeenCalledTimes(1)
   })
+
+  it('is kept when the listing is refused as locked, and shown after the unlock', async () => {
+    const token = vi.spyOn(lockLib, 'hasToken').mockReturnValue(true)
+    const list = vi.mocked(terminalLib.listSessions)
+    list.mockResolvedValue([row({ id: 's1' })])
+    const onShown = vi.fn()
+    const panel = (show?: string) => (
+      <TerminalPanel fontSize={14} refreshTick={0} terminalLock="required" show={show} onShown={onShown} />
+    )
+    const { rerender } = render(panel())
+    await screen.findByText('s1')
+    list.mockRejectedValueOnce(new lockLib.LockedError())
+    list.mockResolvedValue([row({ id: 's1' }), row({ id: 's2' }), row({ id: 's3' })])
+    await act(async () => rerender(panel('s2')))
+    expect(onShown).not.toHaveBeenCalled()
+    token.mockReturnValue(false)
+    rerender(panel('s2'))
+    token.mockReturnValue(true)
+    await act(async () => rerender(panel('s2')))
+    await waitFor(() => expect(active('s2')).toContain('is-active'))
+    expect(onShown).toHaveBeenCalledTimes(1)
+    token.mockRestore()
+  })
+
+  it('is kept when the first listing is refused as locked', async () => {
+    vi.mocked(terminalLib.listSessions).mockRejectedValue(new lockLib.LockedError())
+    const onShown = vi.fn()
+    await act(async () => { render(<TerminalPanel fontSize={14} refreshTick={0} show="s2" onShown={onShown} />) })
+    expect(onShown).not.toHaveBeenCalled()
+  })
 })

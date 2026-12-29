@@ -492,6 +492,28 @@ describe('when the device locks', () => {
     await lockNow(view)
     expect(screen.queryByText(/Session n/)).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByText('Loading...')).toBeNull()
+    expect(item('Resume session').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it.each([
+    ['trust', needs('trust', '?', { starts: STARTS }), 'Trust this repo'],
+    ['anyway', needs('anyway', ANYWAY), 'Continue here'],
+  ])('asks for the password before a %s question that arrives after it, then goes on', async (_, question, yesName) => {
+    vi.spyOn(lockLib, 'unlock').mockImplementation(async () => { vi.mocked(lockLib.hasToken).mockReturnValue(true) })
+    let refuse!: (error: Error) => void
+    openChat.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject }))
+    openChat.mockRejectedValueOnce(question)
+    const view = await show('required')
+    await pick(/^Continue last/)
+    await lockNow(view)
+    await act(async () => refuse(question))
+    expect(screen.queryByRole('button', { name: yesName })).toBeNull()
+    fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+    await click('Unlock')
+    await settle()
+    expect(openChat.mock.calls).toEqual([[{ session_id: 's1' }], [{ session_id: 's1' }]])
+    expect(button(yesName)).toBeTruthy()
   })
 
   it('keeps no titles from a list that was still on its way', async () => {
