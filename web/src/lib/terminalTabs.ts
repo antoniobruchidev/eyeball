@@ -14,7 +14,7 @@ export function visibleTabs(sessions: TerminalSession[]): TerminalSession[] {
 }
 
 export function tabLabel(s: TerminalSession): string {
-  if (!s.handoff) return s.id.slice(0, 6)
+  if (!s.handoff) return s.label ?? s.id.slice(0, 6)
   // Same cut as the server's wake-up line: the ellipsis counts toward the limit.
   const flat = s.handoff.command.replace(/\s+/g, ' ').trim()
   return flat.length <= LABEL_LIMIT ? flat : flat.slice(0, LABEL_LIMIT - 1) + '…'

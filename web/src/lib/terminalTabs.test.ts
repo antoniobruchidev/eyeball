@@ -28,6 +28,9 @@ describe('tabLabel', () => {
   it('shows the short id for a plain tab', () => {
     expect(tabLabel(session({ id: 'abcdef123456' }))).toBe('abcdef')
   })
+  it('shows the name a tab was given, such as that of a moved chat', () => {
+    expect(tabLabel(session({ id: 'abcdef123456', label: 'Claude' }))).toBe('Claude')
+  })
   it('shows a handoff command, cut with an ellipsis when long', () => {
     expect(tabLabel(session({ id: 'x', handoff: handoff() }))).toBe('eas login')
     const long = tabLabel(session({ id: 'x', handoff: handoff({ command: 'git rebase -i origin/main --autosquash' }) }))
