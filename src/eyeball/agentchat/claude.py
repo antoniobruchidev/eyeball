@@ -43,6 +43,7 @@ _SAVED = {
 _NO = "The owner said no."
 _NOT_ALLOWED = "This could not be allowed."
 _MODE_UNCHANGED = "Claude did not change its mode."
+_MODE_REFUSED = "Claude did not take this mode. Not every model and account has every mode."
 _PLAN_WITHOUT_MODE = "The mode could not be changed, so the plan was not approved."
 _PLANNING_AGAIN = "You went back to planning, so the plan was not approved."
 _PLAN_WHILE_TAKING_BACK = "The mode was just being set back, so the plan was not approved."
@@ -205,7 +206,11 @@ class ClaudeAgent:
         self._picks_under_way += 1
         try:
             async with self._changing_mode:
-                actual = await self._set_mode(mode)
+                try:
+                    actual = await self._set_mode(mode)
+                except Exception as error:
+                    log.warning("Claude did not change its mode: %s", type(error).__name__)
+                    raise EyeballError(_MODE_REFUSED) from error
                 if actual is None:
                     self._take_mode_back("default", reason=_ENDED_FOR_BYPASS)
                     raise EyeballError(_MODE_UNCHANGED)

@@ -606,8 +606,9 @@ def test_a_mode_picked_while_a_plan_is_asked_about_wins_and_is_told(picked, told
 
 def test_a_pick_that_fails_changes_nothing_for_the_plan():
     async def fails(agent):
-        with pytest.raises(Exception, match="refused"):
+        with pytest.raises(EyeballError) as error:
             await agent.set_mode("default")
+        assert str(error.value) == "Claude did not take this mode. Not every model and account has every mode."
     outcome, modes, told, _ = approved_after(fails, mode_answers=[Exception("refused")])
     assert isinstance(outcome, PermissionResultAllow)
     assert modes[-1] == "acceptEdits" and told == []
@@ -699,8 +700,8 @@ def test_a_pick_during_an_approval_that_is_not_carried_out_makes_it_a_no(picked,
     async def pick(agent):
         try:
             await agent.set_mode(picked)
-        except Exception as error:
-            assert str(error) == "refused"
+        except EyeballError:
+            assert isinstance(answer, Exception)
     outcome, modes, _, events = approved_after(
         picks(), during_approval=pick, mode_answers=[{"mode": "acceptEdits"}, answer])
     assert isinstance(outcome, PermissionResultDeny)
