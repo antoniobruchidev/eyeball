@@ -40,8 +40,10 @@ The shell opens in the project root: the directory holding `.eyeball/`,
 `.claude/` and your git checkout, which is where `claude` expects to run.
 It is a real PTY, so Claude's TUI, Ctrl-C and job control all work.
 
-Two features build on it: [interactive commands](interactive-commands.md)
-that Claude hands to you, and [voice input](voice-input.md).
+These build on it: [interactive commands](interactive-commands.md) that
+Claude hands to you, [voice input](voice-input.md), and the
+[chat with Claude](chat.md), a window to talk to Claude without a terminal. A
+chat moves into a terminal tab with **Open in terminal**, and back.
 
 ### Window size and text size
 
@@ -56,7 +58,7 @@ program uses the mouse itself, hold Shift while dragging, or Option on a Mac.
 
 Claude can also copy by itself. A browser may refuse that, always on a plain
 `http` page from another computer. A **Copy** button then appears above the
-terminal.
+terminal. In the [chat](chat.md#copying) every code block has one.
 
 ## Sessions
 
@@ -144,8 +146,8 @@ how to handle), then SIGKILLs whatever is left five seconds later. All
 sessions close at once, so four stubborn shells cost one five-second wait,
 not twenty seconds.
 
-The repo manager's page counts the open sessions and asks before it stops or
-restarts a repo.
+The repo manager's page counts the open sessions, and the
+[chats](chat.md#when-a-chat-ends), and asks before it stops or restarts a repo.
 
 This covers the whole terminal session, not just the shell. `sleep 60 &`
 and anything else you put in the background goes with it, because a shell
@@ -202,6 +204,7 @@ For a remote device, these need an unlock:
   [permission question](phone-and-claude.md#permission-questions) is about or
   answering it
 - [voice input](voice-input.md)
+- everything in the [chat with Claude](chat.md#from-another-device), its titles too
 - Connect phone, Allow on a pending device, and Rotate
 - [Services](services.md): Start, Stop, and reading, writing or deleting a
   key in the env file

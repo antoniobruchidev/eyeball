@@ -18,6 +18,7 @@ claim. Back to the [README](../README.md).
   - [Pairing all repos at once](#pairing-all-repos-at-once)
   - [Voice goes only to Claude](#voice-goes-only-to-claude)
   - [Who can answer Claude](#who-can-answer-claude)
+  - [The chat in the dashboard](#the-chat-in-the-dashboard)
 - [The phone](#the-phone)
   - [What a push carries](#what-a-push-carries)
   - [If you lose the phone](#if-you-lose-the-phone)
@@ -145,6 +146,32 @@ An answer names one question and counts once. It carries only yes, no or your
 choices, never a command: Claude runs what it asked for. Nothing is ever allowed
 by default, and a yes allows one thing once. Commands never go into a push or a
 log.
+
+This is about a Claude in a terminal. The next part is about the other kind.
+
+### The chat in the dashboard
+
+A [chat with Claude](chat.md) can run commands, so it has the locks of the
+terminal: it exists only where the terminal is on, it is for you alone, and another
+device needs the terminal password. Until then that device sees that a chat is
+there, but no title, no text and no question.
+
+On the computer itself nothing is asked, as with the terminal. So a program that
+runs as you could answer a question there. That is no new way in: it can already
+type into a terminal of the dashboard.
+
+- No answer, an error or a lost connection is never a yes. An answer names one
+  question and counts once.
+- The modes of Claude Code that ask nothing are not offered. If Claude Code
+  switches to one by itself, Eyeball switches it back, or ends the chat.
+- A repo's own hooks and servers start only after you said that you
+  [trust it](chat.md#do-you-trust-this-repo). One yes counts for the repo and all
+  its worktrees, and the question shows the settings of the folder this dashboard
+  belongs to, not those of each worktree.
+- Your messages, Claude's replies, session titles and account data are not
+  written to any log of Eyeball.
+- Pictures and links in a reply load nothing by themselves, since that could send
+  something out.
 
 ## The phone
 

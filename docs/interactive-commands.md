@@ -34,10 +34,13 @@ it was closed), showing the command and the reason.
 ### Requirements
 
 - `eyeball serve --terminal`. Without it the tool says so.
-- Claude running inside a tab of the dashboard's terminal. Claude started
-  anywhere else is told to print the command for you instead.
-- The `eyeball handoffs` hook from `eyeball init`. Repos set up before this
-  feature need `eyeball init` run again.
+- Claude running inside a tab of the dashboard's terminal, or in a
+  [chat](chat.md). Claude started anywhere else is told to print the command for
+  you instead.
+- The `eyeball` MCP server from `eyeball init`.
+- For Claude in a terminal tab, the `eyeball handoffs` hook from `eyeball init`.
+  Repos set up before this feature need `eyeball init` run again. A chat doesn't
+  need the hook.
 
 ## Running it
 
@@ -97,6 +100,10 @@ It depends on what Claude is doing:
 - **Interrupted**: if you stop Claude with Esc, its turn ends without the
   event that marks it idle, so no wake-up comes. The result reaches Claude
   as context at its next step instead.
+
+In a [chat](chat.md) it is simpler. While Claude works, it gets the result at its
+next step. Otherwise a message **From Eyeball** appears in the chat and Claude goes
+on by itself. It never comes while a question is open.
 
 ## Housekeeping
 

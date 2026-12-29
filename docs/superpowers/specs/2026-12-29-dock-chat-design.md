@@ -189,7 +189,7 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 | Are sessions from a terminal in the list? | Yes, with title, date, branch and folder. |
 | Do permission questions, choices and plans come to the program, and does it answer them? | Yes, all three. A denial's reason reaches Claude. |
 | Does Stop work, and does the chat go on? | Yes, at once. It hangs if nobody reads the replies meanwhile. |
-| Chat, then command line, then chat? | Yes, same id, nothing lost. Tried with `claude -p --resume`, not with the full-screen terminal. |
+| Chat, then command line, then chat? | Yes, same id, nothing lost. Tried with `claude -p --resume` and, from the finished window, with the full-screen `claude --resume` and back. The first time in a repo that one asks its own questions about trust and MCP servers. |
 | Can a running session be told? | Yes: a record with `sdk-py` for a chat and `cli` for a terminal, gone once closed. |
 
 **Not tried: anything with Codex.** It is not installed on the owner's computer. All about it here is from its

@@ -11,6 +11,9 @@ own store version numbers; each release says which app versions it pairs with.
 
 ### Added
 
+- Talk to Claude in a window of the dashboard, without a terminal: start, continue
+  or resume a session from the dock, copy any code block with one click, and
+  answer Claude's questions with buttons.
 - `eyeball setup` ends with the code for your phone, right in the terminal, also
   before you have added a project. It needs version 1.1.0 of the phone app.
 - The repo manager's page offers **Update for the phone chat** for a repo that

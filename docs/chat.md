@@ -1,0 +1,235 @@
+# Chat with Claude
+
+Talk to Claude in a window of the dashboard, without a terminal: start or
+resume a session from the dock, copy any code block with one click, and answer
+Claude's questions with buttons. Back to the [README](../README.md).
+
+## Contents
+
+- [Before you start](#before-you-start)
+  - [What it needs](#what-it-needs)
+  - [Your own Claude Code and plan](#your-own-claude-code-and-plan)
+- [Starting a chat](#starting-a-chat)
+  - [From the dock](#from-the-dock)
+  - [Do you trust this repo](#do-you-trust-this-repo)
+- [Talking](#talking)
+  - [Writing](#writing)
+  - [Copying](#copying)
+  - [Commands that start with a slash](#commands-that-start-with-a-slash)
+  - [Modes and models](#modes-and-models)
+  - [Background work](#background-work)
+- [Claude's questions](#claudes-questions)
+  - [Yes, always and no](#yes-always-and-no)
+  - [Choices and plans](#choices-and-plans)
+  - [Clicks that do not count](#clicks-that-do-not-count)
+- [Sessions](#sessions)
+  - [One place at a time](#one-place-at-a-time)
+  - [To a terminal and back](#to-a-terminal-and-back)
+  - [When a chat ends](#when-a-chat-ends)
+- [Privacy and other devices](#privacy-and-other-devices)
+  - [What is kept](#what-is-kept)
+  - [From another device](#from-another-device)
+- [What is not there yet](#what-is-not-there-yet)
+
+## Before you start
+
+### What it needs
+
+- The [terminal](terminal.md) turned on for the repo: `eyeball serve
+  --terminal`, or **Terminal** in the repo's Settings in
+  [the repo manager](manager.md#settings). A chat can run commands just as a
+  terminal can, so the two are turned on together.
+- Claude Code installed on the computer. Without it the dock has no **Claude**
+  button.
+
+Only you, the owner, can use it. [Testers](sharing.md) never see it.
+
+### Your own Claude Code and plan
+
+Eyeball starts the `claude` that is installed on your computer. It works with
+your sign-in, your settings, your plugins and skills, and what you write counts
+toward your own plan, as in a terminal. Eyeball brings no Claude of its own,
+offers no sign-in and never reads your credentials.
+
+If Claude isn't signed in, the chat says so and offers **Sign in from a
+terminal**. That opens a terminal tab with `claude`, where you sign in once.
+Then write your message again.
+
+## Starting a chat
+
+### From the dock
+
+Click **Claude** in the dock:
+
+- **New chat** starts a new session.
+- **Continue last** goes on with the newest session of this repo.
+- **Resume session** lists all of them, also those you started in a terminal.
+  The list holds the sessions of the repo, its subfolders and its worktrees.
+- **Open window** shows the chats that are open.
+
+Each chat is a tab in the Claude window. An orange dot on the button and on the
+tab says that Claude waits for your answer.
+
+Closing the window or the browser stops nothing. Closing a tab ends that chat,
+and asks first if something would be lost. The session stays in the list.
+
+### Do you trust this repo
+
+A repo can bring its own hooks and MCP servers, which are commands that Claude
+Code runs by itself. So before the first chat in a repo Eyeball asks whether you
+trust it, and lists what would start. Nothing starts before your yes.
+
+- Say yes only if you know where the repo comes from.
+- One yes counts for the repo and all its worktrees, also for ones you add later.
+  The list shows the settings of the folder this dashboard belongs to. A worktree
+  on another branch can have other ones, and those are not shown.
+- Eyeball doesn't ask again when the settings change later.
+- To take it back, remove the repo's folder from `trusted_repos.json` in
+  `~/.config/eyeball`.
+
+Claude Code has a trust question of its own in a terminal. It asks that one too
+the first time you open the repo there.
+
+## Talking
+
+### Writing
+
+Enter sends, Shift+Enter makes a new line. You can write while Claude works: the
+message waits its turn, and **Take back** puts it into the field again until
+then.
+
+**Stop** ends what Claude is doing now and keeps the chat. Messages that waited
+are held back until you send another one.
+
+With [voice input](voice-input.md) set up there is a microphone beside the
+field. What you say goes into the field, so you can read it before you send it.
+
+### Copying
+
+Every code block has its own **Copy**, and so has every reply. You get exactly
+the text of the block, without line numbers or prompt signs. It also works on a
+plain `http` page from another computer; only there, Windows line ends become
+plain ones.
+
+### Commands that start with a slash
+
+Type `/` to see Claude's commands, such as `/compact` or `/clear`. After `/clear`
+Claude no longer knows what was said before, although you can still read it above.
+A command that Claude doesn't have here, such as `/login`, works only in a
+terminal: the chat says so and offers to go there.
+
+### Modes and models
+
+The bar at the top has two menus. The first says how much Claude asks:
+
+| Mode | What it means |
+|---|---|
+| Asks first | Claude asks before it changes a file or runs a command that your settings don't allow already. |
+| Accepts edits | Claude changes files in the repo without asking, and runs simple file commands such as `mkdir` and `touch`. It asks for the rest. |
+| Plans | Claude changes nothing and makes a plan for you to approve. |
+| Automatic | Claude decides by itself what needs asking. Not every model and account has it. |
+
+There is no mode here that asks nothing at all.
+
+A chat starts in the mode and with the model that your own Claude Code settings
+name. That is also so when you resume one: pick them again if you had others.
+
+### Background work
+
+Claude can leave something running after a reply, such as a dev server. The bar
+lists it, each with its own **Stop**. The Stop beside the field leaves it alone.
+When it finishes, Claude may start to write again by itself.
+
+## Claude's questions
+
+### Yes, always and no
+
+When Claude needs your permission, a card shows the whole command or change.
+
+- **Allow once** allows this one thing.
+- **Always allow...** appears when Claude Code offers a rule. It shows the exact
+  rule and where it is saved, and sets it only after a second click.
+- **Deny** says no. You can write a reason, which Claude reads.
+
+What your settings already allow is not asked about.
+
+A question stays open until you answer it or stop Claude. No answer, a lost
+connection or an error is never a yes. With the dashboard open in two windows you
+can answer in either, and the first answer counts.
+
+### Choices and plans
+
+When Claude asks you to choose, the card has its options and a field for your own
+words. A plan is shown whole, with **Approve** and **Keep planning**. The card
+says which mode the chat goes to after you approve.
+
+### Clicks that do not count
+
+An answer counts only if its button has stood still in front of you for half a
+second. This keeps a click that you meant for something else from becoming a yes.
+So if you come from another program, or have just scrolled, the first click may
+only bring the message that it came too soon. Click again.
+
+## Sessions
+
+### One place at a time
+
+Two Claudes in one session would lose each other's messages, so Eyeball keeps a
+session open in one place:
+
+- One that is open in a chat or in a terminal of the dashboard is marked in the
+  list. A click takes you there.
+- One that seems to be open elsewhere, such as in a terminal outside Eyeball,
+  brings a warning first. It is your call then.
+- If Claude runs in a dashboard terminal and Eyeball can't tell which session it
+  has, as while it asks its first questions there, you get the same warning.
+
+### To a terminal and back
+
+**Open in terminal** ends the chat and opens the same session in a
+[terminal](terminal.md) tab. While Claude works or asks, stop it or answer it
+first. If something still runs in the background, you are told that it ends.
+
+To come back, leave Claude in the terminal with `/exit`, then choose the session
+under **Resume session**. Nothing is lost in either direction.
+
+### When a chat ends
+
+- A restart of Eyeball ends all chats, as it ends all terminals. Click **Resume**
+  in the chat, or find the session in the list. A reply that was cut off may be
+  missing its end.
+- A chat that nobody uses ends after eight hours. If Claude waits for an answer,
+  or something runs in the background, it is three days. Looking at a chat
+  doesn't count as use. You can resume it.
+- At most ten chats run at once.
+
+A resumed chat shows the last 200 messages. **Earlier messages** brings the ones
+before.
+
+## Privacy and other devices
+
+### What is kept
+
+Eyeball keeps no copy of your chats: Claude Code's own files on your computer are
+the only record. Your messages, Claude's replies, the titles of sessions and the
+data of your account are never written to Eyeball's logs. Once a session is in a
+terminal, the [log of that terminal](terminal.md#session-logs) holds what was on
+its screen.
+
+Links and pictures in a reply load nothing by themselves.
+
+### From another device
+
+In a browser on another device the chat needs the
+[terminal password](terminal.md#the-remote-lock), with the same lock as the
+terminal. Until you enter it the page shows that a chat is there, but no title
+and no text. On the computer itself nothing is asked. See
+[Security](security.md#the-chat-in-the-dashboard).
+
+## What is not there yet
+
+- **Codex.** Only Claude for now.
+- **The phone app.** It doesn't show these chats, and their questions don't buzz
+  your phone. Its own [chat with Claude](phone-and-claude.md) works as before,
+  with a Claude that runs in a terminal.
+- **Pictures.** You can't put one into a message.

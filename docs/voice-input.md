@@ -10,6 +10,9 @@ submitted, so you can talk to Claude from a phone. Back to the
 The mobile app has its own record button; see
 [Speaking](phone-and-claude.md#speaking).
 
+The [chat with Claude](chat.md#writing) has the button too. There the words go into
+the field, and you send them yourself.
+
 ## Contents
 
 - [Using it](#using-it)
