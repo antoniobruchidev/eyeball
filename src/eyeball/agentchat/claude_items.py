@@ -32,7 +32,7 @@ _NOT_TYPED = ("<task-notification", "<local-command-", "<command-name>", "<comma
 # file), so it is told by how it opens, alone or behind the note about artifacts written by others.
 _SUMMARY = "This session is being continued from a previous conversation that ran out of context."
 _SUMMARY_NOTE = "<artifact-content-authored-by-others"
-_FROM_EYEBALL = "[eyeball] "
+FROM_EYEBALL = "[eyeball] "
 _SIGNED_OUT = "Claude is not signed in on this computer."
 
 
@@ -179,8 +179,8 @@ def _reply(id: str, text: str, *, done: bool) -> ItemEvent:
 
 
 def _user(id: str, text: str) -> ItemEvent:
-    sender = "eyeball" if text.startswith(_FROM_EYEBALL) else "owner"
-    return ItemEvent({"id": id, "t": "user", "text": text.removeprefix(_FROM_EYEBALL), "from": sender})
+    sender = "eyeball" if text.startswith(FROM_EYEBALL) else "owner"
+    return ItemEvent({"id": id, "t": "user", "text": text.removeprefix(FROM_EYEBALL), "from": sender})
 
 
 def _text(content: str | list[dict] | None) -> str:

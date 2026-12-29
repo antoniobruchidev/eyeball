@@ -1,0 +1,547 @@
+"""The running chats: what waits to be sent, what is asked, who looks on, and when a chat ends.
+
+All of it runs in one event loop, so whatever happens without an `await` in between happens at once for every browser.
+Items and frames are never changed once they are made, only replaced: viewers may still have to send them.
+"""
+
+import asyncio
+import contextlib
+import copy
+import logging
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import gitctx
+from ..errors import Conflict, EyeballError, NotFound, ValidationError
+from .claude import Ask
+from .claude_items import FROM_EYEBALL
+from .model import Agent, AgentInfo, Ended, Event, ItemEvent, ModeEvent, PieceEvent, TaskEvent, TurnEnd
+
+MAX_CHATS = 10
+IDLE_SECONDS = 8 * 3600
+WAITING_SECONDS = 3 * 24 * 3600
+KEEP_ITEMS = 200
+
+_TITLE_LENGTH = 60
+_FRAMES_BEHIND = 256
+_DENY = {"answer": "deny", "reason": None, "answers": None}
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(eq=False)
+class Viewer:
+    """One browser that looks on. In its queue are the frames for it, a snapshot first. None is the last thing in it:
+    the viewer was too slow, and may come back for a new snapshot, or the chat is gone."""
+    queue: asyncio.Queue[dict | None] = field(default_factory=asyncio.Queue)
+
+
+@dataclass(frozen=True)
+class _Message:
+    id: str
+    text: str
+    sender: str
+
+
+class Chat:
+    """One agent's program and what is said with it. Made by `Chats`."""
+
+    def __init__(self, agent_name: str, cwd: Path, session_id: str | None, title: str, items: list[dict],
+                 earlier: bool, clock: Callable[[], float]) -> None:
+        self.id = f"c_{secrets.token_hex(4)}"
+        self.agent_name = agent_name
+        self.session_id = session_id
+        self.cwd = cwd
+        self.token = secrets.token_urlsafe(32)
+        self._agent: Agent | None = None
+        self._clock = clock
+        self._last_used = clock()
+        self._title = title
+        self._branch: str | None = None
+        self._info: AgentInfo | None = None  # None: still starting
+        self._mode: str | None = None
+        self._model: str | None = None
+        self._items: dict[str, dict] = {item["id"]: item for item in copy.deepcopy(items)}
+        self._earlier = earlier
+        self._waiting: list[_Message] = []
+        self._held = False  # after Stop, waiting messages stay until another is sent
+        self._turn_runs = False
+        self._stopping = False  # from Stop to the end of the turn
+        self._open: dict[str, asyncio.Future] = {}  # id of an open question -> where its answer goes
+        self._background: dict[str, str] = {}
+        self._over = False
+        self._reason: str | None = None
+        self._viewers: set[Viewer] = set()
+        self._sending: asyncio.Task | None = None
+        self._listening: asyncio.Task | None = None
+        self._looking_up: asyncio.Task | None = None
+        # These are for `Chats`:
+        self._starting: asyncio.Task | None = None
+        self._start_error: str | None = None
+        self._openers = 0  # how many wait for the start
+        self._handed_out = False  # whether one of them has got the chat
+        self._closing: asyncio.Task | None = None
+        self._gone = False  # the program has ended
+
+    def state(self) -> dict:
+        return {
+            "id": self.id,
+            "agent": self.agent_name,
+            "session_id": self.session_id,
+            "title": self._title,
+            "branch": self._branch,
+            "status": self._status(),
+            "mode": self._mode,
+            "model": self._model,
+            "models": self._info.models if self._info else [],
+            "commands": self._info.commands if self._info else [],
+            "queue": [{"id": message.id, "text": message.text} for message in self._waiting],
+            "background": [{"id": id, "text": text} for id, text in self._background.items()],
+            "reason": self._reason,
+        }
+
+    def snapshot(self) -> dict:
+        return {"f": "snapshot", "state": self.state(), "items": list(self._items.values()), "earlier": self._earlier}
+
+    def _status(self) -> str:
+        if self._over:
+            return "ended"
+        if self._info is None:
+            return "starting"
+        if self._open:
+            return "asking"
+        return "working" if self._turn_runs else "idle"
+
+    # Viewers
+
+    def view(self) -> Viewer:
+        """A viewer whose queue holds a snapshot, and from now on what is new."""
+        viewer = Viewer()
+        viewer.queue.put_nowait(self.snapshot())
+        self._viewers.add(viewer)
+        return viewer
+
+    def leave(self, viewer: Viewer) -> None:
+        self._viewers.discard(viewer)
+        self._used()
+
+    def _tell(self, frame: dict) -> None:
+        for viewer in list(self._viewers):
+            if viewer.queue.qsize() < _FRAMES_BEHIND:
+                viewer.queue.put_nowait(frame)
+                continue
+            while not viewer.queue.empty():
+                viewer.queue.get_nowait()
+            self._let_go(viewer)
+
+    def _let_go(self, viewer: Viewer) -> None:
+        self._viewers.discard(viewer)
+        viewer.queue.put_nowait(None)
+
+    def _tell_state(self) -> None:
+        self._used()
+        self._tell({"f": "state", "state": self.state()})
+
+    def _used(self) -> None:
+        self._last_used = self._clock()
+
+    def _is_overdue(self) -> bool:
+        if self._viewers:
+            self._used()
+        status = self._status()
+        if status in ("starting", "working"):
+            return False
+        limit = WAITING_SECONDS if self._open or self._background else IDLE_SECONDS
+        return self._clock() - self._last_used >= limit
+
+    # Items
+
+    def _put(self, item: dict) -> None:
+        """Shows a new item, or a new version of one."""
+        self._items[item["id"]] = item
+        self._cut()
+        self._tell({"f": "item", "item": item})
+
+    def _cut(self) -> None:
+        """Lets go of what is too old, up to a reply or an action, whose ids are the same in the agent's own file.
+
+        What is still going on stays: an open question by itself, an unfinished reply or action with all after it.
+        """
+        items = list(self._items.values())
+        too_many = len(items) - KEEP_ITEMS
+        if too_many <= 0:
+            return
+        start = next((place for place, item in enumerate(items)
+                      if item["t"] in ("reply", "action") and (place >= too_many or not item["done"])), 0)
+        kept = [item for item in items[:start] if item["id"] in self._open] + items[start:]
+        if len(kept) < len(items):
+            self._items = {item["id"]: item for item in kept}
+            self._earlier = True
+
+    def _note(self, text: str, offer: str | None = None) -> None:
+        self._put({"id": f"n_{secrets.token_hex(4)}", "t": "note", "text": text, "offer": offer})
+
+    # Messages
+
+    async def send(self, text: str, sender: str = "owner") -> str:
+        """Sends a message, or lets it wait while a turn runs or a question is open. Its id."""
+        self._check_not_over()
+        if not text.strip():
+            raise ValidationError("a message cannot be empty")
+        message = _Message(f"m_{secrets.token_hex(4)}", text, sender)
+        self._waiting.append(message)
+        self._held = False
+        self._send_next()
+        self._tell_state()
+        return message.id
+
+    def take_back(self, message_id: str) -> str:
+        for message in self._waiting:
+            if message.id == message_id:
+                self._waiting.remove(message)
+                self._tell_state()
+                return message.text
+        if message_id in self._items:
+            raise Conflict("That message has been sent.")
+        raise NotFound("That message is not waiting any more.")
+
+    def _send_next(self) -> None:
+        """Sends the first waiting message if it can go now. Whoever calls this tells the state."""
+        if self._status() != "idle" or self._sending or self._held or not self._waiting:
+            return
+        message = self._waiting.pop(0)
+        self._title = self._title or " ".join(message.text.split())[:_TITLE_LENGTH]
+        self._turn_runs = True
+        shown = message.text.removeprefix(FROM_EYEBALL) if message.sender == "eyeball" else message.text
+        self._put({"id": message.id, "t": "user", "text": shown, "from": message.sender})
+        # In a task of its own: a browser that leaves must not cut a message in half.
+        self._sending = asyncio.create_task(self._hand_over(message.text))
+
+    async def _hand_over(self, text: str) -> None:
+        try:
+            await self._agent.send(text)
+        except Exception as error:
+            log.warning("A message did not reach the program: %s", type(error).__name__)
+            if not self._over:
+                self._turn_over()
+                self._held = True
+                self._note("This message could not be sent.")
+        finally:
+            self._sending = None
+        if self._status() == "idle":  # the turn never began, or is over already
+            self._send_next()
+            self._tell_state()
+
+    def _turn_over(self) -> None:
+        self._turn_runs = self._stopping = False
+
+    async def stop(self) -> None:
+        """Ends the turn that runs and answers what is asked with no. Waiting messages stay until the next one is sent.
+
+        Between turns the program is left alone: it would end its background work instead.
+        """
+        if self._over or self._stopping or not (self._turn_runs or self._open):
+            return
+        self._held = True
+        self._stopping = self._turn_runs
+        self._close_questions()
+        self._tell_state()
+        if self._sending:  # or Stop would overtake the message
+            await asyncio.wait([self._sending])
+        if not self._stopping:
+            return
+        try:
+            await self._agent.stop()
+        except BaseException:
+            self._stopping = False
+            raise
+
+    # Questions
+
+    async def _ask(self, question: dict) -> dict:
+        """The agent's way to ask: waits for the owner's answer. A chat that is over or stopping answers no."""
+        if self._over or self._stopping:
+            return dict(_DENY)
+        question = copy.deepcopy(question)
+        id = question["id"]
+        answer = self._open[id] = asyncio.get_running_loop().create_future()
+        self._put({"id": id, "t": "question", "question": question})
+        self._tell_state()
+        try:
+            return await answer
+        finally:
+            if id in self._open:  # the program has taken the question back
+                self._close_question(id, "gone", None)
+                self._send_next()
+                self._tell_state()
+
+    def answer(self, question_id: str, answer: dict) -> None:
+        """The owner's answer. The first one counts; one that does not fit is refused and the question stays open."""
+        item = self._items.get(question_id)
+        if item is None or item["t"] != "question":
+            raise NotFound("There is no such question.")
+        question = item["question"]
+        if question["state"] == "answered":
+            raise Conflict("Already answered.")
+        waiting = self._open.get(question_id)
+        if waiting is None or waiting.done():  # done: taken back just now
+            raise Conflict("This is no longer asked.")
+        checked = _checked(answer, question)
+        waiting.set_result(checked)
+        self._close_question(question_id, "answered", checked)
+        self._send_next()
+        self._tell_state()
+
+    def _close_question(self, id: str, state: str, answer: dict | None) -> None:
+        del self._open[id]
+        item = self._items[id]
+        self._put({**item, "question": {**item["question"], "state": state, "answer": answer}})
+
+    def _close_questions(self) -> None:
+        for id, waiting in list(self._open.items()):
+            if not waiting.done():
+                waiting.set_result(dict(_DENY))
+            self._close_question(id, "gone", None)
+
+    # Settings and background work
+
+    async def set_mode(self, mode: str) -> None:
+        """The state follows when the program says which mode it is in: it may be another."""
+        self._check_not_over()
+        await self._agent.set_mode(mode)
+
+    async def set_model(self, model: str) -> None:
+        self._check_not_over()
+        await self._agent.set_model(model)
+        self._model = model
+        self._tell_state()
+
+    async def stop_task(self, task_id: str) -> None:
+        if task_id not in self._background:
+            raise NotFound("That is not running any more.")
+        await self._agent.stop_task(task_id)
+
+    def _check_not_over(self) -> None:
+        if self._over:
+            raise Conflict("This chat has ended.")
+
+    async def _read_branch(self) -> None:
+        self._branch, _ = await asyncio.to_thread(gitctx.capture, self.cwd)
+
+    async def _look_up_branch(self) -> None:
+        before = self._branch
+        await self._read_branch()
+        if self._branch != before:
+            self._tell_state()
+
+    # The program
+
+    def _begin(self, info: AgentInfo) -> None:
+        self._info, self._mode, self._model = info, info.mode, info.model
+        self._listening = asyncio.create_task(self._listen())
+        self._send_next()
+        self._tell_state()
+
+    async def _listen(self) -> None:
+        async for event in self._agent.events():
+            self._take(event)
+
+    def _take(self, event: Event) -> None:
+        match event:
+            case ItemEvent():
+                self._put(copy.deepcopy(event.item))
+                self._note_turn()
+            case PieceEvent():
+                if item := self._items.get(event.id):
+                    self._items[event.id] = {**item, "text": item["text"] + event.text}
+                self._tell({"f": "piece", "id": event.id, "text": event.text})
+                self._note_turn()
+            case TaskEvent():
+                if event.running:
+                    self._background[event.id] = event.text
+                else:
+                    self._background.pop(event.id, None)
+                self._tell_state()
+            case ModeEvent():
+                self._mode = event.mode
+                self._tell_state()
+            case TurnEnd():
+                self.session_id = event.session_id or self.session_id
+                self._turn_over()
+                self._send_next()
+                self._tell_state()
+                if self._looking_up:
+                    self._looking_up.cancel()
+                self._looking_up = asyncio.create_task(self._look_up_branch())  # the agent may have changed it
+            case Ended():
+                self._gone = True
+                self._end(event.reason)
+
+    def _note_turn(self) -> None:
+        """A turn may also begin without a message, as when background work is done: then only its items show it."""
+        if not self._turn_runs and not self._over:
+            self._turn_runs = True
+            self._tell_state()
+
+    def _end(self, reason: str | None) -> None:
+        """Nothing is asked, sent or allowed any more."""
+        if self._over:
+            return
+        self._over = True
+        self._reason = reason
+        self._turn_over()
+        self._background.clear()
+        self._close_questions()
+        for task in (self._sending, self._looking_up):
+            if task:
+                task.cancel()
+        if reason:
+            self._note(reason, "resume")
+        self._tell_state()
+
+
+class Chats:
+    def __init__(self, make_agent: Callable[[Chat, Ask], Agent], clock: Callable[[], float] = time.monotonic) -> None:
+        self._make_agent = make_agent
+        self._clock = clock
+        self._chats: dict[str, Chat] = {}  # a chat being closed stays in here until its program has ended
+
+    async def open(self, agent: str, cwd: Path, resume: str | None, title: str, items: list[dict],
+                   earlier: bool) -> Chat:
+        """A new chat, or the running one of the session `resume`. Raises EyeballError if the program cannot start."""
+        while resume is not None and (chat := self._holder(resume)):
+            if not chat._over:
+                return await self._opened(chat)
+            await self.close(chat.id)  # two programs must not write to one session
+        if sum(not chat._gone for chat in self._chats.values()) >= MAX_CHATS:
+            raise Conflict(f"{MAX_CHATS} chats are already open. Close one before starting another.")
+        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock)
+        try:
+            chat._agent = self._make_agent(chat, chat._ask)
+        except Exception as error:
+            raise EyeballError(_why_not_started(chat, error)) from error
+        self._chats[chat.id] = chat
+        chat._starting = asyncio.create_task(self._start(chat))
+        return await self._opened(chat)
+
+    def get(self, chat_id: str) -> Chat | None:
+        return self._chats.get(chat_id)
+
+    def list(self) -> list[dict]:
+        return [chat.state() for chat in self._chats.values()]
+
+    def by_session(self, session_id: str) -> Chat | None:
+        """The chat in which that session runs, or is just being started."""
+        chat = self._holder(session_id)
+        return chat if chat and not chat._over else None
+
+    async def close(self, chat_id: str) -> None:
+        """Ends a chat; returns once its program has ended. If that fails the chat stays, to try again."""
+        chat = self._chats.get(chat_id)
+        if chat is None:
+            return
+        if chat._closing is None or chat._closing.done():
+            chat._end(None)
+            chat._closing = asyncio.create_task(self._close(chat))
+        if not await asyncio.shield(chat._closing):  # goes on even if the one who asked is gone
+            raise EyeballError(f"{_program(chat)} could not be ended. Try again.")
+
+    async def close_all(self) -> None:
+        await asyncio.gather(*(self.close(id) for id in self._chats), return_exceptions=True)
+
+    async def reap(self) -> None:
+        """Ends the chats that nobody has used for too long."""
+        for chat in [*self._chats.values()]:
+            if chat._is_overdue():  # asked only now: ending the one before takes time
+                with contextlib.suppress(EyeballError):  # tried again the next time
+                    await self.close(chat.id)
+
+    def _holder(self, session_id: str) -> Chat | None:
+        """The chat whose program may be writing to that session, also one that is being closed."""
+        return next((chat for chat in self._chats.values()
+                     if chat.session_id == session_id and not chat._gone), None)
+
+    async def _opened(self, chat: Chat) -> Chat:
+        """Waits for the start, together with whoever else opens the same session."""
+        chat._openers += 1
+        try:
+            await asyncio.wait([chat._starting])
+        except asyncio.CancelledError:
+            if chat._openers == 1 and not chat._handed_out:  # nobody wants it any more
+                with contextlib.suppress(EyeballError):
+                    await self.close(chat.id)
+            raise
+        finally:
+            chat._openers -= 1
+        if chat._start_error:
+            raise EyeballError(chat._start_error)
+        chat._handed_out = True
+        return chat
+
+    async def _start(self, chat: Chat) -> None:
+        """Never raises: what went wrong is in `_start_error`, for all who wait."""
+        try:
+            await chat._read_branch()
+            info = None if chat._over else await chat._agent.start()
+        except (Exception, asyncio.CancelledError) as error:
+            if not chat._over:
+                chat._start_error = _why_not_started(chat, error)
+                chat._end(chat._start_error)
+                self._drop(chat)
+                return
+        if chat._over:  # whoever closes it also takes it off the list
+            chat._start_error = "The chat was closed while it started."
+        else:
+            chat._begin(info)
+
+    async def _close(self, chat: Chat) -> bool:
+        """Whether the program has ended."""
+        try:
+            await chat._agent.close()
+        except Exception as error:
+            log.warning("A chat's program could not be ended: %s", type(error).__name__)
+            return False
+        await asyncio.wait([chat._starting])
+        if chat._listening:
+            await asyncio.wait([chat._listening])
+        self._drop(chat)
+        return True
+
+    def _drop(self, chat: Chat) -> None:
+        chat._gone = True
+        self._chats.pop(chat.id, None)
+        for viewer in list(chat._viewers):
+            chat._let_go(viewer)
+
+
+def _program(chat: Chat) -> str:
+    return chat.agent_name.capitalize()
+
+
+def _why_not_started(chat: Chat, error: BaseException) -> str:
+    if isinstance(error, EyeballError):
+        return str(error)
+    return f"{_program(chat)} could not be started: {str(error) or type(error).__name__}"
+
+
+def _checked(answer: dict, question: dict) -> dict:
+    """The answer with only what belongs in it. Raises if it does not fit the question."""
+    if not isinstance(answer, dict) or answer.get("answer") not in ("allow", "always", "deny"):
+        raise ValidationError("answer must be allow, always or deny")
+    reason = answer.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        raise ValidationError("reason must be text")
+    if answer["answer"] == "always" and not question["always"]:
+        raise ValidationError("There is no rule here that could always allow this.")
+    answers = None
+    if question["kind"] == "choice" and answer["answer"] != "deny":
+        answers = answer.get("answers")
+        asked = {each["question"] for each in question["input"]["questions"]}
+        if not asked or not isinstance(answers, dict) or answers.keys() != asked:
+            raise ValidationError("answers must name each question, and no other")
+        if not all(isinstance(text, str) and text.strip() for text in answers.values()):
+            raise ValidationError("Each question needs an answer.")
+    return {"answer": answer["answer"], "reason": reason, "answers": dict(answers) if answers else None}

@@ -1,0 +1,943 @@
+"""Chats against a scripted agent: queue, questions, viewers, limits."""
+
+import asyncio
+import json
+import logging
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, WAITING_SECONDS, Chats
+from eyeball.agentchat.model import ItemEvent, ModeEvent, PieceEvent, TaskEvent, TurnEnd
+from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
+
+from .fake_agent import FakeAgents, settle
+
+ALLOW = {"answer": "allow", "reason": None, "answers": None}
+DENY = {"answer": "deny", "reason": None, "answers": None}
+RULE = {"rules": ["Bash(npm test)"], "saved": "for this chat only"}
+DONE = TurnEnd("s1", False)
+STOPPED = TurnEnd("s1", True)
+
+
+def question(id="q1", **changes):
+    return {"id": id, "kind": "permission", "tool": "Bash", "title": "Claude wants to run a command",
+            "input": {"command": "npm test"}, "why": None, "always": None, "state": "open", "answer": None, **changes}
+
+
+def choice(*texts, id="q1"):
+    return question(id, kind="choice", tool="AskUserQuestion",
+                    input={"questions": [{"question": text, "options": []} for text in texts]})
+
+
+def reply(id="r1", text="Hello", done=True):
+    return ItemEvent({"id": id, "t": "reply", "text": text, "done": done})
+
+
+def action(id="a1", done=True):
+    return ItemEvent({"id": id, "t": "action", "tool": "Bash", "input": {}, "result": None, "failed": False,
+                      "done": done})
+
+
+async def start(chats, resume=None, title="", items=(), earlier=False, cwd=Path("/")):
+    return await chats.open("claude", cwd, resume, title, list(items), earlier)
+
+
+def with_chat(test, **opening):
+    """Runs `test(chat, agent, chats)` with one open chat."""
+    async def run():
+        agents = FakeAgents()
+        chats = Chats(agents)
+        chat = await start(chats, **opening)
+        try:
+            await asyncio.wait_for(test(chat, agents.made[0], chats), 5)
+        finally:
+            await chats.close_all()
+    asyncio.run(run())
+
+
+async def asking(agent, asked):
+    """The agent's waiting call for a question that is now open."""
+    call = asyncio.create_task(agent.ask(asked))
+    await settle()
+    return call
+
+
+def items(chat):
+    return chat.snapshot()["items"]
+
+
+def card(chat, id="q1"):
+    return next(item["question"] for item in items(chat) if item["id"] == id)
+
+
+def waiting(chat):
+    return [message["text"] for message in chat.state()["queue"]]
+
+
+def frames(viewer):
+    got = []
+    while not viewer.queue.empty():
+        got.append(viewer.queue.get_nowait())
+    return got
+
+
+# Messages
+
+
+def test_a_message_goes_out_at_once_and_is_shown():
+    async def run(chat, agent, chats):
+        assert chat.state()["status"] == "idle"
+        id = await chat.send("Hi")
+        await settle()
+        assert agent.sent == ["Hi"]
+        assert items(chat) == [{"id": id, "t": "user", "text": "Hi", "from": "owner"}]
+        assert chat.state()["status"] == "working"
+        await agent.tell(DONE)
+        assert chat.state()["status"] == "idle"
+    with_chat(run)
+
+
+def test_a_message_while_working_waits_and_goes_out_after_the_turn():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await chat.send("two")
+        await chat.send("three")
+        await settle()
+        assert agent.sent == ["one"]
+        assert waiting(chat) == ["two", "three"]
+        await agent.tell(DONE)
+        assert agent.sent == ["one", "two"]
+        assert waiting(chat) == ["three"]
+        await agent.tell(DONE)
+        assert agent.sent == ["one", "two", "three"]
+    with_chat(run)
+
+
+def test_a_turn_that_is_over_before_its_message_was_handed_over_sends_the_next():
+    async def run(chat, agent, chats):
+        agent.gates["send"] = asyncio.Event()
+        await chat.send("one")
+        await chat.send("two")
+        await agent.tell(DONE)
+        assert agent.sent == ["one"]
+        agent.gates["send"].set()
+        await settle()
+        assert agent.sent == ["one", "two"]
+    with_chat(run)
+
+
+def test_messages_from_several_browsers_at_once_go_out_one_per_turn():
+    async def run(chat, agent, chats):
+        await asyncio.gather(*(chat.send(str(number)) for number in range(3)))
+        await settle()
+        assert agent.sent == ["0"]
+        assert waiting(chat) == ["1", "2"]
+    with_chat(run)
+
+
+def test_a_waiting_message_can_be_taken_back_but_a_sent_one_cannot():
+    async def run(chat, agent, chats):
+        sent = await chat.send("one")
+        waits = await chat.send("two")
+        assert chat.take_back(waits) == "two"
+        assert waiting(chat) == []
+        with pytest.raises(Conflict, match="^That message has been sent.$"):
+            chat.take_back(sent)
+        with pytest.raises(NotFound):  # another browser was first
+            chat.take_back(waits)
+        await agent.tell(DONE)
+        assert agent.sent == ["one"]
+    with_chat(run)
+
+
+def test_an_empty_message_is_refused():
+    async def run(chat, agent, chats):
+        with pytest.raises(ValidationError):
+            await chat.send(" \n")
+        assert chat.state()["status"] == "idle"
+    with_chat(run)
+
+
+def test_a_message_from_eyeball_is_shown_as_in_history():
+    async def run(chat, agent, chats):
+        await chat.send("[eyeball] Commands finished.", sender="eyeball")
+        await settle()
+        assert agent.sent == ["[eyeball] Commands finished."]
+        [item] = items(chat)
+        assert (item["text"], item["from"]) == ("Commands finished.", "eyeball")
+    with_chat(run)
+
+
+def test_a_turn_claude_begins_itself_holds_messages_too():
+    async def run(chat, agent, chats):
+        await agent.tell(reply("r1", "", done=False))
+        assert chat.state()["status"] == "working"
+        await chat.send("one")
+        await settle()
+        assert agent.sent == []
+        await agent.tell(DONE)
+        assert agent.sent == ["one"]
+    with_chat(run)
+
+
+def test_a_message_that_does_not_reach_the_program_is_said_and_holds_the_rest(caplog):
+    async def run(chat, agent, chats):
+        agent.errors["send"] = RuntimeError("pipe with secret text")
+        await chat.send("one")
+        await chat.send("two")
+        await settle()
+        assert [item["t"] for item in items(chat)] == ["user", "note"]
+        assert chat.state()["status"] == "idle"
+        assert waiting(chat) == ["two"]
+        del agent.errors["send"]
+        await chat.send("three")
+        await settle()
+        assert agent.sent == ["one", "two"]
+    caplog.set_level(logging.DEBUG)
+    with_chat(run)
+    assert "secret" not in caplog.text
+
+
+# Questions
+
+
+def test_a_question_holds_the_queue():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        call = await asking(agent, question())
+        assert chat.state()["status"] == "asking"
+        await chat.send("two")
+        await agent.tell(DONE)  # the question is a helper's, which goes on
+        assert chat.state()["status"] == "asking"
+        assert agent.sent == ["one"]
+        chat.answer("q1", ALLOW)
+        await settle()
+        assert await call == ALLOW
+        assert agent.sent == ["one", "two"]
+    with_chat(run)
+
+
+def test_the_first_answer_counts():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        call = await asking(agent, question())
+        chat.answer("q1", {"answer": "deny", "reason": "Not now"})
+        with pytest.raises(Conflict, match="^Already answered.$"):
+            chat.answer("q1", ALLOW)
+        counted = {"answer": "deny", "reason": "Not now", "answers": None}
+        assert await call == counted
+        assert card(chat) == question(state="answered", answer=counted)
+        assert chat.state()["status"] == "working"
+    with_chat(run)
+
+
+def test_always_without_a_rule_is_refused():
+    async def run(chat, agent, chats):
+        call = await asking(agent, question())
+        with pytest.raises(ValidationError):
+            chat.answer("q1", {"answer": "always"})
+        assert card(chat)["state"] == "open"
+        assert not call.done()
+        ruled = await asking(agent, question("q2", always=RULE))
+        chat.answer("q2", {"answer": "always"})
+        assert (await ruled)["answer"] == "always"
+        chat.answer("q1", DENY)
+        await call
+    with_chat(run)
+
+
+@pytest.mark.parametrize("answer", [
+    None, {}, "allow", {"answer": None}, {"answer": "yes"}, {"answer": True}, {"answer": ["allow"]},
+    {"answer": "allow", "reason": 1},
+])
+def test_an_unknown_answer_is_refused_and_the_question_stays_open(answer):
+    async def run(chat, agent, chats):
+        call = await asking(agent, question())
+        with pytest.raises(ValidationError):
+            chat.answer("q1", answer)
+        await settle()
+        assert card(chat) == question()
+        assert not call.done()
+        chat.answer("q1", DENY)
+        assert await call == DENY
+    with_chat(run)
+
+
+@pytest.mark.parametrize("answers", [
+    None, {}, [], "Tea", {"Drink?": "Tea"}, {"Drink?": "Tea", "Food?": ""}, {"Drink?": "Tea", "Food?": "  "},
+    {"Drink?": "Tea", "Food?": ["Bread"]}, {"Drink?": "Tea", "Food?": None},
+    {"Drink?": "Tea", "Food?": "Bread", "Music?": "Jazz"},
+])
+def test_choice_answers_must_name_its_questions(answers):
+    async def run(chat, agent, chats):
+        call = await asking(agent, choice("Drink?", "Food?"))
+        with pytest.raises(ValidationError):
+            chat.answer("q1", {"answer": "allow", "answers": answers})
+        assert card(chat)["state"] == "open"
+        assert not call.done()
+        good = {"answer": "allow", "reason": None, "answers": {"Drink?": "Tea", "Food?": "Bread"}}
+        chat.answer("q1", good)
+        assert await call == good
+    with_chat(run)
+
+
+def test_a_choice_that_asks_nothing_cannot_be_allowed():
+    async def run(chat, agent, chats):
+        call = await asking(agent, choice())
+        with pytest.raises(ValidationError):
+            chat.answer("q1", {"answer": "allow", "answers": {}})
+        chat.answer("q1", DENY)
+        assert await call == DENY
+    with_chat(run)
+
+
+def test_an_unknown_question_is_not_found():
+    async def run(chat, agent, chats):
+        with pytest.raises(NotFound):
+            chat.answer("q9", ALLOW)
+    with_chat(run)
+
+
+def test_two_questions_at_once_are_answered_each_on_its_own():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        first = await asking(agent, question("q1"))
+        second = await asking(agent, question("q2"))
+        chat.answer("q2", ALLOW)
+        assert await second == ALLOW
+        assert not first.done()
+        assert chat.state()["status"] == "asking"
+        chat.answer("q1", DENY)
+        assert await first == DENY
+        assert chat.state()["status"] == "working"
+    with_chat(run)
+
+
+def test_a_question_the_program_takes_back_is_gone():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        call = await asking(agent, question())
+        call.cancel()
+        with pytest.raises(Conflict):  # before the chat has even noticed
+            chat.answer("q1", ALLOW)
+        await settle()
+        assert call.cancelled()
+        assert card(chat) == question(state="gone")
+        assert chat.state()["status"] == "working"
+        with pytest.raises(Conflict):
+            chat.answer("q1", ALLOW)
+    with_chat(run)
+
+
+# Stop
+
+
+def test_stop_closes_open_questions_as_a_no_and_keeps_the_chat():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        calls = [await asking(agent, question(id)) for id in ("q1", "q2")]
+        await chat.stop()
+        assert [await call for call in calls] == [DENY, DENY]
+        assert agent.calls[-1] == ("stop",)
+        await agent.tell(STOPPED)
+        assert card(chat, "q1") == question("q1", state="gone")
+        assert card(chat, "q2") == question("q2", state="gone")
+        assert chat.state()["status"] == "idle"
+        assert chats.get(chat.id) is chat
+        await chat.send("two")
+        await settle()
+        assert agent.sent == ["one", "two"]
+    with_chat(run)
+
+
+def test_stop_keeps_waiting_messages_and_does_not_send_them():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await chat.send("two")
+        third = await chat.send("three")
+        await chat.stop()
+        await agent.tell(STOPPED)
+        assert agent.sent == ["one"]
+        assert waiting(chat) == ["two", "three"]
+        chat.take_back(third)
+        await settle()
+        assert agent.sent == ["one"]
+        await chat.send("four")
+        await settle()
+        assert agent.sent == ["one", "two"]
+        assert waiting(chat) == ["four"]
+    with_chat(run)
+
+
+def test_stop_holds_messages_also_if_the_turn_just_ended_by_itself():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await chat.send("two")
+        await chat.stop()
+        await agent.tell(DONE)
+        assert agent.sent == ["one"]
+    with_chat(run)
+
+
+def test_stop_between_turns_leaves_the_program_alone():
+    async def run(chat, agent, chats):
+        await agent.tell(TaskEvent("t1", "Dev server", True))
+        await chat.stop()
+        call = await asking(agent, question())  # a helper's, while no turn runs
+        await chat.stop()
+        assert await call == DENY
+        assert ("stop",) not in agent.calls
+        assert chat.state()["background"] == [{"id": "t1", "text": "Dev server"}]
+    with_chat(run)
+
+
+def test_a_question_that_comes_while_stopping_is_a_no():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await chat.stop()
+        assert await agent.ask(question()) == DENY
+        assert chat.state()["status"] == "working"
+        await agent.tell(STOPPED)
+        call = await asking(agent, question("q2"))
+        assert chat.state()["status"] == "asking"
+        chat.answer("q2", ALLOW)
+        assert await call == ALLOW
+    with_chat(run)
+
+
+def test_two_stops_at_once_interrupt_once():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await asyncio.gather(chat.stop(), chat.stop())
+        assert agent.calls.count(("stop",)) == 1
+    with_chat(run)
+
+
+def test_stop_waits_for_a_message_that_is_on_its_way():
+    async def run(chat, agent, chats):
+        agent.gates["send"] = asyncio.Event()
+        await chat.send("one")
+        stopping = asyncio.create_task(chat.stop())
+        await settle()
+        assert ("stop",) not in agent.calls
+        agent.gates["send"].set()
+        await stopping
+        assert agent.calls[-2:] == [("send", "one"), ("stop",)]
+    with_chat(run)
+
+
+def test_a_stop_that_fails_can_be_tried_again():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        agent.errors["stop"] = EyeballError("no")
+        with pytest.raises(EyeballError):
+            await chat.stop()
+        assert chat.state()["status"] == "working"
+        del agent.errors["stop"]
+        await chat.stop()
+        assert agent.calls.count(("stop",)) == 2
+    with_chat(run)
+
+
+# Viewers
+
+
+def test_a_new_viewer_gets_everything_and_then_only_what_is_new():
+    async def run(chat, agent, chats):
+        await chat.send("one")
+        await agent.tell(reply("r1", "", done=False), PieceEvent("r1", "He"))
+        viewer = chat.view()
+        await agent.tell(PieceEvent("r1", "llo"), reply("r1", "Hello"))
+        first, *news = frames(viewer)
+        assert first["f"] == "snapshot"
+        assert first["state"]["status"] == "working"
+        assert first["items"][1:] == [reply("r1", "He", done=False).item]  # not changed by the piece after it
+        assert news == [{"f": "piece", "id": "r1", "text": "llo"}, {"f": "item", "item": reply("r1", "Hello").item}]
+        assert items(chat)[1:] == [reply("r1", "Hello").item]
+        chat.leave(viewer)
+        await agent.tell(DONE)
+        assert frames(viewer) == []
+    with_chat(run)
+
+
+def test_frames_do_not_change_after_they_were_sent():
+    async def run(chat, agent, chats):
+        viewer = chat.view()
+        await chat.send("one")
+        call = await asking(agent, question())
+        await chat.send("two")
+        got = frames(viewer)
+        before = json.dumps(got)
+        chat.answer("q1", ALLOW)
+        await call
+        await agent.tell(TaskEvent("t1", "Dev server", True), ModeEvent("plan"), DONE)
+        assert json.dumps(got) == before
+        event = action()
+        await agent.tell(event)
+        event.item["input"]["command"] = "changed later"
+        assert items(chat)[-1]["input"] == {}
+    with_chat(run)
+
+
+def test_a_slow_viewer_is_let_go_and_others_are_not():
+    async def run(chat, agent, chats):
+        slow, quick = chat.view(), chat.view()
+        frames(quick)
+        await agent.tell(reply("r1", "", done=False))
+        frames(quick)
+        seen = []
+        for number in range(300):
+            await agent.tell(PieceEvent("r1", f"{number} "))
+            seen += frames(quick)
+        assert [frame["text"] for frame in seen] == [f"{number} " for number in range(300)]
+        assert frames(slow) == [None]
+        assert frames(chat.view())[0]["items"][0]["text"] == "".join(frame["text"] for frame in seen)
+    with_chat(run)
+
+
+def test_a_viewer_is_told_when_the_chat_is_closed():
+    async def run(chat, agent, chats):
+        viewer = chat.view()
+        frames(viewer)
+        await chats.close(chat.id)
+        *_, state, last = frames(viewer)
+        assert state["state"]["status"] == "ended"
+        assert last is None
+    with_chat(run)
+
+
+# Items
+
+
+def test_a_long_chat_keeps_200_items_and_says_there_are_earlier_ones():
+    async def run(chat, agent, chats):
+        for number in range(KEEP_ITEMS // 2):
+            await chat.send(f"m{number}")
+            await agent.tell(reply(f"r{number}"), DONE)
+        assert len(items(chat)) == KEEP_ITEMS
+        assert chat.snapshot()["earlier"] is False
+        await agent.tell(action("a1"))
+        kept = items(chat)
+        assert chat.snapshot()["earlier"] is True
+        assert (len(kept), kept[0]["id"], kept[-1]["id"]) == (KEEP_ITEMS, "r0", "a1")
+        await agent.tell(action("a2"))  # now a user message would be the oldest
+        kept = items(chat)
+        assert (len(kept), kept[0]["id"], kept[-1]["id"]) == (KEEP_ITEMS - 1, "r1", "a2")
+    with_chat(run)
+
+
+def test_an_open_question_and_an_unfinished_action_are_never_cut():
+    async def run(chat, agent, chats):
+        call = await asking(agent, question())
+        await agent.tell(*(reply(f"r{number}") for number in range(KEEP_ITEMS)))
+        assert chat.snapshot()["earlier"] is False
+        await agent.tell(action("long", done=False), *(reply(f"s{number}") for number in range(KEEP_ITEMS + 50)))
+        kept = [item["id"] for item in items(chat)]
+        assert kept[:3] == ["q1", "long", "s0"]
+        assert chat.snapshot()["earlier"] is True
+        await agent.tell(action("long"))
+        chat.answer("q1", ALLOW)
+        await call
+        await agent.tell(reply("last"))
+        assert len(items(chat)) == KEEP_ITEMS
+    with_chat(run)
+
+
+def test_a_resumed_chat_begins_with_its_history():
+    old = [{"id": "r0", "t": "reply", "text": "Old", "done": True}]
+
+    async def run(chat, agent, chats):
+        snapshot = chat.snapshot()
+        assert (snapshot["items"], snapshot["earlier"]) == (old, True)
+        assert (chat.session_id, chat.state()["title"]) == ("s0", "Release notes")
+        await chat.send("one")
+        assert chat.state()["title"] == "Release notes"
+    with_chat(run, resume="s0", title="Release notes", items=old, earlier=True)
+
+
+# State
+
+
+def test_the_title_is_the_first_message_until_there_is_a_better_one():
+    async def run(chat, agent, chats):
+        assert chat.state()["title"] == ""
+        await chat.send("Why does\n the copy fail? " + "x" * 100)
+        await chat.send("Another")
+        title = chat.state()["title"]
+        assert title.startswith("Why does the copy fail? xxx")
+        assert len(title) == 60
+    with_chat(run)
+
+
+def test_the_state_has_all_the_window_needs():
+    async def run(chat, agent, chats):
+        assert chat.state() == {
+            "id": chat.id, "agent": "claude", "session_id": None, "title": "", "branch": None, "status": "idle",
+            "mode": "default", "model": None, "models": [{"value": "opus", "name": "Opus"}],
+            "commands": [{"name": "compact", "description": ""}], "queue": [], "background": [], "reason": None}
+        assert chats.list() == [chat.state()]
+        assert chat.id.startswith("c_") and len(chat.id) == 10
+        assert len(chat.token) >= 43
+        assert agent.chat is chat
+    with_chat(run)
+
+
+def test_mode_model_and_background_work():
+    async def run(chat, agent, chats):
+        await chat.set_mode("plan")
+        assert chat.state()["mode"] == "default"  # the program says which mode it is really in
+        await agent.tell(ModeEvent("plan"))
+        assert chat.state()["mode"] == "plan"
+        await chat.set_model("opus")
+        assert chat.state()["model"] == "opus"
+        agent.errors["set_model"] = EyeballError("no")
+        with pytest.raises(EyeballError):
+            await chat.set_model("other")
+        assert chat.state()["model"] == "opus"
+        await agent.tell(TaskEvent("t1", "Dev server", True), TaskEvent("t2", "Helper", True))
+        await chat.stop_task("t1")
+        assert ("stop_task", "t1") in agent.calls
+        await agent.tell(TaskEvent("t1", "", False))
+        assert chat.state()["background"] == [{"id": "t2", "text": "Helper"}]
+        with pytest.raises(NotFound):
+            await chat.stop_task("t1")
+    with_chat(run)
+
+
+def test_the_session_is_the_one_of_the_latest_turn():
+    async def run(chat, agent, chats):
+        assert chats.by_session("s0") is chat
+        await agent.tell(TurnEnd("s1", False))
+        assert chats.by_session("s0") is None
+        assert chats.by_session("s1") is chat
+        assert chat.state()["session_id"] == "s1"
+        await agent.tell(TurnEnd(None, False))
+        assert chat.session_id == "s1"
+    with_chat(run, resume="s0")
+
+
+def test_the_branch_follows_the_folder(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-b", "main")
+
+    async def run(chat, agent, chats):
+        assert chat.state()["branch"] == "main"
+        git("symbolic-ref", "HEAD", "refs/heads/feature")
+        await agent.tell(DONE)
+        while chat.state()["branch"] != "feature":  # with_chat gives up after a while
+            await asyncio.sleep(0.01)
+    with_chat(run, cwd=tmp_path)
+
+
+# Opening and closing
+
+
+def test_the_eleventh_chat_is_refused():
+    async def run():
+        agents = FakeAgents()
+        chats = Chats(agents)
+        opened = await asyncio.gather(*(start(chats) for _ in range(11)), return_exceptions=True)
+        [refused] = [each for each in opened if isinstance(each, Exception)]
+        assert isinstance(refused, Conflict)
+        assert str(refused) == "10 chats are already open. Close one before starting another."
+        assert len(chats.list()) == len(agents.made) == 10
+        await agents.made[0].die("gone")  # no longer running
+        await start(chats)
+        await chats.close(agents.made[1].chat.id)
+        await start(chats)
+        with pytest.raises(Conflict):
+            await start(chats)
+        await chats.close_all()
+        assert chats.list() == []
+        assert not any(agent.running for agent in agents.made)
+    asyncio.run(run())
+
+
+def test_two_opens_of_one_session_give_one_chat():
+    async def run():
+        agents = FakeAgents()
+        chats = Chats(agents)
+        first, second = await asyncio.gather(start(chats, "s0"), start(chats, "s0"))
+        assert first is second is await start(chats, "s0")
+        assert len(agents.made) == 1
+        assert await start(chats) is not await start(chats)
+        await chats.close_all()
+    asyncio.run(run())
+
+
+def gated(agent):
+    agent.gates["start"] = asyncio.Event()
+
+
+async def until_starting(agents):
+    while not agents.made or ("start",) not in agents.made[-1].calls:
+        await asyncio.sleep(0.001)
+
+
+@pytest.mark.parametrize("error, text", [
+    (RuntimeError("no such program"), "Claude could not be started: no such program"),
+    (TimeoutError(), "Claude could not be started: TimeoutError"),
+    (EyeballError("Claude did not change its mode."), "Claude did not change its mode."),
+    (asyncio.CancelledError(), "Claude could not be started: CancelledError"),
+])
+def test_a_failed_start_is_told_to_all_and_leaves_nothing(error, text):
+    async def run():
+        agents = FakeAgents(gated)
+        chats = Chats(agents)
+        opens = [asyncio.create_task(start(chats, "s0")) for _ in range(2)]
+        await until_starting(agents)
+        [agent] = agents.made
+        assert chats.list()[0]["status"] == "starting"
+        viewer = agent.chat.view()
+        agent.errors["start"] = error
+        agent.gates["start"].set()
+        outcomes = await asyncio.gather(*opens, return_exceptions=True)
+        assert [(type(each), str(each)) for each in outcomes] == [(EyeballError, text)] * 2
+        assert chats.list() == []
+        assert chats.by_session("s0") is None
+        assert frames(viewer)[-1] is None
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+    asyncio.run(run())
+
+
+def test_an_agent_that_cannot_be_made_leaves_nothing():
+    def fail(agent):
+        raise RuntimeError("not installed")
+
+    async def run():
+        chats = Chats(FakeAgents(fail))
+        with pytest.raises(EyeballError, match="not installed"):
+            await start(chats)
+        assert chats.list() == []
+    asyncio.run(run())
+
+
+def test_a_start_nobody_waits_for_any_more_leaves_nothing():
+    async def run():
+        agents = FakeAgents(gated)
+        chats = Chats(agents)
+        first, second = (asyncio.create_task(start(chats, "s0")) for _ in range(2))
+        await until_starting(agents)
+        first.cancel()
+        await settle()
+        assert first.cancelled()
+        assert len(chats.list()) == 1  # the second still waits for it
+        second.cancel()
+        await asyncio.wait([second])
+        assert second.cancelled()
+        assert chats.list() == []
+        assert not agents.made[0].running
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+    asyncio.run(run())
+
+
+def test_cancelling_a_second_open_leaves_a_running_chat_alone():
+    async def run(chat, agent, chats):
+        again = asyncio.create_task(start(chats, "s0"))
+        await asyncio.sleep(0)
+        again.cancel()
+        await asyncio.wait([again])
+        assert chats.get(chat.id) is chat
+        assert chat.state()["status"] == "idle"
+    with_chat(run, resume="s0")
+
+
+@pytest.mark.parametrize("begun", [False, True])
+def test_a_chat_closed_while_it_starts_leaves_nothing(begun):
+    async def run():
+        agents = FakeAgents(gated)
+        chats = Chats(agents)
+        opening = asyncio.create_task(start(chats, "s0"))
+        if begun:
+            await until_starting(agents)
+        else:
+            await asyncio.sleep(0)
+        await chats.close(chats.list()[0]["id"])
+        with pytest.raises(EyeballError, match="closed while it started"):
+            await opening
+        assert chats.list() == []
+        assert not agents.made[0].running
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+    asyncio.run(run())
+
+
+def test_a_session_is_opened_again_only_once_its_program_is_gone():
+    async def run(chat, agent, chats):
+        agent.gates["close"] = asyncio.Event()
+        closing = [asyncio.create_task(chats.close(chat.id)) for _ in range(2)]
+        await settle()
+        opening = asyncio.create_task(start(chats, "s0"))
+        await asyncio.sleep(0.05)
+        assert not opening.done()
+        assert len(chats.list()) == 1
+        assert chats.by_session("s0") is None
+        agent.gates["close"].set()
+        new = await opening
+        await asyncio.gather(*closing)
+        assert agent.calls.count(("close",)) == 1
+        assert new is not chat
+        assert chats.by_session("s0") is new
+    with_chat(run, resume="s0")
+
+
+def test_closing_goes_on_if_the_one_who_asked_is_gone():
+    async def run(chat, agent, chats):
+        agent.gates["close"] = asyncio.Event()
+        closing = asyncio.create_task(chats.close(chat.id))
+        await settle()
+        closing.cancel()
+        await settle()
+        agent.gates["close"].set()
+        await settle()
+        assert chats.list() == []
+        assert not agent.running
+    with_chat(run)
+
+
+def test_a_program_that_cannot_be_ended_keeps_its_chat():
+    async def run(chat, agent, chats):
+        other = await start(chats)
+        agent.errors["close"] = RuntimeError("no")
+        with pytest.raises(EyeballError):
+            await chats.close(chat.id)
+        with pytest.raises(EyeballError):  # two programs would write to one session
+            await start(chats, "s0")
+        await chats.close_all()
+        assert chats.get(other.id) is None
+        assert chats.get(chat.id) is chat
+        del agent.errors["close"]
+        assert await start(chats, "s0") is not chat
+        assert chats.get(chat.id) is None
+    with_chat(run, resume="s0")
+
+
+def test_closing_answers_open_questions_with_no():
+    async def run(chat, agent, chats):
+        call = await asking(agent, question())
+        await chats.close(chat.id)
+        assert await call == DENY
+        assert card(chat)["state"] == "gone"
+        assert await agent.ask(question("q2")) == DENY
+    with_chat(run)
+
+
+def test_a_dead_program_leaves_the_reason_and_no_open_question():
+    async def run(chat, agent, chats):
+        viewer = chat.view()
+        await chat.send("one")
+        await chat.send("two")
+        await agent.tell(TaskEvent("t1", "Dev server", True))
+        call = await asking(agent, question())
+        await agent.die("Claude ended by itself.")
+        assert await call == DENY
+        state = chat.state()
+        assert (state["status"], state["reason"], state["background"]) == ("ended", "Claude ended by itself.", [])
+        assert card(chat)["state"] == "gone"
+        note = items(chat)[-1]
+        assert (note["t"], note["text"], note["offer"]) == ("note", "Claude ended by itself.", "resume")
+        assert None not in frames(viewer)
+        assert chats.get(chat.id) is chat
+        assert agent.sent == ["one"]
+        assert chat.take_back(state["queue"][0]["id"]) == "two"
+        with pytest.raises(Conflict):
+            await chat.send("three")
+        with pytest.raises(Conflict):
+            await chat.set_mode("plan")
+        await chat.stop()
+        assert ("stop",) not in agent.calls
+        assert chats.by_session("s0") is None
+        assert await start(chats, "s0") is not chat
+    with_chat(run, resume="s0")
+
+
+# Limits
+
+
+def test_idle_limits():
+    async def run():
+        now = 0
+        agents = FakeAgents()
+        chats = Chats(agents, clock=lambda: now)
+        names = ("idle", "asking", "background", "working", "viewed", "dead")
+        chat = {name: await start(chats, title=name) for name in names}
+        agent = {name: agents.made[place] for place, name in enumerate(names)}
+        call = await asking(agent["asking"], question())
+        await agent["background"].tell(TaskEvent("t1", "Dev server", True))
+        await chat["working"].send("one")
+        viewer = chat["viewed"].view()
+        await agent["dead"].die("gone")
+
+        async def left():
+            await chats.reap()
+            return {state["title"] for state in chats.list()}
+
+        now = IDLE_SECONDS - 1
+        assert await left() == set(names)
+        now = IDLE_SECONDS
+        assert await left() == {"asking", "background", "working", "viewed"}
+        chat["viewed"].leave(viewer)
+        now += IDLE_SECONDS - 1
+        assert "viewed" in await left()
+        now += 1
+        assert await left() == {"asking", "background", "working"}
+        now = WAITING_SECONDS
+        assert await left() == {"working"}
+        assert await call == DENY
+        await agent["working"].tell(DONE)  # idle from now on
+        now += IDLE_SECONDS - 1
+        assert await left() == {"working"}
+        now += 1
+        assert await left() == set()
+    asyncio.run(run())
+
+
+def test_the_end_of_background_work_counts_as_use():
+    async def run():
+        now = 0
+        agents = FakeAgents()
+        chats = Chats(agents, clock=lambda: now)
+        await start(chats)
+        await agents.made[0].tell(TaskEvent("t1", "Dev server", True))
+        now = 2 * IDLE_SECONDS
+        await agents.made[0].tell(TaskEvent("t1", "", False))
+        await chats.reap()
+        assert len(chats.list()) == 1
+        await chats.close_all()
+    asyncio.run(run())
+
+
+def test_reaping_looks_at_each_chat_just_before_it_ends_it():
+    async def run():
+        now = 0
+        agents = FakeAgents()
+        chats = Chats(agents, clock=lambda: now)
+        first, second = await start(chats), await start(chats)
+        agents.made[0].gates["close"] = asyncio.Event()
+        now = IDLE_SECONDS
+        reaping = asyncio.create_task(chats.reap())
+        await settle()
+        await second.send("one")
+        agents.made[0].gates["close"].set()
+        await reaping
+        assert [state["id"] for state in chats.list()] == [second.id]
+        await chats.close_all()
+    asyncio.run(run())
+
+
+def test_no_chat_text_in_the_log(caplog):
+    async def run(chat, agent, chats):
+        await chat.send("very secret")
+        await agent.tell(reply("r1", "very secret"))
+        agent.errors["close"] = RuntimeError("very secret")
+        with pytest.raises(EyeballError):
+            await chats.close(chat.id)
+        del agent.errors["close"]
+    caplog.set_level(logging.DEBUG)
+    with_chat(run)
+    assert "RuntimeError" in caplog.text
+    assert "secret" not in caplog.text
