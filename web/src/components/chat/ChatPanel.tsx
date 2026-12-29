@@ -243,14 +243,14 @@ function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Om
 /** What to ask before a chat is ended; null if nothing would be lost. */
 function closingQuestion({ status, background, handoffs, waiting, writing, speaking }: Tab): string | null {
   const recording = 'Your recording is not in the field yet.'
-  if (status === 'ended') return speaking ? `${recording} Close it?` : null
+  const ended = status === 'ended'
   const facts: string[] = []
   if (status === 'working') facts.push('Claude is still working.')
   if (status === 'asking') facts.push('Claude is waiting for your answer.')
-  if (background.length > 0) facts.push(`Still running in the background: ${background.join(', ')}.`)
-  if (handoffs.length > 0) facts.push(`Claude would not hear how these commands end: ${handoffs.join(', ')}.`)
+  if (!ended && background.length > 0) facts.push(`Still running in the background: ${background.join(', ')}.`)
+  if (!ended && handoffs.length > 0) facts.push(`Claude would not hear how these commands end: ${handoffs.join(', ')}.`)
   const unsent = unsentFact(waiting, writing)
   if (unsent) facts.push(unsent)
   if (speaking) facts.push(recording)
-  return facts.length > 0 ? `${facts.join(' ')} End it?` : null
+  return facts.length > 0 ? `${facts.join(' ')} ${ended ? 'Close' : 'End'} it?` : null
 }

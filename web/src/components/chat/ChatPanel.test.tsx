@@ -250,11 +250,25 @@ describe('closing a tab', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
+  it('asks before the words go that an ended chat did not take', async () => {
+    const queue = [{ id: '1', text: 'x', held: false }]
+    expect(await asks({ status: 'ended', queue })).toBe('1 message has not been sent. Close it?')
+    list.mockResolvedValue([row('a')])
+    const view = await show()
+    gives('a')
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'half a thought' } })
+    gives('a', { status: 'ended' })
+    await closeTab('Chat a')
+    expect(confirm.mock.lastCall?.[0]).toBe('Your message has not been sent. Close it?')
+    expect(screen.getByText('half a thought')).toBeTruthy()
+    view.unmount()
+  })
+
   it('does not ask for an idle or an ended chat', async () => {
     list.mockResolvedValue([row('a'), row('b')])
     await show()
     gives('a')
-    gives('b', { status: 'ended', queue: [{ id: '1', text: 'x', held: false }] })
+    gives('b', { status: 'ended' })
     await closeTab('Chat a')
     await closeTab('Chat b')
     expect(confirm).not.toHaveBeenCalled()
