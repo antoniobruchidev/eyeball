@@ -186,6 +186,29 @@ def test_the_end_of_a_turn_names_the_session():
     assert feed(done) == [TurnEnd("s2", False)]
 
 
+def test_the_end_of_a_turn_closes_what_was_cut_off():
+    done = ResultMessage(subtype="error_during_execution", duration_ms=1, duration_api_ms=1,
+                         is_error=True, num_turns=1, session_id="s")
+    events = feed(message_start(), assistant(ToolUseBlock("t1", "Bash", {"command": "sleep 9"})),
+                  block_start(1), delta(1, "Hel"), delta(1, "lo"), done)
+    assert events[-3:] == [
+        reply("m1:1", "Hello"),
+        action("t1", "Bash", {"command": "sleep 9"}, failed=True, done=True),
+        TurnEnd("s", False),
+    ]
+    # Once: the next turn has nothing left to close.
+    assert feed(message_start(), block_start(0), delta(0, "Hi"), done, done)[-2:] == [TurnEnd("s", False)] * 2
+
+
+def test_a_finished_reply_is_not_closed_again():
+    items = Items()
+    for message in (message_start(), block_start(0), delta(0, "Hi"), assistant(TextBlock("Hi")),
+                    assistant(ToolUseBlock("t1", "Read", {})), result("t1", "x"),
+                    message_start("m2"), block_start(0), assistant(TextBlock("No"), mid="m2", error="rate_limit")):
+        items.feed(message)
+    assert items.cut_off() == []
+
+
 def test_history_gives_the_same_items_as_live():
     live = feed(
         message_start(),

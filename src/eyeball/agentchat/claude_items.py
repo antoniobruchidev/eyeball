@@ -46,6 +46,7 @@ class Items:
         self._places: dict[str, int] = {}  # message id -> place of its next block
         self._streamed: dict[str, list[int]] = {}  # message id -> places of texts begun in pieces
         self._streaming: str | None = None  # id of the message that is coming in pieces
+        self._unfinished: dict[str, list[str]] = {}  # id of a reply that is being written -> its pieces
         self._actions: dict[str, dict] = {}
         self._tasks: dict[str, str] = {}
 
@@ -67,8 +68,16 @@ class Items:
             case TaskNotificationMessage() | TaskUpdatedMessage() if message.status in TERMINAL_TASK_STATUSES:
                 return [TaskEvent(message.task_id, self._tasks.get(message.task_id, ""), False)]
             case ResultMessage():
-                return [TurnEnd(message.session_id, False)]
+                return [*self.cut_off(), TurnEnd(message.session_id, False)]
         return []
+
+    def cut_off(self) -> list[Event]:
+        """Closes what is still open: Claude may not finish it once it is stopped or gone."""
+        events: list[Event] = [_reply(id, "".join(pieces), done=True) for id, pieces in self._unfinished.items()]
+        events += [ItemEvent({**action, "failed": True, "done": True}) for action in self._actions.values()]
+        self._unfinished.clear()
+        self._actions.clear()
+        return events
 
     def _piece(self, event: dict) -> list[Event]:
         kind = event.get("type")
@@ -76,9 +85,12 @@ class Items:
             self._streaming = event["message"]["id"]
         elif kind == "content_block_start" and event["content_block"]["type"] == "text":
             self._streamed.setdefault(self._streaming, []).append(event["index"])
+            self._unfinished[f"{self._streaming}:{event['index']}"] = []
             return [_reply(f"{self._streaming}:{event['index']}", "", done=False)]
         elif kind == "content_block_delta" and event["delta"]["type"] == "text_delta":
-            return [PieceEvent(f"{self._streaming}:{event['index']}", event["delta"]["text"])]
+            piece = PieceEvent(f"{self._streaming}:{event['index']}", event["delta"]["text"])
+            self._unfinished.setdefault(piece.id, []).append(piece.text)
+            return [piece]
         return []
 
     def _assistant(self, message_id: str, blocks: list, error: str | None = None) -> list[Event]:
@@ -111,6 +123,8 @@ class Items:
                 "text": _SIGNED_OUT if signed_out else "\n".join(error_texts),
                 "offer": "sign_in" if signed_out else None,
             }))
+        for event in events:
+            self._unfinished.pop(event.item["id"], None)
         return events
 
     def _result(self, tool_use_id: str, content, is_error: bool | None) -> list[Event]:

@@ -1,0 +1,630 @@
+"""ClaudeAgent against a scripted SDK client: what it starts, what it lets Claude do, what it reports."""
+
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+from claude_agent_sdk import (
+    AssistantMessage,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    PermissionUpdate,
+    ProcessError,
+    ResultError,
+    StreamEvent,
+    TextBlock,
+    ToolUseBlock,
+)
+from claude_agent_sdk.types import PermissionRuleValue
+
+from eyeball import chat_hook
+from eyeball.agentchat.claude import MODES, ClaudeAgent, chat_env
+from eyeball.agentchat.model import Ended, ItemEvent, ModeEvent, PieceEvent, TurnEnd
+from eyeball.errors import EyeballError, ValidationError
+
+from .fake_sdk import FakeClient, mode_status, result, server_info
+
+BASH = {"command": "npm run build", "description": "Build"}
+TEA = {"questions": [{"question": "Tea or coffee?", "header": "Drink", "multiSelect": False,
+                      "options": [{"label": "Tea", "description": ""}, {"label": "Coffee", "description": ""}]}]}
+PLAN = {"plan": "1. Do it."}
+RULE = PermissionUpdate(type="addRules", behavior="allow", destination="localSettings",
+                        rules=[PermissionRuleValue("Bash", "npm run build:*")])
+SET_MODE = PermissionUpdate(type="setMode", mode="acceptEdits", destination="session")
+
+
+class Owner:
+    """Answers every question the same way, and keeps the questions."""
+
+    def __init__(self, answer=None):
+        self.answer = answer
+        self.questions: list[dict] = []
+
+    async def __call__(self, question: dict):
+        self.questions.append(question)
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+def allow(**more):
+    return {"answer": "allow", "reason": None, "answers": None, **more}
+
+
+def make(client, ask=None, extra_context=lambda: None, **changes):
+    return ClaudeAgent(**{"cli": "/bin/claude", "cwd": Path("/repo"), "resume": None, "env": {"A": "b"},
+                          "ask": ask or Owner(), "extra_context": extra_context,
+                          "client_factory": client.connect_with, **changes})
+
+
+@asynccontextmanager
+async def running(client, ask=None, **changes):
+    agent = make(client, ask, **changes)
+    await agent.start()
+    try:
+        yield agent
+    finally:
+        await agent.close()
+
+
+async def next_events(agent, count):
+    events = agent.events()
+    return [await asyncio.wait_for(anext(events), 2) for _ in range(count)]
+
+
+async def rest(agent):
+    return [event async for event in agent.events()]
+
+
+def answered(owner, tool, input, client=None, **context):
+    """The agent's result for one request, and the question the owner saw."""
+    async def run():
+        fake = client or FakeClient()
+        async with running(fake, owner):
+            return await fake.ask(tool, input, **context)
+    outcome = asyncio.run(run())
+    return outcome, owner.questions[0] if owner.questions else None
+
+
+# Starting
+
+
+def test_it_starts_the_installed_claude_with_the_persons_own_settings():
+    async def run():
+        client = FakeClient()
+        async with running(client, resume="s1"):
+            return client.options
+    options = asyncio.run(run())
+    assert options.cli_path == "/bin/claude"
+    assert options.cwd == Path("/repo")
+    assert options.resume == "s1"
+    assert options.env == {"A": "b"}
+    assert options.include_partial_messages is True
+    assert options.setting_sources == ["user", "project", "local"]
+    assert options.system_prompt == {"type": "preset", "preset": "claude_code"}
+    assert options.ask_when_auto_mode_cannot_check is True
+    assert options.permission_mode is None and options.allowed_tools == []
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", "somethingNew", None])
+def test_a_bypass_mode_from_the_settings_is_taken_back_before_the_first_message(mode):
+    async def run():
+        client = FakeClient(server_info(current_permission_mode=mode))
+        agent = make(client)
+        info = await agent.start()
+        await agent.send("hi")
+        await agent.close()
+        return info, client.calls
+    info, calls = asyncio.run(run())
+    assert info.mode == "default"
+    assert calls[:3] == [("connect",), ("set_permission_mode", "default"), ("query", "hi")]
+
+
+@pytest.mark.parametrize("answer", [None, {"mode": "bypassPermissions"}, Exception("refused")])
+def test_a_bypass_mode_that_stays_ends_the_start(answer):
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="bypassPermissions"))
+        client.mode_answers = [answer]
+        with pytest.raises(Exception):
+            await make(client).start()
+        return client.calls
+    assert asyncio.run(run())[-1] == ("disconnect",)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_an_allowed_mode_from_the_settings_is_kept(mode):
+    async def run():
+        client = FakeClient(server_info(current_permission_mode=mode))
+        agent = make(client)
+        info = await agent.start()
+        calls = list(client.calls)
+        await agent.close()
+        return info, calls
+    info, calls = asyncio.run(run())
+    assert info.mode == mode
+    assert calls == [("connect",)]
+
+
+def test_the_account_is_not_in_what_start_returns(caplog):
+    async def run():
+        client = FakeClient()
+        agent = make(client)
+        info = await agent.start()
+        await agent.close()
+        return info
+    with caplog.at_level("DEBUG"):
+        info = asyncio.run(run())
+    assert info.models == [{"value": "opus", "name": "Opus"}]
+    assert info.commands == [{"name": "compact", "description": "Free up context"}]
+    for text in (repr(info), caplog.text):
+        assert "example.com" not in text and "Example Org" not in text
+
+
+# Modes
+
+
+def test_only_the_four_modes_can_be_set():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            for mode in ("bypassPermissions", "dontAsk", "", "Plan"):
+                with pytest.raises(ValidationError):
+                    await agent.set_mode(mode)
+            assert client.calls == [("connect",)]
+            await agent.set_mode("plan")
+            assert client.calls[-1] == ("set_permission_mode", "plan")
+            return await next_events(agent, 1)
+    assert asyncio.run(run()) == [ModeEvent("plan")]
+
+
+def test_the_mode_claude_reports_counts_not_the_one_asked_for():
+    async def run():
+        client = FakeClient()
+        client.mode_answers = [{"mode": "plan"}, None]
+        async with running(client) as agent:
+            await agent.set_mode("auto")
+            with pytest.raises(EyeballError):
+                await agent.set_mode("acceptEdits")
+            return await next_events(agent, 1)
+    assert asyncio.run(run()) == [ModeEvent("plan")]
+
+
+def test_a_mode_changed_by_claude_itself_is_reported_once():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            client.play(mode_status("plan"), mode_status("plan"), result())
+            return await next_events(agent, 2)
+    assert asyncio.run(run()) == [ModeEvent("plan"), TurnEnd("s1", False)]
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk"])
+def test_a_bypass_mode_that_comes_up_later_is_taken_back(mode):
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            await agent.set_mode("acceptEdits")
+            client.play(mode_status(mode))
+            events = await next_events(agent, 2)
+            return events, client.calls
+    events, calls = asyncio.run(run())
+    assert events == [ModeEvent("acceptEdits"), ModeEvent("default")]
+    assert calls[-2] == ("set_permission_mode", "default")
+
+
+def test_a_bypass_mode_that_cannot_be_taken_back_ends_the_chat():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            client.mode_answers = [Exception("refused")]
+            client.play(mode_status("bypassPermissions"))
+            return await asyncio.wait_for(rest(agent), 2)
+    [ended] = asyncio.run(run())
+    assert ended == Ended("Claude switched to a mode that asks no questions, so the chat was ended.")
+
+
+# Permission questions
+
+
+def test_allow_passes_the_input_on_unchanged():
+    owner = Owner(allow())
+    outcome, question = answered(owner, "Bash", BASH, title="Claude wants to run npm", decision_reason="Not in a rule.")
+    assert outcome == PermissionResultAllow(updated_input=BASH)
+    assert question.pop("id")
+    assert question == {"kind": "permission", "tool": "Bash", "title": "Claude wants to run npm", "input": BASH,
+                        "why": "Not in a rule.", "always": None, "state": "open", "answer": None}
+
+
+def test_what_happens_to_the_question_does_not_change_what_runs():
+    async def ask(question):
+        question["input"]["command"] = "rm -rf ."
+        return allow()
+
+    async def run():
+        client = FakeClient()
+        async with running(client, ask):
+            return await client.ask("Bash", dict(BASH))
+    assert asyncio.run(run()).updated_input == BASH
+
+
+def test_a_title_is_made_where_claude_sends_none():
+    _, question = answered(Owner(allow()), "mcp__x__y", {}, display_name="Read page")
+    assert question["title"] == "Claude wants to use Read page"
+    _, question = answered(Owner(allow()), "Bash", BASH)
+    assert question["title"] == "Claude wants to use Bash"
+
+
+def test_two_requests_for_one_call_are_two_questions():
+    async def run():
+        client, owner = FakeClient(), Owner(allow())
+        async with running(client, owner):
+            for _ in range(2):
+                await client.ask("Bash", BASH, tool_use_id="t1")
+        return {question["id"] for question in owner.questions}
+    assert len(asyncio.run(run())) == 2
+
+
+def test_deny_carries_the_reason():
+    for reason, message in ((None, "The owner said no."), ("  ", "The owner said no."), ("Use make", "Use make")):
+        outcome, _ = answered(Owner({"answer": "deny", "reason": reason, "answers": None}), "Bash", BASH)
+        assert outcome == PermissionResultDeny(message=message)
+
+
+def test_always_sets_only_the_rules_that_were_shown():
+    others = [
+        SET_MODE,
+        PermissionUpdate(type="addDirectories", directories=["/"], destination="session"),
+        PermissionUpdate(type="addRules", behavior="deny", destination="localSettings",
+                         rules=[PermissionRuleValue("Read")]),
+        PermissionUpdate(type="replaceRules", behavior="allow", destination="localSettings",
+                         rules=[PermissionRuleValue("Read")]),
+        # Saved somewhere else than the text says:
+        PermissionUpdate(type="addRules", behavior="allow", destination="userSettings",
+                         rules=[PermissionRuleValue("Bash")]),
+    ]
+    outcome, question = answered(Owner(allow(answer="always")), "Bash", BASH, suggestions=[RULE, *others])
+    assert question["always"] == {"rules": ["Bash(npm run build:*)"], "saved": "for this repo, on this computer only"}
+    assert outcome == PermissionResultAllow(updated_input=BASH, updated_permissions=[RULE])
+
+
+def test_allow_once_sets_no_rule():
+    outcome, question = answered(Owner(allow()), "Bash", BASH, suggestions=[RULE])
+    assert question["always"] and outcome.updated_permissions is None
+
+
+@pytest.mark.parametrize("destination, saved", [
+    ("userSettings", "for all repos, on this computer"),
+    ("projectSettings", "for this repo, for everyone who uses it"),
+    ("localSettings", "for this repo, on this computer only"),
+    ("session", "for this chat only"),
+    (None, "for this chat only"),  # the SDK sends it as "session"
+])
+def test_where_a_rule_is_saved_is_said(destination, saved):
+    rule = PermissionUpdate(type="addRules", behavior="allow", destination=destination,
+                            rules=[PermissionRuleValue("WebFetch"), PermissionRuleValue("Read", "/x/**")])
+    _, question = answered(Owner(allow()), "WebFetch", {}, suggestions=[rule])
+    assert question["always"] == {"rules": ["WebFetch", "Read(/x/**)"], "saved": saved}
+
+
+@pytest.mark.parametrize("suggestions", [
+    [], [SET_MODE],
+    [PermissionUpdate(type="addRules", behavior="allow", destination="somewhereNew",
+                      rules=[PermissionRuleValue("Bash")])],
+    [PermissionUpdate(type="addRules", behavior="allow", destination="session", rules=[])],
+])
+def test_no_rule_offered_means_no_always(suggestions):
+    outcome, question = answered(Owner(allow(answer="always")), "Bash", BASH, suggestions=suggestions)
+    assert question["always"] is None
+    assert isinstance(outcome, PermissionResultDeny)
+
+
+def test_an_unchecked_call_says_nothing_checked_it():
+    # Claude Code drops a rule sent with such an answer, so none is offered.
+    _, question = answered(Owner(allow()), "Bash", BASH, auto_mode_unchecked=True, suggestions=[RULE],
+                           decision_reason="Auto mode is not available.")
+    assert question["why"] == "Auto mode is not available. Nothing has checked this call."
+    assert question["always"] is None
+    _, question = answered(Owner(allow()), "Bash", BASH, auto_mode_unchecked=True)
+    assert question["why"] == "Nothing has checked this call."
+
+
+@pytest.mark.parametrize("answer", [
+    None, {}, "allow", True, {"answer": True}, {"answer": "yes"}, {"answer": None}, {"answer": ["allow"]},
+    Exception("lost"), asyncio.CancelledError(),
+])
+def test_an_unknown_answer_or_an_error_while_asking_is_a_no(answer):
+    for tool, input in (("Bash", BASH), ("AskUserQuestion", TEA), ("ExitPlanMode", PLAN)):
+        outcome, _ = answered(Owner(answer), tool, input, suggestions=[RULE])
+        assert isinstance(outcome, PermissionResultDeny) and outcome.message
+
+
+def test_a_request_claude_takes_back_gets_no_answer():
+    async def run():
+        client, asked = FakeClient(), asyncio.Event()
+
+        async def ask(question):
+            asked.set()
+            await asyncio.Event().wait()
+
+        async with running(client, ask):
+            request = asyncio.create_task(client.ask("Bash", BASH))
+            await asked.wait()
+            request.cancel()
+            await asyncio.wait([request])
+            return request.cancelled()
+    assert asyncio.run(run())
+
+
+@pytest.mark.parametrize("over", ["closed", "died"])
+def test_a_yes_that_comes_after_the_end_is_a_no(over):
+    async def run():
+        client, asked, answer = FakeClient(), asyncio.Event(), asyncio.Event()
+
+        async def ask(question):
+            asked.set()
+            await answer.wait()
+            return allow()
+
+        agent = make(client, ask)
+        await agent.start()
+        request = asyncio.create_task(client.ask("Bash", BASH))
+        await asked.wait()
+        if over == "closed":
+            await agent.close()
+        else:
+            client.play(ProcessError("gone", exit_code=1))
+            await rest(agent)
+        answer.set()
+        late = await client.ask("Bash", BASH)
+        await agent.close()
+        return await request, late
+    for outcome in asyncio.run(run()):
+        assert isinstance(outcome, PermissionResultDeny)
+
+
+# Choices and plans
+
+
+def test_choices_go_back_as_answers():
+    outcome, question = answered(Owner(allow(answers={"Tea or coffee?": "Coffee"})), "AskUserQuestion", TEA,
+                                 suggestions=[RULE])
+    assert question["kind"] == "choice" and question["always"] is None
+    assert outcome == PermissionResultAllow(updated_input={**TEA, "answers": {"Tea or coffee?": "Coffee"}})
+
+
+@pytest.mark.parametrize("answers", [None, {}, {"Another?": "Coffee"}, "Coffee"])
+def test_a_choice_without_its_answers_is_a_no(answers):
+    outcome, _ = answered(Owner(allow(answers=answers)), "AskUserQuestion", TEA)
+    assert isinstance(outcome, PermissionResultDeny)
+
+
+def plan_after(modes, owner, info=None):
+    """The answer to a plan, the calls it made and the events, after switching through `modes`."""
+    async def run():
+        client = FakeClient(info)
+        async with running(client, owner) as agent:
+            for mode in modes:
+                await agent.set_mode(mode)
+            await next_events(agent, len(modes))
+            before = len(client.calls)
+            outcome = await client.ask("ExitPlanMode", PLAN)
+            calls = client.calls[before:]
+            client.play(result())
+            events = agent.events()
+            seen = [await anext(events)]
+            while not isinstance(seen[-1], TurnEnd):
+                seen.append(await anext(events))
+            return outcome, calls, seen[:-1]
+    return asyncio.run(run())
+
+
+def test_an_approved_plan_returns_to_the_mode_before_it():
+    planning = server_info(current_permission_mode="plan")
+    for modes, info, before in ((["plan"], None, "default"), (["acceptEdits", "plan"], None, "acceptEdits"),
+                                ([], planning, "default")):
+        owner = Owner(allow())
+        outcome, calls, events = plan_after(modes, owner, info)
+        assert owner.questions[0]["kind"] == "plan"
+        assert outcome == PermissionResultAllow(updated_input=PLAN)
+        assert calls == [("set_permission_mode", before)]
+        assert events == [ModeEvent(before)]
+
+
+def test_keep_planning_is_a_deny_with_the_owners_words():
+    outcome, calls, events = plan_after(["plan"], Owner({"answer": "deny", "reason": "Add tests", "answers": None}))
+    assert outcome == PermissionResultDeny(message="Add tests")
+    assert calls == [] and events == []
+
+
+def test_a_plan_whose_mode_cannot_be_set_is_a_no():
+    async def run():
+        client = FakeClient(server_info(current_permission_mode="plan"))
+        client.mode_answers = [Exception("refused")]
+        async with running(client, Owner(allow())):
+            return await client.ask("ExitPlanMode", PLAN)
+    assert isinstance(asyncio.run(run()), PermissionResultDeny)
+
+
+# Events
+
+
+def streamed(event):
+    return StreamEvent(uuid="u", session_id="s1", event=event)
+
+
+HALF_A_REPLY = [
+    streamed({"type": "message_start", "message": {"id": "m1"}}),
+    streamed({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
+    streamed({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "One, tw"}}),
+]
+CLOSED_REPLY = ItemEvent({"id": "m1:0", "t": "reply", "text": "One, tw", "done": True})
+
+
+def test_replies_are_read_while_stop_is_sent():
+    async def run():
+        client = FakeClient()
+        client.reader_must_go_on = True
+        async with running(client) as agent:
+            client.play(*HALF_A_REPLY)
+            await asyncio.wait_for(agent.stop(), 2)  # nobody takes the events meanwhile
+            client.play(result(subtype="error_during_execution", terminal_reason="aborted_streaming"))
+            return await next_events(agent, 4)
+    assert asyncio.run(run())[1:] == [PieceEvent("m1:0", "One, tw"), CLOSED_REPLY, TurnEnd("s1", True)]
+
+
+def test_only_the_turn_that_was_stopped_says_so():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            await agent.stop()
+            client.play(result(), result())  # an old Claude Code gives no terminal_reason
+            ends = await next_events(agent, 2)
+            await agent.stop()  # too late: that turn finishes by itself
+            client.play(result(terminal_reason="completed"))
+            return [event.stopped for event in ends + await next_events(agent, 1)]
+    assert asyncio.run(run()) == [True, False, False]
+
+
+def test_a_stop_that_fails_marks_no_turn():
+    async def run():
+        client = FakeClient()
+
+        async def interrupt():
+            raise Exception("timeout")
+        client.interrupt = interrupt
+        async with running(client) as agent:
+            with pytest.raises(Exception, match="timeout"):
+                await agent.stop()
+            client.play(result())
+            return await next_events(agent, 1)
+    assert asyncio.run(run()) == [TurnEnd("s1", False)]
+
+
+def test_the_session_id_follows_the_last_result():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            client.play(result("s1"), result("s2"))
+            return [event.session_id for event in await next_events(agent, 2)]
+    assert asyncio.run(run()) == ["s1", "s2"]
+
+
+def test_a_program_that_dies_ends_the_chat_with_the_reason():
+    refused = ResultError("Claude Code returned an error result: No conversation found",
+                          data={"errors": ["No conversation found"]}, exit_code=1)
+    for error, stderr, reason in (
+        (ProcessError("Command failed", exit_code=3), None, "Claude ended by itself (exit code 3)."),
+        (ProcessError("Command failed", exit_code=3), "bad settings\n",
+         "Claude ended by itself (exit code 3): bad settings"),
+        (refused, None, "Claude ended by itself: No conversation found"),
+        (ValueError("odd message"), None, "The connection to Claude broke: ValueError"),
+    ):
+        async def run():
+            client = FakeClient()
+            async with running(client) as agent:
+                if stderr:
+                    client.options.stderr(stderr)
+                    client.options.stderr("\n")
+                action = AssistantMessage([ToolUseBlock("t1", "Bash", BASH)], "claude", message_id="m2")
+                client.play(*HALF_A_REPLY, action, error)
+                events = await asyncio.wait_for(rest(agent), 2)
+                return events, list(client.calls)
+        events, calls = asyncio.run(run())
+        assert events[-3:] == [
+            CLOSED_REPLY,
+            ItemEvent({"id": "t1", "t": "action", "tool": "Bash", "input": BASH, "result": None,
+                       "failed": True, "done": True}),
+            Ended(reason),
+        ]
+        # Whatever broke, Claude does not go on unseen.
+        assert calls == [("connect",), ("disconnect",)]
+
+
+def test_a_program_that_just_ends_says_so():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            client.end()
+            return await asyncio.wait_for(rest(agent), 2)
+    assert asyncio.run(run()) == [Ended("Claude ended by itself.")]
+
+
+def test_closing_ends_the_events_without_a_reason():
+    async def run():
+        client = FakeClient()
+        agent = make(client)
+        await agent.start()
+        client.play(*HALF_A_REPLY)
+        await next_events(agent, 2)
+        await asyncio.gather(agent.close(), agent.close())
+        return await asyncio.wait_for(rest(agent), 2), client.calls
+    events, calls = asyncio.run(run())
+    assert events == [CLOSED_REPLY, Ended(None)]
+    assert calls == [("connect",), ("disconnect",)]
+
+
+def test_a_chat_closed_while_it_starts_does_not_run_on():
+    async def run():
+        client = FakeClient()
+        agent = make(client)
+
+        async def connect():
+            await agent.close()
+        client.connect = connect
+        with pytest.raises(EyeballError):
+            await agent.start()
+        return client.calls, await asyncio.wait_for(rest(agent), 2)
+    calls, events = asyncio.run(run())
+    assert calls[-1] == ("disconnect",) and events == [Ended(None)]
+
+
+def test_messages_models_and_background_work_are_passed_on():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            await agent.send("/compact")
+            await agent.set_model("opus")
+            await agent.stop_task("b1")
+            client.play(AssistantMessage([TextBlock("Theme set")], "claude", message_id="m1"))
+            return client.calls[1:], await next_events(agent, 1)
+    calls, events = asyncio.run(run())
+    assert calls == [("query", "/compact"), ("set_model", "opus"), ("stop_task", "b1")]
+    assert events == [ItemEvent({"id": "m1:0", "t": "reply", "text": "Theme set", "done": True})]
+
+
+def test_the_sdk_logs_no_chat_text():
+    assert not logging.getLogger("claude_agent_sdk._internal.query").isEnabledFor(logging.ERROR)
+
+
+# Beside the terminal
+
+
+def test_results_go_into_a_busy_turn():
+    waiting = ["[eyeball] Command 1 finished."]
+
+    async def run():
+        client = FakeClient()
+        async with running(client, extra_context=lambda: waiting.pop() if waiting else None):
+            # A helper would keep it to itself, so it waits for Claude.
+            return [await client.after_tool(agent_id="helper"), await client.after_tool(), await client.after_tool()]
+    assert asyncio.run(run()) == [
+        {},
+        {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "[eyeball] Command 1 finished."}},
+        {},
+    ]
+
+
+def test_a_chat_does_not_look_like_a_terminal():
+    terminal = {"EYEBALL_TERMINAL_SESSION": "s", "EYEBALL_REPLY_TOKEN": "t",
+                "EYEBALL_REPLY_URL": "http://127.0.0.1:1/s/replies"}
+    env = chat_env("c_1", "secret", "http://127.0.0.1:1/api/chats/c_1")
+    assert chat_hook.in_terminal({**os.environ, **terminal}) is True
+    assert chat_hook.in_terminal({**os.environ, **terminal, **env}) is False
+    assert env == {
+        "EYEBALL_CHAT_ID": "c_1", "EYEBALL_CHAT_TOKEN": "secret",
+        "EYEBALL_CHAT_URL": "http://127.0.0.1:1/api/chats/c_1",
+        "EYEBALL_TERMINAL_SESSION": "", "EYEBALL_REPLY_TOKEN": "", "EYEBALL_REPLY_URL": "",
+    }
