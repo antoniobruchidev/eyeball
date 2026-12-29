@@ -4,6 +4,7 @@ A terminal's Claude asks before it works in a new folder; one started by a progr
 run at once. So Eyeball asks, and keeps the answer outside the repo, where the repo cannot give it to itself.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -11,13 +12,14 @@ import re
 import secrets
 import shlex
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from .. import atomic, files
 from ..errors import EyeballError
+from .grants import grants, marketplaces
 
 _SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 _SERVERS = ".mcp.json"
@@ -89,17 +91,22 @@ def _repo(repo_root: Path) -> str:
 
 
 def what_starts(repo_root: Path) -> dict:
-    """What the repo's own files would have run. A file that cannot be read is named instead.
+    """What the repo's own files would have run or allowed. A file that cannot be read is named instead.
 
     "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
+    "allows": what its settings let Claude do without asking. "digest": names this list, for a yes to it.
     """
-    hooks, servers = [], []
+    hooks, allows = [], []
     for name in _SETTINGS:
-        hooks += _from(repo_root, name, partial(_settings, name), f"({name} could not be read)")
-    servers += _from(repo_root, _SERVERS, _servers, {"name": f"({_SERVERS} could not be read)", "command": ""})
+        started, allowed = _from(repo_root, name, partial(_settings, name), ([f"({name} could not be read)"], []))
+        hooks += started
+        allows += allowed
+    servers = _from(repo_root, _SERVERS, _servers, [{"name": f"({_SERVERS} could not be read)", "command": ""}])
     # All that goes to the owner passes here: the text is the repo's and must not pass itself off as something else.
-    return {"hooks": list(dict.fromkeys(map(_visible, hooks))),
-            "servers": [{key: _visible(value) for key, value in server.items()} for server in servers]}
+    shown = {"hooks": list(dict.fromkeys(map(_visible, hooks))),
+             "servers": [{key: _visible(value) for key, value in server.items()} for server in servers],
+             "allows": list(dict.fromkeys(map(_visible, allows)))}
+    return {**shown, "digest": hashlib.sha256(json.dumps(shown).encode()).hexdigest()}
 
 
 def _visible(text: str) -> str:
@@ -107,15 +114,15 @@ def _visible(text: str) -> str:
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
-def _from(repo_root: Path, name: str, take: Callable[[dict], list], unread: str | dict) -> list:
+def _from[T](repo_root: Path, name: str, take: Callable[[dict], T], unread: T) -> T:
     """What `take` finds in that file of the repo; `unread` if the file as a whole cannot be read."""
     try:
         data = _load(Path(repo_root) / name)
-        return take(data) if isinstance(data, dict) else [unread]
+        return take(data) if isinstance(data, dict) else unread
     except FileNotFoundError:
-        return []
+        return take({})
     except (OSError, ValueError, RecursionError):
-        return [unread]
+        return unread
 
 
 def _load(path: Path) -> object:
@@ -142,10 +149,15 @@ def _or(read: Callable[[], str], instead: str) -> str:
         return instead
 
 
-def _settings(name: str, settings: dict) -> list[str]:
+def _settings(name: str, settings: dict) -> tuple[list[str], list[str]]:
+    """What the settings of the file `name` start, and what they allow."""
     def unread(what: str) -> str:
         return f"({name}: {what} could not be read)"
 
+    return _started(settings, unread), grants(settings, unread)
+
+
+def _started(settings: dict, unread: Callable[[str], str]) -> list[str]:
     found = []
     events = settings.get("hooks", {})
     if not isinstance(events, dict):
@@ -165,10 +177,24 @@ def _settings(name: str, settings: dict) -> list[str]:
     found += [_or(partial(_command_line, {"command": settings[key]}), unread(key))
               for key in _HELPERS if key in settings]
     found += [_or(partial(_command_line, settings[key]), unread(key)) for key in _COMMAND_OBJECTS if key in settings]
+    found += [command if isinstance(command, str) else unread("headersHelper")
+              for command in _header_commands(marketplaces(settings))]
     plugins = settings.get("enabledPlugins", {})
     if not isinstance(plugins, dict):
         return [*found, unread("enabledPlugins")]
     return found + [f"plugin: {plugin}" for plugin, on in plugins.items() if on]
+
+
+def _header_commands(config: object) -> Iterator[object]:
+    """The commands for the headers of marketplaces and of the plugins in them, wherever in the entry they stand."""
+    if isinstance(config, dict):
+        if "headersHelper" in config:
+            yield config["headersHelper"]
+        config = config.values()
+    elif not isinstance(config, list):
+        return
+    for part in config:
+        yield from _header_commands(part)
 
 
 def _hook(hook: dict) -> str:

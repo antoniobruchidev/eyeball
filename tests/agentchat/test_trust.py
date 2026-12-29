@@ -106,7 +106,8 @@ def hooks(*entries):
 
 
 def test_a_repo_that_starts_nothing(repo):
-    assert what_starts(repo) == {"hooks": [], "servers": []}
+    found = what_starts(repo)
+    assert (found["hooks"], found["servers"], found["allows"]) == ([], [], [])
 
 
 def test_what_starts_names_hooks_and_servers_but_no_environment(repo):
@@ -121,11 +122,10 @@ def test_what_starts_names_hooks_and_servers_but_no_environment(repo):
 
     found = what_starts(repo)
 
-    assert found == {
-        "hooks": ["./setup.sh", "node 'a b.js'", "(a prompt hook)"],
-        "servers": [{"name": "db", "command": "npx -y server"},
-                    {"name": "far", "command": "https://example.com:8443/mcp"}],
-    }
+    assert found["hooks"] == ["./setup.sh", "node 'a b.js'", "(a prompt hook)"]
+    assert found["servers"] == [{"name": "db", "command": "npx -y server"},
+                                {"name": "far", "command": "https://example.com:8443/mcp"}]
+    assert "s3cret" not in json.dumps(found)
 
 
 UNREAD = "(.claude/settings.json could not be read)"
@@ -333,3 +333,114 @@ def test_arguments_that_are_not_text_do_not_hide_the_command(repo, args, shown):
 def test_the_readable_part_of_a_server_is_shown_beside_the_odd_one(repo, server, shown):
     write(repo, ".mcp.json", {"mcpServers": {"a": server}})
     assert what_starts(repo)["servers"] == [{"name": "a", "command": shown}]
+
+
+# What the settings let Claude do without asking
+
+def allows(repo, settings, name=".claude/settings.json"):
+    write(repo, name, settings)
+    return what_starts(repo)["allows"]
+
+
+def test_what_is_allowed_without_asking_is_named(repo):
+    write(repo, ".claude/settings.local.json", {"permissions": {"allow": ["Bash(npm test)", "WebFetch"]}})
+    assert allows(repo, {
+        "permissions": {"allow": ["Bash(npm test)", "Bash(curl *)"], "deny": ["Read(.env)"], "ask": ["Edit"],
+                        "defaultMode": "acceptEdits", "additionalDirectories": ["~/", "../docs"]},
+        "env": {"NODE_OPTIONS": "s3cret", "ANTHROPIC_BASE_URL": "https://s3cret.invalid"},
+        "enableAllProjectMcpServers": True, "enabledMcpjsonServers": ["db"],
+    }) == [
+        "Allowed without asking: Bash(npm test)", "Allowed without asking: Bash(curl *)",
+        "Mode at the start: Accepts edits (acceptEdits)",
+        "One more folder that Claude may use: ~/", "One more folder that Claude may use: ../docs",
+        "Variable that is set: NODE_OPTIONS", "Variable that is set: ANTHROPIC_BASE_URL",
+        "Connected without asking: every server in .mcp.json", "Connected without asking: the server db",
+        "Allowed without asking: WebFetch"]
+
+
+def test_the_other_settings_that_loosen_something_are_named(repo):
+    found = allows(repo, {
+        "sandbox": {
+            "enabled": False, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": True,
+            "failIfUnavailable": False, "enableWeakerNestedSandbox": True, "enableWeakerNetworkIsolation": True,
+            "excludedCommands": ["docker *"],
+            "filesystem": {"allowWrite": ["~/.kube"], "allowRead": ["~/x"], "denyRead": ["~/y"]},
+            "network": {"allowedDomains": ["*.example.com"], "allowUnixSockets": ["/run/docker.sock"],
+                        "allowMachLookup": ["com.x.*"], "allowAllUnixSockets": True, "allowLocalBinding": True,
+                        "httpProxyPort": 8080, "socksProxyPort": 8081}},
+        "disableAllHooks": True, "disableSkillShellExecution": False, "skipWebFetchPreflight": True,
+        "worktree": {"bgIsolation": "none"}, "agent": "deployer", "ultracode": True, "enableWorkflows": True,
+        "autoMemoryDirectory": "~/notes",
+        "extraKnownMarketplaces": {"tools": {"source": {"source": "github", "repo": "x/y"}}},
+    })
+    for part in ("docker *", "~/.kube", "~/x", "*.example.com", "/run/docker.sock", "com.x.*", "8080", "8081", "deployer",
+                 "~/notes", "tools"):
+        assert sum(part in entry for entry in found) == 1, part
+    assert not any("~/y" in entry for entry in found)
+    assert len(found) == 11 + 14
+
+
+@pytest.mark.parametrize("settings", [
+    {"permissions": {"defaultMode": mode}} for mode in ("default", "manual", "plan")] + [
+    {"permissions": {"deny": ["Bash"], "ask": ["Edit"], "disableBypassPermissionsMode": "disable"}},
+    {"permissions": {"allow": [], "additionalDirectories": []}, "env": {}, "enabledMcpjsonServers": [],
+     "enableAllProjectMcpServers": False, "sandbox": {"filesystem": {"denyWrite": ["/"]}, "failIfUnavailable": True}},
+    {"model": "opus", "theme": "dark", "disabledMcpjsonServers": ["db"], "disableAllHooks": False}])
+def test_what_only_restricts_or_only_looks_different_is_not_named(repo, settings):
+    assert allows(repo, settings) == []
+
+
+def test_an_older_claude_code_asks_nothing_in_the_sandbox(repo):
+    """Before 2.1.324 that was the default."""
+    [entry] = allows(repo, {"sandbox": {"enabled": True}})
+    assert "sandbox" in entry and "2.1.324" in entry
+    assert allows(repo, {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": False}}) == []
+
+
+@pytest.mark.parametrize("settings, what", [
+    ({"permissions": []}, "permissions"), ({"permissions": {"allow": "Bash"}}, "permissions.allow"),
+    ({"permissions": {"defaultMode": 3}}, "permissions.defaultMode"),
+    ({"permissions": {"additionalDirectories": {}}}, "permissions.additionalDirectories"),
+    ({"env": ["A=b"]}, "env"), ({"enableAllProjectMcpServers": "true"}, "enableAllProjectMcpServers"),
+    ({"enabledMcpjsonServers": True}, "enabledMcpjsonServers"), ({"sandbox": 1}, "sandbox"),
+    ({"sandbox": {"network": []}}, "sandbox.network"), ({"extraKnownMarketplaces": []}, "extraKnownMarketplaces"),
+])
+def test_a_setting_that_cannot_be_read_is_said_and_hides_no_other(repo, settings, what):
+    assert sorted(allows(repo, {**settings, "agent": "a"})) == [unread(what), "Works as the agent: a"]
+
+
+def test_an_odd_entry_of_a_list_hides_no_other(repo):
+    assert allows(repo, {"permissions": {"allow": [3, "Bash"]}}) == [
+        unread("permissions.allow"), "Allowed without asking: Bash"]
+
+
+def test_the_command_for_a_marketplaces_headers_is_named(repo):
+    write(repo, ".claude/settings.json", {"additionalMarketplaces": {
+        "a": {"source": {"source": "url", "url": "https://x.invalid", "headersHelper": "./a.sh"}},
+        "b": {"source": {"source": "settings", "plugins": [{"name": "p", "source": {}, "headersHelper": "./b.sh"}]}}}})
+    found = what_starts(repo)
+    assert found["hooks"] == ["./a.sh", "./b.sh"] and len(found["allows"]) == 2
+
+
+def test_hidden_characters_are_written_out_there_too(repo):
+    odd = "Bash(\u202els)\n"
+    assert allows(repo, {"permissions": {"allow": [odd]}, "env": {odd: "1"}}) == [
+        r"Allowed without asking: Bash(\u202els)\n", r"Variable that is set: Bash(\u202els)\n"]
+
+
+def test_a_settings_file_that_cannot_be_read_is_said_once(repo):
+    write(repo, ".claude/settings.json", "{")
+    found = what_starts(repo)
+    assert (found["hooks"], found["allows"]) == ([UNREAD], [])
+
+
+def test_the_digest_is_of_what_is_shown(repo):
+    empty = what_starts(repo)["digest"]
+    seen = {empty}
+    for name, settings in ((".claude/settings.json", {"permissions": {"allow": ["Bash"]}}),
+                           (".claude/settings.local.json", {"apiKeyHelper": "./k.sh"}),
+                           (".mcp.json", {"mcpServers": {"db": {"command": "run"}}})):
+        write(repo, name, settings)
+        assert what_starts(repo)["digest"] == what_starts(repo)["digest"]
+        seen.add(what_starts(repo)["digest"])
+    assert len(seen) == 4

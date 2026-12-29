@@ -75,7 +75,7 @@ class _Body(BaseModel):
 class OpenBody(_Body):
     agent: str
     session_id: str | None = None
-    trust: bool = False
+    trust: str | None = None  # the digest of the list that the owner said yes to
     anyway: bool = False
 
 
@@ -136,7 +136,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
     repo_root = Path(eyeball_dir).resolve().parent
     # Held while a session is opened in a chat or moved to a terminal: only one program may write to it.
     session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-    trusted_start: asyncio.Task[Chat] | None = None  # the new chat that a yes to the trust question is starting
+    trusted_start: asyncio.Task[Chat | _Answer] | None = None  # the new chat that a yes to the trust question is starting
 
     def owner(request: Request) -> None:
         # The second lock: the middleware refuses a tester already.
@@ -220,21 +220,30 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
                     yield
                     return
 
-    async def ask_for_trust() -> _Answer:
-        return _needs("trust", "Do you trust the files in this repo? Claude may run what they name.",
-                      starts=await asyncio.to_thread(what_starts, repo_root))
+    async def without_trust(yes: str | None) -> _Answer | None:
+        """The question, unless `yes` is to the list as it is now."""
+        starts = await asyncio.to_thread(what_starts, repo_root)
+        if yes == starts["digest"]:
+            return None
+        return _needs("trust", "Do you trust the files in this repo? They may start commands and allow things without asking.", starts=starts)
 
     async def open_new(body: OpenBody, unlock: str | None):
         nonlocal trusted_start
-        if not body.trust:
-            if not await asyncio.to_thread(trust.has, repo_root):
-                return await ask_for_trust()
-            return (await start(unlock, repo_root)).state()
         # One yes sent twice, as by a double click, starts one chat.
-        if trusted_start is not None and not trusted_start.done():
-            return _Answer((await asyncio.shield(trusted_start)).state())
-        trusted_start = asyncio.create_task(trust_and_start(unlock, repo_root))
-        return (await asyncio.shield(trusted_start)).state()
+        if body.trust and trusted_start is not None and not trusted_start.done():
+            started = await asyncio.shield(trusted_start)
+            return started if isinstance(started, _Answer) else _Answer(started.state())
+        if await asyncio.to_thread(trust.has, repo_root):
+            return (await start(unlock, repo_root)).state()
+        if not body.trust:
+            return await without_trust(None)
+        if trusted_start is None or trusted_start.done():
+            trusted_start = asyncio.create_task(start_if_trusted(body.trust, unlock))
+        started = await asyncio.shield(trusted_start)
+        return started if isinstance(started, _Answer) else started.state()
+
+    async def start_if_trusted(yes: str, unlock: str | None) -> Chat | _Answer:
+        return await without_trust(yes) or await trust_and_start(unlock, repo_root)
 
     async def resume(session_id: str, body: OpenBody, unlock: str | None):
         if chat := chats.by_session(session_id):
@@ -253,8 +262,8 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
             found = {"where": "unknown"}
         if refusal := elsewhere(found, anyway=True):  # a terminal comes before the question of trust
             return refusal
-        if not trusted and not body.trust:
-            return await ask_for_trust()
+        if not trusted and (question := await without_trust(body.trust)):
+            return question
         if refusal := elsewhere(found, body.anyway):
             return refusal
         begin = start if trusted else trust_and_start

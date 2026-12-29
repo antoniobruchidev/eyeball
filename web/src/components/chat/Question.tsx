@@ -39,7 +39,8 @@ export function StartQuestion({ ask, onYes, onCancel }: {
 }) {
   if (ask.kind === 'trust') {
     return (
-      <Question key="trust" label="Trust this repo?" yes="Trust this repo" onCancel={onCancel} onYes={onYes}>
+      <Question key={ask.starts.digest} label="Trust this repo?" yes="Trust this repo" onCancel={onCancel} onYes={onYes}>
+        {ask.how.trust && <p>The list has changed since you said yes. Look at it again.</p>}
         <p>Claude will start in this repo and can run what the repo sets up. Trust it only if you know where it comes from.</p>
         <WhatStarts starts={ask.starts} />
       </Question>
@@ -52,21 +53,34 @@ export function StartQuestion({ ask, onYes, onCancel }: {
   )
 }
 
-/** All that the repo would run, whole. */
-function WhatStarts({ starts: { hooks, servers } }: { starts: Starts }) {
-  const count = hooks.length + servers.length
-  if (count === 0) return <p>This repo starts nothing by itself.</p>
+/** All that the repo would run or allow, whole. */
+function WhatStarts({ starts: { hooks, servers, allows } }: { starts: Starts }) {
+  const started = [...hooks, ...servers.map(server => `${server.name}: ${server.command}`)]
+  if (started.length + allows.length === 0) {
+    return <p>Its settings start nothing by themselves, and allow nothing without asking.</p>
+  }
   return (
     <>
-      <p>{count === 1 ? '1 thing would start:' : `${count} things would start:`}</p>
+      <Entries
+        about={started.length === 1 ? '1 thing would start:' : `${started.length} things would start:`}
+        label="What would start" entries={started}
+      />
+      <Entries
+        about={allows.length === 1 ? 'Its settings change 1 thing:' : `Its settings change ${allows.length} things:`}
+        label="What its settings change" entries={allows}
+      />
+    </>
+  )
+}
+
+function Entries({ about, label, entries }: { about: string; label: string; entries: string[] }) {
+  if (entries.length === 0) return null
+  return (
+    <>
+      <p>{about}</p>
       {/* A stop for Tab, so that the keys can scroll it. */}
-      <div role="group" aria-label="What would start" className="chat-menu-starts" tabIndex={0}>
-        <ul>
-          {hooks.map((hook, i) => <li key={`hook ${i}`}><Visible text={hook} /></li>)}
-          {servers.map((server, i) => (
-            <li key={`server ${i}`}><Visible text={`${server.name}: ${server.command}`} /></li>
-          ))}
-        </ul>
+      <div role="group" aria-label={label} className="chat-menu-starts" tabIndex={0}>
+        <ul>{entries.map((entry, i) => <li key={i}><Visible text={entry} /></li>)}</ul>
       </div>
     </>
   )

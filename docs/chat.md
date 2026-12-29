@@ -76,10 +76,25 @@ and asks first if something would be lost. The session stays in the list.
 ### Do you trust this repo
 
 A repo can bring its own hooks and MCP servers, which are commands that Claude
-Code runs by itself. So before the first chat in a repo Eyeball asks whether you
-trust it, and lists what would start. Nothing starts before your yes.
+Code runs by itself. Its settings can also let Claude do things without asking
+you. So before the first chat in a repo Eyeball asks whether you trust it, and
+nothing starts before your yes. The question lists:
+
+- **What would start:** hooks, helper commands, plugins and MCP servers.
+- **What its settings change:** commands and tools that are allowed without asking,
+  the mode Claude starts in, more folders it may use, the names of variables that are
+  set, MCP servers that are approved beforehand, and what loosens Claude Code's
+  sandbox or switches off your hooks. A variable's value is not shown, since it may
+  be a secret.
+
+Claude Code may leave out some of what is listed, depending on its version and on
+whether you have trusted the repo in a terminal. A setting that Eyeball can't read is
+named as such. Skills and agents that the repo brings are not listed: they can allow
+or run things too, once they are used.
 
 - Say yes only if you know where the repo comes from.
+- If the list changes between the question and your yes, Eyeball asks again with the
+  new one.
 - One yes counts for the repo and all its worktrees, also for ones you add later.
   The list shows the settings of the folder this dashboard belongs to. A worktree
   on another branch can have other ones, and those are not shown.

@@ -26,8 +26,8 @@ describe('chatApi', () => {
     expect(await said(listChats())).toEqual(['GET', '/api/chats', undefined])
     expect(await said(listChatSessions())).toEqual(['GET', '/api/chats/sessions?agent=claude', undefined])
     expect(await said(openChat())).toEqual(['POST', '/api/chats', { agent: 'claude' }])
-    expect(await said(openChat({ session_id: 'u', trust: true, anyway: true }))).toEqual(
-      ['POST', '/api/chats', { agent: 'claude', session_id: 'u', trust: true, anyway: true }])
+    expect(await said(openChat({ session_id: 'u', trust: 'd1', anyway: true }))).toEqual(
+      ['POST', '/api/chats', { agent: 'claude', session_id: 'u', trust: 'd1', anyway: true }])
     expect(await said(closeChat('c_1'))).toEqual(['DELETE', '/api/chats/c_1', undefined])
     expect(await said(chatTicket('c_1'))).toEqual(['POST', '/api/chats/c_1/ticket', undefined])
     expect(await said(earlier('c_1', 'msg_1:0'))).toEqual(['GET', '/api/chats/c_1/earlier?before=msg_1%3A0', undefined])

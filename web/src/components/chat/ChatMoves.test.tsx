@@ -234,14 +234,14 @@ describe('what a note offers', () => {
   })
 
   it('asks what the menu asks: trust, and anyway', async () => {
-    openChat.mockRejectedValueOnce(needs('trust', { starts: { hooks: ['echo hook'], servers: [] } }))
+    openChat.mockRejectedValueOnce(needs('trust', { starts: { hooks: ['echo hook'], servers: [], allows: [], digest: 'd1' } }))
       .mockRejectedValueOnce(needs('anyway'))
     await show(ended, { items })
     await click('Resume')
     expect(question()!.textContent).toContain('echo hook')
     await yes('Trust this repo')
     await yes('Continue here')
-    expect(openChat).toHaveBeenLastCalledWith({ session_id: 's_1', trust: true, anyway: true })
+    expect(openChat).toHaveBeenLastCalledWith({ session_id: 's_1', trust: 'd1', anyway: true })
     expect(onResumed).toHaveBeenCalledTimes(1)
   })
 

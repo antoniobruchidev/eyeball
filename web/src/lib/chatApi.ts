@@ -154,8 +154,8 @@ export async function listChatSessions(): Promise<SessionRow[]> {
 }
 
 /** A new chat, or the one of a session. `trust` and `anyway` are the owner's
- * yes to what a NeedsError asked. */
-export function openChat(how: { session_id?: string; trust?: true; anyway?: true } = {}): Promise<ChatState> {
+ * yes to what a NeedsError asked, the first with the digest of the list. */
+export function openChat(how: { session_id?: string; trust?: string; anyway?: true } = {}): Promise<ChatState> {
   return call('POST', '', { agent: 'claude', ...how })
 }
 

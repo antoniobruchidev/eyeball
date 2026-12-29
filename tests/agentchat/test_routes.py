@@ -40,7 +40,7 @@ SECRET = "the owner's own words"
 ROUTES = [
     ("GET", "/api/chats", None, False),
     ("GET", "/api/chats/sessions?agent=claude", None, True),
-    ("POST", "/api/chats", {"agent": "claude", "trust": True}, True),
+    ("POST", "/api/chats", {"agent": "claude", "trust": "x"}, True),
     ("DELETE", "/api/chats/{id}", None, True),
     ("POST", "/api/chats/{id}/ticket", None, True),
     ("GET", "/api/chats/{id}/earlier?before=m1:0", None, True),
@@ -183,6 +183,11 @@ def new_chat(client, **body):
     return answer.json()["id"]
 
 
+def digest(client):
+    """What a yes to the trust question names: the list that was shown."""
+    return client.post("/api/chats", json={"agent": "claude"}).json()["starts"]["digest"]
+
+
 def on_loop(client, function, *args):
     """Runs an async function where the server runs."""
     return client.portal.call(function, *args)
@@ -318,18 +323,37 @@ def test_the_first_chat_asks_for_trust_and_starts_nothing(here, repo, agents):
     asked = here.post("/api/chats", json={"agent": "claude"})
     assert asked.status_code == 409 and agents.made == []
     assert asked.json()["needs"] == "trust"
-    assert asked.json()["starts"] == {"hooks": [], "servers": [{"name": "db", "command": "run-db"}]}
+    starts = asked.json()["starts"]
+    assert (starts["hooks"], starts["servers"]) == ([], [{"name": "db", "command": "run-db"}])
 
-    given = here.post("/api/chats", json={"agent": "claude", "trust": True})
+    given = here.post("/api/chats", json={"agent": "claude", "trust": starts["digest"]})
     assert given.status_code == 201 and given.json()["status"] == "idle"
     assert here.post("/api/chats", json={"agent": "claude"}).status_code == 201
     assert len(agents.made) == 2 and agents.made[0].chat.cwd == repo
 
 
+def test_a_yes_to_another_list_is_asked_again(here, repo, home, agents):
+    (repo / ".claude").mkdir()
+    settings = repo / ".claude" / "settings.json"
+    write_session(home, repo)
+    for more in ({}, {"session_id": SESSION}):
+        settings.write_text("{}")
+        seen = here.post("/api/chats", json={"agent": "claude", **more}).json()["starts"]
+        settings.write_text('{"permissions": {"allow": ["Bash"]}}')
+        again = here.post("/api/chats", json={"agent": "claude", "trust": seen["digest"], **more})
+        assert (again.status_code, again.json()["needs"]) == (409, "trust")
+        assert again.json()["starts"]["allows"] == ["Allowed without asking: Bash"]
+    assert agents.made == []
+    assert here.post("/api/chats", json={"agent": "claude"}).json()["needs"] == "trust"  # nothing was kept
+    new_chat(here, session_id=SESSION, trust=again.json()["starts"]["digest"])
+    settings.write_text("{}")
+    new_chat(here)  # a yes stays one
+
+
 @pytest.mark.parametrize("body", [
-    {"agent": "claude", "trust": "true"}, {"agent": "claude", "trust": 1}, {"agent": "claude", "cwd": "/"},
-    {"agent": "codex", "trust": True}, {"trust": True}, [], "x",
-    {"agent": "claude", "trust": True, "session_id": "../../x"},
+    {"agent": "claude", "trust": True}, {"agent": "claude", "trust": 1}, {"agent": "claude", "cwd": "/"},
+    {"agent": "codex", "trust": "x"}, {"trust": "x"}, [], "x",
+    {"agent": "claude", "trust": "x", "session_id": "../../x"},
 ])
 def test_a_body_that_is_not_understood_starts_nothing_and_trusts_nothing(here, agents, body):
     answer = here.post("/api/chats", json=body)
@@ -346,9 +370,10 @@ def test_one_yes_sent_twice_starts_one_chat(here, agents):
 
     agents._prepare = hold
     answers = []
+    yes = digest(here)
 
     def click():
-        answers.append(here.post("/api/chats", json={"agent": "claude", "trust": True}))
+        answers.append(here.post("/api/chats", json={"agent": "claude", "trust": yes}))
 
     clicks = [threading.Thread(target=click) for _ in range(2)]
     clicks[0].start()
@@ -442,7 +467,8 @@ def test_a_session_open_in_a_terminal_sends_you_there(app, here, repo, home, age
     write_session(home, repo)
     tab = here.post("/api/terminal/sessions").json()["id"]
     running(home, app.state.terminals.get(tab).pid)
-    for more in ({}, {"trust": True}, {"trust": True, "anyway": True}):
+    yes = digest(here)
+    for more in ({}, {"trust": yes}, {"trust": yes, "anyway": True}):
         answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION, **more})
         assert (answer.status_code, answer.json()["needs"], answer.json()["terminal_id"]) == (409, "terminal", tab)
     assert agents.made == []

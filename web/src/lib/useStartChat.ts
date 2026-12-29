@@ -9,6 +9,10 @@ type How = NonNullable<Parameters<typeof openChat>[0]>
 export interface Starts {
   hooks: string[]
   servers: { name: string; command: string }[]
+  /** What the repo's settings allow without asking, or change. */
+  allows: string[]
+  /** Names this list: a yes is to what it holds. */
+  digest: string
 }
 
 /** What the owner has to do before a start goes on. */
@@ -82,7 +86,8 @@ export function useStartChat({ terminalLock, onChat, onTerminal, onStopped, onGo
 
   /** The owner's yes to what is asked, added to those before. */
   const sayYes = () => {
-    if (ask?.kind === 'trust' || ask?.kind === 'anyway') void start({ ...ask.how, [ask.kind]: true })
+    if (ask?.kind === 'trust') void start({ ...ask.how, trust: ask.starts.digest })
+    else if (ask?.kind === 'anyway') void start({ ...ask.how, anyway: true })
   }
 
   return { ask, setAsk, starting, setStarting, busy, problem, setProblem, fail, start, sayYes }

