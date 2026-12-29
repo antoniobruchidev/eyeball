@@ -59,7 +59,7 @@ describe('actions', () => {
       action('3', 'Bash', { command: 'c' }, { failed: true, result: null }),
       action('4', 'Bash', { command: 'd' }, { result: '' }),
     ]} />)
-    expect(screen.getByRole('button', { name: 'Ran 4 commands, 2 failed, 1 still running' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Ran 3 commands, 2 failed, 1 action not done yet' })).toBeTruthy()
     unfold()
     expect(screen.getAllByText('Failed')).toHaveLength(2)
     expect(screen.getByText('Still running.')).toBeTruthy()

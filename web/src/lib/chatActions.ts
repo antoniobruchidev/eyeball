@@ -24,10 +24,11 @@ const KINDS = new Map<string, Kind>([
   ['Grep', SEARCHED], ['Glob', SEARCHED],
 ])
 
-/** "Read 3 files, ran 1 command, 1 failed". */
+/** "Read 3 files, ran 1 command, 1 failed". An action that is not done may still wait for the owner to allow it: it is
+ * not said to have been carried out. */
 export function summary(actions: ActionItem[]): string {
   const counts = new Map<Kind | string, Set<unknown>>()
-  for (const action of actions) {
+  for (const action of actions.filter(each => each.done)) {
     const kind = KINDS.get(action.tool) ?? action.tool
     const file = action.input.file_path ?? action.input.notebook_path
     const one = typeof kind === 'object' && kind.files && file !== undefined ? file : action
@@ -37,9 +38,9 @@ export function summary(actions: ActionItem[]): string {
     ? kind.said(size)
     : `used ${kind}${size === 1 ? '' : ` ${size} times`}`)
   const failed = actions.filter(action => action.failed).length
-  const running = actions.filter(action => !action.done).length
+  const open = actions.filter(action => !action.done).length
   if (failed) parts.push(`${failed} failed`)
-  if (running) parts.push(`${running} still running`)
+  if (open) parts.push(`${plural(open, 'action')} not done yet`)
   const text = parts.join(', ')
   return text.charAt(0).toUpperCase() + text.slice(1)
 }

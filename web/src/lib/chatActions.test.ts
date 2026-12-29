@@ -26,9 +26,14 @@ describe('summary', () => {
       .toBe('Used mcp__x__y 2 times, used constructor')
   })
 
-  it('says in words what failed and what still runs', () => {
-    expect(summary([action('Bash', {}, { failed: true }), action('Bash', {}, { done: false, result: null })]))
-      .toBe('Ran 2 commands, 1 failed, 1 still running')
+  it('says in words what failed', () => {
+    expect(summary([action('Bash', {}, { failed: true }), action('Bash')])).toBe('Ran 2 commands, 1 failed')
+  })
+
+  it('does not say that a command ran which may still wait for the owner to allow it', () => {
+    const open = action('Bash', {}, { done: false, result: null })
+    expect(summary([open])).toBe('1 action not done yet')
+    expect(summary([action('Read', { file_path: 'a' }), open, open])).toBe('Read 1 file, 2 actions not done yet')
   })
 })
 
