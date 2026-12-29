@@ -504,7 +504,10 @@ def test_the_mode_and_model_of_a_session_outlive_the_server(repo, home, lock, tr
             on_loop(client, made.made[-1].tell, ModeEvent("acceptEdits"))
             assert client.put(f"/api/chats/{chat}/settings", json={"model": "opus"}).status_code == 200
     assert [agent.wanted for agent in made.made] == [(None, None), ("acceptEdits", "opus")]
-    assert "hello" not in (repo / ".eyeball" / "chat_settings.json").read_text()  # no text, no title
+    # Not in the repo: a chat's own Claude may write there, and would choose how much it is asked.
+    assert not list(repo.rglob("*chat_settings*"))
+    [kept] = (termlock.config_dir() / "chat_settings").glob("*.json")
+    assert "hello" not in kept.read_text()  # no text, no title
 
 
 def test_a_session_of_another_repo_is_not_found(here, tmp_path, home, agents, trusted):

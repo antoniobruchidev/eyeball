@@ -84,10 +84,8 @@ class Trust:
 
 
 def _repo(repo_root: Path) -> str:
-    """The path trust is kept under. For a linked worktree it is the main checkout's: git lists that one first."""
-    root = Path(repo_root).resolve()
-    checkouts = files.checkouts(root)
-    return str(checkouts[0] if root in checkouts[1:] else root)
+    """The path trust is kept under."""
+    return str(files.main_checkout(repo_root))
 
 
 def what_starts(repo_root: Path) -> dict:

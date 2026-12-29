@@ -149,8 +149,8 @@ The bar at the top has two menus. The first says how much Claude asks:
 
 There is no mode here that asks nothing at all.
 
-A new chat starts in the mode and with the model that your own Claude Code
-settings name. If they name a mode that asks nothing, it starts in Asks first.
+A new chat starts in the mode and with the model that your Claude Code settings
+name, your own or the repo's. If they name a mode that asks nothing, it starts in Asks first.
 
 A resumed chat goes on in the mode and with the model it had. If one of them can't
 be set again, the chat says so, and without its mode it is in Asks first. The next
@@ -160,10 +160,11 @@ couldn't be saved.
 A session that this dashboard has not had in a chat, such as one from a terminal,
 starts like a new one. In a terminal, Claude starts as your settings say.
 
-Eyeball keeps the modes and models in `chat_settings.json` in the repo's `.eyeball`
-folder. A damaged one is put aside as `chat_settings.json.broken-...`. As long as
-that is there, a session whose mode isn't known is resumed in Asks first and says
-so. Delete the file that was put aside to end that.
+Eyeball keeps the modes and models of each repo in a file of its own in
+`~/.config/eyeball/chat_settings`, outside the repo, so that Claude can't change
+there how much it asks. A damaged one is put aside with `.broken-...` at the end of
+its name. As long as that is there, a session whose mode isn't known is resumed in
+Asks first and says so. Delete the file that was put aside to end that.
 
 ### Background work
 
@@ -242,8 +243,8 @@ before, back to the last summary Claude went on from: what is older can't be sho
 ### What is kept
 
 Eyeball keeps no copy of your chats: Claude Code's own files on your computer are
-the only record. Of each session it notes only the mode and the model, in the repo's
-`.eyeball` folder. Your messages, Claude's replies, the titles of sessions and the
+the only record. Of each session it notes only the mode and the model, in
+`~/.config/eyeball/chat_settings`. Your messages, Claude's replies, the titles of sessions and the
 data of your account are never written to Eyeball's logs. Once a session is in a
 terminal, the [log of that terminal](terminal.md#session-logs) holds what was on
 its screen.

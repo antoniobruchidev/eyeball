@@ -75,6 +75,13 @@ def checkouts(repo_root: Path) -> list[Path]:
     return [p for p, _ in _worktrees(repo_root)]
 
 
+def main_checkout(repo_root: Path) -> Path:
+    """The folder itself, but for a linked worktree the repo's main checkout: git lists that one first."""
+    root = Path(repo_root).resolve()
+    listed = checkouts(root)
+    return listed[0] if root in listed[1:] else root
+
+
 def _main(repo_root: Path) -> Path:
     """The main checkout, resolved as the worktree list spells it, so every
     route names the same checkout the same way."""

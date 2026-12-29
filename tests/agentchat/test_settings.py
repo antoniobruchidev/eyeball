@@ -2,12 +2,13 @@
 
 import json
 import os
+import subprocess
 import threading
 
 import pytest
 
 from eyeball.agentchat import settings
-from eyeball.agentchat.settings import UNREADABLE, SessionSettings
+from eyeball.agentchat.settings import UNREADABLE, SessionSettings, settings_file
 
 
 @pytest.fixture
@@ -122,7 +123,29 @@ def test_what_cannot_be_written_counts_while_the_server_runs_and_is_written_late
     assert (fresh.get("s1"), fresh.get("s2")) == (("default", None), ("plan", None))
 
 
-def test_a_folder_that_is_gone_is_told(tmp_path):
+def test_its_folder_is_made_for_the_owner_alone(tmp_path):
+    assert SessionSettings(tmp_path / "new" / "chat_settings.json").put("s1", "default", None)
+    assert os.stat(tmp_path / "new").st_mode & 0o777 == 0o700
+
+
+def test_each_repo_has_a_file_of_its_own_and_its_worktrees_share_it(tmp_path):
+    def git(cwd, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd, check=True,
+                       capture_output=True)
+    config, repo, other = tmp_path / "config", tmp_path / "a" / "my [repo]", tmp_path / "b" / "my [repo]"
+    for each in (repo, other):
+        each.mkdir(parents=True)
+        git(each, "init", "-q")
+        git(each, "commit", "-q", "--allow-empty", "-m", "start")
+    git(repo, "worktree", "add", "-q", str(tmp_path / "tree"))
+    paths = [settings_file(config, each) for each in (repo, tmp_path / "tree", other)]
+    assert paths[0] == paths[1] != paths[2]
+    assert {path.parent for path in paths} == {config / "chat_settings"}
+    assert all(path.name.startswith("my--repo-") and path.suffix == ".json" for path in paths)
+
+
+def test_a_folder_that_cannot_be_made_is_told(tmp_path):
+    (tmp_path / "gone").write_text("")
     kept = SessionSettings(tmp_path / "gone" / "chat_settings.json")
     assert kept.put("s1", "default", None) is False
     assert kept.get("s1") == ("default", None)

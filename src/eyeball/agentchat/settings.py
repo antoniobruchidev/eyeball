@@ -1,16 +1,19 @@
 """The mode and the model of each session's last chat here, so that a resumed one goes on with them.
 
 Claude Code itself starts a resumed session with what the owner's settings name, which may ask less than the chat did.
-Nothing that was said is kept here, nor a title.
+Nothing that was said is kept here, nor a title. The file lies outside the repo, where a chat's own Claude may write and
+would choose how much it is asked the next time.
 """
 
+import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 
-from .. import atomic
+from .. import atomic, files
 
 MOST_SESSIONS = 500
 UNREADABLE = "unreadable"  # in place of a mode: there may have been one. It is no mode, so it is never set.
@@ -19,6 +22,13 @@ _DAMAGED = (ValueError, RecursionError)
 _ANYTHING = object()  # the file could not say
 
 log = logging.getLogger(__name__)
+
+
+def settings_file(config_dir: Path, repo_root: Path) -> Path:
+    """Where those of a repo are, which its worktrees share as they share the sessions."""
+    repo = files.main_checkout(repo_root)
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", repo.name).lstrip(".")  # for the owner, who may look for it
+    return config_dir / "chat_settings" / f"{name}-{hashlib.sha256(os.fsencode(repo)).hexdigest()[:12]}.json"
 
 
 class SessionSettings:
@@ -67,6 +77,7 @@ class SessionSettings:
             log.warning("The use of a chat could not be noted: %s", type(error).__name__)
 
     def _write(self, session_id: str, new: dict | None) -> None:
+        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with atomic.file_lock(self._path):
             try:
                 sessions = self._read()
@@ -87,6 +98,7 @@ class SessionSettings:
             if list(sessions.items()) != before:
                 with atomic.temp_beside(self._path, json.dumps({"sessions": sessions})) as whole:
                     os.replace(whole, self._path)
+                atomic.sync_folder(self._path.parent)
         self._unsaved.clear()
 
     def _unsaved_of(self, session_id: str, said: object) -> dict | None:
