@@ -1,0 +1,106 @@
+"""A repo's Claude sessions: which there are, what was said in them, and where one is open already.
+
+Everything here reads files and processes, so call it off the event loop.
+"""
+
+import json
+import os
+import re
+from pathlib import Path
+
+from claude_agent_sdk import get_session_messages, list_sessions
+
+from .. import files, supervisor, terminal
+from ..errors import NotFound, ValidationError
+from .chats import KEEP_ITEMS
+from .claude_items import history
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+# The entry point of a Claude started by the SDK, as Eyeball's own chats are.
+_OWN = "sdk-py"
+
+
+def list_claude(repo_root: Path) -> list[dict]:
+    """The sessions of the repo, its subfolders and its present worktrees, newest first."""
+    checkouts = files.checkouts(repo_root)
+    rows = []
+    for session in list_sessions():
+        if session.cwd is None:
+            continue
+        cwd = Path(session.cwd).resolve()
+        inside = [cwd.relative_to(checkout) for checkout in checkouts if cwd.is_relative_to(checkout)]
+        # Under .eyeball are Eyeball's own runs, such as the screener's. A folder that is gone cannot go on.
+        if not inside or any(".eyeball" in path.parts for path in inside) or not cwd.is_dir():
+            continue
+        rows.append({"session_id": session.session_id, "title": session.summary, "branch": session.git_branch,
+                     "cwd": str(cwd), "changed": session.last_modified / 1000})
+    return sorted(rows, key=lambda row: row["changed"], reverse=True)
+
+
+def claude_history(session_id: str, cwd: str, before: str | None = None) -> tuple[list[dict], bool]:
+    """The last items before the reply or action `before` (None: of all), and whether there are earlier ones.
+
+    A page begins with a reply or an action, as a running chat's items do: only their ids are the same there.
+    """
+    items = history(get_session_messages(session_id, cwd))
+    if before is not None:
+        end = next((place for place, item in enumerate(items)
+                    if item["id"] == before and item["t"] in ("reply", "action")), None)
+        if end is None:
+            raise NotFound("That message is not in this session.")
+        items = items[:end]
+    too_many = len(items) - KEEP_ITEMS
+    start = 0
+    if too_many > 0:
+        start = next((place for place in range(too_many, len(items)) if items[place]["t"] in ("reply", "action")), 0)
+    return items[start:], start > 0
+
+
+def check_id(session_id: str) -> str:
+    if not _UUID.fullmatch(session_id):
+        raise ValidationError("A session id is a UUID.")
+    return session_id
+
+
+def where_open(session_id: str, terminals: terminal.Registry) -> dict | None:
+    """Where a program has this session open: in a dashboard terminal, elsewhere, or None.
+
+    "unknown": Claude runs in a dashboard terminal and which session it has cannot be told.
+    Claude's records of running sessions are not documented, so doubt is never taken for None.
+    """
+    records = _records()
+    live = terminals.live_sessions()
+    members = {pid: session.id for session in live for pid in terminal.session_members(session.pid)}
+    pids = [pid for pid, record in records.items()
+            if record["sessionId"] == session_id and record.get("entrypoint") != _OWN]
+    for pid in pids:
+        if pid in members:
+            return {"where": "terminal", "terminal_id": members[pid]}
+    if pids:
+        return {"where": "elsewhere"}
+    if any(pid not in records and terminal.process_name(pid) in terminal.KNOWN_AGENTS for pid in members):
+        return {"where": "unknown"}
+    if live and not terminal._HAS_PROC:  # a terminal's processes cannot be listed here
+        return {"where": "unknown"}
+    return None
+
+
+def _records() -> dict[int, dict]:
+    """Claude's readable records of the sessions that run now, by pid."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    records = {}
+    for path in home.glob("sessions/*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            pid, _ = int(record["pid"]), str(record["sessionId"])
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        signature = supervisor.process_signature(pid)
+        if signature is None:  # it has ended
+            continue
+        # Where the signature is a number it is the start time Claude notes too: another one means the pid is reused.
+        started = record.get("procStart")
+        if started and signature.isdigit() and str(started) != signature:
+            continue
+        records[pid] = record
+    return records
