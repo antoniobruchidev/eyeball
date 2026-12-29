@@ -231,7 +231,9 @@ under **Resume session**. Nothing is lost in either direction.
 
 - A restart of Eyeball ends all chats, as it ends all terminals. Click **Resume**
   in the chat, or find the session in the list. A reply that was cut off may be
-  missing its end.
+  missing its end. On another device, type the terminal password again: the chat
+  still shows what was said and what was not sent, as long as you don't reload the
+  page.
 - A chat that nobody uses ends after eight hours. If Claude waits for an answer,
   or something runs in the background, it is three days. Looking at a chat
   doesn't count as use. You can resume it.

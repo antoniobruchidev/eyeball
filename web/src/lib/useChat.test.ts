@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './chatApi'
 import type { ChatFrame } from './chatApi'
+import type { ChatViewState } from './chatState'
 import * as lockLib from './terminalLock'
 import { useChat } from './useChat'
 
@@ -18,6 +19,7 @@ class FakeSocket {
 }
 let sockets: FakeSocket[]
 let tickets: number
+let views: Map<string, ChatViewState>
 const ticket = vi.mocked(api.chatTicket)
 
 const snapshot = (id = 'r', earlier = false): ChatFrame => ({
@@ -33,6 +35,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   sockets = []
   tickets = 0
+  views = new Map()
   ticket.mockReset().mockImplementation(async () => `t${++tickets}`)
   vi.mocked(api.openChatSocket).mockReset().mockImplementation(() => {
     const socket = new FakeSocket()
@@ -44,7 +47,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('useChat', () => {
   it('is connected once the snapshot is there, and follows what comes after', async () => {
-    const { result } = renderHook(() => useChat('c_1'))
+    const { result } = renderHook(() => useChat('c_1', views))
     await wait(0)
     expect(api.openChatSocket).toHaveBeenCalledWith('t1')
     expect(result.current.connected).toBe(false)
@@ -55,7 +58,7 @@ describe('useChat', () => {
   })
 
   it('comes back after 1, 2, 5, then every 5 seconds, each time with a new ticket', async () => {
-    const { result } = renderHook(() => useChat('c_1'))
+    const { result } = renderHook(() => useChat('c_1', views))
     await wait(0)
     sockets[0].gives(snapshot())
     let opened = 1
@@ -78,7 +81,7 @@ describe('useChat', () => {
 
   it('tries again when no ticket could be had', async () => {
     ticket.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    renderHook(() => useChat('c_1'))
+    renderHook(() => useChat('c_1', views))
     await wait(999)
     expect(sockets).toHaveLength(0)
     await wait(1)
@@ -87,7 +90,7 @@ describe('useChat', () => {
 
   it('locks on 4002 instead of coming back', async () => {
     const lock = vi.spyOn(lockLib, 'lock')
-    const { result } = renderHook(() => useChat('c_1'))
+    const { result } = renderHook(() => useChat('c_1', views))
     await wait(0)
     sockets[0].gives(snapshot())
     sockets[0].drops(4002)
@@ -99,14 +102,14 @@ describe('useChat', () => {
 
   it('stops when the ticket is refused as locked', async () => {
     ticket.mockRejectedValue(new lockLib.LockedError())
-    const { result } = renderHook(() => useChat('c_1'))
+    const { result } = renderHook(() => useChat('c_1', views))
     await wait(60_000)
     expect(ticket).toHaveBeenCalledTimes(1)
     expect(result.current.gone).toBe(false)
   })
 
   it('knows a chat is gone when there is no ticket for it, and keeps what was said', async () => {
-    const { result } = renderHook(() => useChat('c_1'))
+    const { result } = renderHook(() => useChat('c_1', views))
     await wait(0)
     sockets[0].gives(snapshot())
     ticket.mockRejectedValue(new api.GoneError('There is no such chat.'))
@@ -119,13 +122,13 @@ describe('useChat', () => {
   })
 
   it('leaves no socket or timer behind when its tab goes away', async () => {
-    const open = renderHook(() => useChat('c_1'))
+    const open = renderHook(() => useChat('c_1', views))
     await wait(0)
     open.unmount()
     expect(sockets[0].close).toHaveBeenCalled()
     sockets[0].drops()
 
-    const asking = renderHook(() => useChat('c_1'))
+    const asking = renderHook(() => useChat('c_1', views))
     asking.unmount()
     await wait(60_000)
     expect(sockets).toHaveLength(1)
@@ -133,7 +136,7 @@ describe('useChat', () => {
   })
 
   it('gives earlier messages as a change to make, by the oldest reply', async () => {
-    const { result } = renderHook(() => useChat('c_1'))
+    const { result } = renderHook(() => useChat('c_1', views))
     await wait(0)
     sockets[0].gives(snapshot('r1', true))
     vi.mocked(api.earlier).mockResolvedValue(

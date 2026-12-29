@@ -5,6 +5,7 @@ import * as api from '../../lib/chatApi'
 import type { ChatFrame, ChatItem, ChatState } from '../../lib/chatApi'
 import type { Draft } from '../../lib/chatDraft'
 import { NO_DRAFT } from '../../lib/chatDraft'
+import type { ChatViewState } from '../../lib/chatState'
 import { ChatView } from './ChatView'
 
 vi.mock('../../lib/chatApi', async original => ({
@@ -12,6 +13,7 @@ vi.mock('../../lib/chatApi', async original => ({
   answerQuestion: vi.fn(),
 }))
 
+let views: Map<string, ChatViewState>
 let socket: { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
 const gives = (frame: ChatFrame) => act(() => socket.onmessage?.({ data: JSON.stringify(frame) }))
 const state = (over: Partial<ChatState> = {}): ChatState => ({
@@ -25,7 +27,7 @@ const REST = {
   onMoved: () => {}, onResumed: () => {},
 } as const
 const show = async (props: Partial<Parameters<typeof ChatView>[0]> = {}) => {
-  const view = render(<ChatView id="c_1" draft={NO_DRAFT} onDraft={() => {}} {...REST} {...props} />)
+  const view = render(<ChatView id="c_1" views={views} draft={NO_DRAFT} onDraft={() => {}} {...REST} {...props} />)
   await act(async () => {})
   return view
 }
@@ -38,6 +40,7 @@ const layOut = (list: Element) => {
 }
 
 beforeEach(() => {
+  views = new Map()
   vi.mocked(api.chatTicket).mockReset().mockResolvedValue('t')
   vi.mocked(api.earlier).mockReset()
   vi.mocked(api.openChatSocket).mockReset().mockImplementation(() => {
@@ -179,7 +182,7 @@ describe('ChatView', () => {
     const lost = { id: 'm_1', text: 'waited' }
     function Held() {
       const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost], cards: {} })
-      return <ChatView id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} {...REST} />
+      return <ChatView id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} {...REST} />
     }
     render(<Held />)
     await act(async () => {})

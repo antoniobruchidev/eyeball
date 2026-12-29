@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../lib/chatApi'
 import type { ChatItem, ChatState } from '../../lib/chatApi'
 import { NO_DRAFT } from '../../lib/chatDraft'
+import type { ChatViewState } from '../../lib/chatState'
 import * as terminal from '../../lib/terminal'
 import type { Speech } from '../../lib/useSpeech'
 import { ChatView } from './ChatView'
@@ -33,13 +34,14 @@ const onMoved = vi.fn()
 const onResumed = vi.fn()
 
 let write: (text: string) => void
+let views: Map<string, ChatViewState>
 const SPEECH = { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }
 function Held({ text, speech = SPEECH }: { text: string; speech?: Speech }) {
   const [draft, setDraft] = useState({ ...NO_DRAFT, text })
   write = words => setDraft(now => ({ ...now, text: words }))
   return (
     <ChatView
-      id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech}
+      id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech}
       terminalLock="none" onTerminal={onTerminal} onChat={onChat} onMoved={onMoved} onResumed={onResumed}
     />
   )
@@ -56,6 +58,7 @@ const question = () => screen.queryByRole('dialog')
 const field = () => screen.getByLabelText<HTMLTextAreaElement>('Write to Claude')
 
 beforeEach(() => {
+  views = new Map()
   vi.useFakeTimers()
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.mocked(api.chatTicket).mockReset().mockResolvedValue('t')

@@ -192,6 +192,70 @@ describe('tabs', () => {
   })
 })
 
+describe('a chat that is gone when the device is unlocked again', () => {
+  const talk: ChatItem[] = [{ id: 'u', t: 'user', text: 'What was said', from: 'owner' }]
+  let changed = () => {}
+  const setLock = (locked: boolean) => act(async () => {
+    vi.mocked(lockLib.hasToken).mockReturnValue(!locked)
+    changed()
+  })
+  beforeEach(async () => {
+    vi.spyOn(lockLib, 'hasToken').mockReturnValue(true)
+    vi.spyOn(lockLib, 'subscribe').mockImplementation(fn => { changed = fn; return () => {} })
+    list.mockResolvedValue([row('a')])
+    await show({ terminalLock: 'required' })
+    gives('a', { status: 'working', session_id: 's_1', queue: [{ id: 'm', text: 'Waiting words', held: false }] }, talk)
+  })
+  /** As a restart of Eyeball does it: the lock falls, and the chat is nowhere any more. */
+  const restart = async () => {
+    vi.mocked(api.chatTicket).mockImplementation(async id => {
+      if (id === 'a') throw new api.GoneError('There is no such chat.')
+      return id
+    })
+    list.mockResolvedValue([row('a', { title: null })])
+    await setLock(true)
+    list.mockResolvedValue([])
+    await poll()
+  }
+
+  it('is not in the page while that is locked', async () => {
+    await restart()
+    expect(document.body.innerHTML).not.toMatch(/What was said|Waiting words|Chat a|Resume/)
+  })
+
+  it('shows its talk and what was not sent, and offers to go on', async () => {
+    await restart()
+    await setLock(false)
+    expect(screen.getByText('What was said')).toBeTruthy()
+    expect(screen.getByText('Waiting words')).toBeTruthy()
+    expect(screen.getByText('This chat has ended.')).toBeTruthy()
+    expect(tab('Chat a')).toBeTruthy()
+    vi.mocked(api.openChat).mockResolvedValue({ ...row('n'), title: 'Chat n', queue: [], commands: [] })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Resume' })) })
+    expect(api.openChat).toHaveBeenCalledWith({ session_id: 's_1' })
+    gives('n')
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Waiting words')
+    expect(screen.queryByText('What was said')).toBeNull()
+  })
+
+  it('goes with its tab', async () => {
+    await restart()
+    await setLock(false)
+    await closeTab('Chat a')
+    expect(confirm).toHaveBeenCalledWith('1 message has not been sent. Close it?')
+    expect(screen.queryByText('What was said')).toBeNull()
+  })
+
+  it('gives way to what the server says of a chat that still runs', async () => {
+    await setLock(true)
+    await setLock(false)
+    expect(screen.getByText('What was said')).toBeTruthy()  // until it is connected
+    gives('a', {}, [{ id: 'v', t: 'user', text: 'Said meanwhile', from: 'owner' }])
+    expect(screen.getByText('Said meanwhile')).toBeTruthy()
+    expect(screen.queryByText('What was said')).toBeNull()
+  })
+})
+
 describe('closing a tab', () => {
   const asks = async (over: Partial<ChatState>) => {
     list.mockResolvedValue([row('a')])

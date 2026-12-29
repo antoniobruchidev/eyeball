@@ -5,6 +5,7 @@ import type { ChatItem, ChatState, NoteItem } from '../../lib/chatApi'
 import { settled } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { NO_CARD } from '../../lib/chatQuestion'
+import type { ChatViewState } from '../../lib/chatState'
 import { openSessionWith } from '../../lib/terminal'
 import { LockedError } from '../../lib/terminalLock'
 import { useChat } from '../../lib/useChat'
@@ -30,6 +31,8 @@ export interface ChatLive {
 
 interface Props {
   id: string
+  /** What each chat showed last, which outlives this view. */
+  views: Map<string, ChatViewState>
   draft: Draft
   onDraft: (id: string, change: (draft: Draft) => Draft) => void
   /** Another tab is shown. */
@@ -57,9 +60,9 @@ const NEAR_END = 24
 
 /** One chat: what was said, and the field to go on. */
 export function ChatView({
-  id, draft, onDraft, hidden, starts = 0, onLive, terminalLock, voice, speech, onTerminal, onChat, onMoved, onResumed,
+  id, views, draft, onDraft, hidden, starts = 0, onLive, terminalLock, voice, speech, onTerminal, onChat, onMoved, onResumed,
 }: Props) {
-  const { view, connected, gone, loadEarlier } = useChat(id)
+  const { view, connected, gone, loadEarlier } = useChat(id, views)
   const { state } = view
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)

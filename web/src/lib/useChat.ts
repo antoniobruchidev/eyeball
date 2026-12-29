@@ -11,16 +11,17 @@ const RETRY_SECONDS = [1, 2, 5]
  *
  * `gone`: the server has no such chat any more; the view keeps what was said.
  * When the device is locked it stops: the owner of this hook goes away with
- * the unlock and is made anew after the next one. */
-export function useChat(id: string) {
-  const [view, setView] = useState<ChatViewState>(EMPTY_VIEW)
+ * the unlock and is made anew after the next one. `views` outlives it: there
+ * it leaves what it shows, and begins with what it finds there. */
+export function useChat(id: string, views: Map<string, ChatViewState>) {
+  const [view, setView] = useState<ChatViewState>(views.get(id) ?? EMPTY_VIEW)
   const [connected, setConnected] = useState(false)
   const [gone, setGone] = useState(false)
   const latest = useRef(view)
   latest.current = view
 
   useEffect(() => {
-    setView(EMPTY_VIEW)
+    setView(views.get(id) ?? EMPTY_VIEW)
     setGone(false)
     let left = false
     let tries = 0
@@ -47,7 +48,9 @@ export function useChat(id: string) {
       socket.onmessage = event => {
         if (left) return
         const frame = JSON.parse(event.data) as ChatFrame
-        setView(current => reduce(current, frame))
+        // Not once it is shown: the lock can fall before that.
+        views.set(id, reduce(views.get(id) ?? EMPTY_VIEW, frame))
+        setView(views.get(id)!)
         if (frame.f !== 'snapshot') return
         tries = 0
         setConnected(true)
@@ -67,7 +70,7 @@ export function useChat(id: string) {
       socket?.close()
       setConnected(false)
     }
-  }, [id])
+  }, [id, views])
 
   /** Fetches the page before what is shown. Gives the function that shows
    * it, for the caller to hold the scroll position meanwhile. */
@@ -75,8 +78,11 @@ export function useChat(id: string) {
     const before = oldest(latest.current)
     if (before === null) return () => {}
     const page = await earlier(id, before)
-    return () => setView(current => addEarlier(current, before, page))
-  }, [id])
+    return () => {
+      views.set(id, addEarlier(views.get(id) ?? EMPTY_VIEW, before, page))
+      setView(views.get(id)!)
+    }
+  }, [id, views])
 
   return { view, connected, gone, loadEarlier }
 }

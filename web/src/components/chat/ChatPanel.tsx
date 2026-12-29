@@ -3,6 +3,7 @@ import { closeChat, GoneError, listChats } from '../../lib/chatApi'
 import type { ChatRow, ChatState } from '../../lib/chatApi'
 import { added, NO_DRAFT, unsentFact, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
+import type { ChatViewState } from '../../lib/chatState'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
 import { useSpeech } from '../../lib/useSpeech'
@@ -38,6 +39,8 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   const [live, setLive] = useState<Record<string, ChatLive>>({})
   // Here and nowhere else, so they outlive a tab change and a lock but not the page.
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  // The same for what each chat showed last: after a restart of Eyeball it is nowhere else.
+  const [views] = useState(() => new Map<string, ChatViewState>())
   const [listError, setListError] = useState<string | null>(null)
   const [closeError, setCloseError] = useState<string | null>(null)
   const closed = useRef(new Set<string>())
@@ -118,6 +121,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
 
   const remove = (id: string) => {
     closed.current.add(id)
+    views.delete(id)
     setChats(all => all.filter(chat => chat.id !== id))
     onDraft(id, () => NO_DRAFT)
   }
@@ -140,6 +144,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
     onDraft(chat.id, now => unsent.reduce(added, now))
     onDraft(id, () => NO_DRAFT)
     closed.current.add(id)
+    views.delete(id)
     setChats(all => all.filter(each => each.id !== chat.id).map(each => (each.id === id ? chat : each)))
     setActiveId(current => (current === id ? chat.id : current))
     // The ended one is off this window either way; the server only keeps it for others who look on.
@@ -192,7 +197,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
       {unlocked && listed && chats.length === 0 && <p className="window-empty">No chat is open.</p>}
       {unlocked && chats.map(chat => (
         <ChatView
-          key={chat.id} id={chat.id} hidden={chat.id !== activeId} starts={starts}
+          key={chat.id} id={chat.id} views={views} hidden={chat.id !== activeId} starts={starts}
           draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive} terminalLock={terminalLock}
           voice={voice} speech={speech.of(chat.id)}
           onTerminal={terminalId => onTerminal?.(terminalId)} onChat={chatId => { void goTo(chatId) }}
@@ -230,9 +235,10 @@ interface Tab {
 /** By the socket while there is one, else by the list. */
 function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Omit<Tab, 'writing' | 'speaking'> {
   const now = live?.connected && live.state ? live.state : chat
+  const title = now.title ?? live?.state?.title ?? null  // a chat that ended meanwhile was last listed without one
   return {
     id: chat.id,
-    label: !unlocked || now.title === null ? 'Claude' : now.title || 'New chat',
+    label: !unlocked || title === null ? 'Claude' : title || 'New chat',
     status: live?.gone ? 'ended' : now.status,
     background: now.background.map(task => visible(task.text, true)),
     handoffs: now.handoffs.map(command => visible(command.text, true)),
