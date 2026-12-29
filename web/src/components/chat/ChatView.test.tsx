@@ -19,8 +19,12 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   models: [], commands: [], queue: [], background: [], reason: null, ...over,
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
+const REST = {
+  hidden: false, onLive: () => {}, voice: false, terminalLock: 'none', onTerminal: () => {}, onChat: () => {},
+  onMoved: () => {}, onResumed: () => {},
+} as const
 const show = async (props: Partial<Parameters<typeof ChatView>[0]> = {}) => {
-  const view = render(<ChatView id="c_1" draft={NO_DRAFT} onDraft={() => {}} hidden={false} onLive={() => {}} {...props} />)
+  const view = render(<ChatView id="c_1" draft={NO_DRAFT} onDraft={() => {}} {...REST} {...props} />)
   await act(async () => {})
   return view
 }
@@ -174,7 +178,7 @@ describe('ChatView', () => {
     const lost = { id: 'm_1', text: 'waited' }
     function Held() {
       const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost], cards: {} })
-      return <ChatView id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} />
+      return <ChatView id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} {...REST} />
     }
     render(<Held />)
     await act(async () => {})

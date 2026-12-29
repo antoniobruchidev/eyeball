@@ -1,0 +1,89 @@
+import { useRef, useState } from 'react'
+import { GoneError, NeedsError, openChat } from './chatApi'
+import type { ChatState } from './chatApi'
+import { hasToken, LockedError } from './terminalLock'
+
+/** What `POST /api/chats` is asked: which session, and what the owner has said yes to. */
+type How = NonNullable<Parameters<typeof openChat>[0]>
+
+export interface Starts {
+  hooks: string[]
+  servers: { name: string; command: string }[]
+}
+
+/** What the owner has to do before a start goes on. */
+export type StartAsk =
+  | { kind: 'unlock'; then: () => void }
+  | { kind: 'trust'; starts: Starts; how: How }
+  | { kind: 'anyway'; text: string; how: How }
+
+/** Starts a chat, or resumes a session, with the questions that come before it. One start at a time. */
+export function useStartChat({ terminalLock, onChat, onTerminal, onStopped, onGone }: {
+  /** `/api/config.terminal_lock`: whether this device must unlock first. */
+  terminalLock: 'none' | 'required' | 'no_password'
+  onChat: (chat: ChatState) => void
+  /** The session is open in this terminal tab. */
+  onTerminal: (terminalId: string) => void
+  /** There is something to ask or to say instead of a chat. */
+  onStopped?: () => void
+  /** The session is not there any more. */
+  onGone?: () => Promise<void>
+}) {
+  const [ask, setAsk] = useState<StartAsk | null>(null)
+  const [starting, setStarting] = useState(false)
+  const busy = useRef(false)  // as `starting`, for a second click before the next render
+  const [problem, setProblem] = useState<string | null>(null)
+
+  const stopWith = (next: StartAsk) => {
+    setAsk(next)
+    onStopped?.()
+  }
+
+  const fail = (e: unknown, then: () => void) => {
+    if (e instanceof LockedError) {
+      stopWith({ kind: 'unlock', then })
+    } else {
+      setProblem(e instanceof Error ? e.message : 'could not start Claude')
+      onStopped?.()
+    }
+  }
+
+  const start = async (how: How) => {
+    if (busy.current) return
+    busy.current = true
+    setStarting(true)
+    setProblem(null)
+    setAsk(null)
+    try {
+      onChat(await openChat(how))
+    } catch (e) {
+      const needs = e instanceof NeedsError ? e.needs : null
+      if (e instanceof NeedsError && needs === 'terminal') {
+        onTerminal(e.details.terminal_id as string)
+      } else if ((needs === 'trust' || needs === 'anyway') && terminalLock !== 'none' && !hasToken()) {
+        // Locked meanwhile: the password first, then the same choice, and the server asks again.
+        stopWith({ kind: 'unlock', then: () => { void start(how) } })
+      } else if (e instanceof NeedsError && needs === 'trust') {
+        stopWith({ kind: 'trust', starts: e.details.starts as Starts, how })
+      } else if (e instanceof NeedsError && needs === 'anyway') {
+        stopWith({ kind: 'anyway', text: e.message, how })
+      } else if (e instanceof GoneError) {
+        setProblem('That session is not there any more.')
+        onStopped?.()
+        await onGone?.()
+      } else {
+        fail(e, () => { void start(how) })
+      }
+    } finally {
+      busy.current = false
+      setStarting(false)
+    }
+  }
+
+  /** The owner's yes to what is asked, added to those before. */
+  const sayYes = () => {
+    if (ask?.kind === 'trust' || ask?.kind === 'anyway') void start({ ...ask.how, [ask.kind]: true })
+  }
+
+  return { ask, setAsk, starting, setStarting, busy, problem, setProblem, fail, start, sayYes }
+}

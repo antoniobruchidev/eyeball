@@ -84,6 +84,39 @@ it('opens the Terminal window on the tab that has the session picked in the Clau
   expect(await screen.findByText('terminal tab t7')).toBeTruthy()
 })
 
+it('opens the Terminal window on the tab that a chat was moved to', async () => {
+  for (const fn of Object.values(api)) {
+    if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))
+  }
+  vi.mocked(api.subscribe).mockReturnValue(() => {})
+  vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
+  localStorage.clear()
+  const chat = {
+    id: 'c', status: 'idle', title: 'Moves on', session_id: 's', mode: 'default', model: null, branch: null, reason: null,
+    background: [], models: [], commands: [], queue: [],
+  }
+  const answer = (body: object) => new Response(JSON.stringify(body))
+  vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => {
+    if (url === '/api/chats/c/terminal') return answer({ terminal_id: 't8' })
+    if (url === '/api/chats/c/ticket') return answer({ ticket: 't' })
+    if (url === '/api/chats' && how?.method === 'POST') return answer(chat)
+    return answer(url === '/api/chats' ? { chats: [chat] } : [])
+  }))
+  vi.stubGlobal('WebSocket', class {
+    onmessage?: (event: object) => void
+    constructor() {
+      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ f: 'snapshot', state: chat, items: [], earlier: false }) }))
+    }
+    close() {}
+  })
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Claude' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'New chat' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Open in terminal' }))
+  expect(await screen.findByText('terminal tab t8')).toBeTruthy()
+  expect(screen.queryByRole('tab', { name: 'Moves on' })).toBeNull()
+})
+
 it('shows on the dock that a chat asks something, with one list request at a time', async () => {
   for (const fn of Object.values(api)) {
     if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))

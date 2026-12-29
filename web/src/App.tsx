@@ -456,6 +456,7 @@ export default function App() {
   const [claudeMenu, setClaudeMenu] = useState(false)
   const [startedChat, setStartedChat] = useState<ChatState | null>(null)
   const [wantedTerminal, setWantedTerminal] = useState<string | null>(null)
+  const showTerminal = (id: string) => { setWantedTerminal(id); openWindow('terminal') }
   const forgetStartedChat = useCallback(() => setStartedChat(null), [])
   const forgetWantedTerminal = useCallback(() => setWantedTerminal(null), [])
   // A handoff tab Claude opened must be seen without anyone going looking.
@@ -533,7 +534,7 @@ export default function App() {
         <ChatMenu
           open={claudeMenu} onOpenChange={setClaudeMenu} terminalLock={config?.terminal_lock}
           onChat={chat => { setStartedChat(chat); openWindow('claude') }}
-          onTerminal={id => { setWantedTerminal(id); openWindow('terminal') }}
+          onTerminal={showTerminal}
           onWindow={() => openWindow('claude')}
         />
       ),
@@ -627,8 +628,8 @@ export default function App() {
       case 'claude':
         return (
           <ChatPanel
-            terminalLock={config?.terminal_lock} onAsking={setClaudeAsks}
-            started={startedChat} onShown={forgetStartedChat}
+            terminalLock={config?.terminal_lock} voice={config?.voice === true} onAsking={setClaudeAsks}
+            started={startedChat} onShown={forgetStartedChat} onTerminal={showTerminal}
           />
         )
       case 'terminal':

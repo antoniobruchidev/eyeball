@@ -151,3 +151,48 @@ export function peekOffset(cursorY: number, rowHeight: number): number {
   const rows = Math.max(cursorY, 0)
   return rows === 0 ? 0 : -rows * rowHeight
 }
+
+/** A new shell that prints its greeting or prompt could garble what is typed into it: it has to be silent this long. */
+const QUIET_MS = 300
+const QUIET_WITHIN_MS = 3000
+const OPENS_WITHIN_MS = 10_000
+
+/** A new tab in whose shell `command` is run. It is typed, since the route that opens a tab takes no command. If that
+ * failed, the tab is there without it. */
+export async function openSessionWith(command: string): Promise<{ id: string; typed: boolean }> {
+  const { id } = await openSession()
+  const typed = await ticketFor(id).then(ticket => typeOnceQuiet(openSocket(ticket), `${command}\r`), () => false)
+  return { id, typed }
+}
+
+function typeOnceQuiet(socket: WebSocket, text: string): Promise<boolean> {
+  return new Promise(resolve => {
+    let typed = false
+    let quiet: ReturnType<typeof setTimeout> | undefined
+    const end = () => {
+      clearTimeout(quiet)
+      clearTimeout(limit)
+      socket.close()
+      resolve(typed)
+    }
+    const type = () => {
+      clearTimeout(quiet)
+      clearTimeout(limit)
+      typed = sendIfOpen(socket, new TextEncoder().encode(text))
+      limit = setTimeout(end, QUIET_MS)  // not at once, so that it is on its way
+    }
+    const heard = () => {
+      if (typed) return
+      clearTimeout(quiet)
+      quiet = setTimeout(type, QUIET_MS)
+    }
+    let limit = setTimeout(end, OPENS_WITHIN_MS)
+    socket.onopen = () => {
+      clearTimeout(limit)
+      limit = setTimeout(type, QUIET_WITHIN_MS)
+      heard()
+    }
+    socket.onmessage = heard
+    socket.onclose = end
+  })
+}

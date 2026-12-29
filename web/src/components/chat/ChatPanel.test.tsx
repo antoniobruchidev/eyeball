@@ -7,7 +7,7 @@ import { ChatPanel } from './ChatPanel'
 
 vi.mock('../../lib/chatApi', async original => ({
   ...(await original<typeof api>()), listChats: vi.fn(), closeChat: vi.fn(), chatTicket: vi.fn(),
-  openChatSocket: vi.fn(), answerQuestion: vi.fn(),
+  openChatSocket: vi.fn(), answerQuestion: vi.fn(), toTerminal: vi.fn(), openChat: vi.fn(),
 }))
 const list = vi.mocked(api.listChats)
 const close = vi.mocked(api.closeChat)
@@ -321,6 +321,61 @@ describe('a chat started from the dock', () => {
     list.mockResolvedValue([row('a'), row('b')])
     await show({ started: chat('a') })
     expect(tab('Chat a').getAttribute('aria-selected')).toBe('true')
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+  })
+})
+
+describe('a chat that goes on elsewhere', () => {
+  const click = (name: string) => act(async () => {
+    const button = screen.getByRole('button', { name })
+    button.focus()
+    fireEvent.click(button)
+  })
+  const over = (over: Partial<ChatState> = {}): ChatState => ({ ...row('n'), title: 'Chat n', background: [], queue: [], commands: [], ...over })
+  const note: ChatItem = { id: 'n1', t: 'note', text: 'Claude ended by itself.', offer: 'resume' }
+
+  it('closes its tab once it is in a terminal, and shows that', async () => {
+    vi.mocked(api.toTerminal).mockReset().mockResolvedValue('term_1')
+    list.mockResolvedValue([row('a'), row('b')])
+    const onTerminal = vi.fn()
+    await show({ onTerminal })
+    gives('b', { session_id: 's' })
+    await click('Open in terminal')
+    expect(onTerminal.mock.calls).toEqual([['term_1']])
+    await poll()  // a list from before may still name it
+    expect(screen.getAllByRole('tab').map(each => each.textContent)).toEqual(['Chat a'])
+    expect(close).not.toHaveBeenCalled()
+    // The next letter typed is none of the dashboard's shortcuts.
+    expect(document.activeElement?.closest('.chat-panel')).toBeTruthy()
+  })
+
+  it('has its new chat in the same place after Resume, with all that was not sent', async () => {
+    vi.mocked(api.openChat).mockReset().mockResolvedValue(over())
+    list.mockResolvedValue([row('a'), row('b')])
+    await show()
+    fireEvent.click(tab('Chat a'))
+    gives('a', { session_id: 's' })
+    fireEvent.change(screen.getByLabelText('Write to Claude'), { target: { value: 'half' } })
+    gives('a', { session_id: 's', status: 'ended', queue: [{ id: 'm', text: 'waited', held: true }] }, [note])
+    await click('Resume')
+    expect(screen.getAllByRole('tab').map(each => each.textContent)).toEqual(['Chat n', 'Chat b'])
+    expect(tab('Chat n').getAttribute('aria-selected')).toBe('true')
+    gives('n')
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Write to Claude').value).toBe('waited\n\nhalf')
+    expect(close.mock.calls).toEqual([['a']])
+    await poll()
+    expect(screen.queryByRole('tab', { name: 'Chat a' })).toBeNull()
+    expect(document.activeElement?.closest('.chat-panel')).toBeTruthy()
+  })
+
+  it('leads to the tab that has the session, also if the list has not named it yet', async () => {
+    vi.mocked(api.toTerminal).mockReset().mockRejectedValue(new api.NeedsError('there', 'chat', { chat_id: 'c' }))
+    list.mockResolvedValue([row('a')])
+    await show()
+    gives('a', { session_id: 's', status: 'ended' }, [note])
+    list.mockResolvedValue([row('a'), row('c')])
+    await click('Open in terminal')
+    expect(tab('Chat c').getAttribute('aria-selected')).toBe('true')
     expect(screen.getAllByRole('tab')).toHaveLength(2)
   })
 })

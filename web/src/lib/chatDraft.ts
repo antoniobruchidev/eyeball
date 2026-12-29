@@ -27,3 +27,21 @@ export function settled(draft: Draft, { state, items }: ChatViewState): Draft {
   return back.reduce((all, { text }) => added(all, text),
     { ...draft, asked: draft.asked.filter(message => !decided.includes(message)) })
 }
+
+/** `text` with spoken `words` at the cursor, in place of a selection, and where the cursor is after them. */
+export function withWords(text: string, words: string, start: number, end: number): { text: string; cursor: number } {
+  const before = text.slice(0, start)
+  const after = text.slice(end)
+  const lead = before === '' || /[\s([{]$/.test(before) ? '' : ' '
+  const trail = after === '' || /^[\s.,;:!?)\]}]/.test(after) ? '' : ' '
+  const spoken = before + lead + words
+  return { text: spoken + trail + after, cursor: spoken.length }
+}
+
+/** What to say of messages that would be lost: those that wait, and the one in the field. */
+export function unsentFact(waiting: number, writing: boolean): string | null {
+  const messages = `${waiting} message${waiting === 1 ? '' : 's'}`
+  if (waiting > 0 && writing) return `${messages} and the one you are writing have not been sent.`
+  if (waiting > 0) return `${messages} ${waiting === 1 ? 'has' : 'have'} not been sent.`
+  return writing ? 'Your message has not been sent.' : null
+}

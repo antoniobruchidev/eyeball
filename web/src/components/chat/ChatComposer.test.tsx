@@ -9,6 +9,13 @@ import { ChatComposer } from './ChatComposer'
 vi.mock('../../lib/chatApi', async original => ({
   ...(await original<typeof api>()), sendMessage: vi.fn(), takeBack: vi.fn(), stopChat: vi.fn(),
 }))
+let speak: (words: string) => void
+vi.mock('../VoiceButton', () => ({
+  VoiceButton: ({ onText }: { onText: (words: string) => void }) => {
+    speak = onText
+    return <button type="button">mic</button>
+  },
+}))
 const send = vi.mocked(api.sendMessage)
 const takeBack = vi.mocked(api.takeBack)
 
@@ -16,11 +23,14 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, model: null,
   models: [], commands: [], queue: [], background: [], reason: null, ...over,
 })
+const onToTerminal = vi.fn()
 function Held({ state, start = '' }: { state: ChatState; start?: string }) {
   const [draft, setDraft] = useState<Draft>({ text: start, asked: [], cards: {} })
   return (
     <>
-      <ChatComposer id="c_1" state={state} draft={draft} onDraft={setDraft} />
+      <ChatComposer
+        id="c_1" state={state} draft={draft} onDraft={setDraft} voice moving={false} onToTerminal={onToTerminal}
+      />
       <output>{draft.asked.map(message => message.id).join()}</output>
     </>
   )
@@ -34,6 +44,7 @@ const click = (name: string) => act(async () => { fireEvent.click(screen.getByRo
 beforeEach(() => {
   send.mockReset().mockResolvedValue('m_1')
   takeBack.mockReset()
+  onToTerminal.mockReset()
   vi.mocked(api.stopChat).mockReset().mockResolvedValue(undefined)
 })
 
@@ -176,5 +187,160 @@ describe('ChatComposer', () => {
     vi.mocked(api.stopChat).mockRejectedValue(new Error('That did not work. Try again.'))
     await click('Stop')
     expect(screen.getByRole('alert').textContent).toBe('That did not work. Try again.')
+  })
+})
+
+const commands = [
+  { name: 'compact', description: 'Free up <i>context</i>' }, { name: 'context', description: 'Show it' }, { name: 'review', description: '' },
+]
+const options = () => screen.queryAllByRole('option').map(option => option.textContent)
+const chosen = () => screen.getByRole('option', { selected: true }).textContent
+const key = (name: string) => act(async () => { fireEvent.keyDown(field(), { key: name }) })
+
+describe('commands', () => {
+  it('are listed for a / at the start, while the first word can become one', () => {
+    render(<Held state={state({ commands })} />)
+    type('/')
+    expect(options()).toEqual(['/compactFree up <i>context</i>', '/contextShow it', '/review'])
+    type('/co')
+    expect(options()).toHaveLength(2)
+    expect(field().getAttribute('aria-activedescendant')).toBe(screen.getByRole('option', { selected: true }).id)
+    for (const text of ['/compact x', '/x', 'see /co', '']) {
+      type(text)
+      expect(options()).toEqual([])
+    }
+  })
+
+  it.each(['Tab', 'Enter'])('are chosen with the arrows and taken with %s, which sends nothing', async name => {
+    render(<Held state={state({ commands })} />)
+    type('/')
+    await key('ArrowDown')
+    expect(chosen()).toBe('/contextShow it')
+    await key('ArrowUp')
+    await key('ArrowUp')
+    expect(chosen()).toBe('/review')
+    await key(name)
+    expect(field().value).toBe('/review ')
+    expect(field().selectionStart).toBe(8)
+    expect(options()).toEqual([])
+    expect(send).not.toHaveBeenCalled()
+    await press({})
+    expect(send).toHaveBeenCalledWith('c_1', '/review ')
+  })
+
+  it('can be taken with a click, and the focus stays in the field', async () => {
+    render(<Held state={state({ commands })} />)
+    field().focus()
+    type('/')
+    const second = screen.getAllByRole('option')[1]
+    expect(fireEvent.mouseDown(second)).toBe(false)
+    fireEvent.click(second)
+    expect(field().value).toBe('/context ')
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('go away with Escape, which closes nothing else, and with the focus', async () => {
+    const heard = vi.fn()
+    window.addEventListener('keydown', heard)
+    render(<Held state={state({ commands })} />)
+    type('/co')
+    await key('Escape')
+    window.removeEventListener('keydown', heard)
+    expect(options()).toEqual([])
+    expect(heard).not.toHaveBeenCalled()
+    expect(field().value).toBe('/co')
+    type('/com')
+    expect(options()).toEqual([])
+    type('')
+    type('/')
+    expect(options()).toHaveLength(3)
+    fireEvent.blur(field())
+    expect(options()).toEqual([])
+  })
+
+  it('leave Shift+Enter, and the Enter that ends a composed word, to the field', async () => {
+    render(<Held state={state({ commands })} />)
+    type('/co')
+    await press({ shiftKey: true })
+    await press({ isComposing: true })
+    expect(field().value).toBe('/co')
+  })
+})
+
+describe('a command that Claude does not list', () => {
+  const words = (word: string) => screen.queryByText(`${word} works only in a terminal.`)
+
+  it('is not sent at once, but opens in a terminal, or goes out all the same', async () => {
+    render(<Held state={state({ session_id: 's_1', commands })} start="/login" />)
+    await press({})
+    await press({})
+    expect(send).not.toHaveBeenCalled()
+    expect(words('/login')).toBeTruthy()
+    await click('Open in terminal')
+    expect(onToTerminal).toHaveBeenCalledTimes(1)
+    expect(field().value).toBe('/login')
+    await click('Send anyway')
+    expect(send.mock.calls).toEqual([['c_1', '/login']])
+    expect(field().value).toBe('')
+    expect(words('/login')).toBeNull()
+  })
+
+  it('is asked about for /tmp too, not for a path or a command that is listed', async () => {
+    render(<Held state={state({ commands })} />)
+    type('/tmp is full')
+    await click('Send')
+    expect(words('/tmp')).toBeTruthy()
+    type('/etc/hosts is wrong')
+    expect(words('/tmp')).toBeNull()
+    await click('Send')
+    expect(send).toHaveBeenLastCalledWith('c_1', '/etc/hosts is wrong')
+    type('/compact keep the names')
+    await click('Send')
+    expect(send).toHaveBeenLastCalledWith('c_1', '/compact keep the names')
+  })
+
+  it('says why no terminal can be opened now', async () => {
+    render(<Held state={state({ session_id: 's_1', status: 'working', commands })} start="/login" />)
+    await press({})
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Open in terminal' }).disabled).toBe(true)
+    expect(screen.getByText('Stop Claude or answer it first.')).toBeTruthy()
+  })
+
+  it('cannot be told while Claude is starting', async () => {
+    render(<Held state={state({ status: 'starting' })} start="/compact" />)
+    await press({})
+    expect(send).toHaveBeenCalledWith('c_1', '/compact')
+  })
+})
+
+describe('spoken words', () => {
+  it('come to the cursor of the draft as it is by then, and are not sent', () => {
+    render(<Held state={state()} />)
+    field().focus()
+    type('fix the test')
+    field().setSelectionRange(4, 7)
+    act(() => speak('that slow'))
+    expect(field().value).toBe('fix that slow test')
+    expect(field().selectionStart).toBe(13)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('come to the end of a draft that the cursor has not been in', () => {
+    render(<Held state={state()} start="one" />)
+    field().setSelectionRange(0, 0)
+    act(() => speak('two'))
+    expect(field().value).toBe('one two')
+  })
+
+  it('take the focus from the microphone, not from elsewhere', () => {
+    render(<><input aria-label="other" /><Held state={state()} /></>)
+    const other = screen.getByLabelText('other')
+    const written = screen.getByLabelText('Write to Claude')
+    other.focus()
+    act(() => speak('one'))
+    expect(document.activeElement).toBe(other)
+    screen.getByRole('button', { name: 'mic' }).focus()
+    act(() => speak('two'))
+    expect(document.activeElement).toBe(written)
   })
 })

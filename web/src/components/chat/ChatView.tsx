@@ -1,15 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import type { ChatItem, ChatState } from '../../lib/chatApi'
+import type { ChatItem, ChatState, NoteItem } from '../../lib/chatApi'
 import { settled } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { NO_CARD } from '../../lib/chatQuestion'
+import { openSessionWith } from '../../lib/terminal'
 import { LockedError } from '../../lib/terminalLock'
 import { useChat } from '../../lib/useChat'
+import { useStartChat } from '../../lib/useStartChat'
+import { useToTerminal, whyNotToTerminal } from '../../lib/useToTerminal'
 import { visible } from '../../lib/visible'
+import { ChatBar } from './ChatBar'
 import { ChatComposer } from './ChatComposer'
 import { ChatItems } from './ChatItems'
 import { ChatQuestion } from './ChatQuestion'
+import { MoveQuestion } from './MoveQuestion'
+import { StartQuestion } from './Question'
 
 /** What a tab knows of its chat by its socket. */
 export interface ChatLive {
@@ -27,13 +34,27 @@ interface Props {
   /** Another tab is shown. */
   hidden: boolean
   onLive: (id: string, live: ChatLive) => void
+  /** `/api/config.terminal_lock`: whether this device must unlock first. */
+  terminalLock: 'none' | 'required' | 'no_password'
+  /** Whether the server can turn speech into text. */
+  voice: boolean
+  /** Show the Terminal window on this tab. */
+  onTerminal: (terminalId: string) => void
+  /** Show this other chat. */
+  onChat: (chatId: string) => void
+  /** The chat has ended, and its session is in this terminal tab. */
+  onMoved: (id: string, terminalId: string) => void
+  /** `chat` goes on in the place of this ended one. */
+  onResumed: (id: string, chat: ChatState) => void
 }
 
 /** How near the end still counts as at the end. */
 const NEAR_END = 24
 
 /** One chat: what was said, and the field to go on. */
-export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
+export function ChatView({
+  id, draft, onDraft, hidden, onLive, terminalLock, voice, onTerminal, onChat, onMoved, onResumed,
+}: Props) {
   const { view, connected, gone, loadEarlier } = useChat(id)
   const { state } = view
   const [loading, setLoading] = useState(false)
@@ -45,6 +66,42 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
 
   const ended = gone || state?.status === 'ended'
   const news = ended ? '' : newsOf(view.items)
+  const move = useToTerminal({
+    id, state, draft: draft.text, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
+  })
+  const start = useStartChat({ terminalLock, onTerminal, onChat: chat => onResumed(id, chat) })
+  const [signingIn, setSigningIn] = useState(false)
+  const [signInProblem, setSignInProblem] = useState<string | null>(null)
+  const startAsk = start.ask?.kind === 'unlock' ? null : start.ask  // the window itself asks for the password
+  const ask = move.ask ?? startAsk
+  const busy = move.moving || start.starting || signingIn
+  const problem = move.problem ?? start.problem ?? signInProblem
+  const root = useRef<HTMLDivElement>(null)
+  useFocusInside(root, ask, busy)
+
+  const begin = (what: () => void) => {
+    move.setProblem(null)
+    start.setProblem(null)
+    setSignInProblem(null)
+    what()
+  }
+  const stay = () => {
+    move.stay()
+    start.setAsk(null)
+  }
+  const signIn = async () => {
+    setSigningIn(true)
+    try {
+      const { id: terminalId, typed } = await openSessionWith('claude')
+      if (!typed) setSignInProblem('A terminal is open, but Claude was not started in it. Type claude there.')
+      onTerminal(terminalId)
+    } catch (e) {
+      if (!(e instanceof LockedError)) setSignInProblem(e instanceof Error ? e.message : 'That did not work.')
+    } finally {
+      setSigningIn(false)
+    }
+  }
+
   useEffect(() => { onLive(id, { state, connected, gone, news }) }, [id, state, connected, gone, news, onLive])
 
   useEffect(() => {
@@ -99,8 +156,27 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
     }
   }
 
+  const showOffer = (offer: NonNullable<NoteItem['offer']>) => {
+    const button = (words: string, what: () => void) => (
+      <button type="button" className="button" disabled={busy || ask !== null} onClick={() => begin(what)}>{words}</button>
+    )
+    const canMove = state !== null && !gone && whyNotToTerminal(state) === null
+    return (
+      <div className="chat-answers">
+        {offer === 'sign_in' && button('Sign in from a terminal', () => { void signIn() })}
+        {offer === 'resume' && ended && button('Resume', () => {
+          void start.start(state?.session_id ? { session_id: state.session_id } : {})
+        })}
+        {(offer === 'terminal' || (offer === 'resume' && ended)) && canMove && button('Open in terminal', move.begin)}
+      </div>
+    )
+  }
+
   return (
-    <div className="chat-view" role="tabpanel" style={{ display: hidden ? 'none' : undefined }}>
+    <div ref={root} className="chat-view" role="tabpanel" tabIndex={-1} style={{ display: hidden ? 'none' : undefined }}>
+      {state && !ended && (
+        <ChatBar id={id} state={state} moving={busy || ask !== null} onToTerminal={() => begin(move.begin)} />
+      )}
       <div className="chat-list" ref={list} onScroll={measure}>
         {view.earlier && (
           <button type="button" className="chat-earlier" disabled={loading} onClick={() => { void showEarlier() }}>
@@ -109,7 +185,7 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
         )}
         {error && <p className="terminal-error" role="alert">{error}</p>}
         <ChatItems
-          items={view.items} onFold={measure}
+          items={view.items} onFold={measure} showOffer={showOffer}
           showQuestion={question => (
             <ChatQuestion
               chatId={id} question={question} over={ended} onFold={measure} card={draft.cards[question.id] ?? NO_CARD}
@@ -121,11 +197,55 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
         />
       </div>
       <p className="chat-status" role="status" aria-label="Chat">{statusText(state, connected, ended)}</p>
+      {problem && <p className="terminal-error" role="alert">{problem}</p>}
+      {ask && (
+        <div className="chat-ask" onKeyDown={event => stayOnEscape(event, stay)}>
+          {move.ask && <MoveQuestion ask={move.ask} onYes={move.sayYes} onStay={stay} />}
+          {startAsk && <StartQuestion ask={startAsk} onYes={start.sayYes} onCancel={stay} />}
+        </div>
+      )}
       {ended
         ? <Unsent texts={[...(state?.queue ?? []).map(message => message.text), draft.text]} />
-        : state && <ChatComposer id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} />}
+        : state && (
+          <ChatComposer
+            id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} voice={voice}
+            moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
+          />
+        )}
     </div>
   )
+}
+
+function stayOnEscape(event: KeyboardEvent, stay: () => void) {
+  event.stopPropagation()
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  stay()
+}
+
+/** Keeps the focus in the view when what had it goes away or is switched off: with the focus on the page, the next
+ * letter typed would be one of the dashboard's shortcuts. A question gets it, and what it was asked from gets it back. */
+function useFocusInside(root: RefObject<HTMLElement | null>, ask: object | null, busy: boolean) {
+  const hadFocus = root.current?.contains(document.activeElement) === true
+  const from = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const view = root.current
+    if (!view || !hadFocus) return
+    if (ask || busy) {
+      from.current ??= document.activeElement as HTMLElement
+      const no = ask && view.querySelector<HTMLElement>('[data-cancel]')
+      if (no) no.focus()
+      else view.focus({ preventScroll: true })
+    } else if (from.current) {
+      ;(from.current.isConnected ? from.current : view).focus({ preventScroll: true })
+      from.current = null
+    }
+    // `hadFocus` is as it was when these changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [root, ask, busy])
+  useLayoutEffect(() => {
+    if (hadFocus && document.activeElement === document.body) root.current?.focus({ preventScroll: true })
+  })
 }
 
 function statusText(state: ChatState | null, connected: boolean, ended: boolean): string {

@@ -6,6 +6,7 @@ import {
   encodeResize,
   listSessions,
   openSession,
+  openSessionWith,
   peekOffset,
   sendIfOpen,
   ticketFor,
@@ -182,5 +183,66 @@ describe('sendIfOpen', () => {
     expect(socket.send).not.toHaveBeenCalled()
     expect(sendIfOpen(null, 'x')).toBe(false)
     expect(sendIfOpen(undefined, 'x')).toBe(false)
+  })
+})
+
+describe('openSessionWith', () => {
+  class FakeSocket {
+    static OPEN = 1
+    static last: FakeSocket
+    readyState = 1
+    binaryType = ''
+    sent: string[] = []
+    closed = false
+    onopen?: () => void
+    onmessage?: (event: object) => void
+    onclose?: () => void
+    constructor() { FakeSocket.last = this }
+    send(data: Uint8Array) { this.sent.push(new TextDecoder().decode(data)) }
+    close() { this.closed = true }
+  }
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    vi.stubGlobal('fetch', async (url: string) => new Response(JSON.stringify(
+      url.endsWith('/ticket') ? { ticket: 't' } : session)))
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('types the command once the new shell has said what it says, and leaves', async () => {
+    const opened = openSessionWith('claude')
+    await wait(0)
+    const socket = FakeSocket.last
+    socket.onopen!()
+    await wait(200)
+    socket.onmessage!({ data: new ArrayBuffer(1) })
+    await wait(200)
+    expect(socket.sent).toEqual([])
+    await wait(100)
+    expect(socket.sent).toEqual(['claude\r'])
+    await wait(300)
+    await expect(opened).resolves.toEqual({ id: 'abc123', typed: true })
+    expect(socket.closed).toBe(true)
+  })
+
+  it('does not wait for ever for a shell that goes on printing', async () => {
+    void openSessionWith('claude')
+    await wait(0)
+    FakeSocket.last.onopen!()
+    for (let i = 0; i < 31; i += 1) {
+      FakeSocket.last.onmessage!({ data: new ArrayBuffer(1) })
+      await wait(100)
+    }
+    expect(FakeSocket.last.sent).toEqual(['claude\r'])
+  })
+
+  it.each(['closes', 'never opens'])('says that nothing was typed if the connection %s', async how => {
+    const opened = openSessionWith('claude')
+    await wait(0)
+    if (how === 'closes') FakeSocket.last.onclose!()
+    await wait(10_000)
+    await expect(opened).resolves.toEqual({ id: 'abc123', typed: false })
+    expect(FakeSocket.last.sent).toEqual([])
   })
 })

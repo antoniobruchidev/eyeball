@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { closeChat, GoneError } from '../../lib/chatApi'
+import { closeChat, GoneError, listChats } from '../../lib/chatApi'
 import type { ChatRow, ChatState } from '../../lib/chatApi'
-import { NO_DRAFT } from '../../lib/chatDraft'
+import { added, NO_DRAFT, unsentFact } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
@@ -12,15 +12,19 @@ import type { ChatLive } from './ChatView'
 
 /** The Claude window: each running chat is a tab. All of them stay connected,
  * so a tab shows at once that its chat asks something. */
-export function ChatPanel({ terminalLock = 'none', onAsking, started, onShown }: {
+export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, started, onShown, onTerminal }: {
   /** `/api/config.terminal_lock`: whether this device must unlock first. */
   terminalLock?: 'none' | 'required' | 'no_password'
+  /** Whether the server can turn speech into text. */
+  voice?: boolean
   /** Told whether a chat waits for an answer. */
   onAsking?: (asking: boolean) => void
   /** A chat to show the tab of, which the list may not have yet. */
   started?: ChatState | null
   /** Told once `started` is shown. */
   onShown?: () => void
+  /** Show the Terminal window on this tab. */
+  onTerminal?: (terminalId: string) => void
 }) {
   const holdsToken = useSyncExternalStore(subscribe, hasToken)
   const unlocked = terminalLock === 'none' || holdsToken
@@ -36,12 +40,16 @@ export function ChatPanel({ terminalLock = 'none', onAsking, started, onShown }:
   const [closeError, setCloseError] = useState<string | null>(null)
   const closed = useRef(new Set<string>())
 
+  const adopt = useCallback((fresh: ChatRow[]) => {
+    setChats(known => withFresh(known, fresh).filter(chat => !closed.current.has(chat.id)))
+  }, [])
+
   // At once when the lock changes too: a locked device gets no titles.
   useEffect(() => watchChats(fresh => {
     setListError(null)
     setListed(true)
-    setChats(known => withFresh(known, fresh).filter(chat => !closed.current.has(chat.id)))
-  }, e => setListError(e instanceof Error ? e.message : 'could not list the chats')), [unlocked])
+    adopt(fresh)
+  }, e => setListError(e instanceof Error ? e.message : 'could not list the chats')), [unlocked, adopt])
 
   useEffect(() => {
     setActiveId(current => (chats.some(chat => chat.id === current) ? current : chats.at(-1)?.id ?? null))
@@ -87,13 +95,54 @@ export function ChatPanel({ terminalLock = 'none', onAsking, started, onShown }:
       }
     }
     setCloseError(null)
-    closed.current.add(tab.id)
-    setChats(all => all.filter(chat => chat.id !== tab.id))
-    onDraft(tab.id, () => NO_DRAFT)
+    remove(tab.id)
+  }
+
+  const remove = (id: string) => {
+    closed.current.add(id)
+    setChats(all => all.filter(chat => chat.id !== id))
+    onDraft(id, () => NO_DRAFT)
+  }
+
+  const section = useRef<HTMLElement>(null)
+  /** With its view the focus would go, and the next letter typed would be one of the dashboard's shortcuts. */
+  const keepFocus = () => {
+    if (section.current?.contains(document.activeElement)) section.current.focus({ preventScroll: true })
+  }
+
+  const onMoved = (id: string, terminalId: string) => {
+    keepFocus()
+    remove(id)
+    onTerminal?.(terminalId)
+  }
+
+  const onResumed = (id: string, chat: ChatState) => {
+    keepFocus()
+    const waiting = live[id]?.state?.queue.map(message => message.text) ?? []
+    const unsent = [...waiting, drafts[id]?.text ?? ''].filter(text => text.trim())
+    onDraft(chat.id, now => unsent.reduce(added, now))
+    onDraft(id, () => NO_DRAFT)
+    closed.current.add(id)
+    setChats(all => all.filter(each => each.id !== chat.id).map(each => (each.id === id ? chat : each)))
+    setActiveId(current => (current === id ? chat.id : current))
+    // The ended one is off this window either way; the server only keeps it for others who look on.
+    closeChat(id).catch(() => {})
+  }
+
+  const goTo = async (id: string) => {
+    if (!chats.some(chat => chat.id === id)) {
+      try {
+        adopt(await listChats())
+      } catch (e) {
+        if (!(e instanceof LockedError)) setListError(e instanceof Error ? e.message : 'could not list the chats')
+        return
+      }
+    }
+    setActiveId(id)
   }
 
   return (
-    <section className={CHAT_CLASS}>
+    <section ref={section} className={CHAT_CLASS} tabIndex={-1}>
       <div className="terminal-bar">
         <div className="terminal-tabs" role="tablist" aria-label="Chats">
           {tabs.map(tab => (
@@ -125,7 +174,9 @@ export function ChatPanel({ terminalLock = 'none', onAsking, started, onShown }:
       {unlocked && chats.map(chat => (
         <ChatView
           key={chat.id} id={chat.id} hidden={chat.id !== activeId}
-          draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive}
+          draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive} terminalLock={terminalLock} voice={voice}
+          onTerminal={terminalId => onTerminal?.(terminalId)} onChat={chatId => { void goTo(chatId) }}
+          onMoved={onMoved} onResumed={onResumed}
         />
       ))}
     </section>
@@ -172,9 +223,7 @@ function closingQuestion({ status, background, waiting, writing }: Tab): string 
   if (status === 'working') facts.push('Claude is still working.')
   if (status === 'asking') facts.push('Claude is waiting for your answer.')
   if (background.length > 0) facts.push(`Still running in the background: ${background.join(', ')}.`)
-  const messages = `${waiting} message${waiting === 1 ? '' : 's'}`
-  if (waiting > 0 && writing) facts.push(`${messages} and the one you are writing have not been sent.`)
-  else if (waiting > 0) facts.push(`${messages} ${waiting === 1 ? 'has' : 'have'} not been sent.`)
-  else if (writing) facts.push('Your message has not been sent.')
+  const unsent = unsentFact(waiting, writing)
+  if (unsent) facts.push(unsent)
   return facts.length > 0 ? `${facts.join(' ')} End it?` : null
 }

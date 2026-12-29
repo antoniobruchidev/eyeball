@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { VoiceStatus } from '../types'
+import { speak } from '../lib/chatApi'
 import { LockedError } from '../lib/terminalLock'
 import { UnlockPrompt } from './UnlockPrompt'
 import { formatElapsed, MAX_RECORDING_MS, sendVoice, VoiceError, voiceBlocker } from '../lib/voice'
@@ -16,9 +17,11 @@ type Phase =
 
 /** Tap to record, tap again to send. The server transcribes the clip and
  * types it into the session that was active when recording STARTED, so
- * switching tabs while talking cannot redirect the words. */
-export function VoiceButton({ sessionId, locked = false, onLockedClip, onUnlocked }: {
+ * switching tabs while talking cannot redirect the words. With `onText` the
+ * session is a chat, and its words are handed on instead of sent. */
+export function VoiceButton({ sessionId, onText, locked = false, onLockedClip, onUnlocked }: {
   sessionId: string | null
+  onText?: (text: string) => void
   /** The panel is locked: the button hides unless it holds a clip or a recording. */
   locked?: boolean
   /** Told when a clip is waiting on an unlock, so the panel keeps this
@@ -43,8 +46,17 @@ export function VoiceButton({ sessionId, locked = false, onLockedClip, onUnlocke
     stream.current = null
   }
 
+  const onTextRef = useRef(onText)
+  onTextRef.current = onText
   const send = useCallback(async (clip: Blob, target: string) => {
     try {
+      if (onTextRef.current) {
+        const text = (await speak(target, clip)).trim()
+        if (unmounted.current) return
+        setPhase(text ? { kind: 'idle' } : { kind: 'done', message: 'nothing heard' })
+        if (text) onTextRef.current(text)
+        return
+      }
       const result = await sendVoice(target, clip)
       if (!unmounted.current) {
         setPhase({ kind: 'done', message: result.injected ? `sent: ${result.text}` : 'nothing heard' })
@@ -146,14 +158,16 @@ export function VoiceButton({ sessionId, locked = false, onLockedClip, onUnlocke
     return <button className="terminal-tab terminal-mic" disabled title={blocker} aria-label="voice unavailable">🎤</button>
   }
   const recording = phase.kind === 'recording'
+  const off = phase.kind === 'sending' || phase.kind === 'starting' || (!recording && !sessionId)
   if (locked && (phase.kind === 'idle' || phase.kind === 'done' || phase.kind === 'error')) return null
   return (
     <>
       <button
         className={recording ? 'terminal-tab terminal-mic is-recording' : 'terminal-tab terminal-mic'}
-        disabled={phase.kind === 'sending' || phase.kind === 'starting' || (!recording && !sessionId)}
-        aria-label={recording ? 'stop recording and send' : 'record a voice message'}
-        onClick={recording ? stop : () => { void start() }}
+        // In a chat it keeps the focus, or the next letter typed would be one of the dashboard's shortcuts.
+        disabled={off && !onText} aria-disabled={(off && Boolean(onText)) || undefined}
+        aria-label={!recording ? 'record a voice message' : onText ? 'stop recording' : 'stop recording and send'}
+        onClick={off ? undefined : recording ? stop : () => { void start() }}
       >
         {recording ? `■ ${formatElapsed(now - phase.startedAt)}` : phase.kind === 'sending' ? '…' : '🎤'}
       </button>

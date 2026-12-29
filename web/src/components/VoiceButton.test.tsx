@@ -44,6 +44,52 @@ async function record(sessionId = 'abc') {
   return view
 }
 
+describe('VoiceButton with onText', () => {
+  const button = () => screen.getByRole('button')
+  const speak = async (answer: Response) => {
+    fetchMock.mockResolvedValue(answer)
+    const onText = vi.fn()
+    render(<VoiceButton sessionId="c_1" onText={onText} />)
+    button().focus()
+    await act(async () => { fireEvent.click(button()) })
+    expect(button().getAttribute('aria-label')).toBe('stop recording')
+    await act(async () => { fireEvent.click(button()) })
+    return onText
+  }
+
+  it('hands on the words, and sends nothing', async () => {
+    const onText = await speak(new Response(JSON.stringify({ text: 'run the tests' })))
+    expect(onText.mock.calls).toEqual([['run the tests']])
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/chats/c_1/voice'])
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('says that nothing was heard', async () => {
+    const onText = await speak(new Response(JSON.stringify({ text: ' ' })))
+    expect(onText).not.toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toBe('nothing heard')
+  })
+
+  it('says why a clip was refused', async () => {
+    const onText = await speak(new Response(JSON.stringify({ detail: 'the recording is empty' }), { status: 422 }))
+    expect(onText).not.toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toBe('the recording is empty')
+  })
+
+  it('keeps the focus while the clip is away, and takes no click then', async () => {
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    render(<VoiceButton sessionId="c_1" onText={() => {}} />)
+    button().focus()
+    await act(async () => { fireEvent.click(button()) })
+    await act(async () => { fireEvent.click(button()) })
+    await act(async () => { fireEvent.click(button()) })
+    expect(document.activeElement).toBe(button())
+    expect(button().hasAttribute('disabled')).toBe(false)
+    expect(button().getAttribute('aria-disabled')).toBe('true')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('VoiceButton', () => {
   it('is disabled with the reason on an insecure page', () => {
     Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true })
