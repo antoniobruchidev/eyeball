@@ -250,9 +250,12 @@ with npm, because the web page isn't checked in.
 git clone https://github.com/antoniobruchidev/eyeball.git
 cd eyeball
 (cd web && npm ci && npm run build)     # build the web page
-uv tool install --force .               # puts `eyeball` on your PATH
+uv tool install --force --no-binary-package claude-agent-sdk .   # puts `eyeball` on your PATH
 eyeball setup
 ```
+
+The long option keeps out a second copy of Claude Code (about 312 MB) that one of
+the libraries would bring along. Eyeball uses the one you have.
 
 If your shell can't find `eyeball` afterwards, run `uv tool update-shell` and
 open a new shell.

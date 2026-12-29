@@ -18,6 +18,9 @@ COMMAND="curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash"
 UV_INSTALLER="https://astral.sh/uv/install.sh"
 WHEEL="eyeball-$VERSION-py3-none-any.whl"
 NEEDED_GB=1
+# Eyeball uses the Claude Code of the computer. Without this, uv would bring a second one of 312 MB along: what Eyeball's
+# pyproject.toml says about that, uv reads only in Eyeball's own folder.
+OWN_CLAUDE="--no-binary-package claude-agent-sdk"
 UPDATE_UV="To update it, run uv self update, or update it the way you installed it."
 UNIT_MARKER="# Written by Eyeball, which replaces any change made here." # as in src/eyeball/runner.py
 KEPT="Your checks, their history and your settings stay."
@@ -307,14 +310,14 @@ read_git() {
   if [ -n "$ref" ]; then SOURCE="$SOURCE ($ref)"; fi
   case "$address" in *"#"*) known=no ;; esac
   if [ "$known" = yes ]; then
-    PREVIOUS="uv tool install --force $(quote "git+$address${ref:+@$ref}${folder:+#subdirectory=$folder}")"
+    PREVIOUS="uv tool install --force $OWN_CLAUDE $(quote "git+$address${ref:+@$ref}${folder:+#subdirectory=$folder}")"
   fi
 }
 
 # Sets PREVIOUS for the release INSTALLED, as install_eyeball does it: with the same Python, and with the versions
 # of its libraries, which every release has beside it.
 name_release() {
-  PREVIOUS="uv tool install --force --python 3.13 --constraints $RELEASES/v$INSTALLED/constraints.txt $RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl"
+  PREVIOUS="uv tool install --force $OWN_CLAUDE --python 3.13 --constraints $RELEASES/v$INSTALLED/constraints.txt $RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl"
 }
 
 # Sets FOUND: none, release (its version in INSTALLED) or source (what it is in SOURCE), and
@@ -327,10 +330,10 @@ read_installed() {
   read_entry
   if noted directory; then
     SOURCE="the folder $VALUE"
-    PREVIOUS="uv tool install --force $(quote "$VALUE")"
+    PREVIOUS="uv tool install --force $OWN_CLAUDE $(quote "$VALUE")"
   elif noted editable; then
     SOURCE="the folder $VALUE, and follows every change there"
-    PREVIOUS="uv tool install --force --editable $(quote "$VALUE")"
+    PREVIOUS="uv tool install --force $OWN_CLAUDE --editable $(quote "$VALUE")"
   elif noted git; then
     read_git
   elif noted url; then
@@ -340,7 +343,7 @@ read_installed() {
     case "$VALUE" in
       "$RELEASES/v$INSTALLED/eyeball-$INSTALLED-py3-none-any.whl") name_release ;;
       *[?#]*) ;; # what follows can be a password too
-      *) PREVIOUS="uv tool install --force $(quote "$VALUE")" ;;
+      *) PREVIOUS="uv tool install --force $OWN_CLAUDE $(quote "$VALUE")" ;;
     esac
     SOURCE="the address ${VALUE%%[?#]*}"
   elif noted path; then
@@ -351,7 +354,7 @@ read_installed() {
         name_release ;;
       *)
         SOURCE="the file $VALUE"
-        if [ -e "$VALUE" ]; then PREVIOUS="uv tool install --force $(quote "$VALUE")"; fi ;;
+        if [ -e "$VALUE" ]; then PREVIOUS="uv tool install --force $OWN_CLAUDE $(quote "$VALUE")"; fi ;;
     esac
   elif [ "$ENTRY" = "" ] || [[ "$ENTRY" = ", specifier = "* ]]; then
     SOURCE="a package index, so it may even be another program with the same name"
@@ -564,7 +567,7 @@ install_eyeball() {
   say "Installing Eyeball with uv. This can take a few minutes, because uv also downloads the libraries Eyeball needs, and Python if yours does not fit."
   # From an empty folder, so that no settings of a project count; and with BIN on the PATH, as uv
   # would otherwise tell the person to do what add_to_path does.
-  (cd "$TEMPORARY" && PATH="$PATH:$BIN" exec "$UV" tool install --force ${again:+"$again"} --python 3.13 \
+  (cd "$TEMPORARY" && PATH="$PATH:$BIN" exec "$UV" tool install --force $OWN_CLAUDE ${again:+"$again"} --python 3.13 \
     --constraints constraints.txt "$TEMPORARY/$WHEEL" 9<&-) ||
     die_resumable "Eyeball could not be installed. The reason is above. If it is about an option that uv does not know, uv is too old. $UPDATE_UV
 $(way_back)"

@@ -22,6 +22,9 @@ from eyeball import runner
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "install.sh"
 VERSION = "0.2.1"
 RELEASES = "https://github.com/antoniobruchidev/eyeball/releases/download"
+# How it installs Eyeball. The settings for uv in the package count only in its own folder: without the option a second
+# Claude Code, of 312 MB, comes along.
+OURS = "uv tool install --force --no-binary-package claude-agent-sdk"
 AGAIN = "curl -fsSL https://antoniobruchi.dev/install/eyeball.sh | bash"
 WHEEL = f"eyeball-{VERSION}-py3-none-any.whl"
 UBUNTU = 'PRETTY_NAME="Ubuntu 24.04.3 LTS"\nID=ubuntu\nVERSION_ID="24.04"\n'
@@ -456,7 +459,7 @@ def test_a_fresh_install(machine):
     assert all("--proto =https --proto-redir =https" in call and "--speed-time" in call
                for call in r.called("curl"))
     [install] = _installs(r)
-    assert install.startswith("uv tool install --force --python 3.13 "
+    assert install.startswith(f"{OURS} --python 3.13 "
                               "--constraints constraints.txt /")
     assert install.endswith(f"/{WHEEL}")
     assert [call for call in r.calls if "update-shell" in call or "eyeball " in call][-2:] == [
@@ -594,7 +597,7 @@ def test_the_same_release_that_does_not_run_is_installed_again(machine):
     # What runs has lost its files, so setup must restart it as after an upgrade.
     assert machine.handed_over() == ["setup", "--upgraded"]
     assert machine.note.read_text() == f"{VERSION}\n\n"
-    assert "--force --reinstall --python" in _installs(r)[0]
+    assert "--reinstall --python" in _installs(r)[0]
 
 
 def test_a_first_install_that_does_not_run_is_still_a_first_one(machine):
@@ -603,7 +606,7 @@ def test_a_first_install_that_does_not_run_is_still_a_first_one(machine):
     r = machine.run()
     # Nothing was ever set up, so setup has its first questions to ask.
     assert r.code == 0 and machine.handed_over() == ["setup"] and not machine.note.exists()
-    assert "--force --reinstall --python" in _installs(r)[0]
+    assert "--reinstall --python" in _installs(r)[0]
 
 
 def test_an_upgrade_cut_short_that_does_not_run_keeps_its_way_back(machine):
@@ -653,7 +656,7 @@ def test_an_older_release_is_upgraded(machine, by_address):
     # With the libraries that it was tested with, like the install.
     assert machine.handed_over() == [
         "setup", "--upgraded", "--previous",
-        f"uv tool install --force --python 3.13 --constraints {RELEASES}/v0.1.9/constraints.txt "
+        f"{OURS} --python 3.13 --constraints {RELEASES}/v0.1.9/constraints.txt "
         f"{_old('0.1.9')}"]
 
 
@@ -696,17 +699,17 @@ def test_another_source_is_named_and_its_command_kept(machine, source, named, wo
     setup, upgraded, previous, command = machine.handed_over()
     assert (setup, upgraded, previous) == ("setup", "--upgraded", "--previous")
     # What a shell makes of it when the person pastes it.
-    assert shlex.split(command) == ["uv", "tool", "install", "--force", *words]
+    assert shlex.split(command) == [*OURS.split(), *words]
     pasted = subprocess.run(["/bin/bash", "-c", f"uv() {{ printf '%s\\n' \"$@\"; }}; {command}"],
                             capture_output=True, text=True, env={"PATH": ""}).stdout
-    assert pasted.splitlines() == ["tool", "install", "--force", *words]
+    assert pasted.splitlines() == [*OURS.split()[1:], *words]
 
 
 @pytest.mark.parametrize("source,command", [
     (', git = "https://me:s3cret@example.com/x?rev=v1"',
-     "uv tool install --force git+https://example.com/x@v1"),
-    (', git = "https://s3cret@example.com/x"', "uv tool install --force git+https://example.com/x"),
-    (', git = "ssh://me:s3cret@example.com/x"', "uv tool install --force git+ssh://me@example.com/x"),
+     f"{OURS} git+https://example.com/x@v1"),
+    (', git = "https://s3cret@example.com/x"', f"{OURS} git+https://example.com/x"),
+    (', git = "ssh://me:s3cret@example.com/x"', f"{OURS} git+ssh://me@example.com/x"),
     (', url = "https://example.com/eyeball.whl?key=s3cret"', None)])
 def test_a_password_in_an_address_goes_nowhere(machine, source, command):
     machine.has(source)
@@ -734,7 +737,7 @@ def test_a_receipt_on_several_lines_is_read(machine):
         '[tool]\nrequirements = [\n    { name = "other", directory = "/no" },\n'
         '    { name = "eyeball", directory = "/home/me/eyeball" },\n]\n')
     machine.run("y\n")
-    assert machine.handed_over()[-1] == "uv tool install --force /home/me/eyeball"
+    assert machine.handed_over()[-1] == f"{OURS} /home/me/eyeball"
 
 
 @pytest.mark.parametrize("where", ["on the PATH", "where uv puts its own"])
@@ -756,7 +759,7 @@ def test_a_link_left_by_an_install_that_was_cut_short_is_no_other_program(machin
 
 # -- an upgrade that was cut short -------------------------------------------------------
 
-BACK = ["--previous", "uv tool install --force /home/me/eyeball"]
+BACK = ["--previous", f"{OURS} /home/me/eyeball"]
 
 
 def test_an_upgrade_cut_short_in_setup_is_still_one(machine):
@@ -807,7 +810,7 @@ def test_the_guide_names_the_way_back_as_it_is_printed(machine):
 @pytest.mark.parametrize("previous,units,named", [
     (BACK[1], ["eyeball-manager.service", "eyeball-repo@.service"], 3),
     (BACK[1], ["eyeball-manager.service"], 1), (BACK[1], [], 0),
-    (f"uv tool install --force --python 3.13 --constraints {RELEASES}/v0.2.0/constraints.txt "
+    (f"{OURS} --python 3.13 --constraints {RELEASES}/v0.2.0/constraints.txt "
      f"{RELEASES}/v0.2.0/x.whl",
      ["eyeball-manager.service"], 0)])
 def test_the_way_back_stops_the_services_that_an_old_version_cannot_run(

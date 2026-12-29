@@ -269,11 +269,13 @@ command that brings back what you had, if there is one. For a release it looks
 like this, with the version you want in all three places:
 
 ```bash
-uv tool install --force --python 3.13 --constraints https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/constraints.txt https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/eyeball-0.2.0-py3-none-any.whl
+uv tool install --force --no-binary-package claude-agent-sdk --python 3.13 --constraints https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/constraints.txt https://github.com/antoniobruchidev/eyeball/releases/download/v0.2.0/eyeball-0.2.0-py3-none-any.whl
 ```
 
 The first address holds the versions of the libraries that this release was
 tested with. If one of the two can't be reached, uv says so and changes nothing.
+`--no-binary-package claude-agent-sdk` keeps out a second copy of Claude Code
+(about 312 MB): Eyeball uses the one you have.
 
 This works for 0.2.0 and later. Then restart what runs, with
 [these steps](manager.md#after-an-upgrade).

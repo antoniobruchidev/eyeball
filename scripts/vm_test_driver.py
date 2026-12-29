@@ -927,7 +927,8 @@ def folder(m: Machine) -> None:
     back = printed_commands(done.text, "To go back to the version you had before, run:")
     m.fact("the way back", "\n".join([*first, *back]))
     m.check("it gives the commands that stop the new services, and the one that brings the folder back",
-            bool(first) and back == [f"uv tool install --force {HOME}/eyeball-{OLD}"], f"{first} {back}")
+            bool(first) and back == [
+                f"uv tool install --force --no-binary-package claude-agent-sdk {HOME}/eyeball-{OLD}"], f"{first} {back}")
     m.check("it says to turn on a service of one's own again", "systemctl --user enable --now eyeball@my-app.service" in done.text)
     for number, command in enumerate([*first, *back], 2):
         m.need(f"this printed command ends well: {command}", m.terminal(f"{number}-back", command, []))
