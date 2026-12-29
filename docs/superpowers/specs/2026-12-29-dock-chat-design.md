@@ -1,6 +1,6 @@
 # Claude and Codex chats in the dashboard: design
 
-Date: 2026-12-29. Status: waiting for the owner's approval.
+Date: 2026-12-29. Status: approved by the owner on 2026-12-29.
 
 "(Call.)" marks what the owner did not decide and can overrule.
 
@@ -35,7 +35,7 @@ messages were lost, or if Copy gave anything but the exact text.
 - Only sessions of the repo that the dashboard belongs to.
 - Eyeball talks to each agent directly.
 - No terminal behind the chat; on dashboard and phone; a session can move to a terminal and back, and is open in one
-  place at a time. (Proposed to the owner twice and built on, never answered in so many words.)
+  place at a time. (Approved with this design.)
 
 ## Approaches
 
@@ -203,7 +203,7 @@ release contains this. Using it on the owner's own computer doesn't wait for tha
 
 **Until there is an answer** the code stays on its own branch, not pushed, since the repo is public and people install
 from it. It is installed only on the owner's computer. Other releases go on without it. Afterwards it comes in as a
-normal part. (Proposed; the owner's to decide.)
+normal part. (Decided by the owner on 2026-12-29.)
 
 ## Testing
 
