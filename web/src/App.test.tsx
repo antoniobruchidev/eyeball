@@ -5,7 +5,9 @@ import { refusalOf } from './lib/access'
 import * as api from './lib/api'
 
 vi.mock('./lib/api')
-vi.mock('./components/TerminalPanel', () => ({ TerminalPanel: () => null }))  // xterm needs a canvas
+vi.mock('./components/TerminalPanel', () => ({  // xterm needs a canvas
+  TerminalPanel: ({ show }: { show?: string | null }) => <p>terminal tab {show}</p>,
+}))
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
@@ -45,11 +47,41 @@ it('opens the Claude window from the dock, only where the server has chats', asy
   expect(screen.queryByRole('button', { name: 'Claude' })).toBeNull()
   without.unmount()
 
-  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))  // the list of chats
+  const chat = { id: 'c', status: 'idle', title: 'Started here', background: [], models: [], queue: [] }
+  vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => {
+    if (url === '/api/chats' && how?.method === 'POST') return new Response(JSON.stringify(chat), { status: 201 })
+    return new Promise<Response>(() => {})
+  }))
   vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
+  localStorage.clear()  // no window is open
   render(<App />)
   fireEvent.click(await screen.findByRole('button', { name: 'Claude' }))
-  expect(await screen.findByRole('tablist', { name: 'Chats' })).toBeTruthy()
+  expect(screen.queryByRole('tablist', { name: 'Chats' })).toBeNull()
+  fireEvent.click(screen.getByRole('menuitem', { name: 'New chat' }))
+  expect(await screen.findByRole('tab', { name: 'Started here' })).toBeTruthy()
+})
+
+it('opens the Terminal window on the tab that has the session picked in the Claude menu', async () => {
+  for (const fn of Object.values(api)) {
+    if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))
+  }
+  vi.mocked(api.subscribe).mockReturnValue(() => {})
+  vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
+  localStorage.clear()
+  const answer = (body: object, status = 200) => new Response(JSON.stringify(body), { status })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => {
+    if (how?.method === 'POST' && url === '/api/chats') {
+      return answer({ detail: 'open there', needs: 'terminal', terminal_id: 't7' }, 409)
+    }
+    if (url === '/api/chats/sessions?agent=claude') {
+      return answer({ sessions: [{ session_id: 's', title: 'Last one', changed: 1, branch: null, open: null }] })
+    }
+    return answer(url === '/api/chats' ? { chats: [] } : [])
+  }))
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Claude' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Last one/ }))
+  expect(await screen.findByText('terminal tab t7')).toBeTruthy()
 })
 
 it('shows on the dock that a chat asks something, with one list request at a time', async () => {
@@ -67,10 +99,11 @@ it('shows on the dock that a chat asks something, with one list request at a tim
   const chip = await screen.findByRole('button', { name: /^Claude ?waits for your answer$/ })
   const reads = () => fetched.mock.calls.filter(([url]) => url === '/api/chats').length
   expect(reads()).toBe(1)
-  // The window reads the list itself from now on.
+  // The menu looks for running chats, and the window then reads the list itself.
   fireEvent.click(chip)
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Open window' }))
   await screen.findByRole('tablist', { name: 'Chats' })
-  await waitFor(() => expect(reads()).toBe(2))
+  await waitFor(() => expect(reads()).toBe(3))
   expect(screen.getByRole('button', { name: /^Claude ?waits for your answer$/ })).toBeTruthy()
 })
 

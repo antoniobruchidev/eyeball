@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { closeChat, GoneError } from '../../lib/chatApi'
-import type { ChatRow } from '../../lib/chatApi'
+import type { ChatRow, ChatState } from '../../lib/chatApi'
 import { NO_DRAFT } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { CHAT_CLASS } from '../../lib/hotkeys'
@@ -12,11 +12,15 @@ import type { ChatLive } from './ChatView'
 
 /** The Claude window: each running chat is a tab. All of them stay connected,
  * so a tab shows at once that its chat asks something. */
-export function ChatPanel({ terminalLock = 'none', onAsking }: {
+export function ChatPanel({ terminalLock = 'none', onAsking, started, onShown }: {
   /** `/api/config.terminal_lock`: whether this device must unlock first. */
   terminalLock?: 'none' | 'required' | 'no_password'
   /** Told whether a chat waits for an answer. */
   onAsking?: (asking: boolean) => void
+  /** A chat to show the tab of, which the list may not have yet. */
+  started?: ChatState | null
+  /** Told once `started` is shown. */
+  onShown?: () => void
 }) {
   const holdsToken = useSyncExternalStore(subscribe, hasToken)
   const unlocked = terminalLock === 'none' || holdsToken
@@ -42,6 +46,14 @@ export function ChatPanel({ terminalLock = 'none', onAsking }: {
   useEffect(() => {
     setActiveId(current => (chats.some(chat => chat.id === current) ? current : chats.at(-1)?.id ?? null))
   }, [chats])
+
+  // After the effect above, which would otherwise have the last word when the window opens.
+  useEffect(() => {
+    if (!started) return
+    setChats(all => (all.some(chat => chat.id === started.id) ? all : [...all, started]))
+    setActiveId(started.id)
+    onShown?.()
+  }, [started, onShown])
 
   const onLive = useCallback((id: string, now: ChatLive) => setLive(all => ({ ...all, [id]: now })), [])
   const onDraft = useCallback((id: string, change: (draft: Draft) => Draft) => {

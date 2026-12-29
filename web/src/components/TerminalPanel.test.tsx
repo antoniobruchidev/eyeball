@@ -318,3 +318,25 @@ describe('TerminalPanel copying', () => {
     expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull()
   })
 })
+
+describe('a tab asked for from outside', () => {
+  const active = (name: string) => screen.getByText(name).closest('button')?.className ?? ''
+
+  it('is the one shown when the window opens for it', async () => {
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' }), row({ id: 's2' })])
+    const onShown = vi.fn()
+    render(<TerminalPanel fontSize={14} refreshTick={0} show="s1" onShown={onShown} />)
+    await waitFor(() => expect(onShown).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(active('s1')).toContain('is-active'))
+  })
+
+  it('is shown in a window that is open already, also a tab made meanwhile', async () => {
+    const list = vi.mocked(terminalLib.listSessions)
+    list.mockResolvedValue([row({ id: 's1' })])
+    const { rerender } = render(<TerminalPanel fontSize={14} refreshTick={0} />)
+    await screen.findByText('s1')
+    list.mockResolvedValue([row({ id: 's1' }), row({ id: 's2' }), row({ id: 's3' })])
+    rerender(<TerminalPanel fontSize={14} refreshTick={0} show="s2" onShown={() => {}} />)
+    await waitFor(() => expect(active('s2')).toContain('is-active'))
+  })
+})

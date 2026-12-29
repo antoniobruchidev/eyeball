@@ -20,7 +20,7 @@ const PHONE_WIDTH = 700
 // viewer's own; any other (a replay on attach, another viewer's) is not.
 const OWN_COPY_MS = 10_000
 
-export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange }: {
+export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange, show, onShown }: {
   fontSize: number
   voice?: boolean
   /** `/api/config.voice_status`/`voice_help`/`voice_reason`: when voice is off, the mic says why. */
@@ -35,6 +35,10 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
   refreshTick: number
   /** Told the tab being viewed. */
   onActiveChange?: (id: string | null) => void
+  /** A tab to switch to, which the listing here may not have yet. */
+  show?: string | null
+  /** Told once `show` is the tab viewed. */
+  onShown?: () => void
 }) {
   // A remote owner types the terminal password before anything here may
   // reach the server; the token lives in terminalLock's memory, so this
@@ -45,7 +49,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
   const unlockedRef = useRef(unlocked)
   unlockedRef.current = unlocked
   // The first listing/open ran; later unlocks reattach instead.
-  const bootedRef = useRef(false)
+  const [booted, setBooted] = useState(false)
   // A voice clip refused as locked waits inside VoiceButton, which then owns the prompt.
   const [voiceWaiting, setVoiceWaiting] = useState(false)
   const [sessions, setSessions] = useState<TerminalSession[]>([])
@@ -282,7 +286,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
     // that resolves after the panel was closed and reopened (or after a
     // second run already started) would otherwise stomp fresher
     // sessions/activeId state with what it fetched a beat too late.
-    if (!unlocked || bootedRef.current) return
+    if (!unlocked || booted) return
     let cancelled = false
     listSessions()
       .then(async existing => {
@@ -300,8 +304,8 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
           sessionsRef.current = [...sessionsRef.current, target]
           setSessions(sessionsRef.current)
         }
-        bootedRef.current = true
         setActiveId(target.id)
+        setBooted(true)
       })
       .catch(e => {
         if (cancelled) return
@@ -309,7 +313,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
         else setError(e instanceof Error ? e.message : 'could not open a terminal')
       })
     return () => { cancelled = true }
-  }, [unlocked])
+  }, [unlocked, booted])
 
   // The app saw the server's set of tabs or a handoff change.
   useEffect(() => {
@@ -317,6 +321,14 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
     handledTick.current = refreshTick
     refresh(true).catch(() => {})
   }, [refreshTick, refresh])
+
+  // Only once booted, or the first listing would pick another tab after this.
+  useEffect(() => {
+    if (!show || !booted || !unlocked) return
+    refresh()
+      .then(() => { setActiveId(show); onShown?.() })
+      .catch(e => setError(e instanceof Error ? e.message : 'could not list the terminals'))
+  }, [show, booted, unlocked, refresh, onShown])
 
   // An auto-focused handoff tab may sit beyond the strip's edge. Only when
   // the active tab changes, so a user scrolling the strip is left alone.
@@ -396,7 +408,7 @@ export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp,
   // does the work as soon as `unlocked` flips.
   const afterUnlock = () => {
     const id = activeIdRef.current
-    if (bootedRef.current && id) attach(id).catch(() => setError('could not attach'))
+    if (booted && id) attach(id).catch(() => setError('could not attach'))
   }
 
   return (

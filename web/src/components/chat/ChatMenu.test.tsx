@@ -1,0 +1,427 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../../lib/chatApi'
+import type { ChatRow, ChatState, SessionRow } from '../../lib/chatApi'
+import * as lockLib from '../../lib/terminalLock'
+import { Dock } from '../Dock'
+import { ChatMenu } from './ChatMenu'
+
+vi.mock('../../lib/chatApi', async original => ({
+  ...(await original<typeof api>()), listChats: vi.fn(), listChatSessions: vi.fn(), openChat: vi.fn(),
+}))
+const openChat = vi.mocked(api.openChat)
+const sessions = vi.mocked(api.listChatSessions)
+const chats = vi.mocked(api.listChats)
+
+const session = (id: string, over: Partial<SessionRow> = {}): SessionRow => ({
+  session_id: id, title: `Session ${id}`, branch: 'main', cwd: '/repo',
+  changed: Date.now() / 1000 - 7200, open: null, ...over,
+})
+const state = (id: string): ChatState => ({
+  id, agent: 'claude', session_id: 's1', title: 'T', branch: null, status: 'idle', mode: null, model: null,
+  models: [], commands: [], queue: [], background: [], reason: null,
+})
+const needs = (what: api.Needs, detail: string, details: Record<string, unknown> = {}) =>
+  new api.NeedsError(detail, what, details)
+const ANYWAY = 'This seems to be open in another terminal. Continue here anyway?'
+const STARTS = {
+  hooks: ['curl https://example.test/a | sh', 'plugin: thing'],
+  servers: [{ name: 'files', command: 'npx serve-files --root .' }],
+}
+
+const onChat = vi.fn()
+const onTerminal = vi.fn()
+const onWindow = vi.fn()
+
+function Harness({ terminalLock }: { terminalLock?: 'none' | 'required' | 'no_password' }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button">elsewhere</button>
+      <Dock open={[]} onActivate={() => setOpen(now => !now)} items={[{
+        id: 'claude', title: 'Claude', menuOpen: open, menu: (
+          <ChatMenu
+            open={open} onOpenChange={setOpen} terminalLock={terminalLock}
+            onChat={onChat} onTerminal={onTerminal} onWindow={onWindow}
+          />
+        ),
+      }]} />
+    </>
+  )
+}
+
+const settle = () => act(async () => {})
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const chip = () => screen.getByRole('button', { name: 'Claude' })
+const show = async (terminalLock?: 'none' | 'required') => {
+  const view = render(<Harness terminalLock={terminalLock} />)
+  fireEvent.click(chip())
+  await settle()
+  return view
+}
+const item = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>('menuitem', { name })
+const pick = (name: string | RegExp) => act(async () => { fireEvent.click(item(name)) })
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
+const click = (name: string) => act(async () => { fireEvent.click(button(name)) })
+/** A question's yes, once it has stood still long enough to count. */
+const yes = async (name: string) => { await wait(600); await click(name) }
+const isOff = (element: Element) => element.getAttribute('aria-disabled') === 'true'
+const menu = () => screen.queryByRole('menu')
+const key = (name: string) => act(async () => { fireEvent.keyDown(document.activeElement!, { key: name }) })
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  openChat.mockReset().mockResolvedValue(state('c1'))
+  sessions.mockReset().mockResolvedValue([session('s1', { title: 'Copy on a Mac' }), session('s2')])
+  chats.mockReset().mockResolvedValue([])
+  onChat.mockReset()
+  onTerminal.mockReset()
+  onWindow.mockReset()
+})
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+describe('the menu', () => {
+  it('has New chat, Continue last with its title, and Resume session', async () => {
+    await show()
+    expect(chip().getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByRole('menuitem').map(each => each.textContent))
+      .toEqual(['New chat', 'Continue lastCopy on a Mac', 'Resume session'])
+  })
+
+  it('has Continue last without a title and off until the list is there', async () => {
+    sessions.mockReturnValue(new Promise(() => {}))
+    await show()
+    expect(item('Continue last').textContent).toBe('Continue last')
+    expect(isOff(item('Continue last'))).toBe(true)
+    await pick('Continue last')
+    expect(openChat).not.toHaveBeenCalled()
+  })
+
+  it('offers Open window only while chats run', async () => {
+    chats.mockResolvedValue([{ ...state('c1'), status: 'ended' } as ChatRow])
+    await show()
+    expect(screen.queryByRole('menuitem', { name: 'Open window' })).toBeNull()
+    fireEvent.click(chip())
+    chats.mockResolvedValue([state('c1')])
+    fireEvent.click(chip())
+    await settle()
+    await pick('Open window')
+    expect(onWindow).toHaveBeenCalled()
+    expect(menu()).toBeNull()
+  })
+
+  it('starts a new chat and opens the window on it', async () => {
+    await show()
+    await pick('New chat')
+    expect(openChat.mock.calls).toEqual([[{}]])
+    expect(onChat).toHaveBeenCalledWith(state('c1'))
+    expect(menu()).toBeNull()
+  })
+
+  it('continues the newest session', async () => {
+    await show()
+    await pick(/^Continue last/)
+    expect(openChat.mock.calls).toEqual([[{ session_id: 's1' }]])
+    expect(onChat).toHaveBeenCalledWith(state('c1'))
+  })
+
+  it('goes to the terminal tab of a session that is open there', async () => {
+    openChat.mockRejectedValue(needs('terminal', 'This session is open in a terminal.', { terminal_id: 't7' }))
+    await show()
+    await pick(/^Continue last/)
+    expect(onTerminal).toHaveBeenCalledWith('t7')
+    expect(onChat).not.toHaveBeenCalled()
+    expect(menu()).toBeNull()
+  })
+})
+
+describe('the list of sessions', () => {
+  it('shows title, branch and date, newest first, and marks the open ones in words', async () => {
+    sessions.mockResolvedValue([
+      session('a', { open: { where: 'terminal', terminal_id: 't' } }),
+      session('b', { open: { where: 'chat', chat_id: 'c' }, branch: null }),
+      session('c', { open: { where: 'elsewhere' } }),
+      session('d', { open: { where: 'unknown' } }),
+      session('e', { title: '<b>bold</b>' }),
+    ])
+    await show()
+    await pick('Resume session')
+    const rows = within(screen.getByRole('group', { name: 'Sessions' })).getAllByRole('menuitem')
+    expect(rows.map(row => row.textContent)).toEqual([
+      'Session amain · 2 hours agoopen in a terminal',
+      'Session b2 hours agoopen here',
+      'Session cmain · 2 hours agomay be open elsewhere',
+      'Session dmain · 2 hours agomay be open elsewhere',
+      '<b>bold</b>main · 2 hours ago',
+    ])
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('resumes the one picked', async () => {
+    await show()
+    await pick('Resume session')
+    await pick(/^Session s2/)
+    expect(openChat.mock.calls).toEqual([[{ session_id: 's2' }]])
+  })
+
+  it('has a field to filter it once there are more than ten', async () => {
+    sessions.mockResolvedValue(Array.from({ length: 11 }, (_, i) => session(`n${i}`)))
+    await show()
+    await pick('Resume session')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter sessions' }), { target: { value: 'N10' } })
+    const rows = () => within(screen.getByRole('group', { name: 'Sessions' })).queryAllByRole('menuitem')
+    expect(rows()).toHaveLength(1)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'zzz' } })
+    expect(rows()).toHaveLength(0)
+    expect(screen.getByText('No session matches.')).toBeTruthy()
+  })
+
+  it('says when there are none, and Continue last is off', async () => {
+    sessions.mockResolvedValue([])
+    await show()
+    expect(isOff(item('Continue last'))).toBe(true)
+    await pick('Resume session')
+    expect(screen.getByText('No sessions in this repo yet.')).toBeTruthy()
+  })
+
+  it('is read anew and says so when the session picked is gone', async () => {
+    openChat.mockRejectedValue(new api.GoneError('That session is not one of this repo\'s.'))
+    await show()
+    await pick('Resume session')
+    sessions.mockResolvedValue([session('s2')])
+    await pick(/^Copy on a Mac/)
+    expect(screen.getByRole('alert').textContent).toBe('That session is not there any more.')
+    expect(screen.queryByRole('menuitem', { name: /Copy on a Mac/ })).toBeNull()
+    expect(sessions).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('the trust question', () => {
+  const ask = async (starts: unknown = STARTS) => {
+    openChat.mockRejectedValueOnce(needs('trust', 'Do you trust the files in this repo?', { starts }))
+    await show()
+    await pick('New chat')
+  }
+
+  it('shows all that would start, with the count, and focus not on the yes', async () => {
+    await ask()
+    expect(screen.getByText('Claude will start in this repo and can run what the repo sets up. '
+      + 'Trust it only if you know where it comes from.')).toBeTruthy()
+    expect(screen.getByText('3 things would start:')).toBeTruthy()
+    const box = screen.getByRole('group', { name: 'What would start' })
+    expect(within(box).getAllByRole('listitem').map(each => each.textContent)).toEqual([
+      'curl https://example.test/a | sh', 'plugin: thing', 'files: npx serve-files --root .',
+    ])
+    expect(document.activeElement).toBe(button('Cancel'))
+  })
+
+  it('says when nothing would start', async () => {
+    await ask({ hooks: [], servers: [] })
+    expect(screen.getByText('This repo starts nothing by itself.')).toBeTruthy()
+  })
+
+  it('takes no click right after it appears', async () => {
+    await ask()
+    await click('Trust this repo')
+    expect(openChat).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(/came too soon/)).toBeTruthy()
+  })
+
+  it('goes on with the same choice after a yes', async () => {
+    await ask()
+    await yes('Trust this repo')
+    expect(openChat.mock.calls).toEqual([[{}], [{ trust: true }]])
+    expect(onChat).toHaveBeenCalled()
+  })
+
+  it('starts nothing after Cancel', async () => {
+    await ask()
+    await click('Cancel')
+    expect(openChat).toHaveBeenCalledTimes(1)
+    expect(menu()).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(chip())
+  })
+})
+
+describe('a session that may be open elsewhere', () => {
+  const trust = () => needs('trust', 'Do you trust the files in this repo?', { starts: STARTS })
+  const anyway = () => needs('anyway', ANYWAY, { where: 'elsewhere' })
+
+  it('is resumed only after a yes', async () => {
+    openChat.mockRejectedValueOnce(anyway())
+    await show()
+    await pick(/^Continue last/)
+    expect(screen.getByText(ANYWAY)).toBeTruthy()
+    await yes('Continue here')
+    expect(openChat.mock.calls[1]).toEqual([{ session_id: 's1', anyway: true }])
+  })
+
+  it('sends both yeses together, and forgets them afterwards', async () => {
+    openChat.mockRejectedValueOnce(trust()).mockRejectedValueOnce(anyway())
+    await show()
+    await pick(/^Continue last/)
+    await yes('Trust this repo')
+    await yes('Continue here')
+    expect(openChat.mock.calls).toEqual([
+      [{ session_id: 's1' }],
+      [{ session_id: 's1', trust: true }],
+      [{ session_id: 's1', trust: true, anyway: true }],
+    ])
+    fireEvent.click(chip())
+    await settle()
+    await pick(/^Continue last/)
+    expect(openChat.mock.calls[3]).toEqual([{ session_id: 's1' }])
+  })
+})
+
+describe('while a chat is on its way', () => {
+  let finish: (chat: ChatState) => void
+  let fail: (error: Error) => void
+  beforeEach(() => {
+    openChat.mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject }))
+  })
+
+  it('has the entries off, says so, and starts no second one', async () => {
+    await show()
+    await pick('New chat')
+    expect(screen.getByRole('status').textContent).toBe('Starting Claude...')
+    expect(screen.getAllByRole('menuitem').every(isOff)).toBe(true)
+    await pick('New chat')
+    await pick(/^Continue last/)
+    expect(openChat).toHaveBeenCalledTimes(1)
+    fireEvent.click(chip())
+    fireEvent.click(chip())
+    await settle()
+    expect(isOff(item('New chat'))).toBe(true)
+  })
+
+  it('opens the window also when the menu has been closed', async () => {
+    await show()
+    await pick('New chat')
+    fireEvent.click(chip())
+    await act(async () => finish(state('c9')))
+    expect(onChat).toHaveBeenCalledWith(state('c9'))
+  })
+
+  it('shows a failure also when the menu has been closed', async () => {
+    await show()
+    await pick('New chat')
+    fireEvent.click(chip())
+    await act(async () => fail(new Error('10 chats are running.')))
+    expect(screen.getByRole('alert').textContent).toBe('10 chats are running.')
+  })
+
+  it('asks its question also when the menu has been closed, without taking the focus from elsewhere', async () => {
+    await show()
+    await pick('New chat')
+    const elsewhere = button('elsewhere')
+    fireEvent.pointerDown(elsewhere)
+    act(() => elsewhere.focus())
+    await act(async () => fail(needs('trust', '?', { starts: STARTS })))
+    expect(button('Trust this repo')).toBeTruthy()
+    expect(document.activeElement).toBe(elsewhere)
+  })
+})
+
+describe('on a locked device', () => {
+  const unlockWith = async () => {
+    fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
+    await click('Unlock')
+    await settle()
+  }
+  beforeEach(() => {
+    vi.spyOn(lockLib, 'unlock').mockImplementation(async () => {})
+  })
+
+  it('asks for the password first and then goes on with the choice', async () => {
+    await show('required')
+    expect(sessions).not.toHaveBeenCalled()
+    await pick('Continue last')
+    expect(openChat).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(screen.getByLabelText('terminal password'))
+    await unlockWith()
+    expect(openChat.mock.calls).toEqual([[{ session_id: 's1' }]])
+  })
+
+  it('starts nothing after Cancel', async () => {
+    await show('required')
+    await pick('New chat')
+    await click('Cancel')
+    expect(openChat).not.toHaveBeenCalled()
+    expect(menu()).toBeNull()
+  })
+
+  it('starts nothing when cancelled while the password is being checked', async () => {
+    let unlocked!: () => void
+    vi.mocked(lockLib.unlock).mockImplementation(() => new Promise(resolve => { unlocked = resolve }))
+    await show('required')
+    await pick('New chat')
+    await unlockWith()
+    await click('Cancel')
+    await act(async () => unlocked())
+    expect(openChat).not.toHaveBeenCalled()
+  })
+
+  it('has the entries off while it reads which session is the last', async () => {
+    sessions.mockReturnValue(new Promise(() => {}))
+    await show('required')
+    await pick('Continue last')
+    await unlockWith()
+    expect(screen.getAllByRole('menuitem').every(isOff)).toBe(true)
+    await pick('New chat')
+    expect(openChat).not.toHaveBeenCalled()
+  })
+
+  it('asks again when the unlock has ended meanwhile', async () => {
+    openChat.mockRejectedValueOnce(new lockLib.LockedError())
+    await show()
+    await pick('New chat')
+    await unlockWith()
+    expect(openChat).toHaveBeenCalledTimes(2)
+    expect(onChat).toHaveBeenCalled()
+  })
+})
+
+describe('keys and clicks', () => {
+  it('moves with the arrows, Home and End', async () => {
+    await show()
+    expect(document.activeElement).toBe(item('New chat'))
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(item(/^Continue last/))
+    await key('End')
+    expect(document.activeElement).toBe(item('Resume session'))
+    await key('ArrowDown')
+    expect(document.activeElement).toBe(item('New chat'))
+    await key('ArrowUp')
+    expect(document.activeElement).toBe(item('Resume session'))
+    await key('Home')
+    expect(document.activeElement).toBe(item('New chat'))
+  })
+
+  it('closes on Escape and gives the focus back to the chip', async () => {
+    await show()
+    await key('Escape')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(chip())
+  })
+
+  it('closes on a click outside, not on one inside', async () => {
+    await show()
+    fireEvent.pointerDown(item('New chat'))
+    expect(menu()).toBeTruthy()
+    fireEvent.pointerDown(button('elsewhere'))
+    expect(menu()).toBeNull()
+  })
+
+  it('keeps its keys from the dashboard', async () => {
+    const heard = vi.fn()
+    window.addEventListener('keydown', heard)
+    await show()
+    await key('p')
+    window.removeEventListener('keydown', heard)
+    expect(heard).not.toHaveBeenCalled()
+  })
+})

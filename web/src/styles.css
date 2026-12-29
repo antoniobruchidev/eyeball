@@ -573,6 +573,38 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
   font-size: 11px; font-weight: 600; min-width: 18px; padding: 0 5px;
   text-align: center; font-variant-numeric: tabular-nums; }
 
+/* The Claude chip's menu. Fixed, and placed by ChatMenu, so that it stays on
+   a small screen; above the windows, which the canvas keeps to itself. */
+.dock-menu { display: flex; }
+.chat-menu { position: fixed; z-index: 20; display: flex; flex-direction: column;
+  width: min(360px, 100vw - 16px); padding: 4px; overflow-y: auto; font-size: 13px;
+  background: var(--bg-rail); border: 1px solid var(--line); border-radius: 6px;
+  box-shadow: 0 8px 28px #0008; }
+.chat-menu-entries { display: flex; flex-direction: column; min-height: 0; }
+.chat-menu-item { flex: none; display: flex; flex-direction: column; align-items: flex-start; min-width: 0;
+  background: none; border: 0; border-radius: 4px; color: var(--text); font: inherit; text-align: left;
+  padding: 5px 8px; cursor: pointer; }
+.chat-menu-item:hover, .chat-menu-item:focus-visible { background: var(--line); }
+.chat-menu-item[aria-disabled="true"] { opacity: .45; cursor: default; }
+.chat-menu-item > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-menu-about { color: var(--muted); font-size: 12px; }
+.chat-menu-mark { color: var(--accent); font-size: 12px; }
+/* The list scrolls, the entries around it stay; in a very low window the whole menu scrolls. */
+.chat-menu-sessions { display: flex; flex-direction: column; overflow-y: auto;
+  min-height: 90px; margin: 2px 0; border-block: 1px solid var(--line); }
+.chat-menu-filter { flex: none; margin: 4px 4px 2px; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; color: var(--text); font: inherit; padding: 4px 8px; }
+.chat-menu-filter:focus { border-color: var(--accent); outline: none; }
+.chat-menu-note { color: var(--muted); margin: 4px 8px; }
+.chat-menu .terminal-error { margin: 4px 8px; }
+.chat-menu-ask { padding: 4px 8px; }
+.chat-menu-ask p { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.chat-menu-starts { max-height: 30vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px;
+  margin-bottom: 8px; font-family: var(--mono); font-size: 12px; }
+.chat-menu-starts ul { margin: 0; padding: 6px 8px 6px 24px; }
+.chat-menu-starts li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-menu-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
 /* Raised for the length of a drag or resize. Without it, the pointer
    crossing the preview iframe hands every event to that other document
    and the window stops following. */

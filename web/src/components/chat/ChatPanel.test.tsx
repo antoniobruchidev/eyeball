@@ -302,3 +302,25 @@ describe('on a locked device', () => {
     expect(screen.getByText(/eyeball terminal-password/)).toBeTruthy()
   })
 })
+
+describe('a chat started from the dock', () => {
+  const chat = (id: string): ChatState => ({ ...row(id), title: `Chat ${id}`, background: [], queue: [], commands: [] })
+
+  it('has its tab at once and is the one shown, also before the list has it', async () => {
+    list.mockResolvedValue([row('a'), row('b')])
+    const onShown = vi.fn()
+    const view = await show()
+    fireEvent.click(tab('Chat a'))
+    view.rerender(<ChatPanel started={chat('c')} onShown={onShown} />)
+    await act(async () => {})
+    expect(tab('Chat c').getAttribute('aria-selected')).toBe('true')
+    expect(onShown).toHaveBeenCalledTimes(1)
+  })
+
+  it('is the one shown when the window opens for it, though a later one runs', async () => {
+    list.mockResolvedValue([row('a'), row('b')])
+    await show({ started: chat('a') })
+    expect(tab('Chat a').getAttribute('aria-selected')).toBe('true')
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+  })
+})
