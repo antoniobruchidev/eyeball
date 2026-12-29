@@ -119,7 +119,7 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
   the terminal's, and from the phone chat's hooks where a repo has them. The record is not documented, so nothing
   relies on it alone: where Claude runs in a dashboard terminal and its session can't be told, resuming any session
   warns first. A new chat never does. (Call.)
-- One open outside Eyeball gets the same warning where the record shows it: "This seems to be open in another terminal.
+- One open outside Eyeball gets the same warning where the record shows it: "This seems to be open in another terminal or dashboard.
   Continue here anyway?" Codex refuses a second writer by itself.
 - Several browser windows and the phone may show one chat. They are viewers of the same program, and an answer in one
   shows in all.
