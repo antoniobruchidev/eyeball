@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from eyeball import access, adoption, cli, hostservers, manager, network, runner, termlock
+from eyeball import access, adoption, cli, config, hostservers, manager, manager_app, network, runner, termlock
 from eyeball.machine import Machine
 from eyeball.machinegate import MachineGate
 from eyeball.repobook import MachineSettings, Network, Repo, RepoBook
@@ -1336,3 +1336,26 @@ def test_a_detached_start_that_fails_is_said(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(manager, "_START_WAIT", 10.0)
     assert manager.install() == 1
     assert "_manager.log" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("offers,chats,count", [
+    ({"chat_agents": ["claude"]}, {"chats": [{"status": "idle"}, {"status": "ended"}]}, 3),
+    ({"chat_agents": []}, {"chats": []}, 2),
+    ({}, None, 2),  # an older server, which knows no chats
+    ({"chat_agents": ["claude"]}, None, None),  # it has chats, but does not say how many
+    ({"chat_agents": ["claude"]}, {"chats": ["odd"]}, None),
+])
+def test_restart_counts_chats_too(monkeypatch, tmp_path, offers, chats, count):
+    folder = set_up(tmp_path / "repo")
+    answers = {
+        "/api/config": {"server_id": config.server_id(folder), "terminal": True, **offers},
+        "/api/terminal/sessions": {"sessions": [{"exited": False}, {"exited": False}, {"exited": True}]},
+        "/api/chats": chats,
+    }
+
+    def fetch(port, path):
+        body = answers[path]
+        return (404, {}) if body is None else (200, body)
+
+    monkeypatch.setattr(manager.pairall, "loopback_fetch", fetch)
+    assert manager_app.open_sessions(Repo("repo", str(tmp_path / "repo")), 7317) == count

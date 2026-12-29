@@ -91,13 +91,29 @@ TESTER_REFUSED = {
     ("POST", "/api/terminal/lock"),
     ("WS", "/api/terminal/ws"),
     ("DELETE", "/api/room"),
+    ("GET", "/api/chats"),
+    ("POST", "/api/chats"),
+    ("GET", "/api/chats/sessions"),
+    ("DELETE", "/api/chats/{chat_id}"),
+    ("POST", "/api/chats/{chat_id}/ticket"),
+    ("WS", "/api/chats/ws"),
+    ("GET", "/api/chats/{chat_id}/earlier"),
+    ("POST", "/api/chats/{chat_id}/messages"),
+    ("DELETE", "/api/chats/{chat_id}/messages/{message_id}"),
+    ("POST", "/api/chats/{chat_id}/stop"),
+    ("POST", "/api/chats/{chat_id}/tasks/{task_id}/stop"),
+    ("POST", "/api/chats/{chat_id}/questions/{question_id}/answer"),
+    ("PUT", "/api/chats/{chat_id}/settings"),
+    ("POST", "/api/chats/{chat_id}/terminal"),
+    ("POST", "/api/chats/{chat_id}/voice"),
 }
-SOCKETS = {("WS", "/api/terminal/ws")}
+SOCKETS = {("WS", "/api/terminal/ws"), ("WS", "/api/chats/ws")}
 SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",
           "key": "K", "session_id": "s", "reply_id": "r_00000000",
           "item_id": "r_00000000", "device_id": "d", "kind": "tester", "message_id": "1",
           "conversation_id": "aaaaaaaa-0000-4000-8000-000000000001", "program": "git",
-          "requester": "s", "handoff_id": "h_00000000", "question_id": "q_00000000"}
+          "requester": "s", "handoff_id": "h_00000000", "question_id": "q_00000000",
+          "chat_id": "c_00000000"}
 
 
 def _sample(path: str) -> str:
@@ -168,10 +184,11 @@ def test_tester_is_refused(eyeball_dir, stub, method, path):
     assert stub.started == [] and stub.stopped == []
 
 
-def test_tester_terminal_socket_is_closed(eyeball_dir, stub):
+@pytest.mark.parametrize("path", sorted(path for _, path in SOCKETS))
+def test_tester_sockets_are_closed(eyeball_dir, stub, path):
     client = _client(_app(eyeball_dir, stub), "tester-tok")
     with pytest.raises(WebSocketDisconnect) as caught:
-        with client.websocket_connect("/api/terminal/ws?ticket=x"):
+        with client.websocket_connect(f"{path}?ticket=x"):
             pass
     assert caught.value.code == 1008
 

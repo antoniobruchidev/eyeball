@@ -30,5 +30,25 @@ def paste_bytes(text: str) -> bytes:
     return PASTE_START + text.encode() + PASTE_END + b"\r"
 
 
+# transcribe identifies the format from the bytes themselves, so the name is
+# a courtesy: it follows the type the recorder declared, and anything else
+# (the phone posts application/octet-stream) goes as clip.bin and still
+# works. Parameters (`;codecs=opus`) are dropped.
+_CLIP_NAMES = {
+    "audio/mp4": "clip.m4a",
+    "audio/webm": "clip.webm",
+    "audio/ogg": "clip.ogg",
+    "audio/wav": "clip.wav",
+}
+
+
+def clip_name(content_type: str | None) -> tuple[str, str]:
+    """The (filename, content type) a clip is sent to transcribe with."""
+    media = (content_type or "").split(";", 1)[0].strip().lower()
+    if media in _CLIP_NAMES:
+        return _CLIP_NAMES[media], media
+    return "clip.bin", "application/octet-stream"
+
+
 class TranscriptionError(Exception):
     """The clip could not be turned into text. The message is for the human."""

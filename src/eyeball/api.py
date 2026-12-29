@@ -15,7 +15,6 @@ import threading
 from collections.abc import Collection
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder as jsonable
@@ -55,15 +54,21 @@ from . import (
 )
 from .access import (
     DASHBOARD_HEADER,  # noqa: F401 - imported from here by pairall and the tests
+    TERMINAL_LOCKED_CODE,
     UNLOCK_HEADER,  # noqa: F401 - likewise
     _action_unlock_required,
     _from_the_dashboard,
     _is_unlocked,
+    _origin_ok,
     _owner_only,
     _touch_unlock,
     _unlock_key,
     _unlock_required,
 )
+from .agentchat import routes as chat_routes
+from .agentchat.chats import Chats
+from .agentchat.trust import Trust
+from .bodies import BodyTooLarge, read_capped
 from .errors import (
     Conflict,
     NotFound,
@@ -78,9 +83,8 @@ logger = logging.getLogger("eyeball")
 
 POLL_SECONDS = 2.0
 
-# An open terminal socket whose unlock ended (idle, locked, revoked) closes
-# with this, so the window shows "Locked" rather than "ended" or "Reattach".
-TERMINAL_LOCKED_CODE = 4002
+# How often chats that nobody has used for too long are looked for.
+REAP_SECONDS = 60.0
 
 # Where GET /api/config points the owner when voice is not ready.
 VOICE_HELP_URL = "https://github.com/antoniobruchidev/transcribe#readme"
@@ -88,25 +92,6 @@ VOICE_HELP_URL = "https://github.com/antoniobruchidev/transcribe#readme"
 VOICE_SETTINGS_INVALID = (
     "eyeball's voice settings are invalid; see eyeball's log or run eyeball voice-setup"
 )
-# transcribe identifies the format from the bytes themselves, so the name is
-# a courtesy: it follows the type the recorder declared, and anything else
-# (the phone posts application/octet-stream) goes as clip.bin and still
-# works. Parameters (`;codecs=opus`) are dropped.
-_CLIP_NAMES = {
-    "audio/mp4": "clip.m4a",
-    "audio/webm": "clip.webm",
-    "audio/ogg": "clip.ogg",
-    "audio/wav": "clip.wav",
-}
-
-
-def _clip_name(content_type: str | None) -> tuple[str, str]:
-    """The (filename, content type) a clip is sent to transcribe with."""
-    media = (content_type or "").split(";", 1)[0].strip().lower()
-    if media in _CLIP_NAMES:
-        return _CLIP_NAMES[media], media
-    return "clip.bin", "application/octet-stream"
-
 
 # The revision of a file that is not there yet. A real hash can never equal
 # it, which is what makes creation safe: two tabs that both opened an empty
@@ -782,6 +767,17 @@ def create_app(
         if started:
             print(f"autostart:           starting {', '.join(started)}", flush=True)
 
+    async def _reap_chats(chats: Chats) -> None:
+        while True:
+            await asyncio.sleep(REAP_SECONDS)
+            try:
+                await chats.reap()
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():  # shutdown; else only something in there was cancelled
+                    raise
+            except Exception as error:  # its text could hold some of a chat
+                logger.error("ending unused chats failed, trying again: %s", type(error).__name__)
+
     @asynccontextmanager
     async def lifespan(built: FastAPI):
         # A buzz from a sync route arrives on a worker thread; the pusher
@@ -815,7 +811,15 @@ def create_app(
                 or logger.error("the handoff wake-up loop failed", exc_info=t.exception())
             )
         autostarting = asyncio.create_task(_autostart()) if autostart else None
+        chats = built.state.chats
+        chats_reap = None
+        if chats is not None:
+            chats.reopen()  # the app may have run and ended before
+            chats_reap = asyncio.create_task(_reap_chats(chats))
         yield
+        if chats_reap is not None:
+            chats_reap.cancel()
+            await asyncio.wait([chats_reap])
         if autostarting is not None and not autostarting.done():
             autostarting.cancel()
         sends_watch.cancel()
@@ -835,8 +839,9 @@ def create_app(
         if registry is not None:
             # Each session leads its own process group, so nothing else
             # brings these down — not uvicorn's shutdown, not the exit of
-            # this process.
-            await registry.close_all()
+            # this process. Nor the chats' programs. Together, so that the
+            # time they are given to end is waited for once.
+            await asyncio.gather(chats.close_all(), registry.close_all())
         voice_client_ = getattr(built.state, "voice_client", None)
         if voice_client_ is not None:
             await voice_client_.aclose()
@@ -912,6 +917,12 @@ def create_app(
         else None
     )
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
+    # Claude's chats run commands as the terminal does, so they exist only where it does.
+    app.state.chats = (
+        Chats(chat_routes.agent_maker(f"http://127.0.0.1:{live_ports[0]}" if live_ports else ""))
+        if terminal
+        else None
+    )
     # Every remote server has the lock, terminal or not: it also guards the
     # device, token and service actions. With a machine, wrong passwords
     # count per device for all its repos together.
@@ -1117,6 +1128,11 @@ def create_app(
         # capability to spawn shells must not be switchable by an HTTP
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
+        values["chat_agents"] = (
+            ["claude"]
+            if app.state.chats is not None and not is_restricted(request) and chat_routes.claude_cli()
+            else []
+        )
         values["voice"] = False
         if (
             app.state.voice
@@ -1978,20 +1994,6 @@ def create_app(
                 lock.book.touch(unlock)
             return {"ticket": ticket, "expires_in": tickets.ttl}
 
-        def _origin_ok(socket: WebSocket) -> bool:
-            """Refuse a handshake whose Origin is not our own host.
-
-            Defence in depth behind the ticket, not the primary lock: a
-            page that cannot obtain a ticket has nothing to send anyway.
-            A missing Origin is allowed — non-browser clients (curl, a
-            test) send none, and they are not the threat this guards.
-            """
-            origin = socket.headers.get("origin")
-            if not origin:
-                return True
-            host = socket.headers.get("host", "")
-            return urlsplit(origin).netloc == host
-
         def _clamp_size(value: object) -> int:
             """Clamp one resize dimension into a range the pty can take.
 
@@ -2282,12 +2284,8 @@ def create_app(
                 finally:
                     session.detach(client)
 
-        class _BodyTooLarge(Exception):
-            def __init__(self, noun: str):
-                self.noun = noun
-
-        @app.exception_handler(_BodyTooLarge)
-        async def _too_large(_: Request, exc: _BodyTooLarge):
+        @app.exception_handler(BodyTooLarge)
+        async def _too_large(_: Request, exc: BodyTooLarge):
             return JSONResponse(status_code=413, content={"detail": f"{exc.noun} too large"})
 
         async def _from_the_requester(
@@ -2306,18 +2304,7 @@ def create_app(
             supplied = request.headers.get("x-eyeball-reply-token", "").encode("latin-1", "replace")
             if not session.reply_token_matches(supplied):
                 raise PermissionDenied("wrong reply token")
-            return session, await _read_capped(request, limit, noun)
-
-        async def _read_capped(request: Request, limit: int, noun: str) -> bytes:
-            declared = request.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > limit:
-                raise _BodyTooLarge(noun)
-            body = bytearray()
-            async for chunk in request.stream():
-                body += chunk
-                if len(body) > limit:
-                    raise _BodyTooLarge(noun)
-            return bytes(body)
+            return session, await read_capped(request, limit, noun)
 
         MAX_REPLY_BYTES = 256 * 1024
 
@@ -2481,7 +2468,7 @@ def create_app(
             try:
                 session, raw = await _from_the_requester(
                     session_id, request, questions_mod.MAX_BODY_BYTES, "question")
-            except _BodyTooLarge:
+            except BodyTooLarge:
                 questions.refused(terminals.get(session_id), None)
                 raise
             try:
@@ -2549,7 +2536,7 @@ def create_app(
         async def answer_question(
             session_id: str, question_id: str, request: Request, unlock: str = Depends(_may_answer),
         ):
-            raw = await _read_capped(request, MAX_MESSAGE_BYTES, "answer")
+            raw = await read_capped(request, MAX_MESSAGE_BYTES, "answer")
             try:
                 body = json.loads(raw)
             except (ValueError, RecursionError):
@@ -2677,7 +2664,7 @@ def create_app(
             # A second lock behind the middleware's, as for voice.
             if not remoteauth.may_chat(remoteauth.role_of(request.scope)):
                 raise PermissionDenied("the chat is for the owner only")
-            raw = await _read_capped(request, MAX_MESSAGE_BYTES, "message")
+            raw = await read_capped(request, MAX_MESSAGE_BYTES, "message")
             try:
                 text = json.loads(raw)["text"]
                 text = voice_mod.clean_transcript(text)
@@ -2755,7 +2742,7 @@ def create_app(
                     lock.book.touch(unlock)  # an accepted clip is activity
                 try:
                     text = await voice_client_.transcribe(
-                        bytes(audio), *_clip_name(request.headers.get("content-type"))
+                        bytes(audio), *voice_mod.clip_name(request.headers.get("content-type"))
                     )
                 except voice_mod.TranscriptionError as exc:
                     return JSONResponse(
@@ -2782,6 +2769,14 @@ def create_app(
                 if refused is not None:
                     return refused
                 return {"text": text, "injected": True}
+
+        chat_routes.add_routes(
+            app, chats=app.state.chats, trust=Trust(termlock.config_dir() / "trusted_repos.json"),
+            # Tickets of their own: a flood of one kind must not use up the other's.
+            terminals=terminals, tickets=terminal_mod.TicketBook(), lock=lock, eyeball_dir=eyeball_dir,
+            voice_client=app.state.voice_client, from_dashboard=_from_the_dashboard,
+            unlock_required=_unlock_required,
+        )
 
     # -- the room: one chat between the owner and the allowed devices --------
 

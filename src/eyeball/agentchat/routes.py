@@ -1,0 +1,447 @@
+"""What a browser can do with the chats: `/api/chats`.
+
+Whoever gets past the guards here runs commands on this computer, so they are those of the terminal's routes in
+`api.create_app`, in the same order: the dashboard's header, the owner, the unlock. No request body, title or chat
+text goes to a log from here, nor the text of an error, which could hold some.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Annotated
+from weakref import WeakValueDictionary
+
+import pydantic
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field
+
+from .. import remoteauth, terminal, termlock, voice
+from ..access import TERMINAL_LOCKED_CODE, _is_unlocked, _origin_ok, _owner_only, _unlock_key
+from ..bodies import BodyTooLarge, read_capped
+from ..errors import Conflict, EyeballError, NotFound, PermissionDenied, TerminalLocked, ValidationError
+from .chats import Chat, Chats, Viewer
+from .claude import MODES, Ask, ClaudeAgent, chat_env
+from .sessions import check_id, claude_history, list_claude, where_open, whereabouts
+from .trust import Trust, what_starts
+
+AGENT = "claude"
+MAX_BODY_BYTES = 64 * 1024
+# What `api` has an answer for. Anything else is answered here, or its text would go to the log.
+_ANSWERED = (NotFound, ValidationError, PermissionDenied, Conflict, BodyTooLarge, HTTPException)
+_TRY_AGAIN = 1013  # to the browser: come back with a new ticket, or learn that the chat is gone
+
+log = logging.getLogger(__name__)
+
+
+def claude_cli() -> str | None:
+    """The owner's own `claude`."""
+    return shutil.which("claude")
+
+
+def agent_maker(base_url: str) -> Callable[[Chat, Ask], ClaudeAgent]:
+    """What `Chats` starts a chat's program with. `base_url`: this server's address on this computer."""
+    def make(chat: Chat, ask: Ask) -> ClaudeAgent:
+        env = chat_env(chat.id, chat.token, f"{base_url}/api/chats/{chat.id}")
+        return ClaudeAgent(cli=_need_cli(), cwd=chat.cwd, resume=chat.session_id, env=env, ask=ask,
+                           extra_context=lambda: None)
+    return make
+
+
+def _need_cli() -> str:
+    cli = claude_cli()
+    if cli is None:
+        raise Conflict("Claude Code was not found on this computer.")
+    return cli
+
+
+class _Body(BaseModel):
+    """Strict: a request that is only half understood must not start or allow anything."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class OpenBody(_Body):
+    agent: str
+    session_id: str | None = None
+    trust: bool = False
+    anyway: bool = False
+
+
+class MessageBody(_Body):
+    text: str
+
+
+class AnswerBody(_Body):
+    answer: str
+    reason: str | None = None
+    answers: dict[str, str] | None = None
+
+
+class SettingsBody(_Body):
+    mode: str | None = None
+    model: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+
+
+class TerminalBody(_Body):
+    end_background: bool = False
+
+
+class _Answer(JSONResponse):
+    """JSON in ASCII: Claude cuts long output, at times through the middle of an emoji, and half a one is not UTF-8."""
+
+    def render(self, content) -> bytes:
+        return json.dumps(content).encode("ascii")
+
+
+class _Route(APIRoute):
+    def get_route_handler(self) -> Callable:
+        handle = super().get_route_handler()
+
+        async def answer(request: Request):
+            try:
+                return await handle(request)
+            except _ANSWERED:
+                raise
+            except EyeballError as error:
+                return JSONResponse(status_code=502, content={"detail": str(error)})
+            except Exception as error:  # the SDK's too: they come as they are
+                log.error("%s %s failed: %s", request.method, self.path, type(error).__name__)
+                return JSONResponse(status_code=502, content={"detail": "That did not work. Try again."})
+
+        return answer
+
+
+def _needs(what: str, detail: str, **more) -> _Answer:
+    """Not done: the owner has to say something first, or go elsewhere."""
+    return _Answer(status_code=409, content={"detail": detail, "needs": what, **more})
+
+
+def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.Registry, tickets: terminal.TicketBook,
+               lock: termlock.TerminalLock, eyeball_dir: Path, voice_client, from_dashboard: Callable,
+               unlock_required: Callable) -> None:
+    repo_root = Path(eyeball_dir).resolve().parent
+    # Held while a session is opened in a chat or moved to a terminal: only one program may write to it.
+    session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+    trusted_start: asyncio.Task[Chat] | None = None  # the new chat that a yes to the trust question is starting
+
+    def owner(request: Request) -> None:
+        # The second lock: the middleware refuses a tester already.
+        _owner_only(request, "a chat with Claude")
+
+    router = APIRouter(prefix="/api/chats", route_class=_Route, default_response_class=_Answer,
+                       dependencies=[Depends(from_dashboard), Depends(owner)])
+    Unlock = Annotated[str | None, Depends(unlock_required)]
+
+    def still_unlocked(unlock: str | None) -> None:
+        """The unlock may have ended since the guard looked, as while the body came in. Counts as activity."""
+        if unlock is not None and not lock.book.touch(unlock):
+            raise TerminalLocked("locked")
+
+    async def read[B: _Body](request: Request, unlock: str | None, model: type[B]) -> B:
+        """The body. Not by FastAPI, whose errors repeat what was sent."""
+        raw = await read_capped(request, MAX_BODY_BYTES, "message")
+        still_unlocked(unlock)
+        try:
+            return model.model_validate_json(raw or b"{}")
+        except pydantic.ValidationError:
+            known = ", ".join(model.model_fields)
+            raise ValidationError(f"The body must be JSON with nothing but: {known}.") from None
+
+    def find(chat_id: str) -> Chat:
+        chat = chats.get(chat_id)
+        if chat is None:
+            raise NotFound("There is no such chat.")
+        return chat
+
+    # Which there are
+
+    @router.get("")
+    async def list_chats(unlocked: Annotated[bool, Depends(_is_unlocked)]):
+        rows = []
+        for state in chats.list():
+            row = {key: value for key, value in state.items() if key not in ("queue", "commands")}
+            if not unlocked:  # the title is the owner's first message
+                row |= {"title": None, "reason": None,
+                        "background": [{**task, "text": None} for task in row["background"]]}
+            rows.append(row)
+        return {"chats": rows}
+
+    @router.get("/sessions")
+    async def list_sessions(unlock: Unlock, agent: str = ""):
+        check_agent(agent)
+        rows, find_open = await asyncio.to_thread(lambda: (list_claude(repo_root), whereabouts(terminals)))
+
+        def is_open(session_id: str) -> dict | None:
+            chat = chats.by_session(session_id)
+            return {"where": "chat", "chat_id": chat.id} if chat else find_open(session_id)
+
+        return {"sessions": [{**row, "open": is_open(row["session_id"])} for row in rows]}
+
+    def check_agent(agent: str) -> None:
+        if agent != AGENT:
+            raise ValidationError(f"agent must be {AGENT}")
+
+    # Starting and ending
+
+    @router.post("", status_code=201)
+    async def open_chat(request: Request, unlock: Unlock):
+        body = await read(request, unlock, OpenBody)
+        check_agent(body.agent)
+        session_id = check_id(body.session_id) if body.session_id is not None else None
+        _need_cli()
+        if session_id is None:
+            return await open_new(body, unlock)
+        async with session_lock(session_id):
+            return await resume(session_id, body, unlock)
+
+    def session_lock(session_id: str) -> asyncio.Lock:
+        return session_locks.setdefault(session_id, asyncio.Lock())
+
+    async def ask_for_trust() -> _Answer:
+        return _needs("trust", "Do you trust the files in this repo? Claude may run what they name.",
+                      starts=await asyncio.to_thread(what_starts, repo_root))
+
+    async def open_new(body: OpenBody, unlock: str | None):
+        nonlocal trusted_start
+        if not body.trust:
+            if not await asyncio.to_thread(trust.has, repo_root):
+                return await ask_for_trust()
+            return (await start(unlock, repo_root)).state()
+        # One yes sent twice, as by a double click, starts one chat.
+        if trusted_start is not None and not trusted_start.done():
+            return _Answer((await asyncio.shield(trusted_start)).state())
+        trusted_start = asyncio.create_task(trust_and_start(unlock, repo_root))
+        return (await asyncio.shield(trusted_start)).state()
+
+    async def resume(session_id: str, body: OpenBody, unlock: str | None):
+        if chat := chats.by_session(session_id):  # it may still be starting
+            return _Answer((await chats.open(AGENT, chat.cwd, session_id, "", [], False)).state())
+        rows = await asyncio.to_thread(list_claude, repo_root)
+        row = next((row for row in rows if row["session_id"] == session_id), None)
+        if row is None:
+            raise NotFound("That session is not one of this repo's.")
+        items, earlier = await asyncio.to_thread(claude_history, session_id, row["cwd"])
+        trusted = await asyncio.to_thread(trust.has, repo_root)
+        # Looked at last: whatever opens the session after this is not seen.
+        found = await asyncio.to_thread(where_open, session_id, terminals)
+        if found and found["where"] == "terminal":
+            return _needs("terminal", "This session is open in a terminal.", terminal_id=found["terminal_id"])
+        if not trusted and not body.trust:
+            return await ask_for_trust()
+        if found and not body.anyway:
+            return _needs("anyway", "This seems to be open in another terminal. Continue here anyway?",
+                          where=found["where"])
+        begin = start if trusted else trust_and_start
+        return (await begin(unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
+
+    async def trust_and_start(unlock: str | None, *args) -> Chat:
+        """Only for a request that said yes, and that nothing else holds up."""
+        still_unlocked(unlock)
+        await asyncio.to_thread(trust.add, repo_root)
+        return await start(unlock, *args)
+
+    async def start(unlock: str | None, cwd: Path, session_id: str | None = None, title: str = "",
+                    items: list[dict] = (), earlier: bool = False) -> Chat:
+        still_unlocked(unlock)
+        return await chats.open(AGENT, cwd, session_id, title, list(items), earlier)
+
+    @router.delete("/{chat_id}")
+    async def close_chat(chat_id: str, unlock: Unlock):
+        find(chat_id)
+        still_unlocked(unlock)
+        await chats.close(chat_id)
+        return {"ok": True}
+
+    @router.post("/{chat_id}/terminal")
+    async def to_terminal(chat_id: str, request: Request, unlock: Unlock):
+        check_can_move(find(chat_id))
+        body = await read(request, unlock, TerminalBody)
+        cli = _need_cli()
+        async with session_lock(find(chat_id).session_id or ""):
+            chat = find(chat_id)
+            check_can_move(chat)
+            state = chat.state()
+            if state["background"] and not body.end_background:
+                return _needs("end_background", "This ends what Claude still runs in the background.",
+                              background=state["background"])
+            await chats.close(chat_id)  # returns once the program is gone
+            try:
+                session = terminals.create(argv=[cli, "--resume", chat.session_id], cwd=chat.cwd,
+                                           label=state["title"] or None)
+            except Exception as error:
+                log.error("no terminal for a chat's session: %s", type(error).__name__)
+                why = f" {error}" if isinstance(error, EyeballError) else ""
+                raise EyeballError(f"The chat is closed, but no terminal could be opened.{why} "
+                                   "The session is still in the list.") from None
+            return {"terminal_id": session.id}
+
+    def check_can_move(chat: Chat) -> None:
+        status = chat.state()["status"]
+        if status in ("working", "asking"):
+            raise Conflict("Stop Claude or answer it first.")
+        if status == "starting" or chat.session_id is None:
+            raise Conflict("There is no session to open yet. Write to Claude first.")
+
+    # What is said in one
+
+    @router.get("/{chat_id}/earlier")
+    async def earlier_items(chat_id: str, unlock: Unlock, before: str = ""):
+        chat = find(chat_id)
+        if chat.session_id is None:
+            raise NotFound("That message is not in this session.")
+        items, earlier = await asyncio.to_thread(claude_history, chat.session_id, str(chat.cwd), before)
+        return {"items": items, "earlier": earlier}
+
+    @router.post("/{chat_id}/messages")
+    async def send_message(chat_id: str, request: Request, unlock: Unlock):
+        find(chat_id)
+        body = await read(request, unlock, MessageBody)
+        return {"id": await find(chat_id).send(body.text)}
+
+    @router.delete("/{chat_id}/messages/{message_id}")
+    async def take_message_back(chat_id: str, message_id: str, unlock: Unlock):
+        chat = find(chat_id)
+        still_unlocked(unlock)
+        return {"text": chat.take_back(message_id)}
+
+    @router.post("/{chat_id}/stop")
+    async def stop_turn(chat_id: str, unlock: Unlock):
+        chat = find(chat_id)
+        still_unlocked(unlock)
+        await chat.stop()
+        return {"ok": True}
+
+    @router.post("/{chat_id}/tasks/{task_id}/stop")
+    async def stop_task(chat_id: str, task_id: str, unlock: Unlock):
+        chat = find(chat_id)
+        still_unlocked(unlock)
+        await chat.stop_task(task_id)
+        return {"ok": True}
+
+    @router.post("/{chat_id}/questions/{question_id}/answer")
+    async def answer_question(chat_id: str, question_id: str, request: Request, unlock: Unlock):
+        find(chat_id)
+        body = await read(request, unlock, AnswerBody)
+        # Nothing waits from here on: the unlock, that the question is open and the answer are one step.
+        find(chat_id).answer(question_id, body.model_dump())
+        return {"ok": True}
+
+    @router.put("/{chat_id}/settings")
+    async def change_settings(chat_id: str, request: Request, unlock: Unlock):
+        find(chat_id)
+        body = await read(request, unlock, SettingsBody)
+        if body.mode is None and body.model is None:
+            raise ValidationError("Name a mode or a model.")
+        if body.mode is not None and body.mode not in MODES:
+            raise ValidationError(f"mode must be one of {', '.join(MODES)}")
+        chat = find(chat_id)
+        if body.mode is not None:
+            await chat.set_mode(body.mode)
+        if body.model is not None:
+            await chat.set_model(body.model)
+        return {"ok": True}
+
+    @router.post("/{chat_id}/voice")
+    async def hear(chat_id: str, request: Request, unlock: Unlock):
+        """The words of a clip, for the browser to put in the field. Nothing is sent to Claude."""
+        find(chat_id)
+
+        def unavailable(why: str) -> _Answer:
+            return _Answer(status_code=503, content={"detail": why, "reason": "voice_unavailable"})
+
+        if voice_client is None:
+            return unavailable("voice needs the transcribe service; run eyeball voice-setup")
+        try:
+            clip = await read_capped(request, voice.MAX_CLIP_BYTES, "recording")
+        except BodyTooLarge:
+            return _Answer(status_code=413, content={
+                "detail": "that recording is over 10 MB; keep clips under about 5 minutes"})
+        if not clip:
+            raise ValidationError("the recording is empty")
+        still_unlocked(unlock)
+        try:
+            text = await voice_client.transcribe(clip, *voice.clip_name(request.headers.get("content-type")))
+        except voice.TranscriptionError as error:
+            return unavailable(str(error))
+        return {"text": voice.clean_transcript(text)}
+
+    # Looking on
+
+    @router.post("/{chat_id}/ticket")
+    async def issue_ticket(chat_id: str, unlock: Unlock):
+        find(chat_id)
+        still_unlocked(unlock)
+        # The ticket carries the unlock it was issued under, so the socket it opens closes when that unlock ends.
+        return {"ticket": tickets.issue(chat_id, holder=unlock), "expires_in": tickets.ttl}
+
+    @app.websocket("/api/chats/ws")
+    async def chat_socket(socket: WebSocket, ticket: str = ""):
+        chat, holder = admit(socket, ticket)
+        if chat is None:
+            await socket.close(code=1008)  # before accept, and the same whatever was wrong
+            return
+        await socket.accept()
+        locked = asyncio.Event()
+        unwatch = _watch(lock, holder, locked)
+        viewer = chat.view()
+        # The first of these to end says why the socket closes.
+        jobs = {asyncio.create_task(_show(socket, viewer, locked)): _TRY_AGAIN,
+                asyncio.create_task(_until_left(socket)): None,
+                asyncio.create_task(locked.wait()): TERMINAL_LOCKED_CODE}
+        try:
+            await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            code = TERMINAL_LOCKED_CODE if locked.is_set() else next(jobs[job] for job in jobs if job.done())
+        finally:
+            chat.leave(viewer)
+            unwatch()
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+        if code is not None:
+            with contextlib.suppress(Exception):  # the browser may be gone already
+                await socket.close(code=code)
+
+    def admit(socket: WebSocket, ticket: str) -> tuple[Chat | None, str | None]:
+        """As for the terminal's socket. The origin first: a page from elsewhere must not use up a ticket."""
+        redeemed = tickets.redeem_full(ticket) if _origin_ok(socket) else None
+        if redeemed is None:
+            return None, None
+        chat_id, holder = redeemed
+        if remoteauth.is_remote(socket.scope) and (
+                holder is None or not lock.book.valid(holder, _unlock_key(lock, socket.scope))):
+            return None, None
+        return chats.get(chat_id), holder
+
+    # Not `include_router`, which hides the routes in one entry: the list of all routes, and the test that every one
+    # is open or closed to testers on purpose, have to see them.
+    app.router.routes.extend(router.routes)
+
+
+def _watch(lock: termlock.TerminalLock, holder: str | None, locked: asyncio.Event) -> Callable[[], None]:
+    """Sets `locked` when the unlock ends. The book may say so from a worker thread."""
+    if holder is None:
+        return lambda: None
+    loop = asyncio.get_running_loop()
+
+    def ended() -> None:
+        with contextlib.suppress(RuntimeError):  # the loop is closed, and the socket with it
+            loop.call_soon_threadsafe(locked.set)
+
+    return lock.book.watch(holder, ended)
+
+
+async def _show(socket: WebSocket, viewer: Viewer, locked: asyncio.Event) -> None:
+    """Returns when the viewer was too slow or the chat is gone."""
+    while (frame := await viewer.queue.get()) is not None and not locked.is_set():
+        await socket.send_text(json.dumps(frame))
+
+
+async def _until_left(socket: WebSocket) -> None:
+    """Whatever the browser sends is dropped: it acts through the routes, each with its guards."""
+    while (await socket.receive())["type"] != "websocket.disconnect":
+        pass

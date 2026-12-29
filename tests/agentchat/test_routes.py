@@ -1,0 +1,829 @@
+"""The chat's routes: who gets in, what starts Claude, and what the socket tells."""
+
+import asyncio
+import json
+import logging
+import os
+import subprocess
+import threading
+import time
+from functools import partial
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from eyeball import api, config, manager_app, store, terminal, termlock
+from eyeball.agentchat import routes
+from eyeball.agentchat.chats import MAX_CHATS
+from eyeball.agentchat.claude import ClaudeAgent
+from eyeball.agentchat.model import ItemEvent, TaskEvent, TurnEnd
+from eyeball.agentchat.trust import Trust
+from eyeball.devices import DeviceGate
+from eyeball.repobook import Repo
+from voice_fakes import FakeTranscribeClient
+
+from .fake_agent import FakeAgents
+from .fake_sdk import FakeClient
+
+DASHBOARD = {api.DASHBOARD_HEADER: "1"}
+HOST = "localhost:7317"
+PASSWORD = "correct horse"
+SESSION = "11111111-2222-4333-8444-555555555555"
+OTHER = "66666666-7777-4888-9999-000000000000"
+LOCKED = {"detail": "the terminal is locked", "locked": True}
+SECRET = "the owner's own words"
+
+# Every route: method, path, body, and whether another device needs the terminal password.
+ROUTES = [
+    ("GET", "/api/chats", None, False),
+    ("GET", "/api/chats/sessions?agent=claude", None, True),
+    ("POST", "/api/chats", {"agent": "claude", "trust": True}, True),
+    ("DELETE", "/api/chats/{id}", None, True),
+    ("POST", "/api/chats/{id}/ticket", None, True),
+    ("GET", "/api/chats/{id}/earlier?before=m1:0", None, True),
+    ("POST", "/api/chats/{id}/messages", {"text": "hi"}, True),
+    ("DELETE", "/api/chats/{id}/messages/m_1", None, True),
+    ("POST", "/api/chats/{id}/stop", None, True),
+    ("POST", "/api/chats/{id}/tasks/t1/stop", None, True),
+    ("POST", "/api/chats/{id}/questions/q1/answer", {"answer": "allow"}, True),
+    ("PUT", "/api/chats/{id}/settings", {"mode": "plan"}, True),
+    ("POST", "/api/chats/{id}/terminal", {}, True),
+    ("POST", "/api/chats/{id}/voice", None, True),
+]
+GATED = [route[:3] for route in ROUTES if route[3]]
+OF_A_CHAT = [route[:3] for route in ROUTES if "{id}" in route[1]]
+
+
+class Pusher:
+    def notify(self, kind):
+        pass
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+    (root / ".eyeball").mkdir()
+    store.init_db(config.db_path(root / ".eyeball"))
+    return root
+
+
+@pytest.fixture(autouse=True)
+def claude(tmp_path, monkeypatch):
+    """A stand-in for the program, and a home of its own for its files."""
+    program = tmp_path / "bin" / "claude"
+    program.parent.mkdir()
+    program.write_text('#!/bin/sh\necho "started with $*"\nexec sleep 60\n')
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
+    return program
+
+
+@pytest.fixture
+def home(tmp_path):
+    return tmp_path / "claude-home"
+
+
+@pytest.fixture
+def lock(tmp_path):
+    built = termlock.TerminalLock(tmp_path / "cfg", "srv")
+    built.password.set(PASSWORD)
+    return built
+
+
+@pytest.fixture
+def agents():
+    return FakeAgents()
+
+
+@pytest.fixture
+def voice():
+    return FakeTranscribeClient(text="run the tests")
+
+
+@pytest.fixture
+def app(repo, lock, agents, voice):
+    built = api.create_app(
+        repo / ".eyeball", terminal=True, terminal_lock=lock, voice=True, voice_client=voice, push_sender=Pusher(),
+        remote_token="owner-tok", tester_token="tester-tok", probe_token="probe-tok",
+        devices=DeviceGate(config.db_path(repo / ".eyeball")))
+    built.state.terminals.argv = ["/bin/sh"]
+    built.state.chats._make_agent = agents
+    return built
+
+
+def open_client(app, **options):
+    client = TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD, follow_redirects=False, **options)
+    dial = client.websocket_connect
+    client.websocket_connect = lambda url, headers=None: dial(url, headers={"host": HOST, **(headers or {})})
+    return client
+
+
+@pytest.fixture
+def remote(app):
+    """A browser on another device; it has to bring its cookies."""
+    with open_client(app) as client:
+        yield client
+
+
+@pytest.fixture
+def here(remote, app):
+    """A browser on the server's own computer, on the same event loop."""
+    client = open_client(app, client=("127.0.0.1", 50000))
+    client.portal = remote.portal
+    return client
+
+
+@pytest.fixture
+def trusted(repo):
+    Trust(termlock.config_dir() / "trusted_repos.json").add(repo)
+
+
+@pytest.fixture
+def device(app, remote, admit):
+    """The owner's phone, let in but locked."""
+    return admit(remote, app.state.devices, "owner-tok")[0]
+
+
+def unlock(client, device):
+    answer = client.post("/api/terminal/unlock", json={"password": PASSWORD}, headers=device)
+    assert answer.status_code == 200, answer.text
+    return {**device, api.UNLOCK_HEADER: answer.json()["token"]}
+
+
+def write_session(home, cwd, id=SESSION, texts=("hello",)):
+    folder = home / "projects" / "".join(c if c.isalnum() else "-" for c in str(cwd))
+    folder.mkdir(parents=True, exist_ok=True)
+    lines, parent = [], None
+    for number, text in enumerate(texts):
+        role = "assistant" if number % 2 else "user"
+        content = [{"type": "text", "text": text}] if number % 2 else text
+        entry = {"type": role, "uuid": f"00000000-0000-4000-8000-{number:012}", "parentUuid": parent, "sessionId": id,
+                 "cwd": str(cwd), "gitBranch": "main", "message": {"role": role, "id": f"m{number}", "content": content}}
+        parent = entry["uuid"]
+        lines.append(json.dumps(entry, separators=(",", ":")))
+    (folder / f"{id}.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def running(home, pid, session=SESSION):
+    """Claude's own record that the process has that session open."""
+    folder = home / "sessions"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": session, "entrypoint": "cli"}))
+
+
+def new_chat(client, **body):
+    answer = client.post("/api/chats", json={"agent": "claude", **body})
+    assert answer.status_code == 201, answer.text
+    return answer.json()["id"]
+
+
+def on_loop(client, function, *args):
+    """Runs an async function where the server runs."""
+    return client.portal.call(function, *args)
+
+
+def ask(client, agent, **changes):
+    """Claude asks; returns once the question is open. The future holds the answer."""
+    question = {"id": "q1", "kind": "permission", "tool": "Bash", "title": "Claude wants to run a command",
+                "input": {"command": "npm test"}, "why": None, "always": None, "state": "open", "answer": None}
+    future = client.portal.start_task_soon(agent.ask, {**question, **changes})
+    wait_for(lambda: agent.chat.state()["status"] == "asking")
+    return future
+
+
+def wait_for(true, seconds=5):
+    deadline = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < deadline, "it never happened"
+        time.sleep(0.01)
+
+
+def ticket(client, chat, headers=None):
+    answer = client.post(f"/api/chats/{chat}/ticket", headers=headers)
+    assert answer.status_code == 200, answer.text
+    return answer.json()["ticket"]
+
+
+def refused_socket(client, url, headers=None):
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(url, headers=headers or {}):
+            pass
+    return closed.value.code
+
+
+# Who gets in
+
+@pytest.mark.parametrize("token", ["tester-tok", "probe-tok"])
+def test_only_the_owner(app, remote, here, agents, admit, trusted, token):
+    chat = new_chat(here)
+    other = admit(remote, app.state.devices, token)[0]
+    for method, path, body, _ in ROUTES:
+        answer = remote.request(method, path.format(id=chat), json=body, headers=other)
+        assert answer.status_code == 403, path
+    assert remote.get("/api/config", headers=other).json()["chat_agents"] == []
+    assert refused_socket(remote, f"/api/chats/ws?ticket={ticket(here, chat)}", other) == 1008
+    assert len(agents.made) == 1 and agents.made[0].calls == [("start",)]
+
+
+def test_the_routes_ask_for_the_owner_themselves(app, here, monkeypatch, trusted):
+    """Also if the middleware in front of them let a tester through."""
+    chat = new_chat(here)
+    monkeypatch.setattr(api.remoteauth, "role_of", lambda scope: "tester")
+    for method, path, body, _ in ROUTES:
+        assert here.request(method, path.format(id=chat), json=body).status_code == 403, path
+
+
+def test_another_device_needs_the_terminal_password(remote, here, device, agents, trusted):
+    chat = new_chat(here)
+    for method, path, body in GATED:
+        answer = remote.request(method, path.format(id=chat), json=body, headers=device)
+        assert (answer.status_code, answer.json()) == (403, LOCKED), path
+    assert len(agents.made) == 1 and agents.made[0].calls == [("start",)]
+    open_device = unlock(remote, device)
+    assert remote.post(f"/api/chats/{chat}/messages", json={"text": "hi"}, headers=open_device).status_code == 200
+
+
+def test_every_route_needs_the_dashboards_header(app, remote, here, agents, trusted):
+    chat = new_chat(here)
+    del here.headers[api.DASHBOARD_HEADER]
+    for method, path, body, _ in ROUTES:
+        assert here.request(method, path.format(id=chat), json=body).status_code == 403, path
+    assert agents.made[0].calls == [("start",)]
+
+
+def test_a_device_locked_while_it_sends_starts_and_answers_nothing(remote, here, device, app, agents, trusted):
+    chat = new_chat(here)
+    ask(here, agents.made[0])
+    opened = unlock(remote, device)
+
+    def slowly(body):
+        yield body[:3]
+        app.state.terminal_lock.book.revoke_all()
+        yield body[3:]
+
+    for path, body in [(f"/api/chats/{chat}/questions/q1/answer", b'{"answer": "allow"}'),
+                       ("/api/chats", b'{"agent": "claude"}')]:
+        answer = remote.post(path, content=slowly(body), headers=opened)
+        assert (answer.status_code, answer.json()) == (403, LOCKED)
+        opened = unlock(remote, device)
+    assert agents.made[0].chat.state()["status"] == "asking" and len(agents.made) == 1
+
+
+def test_the_list_shows_a_locked_device_no_text(remote, here, device, agents, trusted):
+    chat = new_chat(here)
+    here.post(f"/api/chats/{chat}/messages", json={"text": SECRET})
+    on_loop(remote, agents.made[0].tell, TaskEvent("t1", "npm run dev", True))
+
+    locked = remote.get("/api/chats", headers=device)
+    opened = remote.get("/api/chats", headers=unlock(remote, device)).json()["chats"]
+    mine = here.get("/api/chats").json()["chats"]
+
+    assert SECRET not in locked.text and "npm run dev" not in locked.text
+    [row] = locked.json()["chats"]
+    assert (row["id"], row["title"], row["reason"], row["status"]) == (chat, None, None, "working")
+    assert row["background"] == [{"id": "t1", "text": None}]
+    assert opened == mine and mine[0]["title"] == SECRET
+    assert "queue" not in mine[0] and "commands" not in mine[0]
+
+
+def test_without_a_terminal_there_are_no_chats(repo):
+    built = api.create_app(repo / ".eyeball", push_sender=Pusher())
+    with TestClient(built, headers=DASHBOARD) as client:
+        assert built.state.chats is None
+        assert client.get("/api/config").json()["chat_agents"] == []
+        for method, path, body, _ in ROUTES:
+            assert client.request(method, path.format(id="c_1"), json=body).status_code in (404, 405), path
+        assert client.get("/api/chats").status_code == 404
+        assert refused_socket(client, "/api/chats/ws?ticket=x") in (1000, 1008)
+
+
+def test_claude_is_offered_only_where_it_is_installed(here, tmp_path, monkeypatch, trusted):
+    assert here.get("/api/config").json()["chat_agents"] == ["claude"]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert here.get("/api/config").json()["chat_agents"] == []
+    assert here.post("/api/chats", json={"agent": "claude"}).status_code == 409
+
+
+# Starting
+
+def test_the_first_chat_asks_for_trust_and_starts_nothing(here, repo, agents):
+    (repo / ".mcp.json").write_text('{"mcpServers": {"db": {"command": "run-db"}}}')
+    asked = here.post("/api/chats", json={"agent": "claude"})
+    assert asked.status_code == 409 and agents.made == []
+    assert asked.json()["needs"] == "trust"
+    assert asked.json()["starts"] == {"hooks": [], "servers": [{"name": "db", "command": "run-db"}]}
+
+    given = here.post("/api/chats", json={"agent": "claude", "trust": True})
+    assert given.status_code == 201 and given.json()["status"] == "idle"
+    assert here.post("/api/chats", json={"agent": "claude"}).status_code == 201
+    assert len(agents.made) == 2 and agents.made[0].chat.cwd == repo
+
+
+@pytest.mark.parametrize("body", [
+    {"agent": "claude", "trust": "true"}, {"agent": "claude", "trust": 1}, {"agent": "claude", "cwd": "/"},
+    {"agent": "codex", "trust": True}, {"trust": True}, [], "x",
+    {"agent": "claude", "trust": True, "session_id": "../../x"},
+])
+def test_a_body_that_is_not_understood_starts_nothing_and_trusts_nothing(here, agents, body):
+    answer = here.post("/api/chats", json=body)
+    assert answer.status_code == 400 and agents.made == []
+    assert here.post("/api/chats", json={"agent": "claude"}).json()["needs"] == "trust"
+
+
+def test_one_yes_sent_twice_starts_one_chat(here, agents):
+    gate = threading.Event()
+
+    def hold(agent):
+        agent.gates["start"] = asyncio.Event()
+        gate.set()
+
+    agents._prepare = hold
+    answers = []
+
+    def click():
+        answers.append(here.post("/api/chats", json={"agent": "claude", "trust": True}))
+
+    clicks = [threading.Thread(target=click) for _ in range(2)]
+    clicks[0].start()
+    assert gate.wait(5)
+    clicks[1].start()
+    time.sleep(0.2)
+    here.portal.call(agents.made[0].open_gates)
+    for each in clicks:
+        each.join(5)
+    assert sorted(answer.status_code for answer in answers) == [200, 201]
+    assert len({answer.json()["id"] for answer in answers}) == 1 and len(agents.made) == 1
+
+
+def test_a_session_goes_on_in_its_own_folder_with_what_was_said(here, repo, home, agents, trusted):
+    (repo / "sub").mkdir()
+    write_session(home, repo / "sub", texts=["hello", "hi there"])
+    answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION.upper()})
+    assert answer.status_code == 201 and answer.json()["title"] == "hello"
+    chat = agents.made[0].chat
+    assert (chat.cwd, chat.session_id) == (repo / "sub", SESSION)
+    assert [item["text"] for item in chat.snapshot()["items"]] == ["hello", "hi there"]
+
+
+def test_a_running_session_gives_its_chat(here, repo, home, agents, trusted):
+    write_session(home, repo)
+    first = new_chat(here, session_id=SESSION)
+    again = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (again.status_code, again.json()["id"], len(agents.made)) == (200, first, 1)
+
+
+def test_a_session_resumed_twice_at_once_gives_one_chat(here, repo, home, agents, trusted):
+    write_session(home, repo)
+    answers = []
+
+    def resume():
+        answers.append(here.post("/api/chats", json={"agent": "claude", "session_id": SESSION}))
+
+    both = [threading.Thread(target=resume) for _ in range(2)]
+    for each in both:
+        each.start()
+    for each in both:
+        each.join(10)
+    assert sorted(answer.status_code for answer in answers) == [200, 201]
+    assert len({answer.json()["id"] for answer in answers}) == 1 and len(agents.made) == 1
+
+
+def test_a_session_open_in_a_terminal_sends_you_there(app, here, repo, home, agents):
+    write_session(home, repo)
+    tab = here.post("/api/terminal/sessions").json()["id"]
+    running(home, app.state.terminals.get(tab).pid)
+    for more in ({}, {"trust": True}, {"trust": True, "anyway": True}):
+        answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION, **more})
+        assert (answer.status_code, answer.json()["needs"], answer.json()["terminal_id"]) == (409, "terminal", tab)
+    assert agents.made == []
+    # Trust is taken only with a request that starts the chat.
+    assert here.post("/api/chats", json={"agent": "claude"}).json()["needs"] == "trust"
+
+
+def test_an_unclear_session_warns_and_anyway_goes_on(here, repo, home, agents, trusted, monkeypatch):
+    write_session(home, repo)
+    here.post("/api/terminal/sessions")
+    monkeypatch.setattr(terminal, "KNOWN_AGENTS", {"sh": "a Claude without a record", "dash": "", "bash": ""})
+    unclear = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (unclear.status_code, unclear.json()["needs"], unclear.json()["where"]) == (409, "anyway", "unknown")
+    running(home, os.getpid())
+    outside = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
+    assert (outside.json()["needs"], outside.json()["where"]) == ("anyway", "elsewhere")
+    assert agents.made == []
+    new_chat(here)  # a new one is never asked about
+    new_chat(here, session_id=SESSION, anyway=True)
+
+
+def test_a_session_of_another_repo_is_not_found(here, tmp_path, home, agents, trusted):
+    (tmp_path / "repo2").mkdir()
+    write_session(home, tmp_path / "repo2")
+    for more in ({}, {"anyway": True}):
+        answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION, **more})
+        assert answer.status_code == 404
+    assert agents.made == []
+
+
+def test_the_session_list_says_where_each_is_open(app, here, repo, home, trusted):
+    write_session(home, repo)
+    write_session(home, repo, OTHER)
+    write_session(home, repo, OTHER.replace("6", "7"))
+    chat = new_chat(here, session_id=SESSION)
+    tab = here.post("/api/terminal/sessions").json()["id"]
+    running(home, app.state.terminals.get(tab).pid, OTHER)
+
+    rows = {row["session_id"]: row for row in here.get("/api/chats/sessions?agent=claude").json()["sessions"]}
+
+    assert rows[SESSION]["open"] == {"where": "chat", "chat_id": chat}
+    assert rows[OTHER]["open"] == {"where": "terminal", "terminal_id": tab}
+    assert rows[OTHER.replace("6", "7")]["open"] is None
+    assert rows[SESSION]["title"] == "hello" and rows[SESSION]["cwd"] == str(repo)
+    assert here.get("/api/chats/sessions?agent=codex").status_code == 400
+
+
+def test_a_start_that_fails_says_why(here, agents, trusted):
+    agents._prepare = lambda agent: agent.errors.update(start=RuntimeError("no such luck"))
+    answer = here.post("/api/chats", json={"agent": "claude"})
+    assert (answer.status_code, answer.json()["detail"]) == (502, "Claude could not be started: no such luck")
+    assert here.get("/api/chats").json() == {"chats": []}
+
+
+# In a chat
+
+def test_a_chat_that_is_not_there_is_not_found(here):
+    for method, path, body in OF_A_CHAT:
+        assert here.request(method, path.format(id="c_none"), json=body).status_code == 404, path
+
+
+def test_messages_are_sent_wait_and_come_back(here, agents, trusted):
+    chat = new_chat(here)
+    assert here.post(f"/api/chats/{chat}/messages", json={"text": "one"}).json()["id"].startswith("m_")
+    waiting = here.post(f"/api/chats/{chat}/messages", json={"text": "two"}).json()["id"]
+    assert agents.made[0].sent == ["one"]
+    assert here.delete(f"/api/chats/{chat}/messages/{waiting}").json() == {"text": "two"}
+    assert here.post(f"/api/chats/{chat}/messages", json={"text": "  "}).status_code == 400
+
+
+def test_a_body_that_is_too_large_is_refused(here, agents, trusted):
+    chat = new_chat(here)
+    answer = here.post(f"/api/chats/{chat}/messages", json={"text": "x" * routes.MAX_BODY_BYTES})
+    assert answer.status_code == 413 and agents.made[0].sent == []
+
+
+def test_the_first_answer_counts(here, agents, trusted):
+    chat = new_chat(here)
+    answered = ask(here, agents.made[0])
+    path = f"/api/chats/{chat}/questions/q1/answer"
+    assert here.post(path, json={"answer": "sure"}).status_code == 400
+    assert here.post(path, json={"answer": "deny", "reason": "not now"}).status_code == 200
+    second = here.post(path, json={"answer": "allow"})
+    assert (second.status_code, second.json()["detail"]) == (409, "Already answered.")
+    assert answered.result(5) == {"answer": "deny", "reason": "not now", "answers": None}
+
+
+def test_stop_and_settings_reach_claude(here, agents, trusted):
+    chat = new_chat(here)
+    agent = agents.made[0]
+    here.post(f"/api/chats/{chat}/messages", json={"text": "go"})
+    on_loop(here, agent.tell, TaskEvent("t1", "npm run dev", True))
+    assert here.post(f"/api/chats/{chat}/stop").status_code == 200
+    assert here.post(f"/api/chats/{chat}/tasks/t1/stop").status_code == 200
+    assert here.put(f"/api/chats/{chat}/settings", json={"mode": "plan", "model": "opus"}).status_code == 200
+    assert agent.calls[2:] == [("stop",), ("stop_task", "t1"), ("set_mode", "plan"), ("set_model", "opus")]
+    for body in ({"mode": "bypassPermissions"}, {"mode": "dontAsk", "model": "opus"}, {}, {"model": ""}):
+        assert here.put(f"/api/chats/{chat}/settings", json=body).status_code == 400
+    assert len(agent.calls) == 6
+
+
+def test_an_error_of_the_sdk_is_answered_and_logged_without_its_text(here, agents, trusted, caplog):
+    chat = new_chat(here)
+    agent = agents.made[0]
+    agent.errors = {name: RuntimeError(f"{SECRET} me@example.com") for name in
+                    ("stop", "stop_task", "set_mode", "set_model")}
+    here.post(f"/api/chats/{chat}/messages", json={"text": "go"})
+    on_loop(here, agent.tell, TaskEvent("t1", "npm run dev", True))
+    with caplog.at_level(logging.DEBUG):
+        for method, path, body in [("POST", "stop", None), ("POST", "tasks/t1/stop", None),
+                                   ("PUT", "settings", {"mode": "plan"}), ("PUT", "settings", {"model": "opus"})]:
+            answer = here.request(method, f"/api/chats/{chat}/{path}", json=body)
+            assert answer.status_code == 502, path
+            assert answer.json() == {"detail": "That did not work. Try again."}
+    assert "RuntimeError" in caplog.text
+    assert SECRET not in caplog.text and "example.com" not in caplog.text
+
+
+def test_what_is_sent_never_comes_back_in_an_error_or_a_log(here, trusted, caplog):
+    chat = new_chat(here)
+    with caplog.at_level(logging.DEBUG):
+        for method, path, body in [
+            ("POST", f"/api/chats/{chat}/messages", {"text": [SECRET]}),
+            ("POST", f"/api/chats/{chat}/messages", {"text": "x", SECRET: 1}),
+            ("POST", f"/api/chats/{chat}/messages", SECRET),
+            ("POST", f"/api/chats/{chat}/questions/q1/answer", {"answer": SECRET}),
+            ("POST", f"/api/chats/{chat}/questions/q1/answer", {"answers": {"a": [SECRET]}}),
+            ("PUT", f"/api/chats/{chat}/settings", {"mode": SECRET}),
+        ]:
+            answer = here.request(method, path, json=body)
+            assert answer.status_code in (400, 404) and SECRET not in answer.text
+        here.post(f"/api/chats/{chat}/messages", json={"text": SECRET})
+        here.get("/api/chats")
+    assert SECRET not in caplog.text
+
+
+def test_earlier_items_come_from_the_sessions_file(here, repo, home, trusted):
+    write_session(home, repo, texts=["q0", "a1", "q2", "a3 \ud83d"])
+    chat = new_chat(here, session_id=SESSION)
+    answer = here.get(f"/api/chats/{chat}/earlier?before=m3:0")
+    assert ([item["text"] for item in answer.json()["items"]], answer.json()["earlier"]) == (["q0", "a1", "q2"], False)
+    for before in ("?before=../x", "?before=", ""):
+        assert here.get(f"/api/chats/{chat}/earlier{before}").status_code == 404
+    assert here.get(f"/api/chats/{new_chat(here)}/earlier?before=m3:0").status_code == 404
+
+
+def test_closing_a_chat_ends_its_program(here, agents, trusted):
+    chat = new_chat(here)
+    assert here.delete(f"/api/chats/{chat}").status_code == 200
+    assert not agents.made[0].running and here.get("/api/chats").json() == {"chats": []}
+    stuck = new_chat(here)
+    agents.made[1].errors["close"] = RuntimeError(SECRET)
+    answer = here.delete(f"/api/chats/{stuck}")
+    assert (answer.status_code, answer.json()["detail"]) == (502, "Claude could not be ended. Try again.")
+    del agents.made[1].errors["close"]
+
+
+def test_voice_gives_words_and_sends_nothing(here, agents, voice, trusted):
+    path = f"/api/chats/{new_chat(here)}/voice"
+    answer = here.post(path, content=b"clip", headers={"content-type": "audio/webm;codecs=opus"})
+    assert answer.json() == {"text": "run the tests"}
+    assert voice.uploads == [("clip.webm", "audio/webm")] and agents.made[0].sent == []
+    assert here.post(path, content=b"").status_code == 400
+    voice.error = "transcribe is not running"
+    answer = here.post(path, content=b"clip")
+    assert (answer.status_code, answer.json()["reason"]) == (503, "voice_unavailable")
+
+
+def test_voice_without_the_service_says_so(repo, agents, lock, trusted):
+    built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
+    built.state.chats._make_agent = agents
+    with open_client(built) as client:
+        answer = client.post(f"/api/chats/{new_chat(client)}/voice", content=b"clip")
+        assert (answer.status_code, answer.json()["reason"]) == (503, "voice_unavailable")
+
+
+# The socket
+
+def test_the_socket_gives_the_snapshot_then_news_and_takes_nothing(here, agents, trusted):
+    chat = new_chat(here)
+    with here.websocket_connect(f"/api/chats/ws?ticket={ticket(here, chat)}") as socket:
+        first = socket.receive_json()
+        assert (first["f"], first["state"]["id"], first["items"]) == ("snapshot", chat, [])
+        socket.send_json({"text": "do it", "answer": "allow"})
+        socket.send_bytes(b"\x03")
+        reply = {"id": "r1", "t": "reply", "text": "half an emoji \ud83d", "done": True}
+        on_loop(here, agents.made[0].tell, ItemEvent(reply))
+        assert socket.receive_json() == {"f": "item", "item": reply}
+        assert agents.made[0].calls == [("start",)]
+    wait_for(lambda: not agents.made[0].chat._viewers)
+
+
+def test_the_socket_closes_when_the_chat_is_gone(here, trusted):
+    chat = new_chat(here)
+    with here.websocket_connect(f"/api/chats/ws?ticket={ticket(here, chat)}") as socket:
+        socket.receive_json()
+        here.delete(f"/api/chats/{chat}")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                socket.receive_json()
+    assert closed.value.code == 1013
+    assert here.post(f"/api/chats/{chat}/ticket").status_code == 404
+
+
+def test_the_socket_closes_when_the_unlock_ends(app, remote, here, device, agents, trusted):
+    chat = new_chat(here)
+    opened = unlock(remote, device)
+    with remote.websocket_connect(f"/api/chats/ws?ticket={ticket(remote, chat, opened)}", device) as socket:
+        assert socket.receive_json()["f"] == "snapshot"
+        app.state.terminal_lock.book.revoke_all()
+        with pytest.raises(WebSocketDisconnect) as closed:
+            socket.receive_json()
+    assert closed.value.code == api.TERMINAL_LOCKED_CODE == 4002
+    wait_for(lambda: not agents.made[0].chat._viewers)
+
+
+def test_a_ticket_opens_one_socket_for_the_one_it_was_given_to(app, remote, here, device, trusted):
+    chat = new_chat(here)
+    opened = unlock(remote, device)
+    # One from this computer does not work on another device, nor one whose unlock has ended.
+    assert refused_socket(remote, f"/api/chats/ws?ticket={ticket(here, chat)}", device) == 1008
+    late = ticket(remote, chat, opened)
+    app.state.terminal_lock.book.revoke_all()
+    assert refused_socket(remote, f"/api/chats/ws?ticket={late}", device) == 1008
+    # Used twice, made up, or for the other kind of socket.
+    once = ticket(here, chat)
+    with here.websocket_connect(f"/api/chats/ws?ticket={once}"):
+        pass
+    tab = here.post("/api/terminal/sessions").json()["id"]
+    terminals = here.post(f"/api/terminal/sessions/{tab}/ticket").json()["ticket"]
+    for bad in (once, "", "x", terminals):
+        assert refused_socket(here, f"/api/chats/ws?ticket={bad}") == 1008
+    assert refused_socket(here, f"/api/terminal/ws?ticket={ticket(here, chat)}") == 1008
+
+
+def test_a_page_from_elsewhere_gets_no_socket(here, trusted):
+    good = ticket(here, new_chat(here))
+    assert refused_socket(here, f"/api/chats/ws?ticket={good}", {"origin": "http://evil.example"}) == 1008
+    with here.websocket_connect(f"/api/chats/ws?ticket={good}", {"origin": f"http://{HOST}"}) as socket:
+        assert socket.receive_json()["f"] == "snapshot"
+
+
+# To a terminal
+
+def test_open_in_terminal_ends_the_program_first(app, here, repo, home, claude, agents, trusted, monkeypatch):
+    (repo / "sub").mkdir()
+    write_session(home, repo / "sub")
+    chat = new_chat(here, session_id=SESSION)
+    order = []
+    create = app.state.terminals.create
+
+    def note(**options):
+        order.append(("program running", agents.made[0].running))
+        order.append(options)
+        return create(**options)
+
+    monkeypatch.setattr(app.state.terminals, "create", note)
+    answer = here.post(f"/api/chats/{chat}/terminal")
+    assert answer.status_code == 200, answer.text
+    assert order == [("program running", False),
+                     {"argv": [str(claude), "--resume", SESSION], "cwd": repo / "sub", "label": "hello"}]
+    tab = app.state.terminals.get(answer.json()["terminal_id"])
+    wait_for(lambda: f"started with --resume {SESSION}".encode() in tab.replay())
+    assert here.get("/api/chats").json() == {"chats": []}
+
+
+def test_open_in_terminal_waits_for_stop_or_an_answer(here, repo, home, agents, trusted):
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+    ask(here, agents.made[0])
+    asking = here.post(f"/api/chats/{chat}/terminal", json={"end_background": True})
+    here.post(f"/api/chats/{chat}/questions/q1/answer", json={"answer": "deny"})
+    here.post(f"/api/chats/{chat}/messages", json={"text": "go"})
+    working = here.post(f"/api/chats/{chat}/terminal")
+    for answer in (asking, working):
+        assert (answer.status_code, answer.json()["detail"]) == (409, "Stop Claude or answer it first.")
+    assert agents.made[0].running
+    unsaid = here.post(f"/api/chats/{new_chat(here)}/terminal")  # there is no session yet
+    assert unsaid.status_code == 409 and agents.made[1].running
+
+
+def test_open_in_terminal_names_background_work(here, repo, home, agents, trusted):
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+    on_loop(here, agents.made[0].tell, TaskEvent("t1", "npm run dev", True))
+    asked = here.post(f"/api/chats/{chat}/terminal")
+    assert (asked.status_code, asked.json()["needs"]) == (409, "end_background")
+    assert asked.json()["background"] == [{"id": "t1", "text": "npm run dev"}] and agents.made[0].running
+    assert here.post(f"/api/chats/{chat}/terminal", json={"end_background": True}).status_code == 200
+
+
+def test_a_chat_whose_program_ended_takes_no_messages_but_goes_to_a_terminal(here, repo, home, agents, trusted):
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+    on_loop(here, agents.made[0].die, "Claude ended by itself.")
+    answer = here.post(f"/api/chats/{chat}/messages", json={"text": "hi"})
+    assert (answer.status_code, answer.json()["detail"]) == (409, "This chat has ended.")
+    assert here.post(f"/api/chats/{chat}/terminal").status_code == 200
+
+
+def test_a_terminal_that_cannot_open_is_said_plainly(app, here, repo, home, trusted, monkeypatch, caplog):
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+
+    def fail(**options):
+        raise OSError(f"no pty for {SECRET}")
+
+    monkeypatch.setattr(app.state.terminals, "create", fail)
+    answer = here.post(f"/api/chats/{chat}/terminal")
+    assert answer.status_code == 502
+    assert answer.json()["detail"] == ("The chat is closed, but no terminal could be opened. "
+                                       "The session is still in the list.")
+    assert SECRET not in caplog.text
+    [row] = here.get("/api/chats/sessions?agent=claude").json()["sessions"]
+    assert (row["session_id"], row["open"]) == (SESSION, None)
+
+
+def test_a_chat_goes_to_one_terminal_and_not_to_a_chat_meanwhile(app, here, repo, home, agents, trusted):
+    """Asked for twice at once, and resumed in the same moment: only one program may write to the session."""
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+    agents.made[0].gates["close"] = asyncio.Event()
+    answers = {}
+
+    def call(name, path, body):
+        answers[name] = here.post(path, json=body)
+
+    calls = [threading.Thread(target=call, args=args) for args in [
+        ("first", f"/api/chats/{chat}/terminal", {}),
+        ("second", f"/api/chats/{chat}/terminal", {}),
+        ("resume", "/api/chats", {"agent": "claude", "session_id": SESSION})]]
+    calls[0].start()
+    wait_for(lambda: ("close",) in agents.made[0].calls)
+    # The new terminal's Claude has a record by the time the others have their turn.
+    create = app.state.terminals.create
+
+    def with_record(**options):
+        tab = create(**options)
+        running(home, tab.pid)
+        return tab
+
+    app.state.terminals.create = with_record
+    for each in calls[1:]:
+        each.start()
+    time.sleep(0.2)
+    here.portal.call(agents.made[0].open_gates)
+    for each in calls:
+        each.join(10)
+    assert (answers["first"].status_code, answers["second"].status_code) == (200, 404)
+    assert answers["resume"].json()["needs"] == "terminal"
+    assert len(app.state.terminals.live_sessions()) == 1 and len(agents.made) == 1
+
+
+# All of it
+
+def test_no_answer_holds_the_account(repo, home, lock, trusted, monkeypatch):
+    """With the real adapter and an SDK that reports the account, as the real one does."""
+    fakes = []
+
+    def factory(options):
+        fakes.append(FakeClient().connect_with(options))
+        return fakes[-1]
+
+    monkeypatch.setattr(routes, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
+    built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher(),
+                           live_ports=(7317, 7318))
+    write_session(home, repo)
+    with open_client(built) as client:
+        texts = [client.post("/api/chats", json={"agent": "claude"}).text]
+        chat = json.loads(texts[0])["id"]
+        for method, path, body, _ in ROUTES:
+            if method != "DELETE":
+                texts.append(client.request(method, path.format(id=chat), json=body).text)
+        with client.websocket_connect(f"/api/chats/ws?ticket={ticket(client, chat)}") as socket:
+            texts.append(json.dumps(socket.receive_json()))
+        texts += [client.delete(f"/api/chats/{chat}").text, client.get("/api/config").text]
+    assert not any("email" in text or "example.com" in text or "Example Org" in text for text in texts)
+    env = fakes[0].options.env
+    assert env["EYEBALL_CHAT_ID"] == chat and env["EYEBALL_CHAT_URL"] == f"http://127.0.0.1:7317/api/chats/{chat}"
+    assert fakes[0].options.cwd == repo and fakes[0].options.resume is None
+
+
+def test_serve_ending_ends_every_program(app, agents, trusted):
+    with open_client(app, client=("127.0.0.1", 50000)) as client:
+        for _ in range(2):
+            new_chat(client)
+        assert all(agent.running for agent in agents.made)
+    assert not any(agent.running for agent in agents.made)
+    # An app that is started again takes chats again.
+    with open_client(app, client=("127.0.0.1", 50000)) as client:
+        assert client.get("/api/chats").json() == {"chats": []}
+        new_chat(client)
+    assert len(agents.made) == 3 and not agents.made[2].running
+
+
+def test_unused_chats_are_looked_for_until_the_server_ends(app, monkeypatch, caplog):
+    monkeypatch.setattr(api, "REAP_SECONDS", 0.01)
+    calls = []
+
+    async def reap():
+        calls.append(1)
+        raise [RuntimeError(SECRET), asyncio.CancelledError()][len(calls) % 2]
+
+    monkeypatch.setattr(app.state.chats, "reap", reap)
+    with open_client(app):
+        wait_for(lambda: len(calls) > 5)
+    ended = len(calls)
+    time.sleep(0.05)
+    assert len(calls) == ended and SECRET not in caplog.text
+
+
+def test_there_is_a_limit_and_it_is_said(here, agents, trusted):
+    for _ in range(MAX_CHATS):
+        new_chat(here)
+    answer = here.post("/api/chats", json={"agent": "claude"})
+    assert answer.status_code == 409 and "already open" in answer.json()["detail"]
+
+
+def test_the_manager_counts_the_chats_of_a_real_server(here, repo, home, agents, trusted, monkeypatch):
+    def fetch(port, path):
+        answer = here.get(path)
+        return answer.status_code, answer.json()
+
+    monkeypatch.setattr(manager_app.pairall, "loopback_fetch", fetch)
+    here.post("/api/terminal/sessions")
+    new_chat(here)
+    ended = new_chat(here)
+    on_loop(here, agents.made[1].die, "Claude ended by itself.")
+    assert ended in {row["id"] for row in here.get("/api/chats").json()["chats"]}
+    assert manager_app.open_sessions(Repo("repo", str(repo)), 1) == 2

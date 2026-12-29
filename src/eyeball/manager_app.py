@@ -152,7 +152,7 @@ class AdoptBody(BaseModel):
 
 
 class _Unconfirmed(Exception):
-    """Stopping would end this many terminal sessions; None: nobody knows."""
+    """Stopping would end this many terminal sessions and chats; None: nobody knows."""
 
     def __init__(self, sessions: int | None, units: dict[str, int | None] | None = None):
         super().__init__(sessions)
@@ -182,16 +182,23 @@ def _identify(repo: Repo, port: int) -> dict | None:
 
 
 def open_sessions(repo: Repo, port: int) -> int | None:
-    """How many terminal sessions the repo's server holds; None if unknown."""
+    """How many terminal sessions and chats the repo's server holds; None if unknown."""
     answer = _identify(repo, port)
     if answer is None:
         return None
     if answer.get("terminal") is False:
         return 0
-    rows = (_ask(port, "/api/terminal/sessions") or {}).get("sessions")
-    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+    terminals = _rows(port, "/api/terminal/sessions", "sessions")
+    # A server from before the chats does not name their agents.
+    chats = _rows(port, "/api/chats", "chats") if "chat_agents" in answer else []
+    if terminals is None or chats is None:
         return None
-    return sum(not row.get("exited") for row in rows)
+    return sum(not row.get("exited") for row in terminals) + sum(row.get("status") != "ended" for row in chats)
+
+
+def _rows(port: int, path: str, key: str) -> list[dict] | None:
+    rows = (_ask(port, path) or {}).get(key)
+    return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
 
 
 def _total(counts: Iterable[int | None]) -> int | None:

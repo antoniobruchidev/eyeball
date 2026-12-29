@@ -484,9 +484,14 @@ class Chats:
             raise EyeballError(f"{_program(chat)} could not be ended. Try again.")
 
     async def close_all(self) -> None:
-        """Ends all chats, for good: none can be opened afterwards."""
+        """Ends all chats, for good: none can be opened afterwards, except after `reopen`."""
         self._closed = True
         await asyncio.gather(*(self.close(id) for id in self._chats), return_exceptions=True)
+
+    def reopen(self) -> None:
+        """As new again, for a server that starts once more. What could not be ended belongs to the loop that is gone."""
+        self._closed = False
+        self._chats.clear()
 
     async def reap(self) -> None:
         """Ends the chats that nobody has used for too long."""

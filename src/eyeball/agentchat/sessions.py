@@ -6,6 +6,7 @@ Everything here reads files and processes, so call it off the event loop.
 import json
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from claude_agent_sdk import get_session_messages, list_sessions
@@ -69,21 +70,28 @@ def where_open(session_id: str, terminals: terminal.Registry) -> dict | None:
     "unknown": Claude runs in a dashboard terminal and which session it has cannot be told.
     Claude's records of running sessions are not documented, so doubt is never taken for None.
     """
+    return whereabouts(terminals)(session_id)
+
+
+def whereabouts(terminals: terminal.Registry) -> Callable[[str], dict | None]:
+    """`where_open` for many sessions: it looks at what runs now, once, and gives the answer for any of them."""
     records = _records()
     live = terminals.live_sessions()
     members = {pid: session.id for session in live for pid in terminal.session_members(session.pid)}
-    pids = [pid for pid, record in records.items()
-            if record["sessionId"] == session_id and record.get("entrypoint") != _OWN]
-    for pid in pids:
-        if pid in members:
-            return {"where": "terminal", "terminal_id": members[pid]}
-    if pids:
-        return {"where": "elsewhere"}
-    if any(pid not in records and terminal.process_name(pid) in terminal.KNOWN_AGENTS for pid in members):
-        return {"where": "unknown"}
-    if live and not terminal._HAS_PROC:  # a terminal's processes cannot be listed here
-        return {"where": "unknown"}
-    return None
+    doubt = (any(pid not in records and terminal.process_name(pid) in terminal.KNOWN_AGENTS for pid in members)
+             or bool(live) and not terminal._HAS_PROC)  # a terminal's processes cannot be listed here
+
+    def find(session_id: str) -> dict | None:
+        pids = [pid for pid, record in records.items()
+                if record["sessionId"] == session_id and record.get("entrypoint") != _OWN]
+        for pid in pids:
+            if pid in members:
+                return {"where": "terminal", "terminal_id": members[pid]}
+        if pids:
+            return {"where": "elsewhere"}
+        return {"where": "unknown"} if doubt else None
+
+    return find
 
 
 def _records() -> dict[int, dict]:

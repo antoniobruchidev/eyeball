@@ -15,8 +15,9 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
@@ -31,6 +32,9 @@ DASHBOARD_HEADER = "X-Eyeball-Dashboard"
 # token in this header on every gated route.
 UNLOCK_HEADER = "X-Eyeball-Terminal-Unlock"
 UNLOCK_SWEEP_SECONDS = 30.0
+# A terminal's or chat's open socket whose unlock ended (idle, locked, revoked)
+# closes with this, so the window shows "Locked" rather than "ended" or "Reattach".
+TERMINAL_LOCKED_CODE = 4002
 _TERMINAL_LOCKED_BODIES = {
     "locked": (403, {"detail": "the terminal is locked", "locked": True}),
     "no_password": (403, {
@@ -92,6 +96,21 @@ def _from_the_dashboard(
             f"{DASHBOARD_HEADER} header. If you are an agent, stop — "
             f"recording a verdict is the human's act, not yours."
         )
+
+
+def _origin_ok(socket: WebSocket) -> bool:
+    """Refuse a handshake whose Origin is not our own host.
+
+    Defence in depth behind the ticket, not the primary lock: a
+    page that cannot obtain a ticket has nothing to send anyway.
+    A missing Origin is allowed — non-browser clients (curl, a
+    test) send none, and they are not the threat this guards.
+    """
+    origin = socket.headers.get("origin")
+    if not origin:
+        return True
+    host = socket.headers.get("host", "")
+    return urlsplit(origin).netloc == host
 
 
 def _unlock_key(lock: termlock.TerminalLock, scope) -> str:
