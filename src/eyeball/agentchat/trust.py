@@ -17,6 +17,9 @@ from ..errors import EyeballError
 
 _SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 _SERVERS = ".mcp.json"
+# The settings a repo may set that are a command of their own, apart from hooks.
+_HELPERS = ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper")
+_COMMAND_OBJECTS = ("statusLine", "fileSuggestion")
 
 log = logging.getLogger(__name__)
 
@@ -67,12 +70,15 @@ def _repo(repo_root: Path) -> str:
 
 
 def what_starts(repo_root: Path) -> dict:
-    """The commands of the hooks and servers in the repo's own files. A file that cannot be read is named instead."""
+    """What the repo's own files would have run. A file that cannot be read is named instead.
+
+    "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
+    """
     hooks, servers = [], []
     for name in _SETTINGS:
-        hooks += _from(repo_root, name, _hooks, f"({name} could not be read)")
+        hooks += _from(repo_root, name, _settings, f"({name} could not be read)")
     servers += _from(repo_root, _SERVERS, _servers, {"name": f"({_SERVERS} could not be read)", "command": ""})
-    return {"hooks": hooks, "servers": servers}
+    return {"hooks": list(dict.fromkeys(hooks)), "servers": servers}
 
 
 def _from(repo_root: Path, name: str, take: Callable[[dict], list], unread: str | dict) -> list:
@@ -84,11 +90,15 @@ def _from(repo_root: Path, name: str, take: Callable[[dict], list], unread: str 
         return [unread]
 
 
-def _hooks(settings: dict) -> list[str]:
-    return [_hook(hook)
-            for matchers in settings.get("hooks", {}).values()
-            for matcher in matchers
-            for hook in matcher["hooks"]]
+def _settings(settings: dict) -> list[str]:
+    hooks = [_hook(hook)
+             for matchers in settings.get("hooks", {}).values()
+             for matcher in matchers
+             for hook in matcher["hooks"]]
+    helpers = [_command_line({"command": settings[key]}) for key in _HELPERS if key in settings]
+    helpers += [_command_line(settings[key]) for key in _COMMAND_OBJECTS if key in settings]
+    plugins = [f"plugin: {name}" for name, on in settings.get("enabledPlugins", {}).items() if on]
+    return hooks + helpers + plugins
 
 
 def _hook(hook: dict) -> str:
@@ -98,8 +108,12 @@ def _hook(hook: dict) -> str:
 
 
 def _servers(config: dict) -> list[dict]:
-    return [{"name": name, "command": _address(server["url"]) if "url" in server else _command_line(server)}
-            for name, server in config.get("mcpServers", {}).items()]
+    return [{"name": name, "command": _server(server)} for name, server in config.get("mcpServers", {}).items()]
+
+
+def _server(server: dict) -> str:
+    started = _address(server["url"]) if "url" in server else _command_line(server)
+    return f"{started} (runs {server['headersHelper']})" if "headersHelper" in server else started
 
 
 def _command_line(entry: dict) -> str:

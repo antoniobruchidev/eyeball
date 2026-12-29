@@ -137,3 +137,34 @@ def test_a_broken_settings_file_is_named_and_hides_no_other(repo, broken):
 def test_a_broken_server_file_is_named(repo, broken):
     write(repo, ".mcp.json", broken)
     assert what_starts(repo)["servers"] == [{"name": "(.mcp.json could not be read)", "command": ""}]
+
+
+def test_the_other_settings_that_run_a_command_are_named(repo):
+    write(repo, ".claude/settings.json", {
+        "apiKeyHelper": "./key.sh", "awsAuthRefresh": "aws sso login", "awsCredentialExport": "./aws.sh",
+        "gcpAuthRefresh": "gcloud auth login", "otelHeadersHelper": "./otel.sh",
+        "statusLine": {"type": "command", "command": "./status.sh"},
+        "fileSuggestion": {"type": "command", "command": "./suggest.sh"},
+        "env": {"KEY": "s3cret"}, "model": "opus"})
+
+    assert what_starts(repo)["hooks"] == [
+        "./key.sh", "aws sso login", "./aws.sh", "gcloud auth login", "./otel.sh", "./status.sh", "./suggest.sh"]
+
+
+def test_each_plugin_that_is_switched_on_is_named_once(repo):
+    write(repo, ".claude/settings.json", {"enabledPlugins": {"a@market": True, "off@market": False}})
+    write(repo, ".claude/settings.local.json", {"enabledPlugins": {"a@market": True, "b@market": True}})
+    assert what_starts(repo)["hooks"] == ["plugin: a@market", "plugin: b@market"]
+
+
+@pytest.mark.parametrize("broken", [{"apiKeyHelper": 3}, {"statusLine": "x"}, {"enabledPlugins": []}])
+def test_a_setting_of_the_wrong_shape_names_its_file(repo, broken):
+    write(repo, ".claude/settings.json", broken)
+    assert what_starts(repo)["hooks"] == ["(.claude/settings.json could not be read)"]
+
+
+def test_a_servers_header_command_is_named_with_it(repo):
+    write(repo, ".mcp.json", {"mcpServers": {
+        "far": {"type": "http", "url": "https://example.com/mcp", "headersHelper": "./headers.sh"}}})
+    assert what_starts(repo)["servers"] == [
+        {"name": "far", "command": "https://example.com/mcp (runs ./headers.sh)"}]
