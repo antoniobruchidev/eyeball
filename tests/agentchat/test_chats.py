@@ -1425,3 +1425,29 @@ def test_compacting_is_said_in_the_chat():
         assert note_texts(chat) == [SUMMED_UP] and chat.compacted
         assert chat.state()["status"] == "idle"
     with_chat(test)
+
+
+# When something in Eyeball itself goes wrong
+
+SECRET = "the owner's own words"
+
+
+@pytest.mark.parametrize("close_fails", [False, True])
+def test_an_event_that_cannot_be_taken_ends_the_chat_and_its_program(monkeypatch, caplog, close_fails):
+    async def run(chat, agent, chats):
+        await chat.send("Hi")
+        await asking(agent, question())
+        if close_fails:
+            agent.errors["close"] = RuntimeError(SECRET)
+        await agent.tell(ItemEvent({"text": SECRET}))  # no id
+        state = chat.state()
+        assert (state["status"], state["reason"]) == ("ended", "Something went wrong in this chat.")
+        assert items(chat)[-1]["offer"] == "resume" and card(chat)["state"] == "gone"
+        assert ("close",) in agent.calls and agent.running == close_fails
+        # A program that may still run holds its place, and closing the chat tries again.
+        assert (chats._holder("s1") is None) != close_fails
+        agent.errors.clear()
+        await chats.close(chat.id)
+        assert chats.list() == [] and not agent.running
+        assert "KeyError" in caplog.text and SECRET not in caplog.text
+    with_chat(run, resume="s1")

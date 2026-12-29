@@ -459,8 +459,24 @@ class Chat:
         self._tell_state()
 
     async def _listen(self) -> None:
-        async for event in self._agent.events():
-            self._take(event)
+        try:
+            async for event in self._agent.events():
+                self._take(event)
+        except Exception as error:  # its text could hold some of the chat
+            log.error("A chat ends, since an event could not be taken in: %s", type(error).__name__)
+            try:
+                self._end("Something went wrong in this chat.")
+            finally:
+                self._gone = await self._end_program()
+
+    async def _end_program(self) -> bool:
+        """Whether it has ended."""
+        try:
+            await self._agent.close()
+        except Exception as error:
+            log.warning("A chat's program could not be ended: %s", type(error).__name__)
+            return False
+        return True
 
     def _take(self, event: Event) -> None:
         if self._over:  # only the program's end still counts
@@ -669,10 +685,7 @@ class Chats:
 
     async def _close(self, chat: Chat) -> bool:
         """Whether the program has ended."""
-        try:
-            await chat._agent.close()
-        except Exception as error:
-            log.warning("A chat's program could not be ended: %s", type(error).__name__)
+        if not await chat._end_program():
             return False
         await asyncio.wait([chat._starting])
         if chat._listening:
