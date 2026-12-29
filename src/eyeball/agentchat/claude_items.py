@@ -1,0 +1,173 @@
+"""Claude's messages as chat items, live from the SDK and from a session's file.
+
+Claude Code sends, and stores, one message per content block, all with the API's message id. A reply's id is
+"<message id>:<place of its block in the whole message>", so it is the same live and in history.
+"""
+
+from claude_agent_sdk import (
+    TERMINAL_TASK_STATUSES,
+    AssistantMessage,
+    ResultMessage,
+    SessionMessage,
+    StreamEvent,
+    TaskNotificationMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
+
+from .model import Event, ItemEvent, PieceEvent, TaskEvent, TurnEnd
+
+CUT = "[This is only the beginning.]"
+_RESULT_BYTES = 64 * 1024
+# These are shown as question cards, not as actions.
+_ASKING_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
+# A user message in a session's file that starts like this was written by a program.
+_NOT_TYPED = ("<task-notification", "<local-command-", "<command-name>", "<system-reminder>")
+_FROM_EYEBALL = "[eyeball] "
+_SIGNED_OUT = "Claude is not signed in on this computer."
+
+
+class Items:
+    """Turns one session's messages, in order, into events.
+
+    User texts give no event here: the chat shows what it sends itself.
+    """
+
+    def __init__(self) -> None:
+        self._places: dict[str, int] = {}  # message id -> place of its next block
+        self._streamed: dict[str, list[int]] = {}  # message id -> places of texts begun in pieces
+        self._streaming: str | None = None  # id of the message that is coming in pieces
+        self._actions: dict[str, dict] = {}
+        self._tasks: dict[str, str] = {}
+
+    def feed(self, message) -> list[Event]:
+        """The events of one live SDK message; [] for what is not shown."""
+        if getattr(message, "parent_tool_use_id", None):  # a helper's own work
+            return []
+        match message:
+            case StreamEvent():
+                return self._piece(message.event)
+            case AssistantMessage():
+                return self._assistant(message.message_id or message.uuid, message.content, message.error)
+            case UserMessage(content=list(blocks)):
+                return [event for block in blocks if isinstance(block, ToolResultBlock)
+                        for event in self._result(block.tool_use_id, block.content, block.is_error)]
+            case TaskStartedMessage():
+                self._tasks[message.task_id] = message.description
+                return [TaskEvent(message.task_id, message.description, True)]
+            case TaskNotificationMessage() | TaskUpdatedMessage() if message.status in TERMINAL_TASK_STATUSES:
+                return [TaskEvent(message.task_id, self._tasks.get(message.task_id, ""), False)]
+            case ResultMessage():
+                return [TurnEnd(message.session_id, False)]
+        return []
+
+    def _piece(self, event: dict) -> list[Event]:
+        kind = event.get("type")
+        if kind == "message_start":
+            self._streaming = event["message"]["id"]
+        elif kind == "content_block_start" and event["content_block"]["type"] == "text":
+            self._streamed.setdefault(self._streaming, []).append(event["index"])
+            return [_reply(f"{self._streaming}:{event['index']}", "", done=False)]
+        elif kind == "content_block_delta" and event["delta"]["type"] == "text_delta":
+            return [PieceEvent(f"{self._streaming}:{event['index']}", event["delta"]["text"])]
+        return []
+
+    def _assistant(self, message_id: str, blocks: list, error: str | None = None) -> list[Event]:
+        """`blocks` may hold None, or anything else that is not shown: it still takes its place."""
+        events: list[Event] = []
+        place = self._places.get(message_id, 0)
+        error_texts, error_place = [], None
+        for block in blocks:
+            if isinstance(block, TextBlock):
+                # The place a reply began with in pieces counts: the SDK drops block types it does not know.
+                if self._streamed.get(message_id):
+                    place = self._streamed[message_id].pop(0)
+                if error:
+                    error_texts.append(block.text)
+                    error_place = place if error_place is None else error_place
+                else:
+                    events.append(_reply(f"{message_id}:{place}", block.text, done=True))
+            elif isinstance(block, ToolUseBlock) and block.name not in _ASKING_TOOLS:
+                action = {"id": block.id, "t": "action", "tool": block.name, "input": block.input,
+                          "result": None, "failed": False, "done": False}
+                self._actions[block.id] = action
+                events.append(ItemEvent(dict(action)))
+            place += 1
+        # A message that arrives empty held one block the SDK dropped.
+        self._places[message_id] = place if blocks else place + 1
+        if error_texts:
+            signed_out = error == "authentication_failed"
+            events.append(ItemEvent({
+                "id": f"{message_id}:{error_place}", "t": "note",
+                "text": _SIGNED_OUT if signed_out else "\n".join(error_texts),
+                "offer": "sign_in" if signed_out else None,
+            }))
+        return events
+
+    def _result(self, tool_use_id: str, content, is_error: bool | None) -> list[Event]:
+        action = self._actions.pop(tool_use_id, None)
+        if action is None:
+            return []
+        return [ItemEvent({**action, "result": _cut(_text(content)), "failed": bool(is_error), "done": True})]
+
+
+def history(messages: list[SessionMessage]) -> list[dict]:
+    """The items of a session read from its file, from its beginning on."""
+    converter = Items()
+    items: dict[str, dict] = {}  # by id, so a result replaces its action where it stands
+    for message in messages:
+        if message.parent_tool_use_id or not isinstance(message.message, dict):
+            continue
+        content = message.message.get("content")
+        if message.type == "assistant" and isinstance(content, list):
+            events = converter._assistant(message.message.get("id") or message.uuid,
+                                          [_block(raw) for raw in content])
+        elif message.type == "user":
+            raws = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+            events = [event for raw in raws if raw.get("type") == "tool_result"
+                      for event in converter._result(raw["tool_use_id"], raw.get("content"), raw.get("is_error"))]
+            typed = [raw for raw in raws if raw.get("type") != "tool_result"
+                     and not raw.get("text", "").startswith(_NOT_TYPED)]
+            if typed:
+                events.append(_user(message.uuid, _text(typed)))
+        else:
+            continue
+        items.update((event.item["id"], event.item) for event in events)
+    return list(items.values())
+
+
+def _block(raw: dict) -> TextBlock | ToolUseBlock | None:
+    match raw.get("type"):
+        case "text":
+            return TextBlock(raw["text"])
+        case "tool_use":
+            return ToolUseBlock(raw["id"], raw["name"], raw["input"])
+    return None
+
+
+def _reply(id: str, text: str, *, done: bool) -> ItemEvent:
+    return ItemEvent({"id": id, "t": "reply", "text": text, "done": done})
+
+
+def _user(id: str, text: str) -> ItemEvent:
+    sender = "eyeball" if text.startswith(_FROM_EYEBALL) else "owner"
+    return ItemEvent({"id": id, "t": "user", "text": text.removeprefix(_FROM_EYEBALL), "from": sender})
+
+
+def _text(content: str | list[dict] | None) -> str:
+    """A message's or a result's content as text; a block that is not text is named, as in "[image]"."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(block["text"] if block.get("type") == "text" else f"[{block.get('type')}]"
+                     for block in content or [])
+
+
+def _cut(text: str) -> str:
+    data = text.encode(errors="replace")
+    if len(data) <= _RESULT_BYTES:
+        return text
+    return data[:_RESULT_BYTES].decode(errors="ignore") + "\n" + CUT

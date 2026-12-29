@@ -1,0 +1,76 @@
+"""What a chat is made of, whichever agent is behind it.
+
+Items, questions and answers are plain dicts because they go to the browser as JSON:
+
+    item: {"id": str, "t": "user", "text": str, "from": "owner" | "eyeball"}
+          {"id": str, "t": "reply", "text": str, "done": bool}
+          {"id": str, "t": "action", "tool": str, "input": dict, "result": str | None,
+           "failed": bool, "done": bool}
+          {"id": str, "t": "question", "question": Question}
+          {"id": str, "t": "note", "text": str, "offer": "sign_in" | "resume" | "terminal" | None}
+    Question: {"id": str, "kind": "permission" | "choice" | "plan", "tool": str, "title": str,
+               "input": dict, "why": str | None, "always": {"rules": [str], "saved": str} | None,
+               "state": "open" | "answered" | "gone", "answer": Answer | None}
+    Answer: {"answer": "allow" | "always" | "deny", "reason": str | None,
+             "answers": {question text: str} | None}
+"""
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Protocol
+
+
+@dataclass
+class ItemEvent:
+    item: dict  # new, or replaces the one with its id
+
+
+@dataclass
+class PieceEvent:
+    id: str
+    text: str  # to append to that reply
+
+
+@dataclass
+class TaskEvent:
+    id: str
+    text: str
+    running: bool
+
+
+@dataclass
+class TurnEnd:
+    session_id: str | None
+    stopped: bool
+
+
+@dataclass
+class ModeEvent:
+    mode: str
+
+
+@dataclass
+class Ended:
+    reason: str | None  # None: closed on purpose
+
+
+Event = ItemEvent | PieceEvent | TaskEvent | TurnEnd | ModeEvent | Ended
+
+
+@dataclass
+class AgentInfo:
+    mode: str
+    model: str | None
+    models: list[dict]  # {"value", "name"}
+    commands: list[dict]  # {"name", "description"}
+
+
+class Agent(Protocol):
+    async def start(self) -> AgentInfo: ...
+    def events(self) -> AsyncIterator[Event]: ...
+    async def send(self, text: str) -> None: ...
+    async def stop(self) -> None: ...
+    async def stop_task(self, task_id: str) -> None: ...
+    async def set_mode(self, mode: str) -> None: ...
+    async def set_model(self, model: str) -> None: ...
+    async def close(self) -> None: ...

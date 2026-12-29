@@ -12,10 +12,16 @@ dependencies = [
     "websockets>=13",
     "httpx>=0.27",
     "segno>=1.6.6",
+    "claude-agent-sdk==0.2.205",
 ]
 
 [project.scripts]
 eyeball = "eyeball.__main__:main"
+
+[tool.uv]
+# The SDK's wheels bundle a copy of `claude` (about 312 MB). Building from source
+# leaves it out: Eyeball starts the one installed on the computer.
+no-binary-package = ["claude-agent-sdk"]
 
 [dependency-groups]
 dev = [
