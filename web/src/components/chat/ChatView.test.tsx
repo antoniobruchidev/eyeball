@@ -108,6 +108,20 @@ describe('ChatView', () => {
     expect(screen.getByText('half a thought')).toBeTruthy()
   })
 
+  it('still says why once the server has dropped the chat', async () => {
+    vi.useFakeTimers()
+    await show()
+    const reason = 'Nobody used this chat for 8 hours.'
+    gives({ f: 'snapshot', state: state(), items: [], earlier: false })
+    gives({ f: 'state', state: state({ status: 'ended', reason }) })
+    vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
+    act(() => socket.onclose?.({ code: 1013 }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(api.chatTicket).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe(`This chat has ended. ${reason}`)
+    vi.useRealTimers()
+  })
+
   it('shows a chat that is gone as ended', async () => {
     vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
     const onLive = vi.fn()

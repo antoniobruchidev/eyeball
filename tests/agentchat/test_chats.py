@@ -1110,13 +1110,14 @@ def test_idle_limits():
         now = 0
         agents = FakeAgents()
         chats = Chats(agents, clock=lambda: now)
-        names = ("idle", "asking", "background", "working", "viewed", "dead")
+        names = ("idle", "asking", "background", "working", "dead")
         chat = {name: await start(chats, title=name) for name in names}
         agent = {name: agents.made[place] for place, name in enumerate(names)}
         call = await asking(agent["asking"], question())
         await agent["background"].tell(TaskEvent("t1", "Dev server", True))
         await chat["working"].send("one")
-        viewer = chat["viewed"].view()
+        for each in chat.values():
+            each.view()
         await agent["dead"].die("gone")
 
         async def left():
@@ -1126,12 +1127,7 @@ def test_idle_limits():
         now = IDLE_SECONDS - 1
         assert await left() == set(names)
         now = IDLE_SECONDS
-        assert await left() == {"asking", "background", "working", "viewed"}
-        chat["viewed"].leave(viewer)
-        now += IDLE_SECONDS - 1
-        assert "viewed" in await left()
-        now += 1
-        assert await left() == {"asking", "background", "working"}
+        assert await left() == {"asking", "background", "working"}  # looking on is not use
         now = WAITING_SECONDS
         assert await left() == {"working"}
         assert await call == DENY
@@ -1140,6 +1136,64 @@ def test_idle_limits():
         assert await left() == {"working"}
         now += 1
         assert await left() == set()
+    asyncio.run(run())
+
+
+def test_a_browser_that_keeps_coming_back_does_not_keep_a_chat():
+    async def run():
+        now = 0
+        chats = Chats(FakeAgents(), clock=lambda: now)
+        chat = await start(chats)
+        viewer = chat.view()
+        for now in range(3600, IDLE_SECONDS, 3600):
+            chat.leave(viewer)
+            viewer = chat.view()
+            await chats.reap()
+        assert len(chats.list()) == 1
+        now = IDLE_SECONDS
+        await chats.reap()
+        assert chats.list() == []
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["set_mode", "set_model"])
+def test_a_changed_setting_counts_as_use(change):
+    async def run():
+        now = 0
+        chats = Chats(FakeAgents(), clock=lambda: now)
+        chat = await start(chats)
+        now = IDLE_SECONDS - 1
+        await getattr(chat, change)("plan")
+        now = 2 * IDLE_SECONDS - 2
+        await chats.reap()
+        assert len(chats.list()) == 1
+        now += 1
+        await chats.reap()
+        assert chats.list() == []
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("waits, seconds, reason", [
+    (False, IDLE_SECONDS, "Nobody used this chat for 8 hours."),
+    (True, WAITING_SECONDS, "Nobody used this chat for 3 days."),
+])
+def test_a_chat_that_ends_unused_says_so_to_whoever_looks_on(waits, seconds, reason):
+    async def run():
+        now = 0
+        agents = FakeAgents()
+        chats = Chats(agents, clock=lambda: now)
+        chat = await start(chats)
+        if waits:
+            await agents.made[0].tell(TaskEvent("t1", "Dev server", True))
+        viewer = chat.view()
+        now = seconds
+        await chats.reap()
+        frames = []
+        while (frame := viewer.queue.get_nowait()) is not None:
+            frames.append(frame)
+        assert frames[-1]["f"] == "state"
+        assert (frames[-1]["state"]["status"], frames[-1]["state"]["reason"]) == ("ended", reason)
+        assert [(f["item"]["text"], f["item"]["offer"]) for f in frames if f["f"] == "item"] == [(reason, "resume")]
     asyncio.run(run())
 
 

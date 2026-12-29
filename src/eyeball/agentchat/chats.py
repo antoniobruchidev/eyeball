@@ -149,7 +149,6 @@ class Chat:
 
     def leave(self, viewer: Viewer) -> None:
         self._viewers.discard(viewer)
-        self._used()
 
     def _tell(self, frame: dict) -> None:
         for viewer in list(self._viewers):
@@ -169,16 +168,20 @@ class Chat:
         self._tell({"f": "state", "state": self.state()})
 
     def _used(self) -> None:
+        """Something was done here, by the owner or the agent. Looking on is not use, nor is connecting: a dashboard
+        that is left open does that by itself, again after each lost connection."""
         self._last_used = self._clock()
 
-    def _is_overdue(self) -> bool:
-        if self._viewers:
-            self._used()
+    def _overdue(self) -> str | None:
+        """Why the chat has to end now, if it was not used for too long."""
         status = self._status()
         if status in ("starting", "working"):
-            return False
-        limit = WAITING_SECONDS if self._open or self._background else IDLE_SECONDS
-        return self._clock() - self._last_used >= limit
+            return None
+        waits = self._open or self._background
+        if self._clock() - self._last_used < (WAITING_SECONDS if waits else IDLE_SECONDS):
+            return None
+        how_long = f"{WAITING_SECONDS // 86400} days" if waits else f"{IDLE_SECONDS // 3600} hours"
+        return f"Nobody used this chat for {how_long}."
 
     # Items
 
@@ -376,6 +379,7 @@ class Chat:
         """The state follows when the program says which mode it is in: it may be another."""
         self._check_not_over()
         await self._agent.set_mode(mode)
+        self._used()
 
     async def set_model(self, model: str) -> None:
         self._check_not_over()
@@ -524,13 +528,14 @@ class Chats:
         chat = self._holder(session_id)
         return chat if chat and not chat._over else None
 
-    async def close(self, chat_id: str) -> None:
-        """Ends a chat; returns once its program has ended. If that fails the chat stays, to try again."""
+    async def close(self, chat_id: str, reason: str | None = None) -> None:
+        """Ends a chat; returns once its program has ended. If that fails the chat stays, to try again. `reason`: for
+        those who look on, if it was not the owner who closed it."""
         chat = self._chats.get(chat_id)
         if chat is None:
             return
         if chat._closing is None or chat._closing.done():
-            chat._end(None)
+            chat._end(reason)
             chat._closing = asyncio.create_task(self._close(chat))
         if not await asyncio.shield(chat._closing):  # goes on even if the one who asked is gone
             raise EyeballError(f"{_program(chat)} could not be ended. Try again.")
@@ -548,9 +553,9 @@ class Chats:
     async def reap(self) -> None:
         """Ends the chats that nobody has used for too long."""
         for chat in [*self._chats.values()]:
-            if chat._is_overdue():  # asked only now: ending the one before takes time
+            if reason := chat._overdue():  # asked only now: ending the one before takes time
                 with contextlib.suppress(EyeballError):  # tried again the next time
-                    await self.close(chat.id)
+                    await self.close(chat.id, reason)
 
     def _holder(self, session_id: str) -> Chat | None:
         """The chat whose program may be writing to that session, also one that is being closed."""
