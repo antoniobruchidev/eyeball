@@ -26,7 +26,12 @@ _RESULT_BYTES = 64 * 1024
 # These are shown as question cards, not as actions.
 _ASKING_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
 # A user message in a session's file that starts like this was written by a program.
-_NOT_TYPED = ("<task-notification", "<local-command-", "<command-name>", "<system-reminder>")
+_NOT_TYPED = ("<task-notification", "<local-command-", "<command-name>", "<system-reminder>",
+              "[Request interrupted by user")
+# The summary Claude goes on from after compacting. SessionMessage keeps no mark of it (`isCompactSummary` in the
+# file), so it is told by how it opens, alone or behind the note about artifacts written by others.
+_SUMMARY = "This session is being continued from a previous conversation that ran out of context."
+_SUMMARY_NOTE = "<artifact-content-authored-by-others"
 _FROM_EYEBALL = "[eyeball] "
 _SIGNED_OUT = "Claude is not signed in on this computer."
 
@@ -131,13 +136,19 @@ def history(messages: list[SessionMessage]) -> list[dict]:
             events = [event for raw in raws if raw.get("type") == "tool_result"
                       for event in converter._result(raw["tool_use_id"], raw.get("content"), raw.get("is_error"))]
             typed = [raw for raw in raws if raw.get("type") != "tool_result"
-                     and not raw.get("text", "").startswith(_NOT_TYPED)]
+                     and not _by_a_program(raw.get("text", ""))]
             if typed:
                 events.append(_user(message.uuid, _text(typed)))
         else:
             continue
         items.update((event.item["id"], event.item) for event in events)
     return list(items.values())
+
+
+def _by_a_program(text: str) -> bool:
+    if text.startswith(_SUMMARY_NOTE):
+        return _SUMMARY in text
+    return text.startswith((*_NOT_TYPED, _SUMMARY))
 
 
 def _block(raw: dict) -> TextBlock | ToolUseBlock | None:

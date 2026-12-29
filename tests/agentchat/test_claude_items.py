@@ -238,6 +238,22 @@ def test_history_leaves_out_what_no_person_wrote():
     ]
 
 
+def test_history_leaves_out_summaries_and_interruptions():
+    summary = "This session is being continued from a previous conversation that ran out of context."
+    preamble = "<artifact-content-authored-by-others/>\nThe summarized conversation included ...\n"
+    stopped = [{"type": "text", "text": "[Request interrupted by user]"}]
+    for_a_tool = [{"type": "text", "text": "[Request interrupted by user for tool use]"}]
+    quoting = f'Why does it say "[Request interrupted by user" and "{summary}"?'
+    past = history([
+        stored("user", summary + " The conversation is summarized below:", uuid="a"),
+        stored("user", preamble + summary, uuid="b"),
+        stored("user", stopped, uuid="c"),
+        stored("user", for_a_tool, uuid="d"),
+        stored("user", quoting, uuid="e"),
+    ])
+    assert past == [{"id": "e", "t": "user", "text": quoting, "from": "owner"}]
+
+
 def test_an_unknown_message_is_ignored():
     assert feed(SystemMessage(subtype="init", data={}), object()) == []
     assert history([stored("assistant", "not a list", mid="m1")]) == []
