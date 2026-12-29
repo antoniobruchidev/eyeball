@@ -34,6 +34,7 @@ from .model import (
     TurnEnd,
     TurnStart,
 )
+from .settings import UNREADABLE
 
 MAX_CHATS = 10
 IDLE_SECONDS = 8 * 3600
@@ -419,7 +420,7 @@ class Chat:
         """For when the session is resumed: what is in effect, but for what nobody chose. After a mode that could not be
         set again, that one is still kept, and tried the next time."""
         self._kept = mode or self._kept[0], model or self._kept[1]
-        if self._settings is None or not self.session_id or not self._kept[0]:
+        if self._settings is None or not self.session_id or self._kept[0] in (None, UNREADABLE):
             return
         saved = self._settings.put(self.session_id, *self._kept)
         if not saved and not self._save_failed:

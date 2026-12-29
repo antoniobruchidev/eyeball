@@ -12,6 +12,7 @@ from claude_agent_sdk import SessionMessage
 from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, NOT_SAVED, WAITING_SECONDS, Chats
 from eyeball.agentchat.claude_items import CLEARED, SUMMED_UP, history
 from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
+from eyeball.agentchat.settings import UNREADABLE, SessionSettings
 from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
 
 from .fake_agent import FakeAgents, settle
@@ -1451,3 +1452,25 @@ def test_an_event_that_cannot_be_taken_ends_the_chat_and_its_program(monkeypatch
         assert chats.list() == [] and not agent.running
         assert "KeyError" in caplog.text and SECRET not in caplog.text
     with_chat(run, resume="s1")
+
+
+# A mode that nobody knows any more
+
+
+def test_the_marker_for_an_unreadable_mode_is_never_kept_as_a_mode(tmp_path):
+    path = tmp_path / "chat_settings.json"
+    path.write_text("{")
+
+    async def run():
+        agents = FakeAgents()
+        chats = Chats(agents, settings=SessionSettings(path))
+        chat = await start(chats, resume="s1")
+        agent = agents.made[0]
+        assert agent.wanted == (UNREADABLE, None)
+        await chat.set_model("opus")
+        await agent.tell(TurnStart(), SessionEvent("s2"), TurnEnd("s2", False))
+        assert not path.exists() or UNREADABLE not in path.read_text()
+        await chat.set_mode("acceptEdits")  # now it is known
+        assert SessionSettings(path).get("s2") == ("acceptEdits", "opus")
+        await chats.close_all()
+    asyncio.run(run())
