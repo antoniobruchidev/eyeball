@@ -860,10 +860,10 @@ async def until_starting(agents):
 
 
 @pytest.mark.parametrize("error, text", [
-    (RuntimeError("no such program"), "Claude could not be started: no such program"),
-    (TimeoutError(), "Claude could not be started: TimeoutError"),
+    (RuntimeError("someone@example.com"), "Claude could not be started. Try again."),
+    (TimeoutError(), "Claude could not be started. Try again."),
     (EyeballError("Claude did not change its mode."), "Claude did not change its mode."),
-    (asyncio.CancelledError(), "Claude could not be started: CancelledError"),
+    (asyncio.CancelledError(), "Claude could not be started. Try again."),
 ])
 def test_a_failed_start_is_told_to_all_and_leaves_nothing(error, text):
     async def run():
@@ -891,7 +891,7 @@ def test_an_agent_that_cannot_be_made_leaves_nothing():
 
     async def run():
         chats = Chats(FakeAgents(fail))
-        with pytest.raises(EyeballError, match="not installed"):
+        with pytest.raises(EyeballError, match="could not be started. Try again."):
             await start(chats)
         assert chats.list() == []
     asyncio.run(run())

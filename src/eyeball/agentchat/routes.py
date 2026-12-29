@@ -91,6 +91,7 @@ class SettingsBody(_Body):
 
 class TerminalBody(_Body):
     end_background: bool = False
+    anyway: bool = False
 
 
 class _Answer(JSONResponse):
@@ -204,6 +205,16 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
     def session_lock(session_id: str) -> asyncio.Lock:
         return session_locks.setdefault(session_id, asyncio.Lock())
 
+    @contextlib.asynccontextmanager
+    async def session_of(chat_id: str):
+        """Holds the session that the chat has. While this waits, /clear may give the chat another one."""
+        while True:
+            session_id = find(chat_id).session_id or ""
+            async with session_lock(session_id):
+                if (find(chat_id).session_id or "") == session_id:
+                    yield
+                    return
+
     async def ask_for_trust() -> _Answer:
         return _needs("trust", "Do you trust the files in this repo? Claude may run what they name.",
                       starts=await asyncio.to_thread(what_starts, repo_root))
@@ -235,15 +246,23 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
             return await running(chat, session_id)
         if found is None and may_be_a_first_turns(row):
             found = {"where": "unknown"}
-        if found and found["where"] == "terminal":
-            return _needs("terminal", "This session is open in a terminal.", terminal_id=found["terminal_id"])
+        if refusal := elsewhere(found, anyway=True):  # a terminal comes before the question of trust
+            return refusal
         if not trusted and not body.trust:
             return await ask_for_trust()
-        if found and not body.anyway:
-            return _needs("anyway", "This seems to be open in another terminal. Continue here anyway?",
-                          where=found["where"])
+        if refusal := elsewhere(found, body.anyway):
+            return refusal
         begin = start if trusted else trust_and_start
         return (await begin(unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
+
+    def elsewhere(found: dict | None, anyway: bool) -> _Answer | None:
+        """The refusal for a session that `where_open` found. One in a dashboard terminal is never opened twice."""
+        if found and found["where"] == "terminal":
+            return _needs("terminal", "This session is open in a terminal.", terminal_id=found["terminal_id"])
+        if found and not anyway:
+            return _needs("anyway", "This seems to be open in another terminal. Continue here anyway?",
+                          where=found["where"])
+        return None
 
     async def running(chat: Chat, session_id: str) -> _Answer:
         # `open` waits if it is still starting.
@@ -277,17 +296,28 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         check_can_move(find(chat_id))
         body = await read(request, unlock, TerminalBody)
         cli = _need_cli()
-        async with session_lock(find(chat_id).session_id or ""):
+        async with session_of(chat_id):
+            found = None
+            if find(chat_id).state()["status"] == "ended":  # a live one has the session itself
+                found = await asyncio.to_thread(where_open, find(chat_id).session_id, terminals)
+            # Nothing waits from here to the closing.
+            still_unlocked(unlock)
             chat = find(chat_id)
             check_can_move(chat)
             state = chat.state()
+            other = chats.by_session(chat.session_id)
+            if other not in (None, chat):
+                return _needs("chat", "This session goes on in another chat.", chat_id=other.id)
+            if refusal := elsewhere(found, body.anyway):
+                return refusal
             if state["background"] and not body.end_background:
                 return _needs("end_background", "This ends what Claude still runs in the background.",
                               background=state["background"])
+            terminals.check_room()
             await chats.close(chat_id)  # returns once the program is gone
             try:
                 session = terminals.create(argv=[cli, "--resume", chat.session_id], cwd=chat.cwd,
-                                           label=state["title"] or None)
+                                           label="Claude")  # labels are shown without an unlock: no title
             except Exception as error:
                 log.error("no terminal for a chat's session: %s", type(error).__name__)
                 why = f" {error}" if isinstance(error, EyeballError) else ""

@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    CLIJSONDecodeError,
+    CLINotFoundError,
     ClaudeSDKClient,
     PermissionResultAllow,
     PermissionResultDeny,
@@ -168,6 +170,24 @@ def test_a_start_that_fails_late_leaves_nothing_running():
             await make(client).start()
         return client.running
     assert asyncio.run(run()) is False
+
+
+@pytest.mark.parametrize("error, text", [
+    (CLINotFoundError(cli_path="/bin/claude"), "Claude Code was not found on this computer."),
+    (ProcessError("someone@example.com", exit_code=3, stderr="someone@example.com"),
+     "Claude could not be started: it ended with exit code 3."),
+])
+def test_a_start_that_fails_for_a_known_reason_says_it_in_our_words(error, text):
+    async def run():
+        client = FakeClient()
+
+        async def connect():
+            raise error
+        client.connect = connect
+        with pytest.raises(EyeballError) as raised:
+            await make(client).start()
+        return str(raised.value)
+    assert asyncio.run(run()) == text
 
 
 def test_the_account_is_not_in_what_start_returns(caplog):
@@ -599,22 +619,21 @@ def test_the_session_id_follows_the_last_result():
     assert asyncio.run(run()) == ["s1", "s2"]
 
 
-def test_a_program_that_dies_ends_the_chat_with_the_reason():
-    refused = ResultError("Claude Code returned an error result: No conversation found",
-                          data={"errors": ["No conversation found"]}, exit_code=1)
+def test_a_program_that_dies_ends_the_chat_with_the_reason_but_not_its_own_text(caplog):
+    account = '{"email": "someone@example.com"}'
+    refused = ResultError(account, data={"errors": [account], "result": account}, exit_code=1)
     for error, stderr, reason in (
         (ProcessError("Command failed", exit_code=3), None, "Claude ended by itself (exit code 3)."),
-        (ProcessError("Command failed", exit_code=3), "bad settings\n",
-         "Claude ended by itself (exit code 3): bad settings"),
-        (refused, None, "Claude ended by itself: No conversation found"),
-        (ValueError("odd message"), None, "The connection to Claude broke: ValueError"),
+        (ProcessError(account, exit_code=3, stderr=account), account, "Claude ended by itself (exit code 3)."),
+        (ProcessError("Command failed"), None, "Claude ended by itself."),
+        (refused, None, "Claude ended by itself (exit code 1)."),
+        (CLIJSONDecodeError(account, ValueError()), None, "The connection to Claude broke."),
     ):
         async def run():
             client = FakeClient()
             async with running(client) as agent:
                 if stderr:
                     client.options.stderr(stderr)
-                    client.options.stderr("\n")
                 action = AssistantMessage([ToolUseBlock("t1", "Bash", BASH)], "claude", message_id="m2")
                 client.play(*HALF_A_REPLY, action, error)
                 events = await asyncio.wait_for(rest(agent), 2)
@@ -628,6 +647,7 @@ def test_a_program_that_dies_ends_the_chat_with_the_reason():
         ]
         # Whatever broke, Claude does not go on unseen.
         assert calls == [("connect",), ("disconnect",)]
+    assert "example.com" not in caplog.text
 
 
 def test_a_program_that_just_ends_says_so():
@@ -737,7 +757,7 @@ def test_a_program_that_cannot_be_ended_still_ends_the_events():
         await agent.close()  # tries again
         return events, client.running
     events, still = asyncio.run(run())
-    assert events[-2:] == [CLOSED_REPLY, Ended("The connection to Claude broke: ValueError")]
+    assert events[-2:] == [CLOSED_REPLY, Ended("The connection to Claude broke.")]
     assert not still
 
 

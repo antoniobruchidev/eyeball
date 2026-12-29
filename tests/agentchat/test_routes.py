@@ -10,6 +10,7 @@ import time
 from functools import partial
 
 import pytest
+from claude_agent_sdk import CLIJSONDecodeError
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -487,10 +488,12 @@ def test_the_session_list_says_where_each_is_open(app, here, repo, home, trusted
     assert here.get("/api/chats/sessions?agent=codex").status_code == 400
 
 
-def test_a_start_that_fails_says_why(here, agents, trusted):
-    agents._prepare = lambda agent: agent.errors.update(start=RuntimeError("no such luck"))
+def test_a_start_that_fails_does_not_repeat_what_claude_printed(here, agents, trusted, caplog):
+    printed = CLIJSONDecodeError('{"account": {"email": "me@example.com"', ValueError())
+    agents._prepare = lambda agent: agent.errors.update(start=printed)
     answer = here.post("/api/chats", json={"agent": "claude"})
-    assert (answer.status_code, answer.json()["detail"]) == (502, "Claude could not be started: no such luck")
+    assert (answer.status_code, answer.json()["detail"]) == (502, "Claude could not be started. Try again.")
+    assert "example.com" not in answer.text + caplog.text and "CLIJSONDecodeError" in caplog.text
     assert here.get("/api/chats").json() == {"chats": []}
 
 
@@ -700,7 +703,7 @@ def test_open_in_terminal_ends_the_program_first(app, here, repo, home, claude, 
     answer = here.post(f"/api/chats/{chat}/terminal")
     assert answer.status_code == 200, answer.text
     assert order == [("program running", False),
-                     {"argv": [str(claude), "--resume", SESSION], "cwd": repo / "sub", "label": "hello"}]
+                     {"argv": [str(claude), "--resume", SESSION], "cwd": repo / "sub", "label": "Claude"}]
     tab = app.state.terminals.get(answer.json()["terminal_id"])
     wait_for(lambda: f"started with --resume {SESSION}".encode() in tab.replay())
     assert here.get("/api/chats").json() == {"chats": []}
@@ -738,6 +741,136 @@ def test_a_chat_whose_program_ended_takes_no_messages_but_goes_to_a_terminal(her
     answer = here.post(f"/api/chats/{chat}/messages", json={"text": "hi"})
     assert (answer.status_code, answer.json()["detail"]) == (409, "This chat has ended.")
     assert here.post(f"/api/chats/{chat}/terminal").status_code == 200
+
+
+def ended_chat(here, agents):
+    chat = new_chat(here, session_id=SESSION)
+    on_loop(here, agents.made[-1].die, "Claude ended by itself.")
+    return chat
+
+
+def test_an_ended_chat_sends_you_to_the_chat_its_session_goes_on_in(app, here, repo, home, agents, trusted):
+    write_session(home, repo)
+    ended = ended_chat(here, agents)
+    resumed = new_chat(here, session_id=SESSION)
+    for body in ({}, {"anyway": True}):
+        answer = here.post(f"/api/chats/{ended}/terminal", json=body)
+        assert (answer.status_code, answer.json()["needs"], answer.json()["chat_id"]) == (409, "chat", resumed)
+    assert agents.made[1].running and app.state.terminals.live_sessions() == []
+
+
+def test_an_ended_chat_sends_you_to_the_terminal_its_session_goes_on_in(app, here, repo, home, agents, trusted):
+    write_session(home, repo)
+    ended = ended_chat(here, agents)
+    tab = here.post("/api/terminal/sessions").json()["id"]
+    running(home, app.state.terminals.get(tab).pid)
+    for body in ({}, {"anyway": True}):
+        answer = here.post(f"/api/chats/{ended}/terminal", json=body)
+        assert (answer.status_code, answer.json()["needs"], answer.json()["terminal_id"]) == (409, "terminal", tab)
+    assert len(app.state.terminals.live_sessions()) == 1
+
+
+def test_an_ended_chats_session_that_seems_open_elsewhere_needs_anyway(here, repo, home, agents, trusted):
+    write_session(home, repo)
+    ended = ended_chat(here, agents)
+    running(home, os.getpid())
+    answer = here.post(f"/api/chats/{ended}/terminal")
+    assert (answer.status_code, answer.json()["needs"], answer.json()["where"]) == (409, "anyway", "elsewhere")
+    assert here.post(f"/api/chats/{ended}/terminal", json={"anyway": True}).status_code == 200
+
+
+def test_a_locked_device_sees_the_owners_words_nowhere_after_a_move(remote, here, device, repo, home, trusted):
+    write_session(home, repo, texts=[SECRET])
+    chat = new_chat(here, session_id=SESSION)
+    before = remote.get("/api/chats", headers=device).text
+    assert here.post(f"/api/chats/{chat}/terminal").status_code == 200
+    terminals = remote.get("/api/terminal/sessions", headers=device)
+    assert [row["label"] for row in terminals.json()["sessions"]] == ["Claude"]
+    assert SECRET not in before + terminals.text + remote.get("/api/chats", headers=device).text
+
+
+def test_a_device_locked_while_it_waits_opens_no_terminal(app, remote, here, device, repo, home, agents, trusted):
+    write_session(home, repo)
+    ended = ended_chat(here, agents)
+    agents._prepare = lambda agent: (agent.gates.update(start=asyncio.Event()),
+                                     agent.errors.update(start=RuntimeError()))
+    opened = unlock(remote, device)
+    answers = {}
+
+    def call(name, client, path, body, headers):
+        answers[name] = client.post(path, json=body, headers=headers)
+
+    # The resume holds the session while its Claude starts; the move waits for it.
+    resume = threading.Thread(target=call, args=(
+        "resume", here, "/api/chats", {"agent": "claude", "session_id": SESSION}, None))
+    move = threading.Thread(target=call, args=("move", remote, f"/api/chats/{ended}/terminal", {}, opened))
+    resume.start()
+    wait_for(lambda: len(agents.made) == 2)
+    move.start()
+    time.sleep(0.3)
+    app.state.terminal_lock.book.revoke_all()
+    here.portal.call(agents.made[1].open_gates)
+    resume.join(10)
+    move.join(10)
+    assert answers["resume"].status_code == 502
+    assert (answers["move"].status_code, answers["move"].json()) == (403, LOCKED)
+    assert app.state.terminals.live_sessions() == [] and app.state.chats.get(ended)
+
+
+def test_a_chat_stays_open_when_there_is_no_room_for_a_terminal(here, repo, home, agents, trusted):
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+    for _ in range(terminal.MAX_SESSIONS):
+        assert here.post("/api/terminal/sessions").status_code == 201
+    answer = here.post(f"/api/chats/{chat}/terminal")
+    assert answer.status_code == 409 and "already open" in answer.json()["detail"]
+    assert agents.made[0].running and here.get("/api/chats").json()["chats"][0]["status"] == "idle"
+
+
+def test_a_move_holds_the_session_the_chat_has_after_the_wait(here, repo, home, agents, trusted, monkeypatch, app):
+    write_session(home, repo)
+    write_session(home, repo, OTHER)
+    chat = new_chat(here)
+    held, entered = {SESSION: threading.Event(), OTHER: threading.Event()}, []
+    check = routes.check_id
+    read = routes.list_claude
+
+    def hold(root):
+        mine = held[entered[-1]]
+        entered.append("reading")
+        assert mine.wait(10)
+        return read(root)
+
+    monkeypatch.setattr(routes, "check_id", lambda id: entered.append(id) or check(id))
+    monkeypatch.setattr(routes, "list_claude", hold)
+    answers = {}
+
+    def call(name, path, body):
+        answers[name] = here.post(path, json=body)
+
+    calls = []
+
+    def begin(*args):
+        calls.append(threading.Thread(target=call, args=args))
+        calls[-1].start()
+
+    for number, id in enumerate((SESSION, OTHER), 1):  # each holds its session while it reads the list
+        begin(id, "/api/chats", {"agent": "claude", "session_id": id})
+        wait_for(lambda: entered.count("reading") == number)
+    on_loop(here, agents.made[0].tell, SessionEvent(SESSION))
+    begin("move", f"/api/chats/{chat}/terminal", {})
+    time.sleep(0.3)
+    on_loop(here, agents.made[0].tell, SessionEvent(OTHER))  # after /clear
+    held[SESSION].set()
+    calls[0].join(10)
+    time.sleep(0.3)
+    assert agents.made[0].running and "move" not in answers  # it waits for the other one now
+    held[OTHER].set()
+    for each in calls:
+        each.join(10)
+    assert answers[OTHER].json()["id"] == chat and answers["move"].status_code == 200
+    tab = app.state.terminals.get(answers["move"].json()["terminal_id"])
+    wait_for(lambda: f"--resume {OTHER}".encode() in tab.replay())
 
 
 def test_a_terminal_that_cannot_open_is_said_plainly(app, here, repo, home, trusted, monkeypatch, caplog):

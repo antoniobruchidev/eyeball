@@ -13,12 +13,12 @@ from pathlib import Path
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    CLINotFoundError,
     HookMatcher,
     PermissionResultAllow,
     PermissionResultDeny,
     PermissionUpdate,
     ProcessError,
-    ResultError,
     ResultMessage,
     SystemMessage,
     ToolPermissionContext,
@@ -81,7 +81,7 @@ class ClaudeAgent:
             system_prompt={"type": "preset", "preset": "claude_code"},
             ask_when_auto_mode_cannot_check=True,
             max_buffer_size=_LARGEST_MESSAGE,
-            stderr=self._note_stderr,  # without this it would go to the server's log
+            stderr=lambda line: None,  # without this it would go to the server's log
         ))
         self._items = Items()
         self._events: asyncio.Queue[Event] = asyncio.Queue()
@@ -96,7 +96,6 @@ class ClaudeAgent:
         self._closing = False
         self._over = False  # from here on nothing is allowed any more
         self._reason: str | None = None
-        self._last_stderr = ""
 
     async def start(self) -> AgentInfo:
         """Starts Claude. Raises if it cannot, if it does not leave a mode that asks nothing, or if the chat is closed
@@ -114,7 +113,14 @@ class ClaudeAgent:
                     self._events.put_nowait(Ended(None))
         if self._closing:
             raise EyeballError("The chat was closed while it started.")
-        return self._launching.result()
+        try:
+            return self._launching.result()
+        except CLINotFoundError as error:
+            raise EyeballError("Claude Code was not found on this computer.") from error
+        except ProcessError as error:
+            if error.exit_code is None:
+                raise
+            raise EyeballError(f"Claude could not be started: it ended with exit code {error.exit_code}.") from error
 
     async def _launch(self) -> AgentInfo:
         """In a task of its own, since the SDK ends a program that is only half started if its connect() is cancelled,
@@ -225,15 +231,12 @@ class ClaudeAgent:
         return stopping and (reason is None or reason.startswith("aborted"))
 
     def _why(self, error: Exception) -> str:
-        if isinstance(error, ResultError):
-            return f"Claude ended by itself: {'; '.join(error.errors) or error.result or error.subtype}"
-        if isinstance(error, ProcessError):
-            detail = f": {self._last_stderr}" if self._last_stderr else "."
-            return f"Claude ended by itself (exit code {error.exit_code}){detail}"
-        return f"The connection to Claude broke: {type(error).__name__}"
-
-    def _note_stderr(self, line: str) -> None:
-        self._last_stderr = line.strip() or self._last_stderr
+        """In our own words: the error's text repeats what Claude printed, and that may hold the account."""
+        log.warning("A chat's Claude ended: %s", type(error).__name__)
+        if not isinstance(error, ProcessError):
+            return "The connection to Claude broke."
+        code = "" if error.exit_code is None else f" (exit code {error.exit_code})"
+        return f"Claude ended by itself{code}."
 
     async def _disconnect(self) -> None:
         """Ends the program, once, whoever asks for it and however often; again only if it failed."""

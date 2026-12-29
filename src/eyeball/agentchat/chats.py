@@ -600,7 +600,9 @@ def _program(chat: Chat) -> str:
 def _why_not_started(chat: Chat, error: BaseException) -> str:
     if isinstance(error, EyeballError):
         return str(error)
-    return f"{_program(chat)} could not be started: {str(error) or type(error).__name__}"
+    # Not its text, which may repeat what the program printed.
+    log.warning("A chat's program could not be started: %s", type(error).__name__)
+    return f"{_program(chat)} could not be started. Try again."
 
 
 def _checked(answer: dict, question: dict) -> dict:

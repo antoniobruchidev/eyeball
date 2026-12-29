@@ -1066,12 +1066,8 @@ class Registry:
             # Make room by dropping the kept finished session that ended
             # longest ago; its child is already gone, so this is only
             # bookkeeping. Nothing finished to drop means all slots are live.
+            self.check_room()
             finished = [s for s in counted if s.exit_status is not None]
-            if not finished:
-                raise TooManySessions(
-                    f"{MAX_SESSIONS} terminal sessions are already open. "
-                    "Close one before starting another."
-                )
             oldest = min(finished, key=lambda s: s.exited_at or 0.0)
             self._sessions.pop(oldest.id, None)
         session_id = uuid.uuid4().hex[:12]
@@ -1103,6 +1099,15 @@ class Registry:
         session.is_shell = argv is None
         self._sessions[session_id] = session
         return session
+
+    def check_room(self) -> None:
+        """Raises TooManySessions if `create` would, for callers that give
+        something up for the new session first."""
+        if len(self.live_sessions()) >= MAX_SESSIONS:
+            raise TooManySessions(
+                f"{MAX_SESSIONS} terminal sessions are already open. "
+                "Close one before starting another."
+            )
 
     def get(self, session_id: str) -> Session | None:
         return self._sessions.get(session_id)
