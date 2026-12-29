@@ -86,6 +86,13 @@ describe('chatApi', () => {
     expect(await failure(sendMessage('c_1', 'hi'))).not.toBeInstanceOf(NoAnswerError)
   })
 
+  it('takes a refusal that is not JSON, as when the login has ended, for a refusal', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('login required', { status: 401, statusText: 'Unauthorized' })))
+    const error = await failure(answerQuestion('c_1', 'q', { answer: 'allow', reason: null, answers: null }))
+    expect(error).not.toBeInstanceOf(NoAnswerError)
+    expect(error).toMatchObject({ message: 'Unauthorized' })
+  })
+
   it('opens the socket of the chats with the ticket', () => {
     const opened: string[] = []
     vi.stubGlobal('WebSocket', class { constructor(url: string) { opened.push(url) } })

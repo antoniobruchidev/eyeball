@@ -120,13 +120,15 @@ async function call<T>(method: string, path: string, body?: object): Promise<T> 
 }
 
 async function answered<T>(request: Promise<Response>): Promise<T> {
-  let response: Response
+  let response: Response | null = null
   let body
   try {
     response = await request
-    body = await response.clone().json()  // all of the server's answers are JSON
+    body = await response.clone().json()  // all that the chats' routes answer is JSON
   } catch {
-    throw new NoAnswerError()
+    // In front of them the server itself refuses in plain text, as when the login has ended.
+    if (response === null || response.status < 400 || response.status >= 500) throw new NoAnswerError()
+    return gatedJson<T>(Promise.resolve(response))
   }
   if (response.ok) return body as T
   const { detail, needs, ...details } = body
