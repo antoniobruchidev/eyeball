@@ -7,8 +7,11 @@ run at once. So Eyeball asks, and keeps the answer outside the repo, where the r
 import json
 import logging
 import os
+import secrets
 import shlex
+import stat
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -18,8 +21,13 @@ from ..errors import EyeballError
 _SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 _SERVERS = ".mcp.json"
 # The settings a repo may set that are a command of their own, apart from hooks.
-_HELPERS = ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper")
-_COMMAND_OBJECTS = ("statusLine", "fileSuggestion")
+_HELPERS = ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper",
+            "proxyAuthHelper")
+_COMMAND_OBJECTS = ("statusLine", "subagentStatusLine", "fileSuggestion")
+# A repo's file may be anything, also a link to a device: no more of it than this is read.
+_MOST_BYTES = 1 << 20
+# What reading something that does not have the shape it should raises.
+_ODD = (AttributeError, KeyError, TypeError, ValueError)
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +49,7 @@ class Trust:
                 try:
                     repos = self._read()
                 except ValueError:
-                    log.warning("The list of trusted repos was broken and is started anew: %s", self._path)
+                    self._set_aside()
                     repos = []
                 text = json.dumps({"repos": sorted({*repos, _repo(repo_root)})}, indent=2)
                 with atomic.temp_beside(self._path, text) as new:
@@ -49,6 +57,13 @@ class Trust:
                 atomic.sync_folder(self._path.parent)
         except OSError as error:  # what cannot be read is not replaced: it may hold other repos
             raise EyeballError(f"The list of trusted repos could not be changed: {error}") from error
+
+    def _set_aside(self) -> None:
+        """Keeps a broken file, from which the owner may get the other repos back."""
+        aside = self._path.with_name(f"{self._path.name}.broken-{secrets.token_hex(4)}")
+        os.chmod(self._path, 0o600)
+        os.replace(self._path, aside)
+        log.warning("The list of trusted repos was broken and is started anew. The old one is %s", aside)
 
     def _read(self) -> list[str]:
         """Raises OSError if the file cannot be read, ValueError if it does not hold the list."""
@@ -76,54 +91,113 @@ def what_starts(repo_root: Path) -> dict:
     """
     hooks, servers = [], []
     for name in _SETTINGS:
-        hooks += _from(repo_root, name, _settings, f"({name} could not be read)")
+        hooks += _from(repo_root, name, partial(_settings, name), f"({name} could not be read)")
     servers += _from(repo_root, _SERVERS, _servers, {"name": f"({_SERVERS} could not be read)", "command": ""})
     return {"hooks": list(dict.fromkeys(hooks)), "servers": servers}
 
 
 def _from(repo_root: Path, name: str, take: Callable[[dict], list], unread: str | dict) -> list:
+    """What `take` finds in that file of the repo; `unread` if the file as a whole cannot be read."""
     try:
-        return take(json.loads((Path(repo_root) / name).read_text(encoding="utf-8")))
+        data = _load(Path(repo_root) / name)
+        return take(data) if isinstance(data, dict) else [unread]
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, AttributeError, TypeError, KeyError):  # the last three: not the shape it should be
+    except (OSError, ValueError, RecursionError):
         return [unread]
 
 
-def _settings(settings: dict) -> list[str]:
-    hooks = [_hook(hook)
-             for matchers in settings.get("hooks", {}).values()
-             for matcher in matchers
-             for hook in matcher["hooks"]]
-    helpers = [_command_line({"command": settings[key]}) for key in _HELPERS if key in settings]
-    helpers += [_command_line(settings[key]) for key in _COMMAND_OBJECTS if key in settings]
-    plugins = [f"plugin: {name}" for name, on in settings.get("enabledPlugins", {}).items() if on]
-    return hooks + helpers + plugins
+def _load(path: Path) -> object:
+    """The JSON of a regular file, or of a link to one, that is not too large. A byte order mark is let pass."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # without the second, opening a fifo waits for a writer
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            data = file.read(_MOST_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > _MOST_BYTES:
+        raise ValueError("too large")
+    return json.loads(data.decode("utf-8-sig"))
+
+
+def _or(read: Callable[[], str], instead: str) -> str:
+    """One entry, read; `instead` if it is odd, so that it hides no other."""
+    try:
+        return read()
+    except _ODD:
+        return instead
+
+
+def _settings(name: str, settings: dict) -> list[str]:
+    def unread(what: str) -> str:
+        return f"({name}: {what} could not be read)"
+
+    found = []
+    events = settings.get("hooks", {})
+    if not isinstance(events, dict):
+        found.append(unread("hooks"))
+        events = {}
+    for event, matchers in events.items():
+        what = f"a {event} hook"
+        if not isinstance(matchers, list):
+            found.append(unread(what))
+            continue
+        for matcher in matchers:
+            entries = matcher.get("hooks") if isinstance(matcher, dict) else None
+            if not isinstance(entries, list):
+                found.append(unread(what))
+                continue
+            found += [_or(partial(_hook, hook), unread(what)) for hook in entries]
+    found += [_or(partial(_command_line, {"command": settings[key]}), unread(key))
+              for key in _HELPERS if key in settings]
+    found += [_or(partial(_command_line, settings[key]), unread(key)) for key in _COMMAND_OBJECTS if key in settings]
+    plugins = settings.get("enabledPlugins", {})
+    if not isinstance(plugins, dict):
+        return [*found, unread("enabledPlugins")]
+    return found + [f"plugin: {plugin}" for plugin, on in plugins.items() if on]
 
 
 def _hook(hook: dict) -> str:
-    if hook.get("type", "command") != "command":
-        return f"(a {hook['type']} hook)"
-    return _command_line(hook)
+    kind = hook.get("type", "command")
+    if kind == "command":
+        return _command_line(hook)
+    if kind == "http":  # it sends what Claude does to that address
+        return f"(an http hook to {_address(hook['url'])})"
+    return f"({'an' if kind.startswith(('a', 'mcp')) else 'a'} {kind} hook)"
 
 
 def _servers(config: dict) -> list[dict]:
-    return [{"name": name, "command": _server(server)} for name, server in config.get("mcpServers", {}).items()]
+    servers = config.get("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise ValueError("not a list of servers")
+    return [{"name": name, "command": _or(partial(_server, server), "(could not be read)")}
+            for name, server in servers.items()]
 
 
 def _server(server: dict) -> str:
-    started = _address(server["url"]) if "url" in server else _command_line(server)
+    """All that the entry holds: which of command and address counts is for Claude Code to say, not for a guess."""
+    parts = []
+    if server.get("command") is not None:
+        parts.append(_command_line(server))
+    if server.get("url") is not None:
+        parts.append(_address(server["url"]))
+    if not parts:
+        raise KeyError("command")
+    started = parts[0] if len(parts) == 1 else f"{parts[0]} (address {parts[1]})"
     return f"{started} (runs {server['headersHelper']})" if "headersHelper" in server else started
 
 
 def _command_line(entry: dict) -> str:
-    command, args = entry["command"], entry.get("args")
-    if not isinstance(command, str):
-        raise TypeError("a command is text")
+    command, args = entry["command"], entry.get("args", [])
+    if not isinstance(command, str) or not isinstance(args, list):
+        raise TypeError("a command is text, its arguments a list")
     return f"{command} {shlex.join(args)}" if args else command
 
 
 def _address(url: str) -> str:
-    """A server's address without the places a password or key is put: before the host and after the path."""
-    parts = urlsplit(url)
+    """An address without the places a password or key is put: before the host and after the path."""
+    # Claude Code reads a backslash as a slash, as a browser does; Python would take what is before it for a name.
+    parts = urlsplit(url.replace("\\", "/"))
     return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))

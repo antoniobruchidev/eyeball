@@ -123,8 +123,9 @@ def test_a_session_id_is_a_uuid(bad):
         check_id(bad)
 
 
-def test_check_id_gives_the_id_back():
-    assert check_id(SESSION) == SESSION
+def test_check_id_gives_the_id_back_in_lower_case():
+    id = "abcdefab-cdef-4abc-8def-abcdefabcdef"
+    assert check_id(id) == check_id(id.upper()) == id
 
 
 # Where it is open

@@ -1108,8 +1108,9 @@ class Registry:
         return self._sessions.get(session_id)
 
     def live_sessions(self) -> list[Session]:
-        """Sessions whose child has not exited, for watchers that poll them."""
-        return [s for s in self._sessions.values() if s.exit_status is None]
+        """Sessions whose child has not exited, for watchers that poll them.
+        Some do so from another thread, so it looks through a copy."""
+        return [s for s in list(self._sessions.values()) if s.exit_status is None]
 
     def list(self) -> list[dict]:
         return [

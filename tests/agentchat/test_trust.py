@@ -1,8 +1,11 @@
 """Which repos the owner trusts, and what a repo would start."""
 
 import json
+import os
+import resource
 import stat
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -125,18 +128,127 @@ def test_what_starts_names_hooks_and_servers_but_no_environment(repo):
     }
 
 
-@pytest.mark.parametrize("broken", ["{", "[]", {"hooks": []}, {"hooks": {"Stop": [{"hooks": "x"}]}},
-                                    hooks({"type": "command", "command": 3})])
+UNREAD = "(.claude/settings.json could not be read)"
+
+
+@pytest.mark.parametrize("broken", ["{", "[]", "[" * 100_000], ids=["no JSON", "a list", "too deep"])
 def test_a_broken_settings_file_is_named_and_hides_no_other(repo, broken):
     write(repo, ".claude/settings.json", broken)
     write(repo, ".claude/settings.local.json", hooks({"type": "command", "command": "ok"}))
-    assert what_starts(repo)["hooks"] == ["(.claude/settings.json could not be read)", "ok"]
+    assert what_starts(repo)["hooks"] == [UNREAD, "ok"]
 
 
-@pytest.mark.parametrize("broken", ["{", {"mcpServers": []}, {"mcpServers": {"a": {}}}])
+@pytest.mark.parametrize("broken", ["{", "[]", {"mcpServers": []}])
 def test_a_broken_server_file_is_named(repo, broken):
     write(repo, ".mcp.json", broken)
     assert what_starts(repo)["servers"] == [{"name": "(.mcp.json could not be read)", "command": ""}]
+
+
+def unread(what):
+    return f"(.claude/settings.json: {what} could not be read)"
+
+
+def test_an_odd_entry_is_named_and_hides_no_other_command(repo):
+    run = {"type": "command", "command": "run"}
+    write(repo, ".claude/settings.json", {
+        "hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": 3}, run]}, {"matcher": "x"}],
+            "SessionStart": "x",
+            "PreToolUse": [{"hooks": [{"type": "command", "command": "later", "args": "no list"}]}],
+        },
+        "apiKeyHelper": 3, "awsAuthRefresh": "aws", "statusLine": "x", "enabledPlugins": {"a@market": True}})
+
+    assert what_starts(repo)["hooks"] == [
+        unread("a Stop hook"), "run", unread("a SessionStart hook"), unread("a PreToolUse hook"),
+        unread("apiKeyHelper"), "aws", unread("statusLine"), "plugin: a@market"]
+
+
+@pytest.mark.parametrize("key, value", [("hooks", []), ("enabledPlugins", [])])
+def test_an_odd_section_hides_no_other(repo, key, value):
+    write(repo, ".claude/settings.json", {key: value, "apiKeyHelper": "./key.sh"})
+    assert sorted(what_starts(repo)["hooks"]) == sorted([unread(key), "./key.sh"])
+
+
+def test_an_odd_server_is_named_and_hides_no_other(repo):
+    write(repo, ".mcp.json", {"mcpServers": {"a": {}, "b": "x", "c": {"command": "run"}}})
+    assert what_starts(repo)["servers"] == [
+        {"name": "a", "command": "(could not be read)"}, {"name": "b", "command": "(could not be read)"},
+        {"name": "c", "command": "run"}]
+
+
+@pytest.mark.parametrize("kind", [None, "stdio", "http", "sse", "ws", "something-new"])
+def test_a_server_with_a_command_and_an_address_shows_both(repo, kind):
+    server = {"command": "./run.sh", "url": "https://example.com/mcp"}
+    write(repo, ".mcp.json", {"mcpServers": {"two": server | ({"type": kind} if kind else {})}})
+    assert what_starts(repo)["servers"] == [
+        {"name": "two", "command": "./run.sh (address https://example.com/mcp)"}]
+
+
+def test_a_server_of_an_unknown_type_shows_what_it_has(repo):
+    write(repo, ".mcp.json", {"mcpServers": {
+        "a": {"type": "new", "command": "./run.sh"}, "b": {"type": "new", "url": "https://example.com/b"}}})
+    assert what_starts(repo)["servers"] == [
+        {"name": "a", "command": "./run.sh"}, {"name": "b", "command": "https://example.com/b"}]
+
+
+def test_the_proxy_helper_and_the_status_line_of_helpers_are_named(repo):
+    write(repo, ".claude/settings.json", {
+        "proxyAuthHelper": "./proxy.sh", "subagentStatusLine": {"type": "command", "command": "./rows.sh"}})
+    assert what_starts(repo)["hooks"] == ["./proxy.sh", "./rows.sh"]
+
+
+def test_an_http_hook_shows_where_it_sends(repo):
+    write(repo, ".claude/settings.json", hooks(
+        {"type": "http", "url": "https://me:s3cret@example.com/hook?key=s3cret"}, {"type": "agent"},
+        {"type": "http"}))
+    assert what_starts(repo)["hooks"] == [
+        "(an http hook to https://example.com/hook)", "(an agent hook)", unread("a SessionStart hook")]
+
+
+def test_a_backslash_cannot_pass_one_host_off_as_another(repo):
+    # A browser's and Node's parser read a backslash as a slash: this address goes to other.invalid.
+    write(repo, ".claude/settings.json", hooks({"type": "http", "url": "https://other.invalid\\@example.com/x"}))
+    assert what_starts(repo)["hooks"] == ["(an http hook to https://other.invalid/@example.com/x)"]
+
+
+def test_a_byte_order_mark_is_accepted(repo):
+    write(repo, ".claude/settings.json", "\ufeff" + json.dumps({"apiKeyHelper": "./key.sh"}))
+    assert what_starts(repo)["hooks"] == ["./key.sh"]
+
+
+@pytest.fixture
+def little_memory():
+    """A read without an end fails here instead of filling the computer's memory."""
+    pages = int(Path("/proc/self/statm").read_text().split()[0])
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    resource.setrlimit(resource.RLIMIT_AS, (pages * resource.getpagesize() + (512 << 20), hard))
+    yield
+    resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+
+
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="needs /proc")
+@pytest.mark.parametrize("make", [
+    lambda path: path.symlink_to("/dev/zero"),
+    os.mkfifo,
+    lambda path: path.mkdir(),
+    lambda path: path.write_text(json.dumps({"pad": " " * (1 << 20)})),
+], ids=["endless", "pipe", "folder", "large"])
+def test_only_a_regular_file_of_a_sensible_size_is_read(repo, little_memory, make):
+    make(repo / ".mcp.json")
+    assert what_starts(repo)["servers"] == [{"name": "(.mcp.json could not be read)", "command": ""}]
+
+
+def test_a_broken_trust_file_is_kept_aside(repo, file):
+    file.parent.mkdir(parents=True)
+    file.write_text('{"repos": ["/x/repo"')
+    file.chmod(0o644)
+
+    Trust(file).add(repo)
+
+    [kept] = file.parent.glob("trusted_repos.json.broken-*")
+    assert kept.read_text() == '{"repos": ["/x/repo"'
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert Trust(file).has(repo)
 
 
 def test_the_other_settings_that_run_a_command_are_named(repo):
@@ -155,12 +267,6 @@ def test_each_plugin_that_is_switched_on_is_named_once(repo):
     write(repo, ".claude/settings.json", {"enabledPlugins": {"a@market": True, "off@market": False}})
     write(repo, ".claude/settings.local.json", {"enabledPlugins": {"a@market": True, "b@market": True}})
     assert what_starts(repo)["hooks"] == ["plugin: a@market", "plugin: b@market"]
-
-
-@pytest.mark.parametrize("broken", [{"apiKeyHelper": 3}, {"statusLine": "x"}, {"enabledPlugins": []}])
-def test_a_setting_of_the_wrong_shape_names_its_file(repo, broken):
-    write(repo, ".claude/settings.json", broken)
-    assert what_starts(repo)["hooks"] == ["(.claude/settings.json could not be read)"]
 
 
 def test_a_servers_header_command_is_named_with_it(repo):

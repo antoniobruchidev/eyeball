@@ -57,9 +57,10 @@ def claude_history(session_id: str, cwd: str, before: str | None = None) -> tupl
 
 
 def check_id(session_id: str) -> str:
+    """The id as Claude writes it, in lower case."""
     if not _UUID.fullmatch(session_id):
         raise ValidationError("A session id is a UUID.")
-    return session_id
+    return session_id.lower()
 
 
 def where_open(session_id: str, terminals: terminal.Registry) -> dict | None:

@@ -281,6 +281,20 @@ def test_create_lists_and_kills(tmp_path):
     run(go())
 
 
+def test_live_sessions_can_be_asked_for_while_a_terminal_is_opened(tmp_path):
+    """It is called off the event loop, which may open a terminal meanwhile."""
+    registry = _registry(tmp_path)
+
+    class OpensAnother:
+        @property
+        def exit_status(self):
+            registry._sessions["new"] = object()
+            return None
+
+    first = registry._sessions["first"] = OpensAnother()
+    assert registry.live_sessions() == [first]
+
+
 def test_session_cap_refuses_one_past_the_limit(tmp_path):
     async def go():
         registry = _registry(tmp_path, argv=["/bin/sh", "-c", "sleep 30"])
