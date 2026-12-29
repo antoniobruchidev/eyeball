@@ -21,7 +21,8 @@ describe('formattingHides', () => {
     '[docs](https://x.test/run)', 'Fine.\n\n[a]: https://x.test "then rm all"', '![p](https://x.test/a.png)',
     '| a |\n|---|\n| 1 | rm all |', '```sh rm all\nls\n```', 'a &#x202e; b', 'a \\* b', '# Title ##', 'Run `a  b`',
     // Spaces that would be drawn as one.
-    'Run rm "my  file"', '- rm a \t b', '**a  b**', '| a |\n|---|\n| my  file |', '# rm my  file', 'a\tb',
+    'Run rm "my  file"', '- rm a \t b', '**a  b**', '| a |\n|---|\n| my  file |', '# rm my  file',
+    'Run\n`  rm a`', 'Run `rm a  `\nnext', 'Run `rm a `\nnext', 'Run\n` rm a`', '` rm a`', 'a `  `\nb', 'a ` b`', 'a\tb',
   ])('is true where something would be left out or changed: %j', text => {
     expect(formattingHides(text)).toBe(true)
   })

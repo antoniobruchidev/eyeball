@@ -12,6 +12,8 @@ const UNCLEAR_BOLD = new RegExp([
 /** What may stand before a line's text: quotes, list signs and numbers, a heading's signs. */
 const PREFIX = /^(?:[\s>]|(?:[-*+]|\d+[.)]|#{1,6})(?:\s|$))*$/
 const RULE = /^[\s>]*(?:[-*_]\s*){3,}$/
+/** In the words of a block: spaces that are drawn as one, or not at all beside a line's end. */
+const LOST_SPACE = / {2}|\t| \n|\n |^ | $/
 const LANGUAGE = /^[\w+#.-]{0,20}$/
 
 /** Whether formatting a document would leave out or change anything a reader
@@ -118,6 +120,6 @@ function isWhole({ content, children }: Token): boolean {
       default: return false
     }
   }
-  if (UNCLEAR_BOLD.test(whole) || / {2}|\t/.test(drawn.replace(/[ \t]*\n[ \t]*/g, '\n'))) return false
+  if (UNCLEAR_BOLD.test(whole) || LOST_SPACE.test(drawn)) return false
   return whole.replaceAll(BOLD, '**').replaceAll(BOLD_END, '**') === content.replace(/[ \t]*\n[ \t]*/g, '\n')
 }
