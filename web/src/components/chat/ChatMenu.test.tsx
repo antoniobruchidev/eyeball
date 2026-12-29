@@ -408,6 +408,12 @@ describe('keys and clicks', () => {
     expect(document.activeElement).toBe(chip())
   })
 
+  it('gives the focus back to the chip after a pick', async () => {
+    await show()
+    await pick('New chat')
+    expect(document.activeElement).toBe(chip())
+  })
+
   it('closes on a click outside, not on one inside', async () => {
     await show()
     fireEvent.pointerDown(item('New chat'))

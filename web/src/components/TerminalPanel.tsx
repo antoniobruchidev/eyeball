@@ -20,7 +20,10 @@ const PHONE_WIDTH = 700
 // viewer's own; any other (a replay on attach, another viewer's) is not.
 const OWN_COPY_MS = 10_000
 
-export function TerminalPanel({ fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange, show, onShown }: {
+export function TerminalPanel({
+  fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange,
+  show, onShown,
+}: {
   fontSize: number
   voice?: boolean
   /** `/api/config.voice_status`/`voice_help`/`voice_reason`: when voice is off, the mic says why. */

@@ -62,6 +62,11 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     close()
     chip()?.focus()
   }
+  /** After a choice is through: the focus goes back to the chip, unless the owner has taken it elsewhere. */
+  const done = () => {
+    if (root.current?.contains(document.activeElement)) leave()
+    else close()
+  }
   /** For what the owner has to see, also when the menu was closed meanwhile. */
   const show = () => onOpenChange(true)
 
@@ -85,12 +90,12 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     setAsk(null)
     try {
       const chat = await openChat(how)
-      close()
+      done()
       onChat(chat)
     } catch (e) {
       const needs = e instanceof NeedsError ? e.needs : null
       if (e instanceof NeedsError && needs === 'terminal') {
-        close()
+        done()
         onTerminal(e.details.terminal_id as string)
       } else if (e instanceof NeedsError && needs === 'trust') {
         setAsk({ kind: 'trust', starts: e.details.starts as Starts, how })
@@ -318,7 +323,7 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
               ))}
             </div>
           )}
-          {running && entry('Open window', () => { close(); onWindow() })}
+          {running && entry('Open window', () => { done(); onWindow() })}
         </div>
       )}
     </div>

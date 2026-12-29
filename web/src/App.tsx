@@ -544,6 +544,9 @@ export default function App() {
     ...(configLoaded ? [{ id: 'room' as const, badge: roomUnread }] : []),
   ].map(item => ({ title: PANEL_TITLES[item.id], ...item }))
 
+  /** A dock chip: the Claude one opens its menu, the others their window. */
+  const activateChip = (id: PanelId) => (id === 'claude' ? setClaudeMenu(open => !open) : openWindow(id))
+
   const nothingToEyeball = (
     <span>
       Nothing to eyeball.{' '}
@@ -746,7 +749,7 @@ export default function App() {
         })}
       </div>
 
-      <Dock items={dockItems} open={openPanels} onActivate={id => (id === 'claude' ? setClaudeMenu(open => !open) : openWindow(id))} />
+      <Dock items={dockItems} open={openPanels} onActivate={activateChip} />
 
       {windows.gesture && <div className="drag-shield" />}
     </div>
