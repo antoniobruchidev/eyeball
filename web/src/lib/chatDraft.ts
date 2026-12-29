@@ -1,3 +1,4 @@
+import type { CardDraft } from './chatQuestion'
 import type { ChatViewState } from './chatState'
 
 /** What the owner has written for one chat and not sent. */
@@ -6,9 +7,11 @@ export interface Draft {
   /** Waiting messages that were asked back, with no answer from the server.
    * It may have let go of them, and then their text is only here. */
   asked: { id: string; text: string }[]
+  /** What was put into the cards of questions, by the question's id. */
+  cards: Record<string, CardDraft>
 }
 
-export const NO_DRAFT: Draft = { text: '', asked: [] }
+export const NO_DRAFT: Draft = { text: '', asked: [], cards: {} }
 
 export function added(draft: Draft, text: string): Draft {
   return { ...draft, text: draft.text.trim() ? `${draft.text}\n\n${text}` : text }

@@ -17,7 +17,7 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   models: [], commands: [], queue: [], background: [], reason: null, ...over,
 })
 function Held({ state, start = '' }: { state: ChatState; start?: string }) {
-  const [draft, setDraft] = useState<Draft>({ text: start, asked: [] })
+  const [draft, setDraft] = useState<Draft>({ text: start, asked: [], cards: {} })
   return (
     <>
       <ChatComposer id="c_1" state={state} draft={draft} onDraft={setDraft} />

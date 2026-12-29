@@ -1,13 +1,13 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../lib/chatApi'
-import type { ChatRow, ChatState } from '../../lib/chatApi'
+import type { ChatItem, ChatRow, ChatState } from '../../lib/chatApi'
 import * as lockLib from '../../lib/terminalLock'
 import { ChatPanel } from './ChatPanel'
 
 vi.mock('../../lib/chatApi', async original => ({
   ...(await original<typeof api>()), listChats: vi.fn(), closeChat: vi.fn(), chatTicket: vi.fn(),
-  openChatSocket: vi.fn(),
+  openChatSocket: vi.fn(), answerQuestion: vi.fn(),
 }))
 const list = vi.mocked(api.listChats)
 const close = vi.mocked(api.closeChat)
@@ -18,9 +18,9 @@ const row = (id: string, over: Partial<ChatRow> = {}): ChatRow => ({
 })
 type Socket = { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
 let sockets: Record<string, Socket>
-const gives = (id: string, over: Partial<ChatState> = {}) => act(() => sockets[id].onmessage?.({
+const gives = (id: string, over: Partial<ChatState> = {}, items: ChatItem[] = []) => act(() => sockets[id].onmessage?.({
   data: JSON.stringify({
-    f: 'snapshot', items: [], earlier: false,
+    f: 'snapshot', items, earlier: false,
     state: { ...row(id), queue: [], commands: [], ...over },
   }),
 }))
@@ -57,6 +57,49 @@ describe('tabs', () => {
     gives('a', { status: 'asking' })
     expect(within(tab(/Chat a/)).getByRole('img', { name: 'waits for your answer' })).toBeTruthy()
     expect(within(tab('Chat c')).queryByRole('img')).toBeNull()
+  })
+
+  it('tells whether any chat asks something, by its socket or by the list', async () => {
+    const onAsking = vi.fn()
+    list.mockResolvedValue([row('a'), row('b')])
+    await show({ onAsking })
+    expect(onAsking).toHaveBeenLastCalledWith(false)
+    gives('a', { status: 'asking' })
+    expect(onAsking).toHaveBeenLastCalledWith(true)
+    gives('a')
+    expect(onAsking).toHaveBeenLastCalledWith(false)
+    list.mockResolvedValue([row('a'), row('b', { status: 'asking' })])
+    await poll()
+    expect(onAsking).toHaveBeenLastCalledWith(true)
+  })
+
+  it('keeps what was typed on a card through another tab, a lost connection and a lock', async () => {
+    vi.spyOn(lockLib, 'hasToken').mockReturnValue(true)
+    let changed = () => {}
+    vi.spyOn(lockLib, 'subscribe').mockImplementation(fn => { changed = fn; return () => {} })
+    list.mockResolvedValue([row('a'), row('b')])
+    await show({ terminalLock: 'required' })
+    const item: ChatItem = { id: 'q', t: 'question', question: {
+      id: 'q', kind: 'permission', tool: 'Bash', title: 'Run it?', input: { command: 'ls' }, why: null, always: null, state: 'open', answer: null,
+    } }
+    const reason = () => screen.getByLabelText<HTMLTextAreaElement>('Reason, if you deny').value
+    fireEvent.click(tab('Chat a'))
+    gives('a', { status: 'asking' }, [item])
+    fireEvent.change(screen.getByLabelText('Reason, if you deny'), { target: { value: 'not now' } })
+    fireEvent.click(tab('Chat b'))
+    fireEvent.click(tab(/Chat a/))
+    expect(reason()).toBe('not now')
+    act(() => sockets.a.onclose?.({ code: 1006 }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    gives('a', { status: 'asking' }, [item])
+    expect(reason()).toBe('not now')
+    vi.mocked(lockLib.hasToken).mockReturnValue(false)
+    await act(async () => { changed() })
+    expect(screen.queryByText('Run it?')).toBeNull()
+    vi.mocked(lockLib.hasToken).mockReturnValue(true)
+    await act(async () => { changed() })
+    gives('a', { status: 'asking' }, [item])
+    expect(reason()).toBe('not now')
   })
 
   it('waits for a slow list, and does not say meanwhile that there is no chat', async () => {

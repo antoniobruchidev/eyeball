@@ -4,6 +4,8 @@ export interface DockItem {
   id: PanelId
   title: string
   badge?: number
+  /** Something in it waits for an answer. */
+  waiting?: boolean
   disabled?: boolean
   /** Shown as the tooltip, and the only explanation a disabled chip gets. */
   hint?: string
@@ -33,6 +35,7 @@ export function Dock({ items, open, onActivate }: Props) {
           >
             {item.title}
             {item.badge ? <span className="dock-badge">{item.badge}</span> : null}
+            {item.waiting && <span className="chat-dot" role="img" aria-label="waits for your answer" />}
           </button>
         )
       })}

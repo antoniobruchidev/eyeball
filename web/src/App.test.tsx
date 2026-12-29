@@ -52,6 +52,28 @@ it('opens the Claude window from the dock, only where the server has chats', asy
   expect(await screen.findByRole('tablist', { name: 'Chats' })).toBeTruthy()
 })
 
+it('shows on the dock that a chat asks something, with one list request at a time', async () => {
+  for (const fn of Object.values(api)) {
+    if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))
+  }
+  vi.mocked(api.subscribe).mockReturnValue(() => {})
+  vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
+  localStorage.clear()  // no window is open
+  const fetched = vi.fn(async (_url: string) => new Response(JSON.stringify({ chats: [{
+    id: 'c', status: 'asking', title: 'T', background: [], models: [],
+  }] })))
+  vi.stubGlobal('fetch', fetched)
+  render(<App />)
+  const chip = await screen.findByRole('button', { name: /^Claude ?waits for your answer$/ })
+  const reads = () => fetched.mock.calls.filter(([url]) => url === '/api/chats').length
+  expect(reads()).toBe(1)
+  // The window reads the list itself from now on.
+  fireEvent.click(chip)
+  await screen.findByRole('tablist', { name: 'Chats' })
+  await waitFor(() => expect(reads()).toBe(2))
+  expect(screen.getByRole('button', { name: /^Claude ?waits for your answer$/ })).toBeTruthy()
+})
+
 it('a device that has to wait for the owner again is told so, with a button to reload', async () => {
   for (const fn of Object.values(api)) {
     if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))

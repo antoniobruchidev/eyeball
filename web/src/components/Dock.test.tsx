@@ -12,6 +12,15 @@ describe('Dock', () => {
     expect(screen.getByRole('button', { name: /Preview/ }).querySelector('.dock-badge')).toBeNull()
   })
 
+  it('has a dot on what waits for an answer', () => {
+    render(<Dock
+      items={[{ id: 'claude', title: 'Claude', waiting: true }, { id: 'queue', title: 'Queue', waiting: false }]}
+      open={[]} onActivate={() => {}}
+    />)
+    const dots = screen.getAllByRole('img', { name: 'waits for your answer' })
+    expect(dots.map(dot => dot.closest('button')?.textContent)).toEqual(['Claude'])
+  })
+
   it('marks open panels and activates on click', () => {
     const onActivate = vi.fn()
     render(<Dock items={[{ id: 'services', title: 'Services' }]} open={['services']} onActivate={onActivate} />)

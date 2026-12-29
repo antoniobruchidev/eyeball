@@ -1,22 +1,22 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { closeChat, GoneError, listChats } from '../../lib/chatApi'
+import { closeChat, GoneError } from '../../lib/chatApi'
 import type { ChatRow } from '../../lib/chatApi'
 import { NO_DRAFT } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
+import { watchChats } from '../../lib/watchChats'
 import { UnlockPrompt } from '../UnlockPrompt'
 import { ChatView } from './ChatView'
 import type { ChatLive } from './ChatView'
 
-/** How often to look for chats that another window started. */
-const LIST_MS = 5000
-
 /** The Claude window: each running chat is a tab. All of them stay connected,
  * so a tab shows at once that its chat asks something. */
-export function ChatPanel({ terminalLock = 'none' }: {
+export function ChatPanel({ terminalLock = 'none', onAsking }: {
   /** `/api/config.terminal_lock`: whether this device must unlock first. */
   terminalLock?: 'none' | 'required' | 'no_password'
+  /** Told whether a chat waits for an answer. */
+  onAsking?: (asking: boolean) => void
 }) {
   const holdsToken = useSyncExternalStore(subscribe, hasToken)
   const unlocked = terminalLock === 'none' || holdsToken
@@ -32,30 +32,12 @@ export function ChatPanel({ terminalLock = 'none' }: {
   const [closeError, setCloseError] = useState<string | null>(null)
   const closed = useRef(new Set<string>())
 
-  // At once when the lock changes too: a locked device gets no titles. The
-  // next read waits for the one before, however long that takes.
-  useEffect(() => {
-    let left = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const read = async () => {
-      try {
-        const fresh = await listChats()
-        if (left) return
-        setListError(null)
-        setListed(true)
-        setChats(known => withFresh(known, fresh).filter(chat => !closed.current.has(chat.id)))
-      } catch (e) {
-        if (left) return
-        setListError(e instanceof Error ? e.message : 'could not list the chats')
-      }
-      timer = setTimeout(() => void read(), LIST_MS)
-    }
-    void read()
-    return () => {
-      left = true
-      clearTimeout(timer)
-    }
-  }, [unlocked])
+  // At once when the lock changes too: a locked device gets no titles.
+  useEffect(() => watchChats(fresh => {
+    setListError(null)
+    setListed(true)
+    setChats(known => withFresh(known, fresh).filter(chat => !closed.current.has(chat.id)))
+  }, e => setListError(e instanceof Error ? e.message : 'could not list the chats')), [unlocked])
 
   useEffect(() => {
     setActiveId(current => (chats.some(chat => chat.id === current) ? current : chats.at(-1)?.id ?? null))
@@ -70,6 +52,9 @@ export function ChatPanel({ terminalLock = 'none' }: {
     ...tabOf(chat, unlocked ? live[chat.id] : undefined, unlocked),
     writing: Boolean(drafts[chat.id]?.text.trim()),
   }))
+
+  const asking = tabs.some(tab => tab.status === 'asking')
+  useEffect(() => { if (listed) onAsking?.(asking) }, [listed, asking, onAsking])
 
   const close = async (tab: Tab) => {
     const question = closingQuestion(tab)

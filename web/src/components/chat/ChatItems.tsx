@@ -1,13 +1,15 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, memo, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { summary, together } from '../../lib/chatActions'
-import type { ActionItem, ChatItem, ReplyItem } from '../../lib/chatApi'
+import type { ActionItem, ChatItem, ChatQuestion, ReplyItem } from '../../lib/chatApi'
 import { CopyButton } from '../CopyButton'
 import { Markdown } from '../Markdown'
 import { ActionInput } from './ActionInput'
 
 /** What was said and done, from top to bottom. Everything in it is text. */
-export function ChatItems({ items, onFold }: {
+export function ChatItems({ items, showQuestion, onFold }: {
   items: ChatItem[]
+  showQuestion: (question: ChatQuestion) => ReactNode
   /** After actions were folded or unfolded, when the page has its new height. */
   onFold?: () => void
 }) {
@@ -48,7 +50,7 @@ export function ChatItems({ items, onFold }: {
       case 'reply':
         return <Reply key={entry.id} reply={entry} />
       case 'question':
-        return <p key={entry.id} className="chat-item chat-question">{entry.question.title}</p>
+        return <Fragment key={entry.id}>{showQuestion(entry.question)}</Fragment>
       case 'note':
         return <p key={entry.id} className="chat-item chat-note">{entry.text}</p>
     }

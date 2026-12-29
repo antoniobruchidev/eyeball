@@ -42,6 +42,7 @@ import { activeRoutes, loadRoutes, saveRoutes } from './lib/queuePrefs'
 import { countsOf, keepOrFirst } from './lib/roles'
 import { useWindowLayout } from './lib/useWindowLayout'
 import { useFileSends } from './lib/useFileSends'
+import { watchChats } from './lib/watchChats'
 import {
   PANEL_TITLES, clampRect, contentScale, isLogId, isPanel, isViewId, logId, logName, viewId, viewTarget,
   zIndexOf,
@@ -443,6 +444,12 @@ export default function App() {
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
   const claudeOn = config?.chat_agents?.includes('claude') === true
+  // The Claude window reads the list of chats itself once it has been open.
+  const [claudeAsks, setClaudeAsks] = useState(false)
+  const claudeUnseen = claudeOn && !windows.mounted.includes('claude')
+  useEffect(() => {
+    if (claudeUnseen) return watchChats(chats => setClaudeAsks(chats.some(chat => chat.status === 'asking')))
+  }, [claudeUnseen])
   // A handoff tab Claude opened must be seen without anyone going looking.
   const { tick: terminalTick, onEvent: onTerminalsEvent } = useHandoffWatch(terminalOn, () => openWindow('terminal'))
   terminalsRef.current = onTerminalsEvent
@@ -512,7 +519,7 @@ export default function App() {
     },
     { id: 'services' as const },
     ...(terminalOn ? [{ id: 'terminal' as const }] : []),
-    ...(claudeOn ? [{ id: 'claude' as const }] : []),
+    ...(claudeOn ? [{ id: 'claude' as const, waiting: claudeAsks }] : []),
     ...(devicesOn ? [{ id: 'devices' as const, badge: waiting(deviceList.devices).length }] : []),
     ...(filesOn ? [{ id: 'files' as const }] : []),
     // Owner and testers alike; the badge is a count, never a preview of text.
@@ -597,7 +604,7 @@ export default function App() {
           />
         )
       case 'claude':
-        return <ChatPanel terminalLock={config?.terminal_lock} />
+        return <ChatPanel terminalLock={config?.terminal_lock} onAsking={setClaudeAsks} />
       case 'terminal':
         return (
           <TerminalPanel

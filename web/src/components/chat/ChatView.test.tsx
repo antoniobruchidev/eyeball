@@ -9,6 +9,7 @@ import { ChatView } from './ChatView'
 
 vi.mock('../../lib/chatApi', async original => ({
   ...(await original<typeof api>()), chatTicket: vi.fn(), openChatSocket: vi.fn(), earlier: vi.fn(),
+  answerQuestion: vi.fn(),
 }))
 
 let socket: { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
@@ -111,10 +112,72 @@ describe('ChatView', () => {
     expect(list.scrollTop).toBe(230)
   })
 
+  it('announces a new question, and answers it under its own id', async () => {
+    vi.useFakeTimers()
+    await show()
+    const ask = (id: string): ChatItem => ({ id, t: 'question', question: {
+      id, kind: 'permission', tool: 'Bash', title: 'Claude wants to run a command', input: { command: id }, why: null, always: null,
+      state: 'open', answer: null,
+    } })
+    const news = () => screen.getByRole('status', { name: 'Questions' }).textContent
+    expect(news()).toBe('')
+    gives({ f: 'snapshot', state: state({ status: 'asking' }), items: [ask('q_1')], earlier: false })
+    expect(news()).toBe('Claude wants to run a command')
+    gives({ f: 'item', item: ask('q_2') })
+    expect(news()).toBe('2 questions are open. The newest: Claude wants to run a command')
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Deny' })[1]) })
+    expect(vi.mocked(api.answerQuestion).mock.calls).toEqual([['c_1', 'q_2', { answer: 'deny', reason: null, answers: null }]])
+    // The first is as it was.
+    expect(screen.getAllByRole<HTMLButtonElement>('button', { name: 'Allow once' }).map(each => each.disabled)).toEqual([false, true])
+    vi.useRealTimers()
+  })
+
+  it('follows to a question at the end, with older ones above it', async () => {
+    const { container } = await show()
+    const list = container.querySelector('.chat-list')!
+    layOut(list)
+    const ask = (id: string, state: 'open' | 'answered'): ChatItem => ({ id, t: 'question', question: {
+      id, kind: 'permission', tool: 'Bash', title: 'Run it?', input: {}, why: null, always: null, state,
+      answer: state === 'open' ? null : { answer: 'allow', reason: null, answers: null },
+    } })
+    gives({ f: 'snapshot', state: state(), items: [reply('1'), ask('q_1', 'answered'), reply('2'), reply('3')], earlier: false })
+    expect(list.scrollTop).toBe(400)
+    gives({ f: 'item', item: ask('q_2', 'open') })
+    expect(list.scrollTop).toBe(500)
+  })
+
+  it('begins at the top of a question that is taller than the list, once', async () => {
+    const { container } = await show()
+    const list = container.querySelector('.chat-list')!
+    layOut(list)
+    const size = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(900)
+    const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      return this === list ? 40 : 340
+    })
+    gives({ f: 'snapshot', state: state(), earlier: false, items: [reply('1'), reply('2'), reply('3'), { id: 'q', t: 'question', question: {
+      id: 'q', kind: 'plan', tool: 'ExitPlanMode', title: 'Plan', input: { plan: 'x' }, why: null, always: null, state: 'open', answer: null,
+    } }] })
+    expect(list.scrollTop).toBe(300)
+    gives({ f: 'item', item: reply('4') })
+    expect(list.scrollTop).toBe(500)
+    size.mockRestore()
+    top.mockRestore()
+  })
+
+  it('no longer asks once the chat is over', async () => {
+    await show()
+    gives({ f: 'snapshot', earlier: false, state: state({ status: 'ended' }), items: [{ id: 'q', t: 'question', question: {
+      id: 'q', kind: 'permission', tool: 'Bash', title: 'Run it?', input: {}, why: null, always: null, state: 'open', answer: null,
+    } }] })
+    expect(screen.getByText('No longer asked')).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Questions' }).textContent).toBe('')
+  })
+
   it('puts a message whose taking back had no answer into the field, once', async () => {
     const lost = { id: 'm_1', text: 'waited' }
     function Held() {
-      const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost] })
+      const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost], cards: {} })
       return <ChatView id="c_1" draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} />
     }
     render(<Held />)
@@ -167,7 +230,7 @@ describe('ChatView', () => {
   })
 
   it('shows an ended chat with its reason, no field, and the words that never went out', async () => {
-    await show({ draft: { text: 'half a thought', asked: [] } })
+    await show({ draft: { text: 'half a thought', asked: [], cards: {} } })
     gives({
       f: 'snapshot', items: [reply('1')], earlier: false,
       state: state({ status: 'ended', reason: 'Claude ended with exit code 1.', queue: [{ id: 'm', text: 'waited', held: false }] }),

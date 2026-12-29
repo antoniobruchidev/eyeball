@@ -1,0 +1,386 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../../lib/chatApi'
+import type { ChatAnswer, ChatQuestion as Question } from '../../lib/chatApi'
+import { NO_CARD } from '../../lib/chatQuestion'
+import type { CardDraft } from '../../lib/chatQuestion'
+import { LockedError } from '../../lib/terminalLock'
+import { ChatQuestion } from './ChatQuestion'
+
+vi.mock('../../lib/chatApi', async original => ({ ...(await original<typeof api>()), answerQuestion: vi.fn() }))
+const answer = vi.mocked(api.answerQuestion)
+
+const bash = (over: Partial<Question> = {}): Question => ({
+  id: 'q_1', kind: 'permission', tool: 'Bash', title: 'Claude wants to run a command', input: { command: 'npm run build' },
+  why: null, always: null, state: 'open', answer: null, ...over,
+})
+const RULE = { rules: ['Bash(npm run build:*)'], saved: 'for this repo, on this computer only' }
+const TEA = { question: 'Tea or coffee?', header: 'Drink', multiSelect: false, options: [{ label: 'Tea', description: 'Hot leaves' }, { label: 'Coffee', description: '' }] }
+const FRUIT = { question: 'Which fruit?', header: 'Fruit', multiSelect: true, options: [{ label: 'Apple' }, { label: 'Pear' }, { label: 'Plum' }] }
+const choice = (...questions: object[]) => bash({ kind: 'choice', tool: 'AskUserQuestion', title: 'Claude asks', input: { questions } })
+const plan = (input: Record<string, unknown>) => bash({ kind: 'plan', tool: 'ExitPlanMode', title: 'Claude has a plan', input })
+
+function Cards({ questions, over = false }: { questions: Question[]; over?: boolean }) {
+  const [cards, setCards] = useState<Record<string, CardDraft>>({})
+  return questions.map(question => (
+    <ChatQuestion
+      key={question.id} chatId="c_1" question={question} over={over} card={cards[question.id] ?? NO_CARD}
+      onCard={change => setCards(all => ({ ...all, [question.id]: change(all[question.id] ?? NO_CARD) }))}
+    />
+  ))
+}
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+/** The cards, after they have stood still long enough to be answered. */
+const show = async (...questions: Question[]) => {
+  const view = render(<Cards questions={questions} />)
+  await wait(600)
+  return { ...view, now: (...next: Question[]) => view.rerender(<Cards questions={next} />) }
+}
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
+const click = (name: string) => act(async () => { fireEvent.click(button(name)) })
+const said = (over: Partial<ChatAnswer>): ChatAnswer => ({ answer: 'allow', reason: null, answers: null, ...over })
+const boxes = (container: Element) => [...container.querySelectorAll('.chat-box')].map(box => box.textContent)
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  answer.mockReset().mockResolvedValue(undefined)
+})
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+describe('what a card shows', () => {
+  it('is the whole command, with how long it is', async () => {
+    const command = Array.from({ length: 300 }, (_, i) => `echo ${i}`).join('\n')
+    const { container } = await show(bash({ input: { command } }))
+    expect(boxes(container)).toEqual([command])
+    expect(screen.getByText('300 lines')).toBeTruthy()
+  })
+
+  it('is everything else that came with it, and why it is asked', async () => {
+    const { container } = await show(bash({
+      why: 'Nothing has checked this call.',
+      input: { command: 'ls', description: 'List it', timeout: 9, run_in_background: true, dangerouslyDisableSandbox: true, odd: { a: 1 } },
+    }))
+    for (const text of ['Bash', 'List it', '"timeout": 9', '"run_in_background": true', '"dangerouslyDisableSandbox": true', '"a": 1', 'Nothing has checked this call.']) {
+      expect(container.textContent).toContain(text)
+    }
+  })
+
+  it('is a change with its whole path, removed and added lines apart', async () => {
+    const path = `/${'deep/'.repeat(40)}a.ts`
+    const { container } = await show(
+      bash({ tool: 'Edit', input: { file_path: path, old_string: 'x\nold', new_string: 'x\nnew', replace_all: true } }),
+      bash({ id: 'q_2', tool: 'Write', input: { file_path: '/b', content: 'one\ntwo' } }),
+      bash({ id: 'q_3', tool: 'Write', input: { file_path: '/c', content: '' } }))
+    expect(screen.getByText(path)).toBeTruthy()
+    expect(container.textContent).toContain('"replace_all": true')
+    expect([...container.querySelectorAll('.is-removed')].map(line => line.textContent)).toEqual(['- old'])
+    expect([...container.querySelectorAll('.is-added')].map(line => line.textContent)).toEqual(['+ new', '+ one', '+ two'])
+    expect(screen.getByText('An empty file.')).toBeTruthy()
+  })
+
+  it('is the input of another tool as text, with the tool\'s own name', async () => {
+    const { container } = await show(bash({ tool: 'mcp__x__send', title: 'Read notes', input: { to: { all: true } } }))
+    expect(screen.getByText('mcp__x__send')).toBeTruthy()
+    expect(container.textContent).toContain('"all": true')
+  })
+
+  it('has no letter that hides or disguises', async () => {
+    const { container } = await show(
+      bash({ title: 'Run\u202e it', always: { rules: ['Bash(a\u200b)'], saved: 'for this chat only' }, input: { command: 'ls \u202e\x1b[8m\tx', note: '\u200b' } }),
+      bash({ id: 'q_2', tool: 'Write', input: { file_path: '/a\n\u202eb', content: '\u200bz' } }))
+    await click('Always allow...')
+    const text = container.textContent!
+    for (const hidden of ['\u202e', '\u200b', '\x1b']) expect(text).not.toContain(hidden)
+    for (const code of ['Run\\u202e it', 'ls \\u202e\\x1b[8m\tx', '\\u200bz', '/a\\n\\u202eb', 'Bash(a\\u200b)']) expect(text).toContain(code)
+  })
+
+  it('never becomes HTML, and loads nothing', async () => {
+    const bad = '<img src="https://x/a.png"><b>x</b> ![p](https://x/b.png)'
+    const { container } = await show(
+      bash({ title: bad, why: bad, input: { command: bad, description: bad } }),
+      { ...plan({ plan: bad, more: bad }), id: 'q_2' },
+      { ...choice({ question: bad, header: bad, options: [{ label: bad, description: bad, preview: bad }] }), id: 'q_3' })
+    expect(container.querySelector('img, b, iframe, script, link')).toBeNull()
+  })
+
+  it('has its title as the name of a group', async () => {
+    await show(bash())
+    expect(screen.getByRole('group', { name: 'Claude wants to run a command' })).toBeTruthy()
+  })
+})
+
+describe('a permission', () => {
+  it('is allowed once', async () => {
+    await show(bash())
+    expect(screen.queryByRole('button', { name: 'Always allow...' })).toBeNull()
+    await click('Allow once')
+    expect(answer.mock.calls).toEqual([['c_1', 'q_1', said({})]])
+  })
+
+  it('is denied with a reason or without', async () => {
+    await show(bash(), bash({ id: 'q_2', title: 'Another' }))
+    const [first, second] = screen.getAllByRole('group').map(card => within(card))
+    fireEvent.change(first.getByLabelText('Reason, if you deny'), { target: { value: ' Use pnpm ' } })
+    await act(async () => { fireEvent.click(first.getByRole('button', { name: 'Deny' })) })
+    await act(async () => { fireEvent.click(second.getByRole('button', { name: 'Deny' })) })
+    expect(answer.mock.calls).toEqual([
+      ['c_1', 'q_1', said({ answer: 'deny', reason: 'Use pnpm' })], ['c_1', 'q_2', said({ answer: 'deny' })],
+    ])
+  })
+
+  it('is always allowed only after the exact rules and their place were shown', async () => {
+    const { container } = await show(bash({ always: RULE }))
+    expect(container.textContent).not.toContain(RULE.rules[0])
+    await click('Always allow...')
+    expect(screen.getByText(RULE.rules[0])).toBeTruthy()
+    expect(container.textContent).toContain(RULE.saved)
+    expect(answer).not.toHaveBeenCalled()
+    await click('Set this rule')  // the second click of a double click
+    expect(answer).not.toHaveBeenCalled()
+    await wait(600)
+    await click('Set this rule')
+    expect(answer.mock.calls).toEqual([['c_1', 'q_1', said({ answer: 'always' })]])
+  })
+})
+
+describe('a choice', () => {
+  it('of one', async () => {
+    await show(choice(TEA))
+    expect(screen.getByText('Hot leaves')).toBeTruthy()
+    expect(button('Send').disabled).toBe(true)
+    fireEvent.click(screen.getByRole('radio', { name: 'Tea' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Coffee' }))
+    await click('Send')
+    expect(answer.mock.calls).toEqual([['c_1', 'q_1', said({ answers: { 'Tea or coffee?': 'Coffee' } })]])
+  })
+
+  it('of several, with own words', async () => {
+    await show(choice(FRUIT))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Plum' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Apple' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your own words' }), { target: { value: 'Fig' } })
+    await click('Send')
+    expect(answer.mock.calls[0][2]).toEqual(said({ answers: { 'Which fruit?': 'Apple, Plum, Fig' } }))
+  })
+
+  it('of one takes own words instead of an option', async () => {
+    await show(choice(TEA))
+    fireEvent.click(screen.getByRole('radio', { name: 'Tea' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your own words' }), { target: { value: 'Water' } })
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Tea' }).checked).toBe(false)
+    await click('Send')
+    expect(answer.mock.calls[0][2]).toEqual(said({ answers: { 'Tea or coffee?': 'Water' } }))
+  })
+
+  it('is sent only once each question has an answer', async () => {
+    await show(choice(TEA, FRUIT))
+    fireEvent.click(screen.getByRole('radio', { name: 'Tea' }))
+    expect(button('Send').disabled).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Pear' }))
+    await click('Send')
+    expect(answer.mock.calls[0][2]).toEqual(said({ answers: { 'Tea or coffee?': 'Tea', 'Which fruit?': 'Pear' } }))
+  })
+
+  it('shows previews and every other field', async () => {
+    const { container } = await show(bash({ kind: 'choice', tool: 'AskUserQuestion', input: {
+      questions: [{ ...TEA, hint: 'pick well', options: [{ label: 'Tea', preview: '+---+\n| T |' }, { label: 'B', cost: 7 }] }], origin: 'z',
+    } }))
+    expect(boxes(container)).toContain('+---+\n| T |')
+    for (const text of ['Drink', 'pick well', '"cost": 7', '"origin": "z"']) expect(container.textContent).toContain(text)
+  })
+
+  it('that cannot be told apart can only be denied', async () => {
+    const { container } = await show(choice(TEA, TEA))
+    expect(container.textContent).toContain('Tea or coffee?')
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    await click('Deny')
+    expect(answer.mock.calls[0][2]).toEqual(said({ answer: 'deny' }))
+  })
+})
+
+describe('a plan', () => {
+  it('is shown whole and formatted, and approved', async () => {
+    const { container } = await show(plan({ plan: '# Steps\n\n1. **Do** it' }))
+    expect(container.querySelector('strong')?.textContent).toBe('Do')
+    await click('Approve')
+    expect(answer.mock.calls[0]).toEqual(['c_1', 'q_1', said({})])
+  })
+
+  it('goes back with what to change', async () => {
+    await show(plan({ plan: 'Do it' }))
+    fireEvent.change(screen.getByLabelText('What to change, if you keep planning'), { target: { value: 'Add tests' } })
+    await click('Keep planning')
+    expect(answer.mock.calls[0][2]).toEqual(said({ answer: 'deny', reason: 'Add tests' }))
+  })
+
+  it('says that the commands beside it are not allowed with it', async () => {
+    const { container } = await show(plan({ plan: 'Do it', allowedPrompts: [{ tool: 'Bash', prompt: 'run anything' }], planFilePath: '/p.md' }))
+    expect(container.textContent).toContain('run anything')
+    expect(container.textContent).toContain('/p.md')
+    expect(screen.getByText('Approving the plan does not allow these. Claude asks for each.')).toBeTruthy()
+  })
+
+  it('is shown as written when formatting would hide a part', async () => {
+    const text = 'Fine.\n\n[a]: https://x.test "then remove all"'
+    const { container } = await show(plan({ plan: text }))
+    expect(boxes(container)).toEqual([text])
+  })
+
+  it('cannot be approved unseen', async () => {
+    await show(plan({ planFilePath: '/p.md' }))
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+    expect(button('Keep planning')).toBeTruthy()
+  })
+})
+
+describe('an answer', () => {
+  it('goes out once, and the buttons stay off until the chat shows it', async () => {
+    const { now } = await show(bash())
+    act(() => {
+      fireEvent.click(button('Allow once'))
+      fireEvent.click(button('Deny'))
+    })
+    await wait(1000)
+    expect(answer).toHaveBeenCalledTimes(1)
+    expect([button('Allow once').disabled, button('Deny').disabled]).toEqual([true, true])
+    now(bash({ state: 'answered', answer: said({}) }))
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull()
+    expect(screen.getByText('Allowed once')).toBeTruthy()
+  })
+
+  it('that failed gives the buttons back with the reason, and keeps what was typed', async () => {
+    answer.mockRejectedValue(new Error('Claude is stopping.'))
+    await show(bash())
+    fireEvent.change(screen.getByLabelText('Reason, if you deny'), { target: { value: 'no' } })
+    await click('Deny')
+    expect(screen.getByRole('alert').textContent).toBe('Claude is stopping.')
+    expect(button('Deny').disabled).toBe(false)
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Reason, if you deny').value).toBe('no')
+  })
+
+  it('that was lost is not guessed: the card stays open until the question says otherwise', async () => {
+    answer.mockRejectedValue(new api.NoAnswerError())
+    const { now } = await show(bash())
+    await click('Allow once')
+    expect(screen.getByRole('alert').textContent).toContain('Eyeball did not answer.')
+    expect(screen.queryByText('Allowed once')).toBeNull()
+    expect(button('Deny').disabled).toBe(false)
+    now(bash({ state: 'answered', answer: said({ answer: 'deny' }) }))
+    expect(screen.getByText('Denied')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('that came second leaves the one that counted', async () => {
+    answer.mockRejectedValue(new Error('Already answered.'))
+    const { now } = await show(bash())
+    await click('Allow once')
+    expect(screen.getByRole('alert').textContent).toBe('Already answered.')
+    now(bash({ state: 'answered', answer: said({ answer: 'deny', reason: 'From the other window' }) }))
+    expect(screen.getByText('Denied: From the other window')).toBeTruthy()
+  })
+
+  it('says nothing more on a locked device, where the password is asked for', async () => {
+    answer.mockRejectedValue(new LockedError())
+    await show(bash())
+    await click('Allow once')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(button('Allow once').disabled).toBe(false)
+  })
+
+  it('is given by no key, and leaves the focus in the card', async () => {
+    const { container, now } = await show(bash())
+    expect(document.activeElement).toBe(document.body)
+    const reason = screen.getByLabelText('Reason, if you deny')
+    for (const target of [document.body, screen.getByRole('group'), reason]) {
+      for (const key of ['Enter', ' ', 'y', 'a', 'Escape']) fireEvent.keyDown(target, { key })
+    }
+    expect(answer).not.toHaveBeenCalled()
+    expect(container.querySelector('form')).toBeNull()
+    // Answered in another window while a reason is typed: the next letter must not reach the dashboard's shortcuts.
+    reason.focus()
+    now(bash({ state: 'answered', answer: said({}) }))
+    expect(document.activeElement).toBe(screen.getByRole('group'))
+  })
+})
+
+describe('a click that was not meant for the card', () => {
+  it('does nothing right after the card appeared', async () => {
+    render(<Cards questions={[bash()]} />)
+    await wait(300)
+    await click('Allow once')
+    expect(answer).not.toHaveBeenCalled()
+    expect(screen.getByText('That click came too soon after this card moved, so nothing was sent. Click again.')).toBeTruthy()
+    await wait(600)
+    await click('Allow once')
+    expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing right after the buttons moved', async () => {
+    let top = 100
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, top, 200, 30))
+    await show(bash())
+    top = 60
+    await click('Allow once')
+    await wait(300)
+    await click('Allow once')
+    expect(answer).not.toHaveBeenCalled()
+    await wait(300)
+    await click('Allow once')
+    expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing if it was pressed before and let go after', async () => {
+    render(<Cards questions={[bash()]} />)
+    await wait(400)
+    fireEvent.pointerDown(button('Allow once'))
+    await wait(300)
+    await click('Allow once')
+    expect(answer).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when nobody could see the card stand there', async () => {
+    let draw = (_time: number) => {}
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { draw = callback; return 1 })
+    render(<Cards questions={[bash()]} />)
+    await wait(5000)  // the page was hidden: no frame was drawn
+    act(() => draw(0))
+    await click('Allow once')
+    expect(answer).not.toHaveBeenCalled()
+  })
+})
+
+describe('a card that is over', () => {
+  it('is a short line that opens to what it was about', async () => {
+    const { container } = await show({ ...choice(TEA), state: 'answered', answer: said({ answers: { 'Tea or coffee?': 'Milk' } }) })
+    expect(screen.getByText('Milk')).toBeTruthy()
+    expect(container.textContent).not.toContain('Hot leaves')
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(container.textContent).toContain('Hot leaves')
+    expect(container.textContent).toContain('Your answer: Milk')
+    expect(screen.queryByRole('radio')).toBeNull()
+  })
+
+  it('shows the rule that was set', async () => {
+    const { container } = await show(bash({ always: RULE, state: 'answered', answer: said({ answer: 'always' }) }))
+    expect(screen.getByText('Always allowed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(container.textContent).toContain('npm run build')
+    expect(container.textContent).toContain(RULE.rules[0])
+  })
+
+  it('says so when it is no longer asked, also where the whole chat is over', async () => {
+    const { rerender } = await show(bash({ state: 'gone' }))
+    expect(screen.getByText('No longer asked')).toBeTruthy()
+    rerender(<Cards questions={[bash({ id: 'q_2' })]} over />)
+    expect(screen.getByText('No longer asked')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+  })
+
+  it('gives back words that were not sent', async () => {
+    const { container, now } = await show(bash())
+    fireEvent.change(screen.getByLabelText('Reason, if you deny'), { target: { value: 'half a reason' } })
+    now(bash({ state: 'gone' }))
+    expect(container.textContent).toContain('Not sent: half a reason')
+  })
+})

@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import type { ChatState } from '../../lib/chatApi'
+import type { ChatItem, ChatState } from '../../lib/chatApi'
 import { settled } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
+import { NO_CARD } from '../../lib/chatQuestion'
 import { LockedError } from '../../lib/terminalLock'
 import { useChat } from '../../lib/useChat'
+import { visible } from '../../lib/visible'
 import { ChatComposer } from './ChatComposer'
 import { ChatItems } from './ChatItems'
+import { ChatQuestion } from './ChatQuestion'
 
 /** What a tab knows of its chat by its socket. */
 export interface ChatLive { state: ChatState | null; connected: boolean; gone: boolean }
@@ -31,6 +34,7 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
   const [error, setError] = useState<string | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
+  const lastCard = useRef<HTMLElement | null>(null)
   const onceSeen = useRef<(() => void) | null>(null)
 
   useEffect(() => { onLive(id, { state, connected, gone }) }, [id, state, connected, gone, onLive])
@@ -39,8 +43,15 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
     if (settled(draft, view) !== draft) onDraft(id, now => settled(now, view))
   }, [id, draft, view, onDraft])
 
+  const isSeen = () => list.current !== null && list.current.clientHeight > 0
   const follow = () => {
-    if (list.current && atEnd.current) list.current.scrollTop = list.current.scrollHeight
+    const el = list.current
+    if (!el || !atEnd.current) return
+    const card = [...el.querySelectorAll<HTMLElement>('.chat-question.is-open')].at(-1)
+    const isNew = card !== undefined && card !== lastCard.current && isSeen()
+    if (isNew) lastCard.current = card
+    // A question that does not fit is read from its top, not from its buttons.
+    el.scrollTop = isNew && card.offsetHeight > el.clientHeight ? card.offsetTop - el.offsetTop : el.scrollHeight
   }
   useLayoutEffect(follow, [view])
   // The list also gets smaller, and has no size at all in a hidden tab or a
@@ -55,7 +66,6 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
     return () => observer.disconnect()
   }, [])
 
-  const isSeen = () => list.current !== null && list.current.clientHeight > 0
   // Also after a fold: what grows or shrinks causes no scroll event.
   const measure = () => {
     const el = list.current
@@ -91,8 +101,19 @@ export function ChatView({ id, draft, onDraft, hidden, onLive }: Props) {
           </button>
         )}
         {error && <p className="terminal-error" role="alert">{error}</p>}
-        <ChatItems items={view.items} onFold={measure} />
+        <ChatItems
+          items={view.items} onFold={measure}
+          showQuestion={question => (
+            <ChatQuestion
+              chatId={id} question={question} over={ended} onFold={measure} card={draft.cards[question.id] ?? NO_CARD}
+              onCard={change => onDraft(id, now => (
+                { ...now, cards: { ...now.cards, [question.id]: change(now.cards[question.id] ?? NO_CARD) } }
+              ))}
+            />
+          )}
+        />
       </div>
+      <p className="sr-only" role="status" aria-label="Questions">{ended ? '' : newsOf(view.items)}</p>
       <p className="chat-status" role="status" aria-label="Chat">{statusText(state, connected, ended)}</p>
       {ended
         ? <Unsent texts={[...(state?.queue ?? []).map(message => message.text), draft.text]} />
@@ -110,6 +131,14 @@ function statusText(state: ChatState | null, connected: boolean, ended: boolean)
     case 'asking': return 'Claude is waiting for your answer.'
     default: return ''
   }
+}
+
+/** What a screen reader says when a question comes. */
+function newsOf(items: ChatItem[]): string {
+  const open = items.flatMap(item => (item.t === 'question' && item.question.state === 'open' ? [item.question] : []))
+  if (open.length === 0) return ''
+  const newest = visible(open[open.length - 1].title, true)
+  return open.length === 1 ? newest : `${open.length} questions are open. The newest: ${newest}`
 }
 
 /** The owner's words that an ended chat did not take, to be copied. */
