@@ -58,12 +58,17 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
     setActiveId(current => (chats.some(chat => chat.id === current) ? current : chats.at(-1)?.id ?? null))
   }, [chats])
 
+  const shown = useRef(activeId)
+  shown.current = activeId
+
   // After the effect above, which would otherwise have the last word when the window opens.
   useEffect(() => {
     if (!started) return
     // Off the dock's button, where the first letter typed could be one of the dashboard's shortcuts.
+    // And out of the chat that is hidden now: the page would get it.
     const focused = document.activeElement
-    if (!focused || focused === document.body || focused.closest('.dock')) {
+    const inHidden = started.id !== shown.current && focused?.closest('.chat-view') && section.current?.contains(focused)
+    if (!focused || focused === document.body || focused.closest('.dock') || inHidden) {
       section.current?.focus({ preventScroll: true })
       setStarts(n => n + 1)
     }
@@ -149,6 +154,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
         return
       }
     }
+    if (id !== activeId) keepFocus()
     setActiveId(id)
   }
 

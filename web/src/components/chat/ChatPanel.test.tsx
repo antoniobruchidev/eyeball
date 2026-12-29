@@ -357,6 +357,34 @@ describe('the field of a chat started from the dock', () => {
     expect(inField()).toBe(true)
   })
 
+  it('gets the focus from the field of the chat it takes the place of', async () => {
+    list.mockResolvedValue([row('a')])
+    const view = await show()
+    gives('a')
+    const field = screen.getByRole('textbox', { name: 'Write to Claude' })
+    field.focus()
+    view.rerender(<ChatPanel started={chat('b')} />)
+    await act(async () => {})
+    expect(document.activeElement).toBe(document.querySelector('.chat-panel'))
+    gives('b')
+    expect(inField()).toBe(true)
+    expect(document.activeElement).not.toBe(field)
+  })
+
+  it('leaves the focus where it is in a chat that was shown already', async () => {
+    list.mockResolvedValue([row('a')])
+    const view = await show()
+    gives('a')
+    const field = screen.getByRole('textbox', { name: 'Write to Claude' })
+    field.focus()
+    const moved = vi.fn()
+    field.addEventListener('blur', moved)
+    view.rerender(<ChatPanel started={chat('a')} />)
+    await act(async () => {})
+    expect(document.activeElement).toBe(field)
+    expect(moved).not.toHaveBeenCalled()
+  })
+
   it('does not take the focus from where the owner has gone meanwhile', async () => {
     const elsewhere = document.body.appendChild(document.createElement('input'))
     elsewhere.focus()
@@ -419,6 +447,8 @@ describe('a chat that goes on elsewhere', () => {
     await click('Open in terminal')
     expect(tab('Chat c').getAttribute('aria-selected')).toBe('true')
     expect(screen.getAllByRole('tab')).toHaveLength(2)
+    // Not in the view that is hidden now, from where the page would get it.
+    expect(document.activeElement).toBe(document.querySelector('.chat-panel'))
   })
 })
 
