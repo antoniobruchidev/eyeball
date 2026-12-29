@@ -6,6 +6,7 @@ import type { Draft } from '../../lib/chatDraft'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
 import { useSpeech } from '../../lib/useSpeech'
+import { visible } from '../../lib/visible'
 import { watchChats } from '../../lib/watchChats'
 import { UnlockPrompt } from '../UnlockPrompt'
 import { ChatView } from './ChatView'
@@ -207,7 +208,7 @@ function withFresh(known: ChatRow[], fresh: ChatRow[]): ChatRow[] {
   const now = new Map(fresh.map(chat => [chat.id, chat]))
   const before = new Set(known.map(chat => chat.id))
   return [
-    ...known.map(chat => now.get(chat.id) ?? { ...chat, status: 'ended' as const, background: [] }),
+    ...known.map(chat => now.get(chat.id) ?? { ...chat, status: 'ended' as const, background: [], handoffs: [] }),
     ...fresh.filter(chat => !before.has(chat.id)),
   ]
 }
@@ -217,6 +218,7 @@ interface Tab {
   label: string
   status: ChatRow['status']
   background: string[]
+  handoffs: string[]
   /** How many messages wait to be sent. */
   waiting: number
   /** Whether the field holds something. */
@@ -232,19 +234,21 @@ function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Om
     id: chat.id,
     label: !unlocked || now.title === null ? 'Claude' : now.title || 'New chat',
     status: live?.gone ? 'ended' : now.status,
-    background: now.background.map(task => task.text),
+    background: now.background.map(task => visible(task.text, true)),
+    handoffs: now.handoffs.map(command => visible(command.text, true)),
     waiting: live?.state?.queue.length ?? 0,
   }
 }
 
 /** What to ask before a chat is ended; null if nothing would be lost. */
-function closingQuestion({ status, background, waiting, writing, speaking }: Tab): string | null {
+function closingQuestion({ status, background, handoffs, waiting, writing, speaking }: Tab): string | null {
   const recording = 'Your recording is not in the field yet.'
   if (status === 'ended') return speaking ? `${recording} Close it?` : null
   const facts: string[] = []
   if (status === 'working') facts.push('Claude is still working.')
   if (status === 'asking') facts.push('Claude is waiting for your answer.')
   if (background.length > 0) facts.push(`Still running in the background: ${background.join(', ')}.`)
+  if (handoffs.length > 0) facts.push(`Claude would not hear how these commands end: ${handoffs.join(', ')}.`)
   const unsent = unsentFact(waiting, writing)
   if (unsent) facts.push(unsent)
   if (speaking) facts.push(recording)

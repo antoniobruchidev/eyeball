@@ -197,7 +197,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         for state in chats.list():
             row = {key: value for key, value in state.items() if key not in ("queue", "commands")}
             if not unlocked:  # the title is the owner's first message
-                row |= {"title": None, "reason": None, "models": [], "background": []}
+                row |= {"title": None, "reason": None, "models": [], "background": [], "handoffs": []}
             rows.append(row)
         return {"chats": rows}
 
@@ -354,9 +354,11 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
                 return _needs("chat", "This session goes on in another chat.", chat_id=other.id)
             if refusal := elsewhere(found, body.anyway):
                 return refusal
-            if state["background"] and not body.end_background:
-                return _needs("end_background", "This ends what Claude still runs in the background.",
-                              background=state["background"])
+            background, handoffs = state["background"], state["handoffs"]
+            if (background or handoffs) and not body.end_background:
+                lost = ["This ends what Claude still runs in the background."] if background else []
+                lost += ["Claude would not hear how the commands that it handed to you end."] if handoffs else []
+                return _needs("end_background", " ".join(lost), background=background, handoffs=handoffs)
             terminals.check_room()
             await chats.close(chat_id)  # returns once the program is gone
             try:

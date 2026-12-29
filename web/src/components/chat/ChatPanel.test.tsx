@@ -14,7 +14,7 @@ const close = vi.mocked(api.closeChat)
 
 const row = (id: string, over: Partial<ChatRow> = {}): ChatRow => ({
   id, agent: 'claude', session_id: null, title: `Chat ${id}`, branch: null, status: 'idle', mode: null, model: null,
-  models: [], background: [], reason: null, ...over,
+  models: [], background: [], handoffs: [], reason: null, ...over,
 })
 type Socket = { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
 let sockets: Record<string, Socket>
@@ -226,6 +226,8 @@ describe('closing a tab', () => {
     expect(await asks({ status: 'asking' })).toBe('Claude is waiting for your answer. End it?')
     expect(await asks({ background: [{ id: 't', text: 'npm run dev' }, { id: 'u', text: 'a helper' }] }))
       .toBe('Still running in the background: npm run dev, a helper. End it?')
+    expect(await asks({ handoffs: [{ id: 'h', text: 'eas login' }, { id: 'i', text: 'sudo \u202etrue' }] }))
+      .toBe('Claude would not hear how these commands end: eas login, sudo \\u202etrue. End it?')
   })
 
   it('asks too when something is written that was not sent', async () => {
@@ -304,7 +306,7 @@ describe('on a locked device', () => {
 })
 
 describe('a chat started from the dock', () => {
-  const chat = (id: string): ChatState => ({ ...row(id), title: `Chat ${id}`, background: [], queue: [], commands: [] })
+  const chat = (id: string): ChatState => ({ ...row(id), title: `Chat ${id}`, background: [], handoffs: [], queue: [], commands: [] })
 
   it('has its tab at once and is the one shown, also before the list has it', async () => {
     list.mockResolvedValue([row('a'), row('b')])
@@ -326,7 +328,7 @@ describe('a chat started from the dock', () => {
 })
 
 describe('the field of a chat started from the dock', () => {
-  const chat = (id: string): ChatState => ({ ...row(id), title: `Chat ${id}`, background: [], queue: [], commands: [] })
+  const chat = (id: string): ChatState => ({ ...row(id), title: `Chat ${id}`, background: [], handoffs: [], queue: [], commands: [] })
   const inDock = () => {
     const dock = document.body.appendChild(document.createElement('div'))
     dock.className = 'dock'
@@ -401,7 +403,7 @@ describe('a chat that goes on elsewhere', () => {
     button.focus()
     fireEvent.click(button)
   })
-  const over = (over: Partial<ChatState> = {}): ChatState => ({ ...row('n'), title: 'Chat n', background: [], queue: [], commands: [], ...over })
+  const over = (over: Partial<ChatState> = {}): ChatState => ({ ...row('n'), title: 'Chat n', background: [], handoffs: [], queue: [], commands: [], ...over })
   const note: ChatItem = { id: 'n1', t: 'note', text: 'Claude ended by itself.', offer: 'resume' }
 
   it('closes its tab once it is in a terminal, and shows that', async () => {

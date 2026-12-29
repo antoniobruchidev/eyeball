@@ -13,7 +13,7 @@ const stopTask = vi.mocked(api.stopTask)
 const state = (over: Partial<ChatState> = {}): ChatState => ({
   id: 'c_1', agent: 'claude', session_id: 's_1', title: '', branch: 'main', status: 'idle', mode: 'default', model: null,
   models: [{ value: 'opus', name: 'Opus' }, { value: 'haiku', name: 'Haiku' }],
-  commands: [], queue: [], background: [], reason: null, ...over,
+  commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const onToTerminal = vi.fn()
 const bar = (over: Partial<ChatState> = {}, { moving = false, speaking = false, connected = true } = {}) => (

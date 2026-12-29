@@ -18,7 +18,7 @@ const openSessionWith = vi.mocked(terminal.openSessionWith)
 
 const state = (over: Partial<ChatState> = {}): ChatState => ({
   id: 'c_1', agent: 'claude', session_id: 's_1', title: '', branch: null, status: 'idle', mode: 'default', model: null,
-  models: [], commands: [], queue: [], background: [], reason: null, ...over,
+  models: [], commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const note = (text: string, offer: 'sign_in' | 'resume' | 'terminal' | null): ChatItem => ({ id: text, t: 'note', text, offer })
 const needs = (what: api.Needs, details: Record<string, unknown> = {}) => new api.NeedsError('The server says so.', what, details)
@@ -79,7 +79,7 @@ describe('moving a chat to a terminal', () => {
   })
 
   it('names background work first, and ends it only after a yes', async () => {
-    toTerminal.mockRejectedValueOnce(needs('end_background', { background: [{ id: 't', text: 'npm run dev\u202e' }] }))
+    toTerminal.mockRejectedValueOnce(needs('end_background', { background: [{ id: 't', text: 'npm run dev\u202e' }], handoffs: [] }))
     await show({ background: [{ id: 't', text: 'npm run dev\u202e' }] })
     await click('Open in terminal')
     expect(question()!.textContent).toContain('npm run dev\\u202e')
@@ -91,7 +91,7 @@ describe('moving a chat to a terminal', () => {
   })
 
   it('asks again when other background work has begun since', async () => {
-    toTerminal.mockRejectedValueOnce(needs('end_background', { background: [{ id: 't', text: 'npm run dev' }] }))
+    toTerminal.mockRejectedValueOnce(needs('end_background', { background: [{ id: 't', text: 'npm run dev' }], handoffs: [] }))
     await show()
     await click('Open in terminal')
     gives({ background: [{ id: 't', text: 'npm run dev' }, { id: 'u', text: 'npm test' }] })
@@ -102,10 +102,26 @@ describe('moving a chat to a terminal', () => {
     expect(toTerminal).toHaveBeenLastCalledWith('c_1', { end_background: true })
   })
 
+  it('names commands whose end Claude would not hear of, and asks again for another', async () => {
+    const [one, two] = [{ id: 'h_1', text: 'eas login\u202e' }, { id: 'h_2', text: 'sudo true' }]
+    toTerminal.mockRejectedValueOnce(needs('end_background', { background: [], handoffs: [one] }))
+    await show({ handoffs: [one] })
+    await click('Open in terminal')
+    expect(question()!.textContent).toContain('Claude would not hear how these commands end:')
+    expect(question()!.textContent).toContain('eas login\\u202e')
+    expect(question()!.textContent).not.toContain('in the background')
+    gives({ handoffs: [one, two] })
+    await yes('Open anyway')
+    expect(toTerminal).toHaveBeenCalledTimes(1)
+    expect(question()!.textContent).toContain('sudo true')
+    await yes('Open anyway')
+    expect(toTerminal).toHaveBeenLastCalledWith('c_1', { end_background: true })
+  })
+
   it('sends both yeses together, and none of them with the next attempt', async () => {
     toTerminal
       .mockRejectedValueOnce(needs('anyway', { where: 'elsewhere' }))
-      .mockRejectedValueOnce(needs('end_background', { background: [{ id: 't', text: 'npm run dev' }] }))
+      .mockRejectedValueOnce(needs('end_background', { background: [{ id: 't', text: 'npm run dev' }], handoffs: [] }))
       .mockRejectedValueOnce(new Error('10 terminal sessions are already open.'))
     await show()
     await click('Open in terminal')
@@ -120,7 +136,7 @@ describe('moving a chat to a terminal', () => {
   })
 
   it.each(['end_background', 'anyway'] as const)('names what came into the field while %s was asked', async asked => {
-    toTerminal.mockRejectedValueOnce(needs(asked, { background: [] }))
+    toTerminal.mockRejectedValueOnce(needs(asked, { background: [], handoffs: [] }))
     await show()
     await click('Open in terminal')
     act(() => write('spoken meanwhile'))
@@ -132,7 +148,7 @@ describe('moving a chat to a terminal', () => {
   })
 
   it('names other unsent words again, but not those that were named', async () => {
-    toTerminal.mockRejectedValueOnce(needs('anyway')).mockRejectedValueOnce(needs('end_background', { background: [] }))
+    toTerminal.mockRejectedValueOnce(needs('anyway')).mockRejectedValueOnce(needs('end_background', { background: [], handoffs: [] }))
     await show({}, { text: 'half' })
     await click('Open in terminal')
     await yes('Go on')

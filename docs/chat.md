@@ -220,7 +220,9 @@ session open in one place:
 
 **Open in terminal** ends the chat and opens the same session in a
 [terminal](terminal.md) tab. While Claude works or asks, stop it or answer it
-first. If something still runs in the background, you are told that it ends.
+first. If something still runs in the background, you are told that it ends. Claude
+can also have handed you commands in terminal tabs that are not done. The tabs stay,
+but Claude would not hear how the commands end, so they are named first.
 
 To come back, leave Claude in the terminal with `/exit`, then choose the session
 under **Resume session**. Nothing is lost in either direction.

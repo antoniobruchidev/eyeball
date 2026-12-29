@@ -237,6 +237,8 @@ class Handoffs:
         self._messages: set[asyncio.Task] = set()
         self._on_the_way: set[str] = set()
         self._retry_at: dict[str, float] = {}  # by chat, after a failure
+        if chats is not None:
+            chats.unheard = self._unheard
 
     def _validate(self, command: str, reason: str | None, cwd: str) -> Path:
         if not command.strip():
@@ -313,6 +315,7 @@ class Handoffs:
         task = asyncio.create_task(self._watch(h, session))
         self._watchers.add(task)
         task.add_done_callback(self._watchers.discard)
+        self._tell_chat(h)
         return h
 
     async def _watch(self, h: Handoff, session: terminal.Session) -> None:
@@ -342,11 +345,25 @@ class Handoffs:
         if h is None or h.requester != requester:
             return None
         if h.outcome is not None:
-            h.delivered = True
+            self._deliver([h])
         return h
 
     def for_session(self, session_id: str) -> Handoff | None:
         return self._by_session.get(session_id)
+
+    def _deliver(self, handoffs: list[Handoff]) -> None:
+        for h in handoffs:
+            h.delivered = True
+        self._tell_chat(handoffs[0])  # all of one requester
+
+    def _tell_chat(self, h: Handoff) -> None:
+        if chat := self._chat(h.requester):
+            chat.handoffs_changed()
+
+    def _unheard(self, requester: str) -> list[dict]:
+        """Its commands whose end it was not told of: it never would be, if it ended now."""
+        return [{"id": h.id, "text": h.command} for h in self._handoffs.values()
+                if h.requester == requester and not h.delivered]
 
     def _pending(self) -> dict[str, list[Handoff]]:
         """Finished handoffs, neither delivered nor on the way, by requester."""
@@ -377,8 +394,7 @@ class Handoffs:
         pending = self._pending().get(requester)
         if not pending:
             return None
-        for h in pending:
-            h.delivered = True
+        self._deliver(pending)
         return context_text(pending)
 
     def tick(self) -> None:
@@ -418,8 +434,7 @@ class Handoffs:
         # Busy from here: the paste's own UserPromptSubmit says so too, but
         # not before the next tick could paste a second message on top.
         state.idle = False
-        for h in pending:
-            h.delivered = True
+        self._deliver(pending)
 
     def _wake_chat(self, chat: Chat, pending: list[Handoff], now: float) -> None:
         if now < self._retry_at.get(chat.id, now) or not chat.takes_message_now():
@@ -439,8 +454,7 @@ class Handoffs:
                 return
             await chat.send(wake_text(unread), sender="eyeball")
             if await chat.handed_over():
-                for h in unread:
-                    h.delivered = True
+                self._deliver(unread)
             else:
                 self._retry_at[chat.id] = self._clock() + CHAT_RETRY_SECONDS
         except Exception as error:  # its text could hold some of the chat

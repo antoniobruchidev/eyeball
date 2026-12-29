@@ -78,7 +78,7 @@ class Chat:
 
     def __init__(self, agent_name: str, cwd: Path, session_id: str | None, title: str, items: list[dict],
                  earlier: bool, clock: Callable[[], float], holder: Callable[[str], "Chat | None"],
-                 settings: Settings | None = None) -> None:
+                 settings: Settings | None = None, unheard: Callable[[str], list[dict]] = lambda chat_id: []) -> None:
         self.id = f"c_{secrets.token_hex(4)}"
         self.agent_name = agent_name
         self.session_id = session_id
@@ -92,6 +92,7 @@ class Chat:
         self._clock = clock
         self._holder = holder  # of a session: the chat that has it
         self._settings = settings
+        self._unheard = unheard
         self._kept: tuple[str | None, str | None] = (None, None)  # the mode and model to resume it with
         self._save_failed = False
         self._last_used = clock()
@@ -139,6 +140,7 @@ class Chat:
             "queue": [{"id": message.id, "text": message.text, "held": message.id in self._held}
                       for message in self._waiting],
             "background": [{"id": id, "text": text} for id, text in self._background.items()],
+            "handoffs": [] if self._over else self._unheard(self.id),
             "reason": self._reason,
         }
 
@@ -192,6 +194,10 @@ class Chat:
 
     def _tell_state(self) -> None:
         self._used()
+        self._tell({"f": "state", "state": self.state()})
+
+    def handoffs_changed(self) -> None:
+        """What `Chats.unheard` says of this chat is another now. That is no use of the chat."""
         self._tell({"f": "state", "state": self.state()})
 
     def _used(self) -> None:
@@ -574,6 +580,8 @@ class Chats:
         self._make_agent = make_agent
         self._settings = settings  # what each session's last chat had
         self._clock = clock
+        # The commands that a chat handed to the owner and has not heard the end of: {"id", "text"} each.
+        self.unheard: Callable[[str], list[dict]] = lambda chat_id: []
         self._chats: dict[str, Chat] = {}  # a chat being closed stays in here until its program has ended
         self._closed = False
 
@@ -585,7 +593,8 @@ class Chats:
                 return await self._opened(chat)
             await self.close(chat.id)  # two programs must not write to one session
         self.check_room()
-        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder, self._settings)
+        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder, self._settings,
+                    lambda chat_id: self.unheard(chat_id))
         try:
             chat._agent = self._make_agent(chat, chat._ask)
         except Exception as error:

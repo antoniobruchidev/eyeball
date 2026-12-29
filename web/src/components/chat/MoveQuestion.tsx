@@ -16,12 +16,13 @@ export function MoveQuestion({ ask, onYes, onStay }: { ask: MoveAsk; onYes: () =
       )
     case 'end_background':
       return (
-        // By the tasks too: a longer list is a new question.
-        <Question key={ask.tasks.map(task => task.id).join()} yes="End and open" {...common}>
-          <p>This ends what Claude still runs in the background:</p>
-          <ul className="chat-background">
-            {ask.tasks.map(task => <li key={task.id}><span><Visible text={task.text} oneLine /></span></li>)}
-          </ul>
+        // By what it names too: a longer list is a new question.
+        <Question
+          key={[...ask.tasks, ...ask.handoffs].map(each => each.id).join()}
+          yes={ask.tasks.length === 0 && ask.handoffs.length > 0 ? 'Open anyway' : 'End and open'} {...common}
+        >
+          <Named about="This ends what Claude still runs in the background:" each={ask.tasks} />
+          <Named about="Claude would not hear how these commands end:" each={ask.handoffs} />
         </Question>
       )
     case 'anyway':
@@ -31,4 +32,16 @@ export function MoveQuestion({ ask, onYes, onStay }: { ask: MoveAsk; onYes: () =
         </Question>
       )
   }
+}
+
+function Named({ about, each }: { about: string; each: { id: string; text: string }[] }) {
+  if (each.length === 0) return null
+  return (
+    <>
+      <p>{about}</p>
+      <ul className="chat-background">
+        {each.map(({ id, text }) => <li key={id}><span><Visible text={text} oneLine /></span></li>)}
+      </ul>
+    </>
+  )
 }

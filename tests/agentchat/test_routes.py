@@ -911,6 +911,23 @@ def test_open_in_terminal_names_background_work(here, repo, home, agents, truste
     assert here.post(f"/api/chats/{chat}/terminal", json={"end_background": True}).status_code == 200
 
 
+def test_open_in_terminal_names_commands_that_claude_would_not_hear_of(app, here, remote, device, repo, home, agents, trusted):
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+
+    async def hand_over():
+        return app.state.handoffs.open(chat, "eas login", None, str(repo))
+    command = on_loop(here, hand_over)
+    named = [{"id": command.id, "text": "eas login"}]
+    asked = here.post(f"/api/chats/{chat}/terminal")
+    assert (asked.status_code, asked.json()["needs"]) == (409, "end_background")
+    assert (asked.json()["background"], asked.json()["handoffs"]) == ([], named) and agents.made[0].running
+    assert asked.json()["detail"] == "Claude would not hear how the commands that it handed to you end."
+    assert [row["handoffs"] for row in here.get("/api/chats").json()["chats"]] == [named]
+    assert [row["handoffs"] for row in remote.get("/api/chats", headers=device).json()["chats"]] == [[]]  # locked
+    assert here.post(f"/api/chats/{chat}/terminal", json={"end_background": True}).status_code == 200
+
+
 def test_a_chat_whose_program_ended_takes_no_messages_but_goes_to_a_terminal(here, repo, home, agents, trusted):
     write_session(home, repo)
     chat = new_chat(here, session_id=SESSION)

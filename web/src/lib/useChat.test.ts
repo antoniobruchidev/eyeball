@@ -24,7 +24,7 @@ const snapshot = (id = 'r', earlier = false): ChatFrame => ({
   f: 'snapshot', earlier, items: [{ id, t: 'reply', text: 'hi', done: true }],
   state: {
     id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, model: null,
-    models: [], commands: [], queue: [], background: [], reason: null,
+    models: [], commands: [], queue: [], background: [], handoffs: [], reason: null,
   },
 })
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })

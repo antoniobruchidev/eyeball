@@ -47,7 +47,7 @@ it('opens the Claude window from the dock, only where the server has chats', asy
   expect(screen.queryByRole('button', { name: 'Claude' })).toBeNull()
   without.unmount()
 
-  const chat = { id: 'c', status: 'idle', title: 'Started here', background: [], models: [], queue: [] }
+  const chat = { id: 'c', status: 'idle', title: 'Started here', background: [], handoffs: [], models: [], queue: [] }
   vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => {
     if (url === '/api/chats' && how?.method === 'POST') return new Response(JSON.stringify(chat), { status: 201 })
     return new Promise<Response>(() => {})
@@ -93,7 +93,7 @@ it('opens the Terminal window on the tab that a chat was moved to', async () => 
   localStorage.clear()
   const chat = {
     id: 'c', status: 'idle', title: 'Moves on', session_id: 's', mode: 'default', model: null, branch: null, reason: null,
-    background: [], models: [], commands: [], queue: [],
+    background: [], handoffs: [], models: [], commands: [], queue: [],
   }
   const answer = (body: object) => new Response(JSON.stringify(body))
   vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => {
@@ -125,7 +125,7 @@ it('shows on the dock that a chat asks something, with one list request at a tim
   vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
   localStorage.clear()  // no window is open
   const fetched = vi.fn(async (_url: string) => new Response(JSON.stringify({ chats: [{
-    id: 'c', status: 'asking', title: 'T', background: [], models: [],
+    id: 'c', status: 'asking', title: 'T', background: [], handoffs: [], models: [],
   }] })))
   vi.stubGlobal('fetch', fetched)
   render(<App />)

@@ -63,11 +63,14 @@ export interface ChatState {
   /** Messages that wait to be sent. `held`: until the owner sends another. */
   queue: { id: string; text: string; held: boolean }[]
   background: { id: string; text: string }[]
+  /** The commands Claude handed to the owner and does not know the end of. */
+  handoffs: { id: string; text: string }[]
   /** Why it ended, if not on purpose. */
   reason: string | null
 }
 
-/** A chat in the list. On a locked device the title and the reason are null, and `models` and `background` empty. */
+/** A chat in the list. On a locked device the title and the reason are null, and `models`, `background` and `handoffs`
+ * empty. */
 export type ChatRow = Omit<ChatState, 'queue' | 'commands' | 'title'> & { title: string | null }
 
 export type ChatFrame =

@@ -748,7 +748,8 @@ def test_the_state_has_all_the_window_needs():
         assert chat.state() == {
             "id": chat.id, "agent": "claude", "session_id": None, "title": "", "branch": None, "status": "idle",
             "mode": "default", "model": None, "models": [{"value": "opus", "name": "Opus"}],
-            "commands": [{"name": "compact", "description": ""}], "queue": [], "background": [], "reason": None}
+            "commands": [{"name": "compact", "description": ""}], "queue": [], "background": [], "handoffs": [],
+            "reason": None}
         assert chats.list() == [chat.state()]
         assert chat.id.startswith("c_") and len(chat.id) == 10
         assert len(chat.token) >= 43

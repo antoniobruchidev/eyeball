@@ -20,7 +20,7 @@ const session = (id: string, over: Partial<SessionRow> = {}): SessionRow => ({
 })
 const state = (id: string): ChatState => ({
   id, agent: 'claude', session_id: 's1', title: 'T', branch: null, status: 'idle', mode: null, model: null,
-  models: [], commands: [], queue: [], background: [], reason: null,
+  models: [], commands: [], queue: [], background: [], handoffs: [], reason: null,
 })
 const needs = (what: api.Needs, detail: string, details: Record<string, unknown> = {}) =>
   new api.NeedsError(detail, what, details)

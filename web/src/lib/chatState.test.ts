@@ -5,7 +5,7 @@ import type { ChatViewState } from './chatState'
 
 const state = (over: Partial<ChatState> = {}): ChatState => ({
   id: 'c_1', agent: 'claude', session_id: 's', title: 'T', branch: 'main', status: 'idle', mode: 'default', model: null,
-  models: [], commands: [], queue: [], background: [], reason: null, ...over,
+  models: [], commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
 const user = (id: string): ChatItem => ({ id, t: 'user', text: id, from: 'owner' })

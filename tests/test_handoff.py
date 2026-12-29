@@ -805,3 +805,36 @@ def test_a_chat_that_ends_while_it_is_told_raises_nothing(tmp_path, caplog):
         await tick(hs)
         assert not h.delivered and len(agent.sent) == 1 and caplog.text == ""
     with_chat(tmp_path, go)
+
+
+def test_a_chat_names_the_commands_whose_end_claude_has_not_heard_of(tmp_path):
+    async def go(chat, agent, hs, finish, clock):
+        viewer = chat.view()
+
+        def told():
+            """The commands in the last state that a browser got."""
+            last = None
+            while not viewer.queue.empty():
+                last = viewer.queue.get_nowait()
+            return last and [row["text"] for row in last["state"]["handoffs"]]
+
+        assert told() == []
+        waiting = hs.open(chat.id, "eas login", None, str(tmp_path))
+        assert chat.state()["handoffs"] == [{"id": waiting.id, "text": "eas login"}]
+        assert told() == ["eas login"]
+        await chat.send("hi")
+        done = await finish(command="make")
+        assert told() == ["eas login", "make"]  # it has ended, but Claude does not know
+        assert done.id in hs.for_busy(chat.id)
+        assert told() == ["eas login"]
+        read = await finish(command="make again")
+        hs.get(chat.id, read.id)
+        assert told() == ["eas login"]
+        await agent.tell(TurnEnd("s1", False))
+        sent = await finish(command="make more")
+        assert "make more" in str(told())
+        await tick(hs)
+        assert sent.delivered and told() == ["eas login"]
+        await agent.die("Claude ended by itself.")
+        assert chat.state()["handoffs"] == []  # it hears of nothing any more, whatever the owner does
+    with_chat(tmp_path, go)

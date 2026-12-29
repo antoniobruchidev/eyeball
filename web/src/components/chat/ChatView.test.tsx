@@ -16,7 +16,7 @@ let socket: { onmessage?: (event: { data: string }) => void; onclose?: (event: {
 const gives = (frame: ChatFrame) => act(() => socket.onmessage?.({ data: JSON.stringify(frame) }))
 const state = (over: Partial<ChatState> = {}): ChatState => ({
   id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, model: null,
-  models: [], commands: [], queue: [], background: [], reason: null, ...over,
+  models: [], commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
 const REST = {
