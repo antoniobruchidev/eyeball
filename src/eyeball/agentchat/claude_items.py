@@ -26,8 +26,8 @@ _RESULT_BYTES = 64 * 1024
 # These are shown as question cards, not as actions.
 _ASKING_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
 # A user message in a session's file that starts like this was written by a program.
-_NOT_TYPED = ("<task-notification", "<local-command-", "<command-name>", "<system-reminder>",
-              "[Request interrupted by user")
+_NOT_TYPED = ("<task-notification", "<local-command-", "<command-name>", "<command-message>", "<bash-input>",
+              "<bash-stdout>", "<bash-stderr>", "<system-reminder>", "[Request interrupted by user")
 # The summary Claude goes on from after compacting. SessionMessage keeps no mark of it (`isCompactSummary` in the
 # file), so it is told by how it opens, alone or behind the note about artifacts written by others.
 _SUMMARY = "This session is being continued from a previous conversation that ran out of context."
