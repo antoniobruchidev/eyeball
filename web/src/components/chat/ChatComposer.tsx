@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { NoAnswerError, sendMessage, stopChat, takeBack } from '../../lib/chatApi'
 import type { ChatState } from '../../lib/chatApi'
 import { commandsFor, unknownCommand } from '../../lib/chatCommands'
 import { added, withWords, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
+import { CHAT_CLASS } from '../../lib/hotkeys'
 import { LockedError } from '../../lib/terminalLock'
 import type { Speech } from '../../lib/useSpeech'
 import { whyNotToTerminal } from '../../lib/useToTerminal'
@@ -20,13 +21,17 @@ interface Props {
   /** Whether the server can turn speech into text. */
   voice: boolean
   speech: Speech
+  /** Another tab is shown. */
+  hidden: boolean
+  /** Moves when a chat was started from the dock. */
+  starts: number
   /** On its way to a terminal, or asking about it: what were written now could be lost. */
   moving: boolean
   onToTerminal: () => void
 }
 
 /** Where the owner writes, with the messages that wait to be sent. */
-export function ChatComposer({ id, state, draft, onDraft, voice, speech, moving, onToTerminal }: Props) {
+export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden, starts, moving, onToTerminal }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const busy = useRef(false)  // the same, for a second Enter before the next render
@@ -54,6 +59,11 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, moving,
     field.current?.setSelectionRange(cursor.current, cursor.current)
     cursor.current = null
   }, [draft.text])
+
+  // Where nothing in the window has the focus but the window itself, writing comes next.
+  useEffect(() => {
+    if (!hidden && document.activeElement?.classList.contains(CHAT_CLASS)) field.current?.focus()
+  }, [hidden, starts])
 
   const offer = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => { if (unknown) offer.current?.scrollIntoView?.({ block: 'nearest' }) }, [unknown])

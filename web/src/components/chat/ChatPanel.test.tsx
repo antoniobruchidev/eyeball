@@ -325,6 +325,48 @@ describe('a chat started from the dock', () => {
   })
 })
 
+describe('the field of a chat started from the dock', () => {
+  const chat = (id: string): ChatState => ({ ...row(id), title: `Chat ${id}`, background: [], queue: [], commands: [] })
+  const inDock = () => {
+    const dock = document.body.appendChild(document.createElement('div'))
+    dock.className = 'dock'
+    const chip = dock.appendChild(document.createElement('button'))
+    chip.focus()
+    return chip
+  }
+  const inWindow = () => document.activeElement?.closest('.chat-panel') !== null
+  const inField = () => document.activeElement?.getAttribute('aria-label') === 'Write to Claude'
+  afterEach(() => { document.querySelectorAll('.dock').forEach(dock => dock.remove()) })
+
+  it('is ready to write in, and no key reaches the dashboard before that', async () => {
+    inDock()
+    await show({ started: chat('a') })
+    expect(inWindow()).toBe(true)
+    gives('a')
+    expect(inField()).toBe(true)
+  })
+
+  it('is ready too where that chat was shown already', async () => {
+    list.mockResolvedValue([row('a')])
+    const view = await show()
+    gives('a')
+    expect(inField()).toBe(false)
+    inDock()
+    view.rerender(<ChatPanel started={chat('a')} />)
+    await act(async () => {})
+    expect(inField()).toBe(true)
+  })
+
+  it('does not take the focus from where the owner has gone meanwhile', async () => {
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    elsewhere.focus()
+    await show({ started: chat('a') })
+    gives('a')
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
+  })
+})
+
 describe('a chat that goes on elsewhere', () => {
   const click = (name: string) => act(async () => {
     const button = screen.getByRole('button', { name })

@@ -30,7 +30,7 @@ function Held({ state, start = '' }: { state: ChatState; start?: string }) {
   return (
     <>
       <ChatComposer
-        id="c_1" state={state} draft={draft} onDraft={setDraft} voice speech={SPEECH} moving={false} onToTerminal={onToTerminal}
+        id="c_1" state={state} draft={draft} onDraft={setDraft} voice speech={SPEECH} moving={false} hidden={false} starts={0} onToTerminal={onToTerminal}
       />
       <output>{draft.asked.map(message => message.id).join()}</output>
     </>

@@ -40,6 +40,8 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   const [listError, setListError] = useState<string | null>(null)
   const [closeError, setCloseError] = useState<string | null>(null)
   const closed = useRef(new Set<string>())
+  const section = useRef<HTMLElement>(null)
+  const [starts, setStarts] = useState(0)  // moves to have the field of the chat shown take the focus
 
   const adopt = useCallback((fresh: ChatRow[]) => {
     setChats(known => withFresh(known, fresh).filter(chat => !closed.current.has(chat.id)))
@@ -59,6 +61,12 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   // After the effect above, which would otherwise have the last word when the window opens.
   useEffect(() => {
     if (!started) return
+    // Off the dock's button, where the first letter typed could be one of the dashboard's shortcuts.
+    const focused = document.activeElement
+    if (!focused || focused === document.body || focused.closest('.dock')) {
+      section.current?.focus({ preventScroll: true })
+      setStarts(n => n + 1)
+    }
     setChats(all => (all.some(chat => chat.id === started.id) ? all : [...all, started]))
     setActiveId(started.id)
     onShown?.()
@@ -108,7 +116,6 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
     onDraft(id, () => NO_DRAFT)
   }
 
-  const section = useRef<HTMLElement>(null)
   /** With its view the focus would go, and the next letter typed would be one of the dashboard's shortcuts. */
   const keepFocus = () => {
     if (section.current?.contains(document.activeElement)) section.current.focus({ preventScroll: true })
@@ -178,7 +185,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
       {unlocked && listed && chats.length === 0 && <p className="window-empty">No chat is open.</p>}
       {unlocked && chats.map(chat => (
         <ChatView
-          key={chat.id} id={chat.id} hidden={chat.id !== activeId}
+          key={chat.id} id={chat.id} hidden={chat.id !== activeId} starts={starts}
           draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive} terminalLock={terminalLock}
           voice={voice} speech={speech.of(chat.id)}
           onTerminal={terminalId => onTerminal?.(terminalId)} onChat={chatId => { void goTo(chatId) }}

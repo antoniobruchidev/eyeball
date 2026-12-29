@@ -34,6 +34,8 @@ interface Props {
   onDraft: (id: string, change: (draft: Draft) => Draft) => void
   /** Another tab is shown. */
   hidden: boolean
+  /** Moves when a chat was started from the dock. */
+  starts?: number
   onLive: (id: string, live: ChatLive) => void
   /** `/api/config.terminal_lock`: whether this device must unlock first. */
   terminalLock: 'none' | 'required' | 'no_password'
@@ -55,7 +57,7 @@ const NEAR_END = 24
 
 /** One chat: what was said, and the field to go on. */
 export function ChatView({
-  id, draft, onDraft, hidden, onLive, terminalLock, voice, speech, onTerminal, onChat, onMoved, onResumed,
+  id, draft, onDraft, hidden, starts = 0, onLive, terminalLock, voice, speech, onTerminal, onChat, onMoved, onResumed,
 }: Props) {
   const { view, connected, gone, loadEarlier } = useChat(id)
   const { state } = view
@@ -204,7 +206,7 @@ export function ChatView({
         />
         {canResume && (
           <div className="chat-item chat-note">
-            <span>Eyeball was started anew, or the chat was closed elsewhere.</span>
+            <p>Eyeball was started anew, or the chat was closed elsewhere.</p>
             {showOffer('resume')}
           </div>
         )}
@@ -223,7 +225,7 @@ export function ChatView({
         : state && (
           <ChatComposer
             id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} voice={voice}
-            speech={speech} moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
+            speech={speech} hidden={hidden} starts={starts} moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
           />
         )}
     </div>
