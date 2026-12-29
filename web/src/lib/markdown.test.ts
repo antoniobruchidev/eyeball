@@ -103,3 +103,56 @@ describe('parseDocument', () => {
     expect(parseDocument(text)).toEqual(parseInstructions(text))
   })
 })
+
+describe('code blocks, for copying', () => {
+  type Code = Extract<ReturnType<typeof parseDocument>[number], { t: 'code' }>
+  const code = (text: string) => parseDocument(text)[0] as Code
+  const copied = (b: Code) => b.exact ?? b.v
+
+  it('keeps tabs, trailing spaces and blank lines', () => {
+    expect(copied(code('```\n\n  a  \n\n\tb\t\n\n```'))).toBe('\n  a  \n\n\tb\t\n')
+  })
+
+  it('keeps the line ends of the text, while what is shown stays as before', () => {
+    const b = code('```\r\na\r\nb\nc\rd\r\n```\r\n')
+    expect(b.v).toBe('a\nb\nc\nd')
+    expect(b.exact).toBe('a\r\nb\nc\rd')
+  })
+
+  it('keeps a NUL character', () => {
+    const b = code('```\na\0b\n```')
+    expect(b.v).toBe('a\uFFFDb')
+    expect(b.exact).toBe('a\0b')
+  })
+
+  it('takes off the indentation of a list or quote, and nothing more', () => {
+    const list = parseDocument('- item\n\n  ```\r\n  a\r\n    b\r\n  ```')[0] as Extract<
+      ReturnType<typeof parseDocument>[number], { t: 'ul' | 'ol' }>
+    expect(copied(list.items[0][1] as Code)).toBe('a\r\n  b')
+    const quote = parseDocument('> ```\r\n> a\r\n> ```')[0] as { t: 'quote'; c: Code[] }
+    expect(copied(quote.c[0])).toBe('a')
+  })
+
+  it('reads indented code', () => {
+    expect(copied(code('    a\r\n\r\n    \tb\r\n\r\ntext'))).toBe('a\r\n\r\n\tb')
+  })
+
+  it('takes the first word of the info string as the language', () => {
+    expect(code('```ts title=x\na\n```').lang).toBe('ts')
+    expect(code('```\na\n```').lang).toBeUndefined()
+  })
+
+  it.each([
+    '```', '```\n', '```\na', '```\na\n', '```\na\n\n', '```\na\n``', '````\n```', '```\n    ```',
+    '> ```\n> a', '> ```\n>', '- ```\n  a', '- ```\n  a\n\n',
+  ])('marks a fence with no end yet as open: %j', (text) => {
+    expect(JSON.stringify(parseDocument(text))).toContain('"open":true')
+  })
+
+  it.each([
+    '```\n```', '```\na\n```', '```\na\n````  \n', '```\n\n```\ntext', '> ```\n> a\n> ```',
+    '- ```\n  a\n  ```', '- ```\n  a\n\ntext', '> ```\n> a\n\ntext', '    a',
+  ])('does not mark a finished block as open: %j', (text) => {
+    expect(JSON.stringify(parseDocument(text))).not.toContain('"open"')
+  })
+})

@@ -21,7 +21,10 @@ export type Block =
   | { t: 'h'; level: number; c: Inline[] }
   | { t: 'ul' | 'ol'; start: number; items: Block[][] }
   | { t: 'quote'; c: Block[] }
-  | { t: 'code'; v: string }
+  // `v` is what is shown. `exact` is there only when the text held something
+  // else (the parser rewrites line ends and NUL), and is then what to copy.
+  // `open`: a fence with no end yet, which more text would still go into.
+  | { t: 'code'; v: string; lang?: string; exact?: string; open?: boolean }
   | { t: 'hr' }
   | { t: 'table'; head: Inline[][]; rows: Inline[][][] }
 
@@ -97,6 +100,10 @@ function blocksOf(parser: MarkdownIt, text: string): Block[] {
   let table: Extract<Block, { t: 'table' }> | null = null
   let row: Inline[][] | null = null
   let inHead = false
+  // Lines as written, and each one's ending, numbered as the parser numbers them.
+  const parts = text.split(/(\r\n|\r|\n)/)
+  const lines = parts.filter((_, i) => i % 2 === 0)
+  const ends = parts.filter((_, i) => i % 2 === 1)
   for (const tok of parser.parse(text, {})) {
     switch (tok.type) {
       case 'heading_open': heading = Number(tok.tag.slice(1)) || 1; break
@@ -153,7 +160,7 @@ function blocksOf(parser: MarkdownIt, text: string): Block[] {
         break
       case 'fence':
       case 'code_block':
-        blocks().push({ t: 'code', v: tok.content.replace(/\n$/, '') })
+        blocks().push(codeBlock(tok, lines, ends))
         break
       case 'hr': blocks().push({ t: 'hr' }); break
       case 'html_block':
@@ -162,4 +169,30 @@ function blocksOf(parser: MarkdownIt, text: string): Block[] {
     }
   }
   return root
+}
+
+function codeBlock(tok: Token, lines: string[], ends: string[]): Block {
+  const v = tok.content.replace(/\n$/, '')
+  const block: Extract<Block, { t: 'code' }> = { t: 'code', v }
+  const [start, end] = tok.map!
+  const fenced = tok.type === 'fence'
+  const first = fenced ? start + 1 : start
+  const exact = v.split('\n').map((shown, i, all) => {
+    const written = lines[first + i] ?? ''
+    // What is shown is the end of the written line, less its indentation.
+    // Where a tab was only partly indentation, the spaces left of it are not.
+    const same = written.replace(/\0/g, '\uFFFD').endsWith(shown)
+    const line = same ? written.slice(written.length - shown.length) : shown
+    return i < all.length - 1 ? line + ends[first + i] : line
+  }).join('')
+  if (exact !== v) block.exact = exact
+  if (!fenced) return block
+  const lang = tok.info.trim().split(/\s+/)[0]
+  if (lang) block.lang = lang
+  // Closed: the block spans its two fences and its content, and ends on a fence.
+  const count = tok.content ? v.split('\n').length : 0
+  const closer = new RegExp(`^[ \\t>]*${tok.markup[0]}{${tok.markup.length},}[ \\t]*$`)
+  const closed = end - start >= count + 2 && closer.test(lines[end - 1])
+  if (!closed && lines.slice(end).every((line) => !line.trim())) block.open = true
+  return block
 }

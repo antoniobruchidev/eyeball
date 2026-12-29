@@ -1,6 +1,9 @@
-import { render } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { copyOnClick } from '../lib/clipboard'
 import { Markdown } from './Markdown'
+
+vi.mock('../lib/clipboard', () => ({ copyOnClick: vi.fn().mockResolvedValue(false) }))
 
 describe('Markdown', () => {
   it('renders steps as a styled list with bold and code', () => {
@@ -33,5 +36,49 @@ describe('Markdown', () => {
     expect(container.querySelector('img')).toBeNull()
     expect(container.querySelector('a')).toBeNull()
     expect(container.textContent).toContain('<img src=x')
+  })
+
+  it('copies exactly what stands in the fence', async () => {
+    render(<Markdown text={'```\n  a\n\n\tb\n```'} document copy />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy code' })) })
+    expect(copyOnClick).toHaveBeenLastCalledWith('  a\n\n\tb')
+  })
+
+  it('copies the line ends of the text', async () => {
+    render(<Markdown text={'```\r\na\r\nb\r\n```'} document copy />)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy code' })) })
+    expect(copyOnClick).toHaveBeenLastCalledWith('a\r\nb')
+  })
+
+  it('puts the language and Copy above the block, outside what scrolls', () => {
+    const { container } = render(<Markdown text={'```ts title=x\na\n```'} document copy />)
+    expect(container.querySelector('.md-code-head')?.textContent).toBe('tsCopy')
+    expect(container.querySelector('pre button')).toBeNull()
+    expect(container.querySelector('.md-code > pre > code')?.textContent).toBe('a')
+  })
+
+  it('shows a language as text, never as markup', () => {
+    const { container } = render(<Markdown text={'```<img/src=x>\na\n```'} document copy />)
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('.md-code-lang')?.textContent).toBe('<img/src=x>')
+  })
+
+  it('adds nothing to code blocks without copy', () => {
+    const { container } = render(<Markdown text={'```ts\na\n```'} document />)
+    expect(container.querySelector('.md')?.innerHTML).toBe('<pre><code>a</code></pre>')
+  })
+
+  it('has Copy on indented code and on code in lists and quotes', () => {
+    render(<Markdown text={'    a\n\n- ```\n  b\n  ```\n\n> ```\n> c\n> ```'} document copy />)
+    expect(screen.getAllByRole('button', { name: 'Copy code' })).toHaveLength(3)
+  })
+
+  it('while the text is being written, holds Copy back from the unfinished block only', () => {
+    const text = '```\ndone\n```\n\n```sh\nhalf'
+    const { rerender } = render(<Markdown text={text} document copy writing />)
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(screen.getByText('sh')).toBeTruthy()
+    rerender(<Markdown text={text} document copy writing={false} />)
+    expect(screen.getAllByRole('button')).toHaveLength(2)
   })
 })

@@ -2,26 +2,46 @@ import { useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { parseDocument, parseInstructions } from '../lib/markdown'
 import type { Block, Inline } from '../lib/markdown'
+import { CopyButton } from './CopyButton'
 
 /** Agent-written markdown as React elements. See lib/markdown.ts for why
- * no HTML string is ever produced. `document` adds tables, for repo files. */
-export function Markdown({ text, className, document }: { text: string; className?: string; document?: boolean }) {
+ * no HTML string is ever produced. `document` adds tables, for repo files.
+ * `copy` puts the language and a Copy button above each code block;
+ * `writing` says more text is coming, so an unfinished block gets no button. */
+export function Markdown({ text, className, document, copy, writing }: {
+  text: string; className?: string; document?: boolean; copy?: boolean; writing?: boolean
+}) {
   const blocks = useMemo(() => (document ? parseDocument(text) : parseInstructions(text)), [text, document])
-  return <div className={'md' + (className ? ` ${className}` : '')}>{blocks.map((b, i) => block(b, i, document === true))}</div>
+  const how: How = { doc: document === true, copy: copy === true, writing: writing === true }
+  return <div className={'md' + (className ? ` ${className}` : '')}>{blocks.map((b, i) => block(b, i, how))}</div>
 }
 
-function block(b: Block, key: number, doc: boolean): ReactNode {
+type How = { doc: boolean; copy: boolean; writing: boolean }
+
+function block(b: Block, key: number, how: How): ReactNode {
   switch (b.t) {
     case 'p': return <p key={key}>{b.c.map(inline)}</p>
     case 'h': {
-      if (!doc) return <p key={key} className="md-h">{b.c.map(inline)}</p>
+      if (!how.doc) return <p key={key} className="md-h">{b.c.map(inline)}</p>
       const H = (['h1', 'h2', 'h3'] as const)[Math.min(b.level, 3) - 1]
       return <H key={key} className="md-h">{b.c.map(inline)}</H>
     }
-    case 'ul': return <ul key={key}>{b.items.map((it, i) => item(it, i, doc))}</ul>
-    case 'ol': return <ol key={key} start={b.start}>{b.items.map((it, i) => item(it, i, doc))}</ol>
-    case 'quote': return <blockquote key={key}>{b.c.map((c, i) => block(c, i, doc))}</blockquote>
-    case 'code': return <pre key={key}><code>{b.v}</code></pre>
+    case 'ul': return <ul key={key}>{b.items.map((it, i) => item(it, i, how))}</ul>
+    case 'ol': return <ol key={key} start={b.start}>{b.items.map((it, i) => item(it, i, how))}</ol>
+    case 'quote': return <blockquote key={key}>{b.c.map((c, i) => block(c, i, how))}</blockquote>
+    case 'code': {
+      const pre = <pre key={key}><code>{b.v}</code></pre>
+      if (!how.copy) return pre
+      return (
+        <div key={key} className="md-code">
+          <div className="md-code-head">
+            <span className="md-code-lang">{b.lang}</span>
+            {!(how.writing && b.open) && <CopyButton text={b.exact ?? b.v} what="code" />}
+          </div>
+          {pre}
+        </div>
+      )
+    }
     case 'hr': return <hr key={key} />
     case 'table':
       return (
@@ -37,8 +57,8 @@ function block(b: Block, key: number, doc: boolean): ReactNode {
   }
 }
 
-function item(blocks: Block[], key: number, doc: boolean): ReactNode {
-  return <li key={key}>{blocks.map((b, i) => block(b, i, doc))}</li>
+function item(blocks: Block[], key: number, how: How): ReactNode {
+  return <li key={key}>{blocks.map((b, i) => block(b, i, how))}</li>
 }
 
 function inline(n: Inline, key: number): ReactNode {
