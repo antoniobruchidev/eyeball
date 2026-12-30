@@ -115,7 +115,7 @@ class _Search:
                     continue
                 if _is_folder(entry, follow=through_links):
                     waiting.append(entry.path)
-                elif not through_links and f"{os.sep}.claude{os.sep}" not in entry.path and entry.is_symlink() \
+                elif not through_links and "/.claude/" not in entry.path[len(start):] and entry.is_symlink() \
                         and entry.name != ".claude" and _is_folder(entry, follow=True) and self._is_out(entry.path):
                     self._out += 1
 

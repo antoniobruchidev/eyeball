@@ -265,6 +265,14 @@ def test_an_agents_first_message_is_named_but_not_shown(repo):
         "Sends a first message by itself where the settings start Claude as this agent"]
 
 
+def test_a_link_out_of_a_worktree_within_the_repo_is_said(tmp_path, repo):
+    (tmp_path / "out").mkdir()
+    tree = repo / ".claude/worktrees/tree"
+    git(repo, "worktree", "add", "-q", str(tree))
+    (tree / "sub").symlink_to(tmp_path / "out")
+    assert what_starts(tree)["missed"] == [
+        "1 link leads to a folder outside the repo, which was not looked through"]
+
 
 
 TOO_MUCH = "The repo holds too much: not all of it was looked through"
