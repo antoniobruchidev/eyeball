@@ -24,7 +24,7 @@ Status: approved by the owner on 2026-12-30, with their layout for the buttons.
 - `POST /api/chats/{id}/attachments`: the file as the raw body, its name in the query, one file a request. Written as it
   arrives, never held whole in memory; a cut-off upload leaves nothing. `DELETE /api/chats/{id}/attachments/{file id}`
   removes one that was not sent. Same guards as sending a message: dashboard header, owner, terminal unlock.
-- Files lie in `<repo>/.eyeball/attachments/<random id>/<cleaned name>`, readable by the owner only, never executable, never
+- Files lie in `<repo>/.eyeball/attachments/<random id>/<cleaned name>`, in folders only the owner can enter, never executable, never
   over another file, no links followed. The folder brings its own `.gitignore` with `*`.
 - `POST /{id}/messages` takes the ids beside the text. The server, not the page, builds what Claude gets: the owner's text,
   then a marked block naming each file's path. Live and from history that block is shown as the list of names, not as text.

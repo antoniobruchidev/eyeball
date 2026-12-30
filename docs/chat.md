@@ -149,19 +149,25 @@ fails, it says why: try it again or remove it.
 - A command such as `/compact` takes no files. Send them in a message first.
 - After **Resume** the page uploads files that were not sent once more. One that came
   from another device or an earlier page has to be attached again.
+- If a message could not be handed to Claude, it is above the field again with its files:
+  take it back, or it goes with your next one. If Claude ended just then, the chat may not
+  know whether the message arrived, and says that.
 - If you paste a table or a text from an office program, only its text goes in, and not the
   picture that such a program adds.
 
 The files are saved on the computer that Eyeball runs on, in the repo's
 `.eyeball/attachments` folder, which git ignores. Claude is told where they are and
-reads them there, so it can also work with them. A name can change a little: signs
+reads them there, so it can also work with them. It is asked to leave them there and to do its
+work in the repo's folder. That is a request, and what Claude writes among them all the same is
+deleted with them. A name can change a little: signs
 that could be mistaken for something else become `_`.
 
 Claude Code reads files in the folder a session was started in without asking, unless your
 settings say otherwise. If the session belongs to a subfolder or another worktree, the files
 lie outside of that, and Claude may ask before it reads them.
 
-A file you sent goes after 30 days, one you never sent after a day. Copy what you want to
+A file you sent goes after about 30 days, one you never sent after about a day: Eyeball looks
+once a day, and when it starts. Copy what you want to
 keep to another place. All files together can take 1 GB. When the folder is full, delete
 what you no longer need in it.
 
@@ -230,7 +236,10 @@ When it finishes, Claude may start to write again by itself.
 
 ### Yes, always and no
 
-When Claude needs your permission, a card shows the whole command or change.
+When Claude needs your permission, a card shows the whole command or change. If a command runs
+in another folder than the chat, because Claude went there before, the card names that folder.
+If it names none, it is the chat's own, or Eyeball could not tell, as for a command of one of
+Claude's helpers.
 
 - **Allow once** allows this one thing.
 - **Always allow...** appears when Claude Code offers a rule. It shows the exact
@@ -304,7 +313,7 @@ before, back to the last summary Claude went on from: what is older can't be sho
 
 Eyeball keeps no copy of what is said in your chats: Claude Code's own files on your computer are
 the only record. Of each session it notes only the mode and the model, in
-`~/.config/eyeball/chat_settings`. [Files you attach](#giving-claude-files) are kept for up to
+`~/.config/eyeball/chat_settings`. [Files you attach](#giving-claude-files) are kept for about
 30 days. Your messages, the files and their names, Claude's replies, the titles of
 sessions and the data of your account are never written to Eyeball's logs. Once a
 session is in a terminal, the [log of that terminal](terminal.md#session-logs) holds what was on

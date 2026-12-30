@@ -174,12 +174,13 @@ type into a terminal of the dashboard.
 - Your messages, Claude's replies, session titles, the files you attach with their names, and
   account data are not written to any log of Eyeball.
 - [Files you attach](chat.md#giving-claude-files) are saved in the repo's
-  `.eyeball/attachments`, readable by you only and never executable. Each has a folder of its
+  `.eyeball/attachments`, which only you can enter, and are never executable. Each has a folder of its
   own, so none replaces another, and no link is followed there. Only the chat a file was given
   to can send it.
 - Claude is told of the files in a block with a seal, made with a key in
   `~/.config/eyeball/attachments_key`. A resumed chat takes only a block with a right seal for
-  files, and shows any other as the text it is.
+  files, and shows any other as the text it is. This does not protect against a program that runs
+  as you: it can read that key and make such a block.
 - What is in a file is not checked. Claude reads it, and it can hold words that are meant to
   lead Claude astray, as a web page can. Attach a file you don't trust only in a mode that asks.
 - Pictures and links in a reply load nothing by themselves, since that could send
