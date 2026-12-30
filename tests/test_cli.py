@@ -3,13 +3,16 @@ import errno
 import fcntl
 import gc
 import http.client
+import http.server
 import json
 import os
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 import urllib.request
 import warnings
 from contextlib import contextmanager
@@ -54,6 +57,117 @@ def _wait_until_listening(port, timeout=10.0):
     return False
 
 
+def _wait_until_serving(proc, folder, port, preview_port, timeout=20.0):
+    """Until the server `proc` of `folder` answers on both ports itself.
+
+    Another program may have taken a port meanwhile, so that something
+    listens there says nothing.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        assert proc.poll() is None, "the server ended before it answered"
+        if _is_dashboard_of(folder, port) and _is_preview_of(port, preview_port):
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"the server of {folder} never answered on {port} and {preview_port}")
+
+
+def _is_dashboard_of(folder, port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=2) as answer:
+            found = json.loads(answer.read())
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    ours = config.known_server_id(folder / ".eyeball")
+    return ours is not None and isinstance(found, dict) and found.get("server_id") == ours
+
+
+def _is_preview_of(port, preview_port):
+    """Its answers name the dashboard that may show them."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{preview_port}/p/0", timeout=2) as answer:
+            headers = answer.headers
+    except urllib.error.HTTPError as error:
+        headers = error.headers
+    except (OSError, http.client.HTTPException):
+        return False
+    return f"http://127.0.0.1:{port}" in headers.get("Content-Security-Policy", "").replace(";", " ").split()
+
+
+@contextmanager
+def _another_server(status, body, **headers):
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name.replace("_", "-"), value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class _Running:
+    def poll(self):
+        return None
+
+
+@pytest.mark.parametrize("status, body", [
+    (404, b"{}"), (200, b"[]"), (200, b"hello"), (200, b'{"server_id": "another"}'), (200, b'{"server_id": null}')])
+@pytest.mark.parametrize("known", [True, False])
+def test_another_server_on_the_port_is_not_taken_for_ours(tmp_path, status, body, known):
+    (tmp_path / ".eyeball").mkdir()
+    if known:
+        config.server_id(tmp_path / ".eyeball")
+    with _another_server(status, body) as port, pytest.raises(AssertionError, match="never answered"):
+        _wait_until_serving(_Running(), tmp_path, port, port, timeout=0.2)
+
+
+def test_the_previews_of_another_dashboard_are_not_taken_for_ours(tmp_path):
+    (tmp_path / ".eyeball").mkdir()
+    ours = json.dumps({"server_id": config.server_id(tmp_path / ".eyeball")}).encode()
+    with _another_server(200, ours) as port:
+        policy = "frame-ancestors http://127.0.0.1:"
+        with _another_server(404, b"", Content_Security_Policy=policy + "1") as other:
+            with pytest.raises(AssertionError, match="never answered"):
+                _wait_until_serving(_Running(), tmp_path, port, other, timeout=0.2)
+        with _another_server(404, b"", Content_Security_Policy=policy + str(port)) as previews:
+            _wait_until_serving(_Running(), tmp_path, port, previews, timeout=5)
+
+
+def test_a_server_that_ended_is_not_waited_for(tmp_path):
+    proc = subprocess.Popen([sys.executable, "-c", ""])
+    proc.wait()
+    with pytest.raises(AssertionError, match="ended"):
+        _wait_until_serving(proc, tmp_path, 1, 1)
+
+
+def test_the_free_ports_are_held_until_all_are_found(monkeypatch):
+    open_ones = []
+
+    class Watched(socket.socket):
+        def bind(self, address):
+            super().bind(address)
+            open_ones.append(self)
+
+    monkeypatch.setattr(socket, "socket", Watched)
+    bound = []
+    real = Watched.getsockname
+    monkeypatch.setattr(Watched, "getsockname", lambda self: (
+        bound.append(sum(one.fileno() != -1 for one in open_ones)), real(self))[1])
+    assert len(set(_free_ports(3))) == 3
+    assert bound[-1] == 3
+
+
 def _run_serve_as_subprocess_and_signal(tmp_path, sig):
     """Launch `eyeball serve` for real, wait until both servers are
     actually accepting connections, then send a real OS signal — the only
@@ -65,15 +179,7 @@ def _run_serve_as_subprocess_and_signal(tmp_path, sig):
     d.mkdir()
     store.init_db(config.db_path(d))
 
-    free1 = socket.socket()
-    free1.bind(("127.0.0.1", 0))
-    dashboard_port = free1.getsockname()[1]
-    free1.close()
-    free2 = socket.socket()
-    free2.bind(("127.0.0.1", 0))
-    preview_port = free2.getsockname()[1]
-    free2.close()
-
+    dashboard_port, preview_port = _free_ports()
     proc = subprocess.Popen(
         _serve_argv(
             "--port", str(dashboard_port),
@@ -85,8 +191,7 @@ def _run_serve_as_subprocess_and_signal(tmp_path, sig):
         text=True,
     )
     try:
-        assert _wait_until_listening(dashboard_port), "dashboard never started"
-        assert _wait_until_listening(preview_port), "previews never started"
+        _wait_until_serving(proc, tmp_path, dashboard_port, preview_port)
         proc.send_signal(sig)
         try:
             out, err = proc.communicate(timeout=10)
@@ -236,6 +341,7 @@ def test_serve_shuts_down_cleanly_on_sigint(tmp_path):
     for port in (dashboard_port, preview_port):
         s = socket.socket()
         try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # past answered requests; not past a listener
             s.bind(("127.0.0.1", port))
         finally:
             s.close()
@@ -257,6 +363,7 @@ def test_serve_shuts_down_cleanly_on_sigterm(tmp_path):
     for port in (dashboard_port, preview_port):
         s = socket.socket()
         try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # past answered requests; not past a listener
             s.bind(("127.0.0.1", port))
         finally:
             s.close()
@@ -362,14 +469,15 @@ def test_a_failing_adopt_at_exit_does_not_crash_or_change_the_return_code(
     assert str(port) in err
 
 
-def _two_free_ports():
-    ports = []
-    for _ in range(2):
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        ports.append(s.getsockname()[1])
-        s.close()
-    return ports
+def _free_ports(count=2):
+    """All are held until the last is found: a port that is let go can be the next one found."""
+    held = [socket.socket() for _ in range(count)]
+    try:
+        for s in held:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in held]
+    finally:
+        _release(held)
 
 
 def _free_run(*offsets):
@@ -448,7 +556,7 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
         "services": [{"name": "web", "start": [{"cmd": "sleep 60"}]}]
     }))
 
-    dashboard_port, preview_port = _two_free_ports()
+    dashboard_port, preview_port = _free_ports()
     proc = subprocess.Popen(
         _serve_argv(
             "--port", str(dashboard_port),
@@ -465,8 +573,7 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
         # precondition: signalling the instant the dashboard alone is
         # reachable races previews' own startup, which is real work this
         # test does not need to race against to make its point.
-        assert _wait_until_listening(dashboard_port), "dashboard never started"
-        assert _wait_until_listening(preview_port), "previews never started"
+        _wait_until_serving(proc, tmp_path, dashboard_port, preview_port)
 
         row = _dashboard_request(
             "POST", f"http://127.0.0.1:{dashboard_port}/api/services/web/start"
@@ -492,7 +599,7 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
         )
 
         # Restart, the way a human relaunching `eyeball serve` would.
-        dashboard_port2, preview_port2 = _two_free_ports()
+        dashboard_port2, preview_port2 = _free_ports()
         proc2 = subprocess.Popen(
             _serve_argv(
                 "--port", str(dashboard_port2),
@@ -504,8 +611,7 @@ def test_a_service_survives_a_real_sigterm_and_stays_stoppable_after_a_restart(
             text=True,
         )
         try:
-            assert _wait_until_listening(dashboard_port2), \
-                "restarted dashboard never started"
+            _wait_until_serving(proc2, tmp_path, dashboard_port2, preview_port2)
 
             body = _dashboard_request(
                 "GET", f"http://127.0.0.1:{dashboard_port2}/api/services"
@@ -572,7 +678,7 @@ def test_serve_exits_on_a_signal_while_a_dashboard_is_watching(tmp_path, sig):
     d.mkdir()
     store.init_db(config.db_path(d))
 
-    dashboard_port, preview_port = _two_free_ports()
+    dashboard_port, preview_port = _free_ports()
     proc = subprocess.Popen(
         _serve_argv(
             "--port", str(dashboard_port),
@@ -585,8 +691,7 @@ def test_serve_exits_on_a_signal_while_a_dashboard_is_watching(tmp_path, sig):
     )
     stream = None
     try:
-        assert _wait_until_listening(dashboard_port), "dashboard never started"
-        assert _wait_until_listening(preview_port), "previews never started"
+        _wait_until_serving(proc, tmp_path, dashboard_port, preview_port)
 
         # Exactly what an open dashboard tab does.
         stream = urllib.request.urlopen(
@@ -622,7 +727,7 @@ def _occupy(port):
 
 
 def test_the_configured_pair_is_used_when_it_is_free():
-    dashboard, preview = _two_free_ports()
+    dashboard, preview = _free_ports()
 
     assert cli._choose_ports("127.0.0.1", dashboard, preview, explicit=False) == (
         dashboard, preview
@@ -632,7 +737,7 @@ def test_the_configured_pair_is_used_when_it_is_free():
 def test_an_occupied_pair_falls_back_to_the_first_rung(monkeypatch):
     # Reserved first, so the pair below cannot land inside the run.
     base, reserved = _free_run(0, 1)
-    dashboard, preview = _two_free_ports()
+    dashboard, preview = _free_ports()
     monkeypatch.setattr(cli, "FALLBACK_BASE", base)
     held = _occupy(dashboard)
     _release(reserved)
@@ -653,7 +758,7 @@ def test_a_rung_is_taken_as_a_pair(monkeypatch):
     """
     # Reserved first, so the pair below cannot land inside the run.
     base, reserved = _free_run(0, 1, 10, 11)
-    dashboard, preview = _two_free_ports()
+    dashboard, preview = _free_ports()
     monkeypatch.setattr(cli, "FALLBACK_BASE", base)
     monkeypatch.setattr(cli, "FALLBACK_STEP", 10)
     _release(reserved)
@@ -669,8 +774,7 @@ def test_a_rung_is_taken_as_a_pair(monkeypatch):
 
 def test_an_explicit_port_never_wanders(monkeypatch):
     """You asked for that port. Landing somewhere else would be worse than failing."""
-    dashboard, preview = _two_free_ports()
-    base, _ = _two_free_ports()
+    dashboard, preview, base = _free_ports(3)
     monkeypatch.setattr(cli, "FALLBACK_BASE", base)
     held = _occupy(dashboard)
     try:
@@ -759,8 +863,7 @@ def test_serve_args_are_always_window_less():
 
 def test_every_rung_busy_returns_the_configured_pair(monkeypatch):
     """So uvicorn produces the existing friendly error naming both ports."""
-    dashboard, preview = _two_free_ports()
-    base, _ = _two_free_ports()
+    dashboard, preview, base = _free_ports(3)
     monkeypatch.setattr(cli, "FALLBACK_BASE", base)
     monkeypatch.setattr(cli, "FALLBACK_RUNGS", 2)
     monkeypatch.setattr(cli, "FALLBACK_STEP", 10)
@@ -1693,7 +1796,7 @@ def _tailscale_serve(tmp_path, address, *extra, patch=None):
     d = tmp_path / ".eyeball"
     d.mkdir()
     store.init_db(config.db_path(d))
-    ports = _two_free_ports()
+    ports = _free_ports()
     program = (
         "import sys; from eyeball import cli; "
         + (patch or f"cli.tailscale_address = lambda: {address!r}")
@@ -1745,8 +1848,7 @@ def test_serve_on_tailscale_answers_there_and_here_and_stops_on_one_ctrl_c(tmp_p
     proc, (port, preview_port) = _tailscale_serve(tmp_path, "127.0.0.2")
     stream = None
     try:
-        for one in (port, preview_port):
-            assert _wait_until_listening(one)
+        _wait_until_serving(proc, tmp_path, port, preview_port)
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=5) as r:
             assert json.loads(r.read())["role"] == "owner"
         for one in (port, preview_port):  # both ask who it is
@@ -1810,9 +1912,9 @@ def test_a_stop_before_the_servers_listen_for_it_is_not_lost(tmp_path, sig):
 @pytest.mark.parametrize("sig", STOPS)
 def test_a_second_stop_while_tailscale_closes_ends_cleanly_too(tmp_path, sig):
     """Loopback is gone by then, and with it the handlers of its servers."""
-    proc, (port, _) = _tailscale_serve(tmp_path, "127.0.0.2")
+    proc, (port, preview_port) = _tailscale_serve(tmp_path, "127.0.0.2")
     try:
-        assert _wait_until_listening(port)
+        _wait_until_serving(proc, tmp_path, port, preview_port)
         gate = MachineGate(Machine(), config.db_path(tmp_path / ".eyeball"))
         with _unfinished_request(port, gate, "POST", "/api/push/tokens"):
             proc.send_signal(sig)
@@ -1856,8 +1958,8 @@ def _unfinished_request(port, gate, method, path):
 def test_serve_on_tailscale_works_here_while_tailscale_is_off(tmp_path):
     proc, (port, preview_port) = _tailscale_serve(tmp_path, None)
     try:
+        _wait_until_serving(proc, tmp_path, port, preview_port)
         for one in (port, preview_port):
-            assert _wait_until_listening(one)
             with pytest.raises(ConnectionRefusedError):
                 socket.create_connection(("127.0.0.2", one), timeout=2)
         proc.send_signal(signal.SIGTERM)
@@ -1876,8 +1978,8 @@ def test_serve_on_tailscale_never_opens_a_carriers_address(tmp_path):
         "import socket; socket.if_nameindex = lambda: [(1, 'ppp0')]; "
         "cli._tailnet_address = lambda: '127.0.0.2'"))
     try:
+        _wait_until_serving(proc, tmp_path, port, preview_port)
         for one in (port, preview_port):
-            assert _wait_until_listening(one)
             with pytest.raises(ConnectionRefusedError):
                 socket.create_connection(("127.0.0.2", one), timeout=2)
         request = urllib.request.Request(
@@ -1903,7 +2005,7 @@ def start_messages(tmp_path, monkeypatch, capsys):
     def start(address, *extra, terminal=True):
         monkeypatch.setattr(cli, "tailscale_address", address)
         monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
-        port, preview_port = _two_free_ports()
+        port, preview_port = _free_ports()
         _serve_until_bind_fails(
             port, "--preview-port", str(preview_port), "--host", "tailscale", *extra)
         return capsys.readouterr().out
