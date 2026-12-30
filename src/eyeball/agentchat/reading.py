@@ -16,6 +16,7 @@ from collections.abc import Callable
 from ..errors import EyeballError, NotFound
 
 LIMIT_SECONDS = 60
+_CHILD_SECONDS = LIMIT_SECONDS + 5  # the child's own limit, for when the server was killed and cannot end it
 _LOOK_SECONDS = 0.25  # how often to look whether the server is ending
 # -P: the folder it is started from must not be a source of modules.
 _COMMAND = (sys.executable, "-P", "-m", "eyeball.agentchat.reading")
@@ -97,6 +98,8 @@ async def _run(asked: dict) -> tuple[int, bytes]:
 
 
 def _main() -> None:
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)  # ends it at once, whatever it is doing
+    signal.alarm(_CHILD_SECONDS)
     from .sessions import earlier_history  # only the child needs it
 
     asked = json.load(sys.stdin)

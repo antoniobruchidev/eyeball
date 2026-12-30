@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 
@@ -170,3 +172,14 @@ def test_the_loop_goes_on_meanwhile(stand_in):
             longest, before = max(longest, time.monotonic() - before), time.monotonic()
         assert longest < 0.2
     run(test())
+
+
+def test_a_child_whose_server_was_killed_ends_by_itself():
+    """Nobody is there to end it then, and it may hold a gigabyte."""
+    began = time.monotonic()
+    slow = "import time\nfrom eyeball.agentchat import reading, sessions\nreading._CHILD_SECONDS = 1\n" \
+           "sessions.earlier_history = lambda *asked: time.sleep(15)\nreading._main()\n"
+    ended = subprocess.run([sys.executable, "-c", slow], capture_output=True, timeout=30,
+                           input=b'{"session_ids": [], "cwd": "/", "before": null}')
+    assert ended.returncode == -signal.SIGALRM and time.monotonic() - began < 10
+    assert reading._CHILD_SECONDS > reading.LIMIT_SECONDS  # so that a server that lives says it took too long
