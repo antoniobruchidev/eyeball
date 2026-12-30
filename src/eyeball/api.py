@@ -66,6 +66,7 @@ from .access import (
     _unlock_required,
 )
 from .agentchat import routes as chat_routes
+from .agentchat.agents import claude_kind
 from .agentchat.attachments import DAY, Folder, seal_key
 from .agentchat.chats import Chats
 from .agentchat.settings import SessionSettings, settings_file
@@ -924,11 +925,22 @@ def create_app(
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
     app.state.chat_files = Folder(eyeball_dir) if terminal else None
     files_key = seal_key(termlock.config_dir()) if terminal else b""
-    # Claude's chats run commands as the terminal does, so they exist only where it does.
+
+    def stopping() -> bool:
+        stops = getattr(app.state, "should_stop", None)
+        return stops is not None and stops()
+
+    # Chats run commands as the terminal does, so they exist only where it does.
+    app.state.chat_kinds = {
+        "claude": claude_kind(
+            base_url=f"http://127.0.0.1:{live_ports[0]}" if live_ports else "",
+            results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id),
+            terminals=app.state.terminals, trust=Trust(termlock.config_dir() / "trusted_repos.json"),
+            stopping=stopping, files_key=files_key),
+    } if terminal else {}
     app.state.chats = (
-        Chats(chat_routes.agent_maker(
-            f"http://127.0.0.1:{live_ports[0]}" if live_ports else "",
-            results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id)),
+        Chats(
+            app.state.chat_kinds,
             settings=SessionSettings(settings_file(termlock.config_dir(), eyeball_dir.resolve().parent)),
             files_key=files_key)
         if terminal
@@ -1147,9 +1159,7 @@ def create_app(
         # request. `ConfigBody` has no such field, so PUT still refuses it.
         values["terminal"] = app.state.terminals is not None
         values["chat_agents"] = (
-            ["claude"]
-            if app.state.chats is not None and not is_restricted(request) and chat_routes.claude_cli()
-            else []
+            [] if is_restricted(request) else [kind.id for kind in app.state.chat_kinds.values() if kind.cli()]
         )
         values["voice"] = False
         if (
@@ -2797,12 +2807,12 @@ def create_app(
                 return {"text": text, "injected": True}
 
         chat_routes.add_routes(
-            app, chats=app.state.chats, trust=Trust(termlock.config_dir() / "trusted_repos.json"),
+            app, chats=app.state.chats, kinds=app.state.chat_kinds,
             # Tickets of their own: a flood of one kind must not use up the other's.
             terminals=terminals, tickets=terminal_mod.TicketBook(), lock=lock, eyeball_dir=eyeball_dir,
             voice_client=app.state.voice_client, from_dashboard=_from_the_dashboard,
             unlock_required=_unlock_required, open_handoff=_open_handoff, read_handoff=_read_handoff,
-            files=app.state.chat_files, files_key=files_key,
+            files=app.state.chat_files, stopping=stopping,
         )
 
     # -- the room: one chat between the owner and the allowed devices --------

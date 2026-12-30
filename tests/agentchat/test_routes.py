@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 
 import pytest
@@ -17,12 +18,12 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from eyeball import api, config, manager_app, store, terminal, termlock
+from eyeball.agentchat import agents as claude_kind
 from eyeball.agentchat import attachments, reading, routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
 from eyeball.agentchat.claude_items import CLEARED
 from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, SessionEvent, TaskEvent
-from eyeball.agentchat.reading import HistoryReader
 from eyeball.agentchat.trust import Trust
 from eyeball.devices import DeviceGate
 from eyeball.repobook import Repo
@@ -111,6 +112,12 @@ def voice():
     return FakeTranscribeClient(text="run the tests")
 
 
+def stand_in(app, agents):
+    """Claude, but for its program."""
+    kinds = app.state.chat_kinds
+    kinds["claude"] = replace(kinds["claude"], make=agents)
+
+
 @pytest.fixture
 def app(repo, lock, agents, voice):
     built = api.create_app(
@@ -118,7 +125,7 @@ def app(repo, lock, agents, voice):
         remote_token="owner-tok", tester_token="tester-tok", probe_token="probe-tok",
         devices=DeviceGate(config.db_path(repo / ".eyeball")))
     built.state.terminals.argv = ["/bin/sh"]
-    built.state.chats._make_agent = agents
+    stand_in(built, agents)
     return built
 
 
@@ -465,14 +472,14 @@ def test_a_session_that_a_chat_has_told_meanwhile_gives_that_chat(here, repo, ho
     """The chat learns its session while the request still reads the list."""
     chat = new_chat(here)
     write_session(home, repo)
-    read = routes.list_claude
+    read = claude_kind.list_claude
 
     def late(root):
         rows = read(root)
         on_loop(here, agents.made[0].tell, SessionEvent(SESSION))
         return rows
 
-    monkeypatch.setattr(routes, "list_claude", late)
+    monkeypatch.setattr(claude_kind, "list_claude", late)
     answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
     assert (answer.status_code, answer.json()["id"], len(agents.made)) == (200, chat, 1)
 
@@ -526,7 +533,7 @@ def test_the_mode_and_model_of_a_session_outlive_the_server(repo, home, lock, tr
     made = FakeAgents()
     for _ in range(2):
         built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
-        built.state.chats._make_agent = made
+        stand_in(built, made)
         with open_client(built, client=("127.0.0.1", 50000)) as client:
             chat = new_chat(client, session_id=SESSION)
             on_loop(client, made.made[-1].tell, ModeEvent("acceptEdits"))
@@ -682,19 +689,20 @@ def test_earlier_items_go_on_into_the_session_before_clear(here, repo, home, age
 
 
 @pytest.fixture
-def reads(monkeypatch):
+def reads(app):
     """The sessions that are read, and what happens while one is."""
     class Reads(list):
         meanwhile = staticmethod(lambda: None)
 
-    done, read = Reads(), HistoryReader.read
+    kinds = app.state.chat_kinds
+    done, read = Reads(), kinds["claude"].history
 
-    async def noted(self, session_ids, *args):
+    async def noted(session_ids, *args):
         done.append(session_ids)
         await asyncio.to_thread(done.meanwhile)
-        return await read(self, session_ids, *args)
+        return await read(session_ids, *args)
 
-    monkeypatch.setattr(HistoryReader, "read", noted)
+    kinds["claude"] = replace(kinds["claude"], history=noted)
     return done
 
 
@@ -791,7 +799,8 @@ def test_what_was_said_before_compacting_is_said_to_be_out_of_reach(here, repo, 
     answer = here.get(f"/api/chats/{chat}/earlier?before=m9:0")
     assert answer.status_code == 200 and answer.json()["earlier"] is False
     [note] = answer.json()["items"]
-    assert (note["t"], note["text"]) == ("note", routes.OUT_OF_REACH)
+    assert (note["t"], note["text"]) == (
+        "note", "What came before this was summed up by Claude and cannot be shown here.")
 
 
 def test_closing_a_chat_ends_its_program(here, agents, trusted):
@@ -818,7 +827,7 @@ def test_voice_gives_words_and_sends_nothing(here, agents, voice, trusted):
 
 def test_voice_without_the_service_says_so(repo, agents, lock, trusted):
     built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
-    built.state.chats._make_agent = agents
+    stand_in(built, agents)
     with open_client(built) as client:
         answer = client.post(f"/api/chats/{new_chat(client)}/voice", content=b"clip")
         assert (answer.status_code, answer.json()["reason"]) == (503, "voice_unavailable")
@@ -1055,7 +1064,7 @@ def test_a_move_holds_the_session_the_chat_has_after_the_wait(here, repo, home, 
     chat = new_chat(here)
     held, entered = {SESSION: threading.Event(), OTHER: threading.Event()}, []
     check = routes.check_id
-    read = routes.list_claude
+    read = claude_kind.list_claude
 
     def hold(root):
         mine = held[entered[-1]]
@@ -1064,7 +1073,7 @@ def test_a_move_holds_the_session_the_chat_has_after_the_wait(here, repo, home, 
         return read(root)
 
     monkeypatch.setattr(routes, "check_id", lambda id: entered.append(id) or check(id))
-    monkeypatch.setattr(routes, "list_claude", hold)
+    monkeypatch.setattr(claude_kind, "list_claude", hold)
     answers = {}
 
     def call(name, path, body):
@@ -1251,7 +1260,7 @@ def test_a_result_reaches_a_busy_claude_through_its_hook(repo, lock, trusted, mo
         fakes.append(FakeClient().connect_with(options))
         return fakes[-1]
 
-    monkeypatch.setattr(routes, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
+    monkeypatch.setattr(claude_kind, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
     built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
     with open_client(built, client=("127.0.0.1", 50000)) as client:
         chat = new_chat(client)
@@ -1275,7 +1284,7 @@ def test_no_answer_holds_the_account(repo, home, lock, trusted, monkeypatch):
         fakes.append(FakeClient().connect_with(options))
         return fakes[-1]
 
-    monkeypatch.setattr(routes, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
+    monkeypatch.setattr(claude_kind, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
     built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher(),
                            live_ports=(7317, 7318))
     write_session(home, repo)

@@ -23,11 +23,22 @@ from claude_agent_sdk import (
 )
 
 from .attachments import taken_apart
-from .model import Compacted, Event, ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
+from .model import (
+    Compacted,
+    Event,
+    ItemEvent,
+    PieceEvent,
+    SessionEvent,
+    TaskEvent,
+    TurnEnd,
+    TurnStart,
+    cleared,
+    summed_up,
+)
 
-CLEARED = "Claude no longer knows what is above."
+CLEARED = cleared("Claude")
 AFTER_CLEAR = "This follows a /clear. What was said before it is a session of its own in the list."
-SUMMED_UP = "Claude goes on from a summary of what was said before this."
+SUMMED_UP = summed_up("Claude")
 CUT = "[This is only the beginning.]"
 _RESULT_BYTES = 64 * 1024
 # These are shown as question cards, not as actions.

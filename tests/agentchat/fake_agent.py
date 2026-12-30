@@ -1,12 +1,18 @@
 """A stand-in for an agent: it notes what is called and tells what the test wants told.
 
-Hand `FakeAgents()` to Chats as its `make_agent`; the agents it made are in its `made`.
+Hand `fake_kinds(agents)` to Chats, with `agents = FakeAgents()`; the agents it made are in its `made`.
 """
 
 import asyncio
+from pathlib import Path
 
+from eyeball.agentchat.agents import AgentKind
 from eyeball.agentchat.model import AgentInfo, Ended
+from eyeball.agentchat.trust import Trust
 from eyeball.errors import EyeballError
+
+MODES = [{"value": value, "name": name, "about": None} for value, name in
+         [("default", "Asks first"), ("acceptEdits", "Accepts edits"), ("plan", "Plans"), ("auto", "Automatic")]]
 
 
 class FakeAgent:
@@ -14,6 +20,8 @@ class FakeAgent:
         self.chat = chat
         self.ask = ask
         self.calls: list[tuple] = []
+        self.pictures: list[list[str]] = []  # those of each message
+        self.modes = MODES
         self.finished: list[str] = []  # method names of the calls that went through
         self.errors: dict[str, Exception] = {}  # method name -> what it raises
         self.gates: dict[str, asyncio.Event] = {}  # method name -> what it waits for
@@ -70,7 +78,7 @@ class FakeAgent:
         self.running = True
         mode, model = self.starts_in or (mode, model)
         return AgentInfo(mode or "default", model, [{"value": "opus", "name": "Opus"}],
-                         [{"name": "compact", "description": ""}], self.start_notes)
+                         [{"name": "compact", "description": ""}], self.modes, self.start_notes)
 
     async def events(self):
         while True:
@@ -79,7 +87,8 @@ class FakeAgent:
             if isinstance(event, Ended):
                 return
 
-    async def send(self, text):
+    async def send(self, text, pictures=()):
+        self.pictures.append(list(pictures))
         await self._called("send", text)
 
     async def stop(self):
@@ -113,6 +122,26 @@ class FakeAgents:
         self._prepare(agent)
         self.made.append(agent)
         return agent
+
+
+def fake_kind(agents: FakeAgents, id="claude", name="Claude", **changes) -> AgentKind:
+    """A kind with no sessions, whose program is always there and does not start anything of a repo's."""
+    async def sessions(repo_root):
+        return []
+
+    async def history(session_ids, cwd, before):
+        return [], False
+
+    return AgentKind(**{
+        "id": id, "name": name, "cli": lambda: f"/bin/{id}", "missing": f"{name} was not found on this computer.",
+        "make": agents, "sessions": sessions, "history": history, "whereabouts": lambda: lambda session_id: None,
+        "trust": Trust(Path("/nonexistent/trusted")), "what_starts": lambda repo_root: {"digest": id},
+        "trust_question": f"Do you trust this repo with {name}?", "terminal": lambda cli, session_id: [cli, session_id],
+        **changes})
+
+
+def fake_kinds(agents: FakeAgents) -> dict[str, AgentKind]:
+    return {"claude": fake_kind(agents)}
 
 
 async def settle() -> None:

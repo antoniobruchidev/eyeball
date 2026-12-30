@@ -273,6 +273,15 @@ def test_missing_names_and_descriptions_do_not_stop_the_start():
     assert info.commands == [{"name": "compact", "description": ""}]
 
 
+def test_it_reads_attached_pictures_from_their_paths_by_itself():
+    async def run():
+        client = FakeClient()
+        async with running(client) as agent:
+            await agent.send("Look", ["/repo/a.png"])
+        return client.calls
+    assert ("query", "Look") in asyncio.run(run())
+
+
 def test_a_start_that_fails_late_leaves_nothing_running():
     async def run():
         client = FakeClient(server_info(models=["not a dict"]))
@@ -311,6 +320,11 @@ def test_the_account_is_not_in_what_start_returns(caplog):
         info = asyncio.run(run())
     assert info.models == [{"value": "opus", "name": "Opus"}]
     assert info.commands == [{"name": "compact", "description": "Free up context"}]
+    assert info.modes == [
+        {"value": "default", "name": "Asks first", "about": None},
+        {"value": "acceptEdits", "name": "Accepts edits", "about": None},
+        {"value": "plan", "name": "Plans", "about": None},
+        {"value": "auto", "name": "Automatic", "about": "Claude decides by itself what needs asking."}]
     for text in (repr(info), caplog.text):
         assert "example.com" not in text and "Example Org" not in text
 

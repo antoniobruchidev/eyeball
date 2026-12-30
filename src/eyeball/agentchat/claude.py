@@ -36,6 +36,7 @@ Ask = Callable[[dict], Awaitable[dict]]  # Question -> Answer
 
 # `bypassPermissions` and `dontAsk` are left out on purpose: they ask nothing.
 MODES = {"default": "Asks first", "acceptEdits": "Accepts edits", "plan": "Plans", "auto": "Automatic"}
+_ABOUT = {"auto": "Claude decides by itself what needs asking."}
 
 _KINDS = {"AskUserQuestion": "choice", "ExitPlanMode": "plan"}
 # In place of the tools' names, which say little to a person.
@@ -249,6 +250,7 @@ class ClaudeAgent:
                         for model in info.get("models") or [] if model.get("value")],
                 commands=[{"name": command["name"], "description": command.get("description") or ""}
                           for command in info.get("commands") or [] if command.get("name")],
+                modes=[{"value": value, "name": name, "about": _ABOUT.get(value)} for value, name in MODES.items()],
             )
         except BaseException:
             await self._disconnect()
@@ -274,7 +276,8 @@ class ClaudeAgent:
             if isinstance(event, Ended):
                 return
 
-    async def send(self, text: str) -> None:
+    async def send(self, text: str, pictures: list[str] = ()) -> None:
+        """Claude opens the pictures itself, from the paths in the text."""
         await self._client.query(text)
 
     async def stop(self) -> None:

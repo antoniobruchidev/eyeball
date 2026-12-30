@@ -11,16 +11,15 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .. import gitctx
 from ..errors import Conflict, EyeballError, NotFound, ValidationError
 from .attachments import MOST_FILES, Attachment, for_claude
-from .claude import Ask
-from .claude_items import CLEARED, FROM_EYEBALL, SUMMED_UP, note
+from .claude_items import FROM_EYEBALL, note
 from .model import (
     NOBODY_ANSWERED_AT_END,
     Agent,
@@ -37,8 +36,13 @@ from .model import (
     TaskEvent,
     TurnEnd,
     TurnStart,
+    cleared,
+    summed_up,
 )
 from .settings import UNREADABLE
+
+if TYPE_CHECKING:  # it needs this module
+    from .agents import AgentKind
 
 MAX_CHATS = 10
 IDLE_SECONDS = 8 * 3600
@@ -48,11 +52,12 @@ KEEP_ITEMS = 200
 _TITLE_LENGTH = 60
 _FRAMES_BEHIND = 256
 _CLEAR = ("/clear", "/reset", "/new")  # one command by its three names
+_PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 _COMMAND = re.compile(r"\s*/[\w:-]+(\s|$)")  # a path has another slash
 NOT_SAVED = ("The mode and model of this chat could not be saved. After a restart of Eyeball, look at them before you go "
              "on.")
 _CLOSED_MEANWHILE = "The chat was closed while it started."
-# A no that is not the owner's. It says so, or Claude takes it for one, quotes it and stops asking.
+# A no that is not the owner's. It says so, or the agent takes it for one, quotes it and stops asking.
 _ENDED = {"answer": "deny", "reason": NOBODY_ANSWERED_AT_END, "answers": None}
 _STOPPED = {"answer": "deny", "reason": "Nobody answered: the owner pressed Stop. Ask again if it is still needed.",
             "answers": None}
@@ -89,12 +94,12 @@ class Settings(Protocol):
 class Chat:
     """One agent's program and what is said with it. Made by `Chats`."""
 
-    def __init__(self, agent_name: str, cwd: Path, session_id: str | None, title: str, items: list[dict],
+    def __init__(self, kind: "AgentKind", cwd: Path, session_id: str | None, title: str, items: list[dict],
                  earlier: bool, clock: Callable[[], float], holder: Callable[[str], "Chat | None"],
                  settings: Settings | None = None, unheard: Callable[[str], list[dict]] = lambda chat_id: [],
                  files_key: bytes = b"") -> None:
         self.id = f"c_{secrets.token_hex(4)}"
-        self.agent_name = agent_name
+        self.kind = kind
         self.session_id = session_id
         self.compacted = False
         self.cwd = cwd
@@ -147,12 +152,14 @@ class Chat:
     def state(self) -> dict:
         return {
             "id": self.id,
-            "agent": self.agent_name,
+            "agent": self.kind.id,
+            "agent_name": self.kind.name,
             "session_id": self.session_id,
             "title": self._title,
             "branch": self._branch,
             "status": self._status(),
             "mode": self._mode,
+            "modes": self._info.modes if self._info else [],
             "model": self._model,
             "models": self._info.models if self._info else [],
             "commands": self._info.commands if self._info else [],
@@ -373,14 +380,15 @@ class Chat:
         """Whether the program has got it."""
         arrived, self._not_begun = False, None
         try:
-            await self._agent.send(for_claude(message.text, message.files, self._files_key))
+            await self._agent.send(for_claude(message.text, message.files, self._files_key),
+                                   [file.path for file in message.files if file.name.lower().endswith(_PICTURES)])
             arrived = True
         except Exception as error:
             log.warning("A message did not reach the program: %s", type(error).__name__)
             self._not_sent(message)
         except asyncio.CancelledError:
             if message.files and self._reason:  # the program ended by itself
-                self._note("It is not known whether your last message and its files reached Claude.")
+                self._note(f"It is not known whether your last message and its files reached {self.kind.name}.")
             raise
         finally:
             self._sending = None
@@ -604,7 +612,7 @@ class Chat:
                     self._put({**item, "question": asked})
             case Compacted():
                 self.compacted = True
-                self._note(SUMMED_UP)
+                self._note(summed_up(self.kind.name))
             case SessionEvent():
                 if self._take_session(event.session_id):
                     self._tell_state()
@@ -633,7 +641,7 @@ class Chat:
         # A program that was only just started could also give the session it goes on with another id.
         if self.session_id and (named or self._clearing):
             self._cleared.append(self.session_id)
-            self._put(note(f"cleared_{session_id}", CLEARED).item)
+            self._put(note(f"cleared_{session_id}", cleared(self.kind.name)).item)
         self.session_id = session_id
         self._keep_settings()
         return True
@@ -665,9 +673,9 @@ class Chat:
 
 
 class Chats:
-    def __init__(self, make_agent: Callable[[Chat, Ask], Agent], clock: Callable[[], float] = time.monotonic,
+    def __init__(self, kinds: Mapping[str, "AgentKind"], clock: Callable[[], float] = time.monotonic,
                  settings: Settings | None = None, files_key: bytes = b"") -> None:
-        self._make_agent = make_agent
+        self._kinds = kinds  # by id
         self._files_key = files_key  # see `attachments.for_claude`
         self._settings = settings  # what each session's last chat had
         self._clock = clock
@@ -678,16 +686,17 @@ class Chats:
 
     async def open(self, agent: str, cwd: Path, resume: str | None, title: str, items: list[dict],
                    earlier: bool) -> Chat:
-        """A new chat, or the running one of the session `resume`. Raises EyeballError if the program cannot start."""
+        """A new chat, or the running one of the session `resume`. `agent`: a kind's id. Raises EyeballError
+        if the program cannot start."""
         while resume is not None and (chat := self._holder(resume)):
             if not chat._over:
                 return await self._opened(chat)
             await self.close(chat.id)  # two programs must not write to one session
         self.check_room()
-        chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder, self._settings,
+        chat = Chat(self._kinds[agent], cwd, resume, title, items, earlier, self._clock, self._holder, self._settings,
                     lambda chat_id: self.unheard(chat_id), self._files_key)
         try:
-            chat._agent = self._make_agent(chat, chat._ask)
+            chat._agent = chat.kind.make(chat, chat._ask)
         except Exception as error:
             raise EyeballError(_why_not_started(chat, error)) from error
         self._chats[chat.id] = chat
@@ -722,7 +731,7 @@ class Chats:
             chat._end(reason)
             chat._closing = asyncio.create_task(self._close(chat))
         if not await asyncio.shield(chat._closing):  # goes on even if the one who asked is gone
-            raise EyeballError(f"{_program(chat)} could not be ended. Try again.")
+            raise EyeballError(f"{chat.kind.name} could not be ended. Try again.")
 
     async def close_all(self) -> None:
         """Ends all chats, for good: none can be opened afterwards, except after `reopen`."""
@@ -805,16 +814,12 @@ class Chats:
             chat._let_go(viewer)
 
 
-def _program(chat: Chat) -> str:
-    return chat.agent_name.capitalize()
-
-
 def _why_not_started(chat: Chat, error: BaseException) -> str:
     if isinstance(error, EyeballError):
         return str(error)
     # Not its text, which may repeat what the program printed.
     log.warning("A chat's program could not be started: %s", type(error).__name__)
-    return f"{_program(chat)} could not be started. Try again."
+    return f"{chat.kind.name} could not be started. Try again."
 
 
 def _checked(answer: dict, question: dict) -> dict:

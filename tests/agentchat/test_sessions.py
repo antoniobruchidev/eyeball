@@ -12,11 +12,15 @@ from types import SimpleNamespace
 import pytest
 
 from eyeball.agentchat.claude_items import CLEARED
-from eyeball.agentchat.sessions import check_id, claude_history, earlier_history, list_claude, where_open
+from eyeball.agentchat.sessions import check_id, claude_history, earlier_history, list_claude, whereabouts
 from eyeball.errors import NotFound, ValidationError
 
 SESSION = "11111111-2222-4333-8444-555555555555"
 OTHER = "66666666-7777-4888-9999-000000000000"
+
+
+def where_open(session_id, terminals):
+    return whereabouts(terminals)(session_id)
 
 
 @pytest.fixture(autouse=True)

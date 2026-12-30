@@ -1,7 +1,7 @@
-"""What a browser can do with the chats, `/api/chats`, and what a chat's own Claude can: open commands for the owner.
+"""What a browser can do with the chats, `/api/chats`, and what a chat's own agent can: open commands for the owner.
 
 Whoever gets past the guards here runs commands on this computer, so they are those of the terminal's routes in
-`api.create_app`, in the same order: the dashboard's header, the owner, the unlock. For Claude, which is no browser:
+`api.create_app`, in the same order: the dashboard's header, the owner, the unlock. For the agent, which is no browser:
 this computer only, and the chat's token. No request body, title or chat text goes to a log from here, nor the text of
 an error, which could hold some.
 """
@@ -10,7 +10,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import shutil
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from pathlib import Path
@@ -28,19 +27,15 @@ from ..access import TERMINAL_LOCKED_CODE, _is_unlocked, _origin_ok, _owner_only
 from ..bodies import BodyTooLarge, read_capped
 from ..errors import Conflict, EyeballError, NotFound, PermissionDenied, TerminalLocked, ValidationError
 from ..handoff import MAX_REQUEST_BYTES
+from .agents import AgentKind
 from .attachments import Folder, TooLarge
 from .chats import Chat, Chats, Viewer
-from .claude import MODES, Ask, ClaudeAgent, chat_env, leave_outer_session
 from .claude_items import note
-from .reading import HistoryReader
-from .sessions import check_id, list_claude, where_open, whereabouts
-from .trust import Trust, what_starts
+from .sessions import check_id
 
-AGENT = "claude"
 MAX_BODY_BYTES = 64 * 1024
 # What `api` has an answer for. Anything else is answered here, or its text would go to the log.
 _ANSWERED = (NotFound, ValidationError, PermissionDenied, Conflict, BodyTooLarge, HTTPException)
-OUT_OF_REACH = "What came before this was summed up by Claude and cannot be shown here."
 _JUST_WRITTEN_SECONDS = 60
 _LOOK_SECONDS = 1  # how often to look whether a file may still arrive
 _STALLED_SECONDS = 60  # with nothing of it coming
@@ -48,30 +43,6 @@ _UPLOAD_SECONDS = 3600
 _TRY_AGAIN = 1013  # to the browser: come back with a new ticket, or learn that the chat is gone
 
 log = logging.getLogger(__name__)
-
-
-def claude_cli() -> str | None:
-    """The owner's own `claude`."""
-    return shutil.which("claude")
-
-
-def agent_maker(base_url: str, results_for: Callable[[str], str | None]) -> Callable[[Chat, Ask], ClaudeAgent]:
-    """What `Chats` starts a chat's program with. `base_url`: this server's address on this computer. `results_for`:
-    how the commands ended that the chat with that id handed over, for Claude to read while it works."""
-    leave_outer_session()
-
-    def make(chat: Chat, ask: Ask) -> ClaudeAgent:
-        env = chat_env(chat.id, chat.token, f"{base_url}/api/chats/{chat.id}")
-        return ClaudeAgent(cli=_need_cli(), cwd=chat.cwd, resume=chat.session_id, env=env, ask=ask,
-                           extra_context=lambda: results_for(chat.id))
-    return make
-
-
-def _need_cli() -> str:
-    cli = claude_cli()
-    if cli is None:
-        raise Conflict("Claude Code was not found on this computer.")
-    return cli
 
 
 class _Body(BaseModel):
@@ -108,7 +79,7 @@ class TerminalBody(_Body):
 
 
 class _Answer(JSONResponse):
-    """JSON in ASCII: Claude cuts long output, at times through the middle of an emoji, and half a one is not UTF-8."""
+    """JSON in ASCII: agents cut long output, at times through the middle of an emoji, and half a one is not UTF-8."""
 
     def render(self, content) -> bytes:
         return json.dumps(content).encode("ascii")
@@ -183,24 +154,24 @@ async def _arriving(request: Request, check: Callable[[], None]) -> AsyncIterato
             return
 
 
-def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.Registry, tickets: terminal.TicketBook,
-               lock: termlock.TerminalLock, eyeball_dir: Path, voice_client, from_dashboard: Callable,
-               unlock_required: Callable, open_handoff: Callable[[str, bytes], Awaitable[dict]],
-               read_handoff: Callable[[str, str], dict], files: Folder, files_key: bytes) -> None:
+def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], terminals: terminal.Registry,
+               tickets: terminal.TicketBook, lock: termlock.TerminalLock, eyeball_dir: Path, voice_client,
+               from_dashboard: Callable, unlock_required: Callable,
+               open_handoff: Callable[[str, bytes], Awaitable[dict]], read_handoff: Callable[[str, str], dict],
+               files: Folder, stopping: Callable[[], bool]) -> None:
     repo_root = Path(eyeball_dir).resolve().parent
     # Held while a session is opened in a chat or moved to a terminal: only one program may write to it.
     session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-    def stopping() -> bool:
-        stops = getattr(app.state, "should_stop", None)
-        return stops is not None and stops()
+    # The new chat that a yes to the trust question is starting, by the kind's id.
+    trusted_starts: dict[str, asyncio.Task[Chat | _Answer]] = {}
 
-    reader = HistoryReader(stopping, files_key)
-    # The new chat that a yes to the trust question is starting.
-    trusted_start: asyncio.Task[Chat | _Answer] | None = None
+    def any_agent() -> str:
+        """For where it is not known which one is meant."""
+        return " or ".join(kind.name for kind in kinds.values())
 
     def owner(request: Request) -> None:
         # The second lock: the middleware refuses a tester already.
-        _owner_only(request, "a chat with Claude")
+        _owner_only(request, f"a chat with {any_agent()}")
 
     router = APIRouter(prefix="/api/chats", route_class=_Route, default_response_class=_Answer,
                        dependencies=[Depends(from_dashboard), Depends(owner)])
@@ -241,31 +212,41 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
 
     @router.get("/sessions")
     async def list_sessions(unlock: Unlock, agent: str = ""):
-        check_agent(agent)
-        rows, find_open = await asyncio.to_thread(lambda: (list_claude(repo_root), whereabouts(terminals)))
+        kind = find_kind(agent)
+        rows = await kind.sessions(repo_root)
+        find_open = await asyncio.to_thread(kind.whereabouts)
 
         def is_open(session_id: str) -> dict | None:
-            chat = chats.by_session(session_id)
+            chat = chat_of(kind, session_id)
             return {"where": "chat", "chat_id": chat.id} if chat else find_open(session_id)
 
         return {"sessions": [{**row, "open": is_open(row["session_id"])} for row in rows]}
 
-    def check_agent(agent: str) -> None:
-        if agent != AGENT:
-            raise ValidationError(f"agent must be {AGENT}")
+    def find_kind(agent: str) -> AgentKind:
+        if agent not in kinds:
+            raise ValidationError(f"agent must be {' or '.join(kinds)}")
+        return kinds[agent]
+
+    def chat_of(kind: AgentKind, session_id: str) -> Chat | None:
+        """The chat in which that session of this agent's runs."""
+        chat = chats.by_session(session_id)
+        return chat if chat and chat.kind.id == kind.id else None
+
+    def where_open(kind: AgentKind, session_id: str) -> dict | None:
+        return kind.whereabouts()(session_id)
 
     # Starting and ending
 
     @router.post("", status_code=201)
     async def open_chat(request: Request, unlock: Unlock):
         body = await read(request, unlock, OpenBody)
-        check_agent(body.agent)
+        kind = find_kind(body.agent)
         session_id = check_id(body.session_id) if body.session_id is not None else None
-        _need_cli()
+        kind.need_cli()
         if session_id is None:
-            return await open_new(body, unlock)
+            return await open_new(kind, body, unlock)
         async with session_lock(session_id):
-            return await resume(session_id, body, unlock, request)
+            return await resume(kind, session_id, body, unlock, request)
 
     def session_lock(session_id: str) -> asyncio.Lock:
         return session_locks.setdefault(session_id, asyncio.Lock())
@@ -280,55 +261,55 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
                     yield
                     return
 
-    async def without_trust(yes: str | None) -> _Answer | None:
+    async def without_trust(kind: AgentKind, yes: str | None) -> _Answer | None:
         """The question, unless `yes` is to the list as it is now."""
-        starts = await asyncio.to_thread(what_starts, repo_root)
+        starts = await asyncio.to_thread(kind.what_starts, repo_root)
         if yes == starts["digest"]:
             return None
-        return _needs("trust", "Do you trust the files in this repo? They may start commands and allow things without "
-                               "asking.", starts=starts)
+        return _needs("trust", kind.trust_question, starts=starts)
 
-    async def open_new(body: OpenBody, unlock: str | None):
-        nonlocal trusted_start
+    async def open_new(kind: AgentKind, body: OpenBody, unlock: str | None):
         # One yes sent twice, as by a double click, starts one chat.
-        if body.trust and trusted_start is not None and not trusted_start.done():
-            started = await asyncio.shield(trusted_start)
+        starting = trusted_starts.get(kind.id)
+        if body.trust and starting is not None and not starting.done():
+            started = await asyncio.shield(starting)
             return started if isinstance(started, _Answer) else _Answer(started.state())
-        if await asyncio.to_thread(trust.has, repo_root):
-            return (await start(unlock, repo_root)).state()
+        if await asyncio.to_thread(kind.trust.has, repo_root):
+            return (await start(kind, unlock, repo_root)).state()
         if not body.trust:
-            return await without_trust(None)
-        if trusted_start is None or trusted_start.done():
-            trusted_start = asyncio.create_task(start_if_trusted(body.trust, unlock))
-        started = await asyncio.shield(trusted_start)
+            return await without_trust(kind, None)
+        starting = trusted_starts.get(kind.id)  # another request may have begun one meanwhile
+        if starting is None or starting.done():
+            starting = trusted_starts[kind.id] = asyncio.create_task(start_if_trusted(kind, body.trust, unlock))
+        started = await asyncio.shield(starting)
         return started if isinstance(started, _Answer) else started.state()
 
-    async def start_if_trusted(yes: str, unlock: str | None) -> Chat | _Answer:
-        if question := await without_trust(yes):
+    async def start_if_trusted(kind: AgentKind, yes: str, unlock: str | None) -> Chat | _Answer:
+        if question := await without_trust(kind, yes):
             return question
         still_unlocked(unlock)
-        await asyncio.to_thread(trust.add, repo_root)
-        return await start(unlock, repo_root)
+        await asyncio.to_thread(kind.trust.add, repo_root)
+        return await start(kind, unlock, repo_root)
 
-    async def resume(session_id: str, body: OpenBody, unlock: str | None, request: Request):
-        if chat := chats.by_session(session_id):
+    async def resume(kind: AgentKind, session_id: str, body: OpenBody, unlock: str | None, request: Request):
+        if chat := chat_of(kind, session_id):
             return await running(chat, session_id)
-        rows = await asyncio.to_thread(list_claude, repo_root)
+        rows = await kind.sessions(repo_root)
         row = next((row for row in rows if row["session_id"] == session_id), None)
         if row is None:
             raise NotFound("That session is not one of this repo's.")
-        trusted = await asyncio.to_thread(trust.has, repo_root)
+        trusted = await asyncio.to_thread(kind.trust.has, repo_root)
 
         async def refusal(asks_for_trust: bool) -> _Answer | None:
             # Looked at last: whatever opens the session after this is not seen.
-            found = await asyncio.to_thread(where_open, session_id, terminals)
-            if chat := chats.by_session(session_id):  # it has only now said which session it has
+            found = await asyncio.to_thread(where_open, kind, session_id)
+            if chat := chat_of(kind, session_id):  # it has only now said which session it has
                 return await running(chat, session_id)
-            if found is None and may_be_a_first_turns(row):
+            if found is None and may_be_a_first_turns(kind, row):
                 found = {"where": "unknown"}
             if terminal := elsewhere(found, anyway=True):  # it comes before the question of trust
                 return terminal
-            if asks_for_trust and (question := await without_trust(body.trust)):
+            if asks_for_trust and (question := await without_trust(kind, body.trust)):
                 return question
             return elsewhere(found, body.anyway)
 
@@ -337,12 +318,12 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         chats.check_room(session_id)
         still_unlocked(unlock)
         if not trusted:
-            await asyncio.to_thread(trust.add, repo_root)
-        items, earlier = await _unless_left(request, reader.read([session_id], row["cwd"]))
+            await asyncio.to_thread(kind.trust.add, repo_root)
+        items, earlier = await _unless_left(request, kind.history([session_id], row["cwd"], None))
         # A long session took seconds to read.
         if refused := await refusal(asks_for_trust=False):
             return refused
-        return (await start(unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
+        return (await start(kind, unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
 
     def elsewhere(found: dict | None, anyway: bool) -> _Answer | None:
         """The refusal for a session that `where_open` found. One in a dashboard terminal is never opened twice."""
@@ -355,17 +336,18 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
 
     async def running(chat: Chat, session_id: str) -> _Answer:
         # `open` waits if it is still starting.
-        return _Answer((await chats.open(AGENT, chat.cwd, session_id, "", [], False)).state())
+        return _Answer((await chats.open(chat.kind.id, chat.cwd, session_id, "", [], False)).state())
 
-    def may_be_a_first_turns(row: dict) -> bool:
+    def may_be_a_first_turns(kind: AgentKind, row: dict) -> bool:
         """A new chat's session may be in the list a moment before the chat knows that it is its own."""
         return time.time() - row["changed"] < _JUST_WRITTEN_SECONDS and any(
-            state["session_id"] is None and state["status"] in ("working", "asking") for state in chats.list())
+            state["agent"] == kind.id and state["session_id"] is None and state["status"] in ("working", "asking")
+            for state in chats.list())
 
-    async def start(unlock: str | None, cwd: Path, session_id: str | None = None, title: str = "",
-                    items: list[dict] = (), earlier: bool = False) -> Chat:
+    async def start(kind: AgentKind, unlock: str | None, cwd: Path, session_id: str | None = None,
+                    title: str = "", items: list[dict] = (), earlier: bool = False) -> Chat:
         still_unlocked(unlock)
-        return await chats.open(AGENT, cwd, session_id, title, list(items), earlier)
+        return await chats.open(kind.id, cwd, session_id, title, list(items), earlier)
 
     @router.delete("/{chat_id}")
     async def close_chat(chat_id: str, unlock: Unlock):
@@ -376,13 +358,14 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
 
     @router.post("/{chat_id}/terminal")
     async def to_terminal(chat_id: str, request: Request, unlock: Unlock):
+        kind = find(chat_id).kind
         check_can_move(find(chat_id))
         body = await read(request, unlock, TerminalBody)
-        cli = _need_cli()
+        cli = kind.need_cli()
         async with session_of(chat_id):
             found = None
             if find(chat_id).state()["status"] == "ended":  # a live one has the session itself
-                found = await asyncio.to_thread(where_open, find(chat_id).session_id, terminals)
+                found = await asyncio.to_thread(where_open, kind, find(chat_id).session_id)
             # Nothing waits from here to the closing.
             still_unlocked(unlock)
             chat = find(chat_id)
@@ -395,14 +378,14 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
                 return refusal
             background, handoffs = state["background"], state["handoffs"]
             if (background or handoffs) and not body.end_background:
-                lost = ["This ends what Claude still runs in the background."] if background else []
-                lost += ["Claude would not hear how the commands that it handed to you end."] if handoffs else []
+                lost = [f"This ends what {kind.name} still runs in the background."] if background else []
+                lost += [f"{kind.name} would not hear how the commands that it handed to you end."] if handoffs else []
                 return _needs("end_background", " ".join(lost), background=background, handoffs=handoffs)
             terminals.check_room()
             await chats.close(chat_id)  # returns once the program is gone
             try:
-                session = terminals.create(argv=[cli, "--resume", chat.session_id], cwd=chat.cwd,
-                                           label="Claude")  # labels are shown without an unlock: no title
+                session = terminals.create(argv=kind.terminal(cli, chat.session_id), cwd=chat.cwd,
+                                           label=kind.name)  # labels are shown without an unlock: no title
             except Exception as error:
                 log.error("no terminal for a chat's session: %s", type(error).__name__)
                 why = f" {error}" if isinstance(error, EyeballError) else ""
@@ -413,9 +396,9 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
     def check_can_move(chat: Chat) -> None:
         status = chat.state()["status"]
         if status in ("working", "asking"):
-            raise Conflict("Stop Claude or answer it first.")
+            raise Conflict(f"Stop {chat.kind.name} or answer it first.")
         if status == "starting" or chat.session_id is None:
-            raise Conflict("There is no session to open yet. Write to Claude first.")
+            raise Conflict(f"There is no session to open yet. Write to {chat.kind.name} first.")
 
     # What is said in one
 
@@ -425,12 +408,13 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         if chat.session_id is None:
             raise NotFound("That message is not in this session.")
         try:
-            items, earlier = await _unless_left(request, reader.read(chat.sessions(), str(chat.cwd), before))
+            items, earlier = await _unless_left(request, chat.kind.history(chat.sessions(), str(chat.cwd), before))
         except NotFound:
             if not chat.compacted:
                 raise
-            # The SDK reads a session only from its last summary on.
-            items, earlier = [note(f"before_{before}", OUT_OF_REACH).item], False
+            # A session may be read only from its last summary on, as by Claude's SDK.
+            why = f"What came before this was summed up by {chat.kind.name} and cannot be shown here."
+            items, earlier = [note(f"before_{before}", why).item], False
         still_unlocked(unlock)
         return {"items": items, "earlier": earlier}
 
@@ -527,9 +511,10 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         body = await read(request, unlock, SettingsBody)
         if body.mode is None and body.model is None:
             raise ValidationError("Name a mode or a model.")
-        if body.mode is not None and body.mode not in MODES:
-            raise ValidationError(f"mode must be one of {', '.join(MODES)}")
         chat = find(chat_id)
+        modes = [mode["value"] for mode in chat.state()["modes"]]
+        if body.mode is not None and modes and body.mode not in modes:  # none: it is still starting
+            raise ValidationError(f"mode must be one of {', '.join(modes)}")
         if body.mode is not None:
             await chat.set_mode(body.mode)
         if body.model is not None:
@@ -538,7 +523,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
 
     @router.post("/{chat_id}/voice")
     async def hear(chat_id: str, request: Request, unlock: Unlock):
-        """The words of a clip, for the browser to put in the field. Nothing is sent to Claude."""
+        """The words of a clip, for the browser to put in the field. Nothing is sent to the agent."""
         find(chat_id)
 
         def unavailable(why: str) -> _Answer:
@@ -560,15 +545,15 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
             return unavailable(str(error))
         return {"text": voice.clean_transcript(text)}
 
-    # What its Claude asks for
+    # What its agent asks for
 
-    # Without the guards for browsers: each route here has to call `from_its_claude` first.
-    claude_router = APIRouter(prefix="/api/chats", route_class=_Route, default_response_class=_Answer)
+    # Without the guards for browsers: each route here has to call `from_its_agent` first.
+    agent_router = APIRouter(prefix="/api/chats", route_class=_Route, default_response_class=_Answer)
 
-    async def from_its_claude(chat_id: str, request: Request, limit: int) -> bytes:
+    async def from_its_agent(chat_id: str, request: Request, limit: int) -> bytes:
         """The body, once it is known that the chat's own program sent it: the lock of the terminal's hook routes."""
         if remoteauth.is_remote(request.scope):
-            raise PermissionDenied("Claude asks from this computer only")
+            raise PermissionDenied(f"{any_agent()} asks from this computer only")
         chat = find(chat_id)
         if chat.state()["status"] == "ended":
             raise NotFound("This chat has ended.")
@@ -576,13 +561,13 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
             raise PermissionDenied("wrong chat token")
         return await read_capped(request, limit, "request")
 
-    @claude_router.post("/{chat_id}/handoffs", status_code=201)
+    @agent_router.post("/{chat_id}/handoffs", status_code=201)
     async def open_command(chat_id: str, request: Request):
-        return await open_handoff(chat_id, await from_its_claude(chat_id, request, MAX_REQUEST_BYTES))
+        return await open_handoff(chat_id, await from_its_agent(chat_id, request, MAX_REQUEST_BYTES))
 
-    @claude_router.get("/{chat_id}/handoffs/{handoff_id}")
+    @agent_router.get("/{chat_id}/handoffs/{handoff_id}")
     async def read_command(chat_id: str, handoff_id: str, request: Request):
-        await from_its_claude(chat_id, request, 0)
+        await from_its_agent(chat_id, request, 0)
         return read_handoff(chat_id, handoff_id)
 
     # Looking on
@@ -634,7 +619,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
 
     # Not `include_router`, which hides the routes in one entry: the list of all routes, and the test that every one
     # is open or closed to testers on purpose, have to see them.
-    app.router.routes.extend([*router.routes, *claude_router.routes])
+    app.router.routes.extend([*router.routes, *agent_router.routes])
 
 
 def _watch(lock: termlock.TerminalLock, holder: str | None, locked: asyncio.Event) -> Callable[[], None]:

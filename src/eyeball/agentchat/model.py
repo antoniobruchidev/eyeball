@@ -26,6 +26,15 @@ from typing import Protocol
 NOBODY_ANSWERED_AT_END = "Nobody answered: the chat ended. Ask again if it is still needed."
 
 
+def cleared(name: str) -> str:
+    """The note after /clear. `name`: the agent's."""
+    return f"{name} no longer knows what is above."
+
+
+def summed_up(name: str) -> str:
+    return f"{name} goes on from a summary of what was said before this."
+
+
 @dataclass
 class ItemEvent:
     item: dict  # new, or replaces the one with its id
@@ -100,6 +109,7 @@ class AgentInfo:
     model: str | None
     models: list[dict]  # {"value", "name"}
     commands: list[dict]  # {"name", "description"}
+    modes: list[dict]  # {"value", "name", "about": str | None}: those the owner can pick
     notes: list[str] = field(default_factory=list)  # for the owner: what it could not be started with
 
 
@@ -107,7 +117,8 @@ class Agent(Protocol):
     async def start(self, mode: str | None = None, model: str | None = None) -> AgentInfo:
         """`mode` and `model`: what the session had before; None if that is not known."""
     def events(self) -> AsyncIterator[Event]: ...
-    async def send(self, text: str) -> None: ...
+    async def send(self, text: str, pictures: list[str] = ()) -> None:
+        """`pictures`: the paths of those that are attached. The text names them too."""
     async def stop(self) -> None: ...
     async def stop_task(self, task_id: str) -> None: ...
     async def set_mode(self, mode: str) -> str:

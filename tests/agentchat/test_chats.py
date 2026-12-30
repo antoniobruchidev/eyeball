@@ -16,7 +16,7 @@ from eyeball.agentchat.model import Compacted, FolderUnsure, ItemEvent, ModeEven
 from eyeball.agentchat.settings import UNREADABLE, SessionSettings
 from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
 
-from .fake_agent import FakeAgents, settle
+from .fake_agent import MODES, FakeAgents, fake_kinds, settle
 
 ALLOW = {"answer": "allow", "reason": None, "answers": None}
 DENY = {"answer": "deny", "reason": None, "answers": None}
@@ -54,7 +54,7 @@ def with_chat(test, **opening):
     """Runs `test(chat, agent, chats)` with one open chat."""
     async def run():
         agents = FakeAgents()
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         chat = await start(chats, **opening)
         try:
             await asyncio.wait_for(test(chat, agents.made[0], chats), 5)
@@ -749,7 +749,8 @@ def test_the_title_is_the_first_message_until_there_is_a_better_one():
 def test_the_state_has_all_the_window_needs():
     async def run(chat, agent, chats):
         assert chat.state() == {
-            "id": chat.id, "agent": "claude", "session_id": None, "title": "", "branch": None, "status": "idle",
+            "id": chat.id, "agent": "claude", "agent_name": "Claude", "modes": MODES,
+            "session_id": None, "title": "", "branch": None, "status": "idle",
             "mode": "default", "model": None, "models": [{"value": "opus", "name": "Opus"}],
             "commands": [{"name": "compact", "description": ""}], "queue": [], "background": [], "handoffs": [],
             "reason": None}
@@ -845,7 +846,7 @@ def test_the_branch_follows_the_folder(tmp_path):
 def test_the_eleventh_chat_is_refused():
     async def run():
         agents = FakeAgents()
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         opened = await asyncio.gather(*(start(chats) for _ in range(11)), return_exceptions=True)
         [refused] = [each for each in opened if isinstance(each, Exception)]
         assert isinstance(refused, Conflict)
@@ -866,7 +867,7 @@ def test_the_eleventh_chat_is_refused():
 def test_two_opens_of_one_session_give_one_chat():
     async def run():
         agents = FakeAgents()
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         first, second = await asyncio.gather(start(chats, "s0"), start(chats, "s0"))
         assert first is second is await start(chats, "s0")
         assert len(agents.made) == 1
@@ -893,7 +894,7 @@ async def until_starting(agents):
 def test_a_failed_start_is_told_to_all_and_leaves_nothing(error, text):
     async def run():
         agents = FakeAgents(gated)
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         opens = [asyncio.create_task(start(chats, "s0")) for _ in range(2)]
         await until_starting(agents)
         [agent] = agents.made
@@ -915,7 +916,7 @@ def test_an_agent_that_cannot_be_made_leaves_nothing():
         raise RuntimeError("not installed")
 
     async def run():
-        chats = Chats(FakeAgents(fail))
+        chats = Chats(fake_kinds(FakeAgents(fail)))
         with pytest.raises(EyeballError, match="could not be started. Try again."):
             await start(chats)
         assert chats.list() == []
@@ -925,7 +926,7 @@ def test_an_agent_that_cannot_be_made_leaves_nothing():
 def test_a_start_nobody_waits_for_any_more_leaves_nothing():
     async def run():
         agents = FakeAgents(gated)
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         first, second = (asyncio.create_task(start(chats, "s0")) for _ in range(2))
         await until_starting(agents)
         first.cancel()
@@ -956,7 +957,7 @@ def test_cancelling_a_second_open_leaves_a_running_chat_alone():
 def test_a_chat_closed_while_it_starts_leaves_nothing(begun):
     async def run():
         agents = FakeAgents(gated)
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         opening = asyncio.create_task(start(chats, "s0"))
         if begun:
             await until_starting(agents)
@@ -1049,7 +1050,7 @@ def test_events_after_the_end_change_nothing():
 def test_nothing_is_opened_once_all_are_closed():
     async def run():
         agents = FakeAgents()
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         running = await start(chats, "s0")
         closing = await start(chats, "s1")
         gate = agents.made[1].gates["close"] = asyncio.Event()
@@ -1078,7 +1079,7 @@ def test_nothing_is_opened_once_all_are_closed():
 def test_a_chat_closed_just_as_it_came_up_is_not_handed_out():
     async def run():
         agents = FakeAgents()
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         opening = asyncio.create_task(start(chats))
         while not (agents.made and agents.made[0].running):
             await asyncio.sleep(0)
@@ -1148,7 +1149,7 @@ def test_idle_limits():
     async def run():
         now = 0
         agents = FakeAgents()
-        chats = Chats(agents, clock=lambda: now)
+        chats = Chats(fake_kinds(agents), clock=lambda: now)
         names = ("idle", "asking", "background", "working", "dead")
         chat = {name: await start(chats, title=name) for name in names}
         agent = {name: agents.made[place] for place, name in enumerate(names)}
@@ -1181,7 +1182,7 @@ def test_idle_limits():
 def test_a_browser_that_keeps_coming_back_does_not_keep_a_chat():
     async def run():
         now = 0
-        chats = Chats(FakeAgents(), clock=lambda: now)
+        chats = Chats(fake_kinds(FakeAgents()), clock=lambda: now)
         chat = await start(chats)
         viewer = chat.view()
         for now in range(3600, IDLE_SECONDS, 3600):
@@ -1199,7 +1200,7 @@ def test_a_browser_that_keeps_coming_back_does_not_keep_a_chat():
 def test_a_changed_setting_counts_as_use(change):
     async def run():
         now = 0
-        chats = Chats(FakeAgents(), clock=lambda: now)
+        chats = Chats(fake_kinds(FakeAgents()), clock=lambda: now)
         chat = await start(chats)
         now = IDLE_SECONDS - 1
         await getattr(chat, change)("plan")
@@ -1220,7 +1221,7 @@ def test_a_chat_that_ends_unused_says_so_to_whoever_looks_on(waits, seconds, rea
     async def run():
         now = 0
         agents = FakeAgents()
-        chats = Chats(agents, clock=lambda: now)
+        chats = Chats(fake_kinds(agents), clock=lambda: now)
         chat = await start(chats)
         if waits:
             await agents.made[0].tell(TaskEvent("t1", "Dev server", True))
@@ -1255,7 +1256,7 @@ def test_the_end_of_background_work_counts_as_use():
     async def run():
         now = 0
         agents = FakeAgents()
-        chats = Chats(agents, clock=lambda: now)
+        chats = Chats(fake_kinds(agents), clock=lambda: now)
         await start(chats)
         await agents.made[0].tell(TaskEvent("t1", "Dev server", True))
         now = 2 * IDLE_SECONDS
@@ -1270,7 +1271,7 @@ def test_reaping_looks_at_each_chat_just_before_it_ends_it():
     async def run():
         now = 0
         agents = FakeAgents()
-        chats = Chats(agents, clock=lambda: now)
+        chats = Chats(fake_kinds(agents), clock=lambda: now)
         first, second = await start(chats), await start(chats)
         agents.made[0].gates["close"] = asyncio.Event()
         now = IDLE_SECONDS
@@ -1317,7 +1318,7 @@ class Remembered(dict):
 def test_a_session_is_resumed_with_the_mode_and_model_its_chat_had():
     async def run():
         agents, remembered = FakeAgents(), Remembered()
-        chats = Chats(agents, settings=remembered)
+        chats = Chats(fake_kinds(agents), settings=remembered)
         chat = await start(chats)
         first = agents.made[0]
         assert first.wanted == (None, None) and remembered == {}  # it has no session yet
@@ -1347,7 +1348,7 @@ def test_what_could_not_be_set_again_is_not_forgotten():
             agent.starts_in = ("default", None)
         remembered = Remembered(s1=("auto", "opus"))
         agents = FakeAgents(fall_back)
-        chats = Chats(agents, settings=remembered)
+        chats = Chats(fake_kinds(agents), settings=remembered)
         chat = await start(chats, resume="s1")
         agent = agents.made[0]
         await agent.tell(ModeEvent("default", fallback=True))
@@ -1396,7 +1397,7 @@ def test_a_choice_that_could_not_be_saved_is_told_once():
 def test_what_could_not_be_set_again_is_said_in_the_chat():
     async def run():
         agents = FakeAgents(lambda agent: agent.start_notes.append("The mode is another."))
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         chat = await start(chats, resume="s1")
         assert [(item["t"], item["text"]) for item in items(chat)] == [("note", "The mode is another.")]
         await chats.close_all()
@@ -1481,7 +1482,7 @@ def test_the_marker_for_an_unreadable_mode_is_never_kept_as_a_mode(tmp_path):
 
     async def run():
         agents = FakeAgents()
-        chats = Chats(agents, settings=SessionSettings(path))
+        chats = Chats(fake_kinds(agents), settings=SessionSettings(path))
         chat = await start(chats, resume="s1")
         agent = agents.made[0]
         assert agent.wanted == (UNREADABLE, None)
@@ -1606,6 +1607,17 @@ def test_a_chat_that_is_over_takes_no_file():
         await agent.die("Claude ended by itself.")
         with pytest.raises(Conflict):
             attached(chat, "a.png")
+    with_files(run)
+
+
+def test_the_agent_gets_the_paths_of_the_pictures():
+    async def run(chat, agent):
+        files = attached(chat, "a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.svg", "g.txt", "png")
+        await chat.send("Look", files=[file.id for file in files])
+        await agent.tell(DONE)
+        await chat.send("Hi")
+        await settle()
+        assert agent.pictures == [[file.path for file in files[:5]], []]
     with_files(run)
 
 

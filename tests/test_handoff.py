@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from agentchat.fake_agent import FakeAgents, settle as settle_chat
+from agentchat.fake_agent import FakeAgents, fake_kinds, settle as settle_chat
 from eyeball import handoff, questions, terminal, voice
 from eyeball.agentchat.chats import Chats
 from eyeball.agentchat.model import TurnEnd
@@ -620,7 +620,7 @@ def with_chat(tmp_path, test):
     """Runs `test(chat, agent, hs, finish, clock)`; `finish(...)` is a command of that chat that has ended."""
     async def go():
         agents = FakeAgents()
-        chats = Chats(agents)
+        chats = Chats(fake_kinds(agents))
         hs, registry, _, clock = setup(tmp_path, chats=chats)
         chat = await chats.open("claude", tmp_path, None, "", [], False)
 

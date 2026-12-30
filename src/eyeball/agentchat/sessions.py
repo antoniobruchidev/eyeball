@@ -116,17 +116,13 @@ def check_id(session_id: str) -> str:
     return session_id.lower()
 
 
-def where_open(session_id: str, terminals: terminal.Registry) -> dict | None:
-    """Where a program has this session open: in a dashboard terminal, elsewhere, or None.
+def whereabouts(terminals: terminal.Registry) -> Callable[[str], dict | None]:
+    """Looks at what runs now, once. What it gives says for any session where a program has it open: in a dashboard
+    terminal, elsewhere, or None.
 
     "unknown": Claude runs in a dashboard terminal and which session it has cannot be told.
     Claude's records of running sessions are not documented, so doubt is never taken for None.
     """
-    return whereabouts(terminals)(session_id)
-
-
-def whereabouts(terminals: terminal.Registry) -> Callable[[str], dict | None]:
-    """`where_open` for many sessions: it looks at what runs now, once, and gives the answer for any of them."""
     records = _records()
     live = terminals.live_sessions()
     members = {pid: session.id for session in live for pid in terminal.session_members(session.pid)}
