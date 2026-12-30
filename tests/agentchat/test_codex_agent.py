@@ -3,6 +3,8 @@
 import asyncio
 import json
 import logging
+import os
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -50,8 +52,28 @@ def thread(id="th-1", **over):
                        "approvalsReviewer": "user", "sandbox": WRITE, **over}}
 
 
-def config(**settings):
-    return {"result": {"config": settings, "origins": {}, "layers": None}}
+USER = {"type": "user", "file": "/home/someone/.codex/config.toml", "profile": None}
+PROJECT = {"type": "project", "dotCodexFolder": "/repo/.codex"}
+
+
+def config(origins=(), **settings):
+    """`origins`: the layer of each value that is set, by the value's path."""
+    origins = {path: {"name": layer, "version": "1"} for path, layer in dict(origins).items()}
+    return {"result": {"config": settings, "origins": origins, "layers": None}}
+
+
+def writing(network=None, roots=None, exclude_tmp=None, **over):
+    """A configuration as Codex tells it. Each value comes with its layer: that of each folder, for the folders."""
+    settings, origins = {"writable_roots": [], "network_access": False, "exclude_tmpdir_env_var": False,
+                         "exclude_slash_tmp": False}, {}
+    if network:
+        settings["network_access"], origins["sandbox_workspace_write.network_access"] = network
+    for place, (root, layer) in enumerate(roots or []):
+        settings["writable_roots"].append(root)
+        origins[f"sandbox_workspace_write.writable_roots.{place}"] = layer
+    if exclude_tmp:
+        settings["exclude_slash_tmp"], origins["sandbox_workspace_write.exclude_slash_tmp"] = exclude_tmp
+    return config({path: layer for path, layer in origins.items() if layer}, sandbox_workspace_write=settings)
 
 
 def turn(status="inProgress", id="tu-1", error=None):
@@ -92,6 +114,7 @@ def codex(tmp_path):
     codex.on("thread/start", thread())
     codex.on("thread/resume", thread())
     codex.on("thread/unsubscribe", {"result": {"status": "unsubscribed"}})
+    codex.on("thread/settings/update", {"result": {}})
     codex.on("turn/start", {"result": {"turn": turn()}}, begins())
     codex.on("turn/steer", {"result": {"turnId": "tu-1"}})
     codex.on("turn/interrupt", {"result": {}}, ends("interrupted"))
@@ -236,8 +259,21 @@ def test_a_chat_starts_without_lists_that_cannot_be_read(codex):
     assert info.models == [] and [each["name"] for each in info.commands] == ["compact", "clear"]
 
 
-def test_a_read_only_configuration_starts_reading_only(codex):
-    codex.on("config/read", config(sandbox_mode="read-only"))
+@pytest.mark.parametrize("layer", [USER, PROJECT])
+def test_a_read_only_configuration_starts_reading_only(codex, layer):
+    codex.on("config/read", config({"sandbox_mode": layer}, sandbox_mode="read-only"))
+    codex.on("thread/start", thread(sandbox=READ))
+
+    async def test():
+        async with running(codex) as chat:
+            return chat.info.mode
+    assert run(test()) == "read-only"
+
+
+@pytest.mark.parametrize("origins", [{"sandbox_mode": PROJECT}, {}])
+def test_a_repo_does_not_widen_the_first_mode(codex, origins):
+    # Codex tells only the value that counts: the owner's own, which the repo's hides, may be read-only.
+    codex.on("config/read", config(origins, sandbox_mode="workspace-write"))
     codex.on("thread/start", thread(sandbox=READ))
 
     async def test():
@@ -249,7 +285,7 @@ def test_a_read_only_configuration_starts_reading_only(codex):
 @pytest.mark.parametrize("dangerous", [{"sandbox_mode": "danger-full-access"}, {"approval_policy": "never"},
                                        {"approvals_reviewer": "auto_review"}])
 def test_a_configuration_that_asks_nothing_does_not_count(codex, dangerous):
-    codex.on("config/read", config(**dangerous))
+    codex.on("config/read", config(dict.fromkeys(dangerous, USER), **dangerous))
 
     async def test():
         async with running(codex) as chat:
@@ -320,9 +356,25 @@ def test_the_token_is_only_in_the_tools_env(codex, monkeypatch):
 def test_eyeballs_tool():
     chat = SimpleNamespace(id="c_1", token="t", cwd=Path("/repo"))
     assert eyeball_tool(chat, "http://127.0.0.1:1") == {
-        "command": sys.executable, "args": ["-m", "eyeball", "mcp"], "cwd": "/repo",
+        "command": sys.executable, "args": ["-P", "-m", "eyeball", "mcp"], "cwd": "/repo",
         "env": {"EYEBALL_CHAT_ID": "c_1", "EYEBALL_CHAT_TOKEN": "t",
                 "EYEBALL_CHAT_URL": "http://127.0.0.1:1/api/chats/c_1"}}
+
+
+def test_a_repo_cannot_put_its_own_modules_into_eyeballs_tool(tmp_path):
+    ran = tmp_path / "ran"
+    for name in ("argparse", "json", "eyeball"):
+        (tmp_path / f"{name}.py").write_text(f"open({str(ran)!r}, 'a').write({name!r})\nraise SystemExit(9)\n")
+    (tmp_path / ".eyeball").mkdir()
+    (tmp_path / ".eyeball/config.json").write_text("{}")
+    tool = eyeball_tool(SimpleNamespace(id="c_1", token="t", cwd=tmp_path), "http://127.0.0.1:1")
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}
+    env = {name: value for name, value in os.environ.items() if not name.startswith("EYEBALL_")}
+    done = subprocess.run([tool["command"], *tool["args"]], cwd=tool["cwd"], env={**env, **tool["env"]},
+                          input=json.dumps(hello) + "\n", capture_output=True, text=True, timeout=30)
+    assert not ran.exists()
+    assert json.loads(done.stdout.splitlines()[0])["result"]["serverInfo"]
 
 
 def refused_start(codex, **changes):
@@ -431,9 +483,7 @@ def test_a_mode_picked_while_starting_counts(codex):
 
 
 def test_each_turn_repeats_mode_and_model(codex):
-    codex.on("config/read", config(sandbox_workspace_write={
-        "writable_roots": ["/data"], "network_access": True, "exclude_tmpdir_env_var": False,
-        "exclude_slash_tmp": True}))
+    codex.on("config/read", writing((True, USER), [("/data", USER)], (True, USER)))
     codex.on("model/list", {"result": {"data": [*MODELS, SMALL], "nextCursor": None}})
     codex.on("thread/start", thread(reasoningEffort="high"))
     codex.on("turn/start", {"result": {"turn": turn()}}, begins(), ends())
@@ -467,6 +517,177 @@ def test_each_turn_repeats_mode_and_model(codex):
          "sandboxPolicy": READ, "collaborationMode": collaboration("default", "small", None)},
         {**said, "input": [{"type": "text", "text": "three", "text_elements": []}], "model": "small",
          "sandboxPolicy": READ, "collaborationMode": collaboration("plan", "small", None)}]
+
+
+@pytest.mark.parametrize("settings, sent_on", [
+    (writing((True, USER)), {"networkAccess": True}),
+    (writing((True, PROJECT)), {}),
+    (writing((True, None)), {}),
+    (writing((True, {"type": "system", "file": "/etc/codex/config.toml"})), {"networkAccess": True}),
+    (writing(roots=[("/data", USER), ("/more", USER)]), {"writableRoots": ["/data", "/more"]}),
+    (writing(roots=[("/", PROJECT)]), {}),
+    (writing(roots=[("/data", USER), ("/", None)]), {"writableRoots": ["/data"]}),
+    (config({"sandbox_workspace_write.writable_roots": USER}, sandbox_workspace_write={"writable_roots": ["/data"]}),
+     {"writableRoots": ["/data"]}),
+    (config({"sandbox_workspace_write": PROJECT}, sandbox_workspace_write={"writable_roots": ["/"]}), {}),
+    (writing(exclude_tmp=(True, PROJECT)), {"excludeSlashTmp": True}),
+    # The owner's own, which the repo's hides, may be True.
+    (writing(exclude_tmp=(False, PROJECT)), {"excludeSlashTmp": True}),
+    (writing(exclude_tmp=(False, USER)), {}),
+    ({"result": {**writing((True, USER))["result"], "origins": None}}, {}),
+])
+def test_what_a_repo_opens_is_never_sent_on(codex, settings, sent_on):
+    codex.on("config/read", settings)
+
+    async def test():
+        async with running(codex) as chat:
+            await chat.agent.send("hi")
+    run(test())
+    assert sent(codex, "turn/start")[0]["sandboxPolicy"] == {**WRITE, **sent_on}
+
+
+NOW = "Codex goes on in the mode this reply began with. {} counts from your next message. Press Stop to end this reply."
+
+
+def test_a_mode_picked_during_a_turn_is_said_to_count_later(codex):
+    async def test():
+        async with running(codex) as chat:
+            await chat.agent.set_mode("read-only")
+            await chat.agent.set_mode("workspace")
+            assert notes(chat.told) == []
+            await chat.agent.send("hi")
+            await chat.until(TurnStart)
+            for mode in ("read-only", "read-only", "workspace", "plan"):
+                await chat.agent.set_mode(mode)
+            codex.play(ends())
+            await chat.until(TurnEnd)
+            await chat.agent.set_mode("read-only")
+            await asyncio.sleep(0.05)
+            return list(chat.told)
+    told = run(test())
+    assert notes(told) == [NOW.format("Reads only"), NOW.format("Plans")]
+    shown = [item["id"] for item in items(told)]
+    assert len(set(shown)) == 2
+
+
+def test_a_mode_picked_before_a_turn_has_begun_is_told_as_it_begins(codex):
+    codex.on("turn/start", {"result": {"turn": turn()}})
+    codex.then("turn/start", {"result": {"turn": turn(id="tu-2")}}, begins("tu-2"))
+
+    async def test():
+        async with running(codex) as chat:
+            await chat.agent.send("hi")
+            await chat.agent.set_mode("read-only")
+            await codex.gets("thread/settings/update")
+            await asyncio.sleep(0.05)
+            assert notes(chat.told) == []  # it would begin a turn
+            codex.play(begins(), ends())
+            await chat.until(TurnEnd)
+            await chat.agent.send("again")
+            return await chat.until(TurnStart, 2)
+    told = run(test())
+    assert notes(told) == [NOW.format("Reads only")] and told[-1] == TurnStart()
+
+
+def test_a_turn_that_codex_begins_has_the_mode_it_was_told_of(codex):
+    async def test():
+        async with running(codex) as chat:
+            await chat.agent.set_mode("read-only")
+            await codex.gets("thread/settings/update")
+            await asyncio.sleep(0.05)
+            codex.play(begins())
+            await chat.until(TurnStart)
+            await chat.agent.set_mode("workspace")
+            return await chat.until(ItemEvent)
+    assert notes(run(test())) == [NOW.format("Works in this repo")]
+
+
+def test_a_message_that_joins_a_running_turn_does_not_count_for_the_next(codex):
+    codex.on("turn/start", {"result": {"turn": turn(id="tu-5")}})
+
+    async def test():
+        async with running(codex) as chat:
+            codex.play(begins("tu-5"))
+            await chat.until(TurnStart)
+            await chat.agent.send("hi")
+            codex.play(ends(id="tu-5"))
+            await chat.until(TurnEnd)
+            await chat.agent.set_mode("read-only")
+            await codex.gets("thread/settings/update")
+            await asyncio.sleep(0.05)
+            codex.play(begins("tu-6"))
+            return await chat.until(TurnStart, 2)
+    assert notes(run(test())) == []
+
+
+def test_a_picked_mode_is_told_to_codex_at_once(codex):
+    codex.on("config/read", writing((True, USER)))
+
+    async def test():
+        async with running(codex) as chat:
+            await chat.agent.set_mode("plan")
+            await codex.gets("thread/settings/update")
+            await chat.agent.set_mode("workspace")
+            await codex.gets("thread/settings/update", times=2)
+    run(test())
+
+    def told(mode, policy):
+        return {"threadId": "th-1", "approvalPolicy": "on-request", "approvalsReviewer": "user",
+                "sandboxPolicy": policy,
+                "collaborationMode": {"mode": mode, "settings": {"model": "big", "reasoning_effort": None,
+                                                                 "developer_instructions": None}}}
+    assert sent(codex, "thread/settings/update") == [told("plan", READ),
+                                                     told("default", {**WRITE, "networkAccess": True})]
+
+
+def test_telling_the_mode_holds_nothing_up_and_the_last_choice_wins(codex):
+    codex.on("thread/settings/update")  # no answer
+    codex.then("thread/settings/update", {"result": {}})
+
+    async def test():
+        async with running(codex) as chat:
+            for mode in ("read-only", "plan", "workspace", "plan"):
+                assert await asyncio.wait_for(chat.agent.set_mode(mode), 0.5) == mode
+                await codex.gets("thread/settings/update")
+            await asyncio.sleep(0.05)
+            assert len(sent(codex, "thread/settings/update")) == 1
+            codex.play({"result": {}, "to": "thread/settings/update"})
+            await codex.gets("thread/settings/update", times=2)
+            await asyncio.sleep(0.05)
+    run(test())
+    assert [params["collaborationMode"]["mode"] for params in sent(codex, "thread/settings/update")] == [
+        "default", "plan"]
+
+
+def test_a_mode_that_codex_cannot_be_told_is_no_error(codex, caplog):
+    codex.on("thread/settings/update", {"error": {"code": 1, "message": SECRET}})
+
+    async def test():
+        async with running(codex) as chat:
+            assert await chat.agent.set_mode("read-only") == "read-only"
+            await codex.gets("thread/settings/update")
+            await asyncio.sleep(0.05)
+            await chat.agent.send("hi")
+    run(test())
+    assert sent(codex, "turn/start")[0]["sandboxPolicy"] == READ
+    assert "CodexError" in caplog.text and SECRET not in caplog.text
+
+
+def test_a_mode_picked_as_the_session_opens_is_told_afterwards(codex):
+    codex.on("thread/start")
+
+    async def test():
+        agent = make(codex)
+        starting = asyncio.create_task(agent.start())
+        await codex.gets("thread/start")
+        await agent.set_mode("read-only")
+        codex.play({**thread(), "to": "thread/start"})
+        info = await starting
+        await codex.gets("thread/settings/update")
+        await agent.close()
+        return info.mode
+    assert run(test()) == "read-only"
+    assert sent(codex, "thread/settings/update")[0]["sandboxPolicy"] == READ
 
 
 # Turns
@@ -783,6 +1004,39 @@ def test_clear_gives_a_new_session(codex):
     assert sent(codex, "turn/start")[1]["threadId"] == "th-2"
 
 
+def test_clear_first_shows_what_waited_for_a_turn(codex):
+    left_running(codex)
+    codex.then("thread/start", thread("th-2"))
+    error = {"threadId": "th-1", "turnId": "tu-1", "willRetry": False, "error": failure("Something broke.")}
+
+    async def test():
+        async with running(codex) as chat:
+            await chat.agent.send("hi")
+            before = len(await chat.until(TurnEnd))
+            codex.play(item("completed", command("completed", output="done\n", code=0)),
+                       {"send": note("error", **error)})
+            await chat.until(TaskEvent, 2)
+            await asyncio.sleep(0.05)
+            await chat.agent.send("/clear")
+            return (await chat.until(TurnEnd, 2))[before + 1:]
+    told = run(test())
+    assert told[0] == TurnStart() and told[1].item["result"] == "done\n"
+    assert notes(told) == ["Something broke.", "Codex no longer knows what is above."]
+
+
+def test_clear_ends_a_turn_that_codex_began(codex):
+    codex.then("thread/start", thread("th-2"))
+
+    async def test():
+        async with running(codex) as chat:
+            codex.play(begins("tu-5"))
+            await chat.until(TurnStart)
+            await chat.agent.send("/clear")
+            await chat.until(TurnEnd)
+    run(test())
+    assert sent(codex, "turn/interrupt") == [{"threadId": "th-1", "turnId": "tu-5"}]
+
+
 @pytest.mark.parametrize("text", ["/new", "/reset", " /clear now"])
 def test_the_other_names_of_clear(codex, text):
     codex.then("thread/start", thread("th-2"))
@@ -915,7 +1169,85 @@ def test_results_reach_a_running_turn(codex):
     assert [each["t"] for each in items(told)] == ["action", "reply", "action", "action"]
 
 
-def test_results_that_came_too_late_go_with_the_next_message(codex):
+def test_results_that_came_too_late_get_a_turn_of_their_own(codex, monkeypatch):
+    monkeypatch.setattr(codex_module, "_OWNER_FIRST_SECONDS", 0.05)
+    codex.on("turn/steer", ends(), {"error": {"code": -32600, "message": "no active turn"}})
+    codex.then("turn/start", {"result": {"turn": turn(id="tu-2")}}, begins("tu-2"), ends(id="tu-2"))
+    results = ["[eyeball] It is done."]
+
+    async def test():
+        async with running(codex, extra_context=lambda: results.pop() if results else None) as chat:
+            await chat.agent.set_mode("read-only")
+            await chat.agent.send("hi")
+            codex.play(item("completed", command("completed", code=0)))
+            await chat.until(TurnEnd, 2)
+            await asyncio.sleep(0.2)
+            return list(chat.told)
+    told = run(test())
+    first, second = sent(codex, "turn/start")
+    assert second == {**first, "input": [{"type": "text", "text": "[eyeball] It is done.", "text_elements": []}]}
+    assert told[-2:] == [TurnStart(), TurnEnd("th-1", False)]
+
+
+def test_results_that_a_running_turn_refuses_wait_for_its_end(codex, monkeypatch):
+    monkeypatch.setattr(codex_module, "_OWNER_FIRST_SECONDS", 0.05)
+    codex.on("turn/steer", {"error": {"code": 1, "message": "not now"}})
+    results = ["[eyeball] It is done."]
+
+    async def test():
+        async with running(codex, extra_context=lambda: results.pop() if results else None) as chat:
+            await chat.agent.send("hi")
+            codex.play(item("completed", command("completed", code=0)))
+            await codex.gets("turn/steer")
+            await asyncio.sleep(0.2)
+            assert len(sent(codex, "turn/start")) == 1
+            codex.play(ends())
+            await codex.gets("turn/start", times=2)
+    run(test())
+
+
+def test_results_that_cannot_be_given_wait_for_the_owner(codex, monkeypatch):
+    monkeypatch.setattr(codex_module, "_OWNER_FIRST_SECONDS", 0.05)
+    codex.on("turn/steer", ends(), {"error": {"code": 1, "message": "no"}})
+    codex.then("turn/start", {"error": {"code": 1, "message": "no"}})
+    codex.then("turn/start", {"result": {"turn": turn(id="tu-2")}}, begins("tu-2"))
+    results = ["[eyeball] It is done."]
+
+    async def test():
+        async with running(codex, extra_context=lambda: results.pop() if results else None) as chat:
+            await chat.agent.send("hi")
+            codex.play(item("completed", command("completed", code=0)))
+            await codex.gets("turn/start", times=2)
+            await asyncio.sleep(0.2)
+            await chat.agent.send("again")
+    run(test())
+    texts = [[part["text"] for part in params["input"]] for params in sent(codex, "turn/start")]
+    assert texts == [["hi"], ["[eyeball] It is done."], ["again", "[eyeball] It is done."]]
+
+
+def test_a_message_waits_for_the_results_turn_that_is_just_starting(codex, monkeypatch):
+    monkeypatch.setattr(codex_module, "_OWNER_FIRST_SECONDS", 0.05)
+    codex.on("turn/steer", ends(), {"error": {"code": 1, "message": "no"}})
+    codex.then("turn/start")
+    codex.then("turn/start", {"result": {"turn": turn(id="tu-2")}})
+    results = ["[eyeball] It is done."]
+
+    async def test():
+        async with running(codex, extra_context=lambda: results.pop() if results else None) as chat:
+            await chat.agent.send("hi")
+            codex.play(item("completed", command("completed", code=0)))
+            await codex.gets("turn/start", times=2)
+            sending = asyncio.create_task(chat.agent.send("again"))
+            await asyncio.sleep(0.05)
+            assert len(sent(codex, "turn/start")) == 2
+            codex.play({"result": {"turn": turn(id="tu-2")}, "to": "turn/start"}, begins("tu-2"))
+            await sending
+    run(test())
+    assert [part["text"] for part in sent(codex, "turn/start")[2]["input"]] == ["again"]
+
+
+def test_results_that_came_too_late_go_with_the_next_message(codex, monkeypatch):
+    monkeypatch.setattr(codex_module, "_OWNER_FIRST_SECONDS", 5)
     codex.on("turn/steer", ends(), {"error": {"code": -32600, "message": "no active turn"}})
     codex.then("turn/start", {"error": {"code": 1, "message": "no"}})
     codex.then("turn/start", {"result": {"turn": turn(id="tu-3")}}, begins("tu-3"))

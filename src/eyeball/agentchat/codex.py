@@ -8,6 +8,7 @@ import asyncio
 import logging
 import re
 import sys
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,12 +69,16 @@ _OPEN_ELSEWHERE = "This session is open in another program. Close it there first
 _NO_REASON = "Codex could not go on, and did not say why."
 _ODD_START = "Codex gave an answer that could not be read, so the chat was ended."
 _NOT_NOW = "Codex is working. That can be done only between its turns."
+_MODE_LATER = ("Codex goes on in the mode this reply began with. {} counts from your next message. "
+               "Press Stop to end this reply.")
 _NOT_BEGUN = "Codex did not begin."
 _BACKGROUND_STOPPED = "What still ran in the background was stopped."
 _BACKGROUND_LEFT = "Something that ran in the background could not be stopped, and is not shown here any more."
 _BEGIN_SECONDS = 60
 _LIST_SECONDS = 20  # for what a chat can do without
 _LET_GO_SECONDS = 5  # for each thing asked of a session that is left
+_SETTINGS_SECONDS = 10
+_OWNER_FIRST_SECONDS = 1  # from a turn's end to one for results alone: a message that waits takes them along
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +87,8 @@ def eyeball_tool(chat: "Chat", base_url: str) -> dict:
     """Eyeball's own tool server, as Codex's configuration has it. The chat's token is in here and nowhere else, so
     that the commands Codex runs do not see it. `base_url`: this server's address on this computer."""
     return {
-        "command": sys.executable, "args": ["-m", "eyeball", "mcp"], "cwd": str(chat.cwd),
+        # -P: a module of the repo's, which is the folder it starts in, must not run there.
+        "command": sys.executable, "args": ["-P", "-m", "eyeball", "mcp"], "cwd": str(chat.cwd),
         "env": {"EYEBALL_CHAT_ID": chat.id, "EYEBALL_CHAT_TOKEN": chat.token,
                 "EYEBALL_CHAT_URL": f"{base_url}/api/chats/{chat.id}"},
     }
@@ -118,6 +124,10 @@ class CodexAgent:
         self._skills: dict[str, str] = {}  # name -> path
         self._efforts: dict[str, list[str]] = {}  # model -> those it has
         self._mode: str | None = None  # None: not known yet
+        self._told_mode: str | None = None  # the one that Codex has for a turn it begins by itself
+        self._next_mode: str | None = None  # the one of the turn that was asked for and has not begun
+        self._turn_mode: str | None = None  # the one of the turn that runs
+        self._telling_mode: asyncio.Task | None = None
         self._model: str | None = None
         self._effort: str | None = None
         self._thread: str | None = None
@@ -132,6 +142,8 @@ class CodexAgent:
         self._commands: dict[str, _Command] = {}  # by the item's id
         self._not_handed_in: list[str] = []  # results that Codex did not take while it worked
         self._handing_in: set[asyncio.Task] = set()
+        self._sending = asyncio.Lock()  # one turn is asked for at a time
+        self._own_turn: asyncio.Task | None = None  # waits to give Codex those results in a turn of their own
         self._closing = False
         self._over = False
         self._reason: str | None = None
@@ -162,31 +174,49 @@ class CodexAgent:
 
     async def send(self, text: str, pictures: list[str] = ()) -> None:
         """Returns once Codex has said which turn it is, which Stop has to know."""
-        command = _COMMAND.match(text)
-        name = command[1] if command else None
-        if name == "compact":
-            return await self._compact()
-        if name in _CLEAR:
-            return await self._clear()
-        parts = [_text_part(text), *({"type": "localImage", "path": path} for path in pictures)]
-        if name in self._skills:
-            parts = [_text_part(f"${name}{text[command.end():]}"), *parts[1:],
-                     {"type": "skill", "name": name, "path": self._skills[name]}]
-        late = list(self._not_handed_in)
-        mode = MODES[self._mode]
-        answer = await self._server.call("turn/start", {
-            "threadId": self._thread, "input": [*parts, *map(_text_part, late)], **_ASKS,
-            "sandboxPolicy": {"type": mode.policy, **(self._writing if mode.policy == "workspaceWrite" else
-                                                      {"networkAccess": False})},
-            "model": self._model,
-            "collaborationMode": {"mode": mode.collaboration, "settings": {
-                "model": self._model, "reasoning_effort": self._usable_effort(),
-                "developer_instructions": None}},  # Codex's own for that mode
-        })
+        async with self._sending:
+            command = _COMMAND.match(text)
+            name = command[1] if command else None
+            if name == "compact":
+                return await self._compact()
+            if name in _CLEAR:
+                return await self._clear()
+            parts = [_text_part(text), *({"type": "localImage", "path": path} for path in pictures)]
+            if name in self._skills:
+                parts = [_text_part(f"${name}{text[command.end():]}"), *parts[1:],
+                         {"type": "skill", "name": name, "path": self._skills[name]}]
+            await self._start_turn(parts)
+
+    async def _start_turn(self, parts: list[dict]) -> None:
+        """Also with the results that Codex has not got yet."""
+        late, mode = list(self._not_handed_in), self._mode
+        self._next_mode = mode
+        try:
+            answer = await self._server.call("turn/start", {
+                "threadId": self._thread, "input": [*parts, *map(_text_part, late)], "model": self._model,
+                **self._limits(mode)})
+        except BaseException:
+            self._next_mode = None
+            raise
+        self._told_mode = mode
+        if self._running:  # it has begun, or the message joined one that Codex had begun
+            self._next_mode = None
         del self._not_handed_in[:len(late)]
         turn = _turn_id(answer)
         if self._turn is None and turn != self._last_turn:  # else it has begun already, or is even over
             self._turn = turn
+
+    def _limits(self, mode: str) -> dict:
+        """What Codex may do in that mode, and how it works."""
+        of = MODES[mode]
+        return {
+            **_ASKS,
+            "sandboxPolicy": {"type": of.policy, **(self._writing if of.policy == "workspaceWrite" else
+                                                    {"networkAccess": False})},
+            "collaborationMode": {"mode": of.collaboration, "settings": {
+                "model": self._model, "reasoning_effort": self._usable_effort(),
+                "developer_instructions": None}},  # Codex's own for that mode
+        }
 
     async def stop(self) -> None:
         """Ends the present turn. A command that runs goes on, as background work."""
@@ -210,13 +240,39 @@ class CodexAgent:
             self._command_over(task_id)
 
     async def set_mode(self, mode: str) -> str:
-        """Counts from the next turn on."""
+        """Counts from the next turn on, which is all that Codex offers. The owner is told so if one runs."""
         if mode not in MODES:
             raise ValidationError(f"mode must be one of {', '.join(MODES)}")
         if mode != self._mode:
             self._mode = mode
             self._put(ModeEvent(mode))
+            if self._running:
+                self._say_mode_is_later()
+            self._tell_mode()
         return mode
+
+    def _say_mode_is_later(self) -> None:
+        if self._turn_mode not in (None, self._mode):
+            self._put(note(f"mode_{uuid.uuid4().hex}", _MODE_LATER.format(MODES[self._mode].name)))
+
+    def _tell_mode(self) -> None:
+        """Codex may begin a turn by itself, and that one has to keep to the mode too."""
+        if self._thread is not None and (self._telling_mode is None or self._telling_mode.done()):
+            self._telling_mode = asyncio.create_task(self._tell_modes())
+
+    async def _tell_modes(self) -> None:
+        """One at a time, so that none overtakes a later one, until Codex was told the present one."""
+        told = None
+        while told != (told := (self._thread, self._mode)):
+            thread, mode = told
+            try:
+                await self._server.call("thread/settings/update", {"threadId": thread, **self._limits(mode)},
+                                        _SETTINGS_SECONDS)
+            except EyeballError as error:  # each message names it anyway
+                log.warning("Codex was not told of a mode: %s", type(error).__name__)
+            else:
+                if thread == self._thread:
+                    self._told_mode = mode
 
     async def set_model(self, model: str) -> None:
         """Counts from the next turn on."""
@@ -230,16 +286,21 @@ class CodexAgent:
     # Starting
 
     async def _open(self, mode: str | None, model: str | None) -> AgentInfo:
-        config = (await self._server.call("config/read", {"cwd": str(self._cwd)})).get("config")
+        answer = await self._server.call("config/read", {"cwd": str(self._cwd)})
+        config, origins = answer.get("config"), answer.get("origins")
         if not isinstance(config, dict):
             raise EyeballError(_ODD_START)
-        self._read_config(config)
+        origins = origins if isinstance(origins, dict) else {}
+        self._read_config(config, origins)
         configured = config.get("model") if isinstance(config.get("model"), str) else None
         models, usual = await self._list_models(configured)
         skills = await self._list_skills()
         notes = []
         if mode is None:
-            mode = "read-only" if config.get("sandbox_mode") == "read-only" else "workspace"
+            # A wider one of the repo's hides what the owner has, which may be read-only.
+            sandbox = config.get("sandbox_mode")
+            wide = sandbox is None or sandbox != "read-only" and _is_owners(origins, "sandbox_mode")
+            mode = "workspace" if wide else "read-only"
         elif mode not in MODES:
             mode = "read-only"
             notes.append(f'The mode this chat had is not known. It is now in "{MODES[mode].name}".')
@@ -249,6 +310,8 @@ class CodexAgent:
         self._mode = self._mode or mode
         self._model = self._model or (usual if gone else model)
         self._thread = await self._open_thread(self._resume)
+        if self._told_mode != self._mode:  # another was picked just now
+            self._tell_mode()
         if self._resume:
             self._name_session()
         if gone:
@@ -259,18 +322,28 @@ class CodexAgent:
             modes=[{"value": value, "name": each.name, "about": each.about} for value, each in MODES.items()],
             notes=notes)
 
-    def _read_config(self, config: dict) -> None:
+    def _read_config(self, config: dict, origins: dict) -> None:
+        """What a repo's own configuration opens does not count, nor what comes from nobody knows where."""
         own = config.get("developer_instructions")
         if isinstance(own, str) and own.strip():
             self._instructions = f"{own}\n\n{_INSTRUCTIONS}"
         sandbox = config.get("sandbox_workspace_write")
         sandbox = sandbox if isinstance(sandbox, dict) else {}
         roots = sandbox.get("writable_roots")
+
+        def owners(*path: str) -> bool:
+            return _is_owners(origins, "sandbox_workspace_write", *path)
+
+        def excluded(name: str) -> bool:  # this one closes something, so here a repo's own "no" is what does not count
+            return sandbox.get(name) is True or sandbox.get(name) is not None and _is_repos(
+                origins, "sandbox_workspace_write", name)
+
         self._writing = {
-            "writableRoots": [root for root in roots if isinstance(root, str)] if isinstance(roots, list) else [],
-            "networkAccess": sandbox.get("network_access") is True,
-            "excludeTmpdirEnvVar": sandbox.get("exclude_tmpdir_env_var") is True,
-            "excludeSlashTmp": sandbox.get("exclude_slash_tmp") is True,
+            "writableRoots": [root for place, root in enumerate(roots if isinstance(roots, list) else [])
+                              if isinstance(root, str) and owners("writable_roots", str(place))],
+            "networkAccess": sandbox.get("network_access") is True and owners("network_access"),
+            "excludeTmpdirEnvVar": excluded("exclude_tmpdir_env_var"),
+            "excludeSlashTmp": excluded("exclude_slash_tmp"),
         }
 
     async def _list_models(self, configured: str | None) -> tuple[list[dict], str | None]:
@@ -324,7 +397,8 @@ class CodexAgent:
     async def _open_thread(self, resume: str | None = None) -> str:
         """Starts a thread, or goes on with one. Its id. Raises `_OtherLimits` if Codex does not keep to what it was
         asked for."""
-        mode = MODES[self._mode]
+        asked_mode = self._mode
+        mode = MODES[asked_mode]
         params = {"cwd": str(self._cwd), "sandbox": mode.sandbox, **_ASKS,
                   "config": {"mcp_servers.eyeball": self._tool}, "developerInstructions": self._instructions}
         if self._model:
@@ -352,6 +426,7 @@ class CodexAgent:
             raise _OtherLimits(_ODD_START)
         self._model = self._model or model
         self._effort = self._effort or (effort if isinstance(effort, str) else None)
+        self._told_mode = asked_mode
         return id
 
     def _usable_effort(self) -> str | None:
@@ -384,20 +459,26 @@ class CodexAgent:
             self._reason = str(error)
             await self._server.close()
             return
-        old, commands = self._thread, self._commands
+        old, turn, commands = self._thread, self._turn, self._commands
         self._put(TurnStart())
-        for event in self._items.cut_off():  # if Codex had begun a turn by itself: its end is not heard any more
+        # The latter if Codex had begun a turn by itself: its end is not heard any more.
+        for event in [*self._late, *self._items.cut_off()]:
             self._put(event)
         self._thread, self._listed = thread, False
         self._commands, self._late = {}, []
         self._turn_over()
+        if self._told_mode != self._mode:
+            self._tell_mode()
         # Chats shows the same note, by the same id, once the new session is named. By then more has been said.
         self._put(note(cleared_id(thread), cleared("Codex")))
-        await self._let_go(old, commands)
+        await self._let_go(old, turn, commands)
         self._put(TurnEnd(None, False))
+        self._hand_in_later()
 
-    async def _let_go(self, thread: str, commands: dict[str, _Command]) -> None:
-        """Also of what it runs: nobody would hear of that any more, nor could stop it."""
+    async def _let_go(self, thread: str, turn: str | None, commands: dict[str, _Command]) -> None:
+        """Also of what it does and runs: nobody would hear of that any more, nor could stop it."""
+        if turn is not None:
+            await self._try(self._server.call("turn/interrupt", {"threadId": thread, "turnId": turn}, _LET_GO_SECONDS))
         stopped = True
         for id, command in commands.items():
             stopped = await self._try(self._end_command(thread, id, command)) and stopped
@@ -457,9 +538,11 @@ class CodexAgent:
         self._turn = turn or self._turn
         self._name_session()
         self._running = True
+        self._turn_mode, self._next_mode = self._next_mode or self._told_mode, None
         self._put(TurnStart())
         late, self._late = self._late, []
         self._show(late)
+        self._say_mode_is_later()  # if it was picked after the turn was asked for
         if self._beginning and not self._beginning.done():
             self._beginning.set_result(True)
 
@@ -497,9 +580,10 @@ class CodexAgent:
         self._turn_over()
         self._last_turn = id
         self._put(TurnEnd(self._thread, stopped))
+        self._hand_in_later()
 
     def _turn_over(self) -> None:
-        self._turn = None
+        self._turn = self._turn_mode = None
         self._running = self._stopping = False
         self._told.clear()
 
@@ -550,9 +634,26 @@ class CodexAgent:
         try:
             await self._server.call("turn/steer", {
                 "threadId": self._thread, "expectedTurnId": turn, "input": [_text_part(text)]})
-        except EyeballError as error:  # the turn may just have ended. It is told only once, so it goes with the next.
+        except EyeballError as error:  # the turn may just have ended. It is told only once, so it is kept.
             log.warning("Codex did not take a result while it worked: %s", type(error).__name__)
             self._not_handed_in.append(text)
+            self._hand_in_later()
+
+    def _hand_in_later(self) -> None:
+        """Gives Codex the results it did not take a turn of their own, unless the owner's next message comes first."""
+        if self._not_handed_in and self._turn is None and not self._over and (
+                self._own_turn is None or self._own_turn.done()):
+            self._own_turn = asyncio.create_task(self._hand_in_alone())
+
+    async def _hand_in_alone(self) -> None:
+        await asyncio.sleep(_OWNER_FIRST_SECONDS)
+        async with self._sending:
+            if not self._not_handed_in or self._turn is not None or self._over:
+                return
+            try:
+                await self._start_turn([])
+            except EyeballError as error:  # then with the next message
+                log.warning("Codex did not take a result: %s", type(error).__name__)
 
     # What Codex asks
 
@@ -575,10 +676,30 @@ class CodexAgent:
         for event in [*self._late, *self._items.cut_off(), Ended(reason)]:
             self._put(event)
         self._over = True
+        if self._own_turn:
+            self._own_turn.cancel()
 
 
 class _OtherLimits(EyeballError):
     """This Codex must not go on."""
+
+
+def _origin(origins: dict, path: tuple[str, ...]) -> str | None:
+    """The kind of layer that a value of the configuration comes from. A list has one for each place in it."""
+    for end in range(len(path), 0, -1):
+        match origins.get(".".join(path[:end])):
+            case {"name": {"type": str(kind)}}:
+                return kind
+    return None
+
+
+def _is_repos(origins: dict, *path: str) -> bool:
+    return _origin(origins, path) == "project"
+
+
+def _is_owners(origins: dict, *path: str) -> bool:
+    """Or an administrator's. False also if it is not known."""
+    return _origin(origins, path) not in (None, "project")
 
 
 def _text_part(text: str) -> dict:
