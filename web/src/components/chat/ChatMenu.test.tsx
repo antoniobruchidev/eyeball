@@ -243,7 +243,7 @@ describe('the trust question', () => {
       plain('look', 'command'), plain('helper', 'agent'),
     ] })
     expect(screen.queryByText(NOTHING)).toBeNull()
-    expect(screen.getByText('It brings 1 skill, 1 command and 1 agent. 1 of them allows or starts something once it is used:')).toBeTruthy()
+    expect(screen.getByText('It brings 1 skill, 1 command and 1 agent. 1 of them may allow or start something once it is used:')).toBeTruthy()
     const box = screen.getByRole('group', { name: 'Skills and agents it brings' })
     expect(within(box).getAllByRole('listitem').map(each => each.textContent)).toEqual([
       'Skill deploy\\u3164 (in apps/web)Allowed without asking: BashHook: ./x.sh\\u202e',

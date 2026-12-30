@@ -90,7 +90,7 @@ function Brings({ brings }: { brings: Starts['brings'] }) {
     <>
       <p>
         It brings {[counts.slice(0, -1).join(', '), counts.at(-1)].filter(Boolean).join(' and ')}
-        {doing > 0 && `. ${doing} of them ${doing === 1 ? 'allows or starts something once it is' : 'allow or start something once they are'} used`}:
+        {doing > 0 && `. ${doing} of them ${doing === 1 ? 'may allow or start something once it is' : 'may allow or start something once they are'} used`}:
       </p>
       <div ref={box} role="group" aria-label="Skills and agents it brings" className="chat-menu-starts" tabIndex={0}>
         <ul>
