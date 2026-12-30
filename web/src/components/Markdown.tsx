@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { ReactNode } from 'react'
-import { linkShows } from '../lib/links'
+import { addressShown, linkShows } from '../lib/links'
 import { parseDocument, parseInstructions } from '../lib/markdown'
 import type { Block, Inline } from '../lib/markdown'
 import { hiddenIn, visible } from '../lib/visible'
@@ -124,7 +124,7 @@ function Link({ link, how }: { link: Extract<Inline, { t: 'link' }>; how: How })
   const shows = linkShows(text, link.href)
   if (shows === 'text') return to(words)
   // Each on its own for the writing direction: a turn in the text must not reach the address.
-  const address = <bdi dir="ltr" className="md-href">{visible(link.href, true)}</bdi>
+  const address = <bdi dir="ltr" className="md-href">{visible(addressShown(link.href), true)}</bdi>
   if (shows === 'address') return <>{to(address)}{text.trim() && <> (written as “<bdi>{visible(text, true)}</bdi>”)</>}</>
   return <>{to(<bdi>{words}</bdi>)} ({address})</>
 }

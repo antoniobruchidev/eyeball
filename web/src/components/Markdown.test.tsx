@@ -126,6 +126,17 @@ describe('a link in a reply', () => {
     }
   })
 
+  it('is named by the host it leads to when a name before it looks like one', () => {
+    for (const [source, shown] of [
+      ['<https://google.com@evil.example>', 'https://evil.example/ (written as “https://google.com@evil.example”)'],
+      ['[https://a:b@evil.example/x](https://a:b@evil.example/x)', 'https://evil.example/x (written as “https://a:b@evil.example/x”)'],
+      ['[docs](https://google.com@evil.example/x)', 'docs (https://evil.example/x)'],
+      ['<https://example.com/@name>', 'https://example.com/@name'],
+    ]) {
+      expect(show(source).textContent).toBe(shown)
+    }
+  })
+
   it('is named by its address when its text looks like another one', () => {
     const p = show('Go to [https://bank.example](https://evil.example/x).')
     expect(p.querySelector('a')!.textContent).toBe('https://evil.example/x')
