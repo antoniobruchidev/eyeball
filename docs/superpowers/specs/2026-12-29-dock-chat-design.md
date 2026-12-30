@@ -120,7 +120,7 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
   relies on it alone: where Claude runs in a dashboard terminal and its session can't be told, resuming any session
   warns first. A new chat never does. (Call.)
 - One open outside Eyeball gets the same warning where the record shows it: "This seems to be open in another terminal or dashboard.
-  Continue here anyway?" Codex refuses a second writer by itself.
+  Continue here anyway?" Codex refuses a second writer by itself (tried).
 - Several browser windows and the phone may show one chat. They are viewers of the same program, and an answer in one
   shows in all.
 
@@ -142,9 +142,8 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 - An answer names its question. One that comes second is refused with "Already answered".
 - The mode (asks first, accepts edits, plans, and automatic where the account has it) can be changed in the window. The
   mode that skips all questions is not offered. (Call.)
-- Codex can ask its choices only through a part that OpenAI calls experimental, off by default in its normal mode.
-  Eyeball turns it on where the installed version has it. Elsewhere Codex asks in plain text and the owner answers in
-  plain text.
+- Codex asks its choices in its normal mode without anything being turned on (tried; see "Codex, as tried"). Where it
+  asks in plain text instead, the owner answers in plain text.
 
 ## Who may use it
 
@@ -192,8 +191,45 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 | Chat, then command line, then chat? | Yes, same id, nothing lost. Tried with `claude -p --resume` and, from the finished window, with the full-screen `claude --resume` and back. The first time in a repo that one asks its own questions about trust and MCP servers. |
 | Can a running session be told? | Yes: a record with `sdk-py` for a chat and `cli` for a terminal, gone once closed. |
 
-**Not tried: anything with Codex.** It is not installed on the owner's computer. All about it here is from its
-documentation and source. The Codex step begins with the same trial and changes this document if needed.
+## Codex, as tried
+
+With the real Codex 0.180.0 (`codex app-server`), signed in with a ChatGPT plan, on 2026-12-30.
+
+| Question | Answer |
+|---|---|
+| Does starting a chat ask for trust? | No. A start that may write files marks the repo as trusted in `~/.codex/config.toml` and starts the repo's MCP servers at once. A read-only start does neither. The switch meant to prevent it did nothing. |
+| Do approvals come to the program? | Yes: commands, file changes and tools of MCP servers. A no works, also where it is not among the offered answers. It takes no reason, but a message sent into the running turn reaches Codex as one. |
+| "Always"? | Codex offers a rule for commands that begin the same way. From its documentation: it is saved for all repos in `~/.codex/rules/default.rules`, and such a command then runs outside the sandbox. |
+| Choices? | In the normal mode as a message with questions and options, answered by a message; Codex waits about a minute at a time meanwhile. In plan mode as a request that waits. |
+| Plans? | The plan comes as an item and the turn ends. There is no question. A yes is a new turn in the normal mode. |
+| Stop? | The turn ends at once, but a command that runs goes on. It can be listed and stopped by itself. |
+| Closing? | Ends the program and all that it runs. |
+| One session in two programs? | The second is refused: "already has an active writer". Reading it still works. |
+| Chat, then command line, then chat? | Yes, same id, nothing lost. Tried with `codex exec resume`, not yet with the full-screen `codex resume`. |
+| Is a chat in the list? | Yes, from its first message on, as an interactive session. A folder filter matches only that very folder. |
+| Pictures, skills, summing up? | All work. Summing up during a turn ends that turn. `/` commands are not known here: `/status` reaches the model as text. |
+| Eyeball's own tool? | Works. Its key can be given to the tool alone, so commands that Codex runs do not see it. |
+
+What follows from it:
+
+- **Trust is asked before Codex is started at all**, separately from Claude's, with what Codex would load from the repo:
+  `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules`, `.agents/skills`. A yes also makes Codex itself trust the
+  repo, in a terminal too; the question says so. The repo's hooks still don't run until they are reviewed with `/hooks`
+  in a terminal.
+- **Modes:** "Works in this repo" (changes files here and runs commands in Codex's sandbox without asking; asks before
+  leaving it), "Reads only" (asks before each change), "Plans". A new chat starts as Codex would in a terminal:
+  "Works in this repo", or "Reads only" if the owner's configuration says so. (Call.) Full access and never asking are
+  not offered, whatever a configuration says: if Codex reports another sandbox, policy or reviewer than was asked for,
+  the chat does not start. Codex's automatic reviewer is not offered. (Call.)
+- **A plan or choice that is open when Codex's turn ends stays open**, and the chat counts as asking until it is
+  answered or stopped.
+- **After Stop**, a command that goes on is listed as background work, with its own Stop.
+- `/compact` and `/clear` are offered, and the repo's and owner's skills as `/name`. The rest needs a terminal.
+- **Lists and old messages** are read by a second `codex app-server` that never opens a session, started when needed and
+  ended a minute after its last use.
+- Nothing is turned on that Codex calls under development. The list of background commands and its plan mode are
+  experimental there; without the first, no such list is shown.
+- Versions before 0.180 are refused, with the version that is needed.
 
 ## Before a public release
 
@@ -205,6 +241,11 @@ release contains this. Using it on the owner's own computer doesn't wait for tha
 **Until there is an answer** the code stays on its own branch, not pushed, since the repo is public and people install
 from it. It is installed only on the owner's computer. Other releases go on without it. Afterwards it comes in as a
 normal part. (Decided by the owner on 2026-12-29.)
+
+For Codex: OpenAI's page on the app-server says that a "local or open-source application using Codex app-server
+authentication" can go on using it, that commercial or hosted services never may, and recommends its "Sign in with
+ChatGPT", where Eyeball would hold the sign-in itself. It does not say whether a new application may begin with the
+first. Ask OpenAI too before a public release. (https://learn.chatgpt.com/docs/app-server, read on 2026-12-30.)
 
 ## Testing
 
