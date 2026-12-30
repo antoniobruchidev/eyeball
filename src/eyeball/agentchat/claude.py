@@ -28,7 +28,7 @@ from claude_agent_sdk import (
 
 from ..errors import EyeballError, ValidationError
 from .claude_items import Items
-from .model import AgentInfo, Ended, Event, ItemEvent, ModeEvent, PlanModeEvent, TurnEnd
+from .model import NOBODY_ANSWERED_AT_END, AgentInfo, Ended, Event, ItemEvent, ModeEvent, PlanModeEvent, TurnEnd
 
 Ask = Callable[[dict], Awaitable[dict]]  # Question -> Answer
 
@@ -49,7 +49,13 @@ _SAVED = {
     "session": "for this chat only",
 }
 _NO = "The owner said no."
-_NOT_ALLOWED = "This could not be allowed."
+# What Claude is told where the owner did not say no: it would quote that as the owner's word and stop asking.
+_ASK_AGAIN = "Ask again if it is still needed."
+_WENT_WRONG = f"Something went wrong in Eyeball, so this was not allowed. The owner did not say no. {_ASK_AGAIN}"
+_NOT_ASKED_NOW = f"Nobody was asked: the mode was just being changed. {_ASK_AGAIN}"
+_YES_AT_END = f"The owner said yes, but the chat ended. {_ASK_AGAIN}"
+_YES_IN_CHANGE = f"The owner said yes, but the mode was just being changed, so this was not allowed. {_ASK_AGAIN}"
+_YES_TO_PLAN = f"The owner said yes to the plan, but the mode was changed or could not be set, so it is not approved. {_ASK_AGAIN}"
 _MODE_UNCHANGED = "Claude did not change its mode."
 _MODE_REFUSED = "Claude did not take this mode. Not every model and account has every mode."
 _MODE_UNANSWERED = "Claude did not answer, so the mode may not have changed."
@@ -484,20 +490,20 @@ class ClaudeAgent:
     async def _decide(self, tool: str, input: dict,
                       context: ToolPermissionContext) -> PermissionResultAllow | PermissionResultDeny:
         if self._nothing_allowed():
-            return PermissionResultDeny(message=_NOT_ALLOWED)
+            return PermissionResultDeny(message=NOBODY_ANSWERED_AT_END if self._over else _NOT_ASKED_NOW)
         try:
             result = await self._put_to_owner(tool, input, context)
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():  # Claude Code has taken the request back
                 raise
-            result = PermissionResultDeny(message=_NOT_ALLOWED)
+            result = PermissionResultDeny(message=_WENT_WRONG)
         except Exception:
-            result = PermissionResultDeny(message=_NOT_ALLOWED)
+            result = PermissionResultDeny(message=_WENT_WRONG)
         # That may have changed while the owner was thinking.
         if self._nothing_allowed() and isinstance(result, PermissionResultAllow):
             if not self._over:  # else the chat says that it has ended
                 self._put_note(_YES_WHILE_TAKING_BACK)
-            return PermissionResultDeny(message=_NOT_ALLOWED)
+            return PermissionResultDeny(message=_YES_AT_END if self._over else _YES_IN_CHANGE)
         return result
 
     def _put_note(self, text: str) -> None:
@@ -550,11 +556,11 @@ class ClaudeAgent:
                 # First the mode, then the yes: if it cannot be set, the plan is not carried out.
                 if problem := await self._end_planning():
                     self._put_note(problem)
-                    return PermissionResultDeny(message=_NOT_ALLOWED)
+                    return PermissionResultDeny(message=_YES_AT_END if self._over else _YES_TO_PLAN)
                 # `allowedPrompts` asks for commands to be allowed with the plan. The owner said yes to the plan only.
                 return PermissionResultAllow(
                     updated_input={key: value for key, value in input.items() if key != "allowedPrompts"})
-        return PermissionResultDeny(message=_NOT_ALLOWED)
+        return PermissionResultDeny(message=_WENT_WRONG)  # an answer that does not fit the question
 
     async def _after_tool(self, input: dict, tool_use_id: str | None, context: dict) -> dict:
         """The hook after each action: hands Claude what came in while it works."""

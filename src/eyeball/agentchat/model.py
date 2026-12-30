@@ -20,6 +20,9 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Protocol
 
+# The reason of a no that a question gets as its chat ends, or once it has ended.
+NOBODY_ANSWERED_AT_END = "Nobody answered: the chat ended. Ask again if it is still needed."
+
 
 @dataclass
 class ItemEvent:

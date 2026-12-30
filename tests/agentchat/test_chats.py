@@ -19,6 +19,8 @@ from .fake_agent import FakeAgents, settle
 
 ALLOW = {"answer": "allow", "reason": None, "answers": None}
 DENY = {"answer": "deny", "reason": None, "answers": None}
+ENDED = {**DENY, "reason": "Nobody answered: the chat ended. Ask again if it is still needed."}
+HALTED = {**DENY, "reason": "Nobody answered: the owner pressed Stop. Ask again if it is still needed."}
 RULE = {"rules": ["Bash(npm test)"], "saved": "for this chat only"}
 DONE = TurnEnd("s1", False)
 STOPPED = TurnEnd("s1", True)
@@ -381,7 +383,7 @@ def test_stop_closes_open_questions_as_a_no_and_keeps_the_chat():
         await chat.send("one")
         calls = [await asking(agent, question(id)) for id in ("q1", "q2")]
         await chat.stop()
-        assert [await call for call in calls] == [DENY, DENY]
+        assert [await call for call in calls] == [HALTED, HALTED]
         assert agent.calls[-1] == ("stop",)
         await agent.tell(STOPPED)
         assert card(chat, "q1") == question("q1", state="gone")
@@ -481,7 +483,7 @@ def test_stop_between_turns_leaves_the_program_alone():
         await chat.stop()
         call = await asking(agent, question())  # a helper's, while no turn runs
         await chat.stop()
-        assert await call == DENY
+        assert await call == HALTED
         assert ("stop",) not in agent.calls
         assert chat.state()["background"] == [{"id": "t1", "text": "Dev server"}]
     with_chat(run)
@@ -491,7 +493,7 @@ def test_a_question_that_comes_while_stopping_is_a_no():
     async def run(chat, agent, chats):
         await chat.send("one")
         await chat.stop()
-        assert await agent.ask(question()) == DENY
+        assert await agent.ask(question()) == HALTED
         assert chat.state()["status"] == "working"
         await agent.tell(STOPPED)
         call = await asking(agent, question("q2"))
@@ -1085,13 +1087,27 @@ def test_a_chat_closed_just_as_it_came_up_is_not_handed_out():
     asyncio.run(run())
 
 
+def test_the_owners_no_and_one_that_nobody_gave_are_told_apart():
+    """Claude quotes a no as the owner's, and stops asking."""
+    async def run(chat, agent, chats):
+        for each in (question(), choice(), question("q1", kind="plan", mode_after="default")):
+            call = await asking(agent, {**each, "id": f"mine-{each['kind']}"})
+            chat.answer(f"mine-{each['kind']}", {"answer": "deny"})
+            assert await call == DENY
+        calls = [await asking(agent, {**each, "id": f"open-{each['kind']}"})
+                 for each in (question(), choice(), question("q1", kind="plan", mode_after="default"))]
+        await chats.close_all()
+        assert [await call for call in calls] == [ENDED] * 3
+    with_chat(run)
+
+
 def test_closing_answers_open_questions_with_no():
     async def run(chat, agent, chats):
         call = await asking(agent, question())
         await chats.close(chat.id)
-        assert await call == DENY
+        assert await call == ENDED
         assert card(chat)["state"] == "gone"
-        assert await agent.ask(question("q2")) == DENY
+        assert await agent.ask(question("q2")) == ENDED
     with_chat(run)
 
 
@@ -1103,7 +1119,7 @@ def test_a_dead_program_leaves_the_reason_and_no_open_question():
         await agent.tell(TaskEvent("t1", "Dev server", True))
         call = await asking(agent, question())
         await agent.die("Claude ended by itself.")
-        assert await call == DENY
+        assert await call == ENDED
         state = chat.state()
         assert (state["status"], state["reason"], state["background"]) == ("ended", "Claude ended by itself.", [])
         assert card(chat)["state"] == "gone"
@@ -1152,7 +1168,7 @@ def test_idle_limits():
         assert await left() == {"asking", "background", "working"}  # looking on is not use
         now = WAITING_SECONDS
         assert await left() == {"working"}
-        assert await call == DENY
+        assert await call == ENDED
         await agent["working"].tell(DONE)  # idle from now on
         now += IDLE_SECONDS - 1
         assert await left() == {"working"}

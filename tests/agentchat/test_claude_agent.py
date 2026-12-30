@@ -438,8 +438,10 @@ def test_nothing_is_allowed_while_a_bypass_mode_is_taken_back():
             await next_events(agent, 1)
             pending.append(await client.ask("Bash", BASH))
             return pending
-    for outcome in asyncio.run(run()):
-        assert isinstance(outcome, PermissionResultDeny)
+    outcomes = asyncio.run(run())
+    assert all(isinstance(outcome, PermissionResultDeny) for outcome in outcomes)
+    assert [outcome.message.split(",")[0].split(":")[0] for outcome in outcomes] == [
+        "The owner said yes", "Nobody was asked", "Nobody was asked"]
 
 
 def test_questions_are_asked_again_once_the_mode_is_taken_back():
@@ -592,6 +594,23 @@ def test_an_unknown_answer_or_an_error_while_asking_is_a_no(answer):
         assert isinstance(outcome, PermissionResultDeny) and outcome.message
 
 
+ERROR = "Something went wrong in Eyeball, so this was not allowed. The owner did not say no. Ask again if it is still needed."
+ENDED = "Nobody answered: the chat ended. Ask again if it is still needed."
+
+
+@pytest.mark.parametrize("answer, words", [
+    (None, ERROR), (Exception("lost"), ERROR), (asyncio.CancelledError(), ERROR),
+    ({"answer": "deny", "reason": None, "answers": None}, "The owner said no.")])
+def test_only_the_owners_own_no_is_told_as_that(answer, words):
+    for tool, input in (("Bash", BASH), ("AskUserQuestion", TEA), ("ExitPlanMode", PLAN)):
+        assert answered(Owner(answer), tool, input)[0].message == words
+
+
+def test_answers_that_do_not_fit_are_not_told_as_a_no():
+    for tool, input, answer in (("AskUserQuestion", TEA, allow()), ("Bash", BASH, allow(answer="always"))):
+        assert answered(Owner(answer), tool, input)[0].message == ERROR
+
+
 def test_a_request_claude_takes_back_gets_no_answer():
     async def run():
         client, asked = FakeClient(), asyncio.Event()
@@ -632,8 +651,10 @@ def test_a_yes_that_comes_after_the_end_is_a_no(over):
         late = await client.ask("Bash", BASH)
         await agent.close()
         return await request, late
-    for outcome in asyncio.run(run()):
-        assert isinstance(outcome, PermissionResultDeny)
+    outcomes = asyncio.run(run())
+    assert all(isinstance(outcome, PermissionResultDeny) for outcome in outcomes)
+    assert [outcome.message for outcome in outcomes] == [
+        "The owner said yes, but the chat ended. Ask again if it is still needed.", ENDED]
 
 
 # Choices and plans
@@ -808,6 +829,7 @@ REFUSED = [Exception("refused"), {"mode": "auto"}, {"mode": "bypassPermissions"}
 def test_a_plan_whose_mode_cannot_be_set_is_a_no_and_planning_goes_on(answer):
     outcome, modes, _, events = approved_after(picks(), mode_answers=[answer])
     assert isinstance(outcome, PermissionResultDeny)
+    assert outcome.message.startswith("The owner said yes to the plan, but the mode was changed or could not be set")
     assert modes == ["acceptEdits", "plan"]
     assert notes(events) == [NOT_APPROVED]
     assert [event.mode for event in events if isinstance(event, ModeEvent)] == ["acceptEdits", "plan"]  # from before

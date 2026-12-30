@@ -20,6 +20,7 @@ from ..errors import Conflict, EyeballError, NotFound, ValidationError
 from .claude import Ask
 from .claude_items import CLEARED, FROM_EYEBALL, SUMMED_UP, note
 from .model import (
+    NOBODY_ANSWERED_AT_END,
     Agent,
     AgentInfo,
     Compacted,
@@ -47,7 +48,10 @@ _CLEAR = ("/clear", "/reset", "/new")  # one command by its three names
 NOT_SAVED = ("The mode and model of this chat could not be saved. After a restart of Eyeball, look at them before you go "
              "on.")
 _CLOSED_MEANWHILE = "The chat was closed while it started."
-_DENY = {"answer": "deny", "reason": None, "answers": None}
+# A no that is not the owner's. It says so, or Claude takes it for one, quotes it and stops asking.
+_ENDED = {"answer": "deny", "reason": NOBODY_ANSWERED_AT_END, "answers": None}
+_STOPPED = {"answer": "deny", "reason": "Nobody answered: the owner pressed Stop. Ask again if it is still needed.",
+            "answers": None}
 
 log = logging.getLogger(__name__)
 
@@ -365,7 +369,7 @@ class Chat:
     async def _ask(self, question: dict) -> dict:
         """The agent's way to ask: waits for the owner's answer. A chat that is over or stopping answers no."""
         if self._over or self._stopping:
-            return dict(_DENY)
+            return dict(_ENDED if self._over else _STOPPED)
         question = copy.deepcopy(question)
         id = question["id"]
         answer = self._open[id] = asyncio.get_running_loop().create_future()
@@ -404,7 +408,7 @@ class Chat:
     def _close_questions(self) -> None:
         for id, waiting in list(self._open.items()):
             if not waiting.done():
-                waiting.set_result(dict(_DENY))
+                waiting.set_result(dict(_ENDED if self._over else _STOPPED))
             self._close_question(id, "gone", None)
 
     # Settings and background work
