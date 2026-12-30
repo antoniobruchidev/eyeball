@@ -1272,7 +1272,8 @@ def test_no_answer_holds_the_account(repo, home, lock, trusted, monkeypatch):
 def test_claude_gets_nothing_of_the_session_that_started_the_server(repo, claude, lock, trusted, monkeypatch, tmp_path):
     """A server started by a Claude: its chats are no part of that one's session."""
     of_the_session = ["CLAUDECODE", "AI_AGENT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
-                      "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_EFFORT", "CLAUDE_CODE_EXECPATH"]
+                      "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_EFFORT", "CLAUDE_CODE_EXECPATH",
+                      "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID"]
     of_the_owner = ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_TMPDIR",
                     "CLAUDE_CODE_OAUTH_TOKEN"]
     for name in [*of_the_session, *of_the_owner]:
