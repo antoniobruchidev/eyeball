@@ -112,7 +112,8 @@ named as such.
   new one.
 - One yes counts for the repo and all its worktrees, also for ones you add later.
   The list shows the settings, skills, agents and workflows of the folder this
-  dashboard belongs to. A worktree on another branch can have other ones, and those are not shown.
+  dashboard belongs to. A worktree on another branch can have other ones, and those are
+  not shown.
 - Eyeball doesn't ask again when any of this changes later.
 - To take it back, remove the repo's folder from `trusted_repos.json` in
   `~/.config/eyeball`.
@@ -151,8 +152,10 @@ address and it goes to another one, you see the real one first.
 ### Commands that start with a slash
 
 Type `/` to see Claude's commands, such as `/compact` or `/clear`. After `/clear`
-Claude no longer knows what was said before, although you can still read it above:
-the chat says so at that place. It also says where Claude went on from a summary,
+Claude no longer knows what was said before, although you can still read it above
+until the chat ends: the chat says so at that place. If you resume it later, it begins
+after the `/clear` and says that. What was said before is a session of its own in the
+list. The chat also says where Claude went on from a summary,
 as after `/compact`, or by itself in a long chat.
 A command that Claude doesn't have here, such as `/login`, works only in a
 terminal: the chat says so and offers to go there.
@@ -255,6 +258,8 @@ under **Resume session**. Nothing is lost in either direction.
   missing its end. On another device, type the terminal password again: the chat
   still shows what was said and what was not sent, as long as you don't reload the
   page.
+- A question that was open then is a no, and Claude is told that nobody answered it,
+  not that you said no.
 - A chat that nobody uses ends after eight hours. If Claude waits for an answer,
   or something runs in the background, it is three days. Looking at a chat
   doesn't count as use. You can resume it.

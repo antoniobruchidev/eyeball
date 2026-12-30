@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from eyeball.agentchat.sessions import check_id, claude_history, list_claude, where_open
+from eyeball.agentchat.claude_items import CLEARED
+from eyeball.agentchat.sessions import check_id, claude_history, earlier_history, list_claude, where_open
 from eyeball.errors import NotFound, ValidationError
 
 SESSION = "11111111-2222-4333-8444-555555555555"
@@ -290,3 +291,45 @@ def test_without_proc_a_live_terminal_cannot_be_looked_into(claude_home, monkeyp
     monkeypatch.setattr("eyeball.terminal._HAS_PROC", False)
     assert where_open(SESSION, Terminals(("t1", os.getpid()))) == {"where": "unknown"}
     assert where_open(SESSION, Terminals()) is None
+
+
+# After /clear
+
+CLEAR = prompt("<command-name>/clear</command-name>\n            <command-message>clear</command-message>")
+AFTER_CLEAR = "This follows a /clear. What was said before it is a session of its own in the list."
+
+
+def test_a_session_that_began_with_clear_says_so_at_its_top(tmp_path, claude_home):
+    store(claude_home, tmp_path, [CLEAR, prompt("hi"), says(1)], SESSION)
+    items, earlier = claude_history(SESSION, str(tmp_path))
+    assert (items[0]["t"], items[0]["text"], earlier) == ("note", AFTER_CLEAR, False)
+    assert [item["text"] for item in items[1:]] == ["hi", "ok"]
+
+
+def test_a_clear_further_down_is_no_beginning(tmp_path, claude_home):
+    store(claude_home, tmp_path, [prompt("hi"), says(1), CLEAR, says(2)], SESSION)
+    items, _ = claude_history(SESSION, str(tmp_path))
+    assert "note" not in [item["t"] for item in items]
+
+
+def test_only_the_last_page_going_up_has_that_note(tmp_path, claude_home):
+    store(claude_home, tmp_path, [CLEAR, *(says(place) for place in range(250))], SESSION)
+    items, earlier = claude_history(SESSION, str(tmp_path))
+    assert (items[0]["t"], earlier) == ("reply", True)
+    above, earlier = claude_history(SESSION, str(tmp_path), before=items[0]["id"])
+    assert (above[0]["text"], earlier) == (AFTER_CLEAR, False)
+
+
+def test_a_chat_goes_up_through_all_its_sessions_with_one_note_at_each_seam(tmp_path, claude_home):
+    ids = [str(uuid.UUID(int=number)) for number in range(1, 5)]
+    store(claude_home, tmp_path, [CLEAR, prompt("a"), says(1)], ids[3])
+    store(claude_home, tmp_path, [CLEAR, prompt("b"), says(2)], ids[2])
+    store(claude_home, tmp_path, [CLEAR, prompt("only words")], ids[1])
+    store(claude_home, tmp_path, [CLEAR, prompt("d"), says(4)], ids[0])
+
+    def page(before):
+        items, earlier = earlier_history(ids, str(tmp_path), before)
+        return [item["text"] for item in items], earlier
+
+    assert page("m4:0") == (["b", "ok", CLEARED, "only words", CLEARED, "d"], True)
+    assert page("m2:0") == ([AFTER_CLEAR, "a", "ok", CLEARED, "b"], False)

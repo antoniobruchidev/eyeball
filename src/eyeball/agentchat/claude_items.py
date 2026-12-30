@@ -25,6 +25,7 @@ from claude_agent_sdk import (
 from .model import Compacted, Event, ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 
 CLEARED = "Claude no longer knows what is above."
+AFTER_CLEAR = "This follows a /clear. What was said before it is a session of its own in the list."
 SUMMED_UP = "Claude goes on from a summary of what was said before this."
 CUT = "[This is only the beginning.]"
 _RESULT_BYTES = 64 * 1024
@@ -33,6 +34,7 @@ _ASKING_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
 # A user message in a session's file that starts like this was written by a program.
 _NOT_TYPED = ("<task-notification", "<local-command-", "<command-name>", "<command-message>", "<bash-input>",
               "<bash-stdout>", "<bash-stderr>", "<system-reminder>", "[Request interrupted by user")
+_CLEARS = tuple(f"<command-name>/{name}</command-name>" for name in ("clear", "reset", "new"))
 # The summary Claude goes on from after compacting. SessionMessage keeps no mark of it (`isCompactSummary` in the
 # file), so it is told by how it opens, alone or behind the note about artifacts written by others.
 _SUMMARY = "This session is being continued from a previous conversation that ran out of context."
@@ -207,6 +209,15 @@ def history(messages: list[SessionMessage], denied: Collection[str] = ()) -> lis
     # An action that never got its result: Claude was ended in the middle of it.
     items.update((event.item["id"], event.item) for event in converter.cut_off())
     return list(items.values())
+
+
+def begins_with_clear(messages: list[SessionMessage]) -> bool:
+    """Whether the session was begun by /clear. Its file does not say which one it followed."""
+    for message in messages:
+        text = _text(message.message.get("content")) if isinstance(message.message, dict) else ""
+        if not text.startswith("<local-command-"):
+            return text.startswith(_CLEARS)
+    return False
 
 
 def _by_a_program(text: str) -> bool:

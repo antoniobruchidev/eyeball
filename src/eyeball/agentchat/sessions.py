@@ -14,7 +14,7 @@ from claude_agent_sdk import get_session_messages, list_sessions
 from .. import files, supervisor, terminal
 from ..errors import NotFound, ValidationError
 from .chats import KEEP_ITEMS
-from .claude_items import CLEARED, history, note
+from .claude_items import AFTER_CLEAR, CLEARED, begins_with_clear, history, note
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # The entry point of a Claude started by the SDK, as the chats of every Eyeball server are.
@@ -43,7 +43,10 @@ def claude_history(session_id: str, cwd: str, before: str | None = None) -> tupl
 
     A page begins with a reply or an action, as a running chat's items do: only their ids are the same there.
     """
-    items = history(get_session_messages(session_id, cwd), _denied(session_id))
+    messages = get_session_messages(session_id, cwd)
+    items = history(messages, _denied(session_id))
+    if begins_with_clear(messages):
+        items.insert(0, note(_seam(session_id), AFTER_CLEAR).item)
     if before is not None:
         end = next((place for place, item in enumerate(items)
                     if item["id"] == before and item["t"] in ("reply", "action")), None)
@@ -83,11 +86,24 @@ def earlier_history(session_ids: list[str], cwd: str, before: str | None) -> tup
             items, earlier = claude_history(session_id, cwd, before)
         except NotFound:
             continue
-        if not earlier and place + 1 < len(session_ids):
-            above, earlier = claude_history(session_ids[place + 1], cwd)
-            items = [*above, note(f"cleared_{session_id}", CLEARED).item, *items]
+        # Up to one with a reply or an action, by which the next page can be asked for.
+        for newer, older in zip(session_ids[place:], session_ids[place + 1:], strict=False):
+            if earlier:
+                break
+            above, earlier = claude_history(older, cwd)
+            items = [*above, note(_seam(newer), CLEARED).item, *(item for item in items if item["id"] != _seam(newer))]
+            if any(item["t"] in ("reply", "action") for item in above):
+                earlier = earlier or older != session_ids[-1]
+                if older != session_ids[-1]:  # what it followed comes with the next page
+                    items = [item for item in items if item["id"] != _seam(older)]
+                break
         return items, earlier
     raise NotFound("That message is not in this session.")
+
+
+def _seam(session_id: str) -> str:
+    """The id of the note above what was said in that session after /clear."""
+    return f"cleared_{session_id}"
 
 
 def check_id(session_id: str) -> str:
