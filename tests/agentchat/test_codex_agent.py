@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -184,6 +185,17 @@ def sent(codex, method):
     return [line["params"] for line in codex.received if line.get("method") == method]
 
 
+def started_with(codex, method):
+    """What each start asked for, with the tool server under the name `TOOL`; and the names it had."""
+    asked, names = [], []
+    for params in sent(codex, method):
+        [name] = [key for key in params["config"] if key.startswith("mcp_servers.")]
+        names.append(name.removeprefix("mcp_servers."))
+        asked.append({**params, "config": {"TOOL" if key == name else key: value
+                                           for key, value in params["config"].items()}})
+    return asked, names
+
+
 def items(told):
     return [event.item for event in told if isinstance(event, ItemEvent)]
 
@@ -207,13 +219,16 @@ def test_start_names_sandbox_policy_and_reviewer(codex, mode, sandbox, reported,
         async with running(codex, mode, resume=resume) as chat:
             return chat.info
     info = run(test())
-    [params] = sent(codex, method)
+    [params], [name] = started_with(codex, method)
+    assert re.fullmatch("eyeball_[0-9a-f]{8}", name)
     assert params == {
         "cwd": str(Path(codex.cli).parent), "sandbox": sandbox, "approvalPolicy": "on-request",
         "approvalsReviewer": "user", "developerInstructions": OPEN_IN_A_TAB,
         "runtimeWorkspaceRoots": HERE,
-        "config": {"mcp_servers.eyeball": TOOL, "sandbox_workspace_write.network_access": False,
-                   "sandbox_workspace_write.writable_roots": []},
+        "config": {"TOOL": TOOL, "sandbox_workspace_write.network_access": False,
+                   "sandbox_workspace_write.writable_roots": [],
+                   "sandbox_workspace_write.exclude_slash_tmp": False,
+                   "sandbox_workspace_write.exclude_tmpdir_env_var": False},
         **({"threadId": "th-1", "excludeTurns": True} if resume else {})}
     assert info.mode == (mode or "workspace") and info.model == "big" and info.notes == []
 
@@ -236,10 +251,12 @@ def test_another_sandbox_than_asked_for_ends_the_start(codex, other, resume):
 
 @pytest.mark.parametrize("resume", [None, "th-1"])
 @pytest.mark.parametrize("wider", [{"networkAccess": True}, {"networkAccess": None}, {"writableRoots": ["/data", "/"]},
-                                   {"writableRoots": None}, {"writableRoots": [["/"]]}])
+                                   {"writableRoots": None}, {"writableRoots": [["/"]]}, {"excludeSlashTmp": False},
+                                   {"excludeSlashTmp": None}, {"excludeTmpdirEnvVar": None}])
 def test_a_wider_sandbox_than_asked_for_ends_the_start(codex, wider, resume):
-    codex.on("config/read", writing(roots=[("/data", USER), ("/more", USER)]))
-    codex.on("thread/resume" if resume else "thread/start", thread(sandbox={**WRITE, **wider}))
+    codex.on("config/read", writing(roots=[("/data", USER), ("/more", USER)], exclude_tmp=(True, USER)))
+    codex.on("thread/resume" if resume else "thread/start",
+             thread(sandbox={**WRITE, "excludeSlashTmp": True, **wider}))
     assert refused_start(codex, resume=resume) == (
         "Codex reported another sandbox than this chat asked for, so the chat was ended.")
 
@@ -293,7 +310,8 @@ def test_a_writable_folder_without_a_whole_path_is_not_sent_on(codex):
 
 
 @pytest.mark.parametrize("narrower", [{"writableRoots": ["/more", "/data"], "networkAccess": True},
-                                      {"writableRoots": ["/data"]}, {}])
+                                      {"writableRoots": ["/data"]}, {},
+                                      {"excludeSlashTmp": True, "excludeTmpdirEnvVar": True}])
 def test_a_sandbox_that_is_not_wider_is_taken(codex, narrower):
     codex.on("config/read", writing((True, USER), [("/data", USER), ("/more", USER)]))
     codex.on("thread/start", thread(sandbox={**WRITE, **narrower}))
@@ -302,6 +320,32 @@ def test_a_sandbox_that_is_not_wider_is_taken(codex, narrower):
         async with running(codex) as chat:
             return chat.info.mode
     assert run(test()) == "workspace"
+
+
+def test_the_agent_knows_the_name_its_tool_server_has_now(codex):
+    codex.then("thread/start", thread("th-2"))
+    codex.then("thread/start", {"error": {"code": 1, "message": "no"}})
+
+    async def test():
+        async with running(codex) as chat:
+            names = [chat.agent._tool_name]
+            await chat.agent.send("/clear")
+            names.append(chat.agent._tool_name)
+            with pytest.raises(EyeballError):
+                await chat.agent.send("/clear")  # the session of before goes on, with its server
+            return [*names, chat.agent._tool_name]
+    first, second, still = run(test())
+    assert [first, second] == started_with(codex, "thread/start")[1][:2] and still == second
+
+
+@pytest.mark.parametrize("resume", [None, "th-1"])
+@pytest.mark.parametrize("network", [True, None, "restricted"])
+@pytest.mark.parametrize("mode", ["read-only", "plan"])
+def test_reading_only_has_no_network_even_if_the_owner_has(codex, mode, network, resume):
+    codex.on("config/read", writing((True, USER)))
+    codex.on("thread/resume" if resume else "thread/start", thread(sandbox={**READ, "networkAccess": network}))
+    assert refused_start(codex, mode, resume=resume) == (
+        "Codex reported another sandbox than this chat asked for, so the chat was ended.")
 
 
 def test_what_the_owner_can_pick(codex):
@@ -426,7 +470,7 @@ def test_the_token_is_only_in_the_tools_env(codex, monkeypatch):
     assert SECRET not in json.dumps(started) and "EYEBALL_CHAT_TOKEN" not in started["env"]
     with_token = [line for line in codex.received if SECRET in json.dumps(line)]
     assert [line["method"] for line in with_token] == ["thread/start"]
-    assert with_token[0]["params"]["config"]["mcp_servers.eyeball"]["env"] == {"EYEBALL_CHAT_TOKEN": SECRET}
+    assert started_with(codex, "thread/start")[0][0]["config"]["TOOL"]["env"] == {"EYEBALL_CHAT_TOKEN": SECRET}
     assert json.dumps(with_token).count(SECRET) == 1
 
 
@@ -454,11 +498,14 @@ def test_a_repo_cannot_put_its_own_modules_into_eyeballs_tool(tmp_path):
     assert json.loads(done.stdout.splitlines()[0])["result"]["serverInfo"]
 
 
-def refused_start(codex, **changes):
+def refused_start(codex, mode=None, **changes):
     async def test():
         agent = make(codex, **changes)
         with pytest.raises(EyeballError) as error:
-            await agent.start()
+            try:
+                await agent.start(mode)
+            finally:
+                await agent.close()
         told = await Listening(agent).end()
         assert len(told) == 1 and isinstance(told[0], Ended)
         return str(error.value)
@@ -562,7 +609,7 @@ def test_a_mode_picked_while_starting_counts(codex):
 def test_each_turn_repeats_mode_and_model(codex):
     codex.on("config/read", writing((True, USER), [("/data", USER)], (True, USER)))
     codex.on("model/list", {"result": {"data": [*MODELS, SMALL], "nextCursor": None}})
-    codex.on("thread/start", thread(reasoningEffort="high"))
+    codex.on("thread/start", thread(reasoningEffort="high", sandbox={**WRITE, "excludeSlashTmp": True}))
     codex.on("turn/start", {"result": {"turn": turn()}}, begins(), ends())
     codex.then("turn/start", {"result": {"turn": turn(id="tu-2")}}, begins("tu-2"), ends(id="tu-2"))
     codex.then("turn/start", {"result": {"turn": turn(id="tu-3")}}, begins("tu-3"), ends(id="tu-3"))
@@ -626,6 +673,7 @@ def test_what_a_repo_opens_is_never_sent_on(codex, settings, sent_on, method):
     started = sent(codex, method)[0]["config"]
     assert started["sandbox_workspace_write.network_access"] is sent_on.get("networkAccess", False)
     assert started["sandbox_workspace_write.writable_roots"] == sent_on.get("writableRoots", [])
+    assert started["sandbox_workspace_write.exclude_slash_tmp"] is sent_on.get("excludeSlashTmp", False)
     assert sent(codex, method)[0]["runtimeWorkspaceRoots"] == [*HERE, *sent_on.get("writableRoots", [])]
     assert sent(codex, "turn/start")[0]["sandboxPolicy"] == {**WRITE, **sent_on}
 
@@ -1082,8 +1130,9 @@ def test_clear_gives_a_new_session(codex):
     assert cleared == [TurnStart(), ItemEvent({"id": "cleared_th-2", "t": "note", "offer": None,
                                                "text": "Codex no longer knows what is above."}), TurnEnd(None, False)]
     assert after == [SessionEvent("th-2"), TurnStart()]
-    first, second = sent(codex, "thread/start")
+    (first, second), names = started_with(codex, "thread/start")
     assert second == {**first, "model": "big"}
+    assert len(set(names)) == 2  # a repo could learn the first one
     assert sent(codex, "thread/unsubscribe") == [{"threadId": "th-1"}]
     assert sent(codex, "turn/start")[1]["threadId"] == "th-2"
 

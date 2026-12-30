@@ -235,6 +235,16 @@ def test_a_tool_of_an_mcp_server_is_named_with_its_server():
         action("exec-3", tool, input, "no such tool", failed=True)]
 
 
+@pytest.mark.parametrize("server, shown", [
+    ("eyeball_0a1b2c3d", "eyeball"), ("eyeball", "eyeball"), ("eyeball_0a1b2c3", "eyeball_0a1b2c3"),
+    ("eyeball_0a1b2c3d4", "eyeball_0a1b2c3d4"), ("eyeball_0A1B2C3D", "eyeball_0A1B2C3D"),
+    ("eyeball_0a1b2c3d\n", "eyeball_0a1b2c3d\n"), ("my_eyeball_0a1b2c3d", "my_eyeball_0a1b2c3d")])
+def test_eyeballs_own_server_has_its_plain_name_live_and_in_history(server, shown):
+    item = mcp_call("completed", server=server)
+    assert [event.item["tool"] for event in feed(started(item), completed(item))] == [f"mcp__{shown}__open_command"] * 2
+    assert history([item], KEY)[0]["tool"] == f"mcp__{shown}__open_command"
+
+
 def test_what_an_mcp_tool_was_given_and_gave_is_shown_in_any_shape():
     only_data = {"content": [], "structuredContent": {"n": 1}, "_meta": None}
     [event] = feed(completed(mcp_call("completed", arguments=["a"], result=only_data)))

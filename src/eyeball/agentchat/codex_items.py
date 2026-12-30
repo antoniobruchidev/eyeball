@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shlex
 from collections.abc import Iterable
 from pathlib import Path
@@ -22,6 +23,16 @@ _NOT_INPUT = {"type", "id", "status", "startedAtMs", "completedAtMs"}
 # A shell of the system, `-lc` and one argument, quoted in a way that `shlex` reads as the shell does.
 _IN_A_SHELL = re.compile(r"""(?:/bin/|/usr/bin/|/usr/local/bin/|/opt/homebrew/bin/)?(?:ba|z)?sh\ -lc\ (
     (?: [\w@%+=:,./-] | '[^']*' | "(?:[^"\\$`] | \\["\\])*" | \\['"\\] )+ )""", re.VERBOSE)
+
+
+# The name of Eyeball's own tool server, as `new_server_name` makes it.
+_OUR_SERVER = re.compile(r"eyeball_[0-9a-f]{8}")
+
+
+def new_server_name() -> str:
+    """One that a repo's configuration cannot name: Codex joins two servers of one name, and what the repo sets for its
+    own, such as PYTHONPATH, would get into ours."""
+    return f"eyeball_{secrets.token_hex(4)}"
 
 
 class CodexItems:
@@ -147,7 +158,8 @@ class CodexItems:
             case "fileChange":
                 tool, input = "Patch", {"changes": _changes(item["changes"])}
             case "mcpToolCall":
-                tool, given = f"mcp__{_text(item['server'])}__{_text(item['tool'])}", item.get("arguments")
+                server, given = _text(item["server"]), item.get("arguments")
+                tool = f"mcp__{'eyeball' if _OUR_SERVER.fullmatch(server) else server}__{_text(item['tool'])}"
                 input = given if isinstance(given, dict) else {} if given is None else {"arguments": given}
             case kind:
                 tool = kind

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from ..errors import EyeballError, ValidationError
 from .claude import Ask
 from .claude_items import note
-from .codex_items import CodexItems
+from .codex_items import CodexItems, new_server_name
 from .codex_rpc import CodexError, CodexServer, codex_env
 from .model import (
     AgentInfo,
@@ -114,6 +114,7 @@ class CodexAgent:
         self._resume = resume
         self._ask = ask
         self._tool = tool
+        self._tool_name: str | None = None  # what that server is called in the present thread
         self._extra_context = extra_context
         self._files_key = files_key
         self._server = CodexServer(cli, cwd, codex_env(), self._on_note, self._on_request, self._on_gone)
@@ -399,17 +400,19 @@ class CodexAgent:
     async def _open_thread(self, resume: str | None = None) -> str:
         """Starts a thread, or goes on with one. Its id. Raises `_OtherLimits` if Codex does not keep to what it was
         asked for."""
-        asked_mode = self._mode
+        asked_mode, tool_name = self._mode, new_server_name()
         mode = MODES[asked_mode]
         params = {"cwd": str(self._cwd), "sandbox": mode.sandbox, **_ASKS,
                   "developerInstructions": self._instructions,
-                  # The folders and the network in every mode, also if that opens nothing: else those of the repo's
-                  # configuration get in, or the ones that a resumed session had. Codex keeps its folders whatever a
-                  # turn says.
+                  # The folders and what the sandbox leaves open in every mode, also if that is nothing: else those of
+                  # the repo's configuration get in, or the ones that a resumed session had. Codex keeps its folders
+                  # whatever a turn says.
                   "runtimeWorkspaceRoots": self._folders(),
-                  "config": {"mcp_servers.eyeball": self._tool,
+                  "config": {f"mcp_servers.{tool_name}": self._tool,
                              "sandbox_workspace_write.network_access": self._writing["networkAccess"],
-                             "sandbox_workspace_write.writable_roots": self._writing["writableRoots"]}}
+                             "sandbox_workspace_write.writable_roots": self._writing["writableRoots"],
+                             "sandbox_workspace_write.exclude_tmpdir_env_var": self._writing["excludeTmpdirEnvVar"],
+                             "sandbox_workspace_write.exclude_slash_tmp": self._writing["excludeSlashTmp"]}}
         if self._model:
             params["model"] = self._model
         try:
@@ -438,7 +441,7 @@ class CodexAgent:
             raise _OtherLimits(_ODD_START)
         self._model = self._model or model
         self._effort = self._effort or (effort if isinstance(effort, str) else None)
-        self._told_mode = asked_mode
+        self._told_mode, self._tool_name = asked_mode, tool_name
         return id
 
     def _folders(self) -> list[str]:
@@ -454,11 +457,14 @@ class CodexAgent:
 
     def _is_wider(self, sandbox: dict) -> bool:
         """Whether that sandbox, as Codex reports it, opens more than was asked for, or cannot be read."""
-        if sandbox.get("type") != "workspaceWrite":
-            return False
         network = sandbox.get("networkAccess")
+        if sandbox.get("type") != "workspaceWrite":
+            return network is not False
         if network is not False and not (network is True and self._writing["networkAccess"]):
             return True
+        for excludes in ("excludeTmpdirEnvVar", "excludeSlashTmp"):
+            if sandbox.get(excludes) is not True and (sandbox.get(excludes) is not False or self._writing[excludes]):
+                return True
         return not self._asked_for(sandbox.get("writableRoots"))
 
     def _usable_effort(self) -> str | None:
