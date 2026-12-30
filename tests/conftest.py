@@ -13,45 +13,52 @@ os.environ["PYTHONPATH"] = os.pathsep.join(
     filter(None, [os.path.dirname(sitecustomize.__file__), os.environ.get("PYTHONPATH")]))
 
 
+@pytest.fixture
+def _sandbox():
+    """A MonkeyPatch for the fixtures here: a test that undoes the shared one stays in its sandbox."""
+    with pytest.MonkeyPatch.context() as patch:
+        yield patch
+
+
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path_factory, monkeypatch):
+def _isolated_home(tmp_path_factory, _sandbox):
     """No test reads or writes the real home folder. Here and not beside the
     tests that need it most: pytest skips the fixtures of a conftest.py in a
     subfolder when that folder's files are given in between others."""
-    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    _sandbox.setenv("HOME", str(tmp_path_factory.mktemp("home")))
     for name in ("XDG_STATE_HOME", "XDG_DATA_HOME"):  # these would lead back to it
-        monkeypatch.delenv(name, raising=False)
+        _sandbox.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
-def _isolated_config_home(tmp_path_factory, monkeypatch):
+def _isolated_config_home(tmp_path_factory, _sandbox):
     """No test reads or writes the real ~/.config/eyeball."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg")))
+    _sandbox.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg")))
 
 
 @pytest.fixture(autouse=True)
-def _outside_of_a_chat(monkeypatch):
+def _outside_of_a_chat(_sandbox):
     """No test talks to the server whose chat or terminal the tests were started in, with that one's token."""
     for name in ("EYEBALL_CHAT_ID", "EYEBALL_CHAT_TOKEN", "EYEBALL_CHAT_URL",
                  "EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL"):
-        monkeypatch.delenv(name, raising=False)
+        _sandbox.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
-def _no_screen(monkeypatch):
+def _no_screen(_sandbox):
     """No test opens a real browser, nor does a program that it starts. One that
     is about a screen gives itself one, and a stand-in for xdg-open."""
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
-        monkeypatch.delenv(name, raising=False)
+        _sandbox.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
-def _every_port_binds(monkeypatch):
+def _every_port_binds(_sandbox):
     """Live servers own ports on a developer's machine; which pair a repo gets
     must not depend on them. A test that is about busy ports says which are."""
     from eyeball import repobook
 
-    monkeypatch.setattr(repobook, "_bindable", lambda *ports: True)
+    _sandbox.setattr(repobook, "_bindable", lambda *ports: True)
 
 
 @pytest.fixture
