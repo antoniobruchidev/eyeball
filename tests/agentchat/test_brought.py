@@ -295,8 +295,37 @@ def test_a_search_that_takes_too_long_ends(repo, monkeypatch):
     assert what_starts(repo)["missed"] == [TOO_MUCH]
 
 
+def nested(repo, count):
+    for number in range(count):
+        skill(repo, f"s{number:03}", f"n: {number}\na: " + "[" * 400 + "]" * 400)
 
 
+def test_the_time_limit_holds_for_the_headers_too(repo, monkeypatch):
+    nested(repo, 60)
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 0.3)
+    begun = time.monotonic()
+    found = what_starts(repo)
+    assert time.monotonic() - begun < 1.5
+    assert 0 < len(found["brings"]) < 60 and found["missed"] == [TOO_MUCH]
+
+
+def test_an_unfinished_search_names_the_same_list_the_next_time(repo, monkeypatch):
+    nested(repo, 60)
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 0.3)
+    first = what_starts(repo)
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 10)  # as if the computer had more time now
+    assert what_starts(repo) == first
+    skill(repo, "s000", "allowed-tools: Bash")
+    assert what_starts(repo)["digest"] != first["digest"]
+
+
+def test_a_search_that_was_cut_short_goes_further_later(repo, monkeypatch):
+    skill(repo, "first")
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 0)
+    assert what_starts(repo)["missed"] == [TOO_MUCH]
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 10)
+    monkeypatch.setattr(brought, "_KEPT_SECONDS", 0)
+    assert what_starts(repo)["missed"] == []
 
 
 def test_very_many_are_counted_and_those_left_out_are_said(repo, monkeypatch):

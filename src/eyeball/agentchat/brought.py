@@ -19,10 +19,10 @@ import yaml
 
 from .. import files
 
-# The repo may be made to keep the server busy. What is left out because of these is said. The counts come first: they
-# give the same list each time, which a yes has to match.
+# The repo may be made to keep the server busy. What is left out because of these is said.
 _MOST_LOOKED_AT = 1_000_000  # files and folders
 _MOST_SECONDS = 10
+_KEPT_SECONDS = 3600
 _MOST_LISTED = 10_000
 _MOST_HEADER = 16 << 10  # bytes of one header
 _MOST_HEADERS = 1 << 20  # and of all
@@ -35,6 +35,11 @@ _OTHER_LINE_ENDS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _NO_HEADER: dict = {}
 
 _KINDS = {"skill": "skills", "command": "commands", "agent": "agents"}
+
+
+# By folder: after how many steps its search ran out of time, and when that was. The next one stops there too, as it finds
+# the same list then, and a yes has to be to the same one.
+_stopped: dict[Path, tuple[int, float]] = {}
 
 
 @dataclass(frozen=True)
@@ -61,8 +66,13 @@ class _Search:
         self._top = next((folder for folder in (root, *root.parents) if os.path.lexists(folder / ".git")), root)
         self._main = files.main_checkout(self._top)
         self._trees = {str(tree) for tree in files.checkouts(root)} - {str(root)}
-        self._until = time.monotonic() + _MOST_SECONDS
-        self._looked_at = self._header_bytes = self._out = self._count = 0
+        self._began = time.monotonic()
+        self._most_steps, since = _stopped.get(root, (None, 0.0))
+        if self._began - since >= _KEPT_SECONDS:
+            self._most_steps = None
+        # One that has its end gets more time to reach it.
+        self._until = self._began + _MOST_SECONDS * (1 if self._most_steps is None else 3)
+        self._steps = self._looked_at = self._header_bytes = self._out = self._count = 0
         self._unread: set[str] = set()
         self._found: list[Brought] = []
 
@@ -77,8 +87,9 @@ class _Search:
                     self._look(kind, base)
         except _TooMuch:
             missed.append("The repo holds too much: not all of it was looked through")
+        least = "at least " if missed else ""
         if self._count > len(self._found):
-            missed.append(f"There are {self._count} skills, commands and agents: only {len(self._found)} are listed")
+            missed.append(f"There are {least}{self._count} skills, commands and agents: only {len(self._found)} are listed")
         if self._unread:
             missed.append("1 folder could not be read" if len(self._unread) == 1 else
                           f"{len(self._unread)} folders could not be read")
@@ -86,6 +97,15 @@ class _Search:
             missed.append("1 link leads to a folder outside the repo, which was not looked through" if self._out == 1
                           else f"{self._out} links lead to folders outside the repo, which were not looked through")
         return self._found, missed
+
+    def _step(self) -> None:
+        """Before each file or folder that is looked at, and each header that is read."""
+        if self._steps == self._most_steps:
+            raise _TooMuch
+        if time.monotonic() >= self._until:
+            _stopped[self._root] = self._steps, self._began
+            raise _TooMuch
+        self._steps += 1
 
     def _folders(self) -> Iterator[str]:
         """Those that may have a .claude: from the top of the repo down to the root, then all inside it that do."""
@@ -125,8 +145,9 @@ class _Search:
         try:
             with os.scandir(folder) as scan:
                 for entry in scan:
+                    self._step()
                     self._looked_at += 1
-                    if self._looked_at > _MOST_LOOKED_AT or time.monotonic() > self._until:
+                    if self._looked_at > _MOST_LOOKED_AT:
                         raise _TooMuch
                     if entry.is_symlink() or _is_folder(entry) or _is_markdown(entry.name):
                         found.append(entry)
@@ -193,6 +214,7 @@ class _Search:
     def _header(self, path: str) -> dict | None:
         if self._header_bytes >= _MOST_HEADERS or len(self._found) >= _MOST_LISTED:
             return None
+        self._step()
         try:
             text = _start(path)
             if not _LIKE_A_HEADER.match(text):  # then Claude Code takes all of it for text
