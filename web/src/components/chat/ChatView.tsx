@@ -1,22 +1,25 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent, RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { DragEvent, KeyboardEvent, RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import type { ChatItem, ChatState, NoteItem } from '../../lib/chatApi'
-import { settled } from '../../lib/chatDraft'
+import { settled, written } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { NO_CARD } from '../../lib/chatQuestion'
 import type { ChatViewState } from '../../lib/chatState'
+import { droppedFiles, hasFiles } from '../../lib/droppedFiles'
 import { openSessionWith } from '../../lib/terminal'
 import { LockedError } from '../../lib/terminalLock'
 import { useChat } from '../../lib/useChat'
 import type { Speech } from '../../lib/useSpeech'
 import { useStartChat } from '../../lib/useStartChat'
+import type { ChatUploads } from '../../lib/useUploads'
 import { useToTerminal, whyNotToTerminal } from '../../lib/useToTerminal'
 import { visible } from '../../lib/visible'
 import { ChatBar } from './ChatBar'
 import { ChatComposer } from './ChatComposer'
 import { ChatItems } from './ChatItems'
 import { ChatQuestion } from './ChatQuestion'
+import { FileNames } from './DraftFiles'
 import { MoveQuestion } from './MoveQuestion'
 import { StartQuestion } from './Question'
 
@@ -45,6 +48,7 @@ interface Props {
   /** Whether the server can turn speech into text. */
   voice: boolean
   speech: Speech
+  uploads: ChatUploads
   /** Show the Terminal window on this tab. */
   onTerminal: (terminalId: string) => void
   /** Show this other chat. */
@@ -60,7 +64,7 @@ const NEAR_END = 24
 
 /** One chat: what was said, and the field to go on. */
 export function ChatView({
-  id, views, draft, onDraft, hidden, starts = 0, onLive, terminalLock, voice, speech, onTerminal, onChat, onMoved, onResumed,
+  id, views, draft, onDraft, hidden, starts = 0, onLive, terminalLock, voice, speech, uploads, onTerminal, onChat, onMoved, onResumed,
 }: Props) {
   const { view, connected, gone, loadEarlier } = useChat(id, views)
   const { state } = view
@@ -76,7 +80,7 @@ export function ChatView({
   const canResume = gone && Boolean(state?.session_id) && !view.items.some(item => item.t === 'note' && item.offer === 'resume')
   const news = ended ? '' : newsOf(view.items)
   const move = useToTerminal({
-    id, state, draft: draft.text, speaking: speech.busy, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
+    id, state, draft: written(draft), speaking: speech.busy, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
   })
   const start = useStartChat({ terminalLock, onTerminal, onChat: chat => onResumed(id, chat) })
   const [signingIn, setSigningIn] = useState(false)
@@ -181,8 +185,31 @@ export function ChatView({
     )
   }
 
+  const [dropping, setDropping] = useState(false)
+  const takesFiles = state !== null && !ended && !busy && ask === null
+  // Where nothing takes them, the window itself keeps the browser from opening them.
+  const onDrag = (event: DragEvent) => {
+    if (!takesFiles || !hasFiles(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'copy'
+    setDropping(true)
+  }
+  const onDrop = (event: DragEvent) => {
+    setDropping(false)
+    if (!takesFiles || !hasFiles(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const { files, note } = droppedFiles(event.dataTransfer)
+    uploads.attach(files, note)
+  }
+
   return (
-    <div ref={root} className="chat-view" role="tabpanel" tabIndex={-1} style={{ display: hidden ? 'none' : undefined }}>
+    <div
+      ref={root} className={`chat-view${dropping && takesFiles ? ' is-dropping' : ''}`} role="tabpanel" tabIndex={-1}
+      style={{ display: hidden ? 'none' : undefined }} onDragEnter={onDrag} onDragOver={onDrag} onDrop={onDrop}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false) }}
+    >
       {state && !ended && (
         <ChatBar
           id={id} state={state} connected={connected} moving={busy || ask !== null} speaking={speech.busy}
@@ -224,11 +251,11 @@ export function ChatView({
         </div>
       )}
       {ended
-        ? <Unsent texts={[...(state?.queue ?? []).map(message => message.text), draft.text]} />
+        ? <Unsent messages={[...(state?.queue ?? []), draft]} />
         : state && (
           <ChatComposer
             id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} voice={voice}
-            speech={speech} hidden={hidden} starts={starts} moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
+            speech={speech} uploads={uploads} hidden={hidden} starts={starts} moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
           />
         )}
     </div>
@@ -285,14 +312,19 @@ function newsOf(items: ChatItem[]): string {
   return open.length === 1 ? newest : `${open.length} questions are open. The newest: ${newest}`
 }
 
-/** The owner's words that an ended chat did not take, to be copied. */
-function Unsent({ texts }: { texts: string[] }) {
-  const written = texts.filter(text => text.trim())
-  if (written.length === 0) return null
+/** The owner's words that an ended chat did not take, to be copied, and the names of the files with them. */
+function Unsent({ messages }: { messages: { text: string; files?: { name: string }[] }[] }) {
+  const unsent = messages.filter(({ text, files }) => text.trim() || files?.length)
+  if (unsent.length === 0) return null
   return (
     <div className="chat-unsent">
       <div className="chat-who">Not sent</div>
-      {written.map((text, i) => <div key={i} className="chat-text">{text}</div>)}
+      {unsent.map(({ text, files }, i) => (
+        <Fragment key={i}>
+          {text.trim() && <div className="chat-text">{text}</div>}
+          <FileNames files={files} />
+        </Fragment>
+      ))}
     </div>
   )
 }

@@ -156,7 +156,7 @@ terminal: it exists only where the terminal is on, it is for you alone, and anot
 device needs the terminal password. Until then that device sees that a chat is
 there, whether Claude works or waits for an answer, and the chat's branch, mode,
 model and session id. It gets no title, no text, no question and nothing of
-what runs in the background.
+what runs in the background, and can upload no file.
 
 On the computer itself nothing is asked, as with the terminal. So a program that
 runs as you could answer a question there. That is no new way in: it can already
@@ -171,8 +171,17 @@ type into a terminal of the dashboard.
   its worktrees. The question shows what starts, what the settings allow, and the
   skills and agents of the folder this dashboard belongs to, not those of each
   worktree.
-- Your messages, Claude's replies, session titles and account data are not
-  written to any log of Eyeball.
+- Your messages, Claude's replies, session titles, the files you attach with their names, and
+  account data are not written to any log of Eyeball.
+- [Files you attach](chat.md#giving-claude-files) are saved in the repo's
+  `.eyeball/attachments`, readable by you only and never executable. Each has a folder of its
+  own, so none replaces another, and no link is followed there. Only the chat a file was given
+  to can send it.
+- Claude is told of the files in a block with a seal, made with a key in
+  `~/.config/eyeball/attachments_key`. A resumed chat takes only a block with a right seal for
+  files, and shows any other as the text it is.
+- What is in a file is not checked. Claude reads it, and it can hold words that are meant to
+  lead Claude astray, as a web page can. Attach a file you don't trust only in a mode that asks.
 - Pictures and links in a reply load nothing by themselves, since that could send
   something out.
 

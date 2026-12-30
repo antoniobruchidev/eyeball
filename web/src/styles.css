@@ -451,7 +451,7 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-tab-label { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 /* Its parts shrink before it scrolls; in the smallest window it does, and the field stays in sight. */
-.chat-view { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size;
+.chat-view { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size;
   overflow-y: auto; scroll-padding-bottom: 60px; outline: none; }
 /* The bar, with what belongs to it. */
 .chat-head { flex: none; max-height: max(40%, 90px); overflow-y: auto; padding: 0 14px;
@@ -528,12 +528,53 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-composer { display: contents; }
 .chat-queue { flex: 0 1 auto; min-height: 0; max-height: 30%; overflow-y: auto; padding: 0 14px;
   border-top: 1px solid var(--line); }
+.chat-view.is-dropping::after { content: ""; position: absolute; inset: 4px; z-index: 1; border: 2px dashed var(--accent); border-radius: 6px; pointer-events: none; }
+/* The files of the message in the field. */
+.chat-files { flex: 0 1 auto; min-height: 0; max-height: 35%; overflow-y: auto; padding: 6px 14px;
+  border-top: 1px solid var(--line); }
+.chat-files + .chat-write { border-top: 0; padding-top: 0; }
+.chat-files ul { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; }
+.chat-files .chat-about { margin: 4px 0 0; }
+.chat-file { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; box-sizing: border-box; max-width: 100%;
+  padding-left: 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-rail); font-size: 12px; }
+.chat-file.is-failed { border-color: var(--fail-edge); }
+.chat-file-name { flex: 0 1 auto; min-width: 0; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-file-about { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chat-file .link-button { flex: none; padding: 6px 2px; font-size: 12px; }
+.chat-file-remove { flex: none; min-width: 32px; min-height: 32px; margin-left: auto; padding: 0; background: none; border: 0;
+  color: var(--muted); font: inherit; font-size: 16px; cursor: pointer; }
+.chat-file-remove:hover { color: var(--text); }
+.chat-file-problem { flex: 1 0 100%; padding: 0 8px 6px 0; color: var(--fail-strong); overflow-wrap: anywhere; }
+.chat-file progress { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; border: 0; appearance: none; background: var(--line); }
+.chat-file progress::-webkit-progress-bar { background: var(--line); }
+.chat-file progress::-webkit-progress-value { background: var(--accent); }
+.chat-file progress::-moz-progress-bar { background: var(--accent); }
+.chat-file-names { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; }
+.chat-file-names li { overflow-wrap: anywhere; }
+.chat-file-names li::before { content: "📎 "; }
 .chat-waiting { margin: 6px 0; }
 .chat-unsent { flex: none; max-height: 50%; overflow-y: auto; padding: 8px 14px;
   border-top: 1px solid var(--line); }
 .chat-waiting .link-button { padding: 0 2px; font-size: 12px; }
-.chat-write { flex: none; position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px;
+/* Attach on top of the microphone, together as high as Send beside them, each to be hit with a thumb. */
+.chat-write { --chat-tap: 38px; flex: none; position: sticky; bottom: 0; display: grid; column-gap: 8px;
+  /* The first row is what a long text needs more. */
+  grid-template: auto var(--chat-tap) 4px var(--chat-tap) / minmax(0, 1fr) 56px auto;
   padding: 8px 14px; background: var(--bg); border-top: 1px solid var(--line); }
+@media (pointer: coarse) { .chat-write { --chat-tap: 44px; } }
+.chat-write.has-stop { grid-template-columns: minmax(0, 1fr) 56px auto auto; }
+.chat-write textarea { grid-area: 1 / 1 / 5 / 2; }
+.chat-write .chat-attach { grid-area: 2 / 2 / 5 / 3; }
+.chat-write.has-voice .chat-attach { grid-area: 2 / 2; }
+.chat-write .terminal-mic { grid-area: 4 / 2; }
+.chat-write .chat-stop { grid-area: 2 / 3 / 5 / 4; }
+.chat-write .chat-send { grid-row: 2 / 5; }
+.chat-write .button { padding: 0 14px; }
+.chat-write .chat-attach, .chat-write .terminal-mic { box-sizing: border-box; min-width: 0; margin: 0; padding: 0; background: var(--bg-rail);
+  border: 1px solid var(--line); border-radius: 4px; color: var(--text); font-size: 15px; line-height: 1; cursor: pointer; }
+.chat-write .chat-attach:hover, .chat-write .terminal-mic:hover { border-color: var(--muted); }
+.chat-write .terminal-mic.is-recording { background: var(--fail); color: #fff; font-size: 12px; white-space: nowrap; }
+.chat-write .terminal-mic:is(:disabled, [aria-disabled]) { opacity: .5; cursor: default; }
 .chat-composer[inert] .chat-write > * { opacity: .5; }
 .chat-unknown, .chat-hearing { flex: none; padding: 4px 14px 8px; }
 .chat-about.chat-unknown, .chat-hearing { margin: 0; }
@@ -546,8 +587,8 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-command-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono); }
 .chat-command-about { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.chat-write .terminal-voice-status { order: 1; flex: 1 0 100%; margin: 0; white-space: normal; }
-.chat-write textarea { flex: 1 1 60px; min-width: 0; max-height: clamp(2.4em, 40cqh, 200px); field-sizing: content; resize: none;
+.chat-write .terminal-voice-status { grid-area: 5 / 1 / 6 / -1; margin: 4px 0 0; white-space: normal; }
+.chat-write textarea { box-sizing: border-box; min-width: 0; min-height: 100%; max-height: clamp(2.4em, 40cqh, 200px); field-sizing: content; resize: none;
   background: var(--bg-rail); border: 1px solid var(--line); border-radius: 4px; color: var(--text);
   font: inherit; padding: 6px 8px; }
 .chat-write textarea:focus { border-color: var(--accent); outline: none; }
@@ -556,7 +597,17 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 @container (max-height: 130px) {
   .chat-list { padding-block: 0; }
   .chat-status { display: none; }
-  .chat-write { padding-block: 3px; }
+  .chat-write { --chat-tap: 24px; padding-block: 3px; }
+}
+/* In a narrow window the field has a row of its own, or, where that is also low, more of the one row. */
+@container (max-width: 320px) and (min-height: 240px) {
+  .chat-write textarea { grid-area: 1 / 1 / 2 / -1; min-height: 40px; margin-bottom: 8px; }
+  .chat-write:is(.chat-write, .has-voice) .chat-attach, .chat-write .terminal-mic { grid-column: 1 / 3; }
+}
+@container (max-width: 320px) and (max-height: 239.9px) {
+  .chat-write { grid-template-columns: minmax(0, 1fr) 48px auto; column-gap: 4px; padding-inline: 8px; }
+  .chat-write.has-stop { grid-template-columns: minmax(0, 1fr) 48px auto auto; }
+  .chat-write .button { padding: 0 6px; }
 }
 
 /* The workspace: a canvas the windows float on, and the dock under it.

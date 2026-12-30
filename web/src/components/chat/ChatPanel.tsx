@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { closeChat, GoneError, listChats } from '../../lib/chatApi'
 import type { ChatRow, ChatState } from '../../lib/chatApi'
-import { added, NO_DRAFT, unsentFact, withWordsAtEnd } from '../../lib/chatDraft'
+import { added, isWritten, NO_DRAFT, unsentFact, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import type { ChatViewState } from '../../lib/chatState'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
+import { hasFiles } from '../../lib/droppedFiles'
 import { useSpeech } from '../../lib/useSpeech'
+import { useUploads } from '../../lib/useUploads'
 import { visible } from '../../lib/visible'
 import { watchChats } from '../../lib/watchChats'
 import { UnlockPrompt } from '../UnlockPrompt'
@@ -88,9 +90,22 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
 
   const speech = useSpeech(unlocked, (id, words) => onDraft(id, now => withWordsAtEnd(now, words)))
 
+  // Here for all chats: the lock takes a chat's view away while its owner is still choosing.
+  const picker = useRef<HTMLInputElement>(null)
+  const pickedFor = useRef<string | null>(null)
+  const draftsNow = useRef(drafts)
+  draftsNow.current = drafts
+  const uploads = useUploads({
+    unlocked, onDraft, draftOf: id => draftsNow.current[id] ?? NO_DRAFT,
+    onPick: id => {
+      pickedFor.current = id
+      picker.current?.click()
+    },
+  })
+
   const tabs = chats.map(chat => ({
     ...tabOf(chat, unlocked ? live[chat.id] : undefined, unlocked),
-    writing: Boolean(drafts[chat.id]?.text.trim()),
+    writing: isWritten(drafts[chat.id] ?? NO_DRAFT),
     speaking: speech.of(chat.id).busy,
   }))
 
@@ -123,6 +138,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
     closed.current.add(id)
     views.delete(id)
     setChats(all => all.filter(chat => chat.id !== id))
+    uploads.drop(id)
     onDraft(id, () => NO_DRAFT)
   }
 
@@ -141,7 +157,8 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
     keepFocus()
     const waiting = live[id]?.state?.queue.map(message => message.text) ?? []
     const unsent = [...waiting, drafts[id]?.text ?? ''].filter(text => text.trim())
-    onDraft(chat.id, now => unsent.reduce(added, now))
+    onDraft(chat.id, now => unsent.reduce((all, text) => added(all, text), now))
+    uploads.move(id, chat.id, live[id]?.state?.queue.flatMap(message => message.files ?? []) ?? [], drafts[id]?.files ?? [])
     onDraft(id, () => NO_DRAFT)
     closed.current.add(id)
     views.delete(id)
@@ -165,7 +182,24 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   }
 
   return (
-    <section ref={section} className={CHAT_CLASS} tabIndex={-1}>
+    // A file dropped beside a chat would be opened by the browser in place of the dashboard.
+    <section
+      ref={section} className={CHAT_CLASS} tabIndex={-1}
+      onDragOver={event => {
+        if (!hasFiles(event.dataTransfer)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'none'
+      }}
+      onDrop={event => { if (hasFiles(event.dataTransfer)) event.preventDefault() }}
+    >
+      <input
+        ref={picker} type="file" multiple hidden aria-label="Files for Claude"
+        onChange={event => {
+          const files = [...event.target.files ?? []]
+          event.target.value = ''  // or the same file could not be picked twice
+          if (pickedFor.current && files.length > 0) uploads.of(pickedFor.current).attach(files)
+        }}
+      />
       <div className="terminal-bar">
         <div className="terminal-tabs" role="tablist" aria-label="Chats">
           {tabs.map(tab => (
@@ -199,7 +233,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
         <ChatView
           key={chat.id} id={chat.id} views={views} hidden={chat.id !== activeId} starts={starts}
           draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive} terminalLock={terminalLock}
-          voice={voice} speech={speech.of(chat.id)}
+          voice={voice} speech={speech.of(chat.id)} uploads={uploads.of(chat.id)}
           onTerminal={terminalId => onTerminal?.(terminalId)} onChat={chatId => { void goTo(chatId) }}
           onMoved={onMoved} onResumed={onResumed}
         />

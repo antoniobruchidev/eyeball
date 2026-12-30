@@ -1,15 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { fetchFile, rawFileUrl } from '../lib/api'
-import { CATEGORY_LABEL, headLabel, languageOf } from '../lib/files'
+import { CATEGORY_LABEL, headLabel, languageOf, sizeLabel } from '../lib/files'
 import { highlightLines } from '../lib/highlight'
 import type { FileContent } from '../types'
 import { Markdown } from './Markdown'
-
-function sizeLabel(n: number): string {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
-}
 
 /** One repo file, read-only. Text only ever reaches the page as React text
  * nodes, so nothing a file contains can run. */

@@ -35,13 +35,14 @@ const onResumed = vi.fn()
 
 let write: (text: string) => void
 let views: Map<string, ChatViewState>
+const UPLOADS = { pick: () => {}, attach: () => {}, again: () => {}, remove: () => {}, lost: () => {}, known: () => false }
 const SPEECH = { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }
 function Held({ text, speech = SPEECH }: { text: string; speech?: Speech }) {
   const [draft, setDraft] = useState({ ...NO_DRAFT, text })
   write = words => setDraft(now => ({ ...now, text: words }))
   return (
     <ChatView
-      id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech}
+      id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech} uploads={UPLOADS}
       terminalLock="none" onTerminal={onTerminal} onChat={onChat} onMoved={onMoved} onResumed={onResumed}
     />
   )

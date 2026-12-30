@@ -1,15 +1,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
-import { NoAnswerError, sendMessage, stopChat, takeBack } from '../../lib/chatApi'
-import type { ChatState } from '../../lib/chatApi'
+import type { ClipboardEvent, KeyboardEvent } from 'react'
+import { NeedsError, NoAnswerError, sendMessage, stopChat, takeBack } from '../../lib/chatApi'
+import type { ChatState, SentFile } from '../../lib/chatApi'
 import { commandsFor, unknownCommand } from '../../lib/chatCommands'
-import { added, withWords, withWordsAtEnd } from '../../lib/chatDraft'
+import { added, isWritten, whyFilesHold, withWords, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
+import { pastedFiles } from '../../lib/droppedFiles'
 import { CHAT_CLASS } from '../../lib/hotkeys'
 import { LockedError } from '../../lib/terminalLock'
 import type { Speech } from '../../lib/useSpeech'
+import type { ChatUploads } from '../../lib/useUploads'
 import { whyNotToTerminal } from '../../lib/useToTerminal'
 import { VoiceButton } from '../VoiceButton'
+import { DraftFiles, FileNames } from './DraftFiles'
 import { Visible } from './Visible'
 
 interface Props {
@@ -21,6 +24,7 @@ interface Props {
   /** Whether the server can turn speech into text. */
   voice: boolean
   speech: Speech
+  uploads: ChatUploads
   /** Another tab is shown. */
   hidden: boolean
   /** Moves when a chat was started from the dock. */
@@ -31,7 +35,7 @@ interface Props {
 }
 
 /** Where the owner writes, with the messages that wait to be sent. */
-export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden, starts, moving, onToTerminal }: Props) {
+export function ChatComposer({ id, state, draft, onDraft, voice, speech, uploads, hidden, starts, moving, onToTerminal }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const busy = useRef(false)  // the same, for a second Enter before the next render
@@ -107,9 +111,10 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden,
     if (el.closest('.chat-write')?.contains(document.activeElement)) el.focus()
   }
 
+  const canSend = isWritten(draft) && whyFilesHold(draft.files) === null
   const send = async (anyway = false) => {
-    const { text } = draft
-    if (busy.current || !text.trim()) return
+    const { text, files } = draft
+    if (busy.current || !canSend) return
     if (!anyway && unknownCommand(text, state.commands)) {
       setRefused(text)
       return
@@ -118,14 +123,24 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden,
     setSending(true)
     field.current?.focus()  // a button that is off or gone cannot keep it
     await attempt(async () => {
-      await sendMessage(id, text)
-      onDraft(now => (now.text.startsWith(text) ? { ...now, text: now.text.slice(text.length) } : now))
+      try {
+        await sendMessage(id, text, files.flatMap(file => file.id ?? []))
+      } catch (e) {
+        if (e instanceof NeedsError && e.needs === 'files') uploads.lost(e.details.lost as string[])
+        throw e
+      }
+      onDraft(now => ({
+        ...now,
+        text: now.text.startsWith(text) ? now.text.slice(text.length) : now.text,
+        files: now.files.filter(file => !files.some(each => each.key === file.key)),
+        filesNote: undefined,
+      }))
     }, ' Your message may have arrived: look in the chat before you send it again.')
     busy.current = false
     setSending(false)
   }
 
-  const take = async (message: { id: string; text: string }) => {
+  const take = async (message: { id: string; text: string; files?: SentFile[] }) => {
     const askedBefore = draft.asked.some(each => each.id === message.id)
     setTaking(message.id)
     // While the answer is awaited it is not among those asked: or it could
@@ -133,11 +148,11 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden,
     onDraft(now => ({ ...now, asked: now.asked.filter(each => each.id !== message.id) }))
     await attempt(async () => {
       try {
-        const text = await takeBack(id, message.id)
-        onDraft(now => added(now, text))
+        const { text, files } = await takeBack(id, message.id)
+        onDraft(now => added(now, text, files))
       } catch (e) {
         if (askedBefore || e instanceof NoAnswerError) {
-          onDraft(now => ({ ...now, asked: [...now.asked, { id: message.id, text: message.text }] }))
+          onDraft(now => ({ ...now, asked: [...now.asked, { id: message.id, text: message.text, files: message.files }] }))
         }
         throw e
       }
@@ -173,6 +188,20 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden,
     void send()
   }
 
+  const onPaste = (event: ClipboardEvent) => {
+    const files = pastedFiles(event.clipboardData)
+    if (files.length === 0) return
+    event.preventDefault()
+    uploads.attach(files)
+  }
+
+  // Off the button, where Enter would open the picker again.
+  const attach = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (draft.files.length > 0 && document.activeElement === attach.current) field.current?.focus()
+  }, [draft.files.length])
+
+  const canStop = state.status === 'working' || state.status === 'asking'
   const whyNot = whyNotToTerminal(state, speech.busy)
   return (
     <div className="chat-composer" inert={moving}>
@@ -188,7 +217,8 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden,
                   onClick={() => { void take(message) }}
                 >Take back</button>
               </div>
-              <div className="chat-text">{message.text}</div>
+              {message.text.trim() && <div className="chat-text">{message.text}</div>}
+              <FileNames files={message.files} />
             </div>
           ))}
         </div>
@@ -205,7 +235,8 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden,
           {whyNot && <p className="chat-about">{whyNot}</p>}
         </div>
       )}
-      <div className="chat-write">
+      <DraftFiles files={draft.files} note={draft.filesNote} uploads={uploads} onRemoved={() => field.current?.focus()} />
+      <div className={`chat-write${voice ? ' has-voice' : ''}${canStop ? ' has-stop' : ''}`}>
         {commands.length > 0 && (
           <div
             ref={list} id={listId} role="listbox" aria-label="Commands" className="chat-commands"
@@ -227,19 +258,22 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, hidden,
           aria-autocomplete="list" aria-controls={commands.length > 0 ? listId : undefined}
           aria-activedescendant={commands.length > 0 ? `${listId}-${at}` : undefined}
           onChange={event => { const text = event.target.value; setChosen(0); onDraft(now => ({ ...now, text })) }}
-          onKeyDown={onKeyDown} onFocus={() => { wasIn.current = true; setDismissed(false) }}
+          onKeyDown={onKeyDown} onPaste={onPaste} onFocus={() => { wasIn.current = true; setDismissed(false) }}
           onBlur={() => setDismissed(true)}
         />
+        <button
+          ref={attach} type="button" className="chat-attach" aria-label="Attach files" title="Attach files" onClick={uploads.pick}
+        >📎</button>
         {voice && (
           <VoiceButton
             sessionId={id} onText={hear} onBusy={speech.onBusy} onKeep={speech.onKeep} onLost={speech.onLost}
           />
         )}
-        {(state.status === 'working' || state.status === 'asking') && (
-          <button type="button" className="button" disabled={stopping} onClick={() => { void stop() }}>Stop</button>
+        {canStop && (
+          <button type="button" className="button chat-stop" disabled={stopping} onClick={() => { void stop() }}>Stop</button>
         )}
         <button
-          type="button" className="button" disabled={sending || !draft.text.trim()} onClick={() => { void send() }}
+          type="button" className="button chat-send" disabled={sending || !canSend} onClick={() => { void send() }}
         >{sending ? 'Sending…' : 'Send'}</button>
       </div>
     </div>

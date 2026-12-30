@@ -5,6 +5,7 @@ import type { ActionItem, ChatItem, ChatQuestion, NoteItem, ReplyItem } from '..
 import { CopyButton } from '../CopyButton'
 import { Markdown } from '../Markdown'
 import { ActionInput } from './ActionInput'
+import { FileNames } from './DraftFiles'
 
 /** What was said and done, from top to bottom. Everything in it is text. */
 export function ChatItems({ items, showQuestion, showOffer, onFold }: {
@@ -46,7 +47,8 @@ export function ChatItems({ items, showQuestion, showOffer, onFold }: {
         return (
           <div key={entry.id} className={`chat-item chat-user chat-user--${entry.from}`}>
             <div className="chat-who">{entry.from === 'eyeball' ? 'From Eyeball' : 'You'}</div>
-            <div className="chat-text">{entry.text}</div>
+            {entry.text.trim() && <div className="chat-text">{entry.text}</div>}
+            <FileNames files={entry.files} />
           </div>
         )
       case 'reply':

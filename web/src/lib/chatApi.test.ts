@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   answerQuestion, changeSettings, chatTicket, closeChat, earlier, GoneError, listChats, listChatSessions, NeedsError, NoAnswerError,
-  openChat, openChatSocket, sendMessage, speak, stopChat, stopTask, takeBack, toTerminal,
+  openChat, openChatSocket, sendMessage, speak, stopChat, stopTask, takeBack, toTerminal, removeFile, uploadFile,
 } from './chatApi'
 import { LockedError } from './terminalLock'
 
@@ -32,6 +32,8 @@ describe('chatApi', () => {
     expect(await said(chatTicket('c_1'))).toEqual(['POST', '/api/chats/c_1/ticket', undefined])
     expect(await said(earlier('c_1', 'msg_1:0'))).toEqual(['GET', '/api/chats/c_1/earlier?before=msg_1%3A0', undefined])
     expect(await said(sendMessage('c_1', 'hi'))).toEqual(['POST', '/api/chats/c_1/messages', { text: 'hi' }])
+    expect(await said(sendMessage('c_1', '', ['f1']))).toEqual(['POST', '/api/chats/c_1/messages', { text: '', files: ['f1'] }])
+    expect(await said(removeFile('c_1', 'f1'))).toEqual(['DELETE', '/api/chats/c_1/attachments/f1', undefined])
     expect(await said(takeBack('c_1', 'm_1'))).toEqual(['DELETE', '/api/chats/c_1/messages/m_1', undefined])
     expect(await said(stopChat('c_1'))).toEqual(['POST', '/api/chats/c_1/stop', undefined])
     expect(await said(stopTask('c_1', 't/1'))).toEqual(['POST', '/api/chats/c_1/tasks/t%2F1/stop', undefined])
@@ -50,6 +52,58 @@ describe('chatApi', () => {
     const [url, init] = fetch.mock.lastCall as [string, RequestInit]
     expect([url, init.body, new Headers(init.headers).get('content-type')])
       .toEqual(['/api/chats/c_1/voice', clip, 'audio/webm'])
+  })
+
+  it('uploads a file as it is, and says how far it is', async () => {
+    const made: FakeXhr[] = []
+    class FakeXhr {
+      upload: { onprogress?: (event: { loaded: number }) => void } = {}
+      headers: Record<string, string> = {}
+      status = 0
+      responseText = ''
+      opened: unknown[] = []
+      body: unknown
+      onload?: () => void
+      onerror?: () => void
+      onabort?: () => void
+      constructor() { made.push(this) }
+      open(...args: unknown[]) { this.opened = args }
+      setRequestHeader(name: string, value: string) { this.headers[name.toLowerCase()] = value }
+      send(body: unknown) { this.body = body }
+      abort() { this.onabort?.() }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    const file = new File(['hello'], 'a & b.txt')
+    const heard = vi.fn()
+    let xhr!: FakeXhr
+    const begin = (signal = new AbortController().signal) => {
+      const done = uploadFile('c_1', file, heard, signal)
+      xhr = made.at(-1)!
+      return done
+    }
+    const ends = (status: number, body: unknown) => { xhr.status = status; xhr.responseText = JSON.stringify(body); xhr.onload?.() }
+
+    const done = begin()
+    expect(xhr.opened).toEqual(['POST', '/api/chats/c_1/attachments?name=a%20%26%20b.txt'])
+    expect([xhr.body, xhr.headers['x-eyeball-dashboard']]).toEqual([file, '1'])
+    xhr.upload.onprogress?.({ loaded: 3 })
+    expect(heard).toHaveBeenCalledWith(3)
+    ends(201, { id: 'f1', name: 'a.txt', size: 5 })
+    expect(await done).toEqual({ id: 'f1', name: 'a.txt', size: 5 })
+
+    const locked = failure(begin())
+    ends(403, { detail: 'the terminal is locked', locked: true })
+    expect(await locked).toBeInstanceOf(LockedError)
+    const large = failure(begin())
+    ends(413, { detail: 'Too large.' })
+    expect(await large).toMatchObject({ message: 'Too large.' })
+    const broken = failure(begin())
+    xhr.onerror?.()
+    expect(await broken).toBeInstanceOf(NoAnswerError)
+    const stop = new AbortController()
+    const stopped = failure(begin(stop.signal))
+    stop.abort()
+    expect(await stopped).toBeInstanceOf(NoAnswerError)
   })
 
   it('a refusal that needs something says what, with the rest of the answer', async () => {

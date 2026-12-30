@@ -24,13 +24,14 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
   models: [], commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const onToTerminal = vi.fn()
+const UPLOADS = { pick: () => {}, attach: () => {}, again: () => {}, remove: () => {}, lost: () => {}, known: () => false }
 const SPEECH = { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }
 function Held({ state, start = '' }: { state: ChatState; start?: string }) {
-  const [draft, setDraft] = useState<Draft>({ text: start, asked: [], cards: {} })
+  const [draft, setDraft] = useState<Draft>({ text: start, asked: [], cards: {}, files: [] })
   return (
     <>
       <ChatComposer
-        id="c_1" state={state} draft={draft} onDraft={setDraft} voice speech={SPEECH} moving={false} hidden={false} starts={0} onToTerminal={onToTerminal}
+        id="c_1" state={state} draft={draft} onDraft={setDraft} voice speech={SPEECH} uploads={UPLOADS} moving={false} hidden={false} starts={0} onToTerminal={onToTerminal}
       />
       <output>{draft.asked.map(message => message.id).join()}</output>
     </>
@@ -54,7 +55,7 @@ describe('ChatComposer', () => {
     render(<Held state={state()} />)
     type('  hello\n')
     await press({})
-    expect(send).toHaveBeenCalledWith('c_1', '  hello\n')
+    expect(send).toHaveBeenCalledWith('c_1', '  hello\n', [])
     expect(field().value).toBe('')
   })
 
@@ -124,7 +125,7 @@ describe('ChatComposer', () => {
     takeBack.mockRejectedValueOnce(new api.GoneError('That message is not waiting any more.'))
     await click('Take back')
     expect(document.querySelector('output')!.textContent).toBe('m_1')
-    takeBack.mockResolvedValue('first')
+    takeBack.mockResolvedValue({ text: 'first', files: [] })
     await click('Take back')
     expect(document.querySelector('output')!.textContent).toBe('')
     expect(field().value).toBe('draft\n\nfirst')
@@ -149,7 +150,7 @@ describe('ChatComposer', () => {
   })
 
   it('takes a waiting message back into the field, behind what is there', async () => {
-    takeBack.mockResolvedValue('second')
+    takeBack.mockResolvedValue({ text: 'second', files: [] })
     render(<Held start="draft" state={state({
       status: 'working', queue: [waits('m_1', 'first'), waits('m_2', 'second')],
     })} />)
@@ -226,7 +227,7 @@ describe('commands', () => {
     expect(options()).toEqual([])
     expect(send).not.toHaveBeenCalled()
     await press({})
-    expect(send).toHaveBeenCalledWith('c_1', '/review ')
+    expect(send).toHaveBeenCalledWith('c_1', '/review ', [])
   })
 
   it('can be taken with a click, and the focus stays in the field', async () => {
@@ -281,7 +282,7 @@ describe('a command that Claude does not list', () => {
     expect(onToTerminal).toHaveBeenCalledTimes(1)
     expect(field().value).toBe('/login')
     await click('Send anyway')
-    expect(send.mock.calls).toEqual([['c_1', '/login']])
+    expect(send.mock.calls).toEqual([['c_1', '/login', []]])
     expect(field().value).toBe('')
     expect(words('/login')).toBeNull()
   })
@@ -294,10 +295,10 @@ describe('a command that Claude does not list', () => {
     type('/etc/hosts is wrong')
     expect(words('/tmp')).toBeNull()
     await click('Send')
-    expect(send).toHaveBeenLastCalledWith('c_1', '/etc/hosts is wrong')
+    expect(send).toHaveBeenLastCalledWith('c_1', '/etc/hosts is wrong', [])
     type('/compact keep the names')
     await click('Send')
-    expect(send).toHaveBeenLastCalledWith('c_1', '/compact keep the names')
+    expect(send).toHaveBeenLastCalledWith('c_1', '/compact keep the names', [])
   })
 
   it('says why no terminal can be opened now', async () => {
@@ -319,13 +320,13 @@ describe('a command that Claude does not list', () => {
     expect(screen.queryByText('Claude is still starting.')).toBeNull()
     expect(words('/compact')).toBeNull()
     await press({})
-    expect(send).toHaveBeenCalledWith('c_1', '/compact now')
+    expect(send).toHaveBeenCalledWith('c_1', '/compact now', [])
   })
 
   it.each(['hello', '/etc/hosts is wrong'])('is not what %j is: that goes out while Claude is starting', async text => {
     render(<Held state={state({ status: 'starting' })} start={text} />)
     await press({})
-    expect(send).toHaveBeenCalledWith('c_1', text)
+    expect(send).toHaveBeenCalledWith('c_1', text, [])
   })
 })
 

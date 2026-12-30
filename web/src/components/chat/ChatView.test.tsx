@@ -22,6 +22,7 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
 const REST = {
+  uploads: { pick: () => {}, attach: () => {}, again: () => {}, remove: () => {}, lost: () => {}, known: () => false },
   hidden: false, onLive: () => {}, voice: false,
   speech: { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }, terminalLock: 'none', onTerminal: () => {}, onChat: () => {},
   onMoved: () => {}, onResumed: () => {},
@@ -181,7 +182,7 @@ describe('ChatView', () => {
   it('puts a message whose taking back had no answer into the field, once', async () => {
     const lost = { id: 'm_1', text: 'waited' }
     function Held() {
-      const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost], cards: {} })
+      const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost], cards: {}, files: [] })
       return <ChatView id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} {...REST} />
     }
     render(<Held />)
@@ -234,7 +235,7 @@ describe('ChatView', () => {
   })
 
   it('shows an ended chat with its reason, no field, and the words that never went out', async () => {
-    await show({ draft: { text: 'half a thought', asked: [], cards: {} } })
+    await show({ draft: { text: 'half a thought', asked: [], cards: {}, files: [] } })
     gives({
       f: 'snapshot', items: [reply('1')], earlier: false,
       state: state({ status: 'ended', reason: 'Claude ended with exit code 1.', queue: [{ id: 'm', text: 'waited', held: false }] }),

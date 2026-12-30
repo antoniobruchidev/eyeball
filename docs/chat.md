@@ -14,6 +14,7 @@ Claude's questions with buttons. Back to the [README](../README.md).
   - [Do you trust this repo](#do-you-trust-this-repo)
 - [Talking](#talking)
   - [Writing](#writing)
+  - [Giving Claude files](#giving-claude-files)
   - [Copying](#copying)
   - [Commands that start with a slash](#commands-that-start-with-a-slash)
   - [Modes and models](#modes-and-models)
@@ -134,6 +135,35 @@ are held back until you send another one.
 
 With [voice input](voice-input.md) set up there is a microphone beside the
 field. What you say goes into the field, so you can read it before you send it.
+
+### Giving Claude files
+
+The paper clip beside the field attaches files from the device you are on, also
+from another computer or a phone's browser. You can also paste a picture or a file
+into the field, or drop files on the chat. Each one is listed above the field while it
+uploads. You can send once all of them have arrived, with or without text. If one
+fails, it says why: try it again or remove it.
+
+- A message can have 10 files, and a file 50 MB.
+- **Take back** brings a message's files back with its text.
+- A command such as `/compact` takes no files. Send them in a message first.
+- After **Resume** the page uploads files that were not sent once more. One that came
+  from another device or an earlier page has to be attached again.
+- If you paste a table or a text from an office program, only its text goes in, and not the
+  picture that such a program adds.
+
+The files are saved on the computer that Eyeball runs on, in the repo's
+`.eyeball/attachments` folder, which git ignores. Claude is told where they are and
+reads them there, so it can also work with them. A name can change a little: signs
+that could be mistaken for something else become `_`.
+
+Claude Code reads files in the folder a session was started in without asking, unless your
+settings say otherwise. If the session belongs to a subfolder or another worktree, the files
+lie outside of that, and Claude may ask before it reads them.
+
+A file you sent goes after 30 days, one you never sent after a day. Copy what you want to
+keep to another place. All files together can take 1 GB. When the folder is full, delete
+what you no longer need in it.
 
 ### Copying
 
@@ -272,9 +302,10 @@ before, back to the last summary Claude went on from: what is older can't be sho
 
 ### What is kept
 
-Eyeball keeps no copy of your chats: Claude Code's own files on your computer are
+Eyeball keeps no copy of what is said in your chats: Claude Code's own files on your computer are
 the only record. Of each session it notes only the mode and the model, in
-`~/.config/eyeball/chat_settings`. Your messages, Claude's replies, the titles of
+`~/.config/eyeball/chat_settings`. [Files you attach](#giving-claude-files) are kept for up to
+30 days. Your messages, the files and their names, Claude's replies, the titles of
 sessions and the data of your account are never written to Eyeball's logs. Once a
 session is in a terminal, the [log of that terminal](terminal.md#session-logs) holds what was on
 its screen.
@@ -287,7 +318,7 @@ In a browser on another device the chat needs the
 [terminal password](terminal.md#the-remote-lock), with the same lock as the
 terminal. Until you enter it, that device sees that a chat is there, whether Claude
 works or waits for you, and the chat's branch, mode, model and session id. It sees no
-title, no text and nothing of what runs in the background. On the computer itself nothing is asked. See
+title, no text, no files and nothing of what runs in the background. On the computer itself nothing is asked. See
 [Security](security.md#the-chat-in-the-dashboard).
 
 ## What is not there yet
@@ -296,4 +327,4 @@ title, no text and nothing of what runs in the background. On the computer itsel
 - **The phone app.** It doesn't show these chats, and their questions don't buzz
   your phone. Its own [chat with Claude](phone-and-claude.md) works as before,
   with a Claude that runs in a terminal.
-- **Pictures.** You can't put one into a message.
+- **Pictures in the chat.** One that you attach is listed by its name, and not shown.

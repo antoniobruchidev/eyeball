@@ -31,7 +31,10 @@ export interface ChatQuestion {
   answer: ChatAnswer | null
 }
 
-export interface UserItem { id: string; t: 'user'; text: string; from: 'owner' | 'eyeball' }
+/** A file that was uploaded for a message. */
+export interface SentFile { id: string; name: string; size: number }
+
+export interface UserItem { id: string; t: 'user'; text: string; from: 'owner' | 'eyeball'; files?: { name: string }[] }
 export interface ReplyItem { id: string; t: 'reply'; text: string; done: boolean }
 export interface ActionItem {
   id: string
@@ -61,7 +64,7 @@ export interface ChatState {
   models: { value: string; name: string }[]
   commands: { name: string; description: string }[]
   /** Messages that wait to be sent. `held`: until the owner sends another. */
-  queue: { id: string; text: string; held: boolean }[]
+  queue: { id: string; text: string; held: boolean; files?: SentFile[] }[]
   background: { id: string; text: string }[]
   /** The commands Claude handed to the owner and does not know the end of. */
   handoffs: { id: string; text: string }[]
@@ -95,7 +98,7 @@ export interface SessionRow {
     | null
 }
 
-export type Needs = 'trust' | 'terminal' | 'anyway' | 'chat' | 'end_background'
+export type Needs = 'trust' | 'terminal' | 'anyway' | 'chat' | 'end_background' | 'files'
 
 /** Not done: the owner has to say something first, or go elsewhere. */
 export class NeedsError extends Error {
@@ -180,14 +183,35 @@ export function earlier(id: string, before: string): Promise<ChatPage> {
   return call('GET', at(id, `/earlier?before=${encodeURIComponent(before)}`))
 }
 
-/** Sends it, or lets it wait its turn. Its id. */
-export async function sendMessage(id: string, text: string): Promise<string> {
-  return (await call<{ id: string }>('POST', at(id, '/messages'), { text })).id
+/** Sends it, or lets it wait its turn. `files`: the ids of files uploaded to this chat. Its id. */
+export async function sendMessage(id: string, text: string, files: string[] = []): Promise<string> {
+  return (await call<{ id: string }>('POST', at(id, '/messages'), files.length > 0 ? { text, files } : { text })).id
 }
 
-/** The text of a message that was still waiting, and now is not. */
-export async function takeBack(id: string, messageId: string): Promise<string> {
-  return (await call<{ text: string }>('DELETE', at(id, `/messages${at(messageId)}`))).text
+/** What was in a message that was still waiting, and now is not. */
+export function takeBack(id: string, messageId: string): Promise<{ text: string; files: SentFile[] }> {
+  return call('DELETE', at(id, `/messages${at(messageId)}`))
+}
+
+/** Uploads a file for a later message. `onProgress` is told how many bytes are on their way. By XMLHttpRequest, since
+ * fetch does not say that. */
+export function uploadFile(id: string, file: File, onProgress: (bytes: number) => void, signal: AbortSignal): Promise<SentFile> {
+  return answered(new Promise<Response>((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open('POST', `/api/chats${at(id, `/attachments?name=${encodeURIComponent(file.name)}`)}`)
+    const headers = { ...DASHBOARD_HEADERS, ...unlockHeaders(), 'content-type': 'application/octet-stream' }
+    for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value)
+    request.upload.onprogress = event => onProgress(event.loaded)
+    request.onload = () => resolve(new Response(request.responseText, { status: request.status }))
+    request.onerror = request.onabort = () => reject(new TypeError('The upload was cut off.'))
+    signal.addEventListener('abort', () => request.abort(), { once: true })
+    request.send(file)
+  }))
+}
+
+/** Takes away an uploaded file that was not sent. */
+export async function removeFile(id: string, fileId: string): Promise<void> {
+  await call('DELETE', at(id, `/attachments${at(fileId)}`))
 }
 
 export async function stopChat(id: string): Promise<void> {
