@@ -15,6 +15,7 @@ What it can be told to do, one key each:
     {"child": "path", "apart": bool}      starts a program that holds stdout, and writes its number there; `apart`: in a
                                           group of its own
     {"close_stdout": True}
+    {"close_stdin": True}                 and runs on, with `ignores_end`; as a rule, not by play()
     {"exit": 3}
 
 A call without a rule gets an error. One with an empty rule gets no answer. What comes in answer to a request of its own
@@ -149,6 +150,8 @@ class _Program:
                 self._write_whole(path, str(child.pid))
             case {"close_stdout": True}:
                 os.close(1)
+            case {"close_stdin": True}:
+                os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
             case {"exit": code}:
                 os._exit(code)
             case _:

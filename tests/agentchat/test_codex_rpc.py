@@ -489,6 +489,43 @@ def test_nothing_of_a_line_is_logged(codex, caplog, capfd):
     assert SECRET not in caplog.text + out.out + out.err
 
 
+class Unusual(BaseException):
+    """Not an Exception, so asyncio would log it with the callback's arguments."""
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(SECRET), Unusual(SECRET)], ids=["cancelled", "unusual"])
+def test_whatever_a_note_raises_is_logged_without_the_line(codex, caplog, error):
+    codex.on("go", {"send": note("one", text=SECRET)}, {"send": note("two", text=SECRET)}, {"result": {}})
+    seen = []
+
+    def take(method, params):
+        seen.append(method)
+        raise error
+
+    async def test():
+        async with running(codex, on_note=take) as server:
+            await server.call("go", {}, seconds=2)
+    with caplog.at_level(logging.DEBUG):
+        run(test())
+    assert seen == ["one", "two"]
+    assert type(error).__name__ in caplog.text and SECRET not in caplog.text
+
+
+def test_a_fault_of_our_own_is_logged_without_the_line(codex, caplog, monkeypatch):
+    async def test():
+        async with running(codex) as server:
+            def fail(line):
+                raise RuntimeError(SECRET)
+            monkeypatch.setattr(server, "_take_line", fail)
+            codex.play({"send": note("one", text=SECRET)})
+            async with asyncio.timeout(2):
+                while "RuntimeError" not in caplog.text:
+                    await asyncio.sleep(0.01)
+    with caplog.at_level(logging.DEBUG):
+        run(test())
+    assert SECRET not in caplog.text
+
+
 # Ending
 
 
@@ -613,4 +650,89 @@ def test_one_that_was_closed_does_not_start(codex):
         with pytest.raises(EyeballError, match="^Codex has ended.$"):
             await server.start()
         assert not os.path.exists(os.path.join(codex_folder(codex), "started"))
+    run(test())
+
+
+@pytest.mark.parametrize("by_itself", [True, False])
+def test_gone_comes_after_the_failed_calls_and_the_handlers(codex, by_itself):
+    codex.on("open")
+    order = []
+
+    async def test():
+        async def answer(params):
+            order.append("asked")
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0.05)  # cleaning up may take a moment
+                order.append("handler ended")
+
+        async def call(server):
+            try:
+                await server.call("open", {})
+            except EyeballError:
+                order.append("call failed")
+        async with running(codex, Heard(answer), on_gone=lambda: order.append("gone")) as server:
+            calling = asyncio.create_task(call(server))
+            await codex.gets("open")
+            codex.play({"send": request(1, "approve")})
+            async with asyncio.timeout(2):
+                while not order:
+                    await asyncio.sleep(0.01)
+                if by_itself:
+                    codex.play({"exit": 0})
+                    while "gone" not in order:
+                        await asyncio.sleep(0.01)
+                else:
+                    await server.close()
+            await calling
+            await asyncio.sleep(0.1)
+    run(test())
+    assert order == ["asked", "call failed", "handler ended", "gone"]
+
+
+@pytest.mark.parametrize("by_itself", [True, False])
+def test_a_handler_that_never_gives_up_does_not_hold_the_end(codex, monkeypatch, by_itself):
+    monkeypatch.setattr(codex_rpc, "_GIVE_UP_SECONDS", 0.2)
+    refused_to_end = []
+
+    async def test():
+        done = asyncio.Event()
+
+        async def answer(params):
+            while not done.is_set():
+                try:
+                    await done.wait()
+                except asyncio.CancelledError:
+                    refused_to_end.append(True)
+            return {"decision": "accept"}
+        heard = Heard(answer)
+        async with running(codex, heard) as server:
+            codex.play({"send": request(1, "approve")})
+            await heard.until(lambda heard: heard.all)
+            try:
+                async with asyncio.timeout(2):
+                    if by_itself:
+                        codex.play({"exit": 0})
+                        await heard.until(lambda heard: heard.gone)
+                    else:
+                        await server.close()
+                assert heard.gone == 1 and refused_to_end
+            finally:
+                done.set()
+    run(test())
+    assert not [line for line in codex.received if "result" in line]
+
+
+def test_one_that_hears_nothing_any_more_is_ended(tmp_path, impatient):
+    codex = FakeCodex(tmp_path, ignores_end=True)
+    codex.on("open", {"close_stdin": True})
+    heard = Heard()
+
+    async def test():
+        async with running(codex, heard) as server:
+            with pytest.raises(EyeballError, match="^Codex has ended.$"):
+                await server.call("open", {}, seconds=3)
+            await heard.until(lambda heard: heard.gone)
+            assert not alive(codex.started["pid"])
     run(test())

@@ -26,6 +26,7 @@ _ODD_ANSWER = "Codex gave an answer that could not be read."
 _REFUSED = "Codex refused, and did not say why."
 _END_SECONDS = 5  # for ending by itself once its stdin is closed
 _LAST_WORDS_SECONDS = 1  # for what is still on its way after it ended; a program it started may hold its stdout open
+_GIVE_UP_SECONDS = 1  # for the handlers of open requests, once they are cancelled
 
 # The codes that JSON-RPC has for these.
 _UNKNOWN = {"code": -32601, "message": "Eyeball does not know this request."}
@@ -55,7 +56,8 @@ class CodexServer:
     may take its time: the lines after it are read meanwhile. If its answer is None or it raises, Codex gets an error. It
     is cancelled when Codex ends, or says that the request is resolved; then no answer is sent. `call` returns only after
     the lines that came together with its answer were handed over, so a note may be there before the caller knows the
-    answer. `on_gone` is called once, after everything else, whoever ended the program; not if it never ran.
+    answer. `on_gone` is called once, whoever ended the program, but not if it never ran. It comes after everything else:
+    calls have failed and handlers have ended, but for one that does not give up in time.
     """
 
     def __init__(self, cli: str, cwd: Path, env: dict[str, str], on_note: Callable[[str, dict], None],
@@ -71,6 +73,7 @@ class CodexServer:
         self._watcher: asyncio.Task | None = None
         self._closing = asyncio.Event()
         self._silent = asyncio.Event()  # its stdout has ended
+        self._deaf = asyncio.Event()  # its stdin has ended, by us or by itself
         self._exited = asyncio.Event()
         self._over = False  # from here on nothing is sent any more
         self._gone = False
@@ -141,8 +144,8 @@ class CodexServer:
     async def _watch(self) -> None:
         """Waits until it ends or has to be ended, and sees to it that nothing is left."""
         try:
-            await _first(self._closing, self._silent, self._exited)
-            if self._exited.is_set():
+            await _first(self._closing, self._silent, self._deaf, self._exited)
+            if not self._closing.is_set():
                 await _within(_LAST_WORDS_SECONDS, self._silent)
             by_itself = not self._closing.is_set()
             self._hang_up()
@@ -156,6 +159,9 @@ class CodexServer:
             log.warning("Codex ended by itself: exit code %s", self._transport.get_returncode())
         self._transport.close()
         self._gone = True
+        await asyncio.sleep(0)  # the calls that failed say so first
+        if self._answering:
+            await asyncio.wait(list(self._answering), timeout=_GIVE_UP_SECONDS)
         self._tell(self._on_gone)
 
     def _hang_up(self) -> None:
@@ -179,6 +185,9 @@ class CodexServer:
     def has_exited(self) -> None:
         self._kill_group()  # what it left behind; at once, before its number can be another's
         self._exited.set()
+
+    def is_deaf(self) -> None:
+        self._deaf.set()
 
     def is_silent(self) -> None:
         self._silent.set()
@@ -253,8 +262,10 @@ class CodexServer:
     def _tell(self, callback: Callable, *args) -> None:
         try:
             callback(*args)
-        except Exception as error:  # asyncio would log it with what was said
-            log.warning("What Codex sent could not be handled: %s", type(error).__name__)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as error:  # also a CancelledError, which is not meant for us
+            _log_unhandled(error)
 
 
 class _Pipes(asyncio.SubprocessProtocol):
@@ -267,10 +278,17 @@ class _Pipes(asyncio.SubprocessProtocol):
         self._server.has_started(transport)
 
     def pipe_data_received(self, fd: int, data: bytes) -> None:
-        self._server.take(data)
+        try:
+            self._server.take(data)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as error:  # asyncio would log it with its text, and before Python 3.13 with the data
+            _log_unhandled(error)
 
     def pipe_connection_lost(self, fd: int, exc: Exception | None) -> None:
-        if fd == 1:
+        if fd == 0:
+            self._server.is_deaf()
+        elif fd == 1:
             self._server.is_silent()
 
     def process_exited(self) -> None:
@@ -290,6 +308,10 @@ async def _within(seconds: float, event: asyncio.Event) -> None:
     with contextlib.suppress(TimeoutError):
         async with asyncio.timeout(seconds):
             await event.wait()
+
+
+def _log_unhandled(error: BaseException) -> None:
+    log.warning("What Codex sent could not be handled: %s", type(error).__name__)
 
 
 def _key(id) -> str:
