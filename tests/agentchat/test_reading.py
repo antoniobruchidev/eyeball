@@ -154,11 +154,11 @@ asked = json.load(sys.stdin)
 open({str(seen)!r}, 'w').write(json.dumps([dict(os.environ), sys.argv[1:], asked, os.getcwd()]))
 print('{{"items": [], "earlier": false}}')
 """)
-    run(HistoryReader().read([SESSION], "/x"))
+    run(HistoryReader(files_key=b"key").read([SESSION], "/x"))
     env, arguments, asked, cwd = json.loads(seen.read_text())
     assert env.keys() - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"} <= {"PATH", "HOME", "CLAUDE_CONFIG_DIR", "PYTHONPATH"}
     assert "CLAUDE_CONFIG_DIR" in env and arguments == [] and cwd == "/"
-    assert asked == {"session_ids": [SESSION], "cwd": "/x", "before": None}
+    assert asked == {"session_ids": [SESSION], "cwd": "/x", "before": None, "files_key": b"key".hex()}
 
 
 def test_the_loop_goes_on_meanwhile(stand_in):
@@ -180,6 +180,6 @@ def test_a_child_whose_server_was_killed_ends_by_itself():
     slow = "import time\nfrom eyeball.agentchat import reading, sessions\nreading._CHILD_SECONDS = 1\n" \
            "sessions.earlier_history = lambda *asked: time.sleep(15)\nreading._main()\n"
     ended = subprocess.run([sys.executable, "-c", slow], capture_output=True, timeout=30,
-                           input=b'{"session_ids": [], "cwd": "/", "before": null}')
+                           input=b'{"session_ids": [], "cwd": "/", "before": null, "files_key": ""}')
     assert ended.returncode == -signal.SIGALRM and time.monotonic() - began < 10
     assert reading._CHILD_SECONDS > reading.LIMIT_SECONDS  # so that a server that lives says it took too long

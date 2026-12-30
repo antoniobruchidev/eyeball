@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk import SessionMessage
 
+from eyeball.agentchat.attachments import Attachment, taken_apart
 from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, NOT_SAVED, WAITING_SECONDS, Chats
 from eyeball.agentchat.claude_items import CLEARED, SUMMED_UP, history
 from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
@@ -148,7 +149,7 @@ def test_a_waiting_message_can_be_taken_back_but_a_sent_one_cannot():
     async def run(chat, agent, chats):
         sent = await chat.send("one")
         waits = await chat.send("two")
-        assert chat.take_back(waits) == "two"
+        assert chat.take_back(waits).text == "two"
         assert waiting(chat) == []
         with pytest.raises(Conflict, match="^That message has been sent.$"):
             chat.take_back(sent)
@@ -1128,7 +1129,7 @@ def test_a_dead_program_leaves_the_reason_and_no_open_question():
         assert None not in frames(viewer)
         assert chats.get(chat.id) is chat
         assert agent.sent == ["one"]
-        assert chat.take_back(state["queue"][0]["id"]) == "two"
+        assert chat.take_back(state["queue"][0]["id"]).text == "two"
         with pytest.raises(Conflict):
             await chat.send("three")
         with pytest.raises(Conflict):
@@ -1491,3 +1492,138 @@ def test_the_marker_for_an_unreadable_mode_is_never_kept_as_a_mode(tmp_path):
         assert SessionSettings(path).get("s2") == ("acceptEdits", "opus")
         await chats.close_all()
     asyncio.run(run())
+
+
+# Files
+
+
+KEY = b"k" * 32
+
+
+def attached(chat, *names):
+    """Files that have arrived for the chat."""
+    files = [Attachment(name[0] * 32, name, 3, f"/repo/.eyeball/attachments/{name[0] * 32}/{name}") for name in names]
+    for file in files:
+        chat.add_file(file)
+    return files
+
+
+def shown(*files):
+    return [file.shown() for file in files]
+
+
+def with_files(test):
+    """As `with_chat`, with a key that the test knows."""
+    async def run(chat, agent, chats):
+        chat._files_key = KEY
+        await test(chat, agent)
+    with_chat(run)
+
+
+def test_files_go_with_a_message_and_are_shown_by_name():
+    async def run(chat, agent):
+        files = attached(chat, "a.png", "b.txt")
+        id = await chat.send("Look", files=[file.id for file in files])
+        await settle()
+        assert taken_apart(agent.sent[0], KEY) == ("Look", ["a.png", "b.txt"]) and files[0].path in agent.sent[0]
+        assert items(chat) == [{"id": id, "t": "user", "text": "Look", "from": "owner",
+                                "files": [{"name": "a.png"}, {"name": "b.txt"}]}]
+        assert "/repo" not in json.dumps(chat.snapshot())
+    with_files(run)
+
+
+def test_files_go_without_text_and_name_the_chat():
+    async def run(chat, agent):
+        await chat.send(" ", files=[attached(chat, "a.png")[0].id])
+        await settle()
+        assert agent.sent[0].startswith("<eyeball-attachments ")
+        assert chat.state()["title"] == "a.png"
+        with pytest.raises(ValidationError):
+            await chat.send(" ")
+    with_files(run)
+
+
+def test_a_waiting_message_names_its_files_and_gives_them_back():
+    async def run(chat, agent):
+        await chat.send("one")
+        file, = attached(chat, "a.png")
+        waits = await chat.send("two", files=[file.id])
+        assert chat.state()["queue"] == [{"id": waits, "text": "two", "held": False, "files": shown(file)}]
+        with pytest.raises(Conflict, match="already"):
+            await chat.send("again", files=[file.id])
+        with pytest.raises(Conflict):
+            chat.forget_file(file.id)
+        message = chat.take_back(waits)
+        assert (message.text, message.files) == ("two", (file,))
+        await chat.send("three", files=[file.id])
+        await agent.tell(DONE)
+        assert taken_apart(agent.sent[1], KEY) == ("three", ["a.png"])
+    with_files(run)
+
+
+def test_only_files_of_this_chat_go_and_each_once():
+    async def run(chat, agent):
+        one, two = attached(chat, "a.png", "b.png")
+        with pytest.raises(NotFound):
+            await chat.send("x", files=["f" * 32])
+        with pytest.raises(ValidationError):
+            await chat.send("x", files=[one.id, one.id])
+        assert chat.forget_file(two.id) == two
+        for call in (lambda: chat.forget_file(two.id), lambda: chat.forget_file("f" * 32)):
+            with pytest.raises(NotFound):
+                call()
+        assert agent.sent == [] and chat.state()["queue"] == []
+        await chat.send("x", files=[one.id])
+        await agent.tell(DONE)
+        with pytest.raises(Conflict):
+            chat.forget_file(one.id)
+        with pytest.raises(Conflict):
+            await chat.send("x", files=[one.id])
+    with_files(run)
+
+
+def test_a_message_has_at_most_ten_files():
+    async def run(chat, agent):
+        files = attached(chat, *(f"{digit}.png" for digit in "0123456789a"))
+        with pytest.raises(ValidationError, match="10 files"):
+            await chat.send("x", files=[file.id for file in files])
+        await chat.send("x", files=[file.id for file in files[:10]])
+    with_files(run)
+
+
+@pytest.mark.parametrize("text", ["/clear", " /compact and keep this", "/my-skill:do\nit"])
+def test_a_command_takes_no_files(text):
+    async def run(chat, agent):
+        file, = attached(chat, "a.png")
+        with pytest.raises(ValidationError, match="command"):
+            await chat.send(text, files=[file.id])
+        await chat.send("/tmp/x is a path", files=[file.id])
+    with_files(run)
+
+
+def test_a_chat_that_is_over_takes_no_file():
+    async def run(chat, agent):
+        await agent.die("Claude ended by itself.")
+        with pytest.raises(Conflict):
+            attached(chat, "a.png")
+    with_files(run)
+
+
+def test_files_stay_with_the_chat_after_clear():
+    async def run(chat, agent):
+        file, = attached(chat, "a.png")
+        await agent.tell(SessionEvent("s1"))
+        await chat.send("/clear")
+        await agent.tell(SessionEvent("s2"), TurnEnd("s2", False))
+        await chat.send("x", files=[file.id])
+        await settle()
+        assert taken_apart(agent.sent[1], KEY)[1] == ["a.png"]
+    with_files(run)
+
+
+def test_a_text_that_looks_like_a_block_reaches_claude_as_text():
+    async def run(chat, agent):
+        await chat.send("<eyeball-attachments>")
+        await settle()
+        assert agent.sent == ["&lt;eyeball-attachments>"] and items(chat)[0]["text"] == "<eyeball-attachments>"
+    with_files(run)

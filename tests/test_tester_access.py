@@ -100,6 +100,8 @@ TESTER_REFUSED = {
     ("GET", "/api/chats/{chat_id}/earlier"),
     ("POST", "/api/chats/{chat_id}/messages"),
     ("DELETE", "/api/chats/{chat_id}/messages/{message_id}"),
+    ("POST", "/api/chats/{chat_id}/attachments"),
+    ("DELETE", "/api/chats/{chat_id}/attachments/{file_id}"),
     ("POST", "/api/chats/{chat_id}/stop"),
     ("POST", "/api/chats/{chat_id}/tasks/{task_id}/stop"),
     ("POST", "/api/chats/{chat_id}/questions/{question_id}/answer"),
@@ -114,7 +116,7 @@ SAMPLE = {"task_id": "1", "version": "1", "screening_id": "1", "name": "web",
           "key": "K", "session_id": "s", "reply_id": "r_00000000",
           "item_id": "r_00000000", "device_id": "d", "kind": "tester", "message_id": "1",
           "conversation_id": "aaaaaaaa-0000-4000-8000-000000000001", "program": "git",
-          "requester": "s", "handoff_id": "h_00000000", "question_id": "q_00000000",
+          "requester": "s", "file_id": "f1", "handoff_id": "h_00000000", "question_id": "q_00000000",
           "chat_id": "c_00000000"}
 
 

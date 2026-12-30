@@ -66,6 +66,7 @@ from .access import (
     _unlock_required,
 )
 from .agentchat import routes as chat_routes
+from .agentchat.attachments import DAY, Folder, seal_key
 from .agentchat.chats import Chats
 from .agentchat.settings import SessionSettings, settings_file
 from .agentchat.trust import Trust
@@ -779,6 +780,15 @@ def create_app(
             except Exception as error:  # its text could hold some of a chat
                 logger.error("ending unused chats failed, trying again: %s", type(error).__name__)
 
+    async def _tidy_files(files: Folder) -> None:
+        """Throws away old files of the chats, now and once a day."""
+        while True:
+            try:
+                await asyncio.to_thread(files.tidy)
+            except Exception as error:  # its text has a file's name
+                logger.error("removing old files of the chats failed, trying again: %s", type(error).__name__)
+            await asyncio.sleep(DAY)
+
     @asynccontextmanager
     async def lifespan(built: FastAPI):
         # A buzz from a sync route arrives on a worker thread; the pusher
@@ -813,14 +823,15 @@ def create_app(
             )
         autostarting = asyncio.create_task(_autostart()) if autostart else None
         chats = built.state.chats
-        chats_reap = None
+        chats_jobs = []
         if chats is not None:
             chats.reopen()  # the app may have run and ended before
-            chats_reap = asyncio.create_task(_reap_chats(chats))
+            chats_jobs = [asyncio.create_task(_reap_chats(chats)), asyncio.create_task(_tidy_files(built.state.chat_files))]
         yield
-        if chats_reap is not None:
-            chats_reap.cancel()
-            await asyncio.wait([chats_reap])
+        for job in chats_jobs:
+            job.cancel()
+        if chats_jobs:
+            await asyncio.wait(chats_jobs)
         if autostarting is not None and not autostarting.done():
             autostarting.cancel()
         sends_watch.cancel()
@@ -911,12 +922,15 @@ def create_app(
     )
     app.state.questions = questions_mod.Book() if terminal else None
     app.state.tickets = terminal_mod.TicketBook() if terminal else None
+    app.state.chat_files = Folder(eyeball_dir) if terminal else None
+    files_key = seal_key(termlock.config_dir()) if terminal else b""
     # Claude's chats run commands as the terminal does, so they exist only where it does.
     app.state.chats = (
         Chats(chat_routes.agent_maker(
             f"http://127.0.0.1:{live_ports[0]}" if live_ports else "",
             results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id)),
-            settings=SessionSettings(settings_file(termlock.config_dir(), eyeball_dir.resolve().parent)))
+            settings=SessionSettings(settings_file(termlock.config_dir(), eyeball_dir.resolve().parent)),
+            files_key=files_key)
         if terminal
         else None
     )
@@ -2788,6 +2802,7 @@ def create_app(
             terminals=terminals, tickets=terminal_mod.TicketBook(), lock=lock, eyeball_dir=eyeball_dir,
             voice_client=app.state.voice_client, from_dashboard=_from_the_dashboard,
             unlock_required=_unlock_required, open_handoff=_open_handoff, read_handoff=_read_handoff,
+            files=app.state.chat_files, files_key=files_key,
         )
 
     # -- the room: one chat between the owner and the allowed devices --------

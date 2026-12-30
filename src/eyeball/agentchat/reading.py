@@ -32,9 +32,11 @@ Page = tuple[list[dict], bool]
 
 
 class HistoryReader:
-    def __init__(self, stopping: Callable[[], bool] = lambda: False) -> None:
-        """`stopping`: whether the server is ending, which waits for its requests and so would wait for the child."""
+    def __init__(self, stopping: Callable[[], bool] = lambda: False, files_key: bytes = b"") -> None:
+        """`stopping`: whether the server is ending, which waits for its requests and so would wait for the child.
+        `files_key`: see `attachments.for_claude`."""
         self._stopping = stopping
+        self._files_key = files_key
         self._turn: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 
     async def read(self, session_ids: list[str], cwd: str, before: str | None = None) -> Page:
@@ -56,7 +58,8 @@ class HistoryReader:
         async with self._lock():
             try:
                 async with asyncio.timeout(LIMIT_SECONDS):
-                    code, out = await _run({"session_ids": session_ids, "cwd": cwd, "before": before})
+                    code, out = await _run({"session_ids": session_ids, "cwd": cwd, "before": before,
+                                             "files_key": self._files_key.hex()})
             except TimeoutError:
                 log.warning("A session could not be read: it took over %s seconds", LIMIT_SECONDS)
                 raise EyeballError(_TOO_LONG) from None
@@ -104,7 +107,8 @@ def _main() -> None:
 
     asked = json.load(sys.stdin)
     try:
-        items, earlier = earlier_history(asked["session_ids"], asked["cwd"], asked["before"])
+        items, earlier = earlier_history(asked["session_ids"], asked["cwd"], asked["before"],
+                                         bytes.fromhex(asked["files_key"]))
         answer = {"items": items, "earlier": earlier}
     except NotFound:
         answer = "not found"

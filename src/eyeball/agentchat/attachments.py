@@ -338,7 +338,7 @@ def taken_apart(told: str, key: bytes) -> tuple[str, list[str]]:
     start = told.rfind(_OPENS)
     block = _BLOCK.fullmatch(told[start:].rstrip()) if start != -1 else None
     text = told[:max(start, 0)]
-    if block is None or not hmac.compare_digest(block[1], _seal(text, block[2], key)):
+    if not key or block is None or not hmac.compare_digest(block[1], _seal(text, block[2], key)):
         return told, []
     names = [json.loads(line[2:]).rpartition("/")[2] for line in block[2].split("\n") if line.startswith("- ")]
     return text.removesuffix("\n\n"), names

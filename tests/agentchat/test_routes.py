@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from eyeball import api, config, manager_app, store, terminal, termlock
-from eyeball.agentchat import reading, routes
+from eyeball.agentchat import attachments, reading, routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
 from eyeball.agentchat.claude_items import CLEARED
@@ -49,6 +49,8 @@ ROUTES = [
     ("GET", "/api/chats/{id}/earlier?before=m1:0", None, True),
     ("POST", "/api/chats/{id}/messages", {"text": "hi"}, True),
     ("DELETE", "/api/chats/{id}/messages/m_1", None, True),
+    ("POST", "/api/chats/{id}/attachments?name=a.txt", None, True),
+    ("DELETE", "/api/chats/{id}/attachments/f1", None, True),
     ("POST", "/api/chats/{id}/stop", None, True),
     ("POST", "/api/chats/{id}/tasks/t1/stop", None, True),
     ("POST", "/api/chats/{id}/questions/q1/answer", {"answer": "allow"}, True),
@@ -583,7 +585,7 @@ def test_messages_are_sent_wait_and_come_back(here, agents, trusted):
     assert here.post(f"/api/chats/{chat}/messages", json={"text": "one"}).json()["id"].startswith("m_")
     waiting = here.post(f"/api/chats/{chat}/messages", json={"text": "two"}).json()["id"]
     assert agents.made[0].sent == ["one"]
-    assert here.delete(f"/api/chats/{chat}/messages/{waiting}").json() == {"text": "two"}
+    assert here.delete(f"/api/chats/{chat}/messages/{waiting}").json() == {"text": "two", "files": []}
     assert here.post(f"/api/chats/{chat}/messages", json={"text": "  "}).status_code == 400
 
 
@@ -1360,3 +1362,204 @@ def test_the_manager_counts_the_chats_of_a_real_server(here, repo, home, agents,
     on_loop(here, agents.made[1].die, "Claude ended by itself.")
     assert ended in {row["id"] for row in here.get("/api/chats").json()["chats"]}
     assert manager_app.open_sessions(Repo("repo", str(repo)), 1) == 2
+
+
+# Files
+
+
+def attach(client, chat, name="a.txt", content=b"hello", headers=None):
+    answer = client.post(f"/api/chats/{chat}/attachments", params={"name": name}, content=content, headers=headers)
+    assert answer.status_code == 201, answer.text
+    return answer.json()
+
+
+def on_disk(repo):
+    return sorted(path.name for path in (repo / ".eyeball" / "attachments").glob("*/[!.]*"))
+
+
+def upload(app, chat, received, headers=(), client=("127.0.0.1", 50000)):
+    """An upload as the server sees it: `received` gives what the browser sends, one message after another."""
+    async def run():
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+        await app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+                   "path": f"/api/chats/{chat}/attachments", "raw_path": b"", "query_string": b"name=slow.txt", "root_path": "",
+                   "headers": [(b"host", HOST.encode()), (b"x-eyeball-dashboard", b"1"),
+                               *((key.lower().encode(), value.encode()) for key, value in headers)],
+                   "client": client, "server": ("localhost", 7317)}, received(), send)
+        return sent[0]["status"], json.loads(b"".join(each.get("body", b"") for each in sent[1:]) or b"null")
+    return run
+
+
+def pieces(*messages, then=None):
+    """What `upload` takes: these pieces, and then nothing, or what `then` says."""
+    def received():
+        left = [{"type": "http.request", "body": body, "more_body": True} for body in messages]
+
+        async def receive():
+            if left:
+                return left.pop(0)
+            if then is not None:
+                return then
+            await asyncio.Event().wait()
+        return receive
+    return received
+
+
+def test_a_file_is_attached_sent_and_shown(here, repo, agents, trusted):
+    chat = new_chat(here)
+    file = attach(here, chat, "../my photo.png", b"x" * 300_000)
+    assert file == {"id": file["id"], "name": "my photo.png", "size": 300_000}
+    path = repo / ".eyeball" / "attachments" / file["id"] / "my photo.png"
+    assert path.stat().st_size == 300_000
+    assert here.post(f"/api/chats/{chat}/messages", json={"text": "", "files": [file["id"]]}).status_code == 200
+    wait_for(lambda: agents.made[0].sent)
+    assert f'"{path}"' in agents.made[0].sent[0]
+    answer = here.delete(f"/api/chats/{chat}/attachments/{file['id']}")
+    assert answer.status_code == 409 and path.exists()
+    assert not (path.parent / ".unsent").exists()
+
+
+def test_a_message_taken_back_gives_its_files_back(here, repo, agents, trusted):
+    chat = new_chat(here)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "one"})
+    file = attach(here, chat)
+    waiting = here.post(f"/api/chats/{chat}/messages", json={"text": "two", "files": [file["id"]]}).json()["id"]
+    assert here.delete(f"/api/chats/{chat}/messages/{waiting}").json() == {"text": "two", "files": [file]}
+    assert (repo / ".eyeball" / "attachments" / file["id"] / ".unsent").exists()
+    assert here.delete(f"/api/chats/{chat}/attachments/{file['id']}").status_code == 200
+    assert on_disk(repo) == []
+
+
+def test_a_file_belongs_to_one_chat(here, repo, agents, trusted, home):
+    write_session(home, repo)
+    one, two = new_chat(here), new_chat(here)
+    file = attach(here, one)
+    for refused in (here.post(f"/api/chats/{two}/messages", json={"text": "x", "files": [file["id"]]}),
+                    here.post(f"/api/chats/{two}/messages", json={"text": "x", "files": ["../../x"]})):
+        assert refused.status_code == 409 and refused.json()["needs"] == "files"
+    assert here.delete(f"/api/chats/{two}/attachments/{file['id']}").status_code == 404
+    assert agents.made[1].sent == [] and on_disk(repo) == ["a.txt"]
+
+
+def test_a_file_that_is_gone_from_the_disk_is_named(here, repo, agents, trusted):
+    chat = new_chat(here)
+    here_still, gone = attach(here, chat), attach(here, chat)
+    (repo / ".eyeball" / "attachments" / gone["id"] / "a.txt").unlink()
+    answer = here.post(f"/api/chats/{chat}/messages", json={"text": "x", "files": [here_still["id"], gone["id"]]})
+    assert answer.status_code == 409 and answer.json()["lost"] == [gone["id"]]
+    assert agents.made[0].sent == []
+    assert here.post(f"/api/chats/{chat}/messages", json={"text": "x", "files": [here_still["id"]]}).status_code == 200
+
+
+def test_a_file_that_is_too_large_is_said(here, repo, trusted, monkeypatch):
+    monkeypatch.setattr(attachments, "MOST_BYTES", 1024 * 1024)
+    chat = new_chat(here)
+    for content in (b"x" * (1024 * 1024 + 1), iter([b"x" * 600_000] * 2)):
+        answer = here.post(f"/api/chats/{chat}/attachments?name=a", content=content)
+        assert answer.status_code == 413 and answer.json() == {"detail": "A file can have at most 1 MB."}
+    assert on_disk(repo) == []
+
+
+def test_an_upload_that_the_browser_leaves_is_gone(app, here, repo, trusted):
+    chat = new_chat(here)
+    status, _ = on_loop(here, upload(app, chat, pieces(b"half", then={"type": "http.disconnect"})))
+    assert status == 499 and on_disk(repo) == []
+
+
+def test_an_upload_that_stalls_is_ended(app, here, repo, trusted, monkeypatch):
+    monkeypatch.setattr(routes, "_LOOK_SECONDS", 0.01)
+    monkeypatch.setattr(routes, "_STALLED_SECONDS", 0.05)
+    status, said = on_loop(here, upload(app, new_chat(here), pieces(b"half")))
+    assert status == 408 and "stopped" in said["detail"] and on_disk(repo) == []
+
+
+def test_an_upload_with_less_or_more_than_it_said_leaves_nothing(app, here, repo, trusted):
+    chat = new_chat(here)
+    end = {"type": "http.request", "body": b"", "more_body": False}
+    for length, expected in (("3", 413), ("9", 502)):
+        status, _ = on_loop(here, upload(app, chat, pieces(b"half", then=end), [("content-length", length)]))
+        assert status == expected and on_disk(repo) == []
+
+
+def test_a_lock_ends_an_upload(app, remote, here, device, repo, trusted, monkeypatch):
+    monkeypatch.setattr(routes, "_LOOK_SECONDS", 0.01)
+    opened = unlock(remote, device)
+    received = pieces(b"half")
+
+    def then_locked():
+        receive, first = received(), True
+
+        async def receive_and_lock():
+            nonlocal first
+            if not first:
+                app.state.terminal_lock.book.revoke_all()
+            first = False
+            return await receive()
+        return receive_and_lock
+    status, said = on_loop(here, upload(app, new_chat(here), then_locked, opened.items(), client=("10.0.0.9", 50000)))
+    assert (status, said) == (403, LOCKED) and on_disk(repo) == []
+
+
+def test_a_chat_that_ends_or_is_closed_ends_its_upload(app, here, repo, agents, trusted, monkeypatch):
+    monkeypatch.setattr(routes, "_LOOK_SECONDS", 0.01)
+    chat = new_chat(here)
+    running = here.portal.start_task_soon(upload(app, chat, pieces(b"half")))
+    wait_for(lambda: on_disk(repo))
+    here.delete(f"/api/chats/{chat}")
+    assert running.result(5)[0] == 409 and on_disk(repo) == []
+
+
+def test_a_server_that_ends_does_not_wait_for_an_upload(app, here, repo, trusted, monkeypatch):
+    monkeypatch.setattr(routes, "_LOOK_SECONDS", 0.01)
+    chat = new_chat(here)
+    app.state.should_stop = lambda: True
+    assert on_loop(here, upload(app, chat, pieces(b"half")))[0] == 502 and on_disk(repo) == []
+
+
+def test_no_name_goes_to_a_log(here, repo, trusted, caplog, monkeypatch):
+    chat = new_chat(here)
+
+    def broken(*args):
+        raise OSError(5, "Input/output error", "secret-name.txt")
+    monkeypatch.setattr(attachments.os, "write", broken)
+    with caplog.at_level(logging.DEBUG, logger="eyeball"):
+        answer = here.post(f"/api/chats/{chat}/attachments?name=secret-name.txt", content=b"secret-text")
+    assert answer.status_code == 502 and "secret" not in answer.text and "secret" not in caplog.text
+
+
+def test_history_shows_files_by_name_and_only_those_eyeball_gave(here, repo, home, trusted, agents):
+    chat = new_chat(here)
+    file = attach(here, chat, "plan.pdf")
+    here.post(f"/api/chats/{chat}/messages", json={"text": "Read it", "files": [file["id"]]})
+    wait_for(lambda: agents.made[0].sent)
+    told = agents.made[0].sent[0]
+    forged = told.replace("plan.pdf", "other.pdf")
+    write_session(home, repo, texts=(told, "Done", forged))
+    items = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION, "anyway": True})
+    assert items.status_code == 201, items.text
+    with chat_socket(here, ticket(here, items.json()["id"])) as socket:
+        first, _, last = socket.receive_json()["items"]
+    assert (first["text"], first["files"]) == ("Read it", [{"name": "plan.pdf"}])
+    assert last["text"] == forged and "files" not in last
+
+
+def test_the_session_list_shows_no_block_in_a_title(here, repo, home, trusted, agents):
+    chat = new_chat(here)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "", "files": [attach(here, chat)["id"]]})
+    wait_for(lambda: agents.made[0].sent)
+    told = agents.made[0].sent[0]
+    write_session(home, repo, texts=(told,))
+    write_session(home, repo, id=OTHER, texts=(f"Look at it\n\n{told}",))
+    rows = here.get("/api/chats/sessions?agent=claude").json()["sessions"]
+    assert {row["session_id"]: row["title"] for row in rows} == {SESSION: "Attached files", OTHER: "Look at it"}
+
+
+def test_old_files_go_when_the_server_starts(app, repo):
+    old = repo / ".eyeball" / "attachments" / ("a" * 32)
+    old.mkdir(parents=True)
+    os.utime(old, (0, 0))
+    with open_client(app):
+        wait_for(lambda: not old.exists())

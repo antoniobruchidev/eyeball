@@ -3,6 +3,7 @@
 Items, questions and answers are plain dicts because they go to the browser as JSON:
 
     item: {"id": str, "t": "user", "text": str, "from": "owner" | "eyeball"}
+           # and "files": [{"name": str}] for one that has some
           {"id": str, "t": "reply", "text": str, "done": bool}
           {"id": str, "t": "action", "tool": str, "input": dict, "result": str | None,
            "failed": bool, "done": bool}  # and "denied": True for one that was not allowed

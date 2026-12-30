@@ -13,6 +13,7 @@ from claude_agent_sdk import get_session_messages, list_sessions
 
 from .. import files, supervisor, terminal
 from ..errors import NotFound, ValidationError
+from .attachments import without_block
 from .chats import KEEP_ITEMS
 from .claude_items import AFTER_CLEAR, CLEARED, begins_with_clear, history, note
 
@@ -33,18 +34,19 @@ def list_claude(repo_root: Path) -> list[dict]:
         # Under .eyeball are Eyeball's own runs, such as the screener's. A folder that is gone cannot go on.
         if not inside or any(".eyeball" in path.parts for path in inside) or not cwd.is_dir():
             continue
-        rows.append({"session_id": session.session_id, "title": session.summary, "branch": session.git_branch,
+        rows.append({"session_id": session.session_id, "title": without_block(session.summary), "branch": session.git_branch,
                      "cwd": str(cwd), "changed": session.last_modified / 1000})
     return sorted(rows, key=lambda row: row["changed"], reverse=True)
 
 
-def claude_history(session_id: str, cwd: str, before: str | None = None) -> tuple[list[dict], bool]:
+def claude_history(session_id: str, cwd: str, before: str | None = None,
+                   files_key: bytes = b"") -> tuple[list[dict], bool]:
     """The last items before the reply or action `before` (None: of all), and whether there are earlier ones.
 
     A page begins with a reply or an action, as a running chat's items do: only their ids are the same there.
     """
     messages = get_session_messages(session_id, cwd)
-    items = history(messages, _denied(session_id))
+    items = history(messages, _denied(session_id), files_key)
     if begins_with_clear(messages):
         items.insert(0, note(_seam(session_id), AFTER_CLEAR).item)
     if before is not None:
@@ -79,18 +81,19 @@ def _denied(session_id: str) -> set[str]:
     return denied
 
 
-def earlier_history(session_ids: list[str], cwd: str, before: str | None) -> tuple[list[dict], bool]:
+def earlier_history(session_ids: list[str], cwd: str, before: str | None,
+                    files_key: bytes = b"") -> tuple[list[dict], bool]:
     """As `claude_history`, for a chat that went from session to session by /clear. `session_ids`: the newest first."""
     for place, session_id in enumerate(session_ids):
         try:
-            items, earlier = claude_history(session_id, cwd, before)
+            items, earlier = claude_history(session_id, cwd, before, files_key)
         except NotFound:
             continue
         # Up to one with a reply or an action, by which the next page can be asked for.
         for newer, older in zip(session_ids[place:], session_ids[place + 1:], strict=False):
             if earlier:
                 break
-            above, earlier = claude_history(older, cwd)
+            above, earlier = claude_history(older, cwd, files_key=files_key)
             items = [*above, note(_seam(newer), CLEARED).item, *(item for item in items if item["id"] != _seam(newer))]
             if any(item["t"] in ("reply", "action") for item in above):
                 earlier = earlier or older != session_ids[-1]

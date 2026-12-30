@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import copy
 import logging
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from typing import Protocol
 
 from .. import gitctx
 from ..errors import Conflict, EyeballError, NotFound, ValidationError
+from .attachments import MOST_FILES, Attachment, for_claude
 from .claude import Ask
 from .claude_items import CLEARED, FROM_EYEBALL, SUMMED_UP, note
 from .model import (
@@ -45,6 +47,7 @@ KEEP_ITEMS = 200
 _TITLE_LENGTH = 60
 _FRAMES_BEHIND = 256
 _CLEAR = ("/clear", "/reset", "/new")  # one command by its three names
+_COMMAND = re.compile(r"\s*/[\w:-]+(\s|$)")  # a path has another slash
 NOT_SAVED = ("The mode and model of this chat could not be saved. After a restart of Eyeball, look at them before you go "
              "on.")
 _CLOSED_MEANWHILE = "The chat was closed while it started."
@@ -68,6 +71,7 @@ class _Message:
     id: str
     text: str
     sender: str
+    files: tuple[Attachment, ...] = ()
 
 
 class Settings(Protocol):
@@ -82,7 +86,8 @@ class Chat:
 
     def __init__(self, agent_name: str, cwd: Path, session_id: str | None, title: str, items: list[dict],
                  earlier: bool, clock: Callable[[], float], holder: Callable[[str], "Chat | None"],
-                 settings: Settings | None = None, unheard: Callable[[str], list[dict]] = lambda chat_id: []) -> None:
+                 settings: Settings | None = None, unheard: Callable[[str], list[dict]] = lambda chat_id: [],
+                 files_key: bytes = b"") -> None:
         self.id = f"c_{secrets.token_hex(4)}"
         self.agent_name = agent_name
         self.session_id = session_id
@@ -97,6 +102,10 @@ class Chat:
         self._holder = holder  # of a session: the chat that has it
         self._settings = settings
         self._unheard = unheard
+        self._files_key = files_key
+        # By id, those that the owner gave to this chat. Only here is it known which may be sent, and where they are.
+        self._unsent_files: dict[str, Attachment] = {}
+        self._sent_files: set[str] = set()  # also of messages that wait
         self._kept: tuple[str | None, str | None] = (None, None)  # the mode and model to resume it with
         self._save_failed = False
         self._last_used = clock()
@@ -141,7 +150,8 @@ class Chat:
             "model": self._model,
             "models": self._info.models if self._info else [],
             "commands": self._info.commands if self._info else [],
-            "queue": [{"id": message.id, "text": message.text, "held": message.id in self._held}
+            "queue": [{"id": message.id, "text": message.text, "held": message.id in self._held,
+                       "files": [file.shown() for file in message.files]}
                       for message in self._waiting],
             "background": [{"id": id, "text": text} for id, text in self._background.items()],
             "handoffs": [] if self._over else self._unheard(self.id),
@@ -249,12 +259,15 @@ class Chat:
 
     # Messages
 
-    async def send(self, text: str, sender: str = "owner") -> str:
-        """Sends a message, or lets it wait while a turn runs or a question is open. Its id."""
+    async def send(self, text: str, sender: str = "owner", files: list[str] = ()) -> str:
+        """Sends a message, or lets it wait while a turn runs or a question is open. `files`: ids. Its id."""
         self._check_not_over()
-        if not text.strip():
+        if not text.strip() and not files:
             raise ValidationError("a message cannot be empty")
-        message = _Message(f"m_{secrets.token_hex(4)}", text, sender)
+        message = _Message(f"m_{secrets.token_hex(4)}", text, sender, self._files_to_send(text, files))
+        for file in message.files:
+            del self._unsent_files[file.id]
+            self._sent_files.add(file.id)
         self._waiting.append(message)
         if sender == "owner":
             self._held.clear()
@@ -278,15 +291,56 @@ class Chat:
         """Whether the program can be given something within its turn: not while it asks, nor once Stop was pressed."""
         return not (self._over or self._open or self._stopping)
 
-    def take_back(self, message_id: str) -> str:
+    def take_back(self, message_id: str) -> _Message:
+        """The message, whose files can be sent again."""
         for message in self._waiting:
             if message.id == message_id:
                 self._waiting.remove(message)
+                for file in message.files:
+                    self._sent_files.discard(file.id)
+                    self._unsent_files[file.id] = file
                 self._tell_state()
-                return message.text
+                return message
         if message_id in self._items:
             raise Conflict("That message has been sent.")
         raise NotFound("That message is not waiting any more.")
+
+    # Files
+
+    def check_takes_files(self) -> None:
+        self._check_not_over()
+
+    def add_file(self, file: Attachment) -> None:
+        """One that has arrived whole for this chat."""
+        self._check_not_over()
+        self._unsent_files[file.id] = file
+        self._used()
+
+    def forget_file(self, file_id: str) -> Attachment:
+        """Takes away one that was not sent."""
+        if file_id in self._sent_files:
+            raise Conflict("That file has been sent.")
+        if file_id not in self._unsent_files:
+            raise NotFound("There is no such file.")
+        return self._unsent_files.pop(file_id)
+
+    def files_known(self, file_ids: list[str]) -> list[Attachment]:
+        """Those of them that this chat has and that can be sent."""
+        return [self._unsent_files[id] for id in file_ids if id in self._unsent_files]
+
+    def _files_to_send(self, text: str, file_ids: list[str]) -> tuple[Attachment, ...]:
+        if len(file_ids) > MOST_FILES:
+            raise ValidationError(f"A message can have at most {MOST_FILES} files.")
+        if len(set(file_ids)) != len(file_ids):
+            raise ValidationError("A file is named twice.")
+        if file_ids and _COMMAND.match(text):
+            raise ValidationError("A command takes no files. Send the files in a message first, then the command.")
+        if not self._sent_files.isdisjoint(file_ids):
+            raise Conflict("These files were sent already, perhaps with this same message. Look in the chat.")
+        files = self.files_known(file_ids)
+        if len(files) != len(file_ids):
+            raise NotFound("There is no such file.")
+        return tuple(files)
 
     def _send_next(self) -> None:
         """Sends the first waiting message if it can go now. Whoever calls this tells the state."""
@@ -296,13 +350,15 @@ class Chat:
         if message is None:
             return
         self._waiting.remove(message)
-        self._title = self._title or " ".join(message.text.split())[:_TITLE_LENGTH]
+        words = message.text.split() or [", ".join(file.name for file in message.files)]
+        self._title = self._title or " ".join(words)[:_TITLE_LENGTH]
         self._turn_runs = True
-        self._clearing = message.text.split()[0] in _CLEAR
+        self._clearing = words[0] in _CLEAR
         shown = message.text.removeprefix(FROM_EYEBALL) if message.sender == "eyeball" else message.text
-        self._put({"id": message.id, "t": "user", "text": shown, "from": message.sender})
+        files = {"files": [{"name": file.name} for file in message.files]} if message.files else {}
+        self._put({"id": message.id, "t": "user", "text": shown, "from": message.sender, **files})
         # In a task of its own: a browser that leaves must not cut a message in half.
-        self._sending = asyncio.create_task(self._hand_over(message.text))
+        self._sending = asyncio.create_task(self._hand_over(for_claude(message.text, message.files, self._files_key)))
 
     async def _hand_over(self, text: str) -> bool:
         """Whether the program has got it."""
@@ -580,8 +636,9 @@ class Chat:
 
 class Chats:
     def __init__(self, make_agent: Callable[[Chat, Ask], Agent], clock: Callable[[], float] = time.monotonic,
-                 settings: Settings | None = None) -> None:
+                 settings: Settings | None = None, files_key: bytes = b"") -> None:
         self._make_agent = make_agent
+        self._files_key = files_key  # see `attachments.for_claude`
         self._settings = settings  # what each session's last chat had
         self._clock = clock
         # The commands that a chat handed to the owner and has not heard the end of: {"id", "text"} each.
@@ -598,7 +655,7 @@ class Chats:
             await self.close(chat.id)  # two programs must not write to one session
         self.check_room()
         chat = Chat(agent, cwd, resume, title, items, earlier, self._clock, self._holder, self._settings,
-                    lambda chat_id: self.unheard(chat_id))
+                    lambda chat_id: self.unheard(chat_id), self._files_key)
         try:
             chat._agent = self._make_agent(chat, chat._ask)
         except Exception as error:

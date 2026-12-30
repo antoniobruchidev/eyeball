@@ -12,7 +12,7 @@ import json
 import logging
 import shutil
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Annotated
 from weakref import WeakValueDictionary
@@ -28,6 +28,7 @@ from ..access import TERMINAL_LOCKED_CODE, _is_unlocked, _origin_ok, _owner_only
 from ..bodies import BodyTooLarge, read_capped
 from ..errors import Conflict, EyeballError, NotFound, PermissionDenied, TerminalLocked, ValidationError
 from ..handoff import MAX_REQUEST_BYTES
+from .attachments import Folder, TooLarge
 from .chats import Chat, Chats, Viewer
 from .claude import MODES, Ask, ClaudeAgent, chat_env, leave_outer_session
 from .claude_items import note
@@ -41,6 +42,9 @@ MAX_BODY_BYTES = 64 * 1024
 _ANSWERED = (NotFound, ValidationError, PermissionDenied, Conflict, BodyTooLarge, HTTPException)
 OUT_OF_REACH = "What came before this was summed up by Claude and cannot be shown here."
 _JUST_WRITTEN_SECONDS = 60
+_LOOK_SECONDS = 1  # how often to look whether a file may still arrive
+_STALLED_SECONDS = 60  # with nothing of it coming
+_UPLOAD_SECONDS = 3600
 _TRY_AGAIN = 1013  # to the browser: come back with a new ticket, or learn that the chat is gone
 
 log = logging.getLogger(__name__)
@@ -84,6 +88,7 @@ class OpenBody(_Body):
 
 class MessageBody(_Body):
     text: str
+    files: list[str] = []  # their ids
 
 
 class AnswerBody(_Body):
@@ -118,6 +123,8 @@ class _Route(APIRoute):
                 return await handle(request)
             except _ANSWERED:
                 raise
+            except TooLarge as error:
+                return JSONResponse(status_code=413, content={"detail": str(error)})
             except EyeballError as error:
                 return JSONResponse(status_code=502, content={"detail": str(error)})
             except Exception as error:  # the SDK's too: they come as they are
@@ -150,14 +157,44 @@ async def _unless_left[T](request: Request, work: Coroutine[None, None, T]) -> T
         await asyncio.gather(working, left, return_exceptions=True)
 
 
+async def _arriving(request: Request, check: Callable[[], None]) -> AsyncIterator[bytes]:
+    """The body as it comes. Raises if the browser leaves or sends no more, and what `check` raises, which is asked
+    all the while."""
+    began = heard = time.monotonic()
+    while True:
+        receiving = asyncio.create_task(request.receive())
+        try:
+            while not (await asyncio.wait([receiving], timeout=_LOOK_SECONDS))[0]:
+                check()
+                if time.monotonic() - heard > _STALLED_SECONDS:
+                    raise HTTPException(status_code=408, detail="The upload stopped halfway.")
+            message = receiving.result()
+        finally:
+            receiving.cancel()
+        if message["type"] == "http.disconnect":
+            raise HTTPException(status_code=499, detail="The browser has left.")
+        heard = time.monotonic()
+        if heard - began > _UPLOAD_SECONDS:
+            raise HTTPException(status_code=408, detail="The upload took too long.")
+        check()
+        if message.get("body"):
+            yield message["body"]
+        if not message.get("more_body"):
+            return
+
+
 def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.Registry, tickets: terminal.TicketBook,
                lock: termlock.TerminalLock, eyeball_dir: Path, voice_client, from_dashboard: Callable,
                unlock_required: Callable, open_handoff: Callable[[str, bytes], Awaitable[dict]],
-               read_handoff: Callable[[str, str], dict]) -> None:
+               read_handoff: Callable[[str, str], dict], files: Folder, files_key: bytes) -> None:
     repo_root = Path(eyeball_dir).resolve().parent
     # Held while a session is opened in a chat or moved to a terminal: only one program may write to it.
     session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-    reader = HistoryReader(lambda: (stops := getattr(app.state, "should_stop", None)) is not None and stops())
+    def stopping() -> bool:
+        stops = getattr(app.state, "should_stop", None)
+        return stops is not None and stops()
+
+    reader = HistoryReader(stopping, files_key)
     # The new chat that a yes to the trust question is starting.
     trusted_start: asyncio.Task[Chat | _Answer] | None = None
 
@@ -401,13 +438,60 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
     async def send_message(chat_id: str, request: Request, unlock: Unlock):
         find(chat_id)
         body = await read(request, unlock, MessageBody)
-        return {"id": await find(chat_id).send(body.text)}
+        chat = find(chat_id)
+        # Nothing waits from here on: a file is there, is sent and is kept in one step.
+        given = chat.files_known(body.files)
+        lost = files.missing(given)
+        try:
+            if lost:
+                raise NotFound
+            message_id = await chat.send(body.text, files=body.files)
+        except NotFound:
+            for file_id in lost:
+                chat.forget_file(file_id)
+            known = {file.id for file in given} - set(lost)
+            return _needs("files", "Some files are not on the computer any more. Attach them again, or remove them.",
+                          lost=[file_id for file_id in body.files if file_id not in known])
+        files.note_sent(given)
+        return {"id": message_id}
 
     @router.delete("/{chat_id}/messages/{message_id}")
     async def take_message_back(chat_id: str, message_id: str, unlock: Unlock):
         chat = find(chat_id)
         still_unlocked(unlock)
-        return {"text": chat.take_back(message_id)}
+        message = chat.take_back(message_id)
+        files.note_unsent(message.files)
+        return {"text": message.text, "files": [file.shown() for file in message.files]}
+
+    @router.post("/{chat_id}/attachments", status_code=201)
+    async def attach_file(chat_id: str, request: Request, unlock: Unlock, name: str = ""):
+        """A file as the raw body, for a message that is sent later."""
+        chat = find(chat_id)
+
+        def check() -> None:
+            still_unlocked(unlock)
+            chat.check_takes_files()
+            if stopping():
+                raise EyeballError("Eyeball is ending. Attach the file again afterwards.")
+
+        check()
+        length = request.headers.get("content-length", "")
+        file = await files.receive(name, int(length) if length.isdecimal() else None, _arriving(request, check))
+        try:
+            check()
+            chat.add_file(file)
+        except BaseException:
+            files.remove(file.id)
+            raise
+        return file.shown()
+
+    @router.delete("/{chat_id}/attachments/{file_id}")
+    async def remove_file(chat_id: str, file_id: str, unlock: Unlock):
+        chat = find(chat_id)
+        still_unlocked(unlock)
+        file = chat.forget_file(file_id)
+        await asyncio.to_thread(files.remove, file.id)
+        return {"ok": True}
 
     @router.post("/{chat_id}/stop")
     async def stop_turn(chat_id: str, unlock: Unlock):

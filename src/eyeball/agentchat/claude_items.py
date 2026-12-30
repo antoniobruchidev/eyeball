@@ -22,6 +22,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
+from .attachments import taken_apart
 from .model import Compacted, Event, ItemEvent, PieceEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 
 CLEARED = "Claude no longer knows what is above."
@@ -181,8 +182,9 @@ class Items:
         return ItemEvent({**action, "failed": failed, "done": True, **denied})
 
 
-def history(messages: list[SessionMessage], denied: Collection[str] = ()) -> list[dict]:
-    """The items of a session read from its file, from its beginning on. `denied`: ids of actions."""
+def history(messages: list[SessionMessage], denied: Collection[str] = (), files_key: bytes = b"") -> list[dict]:
+    """The items of a session read from its file, from its beginning on. `denied`: ids of actions. `files_key`: see
+    `attachments.for_claude`."""
     converter = Items()
     converter.deny(*denied)
     items: dict[str, dict] = {}  # by id, so a result replaces its action where it stands
@@ -202,7 +204,7 @@ def history(messages: list[SessionMessage], denied: Collection[str] = ()) -> lis
             typed = [raw for raw in raws if raw.get("type") != "tool_result"
                      and not _by_a_program(raw.get("text", ""))]
             if typed:
-                events.append(_user(message.uuid, _text(typed)))
+                events.append(_user(message.uuid, typed, files_key))
         else:
             continue
         items.update((event.item["id"], event.item) for event in events)
@@ -245,9 +247,16 @@ def _reply(id: str, text: str, *, done: bool) -> ItemEvent:
     return ItemEvent({"id": id, "t": "reply", "text": text, "done": done})
 
 
-def _user(id: str, text: str) -> ItemEvent:
+def _user(id: str, blocks: list[dict], files_key: bytes) -> ItemEvent:
+    names, texts = [], []
+    for block in blocks:
+        text, its = taken_apart(_text([block]), files_key)
+        texts.append(text)
+        names += its
+    text = "\n".join(texts)
     sender = "eyeball" if text.startswith(FROM_EYEBALL) else "owner"
-    return ItemEvent({"id": id, "t": "user", "text": text.removeprefix(FROM_EYEBALL), "from": sender})
+    files = {"files": [{"name": name} for name in names]} if names else {}
+    return ItemEvent({"id": id, "t": "user", "text": text.removeprefix(FROM_EYEBALL), "from": sender, **files})
 
 
 def _text(content: str | list[dict] | None) -> str:
