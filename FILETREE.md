@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.gitignore` — Git ignore rules for Python caches, virtualenvs, eyeball state, built dashboard assets and generated agent skills. <!--hash:c1fd2541-->
 - `.mcp.json` — Project MCP config; registers the eyeball MCP server, launched through the eyeball mcp command. <!--hash:bd1fb24d-->
 - `.python-version` — Pins the Python version (3.14.4) used by this project's tooling. <!--hash:0104088a-->
-- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:cbcafce5-->
+- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:e07038df-->
 - `CLAUDE.md` — Instructions for agents working in this repo: every user-visible change adds one plain line to CHANGELOG.md under Unreleased, in the same commit. <!--hash:ab563511-->
 - `LICENSE` — GNU Affero General Public License version 3 text, covering the server, the dashboard and everything outside mobile/. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — AGPL section 7(b) additional term: every copy with a user interface keeps a visible "Built on Eyeball by Antonio Bruchi" link. <!--hash:4fdf0ff4-->
@@ -21,7 +21,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## docs/
 
-- `chat.md` — Guide to the chat with Claude in the dashboard: starting and trust, writing and copying, modes, questions, sessions and terminals, privacy, and what is not there yet. <!--hash:92847af8-->
+- `chat.md` — Guide to the chat with Claude in the dashboard: starting and trust, writing, giving files, copying, modes, questions, sessions and terminals, privacy, and what is not there yet. <!--hash:76baad5d-->
 - `development.md` — Guide to working on eyeball itself: dev environment setup, running the working tree, tests and builds, and making a release. <!--hash:f9bb9023-->
 - `docs-strip.md` — Explains the docs strip above the queue, which lists the CLAUDE.md and project memory files a coding agent reads, and how to open them. <!--hash:505503e2-->
 - `files.md` — Owner-only guide to the dashboard Files window for browsing the repo, the file viewer, and files Claude sends for review, also on the phone. <!--hash:9bdec1f8-->
@@ -33,7 +33,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `phone-and-claude.md` — Guide to following Claude from the phone: what it needs after an update, the chat, permission questions, replies read aloud, buzzes, and the hooks behind them. <!--hash:7d1622da-->
 - `remote-access.md` — Guide to remote access: binding beyond loopback, the machine's one owner token, approving devices, allowed host names, pairing phones and tunnels. <!--hash:d2590674-->
 - `screener.md` — Guide to the screener, a Claude session that pre-checks selected tasks by opening their URLs and reporting results, including batch order and statuses. <!--hash:74f798b1-->
-- `security.md` — Security model guide: what enforces that agents cannot mark their own work verified, the limits the project does not claim, who can answer Claude, the chat in the dashboard, and what a push or a lost phone gives away. <!--hash:d4fb9691-->
+- `security.md` — Security model guide: what enforces that agents cannot mark their own work verified, the limits the project does not claim, who can answer Claude, the chat in the dashboard, and what a push or a lost phone gives away. <!--hash:5a1ba16e-->
 - `services.md` — Guide to declaring the repo's services in services.json, including Docker containers, and starting or stopping them from the dashboard services strip. <!--hash:47bd759b-->
 - `serving.md` — Guide to eyeball serve: ports, busy-port handling, the owned browser window, every flag, and running it at boot as a systemd user unit. <!--hash:f3596388-->
 - `sharing.md` — Guide to sharing with testers via restricted tester and probe tokens, what each can do and read, and how to turn them on. <!--hash:52d62d93-->
@@ -113,6 +113,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `2026-12-23-mobile-manager-design.md` — Design for the phone app 1.1 with the repo manager: one code per computer, For you and Repos, a chat fed by Claude Code's hooks, and permission questions answered on the phone. <!--hash:847cd00d-->
 - `2026-12-23-mobile-manager-draft.html` — Clickable draft of the phone app 1.1, for its look and words. <!--hash:d585f55d-->
 - `2026-12-29-dock-chat-design.md` — Design for Claude and Codex chats in the dashboard: windows, sessions, questions, who may use it, what was tried with the real Claude Code, and the order of work. <!--hash:9d0bd9e2-->
+- `2026-12-30-chat-attachments-design.md` — Design for giving Claude files in the dashboard's chat: the Attach button, storage in the repo, limits, and the block that names them. <!--hash:872ced44-->
 
 ## mobile/
 
@@ -379,7 +380,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__main__.py` — Entry point of the package: runs the chat and ask hooks straight away without loading the command line, and everything else through it. <!--hash:bb88f27e-->
 - `access.py` — Access routes and gates shared by repo dashboards and the manager: devices, token rotation, pairing links, and the terminal lock's unlock and lock. <!--hash:a6999e15-->
 - `adoption.py` — Reads user units that run eyeball serve, plans how the repo manager would run the same repo, and moves it there or back. <!--hash:47f83cca-->
-- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints: checks, files, room, inbox, terminals, the chat with Claude and its permission questions, handoff routes and wake-up loop, remote access checks and static assets; voice clips go to transcribe and /api/config reports voice_status, voice_help and, for an error, voice_reason. <!--hash:db60232a-->
+- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints: checks, files, room, inbox, terminals, the chat with Claude and its permission questions, handoff routes and wake-up loop, remote access checks and static assets; voice clips go to transcribe and /api/config reports voice_status, voice_help and, for an error, voice_reason. <!--hash:aaa22aa5-->
 - `ask_hook.py` — The eyeball ask hook: reports a permission question of Claude's and waits for the owner's answer from the phone; any failure ends in silence, which decides nothing. <!--hash:c81d40a1-->
 - `atomic.py` — Replaces a file in one step, synced to disk, and holds the lock files that writers take turns with. <!--hash:ef9f0d81-->
 - `bodies.py` — Reads a request's body up to a limit. <!--hash:02674937-->
@@ -435,16 +436,17 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## src/eyeball/agentchat/
 
 - `__init__.py` — Empty package marker for the chats with an agent. <!--hash:e69de29b-->
+- `attachments.py` — Keeps the files the owner gives to a chat, with safe names, limits and tidying, and writes the sealed block that tells Claude where they are. <!--hash:2b25a9f4-->
 - `brought.py` — Finds the skills, commands, agents and workflows a repo brings, for the trust question. <!--hash:a7032372-->
-- `chats.py` — The running chats: waiting messages, open questions, viewers and their frames, limits, and when a chat ends. <!--hash:89237223-->
-- `claude.py` — The only place that starts claude for a chat, through the Agent SDK: questions, modes, plans, Stop and ending; whatever is unclear is a no. <!--hash:b74047e1-->
-- `claude_items.py` — Turns Claude's messages, live or from a session's file, into chat items and events with the same ids. <!--hash:c9b6f355-->
+- `chats.py` — The running chats: waiting messages, open questions, viewers and their frames, limits, and when a chat ends. <!--hash:a9979b59-->
+- `claude.py` — The only place that starts claude for a chat, through the Agent SDK: questions, modes, plans, Stop and ending; whatever is unclear is a no. <!--hash:754af841-->
+- `claude_items.py` — Turns Claude's messages, live or from a session's file, into chat items and events with the same ids. <!--hash:d26ed6aa-->
 - `grants.py` — Names what a repo's settings let Claude do without asking, or change for it, for the trust question. <!--hash:1a608af9-->
 - `header.py` — Reads the header of a skill, command or agent if it keeps to a small plain form that all YAML readers read alike. <!--hash:7da4a6a2-->
-- `model.py` — What a chat window knows of any agent: the events, the items' shapes and the interface an agent's adapter has. <!--hash:ec01a175-->
-- `reading.py` — Reads what was said in a session in a short-lived program of its own, one at a time, with a time limit. <!--hash:258a21ba-->
-- `routes.py` — The chats' routes and websocket for the owner's browser, with the terminal's guards, and the routes by which a chat's Claude hands over commands. <!--hash:9bef918c-->
-- `sessions.py` — Lists a repo's Claude sessions, reads their history, and finds where one is open already. <!--hash:1e7a343c-->
+- `model.py` — What a chat window knows of any agent: the events, the items' shapes and the interface an agent's adapter has. <!--hash:58cbfe0d-->
+- `reading.py` — Reads what was said in a session in a short-lived program of its own, one at a time, with a time limit. <!--hash:a93945b4-->
+- `routes.py` — The chats' routes and websocket for the owner's browser, with the terminal's guards, and the routes by which a chat's Claude hands over commands. <!--hash:7dcff1b4-->
+- `sessions.py` — Lists a repo's Claude sessions, reads their history, and finds where one is open already. <!--hash:4cedf634-->
 - `settings.py` — Keeps the mode and model of each session's last chat, so that a resumed one goes on with them. <!--hash:809dfd06-->
 - `trust.py` — Keeps which repos the owner trusts, and names what a repo's own files would start, allow or bring. <!--hash:7ccc236e-->
 
@@ -572,7 +574,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_terminal_api.py` — Tests the terminal HTTP and WebSocket API against a real shell, including host guarding and session input and output. <!--hash:faf33fd6-->
 - `test_terminal_lock_api.py` — Tests the terminal lock over HTTP: every gated route for remote callers, loopback exemption, lockouts and revocation. <!--hash:f46410d5-->
 - `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:a7b2700c-->
-- `test_tester_access.py` — Tests tester access control: every API route must be classified as allowed or refused for tester tokens. <!--hash:92d04d8f-->
+- `test_tester_access.py` — Tests tester access control: every API route must be classified as allowed or refused for tester tokens. <!--hash:82699c98-->
 - `test_transcribe_client.py` — Tests the transcribe client against a fake service: requests, errors, health and token probing, statuses and reasons, and ignoring proxy settings. <!--hash:9974e1ae-->
 - `test_vm_test_driver.py` — Tests the terminal driver of the virtual machine test: questions and answers, Ctrl-C, passwords kept out of the results, printed commands and listeners. <!--hash:4bc300a1-->
 - `test_voice.py` — Tests the voice helpers: transcript cleaning and the bracketed paste sent to the terminal. <!--hash:176a3219-->
@@ -584,13 +586,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 - `__init__.py` — Package marker for the chats' tests. <!--hash:e69de29b-->
 - `fake_agent.py` — A stand-in for an agent that the tests of the chats direct. <!--hash:88d5833f-->
-- `fake_sdk.py` — A stand-in for the Agent SDK's client that plays back what the real Claude Code was seen to send. <!--hash:c77440a2-->
+- `fake_sdk.py` — A stand-in for the Agent SDK's client that plays back what the real Claude Code was seen to send. <!--hash:b01e864c-->
+- `test_attachments.py` — Tests attached files: names, safe keeping, limits, tidying, and that no text or name can forge the block for Claude. <!--hash:71c69d02-->
 - `test_brought.py` — The skills, commands, agents and workflows a repo brings: where they are found, what their headers do, and hostile files. <!--hash:e84e7c5a-->
-- `test_chats.py` — Tests the running chats: the queue, Stop, questions, viewers, limits and endings. <!--hash:e876a953-->
-- `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:e3b98152-->
+- `test_chats.py` — Tests the running chats: the queue, Stop, questions, viewers, limits and endings. <!--hash:85397733-->
+- `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:0b80fb92-->
 - `test_claude_items.py` — Tests the chat items made from live messages and from stored sessions. <!--hash:2390b8aa-->
-- `test_reading.py` — Tests that a session is read in a program of its own, which ends with the request, the server or the time limit. <!--hash:d7fc8fe4-->
-- `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:a8c6a5ef-->
+- `test_reading.py` — Tests that a session is read in a program of its own, which ends with the request, the server or the time limit. <!--hash:7e348fa9-->
+- `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:26ce5a3c-->
 - `test_sessions.py` — Tests which sessions are listed, their history, and where one is said to be open. <!--hash:fead8195-->
 - `test_settings.py` — Tests what is remembered of a session's mode and model, also with a broken file. <!--hash:cc47b69c-->
 - `test_trust.py` — Tests the list of trusted repos and that the trust question leaves out no command. <!--hash:4405a1cf-->
@@ -633,7 +636,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `App.test.tsx` — Tests that the dashboard keeps the All repos link and the terminal after the base URL is saved. <!--hash:0c70f7a6-->
 - `App.tsx` — Root dashboard component; loads tasks and config, wires live updates, verdict and archive actions, the handoff watch and the floating window layout. <!--hash:a22f1cca-->
 - `main.tsx` — Browser entry point; mounts the root App component into the page's root element inside a crash boundary. <!--hash:7cfe33c8-->
-- `styles.css` — Global dashboard stylesheet: dark theme tokens, header, task rail, verdict buttons, previews, services, and flash confirmations. <!--hash:93c0478a-->
+- `styles.css` — Global dashboard stylesheet: dark theme tokens, header, task rail, verdict buttons, previews, services, and flash confirmations. <!--hash:44189b7b-->
 - `test-setup.ts` — Vitest setup that unmounts Testing Library DOM after each test to prevent leaks between tests. <!--hash:52cfc11b-->
 - `types.ts` — Shared TypeScript types mirroring the server API: tasks, screenings, config (with the voice status, reason and help link), services, devices, room, and commands. <!--hash:1b04d462-->
 
@@ -664,7 +667,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `EnvModal.tsx` — Modal for editing a .env file with masked values, per-row reveal, inline edit, add and delete, and focus trapping. <!--hash:6fef9838-->
 - `FileDot.tsx` — Web colour dot for a file's type using CSS tokens, drawn as a ring for test files. <!--hash:90f01cee-->
 - `FileViewer.test.tsx` — Tests the read-only file viewer: numbered lines, header and read-only mark. <!--hash:cd95b453-->
-- `FileViewer.tsx` — Read-only viewer for one repo file, showing highlighted text or Markdown with a header. <!--hash:62cfca3b-->
+- `FileViewer.tsx` — Read-only viewer for one repo file, showing highlighted text or Markdown with a header. <!--hash:fec079de-->
 - `FilesPanel.test.tsx` — Tests the files panel: lists files with their summaries and opens a file on click. <!--hash:8cd95c9e-->
 - `FilesPanel.tsx` — Panel showing the repo's tracked files as a tree with type dots, summaries and stale marks. <!--hash:3ee8fb04-->
 - `FlashToast.test.tsx` — Tests the header toast after a verdict or archive: verdict class, live-region announcement, and archive wording without a zone line. <!--hash:edd982ab-->
@@ -712,19 +715,21 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ChatBar.test.tsx` — Tests the chat's bar: mode, model, background work and moving to a terminal. <!--hash:9fc491fb-->
 - `ChatBar.tsx` — The bar of a chat: branch, mode, model, Open in terminal, and what runs in the background. <!--hash:9da857d8-->
 - `ChatChoices.tsx` — The options of a question of Claude's, with a field for the owner's own words. <!--hash:775aee46-->
-- `ChatComposer.test.tsx` — Tests writing in a chat: sending, waiting messages, commands, voice and Stop. <!--hash:36868c6a-->
-- `ChatComposer.tsx` — Where the owner writes to Claude, with the waiting messages, the list of commands, the microphone and Stop. <!--hash:0336d966-->
+- `ChatComposer.test.tsx` — Tests writing in a chat: sending, waiting messages, commands, voice and Stop. <!--hash:1fd3c1ad-->
+- `ChatComposer.tsx` — Where the owner writes to Claude, with the waiting messages, the list of commands, the microphone and Stop. <!--hash:9e8f776e-->
+- `ChatFiles.test.tsx` — Tests attaching files in a chat: picking, pasting, dropping, uploads that fail or are cut off, sending and resuming. <!--hash:213852ea-->
 - `ChatItems.test.tsx` — Tests how messages, replies, actions and notes of a chat are shown. <!--hash:597e16e5-->
-- `ChatItems.tsx` — Shows what was said and done in a chat, with actions in a row folded into one line. <!--hash:8ab9ccba-->
+- `ChatItems.tsx` — Shows what was said and done in a chat, with actions in a row folded into one line. <!--hash:e185db94-->
 - `ChatMenu.test.tsx` — Tests the dock's Claude menu: starting, resuming, its questions, keys and the lock. <!--hash:a416b7be-->
 - `ChatMenu.tsx` — The menu of the dock's Claude button: a new chat, the last one, or one of the repo's sessions. <!--hash:0a8b1176-->
-- `ChatMoves.test.tsx` — Tests moving a chat to a terminal, resuming an ended one, and signing in. <!--hash:03ff075d-->
+- `ChatMoves.test.tsx` — Tests moving a chat to a terminal, resuming an ended one, and signing in. <!--hash:049378ad-->
 - `ChatPanel.test.tsx` — Tests the Claude window: tabs, drafts, closing, the lock and the focus. <!--hash:9c286c32-->
-- `ChatPanel.tsx` — The Claude window, with a tab for each running chat, their drafts and recordings. <!--hash:91a72776-->
-- `ChatQuestion.test.tsx` — Tests the cards for permissions, choices and plans, and which clicks count. <!--hash:7b7a6971-->
-- `ChatQuestion.tsx` — The card of a question of Claude's, with everything it wants to do and the buttons to answer. <!--hash:57e6e60f-->
-- `ChatView.test.tsx` — Tests one chat's view: scrolling, earlier messages, lost connections and endings. <!--hash:3097c760-->
-- `ChatView.tsx` — One chat: what was said, its state, what a note offers, and the field to go on. <!--hash:2a17a61c-->
+- `ChatPanel.tsx` — The Claude window, with a tab for each running chat, their drafts and recordings. <!--hash:03495f7d-->
+- `ChatQuestion.test.tsx` — Tests the cards for permissions, choices and plans, and which clicks count. <!--hash:2dadd886-->
+- `ChatQuestion.tsx` — The card of a question of Claude's, with everything it wants to do and the buttons to answer. <!--hash:d49b0e29-->
+- `ChatView.test.tsx` — Tests one chat's view: scrolling, earlier messages, lost connections and endings. <!--hash:0106b971-->
+- `ChatView.tsx` — One chat: what was said, its state, what a note offers, and the field to go on. <!--hash:d2d432de-->
+- `DraftFiles.tsx` — The files of a message being written, with progress, problems and removal, and the names of those already sent. <!--hash:b2183ba0-->
 - `MoveQuestion.tsx` — What is asked before a chat moves to a terminal. <!--hash:0fedb613-->
 - `Question.tsx` — What is asked before a chat starts: trust in the repo, or a session that seems open elsewhere. <!--hash:f906cd96-->
 - `Visible.tsx` — Shows a text with its hidden characters spelled out. <!--hash:66d0cbae-->
@@ -736,12 +741,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `api.ts` — Dashboard HTTP client; wraps server calls, marks requests with the dashboard header, and normalises error messages. <!--hash:241913da-->
 - `chatActions.test.ts` — Tests the summary line of what Claude did, and the lines of a change. <!--hash:96d00e4a-->
 - `chatActions.ts` — Sums up a run of actions in words, and turns a change into removed and added lines. <!--hash:e7a5f5a6-->
-- `chatApi.test.ts` — Tests the calls to the chats' routes and what their refusals mean. <!--hash:68f80013-->
-- `chatApi.ts` — Types and calls for the chats' routes and socket, with errors for what the owner has to say or do first. <!--hash:e4a45a5b-->
+- `chatApi.test.ts` — Tests the calls to the chats' routes and what their refusals mean. <!--hash:43c0c828-->
+- `chatApi.ts` — Types and calls for the chats' routes and socket, with errors for what the owner has to say or do first. <!--hash:c89a3bea-->
 - `chatCommands.test.ts` — Tests which commands a slash lists and which are unknown. <!--hash:37c5270b-->
 - `chatCommands.ts` — Finds the commands for what was typed after a slash, and tells an unknown one. <!--hash:dc7ec1a4-->
-- `chatDraft.test.ts` — Tests that nothing typed, taken back or spoken gets lost from a draft. <!--hash:2803c040-->
-- `chatDraft.ts` — A chat's unsent text and what was typed on its cards, as plain data. <!--hash:14ae2842-->
+- `chatDraft.test.ts` — Tests that nothing typed, taken back or spoken gets lost from a draft. <!--hash:7e28aaaa-->
+- `chatDraft.ts` — A chat's unsent text and what was typed on its cards, as plain data. <!--hash:8f175384-->
 - `chatQuestion.test.ts` — Tests what a question's card shows and sends. <!--hash:5461e83e-->
 - `chatQuestion.ts` — Works out what a question's card shows, may answer, and says once it is answered. <!--hash:c8ae93fe-->
 - `chatState.test.ts` — Tests how a chat's frames change what is shown. <!--hash:7378e753-->
@@ -750,10 +755,11 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `config.ts` — Decides whether a config field was actually typed into, so blur events write only real edits. <!--hash:03d1ba00-->
 - `devices.test.ts` — Tests device helpers: pending-device filter, new-return detection, and relative time labels. <!--hash:6eebb167-->
 - `devices.ts` — Device list helpers: selects pending devices, detects new returns, and formats relative timestamps for display. <!--hash:2c9a4bde-->
+- `droppedFiles.ts` — Picks out which dropped or pasted things are files to attach, leaving out folders and pictures that come with text. <!--hash:ba3e8fae-->
 - `env.test.ts` — Tests environment-file editing helpers: value masking, key validation, row identity, and the add-row behaviour. <!--hash:e4f4e3c4-->
 - `env.ts` — Environment-file editing rules: key validation matching the server, fixed-width value masking, and stable row identity. <!--hash:350d453d-->
 - `files.test.ts` — Tests web file-tree building, filtering and language detection helpers. <!--hash:9137bf83-->
-- `files.ts` — Web file-tree helpers: directory tree, category labels and filtering; mirrors the mobile version. <!--hash:0503adf3-->
+- `files.ts` — Web file-tree helpers: directory tree, category labels and filtering; mirrors the mobile version. <!--hash:b49d0b56-->
 - `flash.test.ts` — Tests the post-verdict confirmation content: text, marks, and zone names for pass, fail, and archive. <!--hash:676331d9-->
 - `flash.ts` — Builds the confirmation shown after a verdict, naming the task and the zone it moved to with a non-colour mark. <!--hash:f0d0035d-->
 - `formattingHides.test.ts` — Tests when formatting would hide something of a plan. <!--hash:5317f983-->
@@ -806,6 +812,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `useStandsStill.ts` — Hook that lets a click on a button count only once the button has stood still in sight for half a second. <!--hash:c3137c16-->
 - `useStartChat.ts` — Hook that starts or resumes a chat, with the questions that come first. <!--hash:971fd13b-->
 - `useToTerminal.ts` — Hook that moves a chat to a terminal, with the questions that come first. <!--hash:0fcecbe6-->
+- `useUploads.ts` — Hook that uploads files for the chats' next messages, two at a time, and keeps them so that one can be tried again. <!--hash:ac3d4b77-->
 - `useWindowLayout.test.ts` — Tests the window layout hook: collapsed panels stay mounted and a shrinking browser never rewrites the saved layout. <!--hash:32791a18-->
 - `useWindowLayout.ts` — React hook holding the floating-window layout state, clamping to the canvas and persisting changes. <!--hash:8e861cbb-->
 - `visible.test.ts` — Tests that hidden characters are spelled out. <!--hash:a5552512-->
