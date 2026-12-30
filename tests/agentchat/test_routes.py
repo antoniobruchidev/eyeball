@@ -1,6 +1,7 @@
 """The chat's routes: who gets in, what starts Claude, and what the socket tells."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -215,6 +216,28 @@ def ticket(client, chat, headers=None):
     answer = client.post(f"/api/chats/{chat}/ticket", headers=headers)
     assert answer.status_code == 200, answer.text
     return answer.json()["ticket"]
+
+
+@contextlib.contextmanager
+def chat_socket(client, ticket, headers=None):
+    """A chat's socket. It is left only when the route's handler has ended: the test client cancels what still runs a
+    moment after it hangs up, which no server does, and a handler cancelled in its last lines fails the test."""
+    session = client.websocket_connect(f"/api/chats/ws?ticket={ticket}", headers=headers)
+    app, ended = session.app, threading.Event()
+
+    async def watched(*args):
+        try:
+            await app(*args)
+        finally:
+            ended.set()
+
+    session.app = watched
+    with session as socket:
+        try:
+            yield socket
+        finally:
+            socket.close()
+            assert ended.wait(5), "the socket's handler did not end"
 
 
 def refused_socket(client, url, headers=None):
@@ -803,7 +826,7 @@ def test_voice_without_the_service_says_so(repo, agents, lock, trusted):
 
 def test_the_socket_gives_the_snapshot_then_news_and_takes_nothing(here, agents, trusted):
     chat = new_chat(here)
-    with here.websocket_connect(f"/api/chats/ws?ticket={ticket(here, chat)}") as socket:
+    with chat_socket(here, ticket(here, chat)) as socket:
         first = socket.receive_json()
         assert (first["f"], first["state"]["id"], first["items"]) == ("snapshot", chat, [])
         socket.send_json({"text": "do it", "answer": "allow"})
@@ -817,7 +840,7 @@ def test_the_socket_gives_the_snapshot_then_news_and_takes_nothing(here, agents,
 
 def test_the_socket_closes_when_the_chat_is_gone(here, trusted):
     chat = new_chat(here)
-    with here.websocket_connect(f"/api/chats/ws?ticket={ticket(here, chat)}") as socket:
+    with chat_socket(here, ticket(here, chat)) as socket:
         socket.receive_json()
         here.delete(f"/api/chats/{chat}")
         with pytest.raises(WebSocketDisconnect) as closed:
@@ -830,7 +853,7 @@ def test_the_socket_closes_when_the_chat_is_gone(here, trusted):
 def test_the_socket_closes_when_the_unlock_ends(app, remote, here, device, agents, trusted):
     chat = new_chat(here)
     opened = unlock(remote, device)
-    with remote.websocket_connect(f"/api/chats/ws?ticket={ticket(remote, chat, opened)}", device) as socket:
+    with chat_socket(remote, ticket(remote, chat, opened), device) as socket:
         assert socket.receive_json()["f"] == "snapshot"
         app.state.terminal_lock.book.revoke_all()
         with pytest.raises(WebSocketDisconnect) as closed:
@@ -849,7 +872,7 @@ def test_a_ticket_opens_one_socket_for_the_one_it_was_given_to(app, remote, here
     assert refused_socket(remote, f"/api/chats/ws?ticket={late}", device) == 1008
     # Used twice, made up, or for the other kind of socket.
     once = ticket(here, chat)
-    with here.websocket_connect(f"/api/chats/ws?ticket={once}"):
+    with chat_socket(here, once):
         pass
     tab = here.post("/api/terminal/sessions").json()["id"]
     terminals = here.post(f"/api/terminal/sessions/{tab}/ticket").json()["ticket"]
@@ -861,7 +884,7 @@ def test_a_ticket_opens_one_socket_for_the_one_it_was_given_to(app, remote, here
 def test_a_page_from_elsewhere_gets_no_socket(here, trusted):
     good = ticket(here, new_chat(here))
     assert refused_socket(here, f"/api/chats/ws?ticket={good}", {"origin": "http://evil.example"}) == 1008
-    with here.websocket_connect(f"/api/chats/ws?ticket={good}", {"origin": f"http://{HOST}"}) as socket:
+    with chat_socket(here, good, {"origin": f"http://{HOST}"}) as socket:
         assert socket.receive_json()["f"] == "snapshot"
 
 
@@ -1260,7 +1283,7 @@ def test_no_answer_holds_the_account(repo, home, lock, trusted, monkeypatch):
         for method, path, body, _ in ROUTES:
             if method != "DELETE":
                 texts.append(client.request(method, path.format(id=chat), json=body).text)
-        with client.websocket_connect(f"/api/chats/ws?ticket={ticket(client, chat)}") as socket:
+        with chat_socket(client, ticket(client, chat)) as socket:
             texts.append(json.dumps(socket.receive_json()))
         texts += [client.delete(f"/api/chats/{chat}").text, client.get("/api/config").text]
     assert not any("email" in text or "example.com" in text or "Example Org" in text for text in texts)
