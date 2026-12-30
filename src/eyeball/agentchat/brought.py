@@ -1,9 +1,9 @@
-"""Finds the skills, commands and agents that a repo brings, and reads their headers, for the trust question.
+"""Finds the skills, commands, agents and workflows that a repo brings, and reads their headers, for the trust question.
 
-Where Claude Code looks is from code.claude.com/docs/en/skills, sub-agents and worktrees, read on 2026-12-30: in
-.claude/skills/<name>/SKILL.md, .claude/commands/**/*.md and .claude/agents/**/*.md of the folder it starts in and of
-those above it up to the repo's top, and of a folder inside once it works there. A worktree without one of the three has
-that of the main checkout. What a header does is said by `trust`.
+Where Claude Code looks is from code.claude.com/docs/en/skills, sub-agents, workflows and worktrees, read on 2026-12-30:
+in .claude/skills/<name>/SKILL.md, .claude/commands/**/*.md, .claude/agents/**/*.md and .claude/workflows/*.js of the
+folder it starts in and of those above it up to the repo's top, and of a folder inside once it works or starts there. A
+worktree without one of the first three has that of the main checkout. What a header does is said by `trust`.
 """
 
 import os
@@ -34,7 +34,7 @@ _LIKE_A_HEADER = re.compile(r"[\s\ufeff]*---")
 _OTHER_LINE_ENDS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _NO_HEADER: dict = {}
 
-_KINDS = {"skill": "skills", "command": "commands", "agent": "agents"}
+_KINDS = {"skill": "skills", "command": "commands", "agent": "agents", "workflow": "workflows"}
 
 
 # By folder: after how many steps its search ran out of time, and when that was. The next one stops there too, as it finds
@@ -82,14 +82,14 @@ class _Search:
             for folder in self._folders():
                 for kind, name in _KINDS.items():
                     base = os.path.join(folder, ".claude", name)
-                    if folder == str(self._top) and not os.path.lexists(base):
+                    if kind != "workflow" and folder == str(self._top) and not os.path.lexists(base):
                         base = os.path.join(self._main, ".claude", name)
                     self._look(kind, base)
         except _TooMuch:
             missed.append("The repo holds too much: not all of it was looked through")
         least = "at least " if missed else ""
         if self._count > len(self._found):
-            missed.append(f"There are {least}{self._count} skills, commands and agents: only {len(self._found)} are listed")
+            missed.append(f"There are {least}{self._count} skills, commands, agents and workflows: only {len(self._found)} are listed")
         if self._unread:
             missed.append("1 folder could not be read" if len(self._unread) == 1 else
                           f"{len(self._unread)} folders could not be read")
@@ -140,7 +140,7 @@ class _Search:
                     self._out += 1
 
     def _entries(self, folder: str) -> list[os.DirEntry]:
-        """The folders, links and Markdown files in it, by name."""
+        """The folders and links in it, and the files of the kinds looked for, by name."""
         found = []
         try:
             with os.scandir(folder) as scan:
@@ -149,7 +149,7 @@ class _Search:
                     self._looked_at += 1
                     if self._looked_at > _MOST_LOOKED_AT:
                         raise _TooMuch
-                    if entry.is_symlink() or _is_folder(entry) or _is_markdown(entry.name):
+                    if entry.is_symlink() or _is_folder(entry) or entry.name.casefold().endswith((".md", ".js")):
                         found.append(entry)
         except (FileNotFoundError, NotADirectoryError):
             pass
@@ -167,7 +167,7 @@ class _Search:
             return
         for folder, entries in self._walk(base, through_links=True):
             for entry in entries:
-                if _is_markdown(entry.name) and not _is_folder(entry, follow=True):
+                if entry.name.casefold().endswith(".js" if kind == "workflow" else ".md") and not _is_folder(entry, follow=True):
                     self._file(kind, base, os.path.relpath(entry.path, base))
 
     def _skill(self, base: str, entry: os.DirEntry) -> None:
@@ -185,6 +185,9 @@ class _Search:
 
     def _file(self, kind: str, base: str, name: str) -> None:
         file = os.path.join(base, name)
+        if kind == "workflow":  # a program: what it does cannot be told from its text
+            self._add(kind, os.path.splitext(name)[0], base, file, {})
+            return
         header = self._header(file)
         if kind == "command":
             name = os.path.splitext(name)[0].replace(os.sep, ":")
@@ -262,10 +265,6 @@ def _is_folder(entry: os.DirEntry, follow: bool = False) -> bool:
         return entry.is_dir(follow_symlinks=follow)
     except OSError:
         return False
-
-
-def _is_markdown(name: str) -> bool:
-    return name.casefold().endswith(".md")
 
 
 def _is_there(path: str) -> bool:

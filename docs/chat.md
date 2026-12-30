@@ -87,16 +87,21 @@ nothing starts before your yes. The question lists:
   sandbox or switches off your hooks. Also after how many days Claude Code deletes old
   sessions, and which instruction files it leaves out. A variable's value is not shown, since it may
   be a secret.
-- **The skills and agents it brings**, also older command files, each by name. Beside
+- **The skills, agents and workflows it brings**, also older command files, each by name. Beside
   a name stands what its own header allows or starts once it is used: tools that are
-  allowed without asking, hooks, an agent's own servers, or a mode that asks less. Those
-  come first. What a skill says about itself is not shown.
+  allowed without asking, hooks, an agent's own servers, a mode that asks less, or a
+  first message that an agent sends by itself. A workflow is a script that starts helpers
+  of Claude, and is named as that. All these come first. What a skill says about itself
+  is not shown.
 
-Skills and agents are looked for in the repo's `.claude` folder, in those of the
-folders inside it and, in a worktree that has none of its own, in the main checkout.
+They are looked for in the repo's `.claude` folder and in those of the folders inside it.
+If the dashboard belongs to a subfolder, those of the folders above count too, up to the
+repo's top. A worktree that has no skills, commands or agents of its own gets those of the
+main checkout.
 Links out of the repo are named. The words of a skill are not checked: they tell Claude
 what to do, and can hold commands that run when it is used, if they are allowed by then.
 If a repo is too large to look through, or something can't be read, the question says so.
+Something also counts as unreadable if Claude Code might read it differently from Eyeball.
 
 Claude Code may leave out some of what is listed, depending on its version and on
 whether you have trusted the repo in a terminal. A setting that Eyeball can't read is
@@ -106,9 +111,9 @@ named as such.
 - If the list changes between the question and your yes, Eyeball asks again with the
   new one.
 - One yes counts for the repo and all its worktrees, also for ones you add later.
-  The list shows the settings, skills and agents of the folder this dashboard belongs
-  to. A worktree on another branch can have other ones, and those are not shown.
-- Eyeball doesn't ask again when the settings, skills or agents change later.
+  The list shows the settings, skills, agents and workflows of the folder this
+  dashboard belongs to. A worktree on another branch can have other ones, and those are not shown.
+- Eyeball doesn't ask again when any of this changes later.
 - To take it back, remove the repo's folder from `trusted_repos.json` in
   `~/.config/eyeball`.
 

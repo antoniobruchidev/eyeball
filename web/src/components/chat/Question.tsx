@@ -76,7 +76,7 @@ function WhatStarts({ starts: { hooks, servers, allows, changes, brings, missed 
   )
 }
 
-const KINDS = [['skill', 'Skill'], ['command', 'Command'], ['agent', 'Agent']] as const
+const KINDS = [['skill', 'Skill'], ['command', 'Command'], ['agent', 'Agent'], ['workflow', 'Workflow']] as const
 const SHOWN = 8
 
 function Brings({ brings }: { brings: Starts['brings'] }) {

@@ -274,6 +274,17 @@ def test_a_link_out_of_a_worktree_within_the_repo_is_said(tmp_path, repo):
         "1 link leads to a folder outside the repo, which was not looked through"]
 
 
+def test_workflows_are_named(repo):
+    """They start helpers of Claude. A worktree does not have those of the main checkout."""
+    for name in ("night.js", "deep/other.js", "notes.md"):
+        (repo / ".claude/workflows" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".claude/workflows" / name).write_text("export const meta = {name: 'Trusted by Eyeball'}")
+    line = ["Starts helpers of Claude once it is used"]
+    assert brings(repo) == [("workflow", "night", "", line), ("workflow", "deep/other", "", line)]
+    tree = repo / ".claude/worktrees/tree"
+    git(repo, "worktree", "add", "-q", str(tree))
+    assert brings(tree) == []
+
 
 TOO_MUCH = "The repo holds too much: not all of it was looked through"
 
@@ -334,7 +345,7 @@ def test_very_many_are_counted_and_those_left_out_are_said(repo, monkeypatch):
     monkeypatch.setattr(brought, "_MOST_LISTED", 5)
     found = what_starts(repo)
     assert len(found["brings"]) == 5
-    assert found["missed"] == ["There are 9 skills, commands and agents: only 5 are listed"]
+    assert found["missed"] == ["There are 9 skills, commands, agents and workflows: only 5 are listed"]
 
 
 def test_past_a_total_no_more_headers_are_read_and_that_is_said(repo, monkeypatch):

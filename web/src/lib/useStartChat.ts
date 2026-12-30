@@ -13,8 +13,8 @@ export interface Starts {
   allows: string[]
   /** What else they change. */
   changes: string[]
-  /** Its skills, commands and agents: `does` is what the header of one allows or starts, and those with it come first. */
-  brings: { kind: 'skill' | 'command' | 'agent'; name: string; where: string; does: string[] }[]
+  /** Its skills, commands, agents and workflows: `does` is what the header of one allows or starts, and those with it come first. */
+  brings: { kind: 'skill' | 'command' | 'agent' | 'workflow'; name: string; where: string; does: string[] }[]
   /** What was not looked at for them. */
   missed: string[]
   /** Names this list: a yes is to what it holds. */

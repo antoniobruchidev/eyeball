@@ -240,14 +240,14 @@ describe('the trust question', () => {
   it('names the skills and agents, with what their headers allow, and hidden characters written out', async () => {
     await ask({ ...BARE, brings: [
       { kind: 'skill', name: 'deploy\u3164', where: 'in apps/web', does: ['Allowed without asking: Bash', 'Hook: ./x.sh\u202e'] },
-      plain('look', 'command'), plain('helper', 'agent'),
+      plain('look', 'command'), plain('helper', 'agent'), plain('night', 'workflow'),
     ] })
     expect(screen.queryByText(NOTHING)).toBeNull()
-    expect(screen.getByText('It brings 1 skill, 1 command and 1 agent. 1 of them may allow or start something once it is used:')).toBeTruthy()
+    expect(screen.getByText('It brings 1 skill, 1 command, 1 agent and 1 workflow. 1 of them may allow or start something once it is used:')).toBeTruthy()
     const box = screen.getByRole('group', { name: 'Skills and agents it brings' })
     expect(within(box).getAllByRole('listitem').map(each => each.textContent)).toEqual([
       'Skill deploy\\u3164 (in apps/web)Allowed without asking: BashHook: ./x.sh\\u202e',
-      'Allowed without asking: Bash', 'Hook: ./x.sh\\u202e', 'Command look', 'Agent helper'])
+      'Allowed without asking: Bash', 'Hook: ./x.sh\\u202e', 'Command look', 'Agent helper', 'Workflow night'])
   })
 
   it('still says that nothing starts by itself where they only are there', async () => {

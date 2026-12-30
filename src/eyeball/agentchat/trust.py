@@ -94,7 +94,7 @@ def what_starts(repo_root: Path) -> dict:
 
     "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
     "allows": what its settings let Claude do without asking. "changes": what they change otherwise. "brings": its
-    skills, commands and agents, first those whose header allows or starts something, which "does" says. "missed": what
+    skills, commands, agents and workflows, first those whose header allows or starts something, which "does" says. "missed": what
     was not looked at for them. "digest": names this list, for a yes to it.
     """
     hooks, allows, changed = [], [], []
@@ -176,6 +176,8 @@ def _does(each: Brought) -> list[str]:
     def unread(what: str) -> str:
         return f"({what} in its header could not be read)"
 
+    if each.kind == "workflow":
+        return ["Starts helpers of Claude once it is used"]
     if each.header is None:
         return ["(its header could not be read)"]
     header = each.header
