@@ -88,7 +88,7 @@ class _Search:
                 yield folder
 
     def _walk(self, start: str, through_links: bool) -> Iterator[tuple[str, list[os.DirEntry]]]:
-        """Each folder with what may matter in it, the near ones first. No .git, and none of the repo's other checkouts."""
+        """Each folder with what may matter in it, the near ones first. Not .git, nor the repo's other checkouts."""
         waiting, seen = deque([start]), set()
         while waiting:
             folder = waiting.popleft()

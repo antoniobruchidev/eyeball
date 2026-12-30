@@ -84,7 +84,8 @@ nothing starts before your yes. The question lists:
 - **What its settings change:** commands and tools that are allowed without asking,
   the mode Claude starts in, more folders it may use, the names of variables that are
   set, MCP servers that are approved beforehand, and what loosens Claude Code's
-  sandbox or switches off your hooks. A variable's value is not shown, since it may
+  sandbox or switches off your hooks. Also after how many days Claude Code deletes old
+  sessions, and which instruction files it leaves out. A variable's value is not shown, since it may
   be a secret.
 - **The skills and agents it brings**, also older command files, each by name. Beside
   a name stands what its own header allows or starts once it is used: tools that are

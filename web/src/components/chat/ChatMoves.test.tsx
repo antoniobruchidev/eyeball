@@ -253,7 +253,7 @@ describe('what a note offers', () => {
   })
 
   it('asks what the menu asks: trust, and anyway', async () => {
-    openChat.mockRejectedValueOnce(needs('trust', { starts: { hooks: ['echo hook'], servers: [], allows: [], brings: [], missed: [], digest: 'd1' } }))
+    openChat.mockRejectedValueOnce(needs('trust', { starts: { hooks: ['echo hook'], servers: [], allows: [], changes: [], brings: [], missed: [], digest: 'd1' } }))
       .mockRejectedValueOnce(needs('anyway'))
     await show(ended, { items })
     await click('Resume')

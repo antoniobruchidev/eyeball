@@ -444,3 +444,19 @@ def test_the_digest_is_of_what_is_shown(repo):
         assert what_starts(repo)["digest"] == what_starts(repo)["digest"]
         seen.add(what_starts(repo)["digest"])
     assert len(seen) == 4
+
+
+def test_what_only_changes_something_is_named_apart_from_what_is_allowed(repo):
+    write(repo, ".claude/settings.json", {"cleanupPeriodDays": 1, "claudeMdExcludes": ["**/CLAUDE.md", 3]})
+    found = what_starts(repo)
+    assert (found["hooks"], found["allows"]) == ([], [])
+    assert found["changes"] == [
+        "Claude Code deletes its files of sessions that were not used for this many days: 1",
+        "Claude does not read the instructions in: **/CLAUDE.md", unread("claudeMdExcludes")]
+    assert found["digest"] != what_starts(repo / ".claude")["digest"]
+
+
+@pytest.mark.parametrize("settings", [{"cleanupPeriodDays": "1"}, {"cleanupPeriodDays": True}])
+def test_such_a_setting_that_cannot_be_read_is_said(repo, settings):
+    write(repo, ".claude/settings.json", settings)
+    assert what_starts(repo)["changes"] == [unread("cleanupPeriodDays")]

@@ -9,8 +9,10 @@ type How = NonNullable<Parameters<typeof openChat>[0]>
 export interface Starts {
   hooks: string[]
   servers: { name: string; command: string }[]
-  /** What the repo's settings allow without asking, or change. */
+  /** What the repo's settings allow without asking, or loosen. */
   allows: string[]
+  /** What else they change. */
+  changes: string[]
   /** Its skills, commands and agents: `does` is what the header of one allows or starts, and those with it come first. */
   brings: { kind: 'skill' | 'command' | 'agent'; name: string; where: string; does: string[] }[]
   /** What was not looked at for them. */

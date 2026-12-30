@@ -54,10 +54,11 @@ export function StartQuestion({ ask, onYes, onCancel }: {
 }
 
 /** All that the repo would run or allow, whole, and the skills and agents it brings. */
-function WhatStarts({ starts: { hooks, servers, allows, brings, missed } }: { starts: Starts }) {
+function WhatStarts({ starts: { hooks, servers, allows, changes, brings, missed } }: { starts: Starts }) {
   const started = [...hooks, ...servers.map(server => `${server.name}: ${server.command}`)]
   // A skill that is only there starts nothing: what counts is its header, and whether everything was read.
   const nothing = started.length + allows.length + missed.length === 0 && brings.every(each => each.does.length === 0)
+  const changed = [...allows, ...changes]
   return (
     <>
       {nothing && <p>Its settings start nothing by themselves, and allow nothing without asking.</p>}
@@ -66,8 +67,8 @@ function WhatStarts({ starts: { hooks, servers, allows, brings, missed } }: { st
         label="What would start" entries={started}
       />
       <Entries
-        about={allows.length === 1 ? 'Its settings change 1 thing:' : `Its settings change ${allows.length} things:`}
-        label="What its settings change" entries={allows}
+        about={changed.length === 1 ? 'Its settings change 1 thing:' : `Its settings change ${changed.length} things:`}
+        label="What its settings change" entries={changed}
       />
       <Brings brings={brings} />
       {missed.map(each => <p key={each}>{each}.</p>)}

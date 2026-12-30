@@ -107,21 +107,38 @@ _SETTINGS = {
     "sandbox.network.socksProxyPort": _shown(int, "Other traffic of the sandbox goes unchecked through the port {}"),
 }
 
+# These allow nothing, but take something away that the owner may count on.
+_CHANGES = {
+    "cleanupPeriodDays": _shown(
+        int, "Claude Code deletes its files of sessions that were not used for this many days: {}"),
+    "claudeMdExcludes": _each("Claude does not read the instructions in: {}"),
+}
+
 
 def grants(settings: dict, unread: Callable[[str], str]) -> list[str]:
     """A line for each. One that cannot be read hides no other: `unread` makes its line from its name."""
+    found = _lines(_SETTINGS, settings, unread)
+    sandbox = settings.get("sandbox")
+    if isinstance(sandbox, dict) and sandbox.get("enabled") is True and "autoAllowBashIfSandboxed" not in sandbox:
+        found.append("Commands in the sandbox run without asking, if your Claude Code is older than 2.1.324")
+    return list(dict.fromkeys(found))
+
+
+def changes(settings: dict, unread: Callable[[str], str]) -> list[str]:
+    """The same for what allows nothing."""
+    return _lines(_CHANGES, settings, unread)
+
+
+def _lines(table: dict[str, Callable], settings: dict, unread: Callable[[str], str]) -> list[str]:
     found = []
-    for path, lines in _SETTINGS.items():
+    for path, lines in table.items():
         try:
             value = _at(settings, path)
             if value is not _ABSENT:
                 found += [unread(str(line)) if isinstance(line, _Odd) else line for line in lines(path, value)]
         except _Odd as odd:
             found.append(unread(str(odd)))
-    sandbox = settings.get("sandbox")
-    if isinstance(sandbox, dict) and sandbox.get("enabled") is True and "autoAllowBashIfSandboxed" not in sandbox:
-        found.append("Commands in the sandbox run without asking, if your Claude Code is older than 2.1.324")
-    return list(dict.fromkeys(found))
+    return found
 
 
 def marketplaces(settings: dict) -> object:

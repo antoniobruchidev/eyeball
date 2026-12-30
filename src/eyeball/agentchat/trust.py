@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 from .. import atomic, files
 from ..errors import EyeballError
 from .brought import Brought, brought
-from .grants import agent_mode, grants, marketplaces
+from .grants import agent_mode, changes, grants, marketplaces
 
 _SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 _SERVERS = ".mcp.json"
@@ -93,21 +93,24 @@ def what_starts(repo_root: Path) -> dict:
     """What the repo's own files would have run or allowed. A file that cannot be read is named instead.
 
     "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
-    "allows": what its settings let Claude do without asking. "brings": its skills, commands and agents, first those whose
-    header allows or starts something, which "does" says. "missed": what was not looked at for them. "digest": names this
-    list, for a yes to it.
+    "allows": what its settings let Claude do without asking. "changes": what they change otherwise. "brings": its
+    skills, commands and agents, first those whose header allows or starts something, which "does" says. "missed": what
+    was not looked at for them. "digest": names this list, for a yes to it.
     """
-    hooks, allows = [], []
+    hooks, allows, changed = [], [], []
     for name in _SETTINGS:
-        started, allowed = _from(repo_root, name, partial(_settings, name), ([f"({name} could not be read)"], []))
+        started, allowed, others = _from(
+            repo_root, name, partial(_settings, name), ([f"({name} could not be read)"], [], []))
         hooks += started
         allows += allowed
+        changed += others
     servers = _from(repo_root, _SERVERS, _servers, [{"name": f"({_SERVERS} could not be read)", "command": ""}])
     brings, missed = _brings(repo_root)
     # All that goes to the owner passes here: the text is the repo's and must not pass itself off as something else.
     shown = {"hooks": list(dict.fromkeys(map(_visible, hooks))),
              "servers": [{key: _visible(value) for key, value in server.items()} for server in servers],
              "allows": list(dict.fromkeys(map(_visible, allows))),
+             "changes": list(dict.fromkeys(map(_visible, changed))),
              "brings": [{key: _visible(value) if isinstance(value, str) else [*map(_visible, value)]
                          for key, value in each.items()} for each in brings],
              "missed": missed}
@@ -154,12 +157,12 @@ def _or(read: Callable[[], str], instead: str) -> str:
         return instead
 
 
-def _settings(name: str, settings: dict) -> tuple[list[str], list[str]]:
-    """What the settings of the file `name` start, and what they allow."""
+def _settings(name: str, settings: dict) -> tuple[list[str], list[str], list[str]]:
+    """What the settings of the file `name` start, what they allow and what else they change."""
     def unread(what: str) -> str:
         return f"({name}: {what} could not be read)"
 
-    return _started(settings, unread), grants(settings, unread)
+    return _started(settings, unread), grants(settings, unread), changes(settings, unread)
 
 
 def _brings(repo_root: Path) -> tuple[list[dict], list[str]]:

