@@ -40,7 +40,7 @@ CLEARED = cleared("Claude")
 AFTER_CLEAR = "This follows a /clear. What was said before it is a session of its own in the list."
 SUMMED_UP = summed_up("Claude")
 CUT = "[This is only the beginning.]"
-_RESULT_BYTES = 64 * 1024
+RESULT_BYTES = 64 * 1024
 # These are shown as question cards, not as actions.
 _ASKING_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
 # A user message in a session's file that starts like this was written by a program.
@@ -124,7 +124,7 @@ class Items:
 
     def cut_off(self) -> list[Event]:
         """Closes what is still open: Claude may not finish it once it is stopped or gone."""
-        events: list[Event] = [_reply(id, "".join(pieces), done=True) for id, pieces in self._unfinished.items()]
+        events: list[Event] = [reply(id, "".join(pieces), done=True) for id, pieces in self._unfinished.items()]
         events += [self._over(action, failed=True) for action in self._actions.values()]
         self._unfinished.clear()
         self._actions.clear()
@@ -138,7 +138,7 @@ class Items:
         elif kind == "content_block_start" and event["content_block"]["type"] == "text":
             self._streamed.setdefault(self._streaming, []).append(event["index"])
             self._unfinished[f"{self._streaming}:{event['index']}"] = []
-            return [_reply(f"{self._streaming}:{event['index']}", "", done=False)]
+            return [reply(f"{self._streaming}:{event['index']}", "", done=False)]
         elif kind == "content_block_delta" and event["delta"]["type"] == "text_delta":
             piece = PieceEvent(f"{self._streaming}:{event['index']}", event["delta"]["text"])
             self._unfinished.setdefault(piece.id, []).append(piece.text)
@@ -159,7 +159,7 @@ class Items:
                     error_texts.append(block.text)
                     error_place = place if error_place is None else error_place
                 else:
-                    events.append(_reply(f"{message_id}:{place}", block.text, done=True))
+                    events.append(reply(f"{message_id}:{place}", block.text, done=True))
             elif isinstance(block, ToolUseBlock) and block.name not in _ASKING_TOOLS:
                 action = {"id": block.id, "t": "action", "tool": block.name, "input": block.input,
                           "result": None, "failed": False, "done": False}
@@ -183,7 +183,7 @@ class Items:
         action = self._actions.pop(tool_use_id, None)
         if action is None:
             return []
-        action = {**action, "result": _cut(_text(content))}
+        action = {**action, "result": cut(_text(content))}
         if is_error and tool_use_id not in self._denied:
             self._failed[tool_use_id] = action
         return [self._over(action, failed=bool(is_error))]
@@ -215,7 +215,7 @@ def history(messages: list[SessionMessage], denied: Collection[str] = (), files_
             typed = [raw for raw in raws if raw.get("type") != "tool_result"
                      and not _by_a_program(raw.get("text", ""))]
             if typed:
-                events.append(_user(message.uuid, typed, files_key))
+                events.append(user(message.uuid, typed, files_key))
         else:
             continue
         items.update((event.item["id"], event.item) for event in events)
@@ -254,11 +254,11 @@ def _block(raw: dict) -> TextBlock | ToolUseBlock | None:
     return None
 
 
-def _reply(id: str, text: str, *, done: bool) -> ItemEvent:
+def reply(id: str, text: str, *, done: bool) -> ItemEvent:
     return ItemEvent({"id": id, "t": "reply", "text": text, "done": done})
 
 
-def _user(id: str, blocks: list[dict], files_key: bytes) -> ItemEvent:
+def user(id: str, blocks: list[dict], files_key: bytes) -> ItemEvent:
     names, texts = [], []
     for block in blocks:
         text, its = taken_apart(_text([block]), files_key)
@@ -278,8 +278,8 @@ def _text(content: str | list[dict] | None) -> str:
                      for block in content or [])
 
 
-def _cut(text: str) -> str:
+def cut(text: str) -> str:
     data = text.encode(errors="replace")
-    if len(data) <= _RESULT_BYTES:
+    if len(data) <= RESULT_BYTES:
         return text
-    return data[:_RESULT_BYTES].decode(errors="ignore") + "\n" + CUT
+    return data[:RESULT_BYTES].decode(errors="ignore") + "\n" + CUT

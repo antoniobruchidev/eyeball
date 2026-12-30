@@ -20,6 +20,7 @@ const SEARCHED: Kind = { said: n => `searched ${plural(n, 'time')}` }
 const KINDS = new Map<string, Kind>([
   ['Read', READ],
   ['Edit', CHANGED], ['MultiEdit', CHANGED], ['Write', CHANGED], ['NotebookEdit', CHANGED],
+  ['Patch', CHANGED],
   ['Bash', { said: n => `ran ${plural(n, 'command')}` }],
   ['Grep', SEARCHED], ['Glob', SEARCHED],
 ])
@@ -30,9 +31,10 @@ export function summary(actions: ActionItem[]): string {
   const counts = new Map<Kind | string, Set<unknown>>()
   for (const action of actions.filter(each => each.done && !each.denied)) {
     const kind = KINDS.get(action.tool) ?? action.tool
-    const file = action.input.file_path ?? action.input.notebook_path
-    const one = typeof kind === 'object' && kind.files && file !== undefined ? file : action
-    counts.set(kind, (counts.get(kind) ?? new Set()).add(one))
+    const files = typeof kind === 'object' && kind.files ? filesOf(action) : []
+    const seen = counts.get(kind) ?? new Set()
+    for (const one of files.length ? files : [action]) seen.add(one)
+    counts.set(kind, seen)
   }
   const parts = [...counts].map(([kind, { size }]) => typeof kind === 'object'
     ? kind.said(size)
@@ -47,7 +49,39 @@ export function summary(actions: ActionItem[]): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-export interface ChangedLine { sign: ' ' | '-' | '+'; text: string }
+function filesOf({ tool, input }: ActionItem): unknown[] {
+  if (tool === 'Patch') return patchOf(input)?.map(change => change.path) ?? []
+  const file = input.file_path ?? input.notebook_path
+  return file === undefined ? [] : [file]
+}
+
+/** What Codex does to one file. `diff` is the text of a file that is new or deleted, and a unified diff of any other. */
+export interface FileChange { path: string; kind: string; moved_to?: string; diff: string }
+
+/** The changes of a Patch; null for an input of another shape. */
+export function patchOf(input: Record<string, unknown>): FileChange[] | null {
+  const { changes } = input
+  return Array.isArray(changes) && changes.length > 0 && changes.every(isChange) ? changes : null
+}
+
+function isChange(value: unknown): value is FileChange {
+  const change = (value ?? {}) as Record<string, unknown>
+  return ['path', 'kind', 'diff'].every(name => typeof change[name] === 'string')
+    && (change.moved_to === undefined || typeof change.moved_to === 'string')
+}
+
+/** All lines of a file's change. */
+export function patchLines({ kind, diff }: FileChange): ChangedLine[] {
+  if (kind === 'add') return changedLines('', diff)
+  if (kind === 'delete') return changedLines(diff, '')
+  return diff === '' ? [] : diff.replace(/\n$/, '').split('\n').map(line => {
+    const sign = line.charAt(0)
+    return sign === ' ' || sign === '-' || sign === '+' ? { sign, text: line.slice(1) } : { sign: '', text: line }
+  })
+}
+
+/** `sign` is empty for a line that is of the diff and not of the file. */
+export interface ChangedLine { sign: ' ' | '-' | '+' | ''; text: string }
 
 /** A change as lines: those both have at the start and the end stay, all
  * between them is removed and added. */

@@ -21,6 +21,17 @@ describe('summary', () => {
     ])).toBe('Read 1 file, changed 1 file')
   })
 
+  it('counts each file of a patch, once with those changed in another way', () => {
+    const patch = action('Patch', { changes: [{ path: 'a', kind: 'update', diff: '' }, { path: 'b', kind: 'add', diff: '' }] })
+    expect(summary([patch])).toBe('Changed 2 files')
+    expect(summary([patch, patch, action('Edit', { file_path: 'b' })])).toBe('Changed 2 files')
+    expect(summary([action('Patch', { changes: 'odd' })])).toBe('Changed 1 file')
+  })
+
+  it('does not say of a command that it read a file', () => {
+    expect(summary([action('Bash', { command: 'cat a.py' })])).toBe('Ran 1 command')
+  })
+
   it('names a tool it does not know, also one called like a built-in property', () => {
     expect(summary([action('mcp__x__y'), action('mcp__x__y'), action('constructor')]))
       .toBe('Used mcp__x__y 2 times, used constructor')

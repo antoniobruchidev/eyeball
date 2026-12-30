@@ -1,4 +1,5 @@
-import { changedLines } from '../../lib/chatActions'
+import { changedLines, patchLines, patchOf } from '../../lib/chatActions'
+import type { ChangedLine, FileChange } from '../../lib/chatActions'
 import { Visible } from './Visible'
 
 /** All of what a tool was given, as text: a command, a change, or its input. */
@@ -13,25 +14,59 @@ export function ActionInput({ tool, input }: { tool: string; input: Record<strin
       </>
     )
   }
+  const patch = tool === 'Patch' ? patchOf(input) : null
+  if (patch) {
+    const { changes: _, ...rest } = input
+    return (
+      <>
+        {patch.map((change, i) => <PatchedFile key={i} change={change} />)}
+        <Rest input={rest} />
+      </>
+    )
+  }
   const change = changeOf(tool, input)
   if (!change) return <Rest input={input} />
-  const lines = changedLines(change.before, change.after)
   return (
     <>
       <p className="chat-about chat-path"><Visible text={change.path} oneLine /></p>
-      {lines.length === 0 ? <p className="chat-about">An empty file.</p> : (
-        <>
-          <Size lines={lines.length} characters={change.before.length + change.after.length} />
-          <div className="chat-box chat-change">
-            {lines.map((line, i) => (
-              <div key={i} className={'chat-line' + (line.sign === '-' ? ' is-removed' : line.sign === '+' ? ' is-added' : '')}>
-                {line.sign} <Visible text={line.text} />
-              </div>
-            ))}
-          </div>
-        </>
-      )}
+      <Lines lines={changedLines(change.before, change.after)} characters={change.before.length + change.after.length}
+        none="An empty file." />
       <Rest input={change.rest} />
+    </>
+  )
+}
+
+/** One file of a Patch, with all of its change. */
+function PatchedFile({ change }: { change: FileChange }) {
+  const { path, kind, moved_to: movedTo, diff, ...rest } = change
+  const become = kind === 'add' ? 'new file' : kind === 'delete' ? 'deleted' : kind === 'update' ? null : kind
+  return (
+    <>
+      <p className="chat-about chat-path"><Visible text={path} oneLine /></p>
+      {become !== null && <p className="chat-about"><Visible text={become} oneLine /></p>}
+      {movedTo !== undefined && (
+        <p className="chat-about">moved to <span className="chat-path"><Visible text={movedTo} oneLine /></span></p>
+      )}
+      <Lines lines={patchLines(change)} characters={diff.length}
+        none={kind === 'add' || kind === 'delete' ? 'An empty file.' : 'No line is changed.'} />
+      <Rest input={rest} />
+    </>
+  )
+}
+
+/** The lines of a change. `none`: what is said if there are none. */
+function Lines({ lines, characters, none }: { lines: ChangedLine[]; characters: number; none: string }) {
+  if (lines.length === 0) return <p className="chat-about">{none}</p>
+  return (
+    <>
+      <Size lines={lines.length} characters={characters} />
+      <div className="chat-box chat-change">
+        {lines.map((line, i) => (
+          <div key={i} className={'chat-line' + (line.sign === '-' ? ' is-removed' : line.sign === '+' ? ' is-added' : '')}>
+            {line.sign && `${line.sign} `}<Visible text={line.text} />
+          </div>
+        ))}
+      </div>
     </>
   )
 }
