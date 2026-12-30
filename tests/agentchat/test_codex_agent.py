@@ -47,9 +47,12 @@ SMALL = {"model": "small", "displayName": "Small", "hidden": False, "isDefault":
 HELLO = {"name": "hello", "description": "Say hello", "path": "/repo/.agents/skills/hello/SKILL.md", "enabled": True}
 
 
+HERE: list[str] = []  # the chat's folder, in the test that runs
+
+
 def thread(id="th-1", **over):
     return {"result": {"thread": {"id": id}, "model": "big", "reasoningEffort": None, "approvalPolicy": "on-request",
-                       "approvalsReviewer": "user", "sandbox": WRITE, **over}}
+                       "approvalsReviewer": "user", "sandbox": WRITE, "runtimeWorkspaceRoots": list(HERE), **over}}
 
 
 USER = {"type": "user", "file": "/home/someone/.codex/config.toml", "profile": None}
@@ -107,6 +110,7 @@ def failure(message, info=None):
 
 @pytest.fixture
 def codex(tmp_path):
+    HERE[:] = [str(tmp_path)]
     codex = FakeCodex(tmp_path)
     codex.on("config/read", config())
     codex.on("model/list", {"result": {"data": MODELS, "nextCursor": None}})
@@ -207,6 +211,7 @@ def test_start_names_sandbox_policy_and_reviewer(codex, mode, sandbox, reported,
     assert params == {
         "cwd": str(Path(codex.cli).parent), "sandbox": sandbox, "approvalPolicy": "on-request",
         "approvalsReviewer": "user", "developerInstructions": OPEN_IN_A_TAB,
+        "runtimeWorkspaceRoots": HERE,
         "config": {"mcp_servers.eyeball": TOOL, "sandbox_workspace_write.network_access": False,
                    "sandbox_workspace_write.writable_roots": []},
         **({"threadId": "th-1", "excludeTurns": True} if resume else {})}
@@ -237,6 +242,54 @@ def test_a_wider_sandbox_than_asked_for_ends_the_start(codex, wider, resume):
     codex.on("thread/resume" if resume else "thread/start", thread(sandbox={**WRITE, **wider}))
     assert refused_start(codex, resume=resume) == (
         "Codex reported another sandbox than this chat asked for, so the chat was ended.")
+
+
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
+@pytest.mark.parametrize("mode, sandbox", [("workspace", WRITE), ("read-only", READ), ("plan", READ)])
+@pytest.mark.parametrize("roots", [["/data", "/"], ["/x1"], ["."], [["/"]], [None], None, "/data"])
+def test_a_folder_that_was_not_asked_for_ends_the_start_in_every_mode(codex, roots, mode, sandbox, method):
+    codex.on("config/read", writing(roots=[("/data", USER)]))
+    codex.on(method, thread(sandbox=sandbox, runtimeWorkspaceRoots=roots))
+
+    async def test():
+        agent = make(codex, resume="th-1" if method == "thread/resume" else None)
+        try:
+            with pytest.raises(EyeballError, match="other folders than this chat asked for, so the chat was ended"):
+                await agent.start(mode)
+        finally:
+            await agent.close()
+        return await Listening(agent).end()
+    assert run(test()) == [Ended(None)]
+
+
+def test_folders_are_compared_after_resolving_links(codex, tmp_path):
+    for name in ("data", "outside"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "data")
+    (tmp_path / "inside").symlink_to(tmp_path / "outside")
+    link, data = str(tmp_path / "link"), str(tmp_path / "data")
+    codex.on("config/read", writing(roots=[(link, USER)]))
+    codex.on("thread/start", thread(sandbox={**WRITE, "writableRoots": [data]}, runtimeWorkspaceRoots=[*HERE, data]))
+    codex.then("thread/start", thread("th-2", runtimeWorkspaceRoots=[*HERE, str(tmp_path / "inside")]))
+
+    async def test():
+        async with running(codex) as chat:
+            await chat.agent.send("/clear")
+            return await chat.until(Ended)
+    assert "other folders" in run(test())[-1].reason
+    assert [params["runtimeWorkspaceRoots"] for params in sent(codex, "thread/start")] == [[*HERE, link]] * 2
+
+
+def test_a_writable_folder_without_a_whole_path_is_not_sent_on(codex):
+    codex.on("config/read", writing(roots=[("data", USER), ("/data", USER)]))
+
+    async def test():
+        async with running(codex):
+            pass
+    run(test())
+    [params] = sent(codex, "thread/start")
+    assert params["runtimeWorkspaceRoots"] == [*HERE, "/data"]
+    assert params["config"]["sandbox_workspace_write.writable_roots"] == ["/data"]
 
 
 @pytest.mark.parametrize("narrower", [{"writableRoots": ["/more", "/data"], "networkAccess": True},
@@ -573,6 +626,7 @@ def test_what_a_repo_opens_is_never_sent_on(codex, settings, sent_on, method):
     started = sent(codex, method)[0]["config"]
     assert started["sandbox_workspace_write.network_access"] is sent_on.get("networkAccess", False)
     assert started["sandbox_workspace_write.writable_roots"] == sent_on.get("writableRoots", [])
+    assert sent(codex, method)[0]["runtimeWorkspaceRoots"] == [*HERE, *sent_on.get("writableRoots", [])]
     assert sent(codex, "turn/start")[0]["sandboxPolicy"] == {**WRITE, **sent_on}
 
 

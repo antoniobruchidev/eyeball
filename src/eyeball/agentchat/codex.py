@@ -6,6 +6,7 @@ unclear here is a no.
 
 import asyncio
 import logging
+import os
 import re
 import sys
 import uuid
@@ -340,7 +341,8 @@ class CodexAgent:
 
         self._writing = {
             "writableRoots": [root for place, root in enumerate(roots if isinstance(roots, list) else [])
-                              if isinstance(root, str) and owners("writable_roots", str(place))],
+                              if isinstance(root, str) and os.path.isabs(root)
+                              and owners("writable_roots", str(place))],
             "networkAccess": sandbox.get("network_access") is True and owners("network_access"),
             "excludeTmpdirEnvVar": excluded("exclude_tmpdir_env_var"),
             "excludeSlashTmp": excluded("exclude_slash_tmp"),
@@ -401,8 +403,10 @@ class CodexAgent:
         mode = MODES[asked_mode]
         params = {"cwd": str(self._cwd), "sandbox": mode.sandbox, **_ASKS,
                   "developerInstructions": self._instructions,
-                  # The latter two in every mode, also if they open nothing: else those of the repo's configuration get
-                  # in, and Codex keeps its folders whatever a turn says.
+                  # The folders and the network in every mode, also if that opens nothing: else those of the repo's
+                  # configuration get in, or the ones that a resumed session had. Codex keeps its folders whatever a
+                  # turn says.
+                  "runtimeWorkspaceRoots": self._folders(),
                   "config": {"mcp_servers.eyeball": self._tool,
                              "sandbox_workspace_write.network_access": self._writing["networkAccess"],
                              "sandbox_workspace_write.writable_roots": self._writing["writableRoots"]}}
@@ -426,6 +430,8 @@ class CodexAgent:
         for what in asked:
             if reported[what] != asked[what]:
                 raise _OtherLimits(f"Codex reported another {what} than this chat asked for, so the chat was ended.")
+        if not self._asked_for(answer.get("runtimeWorkspaceRoots")):
+            raise _OtherLimits("Codex reported other folders than this chat asked for, so the chat was ended.")
         thread, model, effort = answer.get("thread"), answer.get("model"), answer.get("reasoningEffort")
         id = thread.get("id") if isinstance(thread, dict) else None
         if not isinstance(id, str) or not id or not isinstance(model, str):
@@ -435,14 +441,25 @@ class CodexAgent:
         self._told_mode = asked_mode
         return id
 
+    def _folders(self) -> list[str]:
+        """All that Codex may ever write in without asking: the chat's own and those the owner has configured."""
+        return list(dict.fromkeys([os.path.abspath(self._cwd), *self._writing["writableRoots"]]))
+
+    def _asked_for(self, folders) -> bool:
+        """Whether that list, as Codex reports it, has only such folders. False also if it cannot be read."""
+        known = {os.path.realpath(folder) for folder in self._folders()}
+        return isinstance(folders, list) and all(
+            isinstance(folder, str) and os.path.isabs(folder) and os.path.realpath(folder) in known
+            for folder in folders)
+
     def _is_wider(self, sandbox: dict) -> bool:
         """Whether that sandbox, as Codex reports it, opens more than was asked for, or cannot be read."""
         if sandbox.get("type") != "workspaceWrite":
             return False
-        network, roots = sandbox.get("networkAccess"), sandbox.get("writableRoots")
+        network = sandbox.get("networkAccess")
         if network is not False and not (network is True and self._writing["networkAccess"]):
             return True
-        return not isinstance(roots, list) or any(root not in self._writing["writableRoots"] for root in roots)
+        return not self._asked_for(sandbox.get("writableRoots"))
 
     def _usable_effort(self) -> str | None:
         """None: the model's own. Another model than the one it was set for may not have it."""
