@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import hmac
 import json
 import os
 import stat
@@ -332,23 +333,40 @@ def test_claude_gets_the_text_then_the_paths_and_history_takes_them_apart():
     assert taken_apart("Hi", KEY) == ("Hi", [])
 
 
-def test_claude_is_told_to_work_elsewhere():
+def test_claude_is_told_what_to_do_with_the_files():
     told = for_claude("Hi", given("a.zip"), KEY)
-    assert "Leave them where they are" in told and "stay in the repo's folder" in told
+    assert told.endswith(
+        'a.zip"\nRead a file straight from its path. To unpack or convert one, make a new empty folder with `mktemp -d` and '
+        "use only that folder, by its full path and without `cd`. Leave the attached files as they are. What the owner "
+        "should keep goes where they say, in the repo.\n</eyeball-attachments>")
     assert taken_apart(told, KEY) == ("Hi", ["a.zip"])
 
 
-def test_a_title_shows_no_part_of_a_block():
-    told = for_claude("Look at it", given("a.png"), KEY)
-    start = told.index("<")
-    for end in range(start, len(told) + 1):
-        cut = " ".join(told[:end].split())
-        assert without_block(cut + "\u2026") in ("Look at it", "Look at it\u2026"), cut
-        if end > start + 1:
-            assert without_block(cut) == "Look at it"
-    assert without_block("<eyeball-att\u2026") == "Attached files"
-    for title in ("Is a <", "Is a < b\u2026", "x" * 200):
-        assert without_block(title) == title
+@pytest.mark.parametrize("asks", ["", (
+    "Leave them where they are, do not work in their folders or write anything there, since that is deleted later, "
+    "and stay in the repo's folder.\n")])
+def test_a_message_from_before_still_shows_its_files(asks):
+    inside = ("\nAdded by Eyeball: the owner attached these files to this message. They are on this computer, at:\n"
+              f'- "/repo/.eyeball/attachments/0/a.png"\n{asks}')
+    seal = hmac.new(KEY, json.dumps(["Hithere", inside]).encode(), "sha256").hexdigest()
+    told = f'Hi there\n\n<eyeball-attachments seal="{seal}">{inside}</eyeball-attachments>'
+    assert taken_apart(told, KEY) == ("Hi there", ["a.png"])
+
+
+@pytest.mark.parametrize("words", [150, 170, 185, 194])
+def test_a_title_cut_within_the_block_shows_no_part_of_it(words):
+    """As the SDK makes it of a first message: at most 200 characters, and then an ellipsis."""
+    text = "x" * words
+    told = for_claude(text, given("a.png"), KEY)
+    assert without_block(" ".join(told.split())[:200].rstrip() + "\u2026") == text
+    assert without_block(" ".join(for_claude("", given("a.png"), KEY).split())[:200] + "\u2026") == "Attached files"
+
+
+@pytest.mark.parametrize("title", [
+    "Is a <", "Is a < b\u2026", "Fix <eyeball-att", "Fix <eyeball-att\u2026",  # not cut at 200
+    "x" * 199 + "<\u2026", "x" * 198 + "<e\u2026", "x" * 200 + "\u2026", "x" * 190 + "<eyeball-a"])
+def test_a_title_that_only_looks_cut_within_a_block_stays(title):
+    assert without_block(title) == title
 
 
 def test_a_block_that_eyeball_did_not_write_stays_text():

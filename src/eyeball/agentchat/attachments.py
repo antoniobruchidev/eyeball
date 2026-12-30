@@ -352,10 +352,13 @@ def _not_saved(error: OSError) -> EyeballError:
 _OPENS = '<eyeball-attachments seal="'
 _BLOCK = re.compile(r'<eyeball-attachments seal="([0-9a-f]{64})">(\n.*\n)</eyeball-attachments>', re.DOTALL)
 _LIKE_A_TAG = re.compile(r"<(?=[\s/]*eyeball-attachments)", re.IGNORECASE)
-_CUT_OFF = re.compile("<(?:" + "|".join(re.escape(_OPENS[1:end]) for end in range(len(_OPENS) - 1, 1, -1)) + ")$")
+_CUT_OFF = re.compile("<(?:" + "|".join(re.escape(_OPENS[1:end]) for end in range(len(_OPENS) - 1, 2, -1)) + ")$")
 _SAYS = "Added by Eyeball: the owner attached these files to this message. They are on this computer, at:"
-_ASKS = ("Leave them where they are, do not work in their folders or write anything there, since that is deleted later, "
-         "and stay in the repo's folder.")
+# What to do, and not only what to leave: told just to work elsewhere, a small model unpacked in /tmp and read all of it.
+_ASKS = ("Read a file straight from its path. To unpack or convert one, make a new empty folder with `mktemp -d` and use "
+         "only that folder, by its full path and without `cd`. Leave the attached files as they are. What the owner should "
+         "keep goes where they say, in the repo.")
+_TITLE_CUT = 200  # where the SDK cuts a first message, before it takes the space at the end away and puts an ellipsis
 
 
 def for_claude(text: str, files: list[Attachment], key: bytes) -> str:
@@ -386,8 +389,8 @@ def without_block(title: str) -> str:
     text, opens, _ = title.partition(_OPENS)
     if not opens:
         whole = title.removesuffix("\u2026")
-        text = whole[:-1] if title.endswith("<\u2026") else _CUT_OFF.sub("", whole)
-        if text == whole:
+        text = _CUT_OFF.sub("", whole)
+        if text == whole or not _TITLE_CUT - 1 <= len(whole) < len(title):
             return title
     return text.strip() or "Attached files"
 

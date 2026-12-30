@@ -157,9 +157,9 @@ fails, it says why: try it again or remove it.
 
 The files are saved on the computer that Eyeball runs on, in the repo's
 `.eyeball/attachments` folder, which git ignores. Claude is told where they are and
-reads them there, so it can also work with them. It is asked to leave them there and to do its
-work in the repo's folder. That is a request, and what Claude writes among them all the same is
-deleted with them. A name can change a little: signs
+reads them there, so it can also work with them. It is asked to leave them as they are, to unpack
+or convert in a new temporary folder, and to put what you want to keep in the repo. That is a
+request: what Claude writes among them all the same is deleted with them. A name can change a little: signs
 that could be mistaken for something else become `_`.
 
 Claude Code reads files in the folder a session was started in without asking, unless your
