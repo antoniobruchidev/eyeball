@@ -12,7 +12,7 @@ from claude_agent_sdk import SessionMessage
 from eyeball.agentchat.attachments import Attachment, taken_apart
 from eyeball.agentchat.chats import IDLE_SECONDS, KEEP_ITEMS, NOT_SAVED, WAITING_SECONDS, Chats
 from eyeball.agentchat.claude_items import CLEARED, SUMMED_UP, history
-from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
+from eyeball.agentchat.model import Compacted, FolderUnsure, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TaskEvent, TurnEnd, TurnStart
 from eyeball.agentchat.settings import UNREADABLE, SessionSettings
 from eyeball.errors import Conflict, EyeballError, NotFound, ValidationError
 
@@ -1643,6 +1643,40 @@ def test_files_that_did_not_reach_a_program_that_died_are_not_shown_as_sent():
             frame = viewer.queue.get_nowait()
         assert frame["state"]["queue"] == [back]
     with_files(run)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_message_that_was_never_handed_over_is_kept_when_the_chat_ends(named):
+    async def run(chat, agent):
+        files = attached(chat, "a.png") if named else []
+        await chat.send("Look", files=[file.id for file in files])
+        chat._end("Claude ended by itself.")  # before anything else gets its turn
+        await settle()
+        assert agent.sent == []
+        assert [(each["text"], each["files"]) for each in chat.state()["queue"]] == [("Look", shown(*files))]
+        notes = [item["text"] for item in items(chat) if item["t"] == "note"]
+        assert notes[0].startswith("This message could not be sent.") and notes[1:] == ["Claude ended by itself."]
+    with_files(run)
+
+
+def test_a_message_of_eyeballs_that_was_never_handed_over_does_not_become_the_owners():
+    async def run(chat, agent):
+        await chat.send("[eyeball] Command 1 finished.", sender="eyeball")
+        chat._end("Claude ended by itself.")
+        await settle()
+        assert agent.sent == [] and chat.state()["queue"] == []
+    with_files(run)
+
+
+def test_a_folder_that_is_not_certain_any_more_leaves_the_open_card():
+    async def run(chat, agent, chats):
+        call = await asking(agent, question(folder="/repo/sub"))
+        assert card(chat)["folder"] == "/repo/sub"
+        await agent.tell(FolderUnsure("q1"), FolderUnsure("q2"))
+        assert "folder" not in card(chat) and card(chat)["state"] == "open"
+        chat.answer("q1", ALLOW)
+        assert (await call)["answer"] == "allow"
+    with_chat(run)
 
 
 def test_where_it_is_not_known_whether_the_files_arrived_the_chat_says_so():

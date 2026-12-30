@@ -28,6 +28,7 @@ from .model import (
     Compacted,
     Ended,
     Event,
+    FolderUnsure,
     ItemEvent,
     ModeEvent,
     PieceEvent,
@@ -130,6 +131,7 @@ class Chat:
         self._reason: str | None = None
         self._viewers: set[Viewer] = set()
         self._sending: asyncio.Task | None = None
+        self._not_begun: _Message | None = None  # what `_sending` has not even started to hand over
         self._interrupting: asyncio.Task | None = None
         self._listening: asyncio.Task | None = None
         self._looking_up: asyncio.Task | None = None
@@ -364,24 +366,18 @@ class Chat:
         files = {"files": [{"name": file.name} for file in message.files]} if message.files else {}
         self._put({"id": message.id, "t": "user", "text": shown, "from": message.sender, **files})
         # In a task of its own: a browser that leaves must not cut a message in half.
+        self._not_begun = message
         self._sending = asyncio.create_task(self._hand_over(message))
 
     async def _hand_over(self, message: _Message) -> bool:
         """Whether the program has got it."""
-        arrived = False
+        arrived, self._not_begun = False, None
         try:
             await self._agent.send(for_claude(message.text, message.files, self._files_key))
             arrived = True
         except Exception as error:
             log.warning("A message did not reach the program: %s", type(error).__name__)
-            if message.files:  # by another id: it stays above too, as what was tried
-                self._waiting.insert(0, replace(message, id=_message_id()))
-            if not self._over:
-                self._turn_over()
-                self._hold_waiting()
-            if message.files or not self._over:
-                self._note("This message could not be sent." + (" It is below again, with its files." if message.files else ""))
-                self._tell_state()
+            self._not_sent(message)
         except asyncio.CancelledError:
             if message.files and self._reason:  # the program ended by itself
                 self._note("It is not known whether your last message and its files reached Claude.")
@@ -392,6 +388,18 @@ class Chat:
             self._send_next()
             self._tell_state()
         return arrived
+
+    def _not_sent(self, message: _Message) -> None:
+        """Says so. What the chat alone cannot give back is among the waiting ones again: files, and once the chat is over
+        also a text, which the session does not have. By another id, since it stays above too, as what was tried."""
+        back = message.files or self._over and message.sender == "owner"
+        if back:
+            self._waiting.insert(0, replace(message, id=_message_id()))
+        if not self._over:
+            self._turn_over()
+            self._hold_waiting()
+        self._note("This message could not be sent." + (" It is below again." if back else ""))
+        self._tell_state()
 
     def _hold_waiting(self) -> None:
         self._held = {message.id for message in self._waiting}
@@ -589,6 +597,11 @@ class Chat:
                 if event.question_id in self._open:
                     item = self._items[event.question_id]
                     self._put({**item, "question": {**item["question"], "mode_after": event.mode_after}})
+            case FolderUnsure():
+                if event.question_id in self._open:
+                    item = self._items[event.question_id]
+                    asked = {key: value for key, value in item["question"].items() if key != "folder"}
+                    self._put({**item, "question": asked})
             case Compacted():
                 self.compacted = True
                 self._note(SUMMED_UP)
@@ -643,6 +656,9 @@ class Chat:
         for task in (self._sending, self._interrupting, self._looking_up):
             if task:
                 task.cancel()
+        if self._not_begun:
+            self._not_sent(self._not_begun)
+            self._not_begun = None
         if reason:
             self._note(reason, "resume")
         self._tell_state()

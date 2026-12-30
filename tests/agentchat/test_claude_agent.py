@@ -30,7 +30,7 @@ from claude_agent_sdk.types import PermissionRuleValue
 from eyeball import chat_hook
 from eyeball.agentchat import claude
 from eyeball.agentchat.claude import MODES, ClaudeAgent, chat_env
-from eyeball.agentchat.model import Ended, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TurnEnd
+from eyeball.agentchat.model import Ended, FolderUnsure, ItemEvent, ModeEvent, PieceEvent, PlanModeEvent, SessionEvent, TurnEnd
 from eyeball.errors import EyeballError, ValidationError
 
 from .fake_sdk import NEVER, FakeClient, mode_status, result, server_info
@@ -1366,6 +1366,28 @@ def test_beside_another_command_that_may_change_it_the_folder_is_not_claimed():
         await client.before_command("c", ELSEWHERE)
         await ask("c")
     assert folders(play) == {"a": None, "b": None, "c": ELSEWHERE}
+
+
+def test_an_open_card_takes_its_folder_back_when_another_command_starts():
+    async def run():
+        client, asked, answer = FakeClient(), [], asyncio.get_running_loop().create_future()
+
+        async def owner(question):
+            asked.append(question)
+            return await answer
+        async with running(client, owner) as agent:
+            await client.before_command("a", ELSEWHERE)
+            card = asyncio.create_task(client.ask("Bash", BASH, tool_use_id="a"))
+            await asyncio.sleep(0)
+            await client.before_command("helper's", ELSEWHERE, agent_id="helper")
+            await client.before_command("b", ELSEWHERE)
+            await client.before_command("c", ELSEWHERE)
+            answer.set_result(allow())
+            await card
+            await client.before_command("d", ELSEWHERE)
+        return asked[0], [event for event in await rest(agent) if isinstance(event, FolderUnsure)]
+    question, events = asyncio.run(run())
+    assert question["folder"] == ELSEWHERE and events == [FolderUnsure(question["id"])]
 
 
 @pytest.mark.parametrize("ends", ["no", "failed", "turn"])

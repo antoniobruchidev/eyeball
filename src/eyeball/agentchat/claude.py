@@ -30,7 +30,7 @@ from claude_agent_sdk import (
 
 from ..errors import EyeballError, ValidationError
 from .claude_items import Items
-from .model import NOBODY_ANSWERED_AT_END, AgentInfo, Ended, Event, ItemEvent, ModeEvent, PlanModeEvent, TurnEnd
+from .model import NOBODY_ANSWERED_AT_END, AgentInfo, Ended, Event, FolderUnsure, ItemEvent, ModeEvent, PlanModeEvent, TurnEnd
 
 Ask = Callable[[dict], Awaitable[dict]]  # Question -> Answer
 
@@ -137,6 +137,7 @@ class ClaudeAgent:
         self._cwd = cwd
         # Where each command of Claude's own starts that has not ended yet, by the call's id. None: not certain.
         self._folders: dict[str, str | None] = {}
+        self._folder_cards: set[str] = set()  # ids of the open questions that name one
         self._items = Items()
         self._events: asyncio.Queue[Event] = asyncio.Queue()
         self._reader: asyncio.Task | None = None
@@ -549,10 +550,12 @@ class ClaudeAgent:
         }
         if folder := self._other_folder(tool, context.tool_use_id):
             question["folder"] = folder
+            self._folder_cards.add(id)
         try:
             answer = await self._ask(question)
         finally:
             self._open_plans.discard(id)
+            self._folder_cards.discard(id)
         match kind, answer["answer"]:
             case _, "deny":
                 return PermissionResultDeny(message=(answer.get("reason") or "").strip() or _NO)
@@ -584,6 +587,9 @@ class ClaudeAgent:
         if self._folders:  # one of them may still change it for another
             certain = False
             self._folders = dict.fromkeys(self._folders)
+            for id in self._folder_cards:
+                self._events.put_nowait(FolderUnsure(id))
+            self._folder_cards.clear()
         self._folders[tool_use_id] = folder if certain else None
         return {}
 

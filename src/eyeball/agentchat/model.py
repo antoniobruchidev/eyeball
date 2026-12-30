@@ -80,12 +80,18 @@ class PlanModeEvent:
 
 
 @dataclass
+class FolderUnsure:
+    """The command of that open question may run in another folder than the question says."""
+    question_id: str
+
+
+@dataclass
 class Ended:
     reason: str | None  # None: closed on purpose
 
 
 Event = (ItemEvent | PieceEvent | TaskEvent | SessionEvent | Compacted | TurnStart | TurnEnd | ModeEvent
-         | PlanModeEvent | Ended)
+         | PlanModeEvent | FolderUnsure | Ended)
 
 
 @dataclass
