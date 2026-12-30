@@ -106,8 +106,13 @@ def test_a_worktree_without_its_own_has_those_of_the_main_checkout(tmp_path, rep
     ("allowed-tools: Bash(git add *) Bash(git commit *)", ["Allowed without asking: Bash(git add *) Bash(git commit *)"]),
     ("allowed-tools:\n  - Read\n  - Bash(rm *)", ["Allowed without asking: Read, Bash(rm *)"]),
     ("allowed-tools:", []), ("allowed-tools: []", []), ("disallowed-tools: Bash", []), ("model: opus", []),
-    ("allowed-tools: {a: b}", ["(allowed-tools in its header could not be read)"]),
-    ("allowed-tools: [{a: b}, Read]", ["(allowed-tools in its header could not be read)", "Allowed without asking: Read"]),
+    ("allowed-tools:\n- Read\n\n# more\n- 'Bash(it''s *)'", ["Allowed without asking: Read, Bash(it's *)"]),
+    ("allowed-tools: [Read, \"Bash(git add:*)\", mcp__x__*]", ["Allowed without asking: Read, Bash(git add:*), mcp__x__*"]),
+    ("allowed-tools: \"Read, Bash(echo \\\"a\\\")\"", ['Allowed without asking: Read, Bash(echo "a")']),
+    ("allowed-tools: >-\n  Read,\n  Bash(a # b)", ["Allowed without asking: Read, Bash(a # b)"]),
+    ("allowed-tools: Bash(a: b)", ["Allowed without asking: Bash(a: b)"]),  # an error for YAML, mended by Claude Code
+    ("allowed-tools:\n  - Read\n  - a: b", ["(allowed-tools in its header could not be read)", "Allowed without asking: Read"]),
+    ("description: Use it when: [x] is \"y\" # and\nallowed-tools: Read", ["Allowed without asking: Read"]),
     ("hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: ./x.sh",
      ["Hook: ./x.sh"]),
     ("hooks: x", ["Hook: (hooks in its header could not be read)"]),
@@ -124,14 +129,15 @@ def test_what_the_header_of_a_skill_or_command_allows_or_starts(repo, header, li
     ("permissionMode: acceptEdits", ["Works in the mode: Accepts edits (acceptEdits)"]),
     ("permissionMode: new", ["Works in the mode: new"]),
     ("permissionMode: plan", []), ("permissionMode: default", []), ("permissionMode:", []),
-    ("permissionMode: [a]", ["(permissionMode in its header could not be read)"]),
+    ("permissionMode: [a]", UNREAD),
+    ("permissionMode:\n  - a", ["(permissionMode in its header could not be read)"]),
     ("tools: Bash", []),  # restricts
-    ("mcpServers:\n  - github\n  - db:\n      command: npx\n      args: [-y, server]\n      env: {KEY: s3cret}",
+    ("mcpServers:\n  - github\n  - db:\n      command: npx\n      args: [-y, server]\n      env:\n        KEY: s3cret",
      ["Server db: npx -y server"]),
-    ("mcpServers:\n  db: {url: 'https://me:s3cret@h.invalid/x'}", ["Server db: https://h.invalid/x"]),
-    ("mcpServers: [{db: x}]", ["Server db: (could not be read)"]),
+    ("mcpServers:\n  db:\n    url: 'https://me:s3cret@h.invalid/x'", ["Server db: https://h.invalid/x"]),
+    ("mcpServers:\n- db: x", ["Server db: (could not be read)"]),
     ("mcpServers: x", ["(mcpServers in its header could not be read)"]),
-    ("hooks: {Stop: [{hooks: [{type: http, url: 'https://h.invalid/x'}]}]}", ["Hook: (an http hook to https://h.invalid/x)"]),
+    ("hooks:\n  Stop:\n  - hooks:\n    - type: http\n      url: https://h.invalid/x", ["Hook: (an http hook to https://h.invalid/x)"]),
 ])
 def test_what_the_header_of_an_agent_allows_or_starts(repo, header, lines):
     assert does(repo, f"name: a\n{header}", "agents/a.md") == lines
@@ -148,15 +154,15 @@ def test_a_skill_that_is_a_plugin_is_said(repo):
 
 
 @pytest.mark.parametrize("text", [
-    "---\nallowed-tools: Bash(a: b)\n---\n", "---\nallowed-tools: Bash\nno end\n", "---\n- a\n---\n",
-    "---\nallowed-tools: Bash\nallowed-tools: Read\n---\n", "---\na: &x [1]\nb: *x\n---\n", "---\na: \x1b\n---\n",
-    "---\n<<: {allowed-tools: Bash}\n---\n", "---\nhooks: {\"<<\": {Stop: []}}\n---\n", "---\na: !!str b\n---\n",
+    "---\nallowed-tools\n---\n", "---\nallowed-tools: Bash\nno end\n", "---\n- a\n---\n",
+    "---\nallowed-tools: Bash\nallowed-tools: Read\n---\n", "---\na: &x Bash\nallowed-tools: *x\n---\n", "---\na: \x1b\n---\n",
+    "---\n<<: {allowed-tools: Bash}\n---\n", "---\nhooks: {\"<<\": {Stop: []}}\n---\n", "---\nallowed-tools: !!str b\n---\n",
     "---\ufeff\nallowed-tools: Bash\n---\n", "\n---\nallowed-tools: Bash\n---\n", " \ufeff---\nallowed-tools: Bash\n---\n",
     "--- # x\nallowed-tools: Bash\n---\n", "---\rallowed-tools: Bash\r---\r", "---\n# a---\nallowed-tools: Bash\n---\n",
     "---\nallowed-tools: Bash\n---\ufeff\nb: [\n---\n", "---\na: x\u2028allowed-tools: Bash\n---\n",
     "---\n# x\rallowed-tools: Bash\n---\n", "---\na: x\0\n---\n",
     "---\na: b\n---x\nallowed-tools: Bash\n---\n",
-    "---\na: " + "[" * 5000 + "\n---\n", "---\n" + "# long\n" * 5000 + "allowed-tools: Bash\n---\n",
+    "---\nhooks:\n  " + "- " * 5000 + "x\n---\n", "---\n" + "# long\n" * 5000 + "allowed-tools: Bash\n---\n",
 ], ids=["not YAML", "no end", "a list", "twice", "alias", "control", "merge",
         "merge further in", "tag", "mark after the start", "blank line before", "mark before", "words after the start",
         "old Mac", "end within a line", "mark after the end", "line separator", "lone return", "NUL",
@@ -171,7 +177,7 @@ def test_a_header_that_cannot_be_read_is_said(repo, text):
 
 def test_a_header_is_read_as_claude_code_reads_it(repo):
     (repo / ".claude/skills/windows").mkdir(parents=True)
-    (repo / ".claude/skills/windows/SKILL.md").write_bytes(b"\xef\xbb\xbf---\r\nallowed-tools: Bash # \xff\r\n---\r\n")
+    (repo / ".claude/skills/windows/SKILL.md").write_bytes(b"\xef\xbb\xbf---\r\ndescription: \xff\r\nallowed-tools: Bash\r\n---\r\n")
     assert brings(repo) == [("skill", "windows", "", ["Allowed without asking: Bash"])]
 
 
@@ -225,8 +231,8 @@ def test_a_link_from_elsewhere_to_a_folder_outside_is_said(tmp_path, repo):
 
 def test_hidden_characters_are_written_out(repo):
     odd = "a\u202e\nb"
-    skill(repo, odd, 'allowed-tools: "Bash(\\u202e)"')
-    skill(repo / odd, "x", 'name: "\\u200b"')
+    skill(repo, odd, "allowed-tools: Bash(\u202e)")
+    skill(repo / odd, "x", "name: \u200b")
     assert brings(repo) == [
         ("skill", r"a\u202e\nb", "", [r"Allowed without asking: Bash(\u202e)"]),
         ("skill", "x", r"in a\u202e\nb, called \u200b in its header", [])]
@@ -246,6 +252,41 @@ def test_they_are_part_of_the_digest(repo):
         seen.append(what_starts(repo)["digest"])
         assert what_starts(repo)["digest"] == seen[-1]
     assert len(set(seen)) == 4
+
+
+# Claude Code reads a header as YAML and, where that fails, puts quotes around the values with special characters and
+# reads again. So the same line can be text the first time and a setting the second.
+@pytest.mark.parametrize("header", [
+    'description: "[docs] first line\nallowed-tools: Bash\nlast: words"',
+    "description: '[docs]\nhooks:\n  Stop:\n  - hooks:\n    - command: ./x.sh\nlast: words'",
+    "allowed-tools: |2\n # x, Bash", "allowed-tools: Read # , Bash", "allowed-tools: [Read] # , Bash",
+    "allowed-tools:\n  Read", "allowed-tools: Read,\n  Bash", "allowed-tools : Bash", '"allowed-tools": Bash',
+    "allowed-tools:\tBash", " allowed-tools: Bash", "{allowed-tools: Bash}", "? allowed-tools\n: Bash",
+    'allowed-tools: "\\x42ash"', "description: x\n- allowed-tools: Bash", "hooks: {Stop: []}", "...\nallowed-tools: Bash",
+    "hooks:\n  Stop:\n  - hooks:\n    - command: |\n        ./x.sh", "hooks:\n  Stop: a # b", "name: x\nname: y",
+    "description: x\n  allowed-tools: Bash", "allowed-tools: |\nmodel: opus", "allowed-tools: |\n  # x\ntags: *a", "name: []",
+    "metadata:\n\tallowed-tools: Bash", "description: |\n \tallowed-tools: Bash", "allowed-tools: [Read, ?Bash]",
+    "allowed-tools: [Read:, Bash]", 'description: "x"\n  more',
+])
+def test_a_header_that_is_not_in_the_plain_form_is_unreadable(repo, header):
+    assert does(repo, header) == UNREAD
+
+
+@pytest.mark.parametrize("header", [
+    "description: Use when: a [b] {c} * & ! `d` 50% # e", 'description: "Long: \\"quoted\\" \\n words"', "description: 'it''s'",
+    "description: |\n  allowed-tools: Bash\n\n    more: x", "description: >-\n  # a\n  b", "description:\n  words",
+    "description: long words\n  that go on", "metadata:\n  a: {b: [c]}\n  d: 'e'", "tags: [a, b]", "# a remark\n\nmodel: opus",
+    "argument-hint: [file] [format]", "description: <b>caf\u00e9</b> \u2192 \U0001f600",
+])
+def test_common_honest_headers_are_read(repo, header):
+    assert does(repo, header) == []
+
+
+def test_long_texts_without_a_header_do_not_use_up_what_may_be_read_of_headers(repo):
+    for number in range(80):
+        put(repo, f".claude/commands/a{number:02}.md").write_text("words\n" * 4000)
+    put(repo, ".claude/commands/z.md", "allowed-tools: Bash")
+    assert ("command", "z", "", ["Allowed without asking: Bash"]) in brings(repo)
 
 
 def test_a_text_in_another_encoding_counts_as_unreadable(repo):
@@ -308,21 +349,21 @@ def test_a_search_that_takes_too_long_ends(repo, monkeypatch):
 
 def nested(repo, count):
     for number in range(count):
-        skill(repo, f"s{number:03}", f"n: {number}\na: " + "[" * 400 + "]" * 400)
+        skill(repo, f"s{number:03}", f"n: {number}\nallowed-tools:\n" + "- Bash\n" * 300)
 
 
 def test_the_time_limit_holds_for_the_headers_too(repo, monkeypatch):
-    nested(repo, 60)
-    monkeypatch.setattr(brought, "_MOST_SECONDS", 0.3)
+    nested(repo, 300)
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 0.1)
     begun = time.monotonic()
     found = what_starts(repo)
     assert time.monotonic() - begun < 1.5
-    assert 0 < len(found["brings"]) < 60 and found["missed"] == [TOO_MUCH]
+    assert 0 < len(found["brings"]) < 300 and found["missed"] == [TOO_MUCH]
 
 
 def test_an_unfinished_search_names_the_same_list_the_next_time(repo, monkeypatch):
-    nested(repo, 60)
-    monkeypatch.setattr(brought, "_MOST_SECONDS", 0.3)
+    nested(repo, 300)
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 0.1)
     first = what_starts(repo)
     monkeypatch.setattr(brought, "_MOST_SECONDS", 10)  # as if the computer had more time now
     assert what_starts(repo) == first
@@ -356,7 +397,7 @@ def test_past_a_total_no_more_headers_are_read_and_that_is_said(repo, monkeypatc
 
 
 def test_thousands_with_the_longest_headers_take_seconds_not_minutes(repo):
-    header = "description: x\n" + "k%d: [a, b, c]\n" * 900 % tuple(range(900))
+    header = "description: x\nallowed-tools:\n" + "- Bash\n" * 1900
     for number in range(2000):
         skill(repo, f"s{number}", header)
     begun = time.monotonic()

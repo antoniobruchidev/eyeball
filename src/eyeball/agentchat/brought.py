@@ -7,7 +7,6 @@ worktree without one of the first three has that of the main checkout. What a he
 """
 
 import os
-import re
 import stat
 import time
 from collections import deque
@@ -15,9 +14,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
-
 from .. import files
+from .header import NO_HEADER, read_header
 
 # The repo may be made to keep the server busy. What is left out because of these is said.
 _MOST_LOOKED_AT = 1_000_000  # files and folders
@@ -26,13 +24,6 @@ _KEPT_SECONDS = 3600
 _MOST_LISTED = 10_000
 _MOST_HEADER = 16 << 10  # bytes of one header
 _MOST_HEADERS = 1 << 20  # and of all
-
-# Claude Code takes for the header what is between a first line --- and the next ---, wherever that stands, and passes over
-# more kinds of white space than Python. Where its reading could differ from the one here, the header counts as unreadable.
-_HEADER = re.compile(r"---[ \t]*\n(.*?)---[ \t]*(?:\n|\Z)", re.DOTALL)
-_LIKE_A_HEADER = re.compile(r"[\s\ufeff]*---")
-_OTHER_LINE_ENDS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
-_NO_HEADER: dict = {}
 
 _KINDS = {"skill": "skills", "command": "commands", "agent": "agents", "workflow": "workflows"}
 
@@ -191,7 +182,7 @@ class _Search:
         header = self._header(file)
         if kind == "command":
             name = os.path.splitext(name)[0].replace(os.sep, ":")
-        elif header is _NO_HEADER:  # a text beside the agents, for Claude Code too
+        elif header is NO_HEADER:  # a text beside the agents, for Claude Code too
             return
         elif header and isinstance(header.get("name"), str) and header["name"]:
             name = header["name"]
@@ -220,32 +211,12 @@ class _Search:
         self._step()
         try:
             text = _start(path)
-            if not _LIKE_A_HEADER.match(text):  # then Claude Code takes all of it for text
-                return _NO_HEADER
-            parts = _HEADER.match(text)
-            header = parts[1] if parts else ""
-            if not parts or "---" in header or header and not header.endswith("\n") or _OTHER_LINE_ENDS.search(header):
-                return None
-            self._header_bytes += len(header)
-            found = yaml.load(header, _Loader)  # noqa: S506 - a BaseLoader makes only text, lists and dicts
-        except (OSError, ValueError, RecursionError, yaml.YAMLError):
+        except (OSError, ValueError):
             return None
-        return {} if found is None else found if isinstance(found, dict) else None
-
-
-class _Loader(yaml.BaseLoader):
-    """All values as text. What readers of YAML differ in, or what could grow without end, is an error."""
-
-    def compose_node(self, parent, index):
-        if self.check_event(yaml.AliasEvent) or getattr(self.peek_event(), "tag", None):
-            raise yaml.YAMLError("an alias or a tag")
-        return super().compose_node(parent, index)
-
-    def construct_mapping(self, node, deep=False):
-        found = super().construct_mapping(node, deep=deep)
-        if len(found) != len(node.value) or "<<" in found:  # the second brings in keys, for some readers
-            raise yaml.YAMLError("a key that is there twice, or a merge")
-        return found
+        header = read_header(text)
+        if header is not NO_HEADER:
+            self._header_bytes += len(text.partition("\n---")[0])
+        return header
 
 
 def _start(path: str) -> str:
