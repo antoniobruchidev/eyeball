@@ -82,7 +82,7 @@ _LARGEST_MESSAGE = 64 * 1024 * 1024
 # child, with its id, its inbox and the key to that. By name, and not all that begins with CLAUDE: an owner sets others on
 # purpose, such as CLAUDE_CONFIG_DIR, CLAUDE_CODE_TMPDIR, CLAUDE_ENV_FILE, CLAUDE_CODE_USE_BEDROCK or a sign-in token.
 # From code.claude.com/docs/en/env-vars and hooks, and from what 2.1.358 was seen to set.
-_OF_ANOTHER_SESSION = (
+OF_ANOTHER_SESSION = (
     "CLAUDECODE", "AI_AGENT", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_PID", "CLAUDE_EFFORT",
     "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
@@ -112,7 +112,7 @@ def chat_env(chat_id: str, token: str, url: str) -> dict[str, str]:
 def leave_outer_session() -> None:
     """Drops what this process inherited of another Claude's session. From the process itself, since the SDK hands its
     whole environment on, and can add to it or empty a variable but not leave one out."""
-    for name in _OF_ANOTHER_SESSION:
+    for name in OF_ANOTHER_SESSION:
         os.environ.pop(name, None)
 
 
