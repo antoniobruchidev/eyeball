@@ -53,9 +53,9 @@ class CodexServer:
 
     `on_note` gets what Codex tells, `on_request` what it asks. Both are called in the order of the lines, but a request
     may take its time: the lines after it are read meanwhile. If its answer is None or it raises, Codex gets an error. It
-    is cancelled when Codex ends. `call` returns only after the lines that came together with its answer were handed
-    over, so a note may be there before the caller knows the answer. `on_gone` is called once, after everything else,
-    whoever ended the program; not if it never ran.
+    is cancelled when Codex ends, or says that the request is resolved; then no answer is sent. `call` returns only after
+    the lines that came together with its answer were handed over, so a note may be there before the caller knows the
+    answer. `on_gone` is called once, after everything else, whoever ended the program; not if it never ran.
     """
 
     def __init__(self, cli: str, cwd: Path, env: dict[str, str], on_note: Callable[[str, dict], None],
@@ -77,7 +77,8 @@ class CodexServer:
         self._line: list[bytes] = []  # the parts so far of one that has not ended
         self._last_id = 0
         self._calls: dict[int, asyncio.Future[dict | None]] = {}  # the line with the answer; None: there will be none
-        self._answering: set[asyncio.Task] = set()
+        self._answering: dict[asyncio.Task, str] = {}  # with the request's id, as `_key` has it
+        self._taken_back: set[asyncio.Task] = set()  # those of them whose answer nobody waits for any more
 
     async def start(self) -> None:
         """Raises if it cannot be started, is too old, or is closed meanwhile. Then nothing of it is left."""
@@ -211,9 +212,11 @@ class CodexServer:
                 # Begun at once, so that no later line overtakes it.
                 task = asyncio.Task(self._answer(id, method, _params(message)), loop=asyncio.get_running_loop(),
                                     eager_start=True)
-                self._answering.add(task)
-                task.add_done_callback(self._answering.discard)
+                self._answering[task] = _key(id)
+                task.add_done_callback(self._forget)
             case {"method": str(method)}:
+                if method == "serverRequest/resolved":
+                    self._take_back(_params(message).get("requestId"))
                 self._tell(self._on_note, method, _params(message))
             case {"id": int(id)} if "method" not in message:
                 answer = self._calls.get(id)
@@ -222,6 +225,17 @@ class CodexServer:
             case _:
                 log.warning("A line from Codex could not be read")
 
+    def _take_back(self, id) -> None:
+        """Codex does not wait for the answer to this request any more."""
+        for task, key in self._answering.items():
+            if key == _key(id):
+                self._taken_back.add(task)
+                task.cancel()
+
+    def _forget(self, task: asyncio.Task) -> None:
+        del self._answering[task]
+        self._taken_back.discard(task)
+
     async def _answer(self, id, method: str, params: dict) -> None:
         if self._over:
             return
@@ -229,11 +243,12 @@ class CodexServer:
             result = await self._on_request(method, params)
             line = json.dumps({"id": id, "error": _UNKNOWN} if result is None else {"id": id, "result": result})
         except (Exception, asyncio.CancelledError) as error:
-            if self._over:
+            if self._over or asyncio.current_task() in self._taken_back:
                 return
             log.warning("A request from Codex could not be answered: %s", type(error).__name__)
             line = json.dumps({"id": id, "error": _WENT_WRONG})
-        self._write(line)
+        if asyncio.current_task() not in self._taken_back:  # its handler may have answered all the same
+            self._write(line)
 
     def _tell(self, callback: Callable, *args) -> None:
         try:
@@ -275,6 +290,11 @@ async def _within(seconds: float, event: asyncio.Event) -> None:
     with contextlib.suppress(TimeoutError):
         async with asyncio.timeout(seconds):
             await event.wait()
+
+
+def _key(id) -> str:
+    """1 and "1" are two ids."""
+    return json.dumps(id)
 
 
 def _params(message: dict) -> dict:

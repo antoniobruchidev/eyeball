@@ -354,6 +354,89 @@ def test_a_handler_that_raises_is_an_error_for_codex(codex, caplog, answer):
     assert SECRET not in caplog.text
 
 
+def resolved(id):
+    return {"send": note("serverRequest/resolved", threadId="t1", requestId=id)}
+
+
+@pytest.mark.parametrize("id", [0, "r1"])
+def test_a_request_resolved_elsewhere_is_taken_back(codex, caplog, id):
+    async def test():
+        taken_back = asyncio.Event()
+
+        async def answer(params):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                taken_back.set()
+        heard = Heard(answer)
+        async with running(codex, heard) as server:
+            codex.play({"send": request(id, "approve")}, {"send": note("before")}, resolved(id), {"send": note("after")})
+            await asyncio.wait_for(taken_back.wait(), 2)
+            await heard.until(lambda heard: len(heard.all) == 4)
+            with pytest.raises(CodexError):
+                await server.call("no rule", {})  # an answer would have come before this
+            assert not [line for line in codex.received if line.get("id") == id and "method" not in line]
+        return heard.all
+    assert run(test()) == [("approve", {}), ("before", {}),
+                           ("serverRequest/resolved", {"threadId": "t1", "requestId": id}), ("after", {})]
+    assert "could not be answered" not in caplog.text
+
+
+def test_a_yes_after_it_was_resolved_is_not_sent(codex):
+    async def test():
+        async def answer(params):
+            try:
+                await asyncio.wait_for(asyncio.Event().wait(), 0.3)
+            except (asyncio.CancelledError, TimeoutError):
+                return {"decision": "accept"}
+        heard = Heard(answer)
+        async with running(codex, heard) as server:
+            codex.play({"send": request(5, "approve")}, resolved(5))
+            await heard.until(lambda heard: len(heard.all) == 2)
+            await asyncio.sleep(0.4)
+            with pytest.raises(CodexError):
+                await server.call("no rule", {})
+        assert not [line for line in codex.received if "result" in line]
+    run(test())
+
+
+@pytest.mark.parametrize("id, other", [(1, "1"), ("1", 1), (1, 2), (1, None), (1, [1])])
+def test_only_the_very_request_is_taken_back(codex, id, other):
+    async def test():
+        said = asyncio.Event()
+
+        async def answer(params):
+            await said.wait()
+            return {"decision": "accept"}
+        heard = Heard(answer)
+        async with running(codex, heard):
+            codex.play({"send": request(id, "approve")}, resolved(other))
+            await heard.until(lambda heard: len(heard.all) == 2)
+            await asyncio.sleep(0.02)
+            said.set()
+            async with asyncio.timeout(2):
+                while not [line for line in codex.received if "result" in line]:
+                    await asyncio.sleep(0.01)
+        return [line for line in codex.received if "result" in line]
+    assert run(test()) == [{"id": id, "result": {"decision": "accept"}}]
+
+
+def test_one_that_is_answered_already_stays_answered(codex):
+    heard = Heard(answer={"decision": "accept"})
+
+    async def test():
+        async with running(codex, heard):
+            codex.play({"send": request(3, "approve")})
+            await codex.gets(id=3)
+            codex.play(resolved(3), {"send": request(3, "approve")})  # its number may come again
+            async with asyncio.timeout(2):
+                while len(answers := [line for line in codex.received if "result" in line]) < 2:
+                    await asyncio.sleep(0.01)
+        return answers
+    assert run(test()) == [{"id": 3, "result": {"decision": "accept"}}] * 2
+    assert [method for method, _ in heard.all] == ["approve", "serverRequest/resolved", "approve"]
+
+
 def test_a_note_that_cannot_be_taken_does_not_stop_the_reading(codex, caplog):
     codex.on("go", {"send": note("one")}, {"send": note("two")}, {"result": {}})
     seen = []
