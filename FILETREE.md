@@ -21,7 +21,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## docs/
 
-- `chat.md` — Guide to the chat with Claude in the dashboard: starting and trust, writing, giving files, copying, modes, questions, sessions and terminals, privacy, and what is not there yet. <!--hash:76baad5d-->
+- `chat.md` — Guide to the chat with Claude in the dashboard: starting and trust, writing, giving files, copying, modes, questions, sessions and terminals, privacy, and what is not there yet. <!--hash:6a6d37ae-->
 - `development.md` — Guide to working on eyeball itself: dev environment setup, running the working tree, tests and builds, and making a release. <!--hash:f9bb9023-->
 - `docs-strip.md` — Explains the docs strip above the queue, which lists the CLAUDE.md and project memory files a coding agent reads, and how to open them. <!--hash:505503e2-->
 - `files.md` — Owner-only guide to the dashboard Files window for browsing the repo, the file viewer, and files Claude sends for review, also on the phone. <!--hash:9bdec1f8-->
@@ -436,14 +436,14 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## src/eyeball/agentchat/
 
 - `__init__.py` — Empty package marker for the chats with an agent. <!--hash:e69de29b-->
-- `attachments.py` — Keeps the files the owner gives to a chat, with safe names, limits and tidying, and writes the sealed block that tells Claude where they are. <!--hash:2b25a9f4-->
+- `attachments.py` — Keeps the files the owner gives to a chat, with safe names, limits and tidying, and writes the sealed block that tells Claude where they are. <!--hash:da764d7e-->
 - `brought.py` — Finds the skills, commands, agents and workflows a repo brings, for the trust question. <!--hash:a7032372-->
-- `chats.py` — The running chats: waiting messages, open questions, viewers and their frames, limits, and when a chat ends. <!--hash:a9979b59-->
-- `claude.py` — The only place that starts claude for a chat, through the Agent SDK: questions, modes, plans, Stop and ending; whatever is unclear is a no. <!--hash:754af841-->
+- `chats.py` — The running chats: waiting messages, open questions, viewers and their frames, limits, and when a chat ends. <!--hash:848ebbbf-->
+- `claude.py` — The only place that starts claude for a chat, through the Agent SDK: questions, modes, plans, Stop and ending; whatever is unclear is a no. <!--hash:6429b98f-->
 - `claude_items.py` — Turns Claude's messages, live or from a session's file, into chat items and events with the same ids. <!--hash:d26ed6aa-->
 - `grants.py` — Names what a repo's settings let Claude do without asking, or change for it, for the trust question. <!--hash:1a608af9-->
 - `header.py` — Reads the header of a skill, command or agent if it keeps to a small plain form that all YAML readers read alike. <!--hash:7da4a6a2-->
-- `model.py` — What a chat window knows of any agent: the events, the items' shapes and the interface an agent's adapter has. <!--hash:58cbfe0d-->
+- `model.py` — What a chat window knows of any agent: the events, the items' shapes and the interface an agent's adapter has. <!--hash:79c771c1-->
 - `reading.py` — Reads what was said in a session in a short-lived program of its own, one at a time, with a time limit. <!--hash:a93945b4-->
 - `routes.py` — The chats' routes and websocket for the owner's browser, with the terminal's guards, and the routes by which a chat's Claude hands over commands. <!--hash:7dcff1b4-->
 - `sessions.py` — Lists a repo's Claude sessions, reads their history, and finds where one is open already. <!--hash:4cedf634-->
@@ -475,7 +475,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 
 ## tests/
 
-- `conftest.py` — Shared pytest fixtures providing a fresh eyeball database path and connection for tests. <!--hash:dbcd8ef9-->
+- `conftest.py` — Shared pytest fixtures providing a fresh eyeball database path and connection for tests. <!--hash:c9ce2f33-->
 - `fake_claude.py` — A claude -p stand-in for screener runner tests that emits stream-json and optionally reports screenings. <!--hash:dc1a7094-->
 - `manager_fakes.py` — Stand-ins shared by the repo manager's tests. <!--hash:0c7abe5a-->
 - `test_access_lock.py` — Tests the terminal lock on access routes of a remote server without a terminal, and machine-wide. <!--hash:b3d8da81-->
@@ -546,6 +546,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_room.py` — Tests the room feature: text limits, voice message storage and sender permissions at the data layer. <!--hash:5dace3c1-->
 - `test_room_api.py` — Tests room routes: who may post, what push messages may contain, and how room audio is served. <!--hash:a28dafc2-->
 - `test_runner.py` — Tests the systemd and detached runners that start and stop repos and the manager. <!--hash:6f34e1a6-->
+- `test_sandbox.py` — Tests that a test stays away from the real home, chat and screen, also after it has undone its own patches. <!--hash:d5170518-->
 - `test_screener.py` — Tests the screener runner: task batches, async execution, subprocess handling and resource cleanup. <!--hash:ca241366-->
 - `test_screener_mcp.py` — Tests the screener MCP tools: reporting results records and applies them, and the verdict path is never exposed. <!--hash:7ceb2feb-->
 - `test_sequence.py` — Tests sequential command execution: step exit status reporting, logging, tail output and process liveness checks. <!--hash:4c15594d-->
@@ -587,10 +588,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Package marker for the chats' tests. <!--hash:e69de29b-->
 - `fake_agent.py` — A stand-in for an agent that the tests of the chats direct. <!--hash:88d5833f-->
 - `fake_sdk.py` — A stand-in for the Agent SDK's client that plays back what the real Claude Code was seen to send. <!--hash:b01e864c-->
-- `test_attachments.py` — Tests attached files: names, safe keeping, limits, tidying, and that no text or name can forge the block for Claude. <!--hash:71c69d02-->
+- `test_attachments.py` — Tests attached files: names, safe keeping, limits, tidying, and that no text or name can forge the block for Claude. <!--hash:a2b415b5-->
 - `test_brought.py` — The skills, commands, agents and workflows a repo brings: where they are found, what their headers do, and hostile files. <!--hash:e84e7c5a-->
-- `test_chats.py` — Tests the running chats: the queue, Stop, questions, viewers, limits and endings. <!--hash:85397733-->
-- `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:0b80fb92-->
+- `test_chats.py` — Tests the running chats: the queue, Stop, questions, viewers, limits and endings. <!--hash:d8f9f70a-->
+- `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:33fe9cf1-->
 - `test_claude_items.py` — Tests the chat items made from live messages and from stored sessions. <!--hash:2390b8aa-->
 - `test_reading.py` — Tests that a session is read in a program of its own, which ends with the request, the server or the time limit. <!--hash:7e348fa9-->
 - `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:26ce5a3c-->
