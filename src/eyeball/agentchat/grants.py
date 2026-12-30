@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from .claude import MODES
 
 _ABSENT = object()
+_ASKING = ("default", "manual", "plan")  # these modes ask before every change
 
 
 class _Odd(Exception):
@@ -57,8 +58,19 @@ def _shown(kind: type, words: str, passed_over: tuple = ()) -> Callable:
 def _mode(path: str, value: object) -> Iterator[str]:
     if not isinstance(value, str):
         raise _Odd(path)
-    if value not in ("default", "manual", "plan"):  # these ask before every change
-        yield f"Mode at the start: {MODES[value]} ({value})" if value in MODES else f"Mode at the start: {value}"
+    if value not in _ASKING:
+        yield f"Mode at the start: {_mode_name(value)}"
+
+
+def agent_mode(mode: str) -> list[str]:
+    """The same for the mode that an agent's own header sets."""
+    return [] if mode in _ASKING else [f"Works in the mode: {_mode_name(mode)}"]
+
+
+def _mode_name(mode: str) -> str:
+    if mode == "bypassPermissions":
+        return f"{mode} (asks nothing)"
+    return f"{MODES[mode]} ({mode})" if mode in MODES else mode
 
 
 _SETTINGS = {

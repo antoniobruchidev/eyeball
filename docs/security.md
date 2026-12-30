@@ -168,8 +168,9 @@ type into a terminal of the dashboard.
   switches to one by itself, Eyeball switches it back, or ends the chat.
 - A repo's own hooks and servers start only after you said that you
   [trust it](chat.md#do-you-trust-this-repo). One yes counts for the repo and all
-  its worktrees, and the question shows what starts and what is allowed by the settings of the folder this dashboard
-  belongs to, not those of each worktree.
+  its worktrees. The question shows what starts, what the settings allow, and the
+  skills and agents of the folder this dashboard belongs to, not those of each
+  worktree.
 - Your messages, Claude's replies, session titles and account data are not
   written to any log of Eyeball.
 - Pictures and links in a reply load nothing by themselves, since that could send

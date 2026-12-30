@@ -86,19 +86,28 @@ nothing starts before your yes. The question lists:
   set, MCP servers that are approved beforehand, and what loosens Claude Code's
   sandbox or switches off your hooks. A variable's value is not shown, since it may
   be a secret.
+- **The skills and agents it brings**, also older command files, each by name. Beside
+  a name stands what its own header allows or starts once it is used: tools that are
+  allowed without asking, hooks, an agent's own servers, or a mode that asks less. Those
+  come first. What a skill says about itself is not shown.
+
+Skills and agents are looked for in the repo's `.claude` folder, in those of the
+folders inside it and, in a worktree that has none of its own, in the main checkout.
+Links out of the repo are named. The words of a skill are not checked: they tell Claude
+what to do, and can hold commands that run when it is used, if they are allowed by then.
+If a repo is too large to look through, or something can't be read, the question says so.
 
 Claude Code may leave out some of what is listed, depending on its version and on
 whether you have trusted the repo in a terminal. A setting that Eyeball can't read is
-named as such. Skills and agents that the repo brings are not listed: they can allow
-or run things too, once they are used.
+named as such.
 
 - Say yes only if you know where the repo comes from.
 - If the list changes between the question and your yes, Eyeball asks again with the
   new one.
 - One yes counts for the repo and all its worktrees, also for ones you add later.
-  The list shows the settings of the folder this dashboard belongs to. A worktree
-  on another branch can have other ones, and those are not shown.
-- Eyeball doesn't ask again when the settings change later.
+  The list shows the settings, skills and agents of the folder this dashboard belongs
+  to. A worktree on another branch can have other ones, and those are not shown.
+- Eyeball doesn't ask again when the settings, skills or agents change later.
 - To take it back, remove the repo's folder from `trusted_repos.json` in
   `~/.config/eyeball`.
 

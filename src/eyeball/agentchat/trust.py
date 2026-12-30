@@ -19,7 +19,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .. import atomic, files
 from ..errors import EyeballError
-from .grants import grants, marketplaces
+from .brought import Brought, brought
+from .grants import agent_mode, grants, marketplaces
 
 _SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 _SERVERS = ".mcp.json"
@@ -92,7 +93,9 @@ def what_starts(repo_root: Path) -> dict:
     """What the repo's own files would have run or allowed. A file that cannot be read is named instead.
 
     "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
-    "allows": what its settings let Claude do without asking. "digest": names this list, for a yes to it.
+    "allows": what its settings let Claude do without asking. "brings": its skills, commands and agents, first those whose
+    header allows or starts something, which "does" says. "missed": what was not looked at for them. "digest": names this
+    list, for a yes to it.
     """
     hooks, allows = [], []
     for name in _SETTINGS:
@@ -100,10 +103,14 @@ def what_starts(repo_root: Path) -> dict:
         hooks += started
         allows += allowed
     servers = _from(repo_root, _SERVERS, _servers, [{"name": f"({_SERVERS} could not be read)", "command": ""}])
+    brings, missed = _brings(repo_root)
     # All that goes to the owner passes here: the text is the repo's and must not pass itself off as something else.
     shown = {"hooks": list(dict.fromkeys(map(_visible, hooks))),
              "servers": [{key: _visible(value) for key, value in server.items()} for server in servers],
-             "allows": list(dict.fromkeys(map(_visible, allows)))}
+             "allows": list(dict.fromkeys(map(_visible, allows))),
+             "brings": [{key: _visible(value) if isinstance(value, str) else [*map(_visible, value)]
+                         for key, value in each.items()} for each in brings],
+             "missed": missed}
     return {**shown, "digest": hashlib.sha256(json.dumps(shown).encode()).hexdigest()}
 
 
@@ -153,6 +160,45 @@ def _settings(name: str, settings: dict) -> tuple[list[str], list[str]]:
         return f"({name}: {what} could not be read)"
 
     return _started(settings, unread), grants(settings, unread)
+
+
+def _brings(repo_root: Path) -> tuple[list[dict], list[str]]:
+    found, missed = brought(repo_root)
+    entries = [{"kind": each.kind, "name": each.name, "where": each.where, "does": _does(each)} for each in found]
+    return sorted(entries, key=lambda each: not each["does"]), missed
+
+
+def _does(each: Brought) -> list[str]:
+    """What the header allows or starts once the thing is used. Only that: a header that restricts does nothing here."""
+    def unread(what: str) -> str:
+        return f"({what} in its header could not be read)"
+
+    if each.header is None:
+        return ["(its header could not be read)"]
+    header = each.header
+    lines = ["Is a plugin: it can bring hooks and servers of its own"] if each.plugin else []
+    if each.kind == "agent":
+        if mode := header.get("permissionMode"):
+            lines += agent_mode(mode) if isinstance(mode, str) else [unread("permissionMode")]
+        lines += _agent_servers(header.get("mcpServers") or [], unread)
+    elif tools := header.get("allowed-tools"):
+        listed = tools if isinstance(tools, list) else [tools]
+        named = [tool for tool in listed if isinstance(tool, str)]
+        lines += [unread("allowed-tools")] if len(named) < len(listed) else []
+        lines += [f"Allowed without asking: {', '.join(named)}"] if named else []
+    if hooks := header.get("hooks"):
+        lines += [f"Hook: {line}" for line in _started({"hooks": hooks}, unread)]
+    return lines
+
+
+def _agent_servers(servers: object, unread: Callable[[str], str]) -> Iterator[str]:
+    """Those the agent brings. One that is only named is started by the settings, which are listed themselves."""
+    for entry in servers if isinstance(servers, list) else [servers]:
+        if isinstance(entry, dict):
+            for name, server in entry.items():
+                yield f"Server {name}: {_or(partial(_server, server), '(could not be read)')}"
+        elif not isinstance(servers, list) or not isinstance(entry, str):
+            yield unread("mcpServers")
 
 
 def _started(settings: dict, unread: Callable[[str], str]) -> list[str]:

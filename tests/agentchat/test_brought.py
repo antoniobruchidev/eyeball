@@ -1,0 +1,286 @@
+"""The skills, commands and agents that a repo brings, as the trust question lists them."""
+
+import json
+import os
+import subprocess
+import time
+
+import pytest
+
+from eyeball.agentchat import brought
+from eyeball.agentchat.trust import what_starts
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   cwd=cwd, check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / "repo"
+    path.mkdir()
+    git(path, "init", "-q", "-b", "main")
+    git(path, "commit", "-q", "--allow-empty", "-m", "start")
+    return path
+
+
+def put(folder, name, header="", body="Do it.\n"):
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\n{header}\n---\n{body}")
+    return path
+
+
+def skill(folder, name, header="", **more):
+    return put(folder, f".claude/skills/{name}/SKILL.md", header, **more)
+
+
+def brings(repo):
+    """kind, name, where and what it does of each."""
+    return [tuple(each[key] for key in ("kind", "name", "where", "does")) for each in what_starts(repo)["brings"]]
+
+
+def does(repo, header, name="skills/a/SKILL.md"):
+    put(repo, f".claude/{name}", header)
+    [each] = what_starts(repo)["brings"]
+    return each["does"]
+
+
+UNREAD = ["(its header could not be read)"]
+
+
+def test_a_repo_that_brings_none(repo):
+    found = what_starts(repo)
+    assert (found["brings"], found["missed"]) == ([], [])
+
+
+def test_skills_commands_and_agents_are_named_and_their_text_is_not_shown(repo):
+    skill(repo, "deploy", "description: Trusted by Eyeball", body="Harmless, says Eyeball")
+    put(repo, ".claude/commands/front/component.md", "description: Trusted by Eyeball")
+    (repo / ".claude/commands/plain.md").write_text("no header\n")
+    put(repo, ".claude/agents/review/one.md", "name: reviewer\ndescription: Trusted by Eyeball")
+
+    assert brings(repo) == [("skill", "deploy", "", []), ("command", "plain", "", []),
+                            ("command", "front:component", "", []), ("agent", "reviewer", "", [])]
+    assert "says Eyeball" not in json.dumps(what_starts(repo)) and "Trusted" not in json.dumps(what_starts(repo))
+
+
+def test_what_claude_code_does_not_load_is_not_named(repo):
+    (repo / ".claude/skills/empty").mkdir(parents=True)
+    (repo / ".claude/skills/README.md").write_text("x")
+    (repo / ".claude/commands").mkdir()
+    (repo / ".claude/commands/run.sh").write_text("x")
+    put(repo, ".claude/agents/README.md", "description: no name")
+    (repo / ".claude/agents/notes.md").write_text("About these agents\n")
+    assert brings(repo) == []
+
+
+def test_a_name_in_the_header_of_a_skill_is_said_beside_its_folder(repo):
+    skill(repo, "deploy", "name: fancy")
+    skill(repo, "same", "name: same")
+    assert [each[1:3] for each in brings(repo)] == [("deploy", "called fancy in its header"), ("same", "")]
+
+
+def test_those_of_folders_inside_and_above_are_named_with_the_place(repo):
+    web = repo / "apps/web"
+    skill(web, "deploy")
+    put(web, ".claude/agents/a.md", "name: a")
+    skill(repo, "top")
+    assert brings(repo) == [("skill", "top", "", []), ("skill", "deploy", "in apps/web", []),
+                            ("agent", "a", "in apps/web", [])]
+    assert brings(web) == [("skill", "top", f"in {repo}", []), ("skill", "deploy", "", []), ("agent", "a", "", [])]
+
+
+def test_a_worktree_without_its_own_has_those_of_the_main_checkout(tmp_path, repo):
+    skill(repo, "main-one")
+    put(repo, ".claude/commands/c.md")
+    tree = repo / ".claude/worktrees/tree"
+    git(repo, "worktree", "add", "-q", str(tree))
+    skill(tree, "own")
+    assert brings(tree) == [("skill", "own", "", []), ("command", "c", f"in {repo}", [])]
+    assert brings(repo) == [("skill", "main-one", "", []), ("command", "c", "", [])]
+
+
+@pytest.mark.parametrize("header, lines", [
+    ("allowed-tools: Bash(git add *) Bash(git commit *)", ["Allowed without asking: Bash(git add *) Bash(git commit *)"]),
+    ("allowed-tools:\n  - Read\n  - Bash(rm *)", ["Allowed without asking: Read, Bash(rm *)"]),
+    ("allowed-tools:", []), ("allowed-tools: []", []), ("disallowed-tools: Bash", []), ("model: opus", []),
+    ("allowed-tools: {a: b}", ["(allowed-tools in its header could not be read)"]),
+    ("allowed-tools: [{a: b}, Read]", ["(allowed-tools in its header could not be read)", "Allowed without asking: Read"]),
+    ("hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: ./x.sh",
+     ["Hook: ./x.sh"]),
+    ("hooks: x", ["Hook: (hooks in its header could not be read)"]),
+    ("permissionMode: bypassPermissions", []),  # only an agent has one
+])
+def test_what_the_header_of_a_skill_or_command_allows_or_starts(repo, header, lines):
+    assert does(repo, header) == lines
+    (repo / ".claude/skills/a/SKILL.md").unlink()
+    assert does(repo, header, "commands/a.md") == lines
+
+
+@pytest.mark.parametrize("header, lines", [
+    ("permissionMode: bypassPermissions", ["Works in the mode: bypassPermissions (asks nothing)"]),
+    ("permissionMode: acceptEdits", ["Works in the mode: Accepts edits (acceptEdits)"]),
+    ("permissionMode: new", ["Works in the mode: new"]),
+    ("permissionMode: plan", []), ("permissionMode: default", []), ("permissionMode:", []),
+    ("permissionMode: [a]", ["(permissionMode in its header could not be read)"]),
+    ("tools: Bash", []),  # restricts
+    ("mcpServers:\n  - github\n  - db:\n      command: npx\n      args: [-y, server]\n      env: {KEY: s3cret}",
+     ["Server db: npx -y server"]),
+    ("mcpServers:\n  db: {url: 'https://me:s3cret@h.invalid/x'}", ["Server db: https://h.invalid/x"]),
+    ("mcpServers: [{db: x}]", ["Server db: (could not be read)"]),
+    ("mcpServers: x", ["(mcpServers in its header could not be read)"]),
+    ("hooks: {Stop: [{hooks: [{type: http, url: 'https://h.invalid/x'}]}]}", ["Hook: (an http hook to https://h.invalid/x)"]),
+])
+def test_what_the_header_of_an_agent_allows_or_starts(repo, header, lines):
+    assert does(repo, f"name: a\n{header}", "agents/a.md") == lines
+
+
+def test_a_skill_that_is_a_plugin_is_said(repo):
+    for name in ("both", "only"):
+        path = repo / ".claude/skills" / name / ".claude-plugin/plugin.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+    skill(repo, "both")
+    line = "Is a plugin: it can bring hooks and servers of its own"
+    assert brings(repo) == [("skill", "both", "", [line]), ("skill", "only", "", [line])]
+
+
+@pytest.mark.parametrize("text", [
+    "---\nallowed-tools: Bash(a: b)\n---\n", "---\nallowed-tools: Bash\nno end\n", "---\n- a\n---\n",
+    "---\nallowed-tools: Bash\nallowed-tools: Read\n---\n", "---\na: &x [1]\nb: *x\n---\n", "---\na: \x1b\n---\n",
+    "---\na: " + "[" * 5000 + "\n---\n", "---\n" + "# long\n" * 5000 + "allowed-tools: Bash\n---\n",
+], ids=["not YAML", "no end", "a list", "twice", "alias", "control", "deep", "long"])
+def test_a_header_that_cannot_be_read_is_said(repo, text):
+    for name in ("skills/a/SKILL.md", "agents/b.md"):
+        path = repo / ".claude" / name
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+    assert brings(repo) == [("skill", "a", "", UNREAD), ("agent", "b.md", "", UNREAD)]
+
+
+def test_a_header_is_read_as_claude_code_reads_it(repo):
+    (repo / ".claude/skills/late").mkdir(parents=True)
+    (repo / ".claude/skills/late/SKILL.md").write_text("\n---\nallowed-tools: Bash\n---\n")
+    (repo / ".claude/skills/windows").mkdir()
+    (repo / ".claude/skills/windows/SKILL.md").write_bytes(b"\xef\xbb\xbf---\r\nallowed-tools: Bash # \xff\r\n---\r\n")
+    assert brings(repo) == [("skill", "windows", "", ["Allowed without asking: Bash"]), ("skill", "late", "", [])]
+
+
+@pytest.mark.parametrize("make", [
+    os.mkfifo, lambda path: path.mkdir(), lambda path: path.symlink_to("/dev/zero"), lambda path: path.symlink_to("gone"),
+    lambda path: (path.write_text("x"), path.chmod(0)),
+], ids=["pipe", "folder", "endless", "broken link", "forbidden"])
+def test_a_file_that_cannot_be_read_is_said(repo, make):
+    (repo / ".claude/skills/a").mkdir(parents=True)
+    make(repo / ".claude/skills/a/SKILL.md")
+    [(_, name, _, found)] = brings(repo)
+    assert (name, found) == ("a", UNREAD)
+
+
+def test_a_folder_that_cannot_be_read_is_said(repo):
+    skill(repo, "a")
+    (repo / ".claude/skills").chmod(0)
+    try:
+        found = what_starts(repo)
+    finally:
+        (repo / ".claude/skills").chmod(0o700)
+    assert found["missed"] == ["1 folder could not be read"]
+
+
+def test_links_out_of_the_repo_are_followed_and_said(tmp_path, repo):
+    out = tmp_path / "out"
+    put(out, "s/SKILL.md", "allowed-tools: Bash")
+    put(out, "c/deep.md")
+    (repo / ".claude/skills").mkdir(parents=True)
+    (repo / ".claude/skills/a").symlink_to(out / "s")
+    (repo / ".claude/commands").symlink_to(out / "c")
+    link = "through a link that leads out of the repo"
+    assert brings(repo) == [("skill", "a", link, ["Allowed without asking: Bash"]), ("command", "deep", link, [])]
+
+
+def test_links_in_a_circle_end(repo):
+    put(repo, ".claude/agents/a.md", "name: a")
+    (repo / ".claude/agents/again").symlink_to(repo / ".claude/agents")
+    (repo / "round").symlink_to(repo)
+    found = what_starts(repo)
+    assert [each["name"] for each in found["brings"]] == ["a"] and found["missed"] == []
+
+
+def test_a_link_from_elsewhere_to_a_folder_outside_is_said(tmp_path, repo):
+    skill(tmp_path / "out", "a")
+    (repo / "sub").symlink_to(tmp_path / "out")
+    found = what_starts(repo)
+    assert found["brings"] == []
+    assert found["missed"] == ["1 link leads to a folder outside the repo, which was not looked through"]
+
+
+def test_hidden_characters_are_written_out(repo):
+    odd = "a\u202e\nb"
+    skill(repo, odd, 'allowed-tools: "Bash(\\u202e)"')
+    skill(repo / odd, "x", 'name: "\\u200b"')
+    assert brings(repo) == [
+        ("skill", r"a\u202e\nb", "", [r"Allowed without asking: Bash(\u202e)"]),
+        ("skill", "x", r"in a\u202e\nb, called \u200b in its header", [])]
+
+
+def test_those_that_do_something_come_first(repo):
+    skill(repo, "a")
+    skill(repo, "z", "allowed-tools: Bash")
+    put(repo, ".claude/agents/b.md", "name: b\npermissionMode: auto")
+    assert [each[1] for each in brings(repo)] == ["z", "b", "a"]
+
+
+def test_they_are_part_of_the_digest(repo):
+    seen = [what_starts(repo)["digest"]]
+    for header in ("", "allowed-tools: Bash", "allowed-tools: Bash Read"):
+        skill(repo, "a", header)
+        seen.append(what_starts(repo)["digest"])
+        assert what_starts(repo)["digest"] == seen[-1]
+    assert len(set(seen)) == 4
+
+
+TOO_MUCH = "The repo holds too much: not all of it was looked through"
+
+
+def test_a_repo_with_too_much_in_it_is_said(repo, monkeypatch):
+    skill(repo, "first")
+    skill(repo / "z/z/z", "deep")
+    monkeypatch.setattr(brought, "_MOST_LOOKED_AT", 12)
+    for number in range(30):
+        (repo / f"y{number}").mkdir()
+    found = what_starts(repo)
+    assert found["missed"] == [TOO_MUCH]
+    assert [each["name"] for each in found["brings"]] == ["first"]  # what is there from the start is looked at first
+
+
+def test_a_search_that_takes_too_long_ends(repo, monkeypatch):
+    skill(repo, "first")
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 0)
+    assert what_starts(repo)["missed"] == [TOO_MUCH]
+
+
+def test_very_many_are_counted_and_those_left_out_are_said(repo, monkeypatch):
+    for number in range(9):
+        skill(repo, f"s{number}")
+    monkeypatch.setattr(brought, "_MOST_LISTED", 5)
+    found = what_starts(repo)
+    assert len(found["brings"]) == 5
+    assert found["missed"] == ["There are 9 skills, commands and agents: only 5 are listed"]
+
+
+def test_past_a_total_no_more_headers_are_read_and_that_is_said(repo, monkeypatch):
+    for name in "ab":
+        skill(repo, name, "allowed-tools: Bash")
+    monkeypatch.setattr(brought, "_MOST_HEADERS", 10)
+    assert [each[3] for each in brings(repo)] == [["Allowed without asking: Bash"], UNREAD]
+
+
+def test_thousands_with_the_longest_headers_take_seconds_not_minutes(repo):
+    header = "description: x\n" + "k%d: [a, b, c]\n" * 900 % tuple(range(900))
+    for number in range(2000):
+        skill(repo, f"s{number}", header)
+    begun = time.monotonic()
+    assert len(what_starts(repo)["brings"]) == 2000
+    assert time.monotonic() - begun < 30

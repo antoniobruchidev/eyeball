@@ -53,14 +53,14 @@ export function StartQuestion({ ask, onYes, onCancel }: {
   )
 }
 
-/** All that the repo would run or allow, whole. */
-function WhatStarts({ starts: { hooks, servers, allows } }: { starts: Starts }) {
+/** All that the repo would run or allow, whole, and the skills and agents it brings. */
+function WhatStarts({ starts: { hooks, servers, allows, brings, missed } }: { starts: Starts }) {
   const started = [...hooks, ...servers.map(server => `${server.name}: ${server.command}`)]
-  if (started.length + allows.length === 0) {
-    return <p>Its settings start nothing by themselves, and allow nothing without asking.</p>
-  }
+  // A skill that is only there starts nothing: what counts is its header, and whether everything was read.
+  const nothing = started.length + allows.length + missed.length === 0 && brings.every(each => each.does.length === 0)
   return (
     <>
+      {nothing && <p>Its settings start nothing by themselves, and allow nothing without asking.</p>}
       <Entries
         about={started.length === 1 ? '1 thing would start:' : `${started.length} things would start:`}
         label="What would start" entries={started}
@@ -69,6 +69,45 @@ function WhatStarts({ starts: { hooks, servers, allows } }: { starts: Starts }) 
         about={allows.length === 1 ? 'Its settings change 1 thing:' : `Its settings change ${allows.length} things:`}
         label="What its settings change" entries={allows}
       />
+      <Brings brings={brings} />
+      {missed.map(each => <p key={each}>{each}.</p>)}
+    </>
+  )
+}
+
+const KINDS = [['skill', 'Skill'], ['command', 'Command'], ['agent', 'Agent']] as const
+const SHOWN = 8
+
+function Brings({ brings }: { brings: Starts['brings'] }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [all, setAll] = useState(false)
+  if (brings.length === 0) return null
+  const counts = KINDS.map(([kind]) => [brings.filter(each => each.kind === kind).length, kind] as const)
+    .filter(([count]) => count > 0).map(([count, kind]) => `${count} ${kind}${count === 1 ? '' : 's'}`)
+  const doing = brings.filter(each => each.does.length > 0).length
+  return (
+    <>
+      <p>
+        It brings {[counts.slice(0, -1).join(', '), counts.at(-1)].filter(Boolean).join(' and ')}
+        {doing > 0 && `. ${doing} of them ${doing === 1 ? 'allows or starts something once it is' : 'allow or start something once they are'} used`}:
+      </p>
+      <div ref={box} role="group" aria-label="Skills and agents it brings" className="chat-menu-starts" tabIndex={0}>
+        <ul>
+          {(all ? brings : brings.slice(0, SHOWN)).map(({ kind, name, where, does }, i) => (
+            <li key={i}>
+              <span className="chat-menu-about">{KINDS.find(([each]) => each === kind)?.[1]} </span>
+              <Visible text={name} />
+              {where && <span className="chat-menu-about"> (<Visible text={where} />)</span>}
+              {does.length > 0 && <ul>{does.map((line, j) => <li key={j}><Visible text={line} /></li>)}</ul>}
+            </li>
+          ))}
+        </ul>
+      </div>
+      {!all && brings.length > SHOWN && (
+        <button type="button" className="button chat-menu-more" onClick={() => { setAll(true); box.current?.focus() }}>
+          Show all {brings.length}
+        </button>
+      )}
     </>
   )
 }

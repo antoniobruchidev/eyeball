@@ -350,6 +350,9 @@ def test_a_yes_to_another_list_is_asked_again(here, repo, home, agents):
     new_chat(here, session_id=SESSION, trust=again.json()["starts"]["digest"])
     settings.write_text("{}")
     new_chat(here)  # a yes stays one
+    (repo / ".claude/commands").mkdir()
+    (repo / ".claude/commands/new.md").write_text("---\nallowed-tools: Bash\n---\n")
+    new_chat(here)
 
 
 @pytest.mark.parametrize("body", [

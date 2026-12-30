@@ -639,6 +639,8 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
   margin-bottom: 8px; font-family: var(--mono); font-size: 12px; }
 .chat-menu-starts ul { margin: 0; padding: 6px 8px 6px 24px; }
 .chat-menu-starts li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-menu-starts ul ul { padding: 0 0 4px 16px; }
+.chat-menu-more { margin-bottom: 8px; }
 .chat-menu-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* Raised for the length of a drag or resize. Without it, the pointer

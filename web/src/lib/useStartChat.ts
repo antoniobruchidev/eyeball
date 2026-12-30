@@ -11,6 +11,10 @@ export interface Starts {
   servers: { name: string; command: string }[]
   /** What the repo's settings allow without asking, or change. */
   allows: string[]
+  /** Its skills, commands and agents: `does` is what the header of one allows or starts, and those with it come first. */
+  brings: { kind: 'skill' | 'command' | 'agent'; name: string; where: string; does: string[] }[]
+  /** What was not looked at for them. */
+  missed: string[]
   /** Names this list: a yes is to what it holds. */
   digest: string
 }
