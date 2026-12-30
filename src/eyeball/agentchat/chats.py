@@ -22,6 +22,7 @@ from .attachments import MOST_FILES, Attachment, for_claude
 from .claude_items import FROM_EYEBALL, note
 from .model import (
     NOBODY_ANSWERED_AT_END,
+    NOBODY_ANSWERED_AT_STOP,
     Agent,
     AgentInfo,
     Compacted,
@@ -60,8 +61,7 @@ NOT_SAVED = ("The mode and model of this chat could not be saved. After a restar
 _CLOSED_MEANWHILE = "The chat was closed while it started."
 # A no that is not the owner's. It says so, or the agent takes it for one, quotes it and stops asking.
 _ENDED = {"answer": "deny", "reason": NOBODY_ANSWERED_AT_END, "answers": None}
-_STOPPED = {"answer": "deny", "reason": "Nobody answered: the owner pressed Stop. Ask again if it is still needed.",
-            "answers": None}
+_STOPPED = {"answer": "deny", "reason": NOBODY_ANSWERED_AT_STOP, "answers": None}
 
 log = logging.getLogger(__name__)
 

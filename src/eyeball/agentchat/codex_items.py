@@ -49,6 +49,7 @@ class CodexItems:
         self._ended: set[str] = set()  # ids of replies: a late piece does not open them again
         self._actions: dict[str, dict] = {}  # those not over yet
         self._changes: dict[str, list[dict]] = {}  # of those that change files
+        self._denied: set[str] = set()  # ids of actions that were not allowed
         self._errors = 0
 
     def feed(self, method: str, params: dict) -> list[Event]:
@@ -72,7 +73,8 @@ class CodexItems:
     def cut_off(self) -> list[Event]:
         """Closes what is still open. A command may go on after that: its end is then told as any other."""
         events: list[Event] = [reply(id, "".join(pieces), done=True) for id, pieces in self._unfinished.items()]
-        events += [ItemEvent({**action, "failed": True, "done": True}) for action in self._actions.values()]
+        events += [ItemEvent({**action, "failed": True, "done": True, **self._denial(id)})
+                   for id, action in self._actions.items()]
         self._ended.update(self._unfinished)
         self._unfinished.clear()
         self._actions.clear()
@@ -82,6 +84,24 @@ class CodexItems:
     def change_of(self, item_id: str) -> list[dict] | None:
         """What that open action would change in files, as in its input; None if that is not known."""
         return self._changes.get(item_id) or None
+
+    def command_of(self, item_id: str) -> dict | None:
+        """The input of that open action, if it is a command: without a `folder` it runs in the chat's."""
+        action = self._actions.get(item_id)
+        return dict(action["input"]) if action and action["tool"] == "Bash" else None
+
+    def input_of(self, server: str, tool: str) -> dict | None:
+        """What the open call of that tool was given. None also if there are several."""
+        name = _tool_name(server, tool)
+        calls = [action["input"] for action in self._actions.values() if action["tool"] == name]
+        return calls[0] if len(calls) == 1 else None
+
+    def deny(self, item_id: str) -> None:
+        """That action was not allowed: if it fails, it is for that."""
+        self._denied.add(item_id)
+
+    def _denial(self, id: str) -> dict:
+        return {"denied": True} if id in self._denied else {}
 
     def _started(self, item: dict) -> list[Event]:
         id = _text(item["id"])
@@ -118,7 +138,8 @@ class CodexItems:
                 return []
             case kind if kind in _NOT_SHOWN:
                 return []
-        event = ItemEvent({**self._action(item), **_outcome(item)})
+        outcome = _outcome(item)
+        event = ItemEvent({**self._action(item), **outcome, **(self._denial(id) if outcome["failed"] else {})})
         self._actions.pop(id, None)
         self._changes.pop(id, None)
         return [event]
@@ -151,15 +172,14 @@ class CodexItems:
     def _action(self, item: dict) -> dict:
         match item["type"]:
             case "commandExecution":
-                tool, input = "Bash", {"command": _command(_text(item["command"]))}
+                tool, input = "Bash", {"command": without_shell(_text(item["command"]))}
                 folder = _text(item["cwd"])
                 if self._cwd is None or os.path.realpath(folder) != os.path.realpath(self._cwd):
                     input["folder"] = folder
             case "fileChange":
                 tool, input = "Patch", {"changes": _changes(item["changes"])}
             case "mcpToolCall":
-                server, given = _text(item["server"]), item.get("arguments")
-                tool = f"mcp__{'eyeball' if _OUR_SERVER.fullmatch(server) else server}__{_text(item['tool'])}"
+                tool, given = _tool_name(_text(item["server"]), _text(item["tool"])), item.get("arguments")
                 input = given if isinstance(given, dict) else {} if given is None else {"arguments": given}
             case kind:
                 tool = kind
@@ -204,7 +224,11 @@ def _text(value) -> str:
     return value
 
 
-def _command(whole: str) -> str:
+def _tool_name(server: str, tool: str) -> str:
+    return f"mcp__{'eyeball' if _OUR_SERVER.fullmatch(server) else server}__{tool}"
+
+
+def without_shell(whole: str) -> str:
     """The command without the shell that Codex puts around each. Anything else than just that is left as it is."""
     inside = _IN_A_SHELL.fullmatch(whole)
     return shlex.split(inside[1])[0] if inside else whole

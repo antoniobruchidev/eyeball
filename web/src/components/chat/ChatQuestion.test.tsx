@@ -176,6 +176,52 @@ describe('a permission', () => {
   })
 })
 
+describe('a card of Codex', () => {
+  it('shows all of a change before it can be allowed', async () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `+line ${i}`)
+    const { container } = await show(bash({
+      tool: 'Patch', title: 'Codex wants to change files',
+      input: { changes: [
+        { path: '/repo/a.py', kind: 'update', diff: `@@ -1 +1,40 @@\n-old\n${lines.join('\n')}\n` },
+        { path: '/repo/b.py', kind: 'update', moved_to: '/repo/c.py', diff: '' },
+        { path: '/repo/d.py', kind: 'delete', diff: 'gone\n' },
+      ] },
+    }))
+    expect(button('Allow once').disabled).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Always allow...' })).toBeNull()
+    expect([...container.querySelectorAll('.is-added')].map(line => line.textContent)).toEqual(lines.map(line => line.replace('+', '+ ')))
+    expect([...container.querySelectorAll('.is-removed')].map(line => line.textContent)).toContain('- old')
+    for (const text of ['/repo/a.py', '/repo/b.py', '/repo/c.py', '/repo/d.py', '- gone', '42 lines']) {
+      expect(container.textContent).toContain(text)
+    }
+  })
+
+  it('shows the rule and where it is saved before "always" is set', async () => {
+    const { container } = await show(bash({ always: {
+      rules: ["Commands that begin with: touch '' 'a\nb'"],
+      saved: "for all repos, in Codex's own rules. They then run outside its sandbox",
+    } }))
+    expect(container.textContent).not.toContain('Commands that begin with')
+    await click('Always allow...')
+    expect(boxes(container)).toContain("Commands that begin with: touch '' 'a\\nb'")
+    expect(screen.getByText("Saved for all repos, in Codex's own rules. They then run outside its sandbox.")).toBeTruthy()
+    expect(answer).not.toHaveBeenCalled()
+    await wait(600)
+    await click('Set this rule')
+    expect(answer).toHaveBeenCalledWith('c_1', 'q_1', said({ answer: 'always' }))
+  })
+
+  it('shows each folder and the network that it asks for', async () => {
+    const { container } = await show(bash({
+      tool: 'Permissions', title: 'Codex wants more rights until this turn ends',
+      input: { 'may write in': ['/data', '/tmp'], 'may use the network': true },
+    }))
+    for (const text of ['"may write in"', '"/data"', '"/tmp"', '"may use the network": true']) {
+      expect(container.textContent).toContain(text)
+    }
+  })
+})
+
 it('says how long a rule is that may not fit its box', async () => {
   await show(bash({ always: { ...RULE, rules: [`Bash(${'x'.repeat(394)})`] } }))
   await click('Always allow...')

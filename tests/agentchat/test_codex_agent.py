@@ -36,7 +36,8 @@ from .fake_codex import FakeCodex, note, request
 SECRET = "the owner's secret"
 TOOL = {"command": "python", "args": ["-m", "eyeball", "mcp"], "env": {"EYEBALL_CHAT_TOKEN": SECRET}, "cwd": "/repo"}
 OPEN_IN_A_TAB = ("When a command needs the owner's keyboard (sudo, a password, a login) or they should run it "
-                 "themselves, open it with the eyeball tool open_interactive_command. Never print it for them to copy.")
+                 "themselves, open it with the tool open_interactive_command of the MCP server {}. Never print it for "
+                 "them to copy.")
 WRITE = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False, "excludeTmpdirEnvVar": False,
          "excludeSlashTmp": False}
 READ = {"type": "readOnly", "networkAccess": False}
@@ -223,7 +224,7 @@ def test_start_names_sandbox_policy_and_reviewer(codex, mode, sandbox, reported,
     assert re.fullmatch("eyeball_[0-9a-f]{8}", name)
     assert params == {
         "cwd": str(Path(codex.cli).parent), "sandbox": sandbox, "approvalPolicy": "on-request",
-        "approvalsReviewer": "user", "developerInstructions": OPEN_IN_A_TAB,
+        "approvalsReviewer": "user", "developerInstructions": OPEN_IN_A_TAB.format(name),
         "runtimeWorkspaceRoots": HERE,
         "config": {"TOOL": TOOL, "sandbox_workspace_write.network_access": False,
                    "sandbox_workspace_write.writable_roots": [],
@@ -449,14 +450,15 @@ def test_the_model_of_before_is_set_again(codex):
 
 
 def test_own_instructions_stay_in_front(codex):
-    codex.on("config/read", config(developer_instructions="Speak Maltese."))
+    codex.on("config/read", config(developer_instructions="Speak {Maltese}."))
 
     async def test():
         async with running(codex):
             pass
     run(test())
     assert sent(codex, "config/read") == [{"cwd": str(Path(codex.cli).parent)}]
-    assert sent(codex, "thread/start")[0]["developerInstructions"] == f"Speak Maltese.\n\n{OPEN_IN_A_TAB}"
+    [params], [name] = started_with(codex, "thread/start")
+    assert params["developerInstructions"] == "Speak {Maltese}.\n\n" + OPEN_IN_A_TAB.format(name)
 
 
 def test_the_token_is_only_in_the_tools_env(codex, monkeypatch):
@@ -967,11 +969,11 @@ def test_a_refused_turn_is_an_error_and_no_turn(codex):
     assert run(test()) == []
 
 
-def test_every_request_of_codex_is_refused(codex):
+def test_a_request_that_is_not_known_is_an_error(codex):
     async def test():
         async with running(codex) as chat:
             await chat.agent.send("hi")
-            codex.play({"send": request(7, "item/commandExecution/requestApproval", threadId="th-1", itemId="exec-1")})
+            codex.play({"send": request(7, "item/tool/call", threadId="th-1", tool="x")})
             return await codex.gets(id=7)
     answer = run(test())
     assert "error" in answer and "result" not in answer
@@ -1131,7 +1133,7 @@ def test_clear_gives_a_new_session(codex):
                                                "text": "Codex no longer knows what is above."}), TurnEnd(None, False)]
     assert after == [SessionEvent("th-2"), TurnStart()]
     (first, second), names = started_with(codex, "thread/start")
-    assert second == {**first, "model": "big"}
+    assert second == {**first, "model": "big", "developerInstructions": OPEN_IN_A_TAB.format(names[1])}
     assert len(set(names)) == 2  # a repo could learn the first one
     assert sent(codex, "thread/unsubscribe") == [{"threadId": "th-1"}]
     assert sent(codex, "turn/start")[1]["threadId"] == "th-2"
@@ -1420,7 +1422,7 @@ def test_nothing_is_handed_in_between_turns(codex):
 
 @asynccontextmanager
 async def chatting(codex, resume=None):
-    kind = fake_kind(lambda chat, ask: make(codex, resume=chat.session_id), id="codex", name="Codex")
+    kind = fake_kind(lambda chat, ask: make(codex, resume=chat.session_id, ask=ask), id="codex", name="Codex")
     chats = Chats({"codex": kind})
     try:
         yield await chats.open("codex", Path(codex.cli).parent, resume, "", [], False)
