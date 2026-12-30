@@ -183,7 +183,7 @@ class Items:
         action = self._actions.pop(tool_use_id, None)
         if action is None:
             return []
-        action = {**action, "result": cut(_text(content))}
+        action = {**action, "result": cut(blocks_text(content))}
         if is_error and tool_use_id not in self._denied:
             self._failed[tool_use_id] = action
         return [self._over(action, failed=bool(is_error))]
@@ -227,7 +227,7 @@ def history(messages: list[SessionMessage], denied: Collection[str] = (), files_
 def begins_with_clear(messages: list[SessionMessage]) -> bool:
     """Whether the session was begun by /clear. Its file does not say which one it followed."""
     for message in messages:
-        text = _text(message.message.get("content")) if isinstance(message.message, dict) else ""
+        text = blocks_text(message.message.get("content")) if isinstance(message.message, dict) else ""
         if not text.startswith("<local-command-"):
             return text.startswith(_CLEARS)
     return False
@@ -261,7 +261,7 @@ def reply(id: str, text: str, *, done: bool) -> ItemEvent:
 def user(id: str, blocks: list[dict], files_key: bytes) -> ItemEvent:
     names, texts = [], []
     for block in blocks:
-        text, its = taken_apart(_text([block]), files_key)
+        text, its = taken_apart(blocks_text([block]), files_key)
         texts.append(text)
         names += its
     text = "\n".join(texts)
@@ -270,12 +270,18 @@ def user(id: str, blocks: list[dict], files_key: bytes) -> ItemEvent:
     return ItemEvent({"id": id, "t": "user", "text": text.removeprefix(FROM_EYEBALL), "from": sender, **files})
 
 
-def _text(content: str | list[dict] | None) -> str:
+def blocks_text(content: str | list | None) -> str:
     """A message's or a result's content as text; a block that is not text is named, as in "[image]"."""
     if isinstance(content, str):
         return content
-    return "\n".join(block["text"] if block.get("type") == "text" else f"[{block.get('type')}]"
-                     for block in content or [])
+    return "\n".join(map(_block_text, content or []))
+
+
+def _block_text(block) -> str:
+    kind = block.get("type") if isinstance(block, dict) else None
+    if kind == "text" and isinstance(block.get("text"), str):
+        return block["text"]
+    return f"[{kind or 'unknown'}]"
 
 
 def cut(text: str) -> str:

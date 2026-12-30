@@ -3,6 +3,7 @@
     codex = FakeCodex(tmp_path)
     codex.on("thread/start", {"result": {...}}, {"send": note("thread/started", ...)})
     CodexServer(codex.cli, ...)
+    codex.then("thread/start", {"result": {...}})  # from its second call on
     codex.play({"send": note("turn/completed", ...)})  # at any time
 
 What it can be told to do, one key each:
@@ -60,7 +61,15 @@ class FakeCodex:
 
     def on(self, method: str, *actions: dict) -> None:
         """What it does whenever this comes. To be said before it is started."""
-        self._rules[method] = actions
+        self._rules[method] = [actions]
+        self._save()
+
+    def then(self, method: str, *actions: dict) -> None:
+        """What it does the next time, after what was said so far."""
+        self._rules[method].append(actions)
+        self._save()
+
+    def _save(self) -> None:
         (self._folder / "setup").write_text(json.dumps({**self._setup, "rules": self._rules}))
 
     def play(self, *actions: dict) -> None:
@@ -78,13 +87,14 @@ class FakeCodex:
         """Its `pid`, `args`, `cwd` and `env`."""
         return json.loads((self._folder / "started").read_text())
 
-    async def gets(self, method: str | None = None, id=None) -> dict:
-        """Waits for a line with that method, or for the answer to its request with that id."""
+    async def gets(self, method: str | None = None, id=None, times: int = 1) -> dict:
+        """Waits for a line with that method, or for the answer to its request with that id. The last of so many."""
         async with asyncio.timeout(5):
             while True:
-                for message in self.received:
-                    if message.get("method") == method and (method or message.get("id") == id):
-                        return message
+                found = [message for message in self.received
+                         if message.get("method") == method and (method or message.get("id") == id)]
+                if len(found) >= times:
+                    return found[times - 1]
                 await asyncio.sleep(0.01)
 
 
@@ -93,6 +103,7 @@ class _Program:
         self._folder = folder
         self._setup = json.loads((folder / "setup").read_text())
         self._ids = {}
+        self._times = {}  # how often each rule was used
         self._lock = threading.RLock()
 
     def run(self) -> None:
@@ -111,7 +122,9 @@ class _Program:
 
     def _obey(self, message: dict) -> None:
         method = message.get("method", "answer")
-        actions = self._setup["rules"].get(method)
+        rules = self._setup["rules"].get(method)
+        self._times[method] = times = self._times.get(method, 0) + 1
+        actions = rules[min(times, len(rules)) - 1] if rules else None
         if actions is None and method != "answer" and "id" in message:
             actions = [{"error": {"code": -32600, "message": f"no rule for {method}"}}]
         with self._lock:

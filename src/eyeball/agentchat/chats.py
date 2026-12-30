@@ -37,6 +37,7 @@ from .model import (
     TurnEnd,
     TurnStart,
     cleared,
+    cleared_id,
     summed_up,
 )
 from .settings import UNREADABLE
@@ -641,7 +642,7 @@ class Chat:
         # A program that was only just started could also give the session it goes on with another id.
         if self.session_id and (named or self._clearing):
             self._cleared.append(self.session_id)
-            self._put(note(f"cleared_{session_id}", cleared(self.kind.name)).item)
+            self._put(note(cleared_id(session_id), cleared(self.kind.name)).item)
         self.session_id = session_id
         self._keep_settings()
         return True

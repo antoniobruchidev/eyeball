@@ -31,6 +31,11 @@ def cleared(name: str) -> str:
     return f"{name} no longer knows what is above."
 
 
+def cleared_id(session_id: str) -> str:
+    """The id of that note, above what is said in the session that follows."""
+    return f"cleared_{session_id}"
+
+
 def summed_up(name: str) -> str:
     return f"{name} goes on from a summary of what was said before this."
 
@@ -122,6 +127,7 @@ class Agent(Protocol):
     async def stop(self) -> None: ...
     async def stop_task(self, task_id: str) -> None: ...
     async def set_mode(self, mode: str) -> str:
-        """The mode that is now in effect, which may be another."""
+        """The mode that is now in effect, which may be another. Each agent itself has to refuse one that is not among its
+        `modes`, with a ValidationError, also while it starts: before that nobody else knows them."""
     async def set_model(self, model: str) -> None: ...
     async def close(self) -> None: ...

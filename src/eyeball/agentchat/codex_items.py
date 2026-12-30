@@ -11,7 +11,7 @@ import shlex
 from collections.abc import Iterable
 from pathlib import Path
 
-from .claude_items import RESULT_BYTES, cut, note, reply, user
+from .claude_items import RESULT_BYTES, blocks_text, cut, note, reply, user
 from .model import Compacted, Event, ItemEvent, PieceEvent, summed_up
 
 log = logging.getLogger(__name__)
@@ -231,8 +231,7 @@ def _result(item: dict) -> str:
     result = item.get("result") or {}
     if not result.get("content") and result.get("structuredContent") is not None:
         return json.dumps(result["structuredContent"], ensure_ascii=False)
-    return "\n".join(block["text"] if block["type"] == "text" else f"[{block['type']}]"
-                     for block in result.get("content") or [])
+    return blocks_text(result.get("content"))
 
 
 def _short(value):

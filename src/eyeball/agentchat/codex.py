@@ -1,0 +1,591 @@
+"""Codex behind a chat: what it is asked for, what it may do, and what it tells.
+
+Each start and each turn names the sandbox, that Codex has to ask, and that the owner is the one it asks. Whatever is
+unclear here is a no.
+"""
+
+import asyncio
+import logging
+import re
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ..errors import EyeballError, ValidationError
+from .claude import Ask
+from .claude_items import note
+from .codex_items import CodexItems
+from .codex_rpc import CodexError, CodexServer, codex_env
+from .model import (
+    AgentInfo,
+    Ended,
+    Event,
+    ItemEvent,
+    ModeEvent,
+    SessionEvent,
+    TaskEvent,
+    TurnEnd,
+    TurnStart,
+    cleared,
+    cleared_id,
+)
+
+if TYPE_CHECKING:
+    from .chats import Chat
+
+
+@dataclass(frozen=True)
+class _Mode:
+    name: str
+    about: str | None
+    sandbox: str  # as a start names it
+    policy: str  # as a turn names it, and as Codex reports it
+    collaboration: str = "default"
+
+
+MODES = {
+    "workspace": _Mode(
+        "Works in this repo",
+        "Changes files here and runs commands in Codex's sandbox without asking. Asks before it leaves that.",
+        "workspace-write", "workspaceWrite"),
+    "read-only": _Mode("Reads only", "Asks before each change.", "read-only", "readOnly"),
+    "plan": _Mode("Plans", None, "read-only", "readOnly", "plan"),
+}
+_ASKS = {"approvalPolicy": "on-request", "approvalsReviewer": "user"}
+_INSTRUCTIONS = (
+    "When a command needs the owner's keyboard (sudo, a password, a login) or they should run it themselves, open it "
+    "with the eyeball tool open_interactive_command. Never print it for them to copy.")
+_CLEAR = ("clear", "new", "reset")  # one command by its three names
+_COMMANDS = [{"name": "compact", "description": "Go on from a summary of what was said so far"},
+             {"name": "clear", "description": "Start anew. What was said so far stays in the list of sessions"}]
+_COMMAND = re.compile(r"\s*/(\S+)")
+
+_CLOSED_MEANWHILE = "The chat was closed while it started."
+_ENDED = "Codex ended by itself."
+_OPEN_ELSEWHERE = "This session is open in another program. Close it there first."
+_NO_REASON = "Codex could not go on, and did not say why."
+_ODD_START = "Codex gave an answer that could not be read, so the chat was ended."
+_NOT_NOW = "Codex is working. That can be done only between its turns."
+_NOT_BEGUN = "Codex did not begin."
+_BACKGROUND_STOPPED = "What still ran in the background was stopped."
+_BACKGROUND_LEFT = "Something that ran in the background could not be stopped, and is not shown here any more."
+_BEGIN_SECONDS = 60
+_LIST_SECONDS = 20  # for what a chat can do without
+_LET_GO_SECONDS = 5  # for each thing asked of a session that is left
+
+log = logging.getLogger(__name__)
+
+
+def eyeball_tool(chat: "Chat", base_url: str) -> dict:
+    """Eyeball's own tool server, as Codex's configuration has it. The chat's token is in here and nowhere else, so
+    that the commands Codex runs do not see it. `base_url`: this server's address on this computer."""
+    return {
+        "command": sys.executable, "args": ["-m", "eyeball", "mcp"], "cwd": str(chat.cwd),
+        "env": {"EYEBALL_CHAT_ID": chat.id, "EYEBALL_CHAT_TOKEN": chat.token,
+                "EYEBALL_CHAT_URL": f"{base_url}/api/chats/{chat.id}"},
+    }
+
+
+@dataclass
+class _Command:
+    """One that has begun and not ended."""
+    text: str
+    process: str | None  # Codex's own number for it. None for one that did not run yet as it was told of.
+    background: bool = False
+
+
+class CodexAgent:
+    """One `codex app-server` and its session, which Codex calls a thread. See `model.Agent`."""
+
+    def __init__(self, *, cli: str, cwd: Path, resume: str | None, ask: Ask, tool: dict,
+                 extra_context: Callable[[], str | None], files_key: bytes) -> None:
+        """`tool`: see `eyeball_tool`. `extra_context`: what came in for Codex while it works. `files_key`: see
+        `attachments.for_claude`."""
+        self._cwd = cwd
+        self._resume = resume
+        self._ask = ask
+        self._tool = tool
+        self._extra_context = extra_context
+        self._files_key = files_key
+        self._server = CodexServer(cli, cwd, codex_env(), self._on_note, self._on_request, self._on_gone)
+        self._events: asyncio.Queue[Event] = asyncio.Queue()
+        self._items = CodexItems(cwd)
+        # From the owner's configuration, once it is read:
+        self._instructions = _INSTRUCTIONS
+        self._writing: dict = {}  # what the sandbox leaves open where Codex may write
+        self._skills: dict[str, str] = {}  # name -> path
+        self._efforts: dict[str, list[str]] = {}  # model -> those it has
+        self._mode: str | None = None  # None: not known yet
+        self._model: str | None = None
+        self._effort: str | None = None
+        self._thread: str | None = None
+        self._listed = False  # whether that thread can be found again: one without a turn is not stored
+        self._turn: str | None = None  # the one that runs, or that Codex has said will
+        self._last_turn: str | None = None  # the one that ended last
+        self._running = False  # from TurnStart to TurnEnd
+        self._beginning: asyncio.Future[bool] | None = None  # done once a turn begins, or False: there will be none
+        self._stopping = False
+        self._told: set[str] = set()  # the errors of this turn
+        self._late: list[Event] = []  # of items, from between turns: an item would begin one, so they wait for the next
+        self._commands: dict[str, _Command] = {}  # by the item's id
+        self._not_handed_in: list[str] = []  # results that Codex did not take while it worked
+        self._handing_in: set[asyncio.Task] = set()
+        self._closing = False
+        self._over = False
+        self._reason: str | None = None
+
+    async def start(self, mode: str | None = None, model: str | None = None) -> AgentInfo:
+        """Starts Codex, with the mode and model that the session had before if they are known. Raises if it cannot, if
+        Codex reports other limits than it was asked for, or if the chat is closed meanwhile."""
+        try:
+            await self._server.start()
+            info = await self._open(mode, model)
+        except BaseException as error:
+            closed = self._closing
+            await self.close()
+            if closed and isinstance(error, EyeballError):
+                raise EyeballError(_CLOSED_MEANWHILE) from error
+            raise
+        if self._closing:
+            raise EyeballError(_CLOSED_MEANWHILE)
+        return info
+
+    async def events(self) -> AsyncIterator[Event]:
+        """Everything that happens, for one listener, up to and with `Ended`."""
+        while True:
+            event = await self._events.get()
+            yield event
+            if isinstance(event, Ended):
+                return
+
+    async def send(self, text: str, pictures: list[str] = ()) -> None:
+        """Returns once Codex has said which turn it is, which Stop has to know."""
+        command = _COMMAND.match(text)
+        name = command[1] if command else None
+        if name == "compact":
+            return await self._compact()
+        if name in _CLEAR:
+            return await self._clear()
+        parts = [_text_part(text), *({"type": "localImage", "path": path} for path in pictures)]
+        if name in self._skills:
+            parts = [_text_part(f"${name}{text[command.end():]}"), *parts[1:],
+                     {"type": "skill", "name": name, "path": self._skills[name]}]
+        late = list(self._not_handed_in)
+        mode = MODES[self._mode]
+        answer = await self._server.call("turn/start", {
+            "threadId": self._thread, "input": [*parts, *map(_text_part, late)], **_ASKS,
+            "sandboxPolicy": {"type": mode.policy, **(self._writing if mode.policy == "workspaceWrite" else
+                                                      {"networkAccess": False})},
+            "model": self._model,
+            "collaborationMode": {"mode": mode.collaboration, "settings": {
+                "model": self._model, "reasoning_effort": self._usable_effort(),
+                "developer_instructions": None}},  # Codex's own for that mode
+        })
+        del self._not_handed_in[:len(late)]
+        turn = _turn_id(answer)
+        if self._turn is None and turn != self._last_turn:  # else it has begun already, or is even over
+            self._turn = turn
+
+    async def stop(self) -> None:
+        """Ends the present turn. A command that runs goes on, as background work."""
+        turn = self._turn
+        if turn is None:
+            return
+        self._stopping = True
+        try:
+            await self._server.call("turn/interrupt", {"threadId": self._thread, "turnId": turn})
+        except BaseException as error:
+            if isinstance(error, CodexError) and self._turn != turn:  # it was over just before
+                return
+            self._stopping = False
+            raise
+
+    async def stop_task(self, task_id: str) -> None:
+        command, thread = self._commands.get(task_id), self._thread
+        if command is None:  # it has just ended
+            return
+        if not await self._end_command(thread, task_id, command) and thread == self._thread:
+            self._command_over(task_id)
+
+    async def set_mode(self, mode: str) -> str:
+        """Counts from the next turn on."""
+        if mode not in MODES:
+            raise ValidationError(f"mode must be one of {', '.join(MODES)}")
+        if mode != self._mode:
+            self._mode = mode
+            self._put(ModeEvent(mode))
+        return mode
+
+    async def set_model(self, model: str) -> None:
+        """Counts from the next turn on."""
+        self._model = model
+
+    async def close(self) -> None:
+        self._closing = True
+        await self._server.close()
+        self._finish(None)
+
+    # Starting
+
+    async def _open(self, mode: str | None, model: str | None) -> AgentInfo:
+        config = (await self._server.call("config/read", {"cwd": str(self._cwd)})).get("config")
+        if not isinstance(config, dict):
+            raise EyeballError(_ODD_START)
+        self._read_config(config)
+        configured = config.get("model") if isinstance(config.get("model"), str) else None
+        models, usual = await self._list_models(configured)
+        skills = await self._list_skills()
+        notes = []
+        if mode is None:
+            mode = "read-only" if config.get("sandbox_mode") == "read-only" else "workspace"
+        elif mode not in MODES:
+            mode = "read-only"
+            notes.append(f'The mode this chat had is not known. It is now in "{MODES[mode].name}".')
+        known = {None, configured, *(each["value"] for each in models)}
+        gone = model if models and model not in known else None
+        # The owner may have picked others meanwhile.
+        self._mode = self._mode or mode
+        self._model = self._model or (usual if gone else model)
+        self._thread = await self._open_thread(self._resume)
+        if self._resume:
+            self._name_session()
+        if gone:
+            name = next((each["name"] for each in models if each["value"] == self._model), self._model)
+            notes.append(f'The model "{gone}" could not be set again. This chat uses "{name}".')
+        return AgentInfo(
+            mode=self._mode, model=self._model, models=models, commands=[*_COMMANDS, *skills],
+            modes=[{"value": value, "name": each.name, "about": each.about} for value, each in MODES.items()],
+            notes=notes)
+
+    def _read_config(self, config: dict) -> None:
+        own = config.get("developer_instructions")
+        if isinstance(own, str) and own.strip():
+            self._instructions = f"{own}\n\n{_INSTRUCTIONS}"
+        sandbox = config.get("sandbox_workspace_write")
+        sandbox = sandbox if isinstance(sandbox, dict) else {}
+        roots = sandbox.get("writable_roots")
+        self._writing = {
+            "writableRoots": [root for root in roots if isinstance(root, str)] if isinstance(roots, list) else [],
+            "networkAccess": sandbox.get("network_access") is True,
+            "excludeTmpdirEnvVar": sandbox.get("exclude_tmpdir_env_var") is True,
+            "excludeSlashTmp": sandbox.get("exclude_slash_tmp") is True,
+        }
+
+    async def _list_models(self, configured: str | None) -> tuple[list[dict], str | None]:
+        """Those the owner can pick, and the one Codex takes if none is named."""
+        models, usual = [], configured
+        for model in await self._list("model/list", {}):
+            value, name = model.get("model"), model.get("displayName")
+            if not isinstance(value, str) or model.get("hidden"):
+                continue
+            models.append({"value": value, "name": name if isinstance(name, str) and name else value})
+            efforts = model.get("supportedReasoningEfforts")
+            if isinstance(efforts, list):
+                self._efforts[value] = [each.get("reasoningEffort") for each in efforts if isinstance(each, dict)]
+            if model.get("isDefault") is True:
+                usual = usual or value
+        return models, usual
+
+    async def _list_skills(self) -> list[dict]:
+        """As commands. A name that is there twice is the first one's."""
+        commands = []
+        for entry in await self._list("skills/list", {"cwds": [str(self._cwd)]}):
+            skills = entry.get("skills")
+            for skill in skills if isinstance(skills, list) else []:
+                match skill:
+                    case {"name": str(name), "path": str(path), "enabled": True} if (
+                            name not in ("compact", *_CLEAR, *self._skills)):
+                        about = skill.get("description")
+                        self._skills[name] = path
+                        commands.append({"name": name, "description": about if isinstance(about, str) else ""})
+        return commands
+
+    async def _list(self, method: str, params: dict) -> list[dict]:
+        """A list that a chat can do without."""
+        try:
+            return await self._all_of(method, params, _LIST_SECONDS)
+        except EyeballError as error:
+            log.warning("Codex did not give a list (%s): %s", method, type(error).__name__)
+            return []
+
+    async def _all_of(self, method: str, params: dict, seconds: float) -> list[dict]:
+        """All pages of a list."""
+        found, cursors, cursor = [], set(), None
+        while cursor not in cursors:
+            cursors.add(cursor)
+            page = await self._server.call(method, {**params, "cursor": cursor} if cursor else params, seconds)
+            data = page.get("data")
+            found += [each for each in data if isinstance(each, dict)] if isinstance(data, list) else []
+            cursor = page.get("nextCursor") if isinstance(page.get("nextCursor"), str) else None
+        return found
+
+    async def _open_thread(self, resume: str | None = None) -> str:
+        """Starts a thread, or goes on with one. Its id. Raises `_OtherLimits` if Codex does not keep to what it was
+        asked for."""
+        mode = MODES[self._mode]
+        params = {"cwd": str(self._cwd), "sandbox": mode.sandbox, **_ASKS,
+                  "config": {"mcp_servers.eyeball": self._tool}, "developerInstructions": self._instructions}
+        if self._model:
+            params["model"] = self._model
+        try:
+            if resume:
+                answer = await self._server.call("thread/resume", {**params, "threadId": resume, "excludeTurns": True})
+            else:
+                answer = await self._server.call("thread/start", params)
+        except CodexError as error:
+            if "already has an active writer" in str(error):
+                raise EyeballError(_OPEN_ELSEWHERE) from error
+            raise
+        sandbox = answer.get("sandbox")
+        reported = {"sandbox": sandbox.get("type") if isinstance(sandbox, dict) else None,
+                    "approval policy": answer.get("approvalPolicy"), "reviewer": answer.get("approvalsReviewer")}
+        asked = {"sandbox": mode.policy, "approval policy": _ASKS["approvalPolicy"],
+                 "reviewer": _ASKS["approvalsReviewer"]}
+        for what in asked:
+            if reported[what] != asked[what]:
+                raise _OtherLimits(f"Codex reported another {what} than this chat asked for, so the chat was ended.")
+        thread, model, effort = answer.get("thread"), answer.get("model"), answer.get("reasoningEffort")
+        id = thread.get("id") if isinstance(thread, dict) else None
+        if not isinstance(id, str) or not id or not isinstance(model, str):
+            raise _OtherLimits(_ODD_START)
+        self._model = self._model or model
+        self._effort = self._effort or (effort if isinstance(effort, str) else None)
+        return id
+
+    def _usable_effort(self) -> str | None:
+        """None: the model's own. Another model than the one it was set for may not have it."""
+        return self._effort if self._effort in self._efforts.get(self._model, [self._effort]) else None
+
+    # Commands of the chat
+
+    async def _compact(self) -> None:
+        """A turn of its own. During another one it would end that."""
+        if self._turn is not None:
+            raise EyeballError(_NOT_NOW)
+        self._beginning = asyncio.get_running_loop().create_future()
+        try:
+            await self._server.call("thread/compact/start", {"threadId": self._thread})
+            async with asyncio.timeout(_BEGIN_SECONDS):
+                begun = await self._beginning
+        except TimeoutError:
+            begun = False
+        finally:
+            self._beginning = None
+        if not begun:
+            raise EyeballError(_NOT_BEGUN)
+
+    async def _clear(self) -> None:
+        """Goes on in a new thread, and lets go of the old one, so that another program can open it."""
+        try:
+            thread = await self._open_thread()
+        except _OtherLimits as error:
+            self._reason = str(error)
+            await self._server.close()
+            return
+        old, commands = self._thread, self._commands
+        self._put(TurnStart())
+        for event in self._items.cut_off():  # if Codex had begun a turn by itself: its end is not heard any more
+            self._put(event)
+        self._thread, self._listed = thread, False
+        self._commands, self._late = {}, []
+        self._turn_over()
+        # Chats shows the same note, by the same id, once the new session is named. By then more has been said.
+        self._put(note(cleared_id(thread), cleared("Codex")))
+        await self._let_go(old, commands)
+        self._put(TurnEnd(None, False))
+
+    async def _let_go(self, thread: str, commands: dict[str, _Command]) -> None:
+        """Also of what it runs: nobody would hear of that any more, nor could stop it."""
+        stopped = True
+        for id, command in commands.items():
+            stopped = await self._try(self._end_command(thread, id, command)) and stopped
+            self._put(TaskEvent(id, command.text, False))
+        if commands:
+            self._put(note(f"stopped_{thread}", _BACKGROUND_STOPPED if stopped else _BACKGROUND_LEFT))
+        await self._try(self._server.call("thread/unsubscribe", {"threadId": thread}, _LET_GO_SECONDS))
+
+    async def _try(self, letting_go: Awaitable) -> bool:
+        try:
+            await letting_go
+        except EyeballError as error:
+            log.warning("Codex did not let go of a session: %s", type(error).__name__)
+            return False
+        return True
+
+    async def _end_command(self, thread: str, item_id: str, command: _Command) -> bool:
+        """False: it did not run any more."""
+        process = command.process or await self._find_process(thread, item_id)
+        if process is None:
+            return False
+        answer = await self._server.call("thread/backgroundTerminals/terminate",
+                                         {"threadId": thread, "processId": process}, _LET_GO_SECONDS)
+        return answer.get("terminated") is True
+
+    async def _find_process(self, thread: str, item_id: str) -> str | None:
+        """None: it does not run any more."""
+        running = await self._all_of("thread/backgroundTerminals/list", {"threadId": thread}, _LET_GO_SECONDS)
+        process = next((each.get("processId") for each in running if each.get("itemId") == item_id), None)
+        return process if isinstance(process, str) else None
+
+    # What Codex tells
+
+    def _put(self, event: Event) -> None:
+        if not self._over:  # `Ended` is the last one
+            self._events.put_nowait(event)
+
+    def _on_note(self, method: str, params: dict) -> None:
+        # Codex's helpers have threads of their own, and one that was left may still have something to say.
+        if self._thread is None or params.get("threadId") != self._thread:
+            return
+        match method:
+            case "turn/started":
+                self._begin(_turn_id(params))
+            case "turn/completed":
+                self._complete(params)
+            case "error":
+                self._fail(params)
+            case _:
+                events = self._items.feed(method, params)
+                self._show(events)
+                for event in events:
+                    if isinstance(event, ItemEvent) and event.item["t"] == "action":
+                        self._follow_action(event.item, params.get("item"))
+
+    def _begin(self, turn: str | None) -> None:
+        self._turn = turn or self._turn
+        self._name_session()
+        self._running = True
+        self._put(TurnStart())
+        late, self._late = self._late, []
+        self._show(late)
+        if self._beginning and not self._beginning.done():
+            self._beginning.set_result(True)
+
+    def _name_session(self) -> None:
+        if not self._listed:
+            self._listed = True
+            self._put(SessionEvent(self._thread))
+
+    def _show(self, events: list[Event]) -> None:
+        if self._running:
+            for event in events:
+                self._put(event)
+        else:
+            self._late += events
+
+    def _complete(self, params: dict) -> None:
+        turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+        id = _turn_id(params)
+        if id is not None and (id == self._last_turn or self._turn is not None and id != self._turn):
+            return
+        if not self._running:
+            self._begin(id)
+        status, error = turn.get("status"), turn.get("error")
+        if status == "failed" or error:
+            self._fail({"turnId": id, "willRetry": False, "error": error})
+        for event in self._items.cut_off():
+            if isinstance(event, ItemEvent) and event.item["id"] in self._commands:  # it goes on
+                event = ItemEvent({**event.item, "failed": False})
+            self._put(event)
+        for item_id, command in self._commands.items():
+            if not command.background:
+                command.background = True
+                self._put(TaskEvent(item_id, command.text, True))
+        stopped = self._stopping and status == "interrupted"
+        self._turn_over()
+        self._last_turn = id
+        self._put(TurnEnd(self._thread, stopped))
+
+    def _turn_over(self) -> None:
+        self._turn = None
+        self._running = self._stopping = False
+        self._told.clear()
+
+    def _fail(self, params: dict) -> None:
+        """Codex tells of an error by itself and again as the turn ends. The owner sees it once."""
+        if params.get("willRetry"):
+            return
+        error = params.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(message, str) or not message:
+            if self._told:
+                return
+            message = _NO_REASON
+            params = {**params, "error": {**(error if isinstance(error, dict) else {}), "message": message}}
+        if message in self._told:
+            return
+        if events := self._items.feed("error", params):
+            self._told.add(message)
+            self._show(events)
+
+    def _follow_action(self, action: dict, item) -> None:
+        """`item`: Codex's own, if that is what told of the action."""
+        if action["done"]:
+            self._command_over(action["id"])
+            self._hand_in()
+        elif isinstance(item, dict) and item.get("type") == "commandExecution":
+            process = item.get("processId")
+            self._commands[action["id"]] = _Command(action["input"]["command"],
+                                                    process if isinstance(process, str) else None)
+
+    def _command_over(self, id: str) -> None:
+        command = self._commands.pop(id, None)
+        if command and command.background:
+            self._put(TaskEvent(id, command.text, False))
+
+    # What came in while it works
+
+    def _hand_in(self) -> None:
+        """After each finished action, as Claude's hook does."""
+        if not self._running or self._turn is None or self._stopping:
+            return
+        if text := self._extra_context():
+            task = asyncio.create_task(self._steer(self._turn, text))
+            self._handing_in.add(task)
+            task.add_done_callback(self._handing_in.discard)
+
+    async def _steer(self, turn: str, text: str) -> None:
+        try:
+            await self._server.call("turn/steer", {
+                "threadId": self._thread, "expectedTurnId": turn, "input": [_text_part(text)]})
+        except EyeballError as error:  # the turn may just have ended. It is told only once, so it goes with the next.
+            log.warning("Codex did not take a result while it worked: %s", type(error).__name__)
+            self._not_handed_in.append(text)
+
+    # What Codex asks
+
+    async def _on_request(self, method: str, params: dict) -> dict | None:
+        """The answer to a request of Codex's. None is an error for Codex, never a yes. Every question for the owner
+        begins here; so far there is none."""
+        return None
+
+    # Its end
+
+    def _on_gone(self) -> None:
+        self._finish(None if self._closing else self._reason or _ENDED)
+
+    def _finish(self, reason: str | None) -> None:
+        """Once, whoever ended it. A turn that ran gets no TurnEnd then: after one, Chats would send what waits."""
+        if self._over:
+            return
+        if self._beginning and not self._beginning.done():
+            self._beginning.set_result(False)
+        for event in [*self._late, *self._items.cut_off(), Ended(reason)]:
+            self._put(event)
+        self._over = True
+
+
+class _OtherLimits(EyeballError):
+    """This Codex must not go on."""
+
+
+def _text_part(text: str) -> dict:
+    return {"type": "text", "text": text, "text_elements": []}
+
+
+def _turn_id(params: dict) -> str | None:
+    turn = params.get("turn")
+    id = turn.get("id") if isinstance(turn, dict) else None
+    return id if isinstance(id, str) else None

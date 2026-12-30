@@ -16,6 +16,7 @@ from ..errors import NotFound, ValidationError
 from .attachments import without_block
 from .chats import KEEP_ITEMS
 from .claude_items import AFTER_CLEAR, CLEARED, begins_with_clear, history, note
+from .model import cleared_id
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 # The entry point of a Claude started by the SDK, as the chats of every Eyeball server are.
@@ -48,7 +49,7 @@ def claude_history(session_id: str, cwd: str, before: str | None = None,
     messages = get_session_messages(session_id, cwd)
     items = history(messages, _denied(session_id), files_key)
     if begins_with_clear(messages):
-        items.insert(0, note(_seam(session_id), AFTER_CLEAR).item)
+        items.insert(0, note(cleared_id(session_id), AFTER_CLEAR).item)
     if before is not None:
         end = next((place for place, item in enumerate(items)
                     if item["id"] == before and item["t"] in ("reply", "action")), None)
@@ -94,19 +95,15 @@ def earlier_history(session_ids: list[str], cwd: str, before: str | None,
             if earlier:
                 break
             above, earlier = claude_history(older, cwd, files_key=files_key)
-            items = [*above, note(_seam(newer), CLEARED).item, *(item for item in items if item["id"] != _seam(newer))]
+            items = [*above, note(cleared_id(newer), CLEARED).item,
+                     *(item for item in items if item["id"] != cleared_id(newer))]
             if any(item["t"] in ("reply", "action") for item in above):
                 earlier = earlier or older != session_ids[-1]
                 if older != session_ids[-1]:  # what it followed comes with the next page
-                    items = [item for item in items if item["id"] != _seam(older)]
+                    items = [item for item in items if item["id"] != cleared_id(older)]
                 break
         return items, earlier
     raise NotFound("That message is not in this session.")
-
-
-def _seam(session_id: str) -> str:
-    """The id of the note above what was said in that session after /clear."""
-    return f"cleared_{session_id}"
 
 
 def check_id(session_id: str) -> str:

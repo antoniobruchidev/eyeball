@@ -243,6 +243,15 @@ def test_what_an_mcp_tool_was_given_and_gave_is_shown_in_any_shape():
     assert feed(completed(mcp_call("completed", arguments=None)))[0].item["input"] == {}
 
 
+@pytest.mark.parametrize("block, shown", [("odd", "[unknown]"), (None, "[unknown]"), ({"data": "x"}, "[unknown]"),
+                                          ({"type": "text"}, "[text]")])
+def test_a_block_that_cannot_be_read_does_not_lose_the_action(block, shown):
+    result = {"content": [text("opened"), block], "structuredContent": None, "_meta": None}
+    [event] = feed(completed(mcp_call("failed", result=result)))
+    assert event.item["result"] == f"opened\n{shown}"
+    assert event.item["failed"] and event.item["done"]
+
+
 def test_any_other_item_is_an_action_by_its_type():
     search = {"type": "webSearch", "id": "w1", "query": "", "action": None, "results": None, "startedAtMs": 1}
     found = {**search, "query": "uv", "action": {"type": "search", "query": "uv", "queries": None}}
