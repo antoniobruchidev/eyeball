@@ -435,11 +435,12 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## src/eyeball/agentchat/
 
 - `__init__.py` — Empty package marker for the chats with an agent. <!--hash:e69de29b-->
-- `brought.py` — Finds the skills, commands, agents and workflows a repo brings and reads their headers, for the trust question. <!--hash:4596c2b0-->
+- `brought.py` — Finds the skills, commands, agents and workflows a repo brings, for the trust question. <!--hash:a7032372-->
 - `chats.py` — The running chats: waiting messages, open questions, viewers and their frames, limits, and when a chat ends. <!--hash:89237223-->
 - `claude.py` — The only place that starts claude for a chat, through the Agent SDK: questions, modes, plans, Stop and ending; whatever is unclear is a no. <!--hash:b74047e1-->
 - `claude_items.py` — Turns Claude's messages, live or from a session's file, into chat items and events with the same ids. <!--hash:c9b6f355-->
 - `grants.py` — Names what a repo's settings let Claude do without asking, or change for it, for the trust question. <!--hash:1a608af9-->
+- `header.py` — Reads the header of a skill, command or agent if it keeps to a small plain form that all YAML readers read alike. <!--hash:7da4a6a2-->
 - `model.py` — What a chat window knows of any agent: the events, the items' shapes and the interface an agent's adapter has. <!--hash:ec01a175-->
 - `reading.py` — Reads what was said in a session in a short-lived program of its own, one at a time, with a time limit. <!--hash:258a21ba-->
 - `routes.py` — The chats' routes and websocket for the owner's browser, with the terminal's guards, and the routes by which a chat's Claude hands over commands. <!--hash:9bef918c-->
@@ -487,7 +488,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_browserwin.py` — Tests the browser window launcher: recording its CDP endpoint and waiting for browser exit, using fake processes. <!--hash:a874a1eb-->
 - `test_catalogue.py` — Tests what the repo manager reports about each listed repo. <!--hash:2b971978-->
 - `test_chat.py` — Tests the chat of one terminal: hook reports in any order make the same messages; also the eyeball chat hook itself. <!--hash:d755fbaa-->
-- `test_cli.py` — Tests the eyeball serve CLI: TLS file resolution from flags and config, voice startup lines, serve with an old or bad transcribe block, and signal-driven shutdown of a real window-less serve process. <!--hash:4c094ceb-->
+- `test_cli.py` — Tests the eyeball serve CLI: TLS file resolution from flags and config, voice startup lines, serve with an old or bad transcribe block, and signal-driven shutdown of a real window-less serve process. <!--hash:5ebb95af-->
 - `test_cli_command_done.py` — Tests that the retired `eyeball command-done` hook command is a silent no-op that exits 0 and sends nothing. <!--hash:33dec2ec-->
 - `test_cli_handoff_run.py` — Tests handoff-run, the wrapper that waits for Enter, runs the handed-over command, and reports cancel or exit status. <!--hash:76cbb237-->
 - `test_cli_handoffs.py` — Tests the handoffs hook: context for finished handoffs, busy and idle tracking, and silence outside eyeball terminals. <!--hash:021af4a2-->
@@ -584,7 +585,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__init__.py` — Package marker for the chats' tests. <!--hash:e69de29b-->
 - `fake_agent.py` — A stand-in for an agent that the tests of the chats direct. <!--hash:88d5833f-->
 - `fake_sdk.py` — A stand-in for the Agent SDK's client that plays back what the real Claude Code was seen to send. <!--hash:c77440a2-->
-- `test_brought.py` — The skills, commands, agents and workflows a repo brings: where they are found, what their headers do, and hostile files. <!--hash:9e55e4bb-->
+- `test_brought.py` — The skills, commands, agents and workflows a repo brings: where they are found, what their headers do, and hostile files. <!--hash:e84e7c5a-->
 - `test_chats.py` — Tests the running chats: the queue, Stop, questions, viewers, limits and endings. <!--hash:e876a953-->
 - `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:e3b98152-->
 - `test_claude_items.py` — Tests the chat items made from live messages and from stored sessions. <!--hash:2390b8aa-->
