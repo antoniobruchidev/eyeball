@@ -264,7 +264,7 @@ class Chat:
         self._check_not_over()
         if not text.strip() and not files:
             raise ValidationError("a message cannot be empty")
-        message = _Message(f"m_{secrets.token_hex(4)}", text, sender, self._files_to_send(text, files))
+        message = _Message(f"m_{secrets.token_hex(4)}", text, sender, self.files_to_send(text, files))
         for file in message.files:
             del self._unsent_files[file.id]
             self._sent_files.add(file.id)
@@ -328,7 +328,9 @@ class Chat:
         """Those of them that this chat has and that can be sent."""
         return [self._unsent_files[id] for id in file_ids if id in self._unsent_files]
 
-    def _files_to_send(self, text: str, file_ids: list[str]) -> tuple[Attachment, ...]:
+    def files_to_send(self, text: str, file_ids: list[str]) -> tuple[Attachment, ...]:
+        """These, if a message can go with them."""
+        self._check_not_over()
         if len(file_ids) > MOST_FILES:
             raise ValidationError(f"A message can have at most {MOST_FILES} files.")
         if len(set(file_ids)) != len(file_ids):

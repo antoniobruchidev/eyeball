@@ -439,20 +439,26 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         find(chat_id)
         body = await read(request, unlock, MessageBody)
         chat = find(chat_id)
-        # Nothing waits from here on: a file is there, is sent and is kept in one step.
-        given = chat.files_known(body.files)
-        lost = files.missing(given)
-        try:
-            if lost:
-                raise NotFound
-            message_id = await chat.send(body.text, files=body.files)
-        except NotFound:
-            for file_id in lost:
-                chat.forget_file(file_id)
-            known = {file.id for file in given} - set(lost)
+
+        def some_are_gone() -> _Answer:
+            known = {file.id for file in chat.files_known(body.files)}
             return _needs("files", "Some files are not on the computer any more. Attach them again, or remove them.",
                           lost=[file_id for file_id in body.files if file_id not in known])
-        files.note_sent(given)
+
+        try:
+            if body.files:
+                given = chat.files_to_send(body.text, body.files)
+                # In the end it may not be sent after all, as when the chat ends now. Then it is only kept for longer.
+                lost = await asyncio.to_thread(files.take, given)
+                still_unlocked(unlock)
+                find(chat_id)
+                for file in chat.files_known(lost):
+                    chat.forget_file(file.id)
+            # Nothing waits from here on.
+            message_id = await chat.send(body.text, files=body.files)
+        except NotFound:
+            find(chat_id)  # or the chat itself is gone
+            return some_are_gone()
         return {"id": message_id}
 
     @router.delete("/{chat_id}/messages/{message_id}")
@@ -460,7 +466,7 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         chat = find(chat_id)
         still_unlocked(unlock)
         message = chat.take_back(message_id)
-        files.note_unsent(message.files)
+        await asyncio.to_thread(files.note_unsent, message.files)
         return {"text": message.text, "files": [file.shown() for file in message.files]}
 
     @router.post("/{chat_id}/attachments", status_code=201)
@@ -480,8 +486,8 @@ def add_routes(app: FastAPI, *, chats: Chats, trust: Trust, terminals: terminal.
         try:
             check()
             chat.add_file(file)
-        except BaseException:
-            files.remove(file.id)
+        except Exception:
+            await asyncio.to_thread(files.remove, file.id)
             raise
         return file.shown()
 

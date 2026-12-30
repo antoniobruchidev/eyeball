@@ -1454,6 +1454,37 @@ def test_a_file_that_is_gone_from_the_disk_is_named(here, repo, agents, trusted)
     assert here.post(f"/api/chats/{chat}/messages", json={"text": "x", "files": [here_still["id"]]}).status_code == 200
 
 
+def test_nothing_else_waits_for_the_files_on_the_disk(here, app, repo, agents, trusted):
+    chat = new_chat(here)
+    file = attach(here, chat)
+    sent = []
+    with app.state.chat_files._lock:  # as while old files are looked for
+        sending = threading.Thread(target=lambda: sent.append(
+            here.post(f"/api/chats/{chat}/messages", json={"text": "x", "files": [file["id"]]}).status_code), daemon=True)
+        sending.start()
+        sending.join(0.3)
+        assert sending.is_alive()
+        looking = threading.Thread(target=lambda: sent.append(here.get("/api/chats").status_code), daemon=True)
+        looking.start()
+        looking.join(3)
+        assert sent == [200]
+    sending.join(5)
+    assert sent == [200, 200]
+
+
+def test_a_chat_that_goes_while_its_files_are_looked_at_is_said_to_be_gone(here, app, repo, agents, trusted, monkeypatch):
+    chat = new_chat(here)
+    file = attach(here, chat)
+    take = app.state.chat_files.take
+
+    def closed_meanwhile(files):
+        here.delete(f"/api/chats/{chat}")
+        return take(files)
+    monkeypatch.setattr(app.state.chat_files, "take", closed_meanwhile)
+    answer = here.post(f"/api/chats/{chat}/messages", json={"text": "x", "files": [file["id"]]})
+    assert answer.status_code == 404 and agents.made[0].sent == []
+
+
 def test_a_file_that_is_too_large_is_said(here, repo, trusted, monkeypatch):
     monkeypatch.setattr(attachments, "MOST_BYTES", 1024 * 1024)
     chat = new_chat(here)

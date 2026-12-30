@@ -22,7 +22,7 @@ import stat
 import threading
 import time
 import unicodedata
-from collections.abc import AsyncIterable, Callable, Iterator
+from collections.abc import AsyncIterable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +37,7 @@ KEEP_DAYS = 30
 NAME_BYTES = 120  # of a name, well below what a file system takes
 
 _FOLDER = "attachments"
+_BEING_DELETED = re.compile(r"\.gone-[0-9a-f]{32}")
 _UNSENT = ".unsent"  # beside a file that no message has taken. No file's own name begins with a dot.
 _ID = re.compile(r"[0-9a-f]{32}")
 _OPEN_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -64,7 +65,8 @@ class Attachment:
 
 # Names
 
-# Beside letters, digits and marks. Nothing that a shell, a tag, a quote or Claude Code's @ would make something of.
+# Beside letters, digits and marks. No quote, no $, nothing of a tag, and not Claude Code's @. In a shell a name still
+# needs quotes: for the space and the parentheses.
 _PLAIN = set(" ._-+=,()")
 # Letters and marks by Unicode's word, but nothing to see.
 _BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
@@ -134,12 +136,25 @@ class Folder:
         return Attachment(new.id, new.name, new.size, str(self._repo / self._name / _FOLDER / new.id / new.name))
 
     def remove(self, id: str) -> None:
-        with self._lock, contextlib.suppress(FileNotFoundError), self._open() as folder:
-            shutil.rmtree(id, dir_fd=folder)
+        with contextlib.suppress(FileNotFoundError), self._open() as folder:
+            with self._lock:
+                gone = self._set_aside(id, folder)
+            shutil.rmtree(gone, dir_fd=folder)
 
-    def missing(self, files: list[Attachment]) -> list[str]:
-        """The ids of those that are not there any more."""
-        return [file.id for file in files if not self._is_there(file)]
+    def _set_aside(self, id: str, folder: int) -> str:
+        """Takes a file's folder away under the lock, to be deleted without it: there can be very much in it."""
+        gone = f".gone-{secrets.token_hex(16)}"
+        os.rename(id, gone, src_dir_fd=folder, dst_dir_fd=folder)
+        return gone
+
+    def take(self, files: Iterable[Attachment]) -> list[str]:
+        """For a message that is sent now: from here on they are kept for the longer time. The ids of those that are
+        not there any more; if there are any, nothing was changed."""
+        with self._lock:
+            missing = [file.id for file in files if not self._is_there(file)]
+            if not missing:
+                self._note(files, lambda own: os.unlink(_UNSENT, dir_fd=own))
+        return missing
 
     def _is_there(self, file: Attachment) -> bool:
         try:
@@ -148,17 +163,14 @@ class Folder:
         except (OSError, EyeballError):
             return False
 
-    def note_sent(self, files: list[Attachment]) -> None:
-        """From now on they are kept for the longer time."""
-        self._note(files, lambda own: os.unlink(_UNSENT, dir_fd=own))
+    def note_unsent(self, files: Iterable[Attachment]) -> None:
+        with self._lock:
+            self._note(files, lambda own: os.close(os.open(_UNSENT, _NEW_FILE, 0o600, dir_fd=own)))
 
-    def note_unsent(self, files: list[Attachment]) -> None:
-        self._note(files, lambda own: os.close(os.open(_UNSENT, _NEW_FILE, 0o600, dir_fd=own)))
-
-    def _note(self, files: list[Attachment], change: Callable[[int], None]) -> None:
+    def _note(self, files: Iterable[Attachment], change: Callable[[int], None]) -> None:
         for file in files:
             try:
-                with self._lock, self._open(file.id) as own:
+                with self._open(file.id) as own:
                     change(own)
             except (OSError, EyeballError) as error:  # it is only kept for another time than it should be
                 log.warning("How long a file of a chat is kept could not be noted: %s", type(error).__name__)
@@ -166,11 +178,18 @@ class Folder:
     def tidy(self) -> None:
         """Throws away what is too old. Only what is named as this names it: anything else there is somebody's own."""
         with contextlib.suppress(FileNotFoundError, EyeballError), self._open() as folder:
-            for id in filter(_ID.fullmatch, os.listdir(folder)):
+            for name in os.listdir(folder):
                 try:
-                    with self._lock:
-                        if id not in self._arriving and self._is_too_old(id, folder):
-                            shutil.rmtree(id, dir_fd=folder)
+                    if _BEING_DELETED.fullmatch(name):  # by a server that ended in the middle of it
+                        shutil.rmtree(name, dir_fd=folder)
+                    elif _ID.fullmatch(name) and self._is_too_old(name, folder):
+                        with self._lock:  # it may have been sent just now
+                            if name in self._arriving or not self._is_too_old(name, folder):
+                                continue
+                            gone = self._set_aside(name, folder)
+                        shutil.rmtree(gone, dir_fd=folder)
+                except FileNotFoundError:  # taken away meanwhile
+                    pass
                 except OSError as error:
                     log.warning("An old file of a chat could not be removed: %s", type(error).__name__)
 
@@ -243,6 +262,7 @@ class _New:
         self.size = 0
         self._folder = folder
         self._fd: int | None = None
+        self._has_folder = False
 
     def begin(self) -> None:
         with self._folder._lock, self._folder._open(make=True) as folder:
@@ -251,13 +271,13 @@ class _New:
                                    f"{FOLDER_BYTES // 1024 ** 3} GB. Delete what you no longer need there.")
             self._folder._arriving[self.id] = self.most
             os.fchmod(folder, 0o700)
-            with contextlib.suppress(FileExistsError), _open_new(".gitignore", folder) as ignore:
-                ignore.write(b"*\n")
+            _keep_from_git(folder)
             os.mkdir(self.id, 0o700, dir_fd=folder)
+            self._has_folder = True
             own = os.open(self.id, _OPEN_FOLDER, dir_fd=folder)
             try:
                 os.close(os.open(_UNSENT, _NEW_FILE, 0o600, dir_fd=own))
-                self._fd = os.open(self.name, _NEW_FILE, 0o600, dir_fd=own)
+                self._fd = os.open(self.name, _NEW_FILE, 0o644, dir_fd=own)  # a copy takes the mode along
             finally:
                 os.close(own)
 
@@ -275,7 +295,8 @@ class _New:
         with contextlib.suppress(OSError):
             self._close()
         try:
-            self._folder.remove(self.id)
+            if self._has_folder:
+                self._folder.remove(self.id)
         except (OSError, EyeballError) as error:  # it goes after a day
             log.warning("What arrived of a file could not be removed: %s", type(error).__name__)
         with self._folder._lock:
@@ -287,8 +308,21 @@ class _New:
             os.close(fd)
 
 
-def _open_new(name: str, folder: int):
-    return os.fdopen(os.open(name, _NEW_FILE, 0o600, dir_fd=folder), "wb")
+def _keep_from_git(folder: int) -> None:
+    """Puts a .gitignore in there, whole or not at all. One with something in it, or that is no file, is the owner's."""
+    with contextlib.suppress(FileNotFoundError):
+        found = os.stat(".gitignore", dir_fd=folder, follow_symlinks=False)
+        if found.st_size or not stat.S_ISREG(found.st_mode):
+            return
+    new = f".gitignore.{secrets.token_hex(8)}"
+    fd = os.open(new, _NEW_FILE, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "wb") as ignore:
+            ignore.write(b"*\n")
+        os.rename(new, ".gitignore", src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        os.unlink(new, dir_fd=folder)
+        raise
 
 
 async def _whole(work: Callable, *args) -> None:
@@ -318,7 +352,10 @@ def _not_saved(error: OSError) -> EyeballError:
 _OPENS = '<eyeball-attachments seal="'
 _BLOCK = re.compile(r'<eyeball-attachments seal="([0-9a-f]{64})">(\n.*\n)</eyeball-attachments>', re.DOTALL)
 _LIKE_A_TAG = re.compile(r"<(?=[\s/]*eyeball-attachments)", re.IGNORECASE)
+_CUT_OFF = re.compile("<(?:" + "|".join(re.escape(_OPENS[1:end]) for end in range(len(_OPENS) - 1, 1, -1)) + ")$")
 _SAYS = "Added by Eyeball: the owner attached these files to this message. They are on this computer, at:"
+_ASKS = ("Leave them where they are, do not work in their folders or write anything there, since that is deleted later, "
+         "and stay in the repo's folder.")
 
 
 def for_claude(text: str, files: list[Attachment], key: bytes) -> str:
@@ -328,7 +365,7 @@ def for_claude(text: str, files: list[Attachment], key: bytes) -> str:
     if not files:
         return text
     paths = "".join(f"- {json.dumps(file.path, ensure_ascii=False)}\n" for file in files)
-    inside = f"\n{_SAYS}\n{paths}"
+    inside = f"\n{_SAYS}\n{paths}{_ASKS}\n"
     block = f'{_OPENS}{_seal(text, inside, key)}">{inside}</eyeball-attachments>'
     return f"{text}\n\n{block}" if text.strip() else block
 
@@ -347,7 +384,12 @@ def taken_apart(told: str, key: bytes) -> tuple[str, list[str]]:
 def without_block(title: str) -> str:
     """A session's title, which Claude Code makes of the first message, and may have cut within the block."""
     text, opens, _ = title.partition(_OPENS)
-    return (text.strip() or "Attached files") if opens else title
+    if not opens:
+        whole = title.removesuffix("\u2026")
+        text = whole[:-1] if title.endswith("<\u2026") else _CUT_OFF.sub("", whole)
+        if text == whole:
+            return title
+    return text.strip() or "Attached files"
 
 
 def _seal(text: str, inside: str, key: bytes) -> str:
