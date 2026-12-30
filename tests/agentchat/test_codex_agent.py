@@ -206,7 +206,9 @@ def test_start_names_sandbox_policy_and_reviewer(codex, mode, sandbox, reported,
     [params] = sent(codex, method)
     assert params == {
         "cwd": str(Path(codex.cli).parent), "sandbox": sandbox, "approvalPolicy": "on-request",
-        "approvalsReviewer": "user", "config": {"mcp_servers.eyeball": TOOL}, "developerInstructions": OPEN_IN_A_TAB,
+        "approvalsReviewer": "user", "developerInstructions": OPEN_IN_A_TAB,
+        "config": {"mcp_servers.eyeball": TOOL, "sandbox_workspace_write.network_access": False,
+                   "sandbox_workspace_write.writable_roots": []},
         **({"threadId": "th-1", "excludeTurns": True} if resume else {})}
     assert info.mode == (mode or "workspace") and info.model == "big" and info.notes == []
 
@@ -225,6 +227,28 @@ def test_another_sandbox_than_asked_for_ends_the_start(codex, other, resume):
         return await Listening(agent).end()
     assert run(test()) == [Ended(None)]
     assert not sent(codex, "turn/start")
+
+
+@pytest.mark.parametrize("resume", [None, "th-1"])
+@pytest.mark.parametrize("wider", [{"networkAccess": True}, {"networkAccess": None}, {"writableRoots": ["/data", "/"]},
+                                   {"writableRoots": None}, {"writableRoots": [["/"]]}])
+def test_a_wider_sandbox_than_asked_for_ends_the_start(codex, wider, resume):
+    codex.on("config/read", writing(roots=[("/data", USER), ("/more", USER)]))
+    codex.on("thread/resume" if resume else "thread/start", thread(sandbox={**WRITE, **wider}))
+    assert refused_start(codex, resume=resume) == (
+        "Codex reported another sandbox than this chat asked for, so the chat was ended.")
+
+
+@pytest.mark.parametrize("narrower", [{"writableRoots": ["/more", "/data"], "networkAccess": True},
+                                      {"writableRoots": ["/data"]}, {}])
+def test_a_sandbox_that_is_not_wider_is_taken(codex, narrower):
+    codex.on("config/read", writing((True, USER), [("/data", USER), ("/more", USER)]))
+    codex.on("thread/start", thread(sandbox={**WRITE, **narrower}))
+
+    async def test():
+        async with running(codex) as chat:
+            return chat.info.mode
+    assert run(test()) == "workspace"
 
 
 def test_what_the_owner_can_pick(codex):
@@ -536,13 +560,19 @@ def test_each_turn_repeats_mode_and_model(codex):
     (writing(exclude_tmp=(False, USER)), {}),
     ({"result": {**writing((True, USER))["result"], "origins": None}}, {}),
 ])
-def test_what_a_repo_opens_is_never_sent_on(codex, settings, sent_on):
+@pytest.mark.parametrize("method", ["thread/start", "thread/resume"])
+def test_what_a_repo_opens_is_never_sent_on(codex, settings, sent_on, method):
     codex.on("config/read", settings)
+    codex.on(method, thread(sandbox={**WRITE, **sent_on}))
 
     async def test():
-        async with running(codex) as chat:
+        async with running(codex, resume="th-1" if method == "thread/resume" else None) as chat:
             await chat.agent.send("hi")
     run(test())
+    # Codex keeps the folders it starts with, whatever a turn says.
+    started = sent(codex, method)[0]["config"]
+    assert started["sandbox_workspace_write.network_access"] is sent_on.get("networkAccess", False)
+    assert started["sandbox_workspace_write.writable_roots"] == sent_on.get("writableRoots", [])
     assert sent(codex, "turn/start")[0]["sandboxPolicy"] == {**WRITE, **sent_on}
 
 

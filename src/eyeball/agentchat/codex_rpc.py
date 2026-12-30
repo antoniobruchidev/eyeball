@@ -17,6 +17,8 @@ from ..errors import EyeballError
 from .claude import OF_ANOTHER_SESSION
 
 OLDEST = (0, 180, 0)
+# Without the delay a session that was let go stays locked for a minute, for every other program.
+_ARGS = ("-c", "thread_unload_delay_secs=0", "app-server")
 _NEEDS = "needs {}.{}.{} or newer.".format(*OLDEST)
 _UNREADABLE_VERSION = f"The version of Codex could not be read. The chat {_NEEDS}"
 _NOT_STARTED = "Codex could not be started."
@@ -93,7 +95,7 @@ class CodexServer:
             try:
                 # In a group of its own: `codex` may be a script that starts the real one.
                 await asyncio.get_running_loop().subprocess_exec(
-                    lambda: _Pipes(self), self._cli, "app-server", cwd=self._cwd, env=self._env,
+                    lambda: _Pipes(self), self._cli, *_ARGS, cwd=self._cwd, env=self._env,
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,  # it could hold some of the chat
                     start_new_session=True)

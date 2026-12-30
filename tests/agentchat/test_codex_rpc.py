@@ -117,7 +117,7 @@ def test_it_says_who_it_is_and_what_it_can(codex):
             "capabilities": {"experimentalApi": True}}},
         {"method": "initialized"},
     ]
-    assert codex.started["args"] == ["app-server"] and codex.started["cwd"] == codex_folder(codex)
+    assert codex.started["args"] == ["-c", "thread_unload_delay_secs=0", "app-server"] and codex.started["cwd"] == codex_folder(codex)
 
 
 @pytest.mark.parametrize("version", ["0.180.0", "0.180.1", "0.200.0", "1.0.0", "0.181.0-alpha.2"])

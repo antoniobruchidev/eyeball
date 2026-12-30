@@ -400,7 +400,12 @@ class CodexAgent:
         asked_mode = self._mode
         mode = MODES[asked_mode]
         params = {"cwd": str(self._cwd), "sandbox": mode.sandbox, **_ASKS,
-                  "config": {"mcp_servers.eyeball": self._tool}, "developerInstructions": self._instructions}
+                  "developerInstructions": self._instructions,
+                  # The latter two in every mode, also if they open nothing: else those of the repo's configuration get
+                  # in, and Codex keeps its folders whatever a turn says.
+                  "config": {"mcp_servers.eyeball": self._tool,
+                             "sandbox_workspace_write.network_access": self._writing["networkAccess"],
+                             "sandbox_workspace_write.writable_roots": self._writing["writableRoots"]}}
         if self._model:
             params["model"] = self._model
         try:
@@ -413,7 +418,8 @@ class CodexAgent:
                 raise EyeballError(_OPEN_ELSEWHERE) from error
             raise
         sandbox = answer.get("sandbox")
-        reported = {"sandbox": sandbox.get("type") if isinstance(sandbox, dict) else None,
+        usable = isinstance(sandbox, dict) and not self._is_wider(sandbox)
+        reported = {"sandbox": sandbox.get("type") if usable else None,
                     "approval policy": answer.get("approvalPolicy"), "reviewer": answer.get("approvalsReviewer")}
         asked = {"sandbox": mode.policy, "approval policy": _ASKS["approvalPolicy"],
                  "reviewer": _ASKS["approvalsReviewer"]}
@@ -428,6 +434,15 @@ class CodexAgent:
         self._effort = self._effort or (effort if isinstance(effort, str) else None)
         self._told_mode = asked_mode
         return id
+
+    def _is_wider(self, sandbox: dict) -> bool:
+        """Whether that sandbox, as Codex reports it, opens more than was asked for, or cannot be read."""
+        if sandbox.get("type") != "workspaceWrite":
+            return False
+        network, roots = sandbox.get("networkAccess"), sandbox.get("writableRoots")
+        if network is not False and not (network is True and self._writing["networkAccess"]):
+            return True
+        return not isinstance(roots, list) or any(root not in self._writing["writableRoots"] for root in roots)
 
     def _usable_effort(self) -> str | None:
         """None: the model's own. Another model than the one it was set for may not have it."""
