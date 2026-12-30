@@ -13,6 +13,7 @@ Items, questions and answers are plain dicts because they go to the browser as J
                "input": dict, "why": str | None, "always": {"rules": [str], "saved": str} | None,
                "mode_after": str | None,  # for a plan: the mode that approving it sets
                "state": "open" | "answered" | "gone", "answer": Answer | None}
+              # and "folder": str for a command that is known to run in another folder than the chat's
     Answer: {"answer": "allow" | "always" | "deny", "reason": str | None,
              "answers": {question text: str} | None}
 """

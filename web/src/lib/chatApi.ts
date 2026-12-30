@@ -24,6 +24,8 @@ export interface ChatQuestion {
   title: string
   input: Record<string, unknown>
   why: string | null
+  /** For a command that is known to run in another folder than the chat's. */
+  folder?: string
   always: { rules: string[]; saved: string } | null
   /** For a plan: the mode that its approval sets. */
   mode_after: string | null

@@ -64,10 +64,18 @@ class FakeClient:
         """Claude Code asks whether it may use a tool."""
         return await self.options.can_use_tool(tool, input, ToolPermissionContext(**context))
 
-    async def after_tool(self, **input) -> dict:
+    async def before_command(self, id: str, cwd: str, **input) -> dict:
+        [matcher] = self.options.hooks["PreToolUse"]
+        assert matcher.matcher == "Bash"
+        return await self._hook(matcher, "PreToolUse", id, cwd=cwd, **input)
+
+    async def after_tool(self, id: str = "t1", **input) -> dict:
         [matcher] = self.options.hooks["PostToolUse"]
+        return await self._hook(matcher, "PostToolUse", id, **input)
+
+    async def _hook(self, matcher, event: str, id: str, **input) -> dict:
         [hook] = matcher.hooks
-        return await hook({"hook_event_name": "PostToolUse", "tool_name": "Bash", **input}, "t1", {"signal": None})
+        return await hook({"hook_event_name": event, "tool_name": "Bash", "tool_use_id": id, **input}, id, {"signal": None})
 
     # What ClaudeSDKClient has:
 

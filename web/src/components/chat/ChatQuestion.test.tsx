@@ -57,6 +57,16 @@ describe('what a card shows', () => {
     expect(screen.getByText('300 lines')).toBeTruthy()
   })
 
+  it('is the folder of a command that runs in another one than the chat', async () => {
+    const view = await show(bash({ folder: '/repo/.eyeball/att\u202eachments/1' }))
+    expect(screen.getByText(/^Runs in another folder/).textContent).toBe('Runs in another folder than the chat: /repo/.eyeball/att\\u202eachments/1')
+    view.now(bash({ folder: '/repo/sub', state: 'answered', answer: said({}) }))
+    fireEvent.click(screen.getByRole('button', { name: /^Claude wants to run a command/ }))
+    expect(screen.getByText(/^Runs in another folder/).textContent).toContain('/repo/sub')
+    view.now(bash())
+    expect(screen.queryByText(/^Runs in/)).toBeNull()
+  })
+
   it('is everything else that came with it, and why it is asked', async () => {
     const { container } = await show(bash({
       why: 'Nothing has checked this call.',

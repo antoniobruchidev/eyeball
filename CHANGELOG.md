@@ -16,6 +16,7 @@ own store version numbers; each release says which app versions it pairs with.
   answer Claude's questions with buttons.
 - Give Claude files in its chat, also from another device: pick them with the paper clip, paste
   them into the field or drop them on the chat.
+- When Claude asks to run a command in another folder than the chat's, the question says in which.
 - `eyeball setup` ends with the code for your phone, right in the terminal, also
   before you have added a project. It needs version 1.1.0 of the phone app.
 - The repo manager's page offers **Update for the phone chat** for a repo that

@@ -1290,6 +1290,100 @@ def test_the_sdk_logs_no_chat_text():
     assert not logging.getLogger("claude_agent_sdk._internal.query").isEnabledFor(logging.ERROR)
 
 
+# The folder of a command
+
+
+ELSEWHERE = "/repo/.eyeball/attachments/0/"
+
+
+def folders(play, answer=None):
+    """What the cards say of the folder, by the call's id. `play` gets the client and a function that asks."""
+    async def run():
+        owner, client = Owner(answer or allow()), FakeClient()
+
+        async def ask(id, tool="Bash", **context):
+            await client.ask(tool, {"command": id}, tool_use_id=id, **context)
+        async with running(client, owner):
+            await play(client, ask)
+        return {question["input"]["command"]: question.get("folder") for question in owner.questions}
+    return asyncio.run(run())
+
+
+def test_a_card_names_the_folder_of_a_command_that_runs_elsewhere():
+    async def play(client, ask):
+        assert await client.before_command("a", ELSEWHERE) == {}  # says neither yes nor no
+        await ask("a")
+        await client.after_tool("a", cwd=ELSEWHERE)
+        await client.before_command("b", "/repo")
+        await ask("b")
+        await client.after_tool("b", cwd="/repo")
+        await client.before_command("c", "/repo/sub\u202e")
+        await ask("c")
+    assert folders(play) == {"a": ELSEWHERE, "b": None, "c": "/repo/sub\u202e"}
+
+
+def test_the_chats_own_folder_by_another_name_is_not_elsewhere(tmp_path):
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to("real")
+
+    async def run():
+        owner, client = Owner(allow()), FakeClient()
+        async with running(client, owner, cwd=tmp_path / "link"):
+            await client.before_command("a", str(tmp_path / "real"))
+            await client.ask("Bash", BASH, tool_use_id="a")
+        assert "folder" not in owner.questions[0]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cwd", [None, "", 3, "sub"])
+def test_a_folder_that_was_not_told_is_not_claimed(cwd):
+    async def play(client, ask):
+        await ask("never told")
+        await client.before_command("odd", cwd)
+        await ask("odd")
+        await client.before_command("other tool", ELSEWHERE)
+        await ask("other tool", tool="Monitor")
+    assert folders(play) == {"never told": None, "odd": None, "other tool": None}
+
+
+def test_the_folder_of_a_helpers_command_is_not_claimed():
+    async def play(client, ask):
+        await client.before_command("a", ELSEWHERE, agent_id="helper")
+        await ask("a", agent_id="helper")
+        await client.before_command("b", ELSEWHERE)  # the helper's does not move it
+        await ask("b")
+    assert folders(play) == {"a": None, "b": ELSEWHERE}
+
+
+def test_beside_another_command_that_may_change_it_the_folder_is_not_claimed():
+    async def play(client, ask):
+        await client.before_command("a", ELSEWHERE)
+        await client.before_command("b", ELSEWHERE)
+        await ask("a")
+        await ask("b")
+        await client.after_tool("a", cwd="/repo")
+        await client.after_tool("b", cwd="/repo")
+        await client.before_command("c", ELSEWHERE)
+        await ask("c")
+    assert folders(play) == {"a": None, "b": None, "c": ELSEWHERE}
+
+
+@pytest.mark.parametrize("ends", ["no", "failed", "turn"])
+def test_a_command_that_did_not_go_through_does_not_hide_the_next_ones_folder(ends):
+    async def play(client, ask):
+        await client.before_command("a", ELSEWHERE)
+        if ends == "no":
+            await ask("a")
+        elif ends == "failed":
+            client.play(UserMessage(content=[ToolResultBlock("a", "exit 1", True)]))
+        else:
+            client.play(result())
+        await asyncio.sleep(0.01)
+        await client.before_command("b", ELSEWHERE)
+        await ask("b")
+    assert folders(play, answer={**allow(), "answer": "deny"})["b"] == ELSEWHERE
+
+
 # Beside the terminal
 
 

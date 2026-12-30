@@ -24,6 +24,8 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
     ToolPermissionContext,
+    ToolResultBlock,
+    UserMessage,
 )
 
 from ..errors import EyeballError, ValidationError
@@ -123,7 +125,8 @@ class ClaudeAgent:
         self._client = client_factory(ClaudeAgentOptions(
             cli_path=cli, cwd=cwd, resume=resume, env=env,
             can_use_tool=self._may_use,
-            hooks={"PostToolUse": [HookMatcher(hooks=[self._after_tool])]},
+            hooks={"PreToolUse": [HookMatcher(matcher="Bash", hooks=[self._before_command])],
+                   "PostToolUse": [HookMatcher(hooks=[self._after_tool])]},
             include_partial_messages=True,
             setting_sources=["user", "project", "local"],
             system_prompt={"type": "preset", "preset": "claude_code"},
@@ -131,6 +134,9 @@ class ClaudeAgent:
             max_buffer_size=_LARGEST_MESSAGE,
             stderr=lambda line: None,  # without this it would go to the server's log
         ))
+        self._cwd = cwd
+        # Where each command of Claude's own starts that has not ended yet, by the call's id. None: not certain.
+        self._folders: dict[str, str | None] = {}
         self._items = Items()
         self._events: asyncio.Queue[Event] = asyncio.Queue()
         self._reader: asyncio.Task | None = None
@@ -329,6 +335,7 @@ class ClaudeAgent:
         try:
             async for message in self._client.receive_messages():
                 self._follow_mode(message)
+                self._follow_commands(message)
                 for event in self._items.feed(message):
                     if isinstance(event, TurnEnd):
                         event.stopped = self._was_stopped(message)
@@ -485,6 +492,7 @@ class ClaudeAgent:
         result = await self._decide(tool, input, context)
         if isinstance(result, PermissionResultDeny) and context.tool_use_id:
             self._items.deny(context.tool_use_id)
+            self._folders.pop(context.tool_use_id, None)
         return result
 
     async def _decide(self, tool: str, input: dict,
@@ -539,6 +547,8 @@ class ClaudeAgent:
             "state": "open",
             "answer": None,
         }
+        if folder := self._other_folder(tool, context.tool_use_id):
+            question["folder"] = folder
         try:
             answer = await self._ask(question)
         finally:
@@ -562,8 +572,40 @@ class ClaudeAgent:
                     updated_input={key: value for key, value in input.items() if key != "allowedPrompts"})
         return PermissionResultDeny(message=_WENT_WRONG)  # an answer that does not fit the question
 
+    # Claude Code keeps the folder of a `cd` for the commands after it. A question does not say where its command runs, but
+    # the hook just before it does.
+
+    async def _before_command(self, input: dict, tool_use_id: str | None, context: dict) -> dict:
+        """The hook before each command. It decides nothing."""
+        if "agent_id" in input or not tool_use_id:  # nothing says where a helper's command runs
+            return {}
+        folder = input.get("cwd")
+        certain = isinstance(folder, str) and os.path.isabs(folder)
+        if self._folders:  # one of them may still change it for another
+            certain = False
+            self._folders = dict.fromkeys(self._folders)
+        self._folders[tool_use_id] = folder if certain else None
+        return {}
+
+    def _follow_commands(self, message) -> None:
+        """Also one that failed or was not allowed has a result, but not the hook after it."""
+        if isinstance(message, ResultMessage):
+            self._folders.clear()
+        elif isinstance(message, UserMessage) and isinstance(message.content, list):
+            for block in message.content:
+                if isinstance(block, ToolResultBlock):
+                    self._folders.pop(block.tool_use_id, None)
+
+    def _other_folder(self, tool: str, tool_use_id: str | None) -> str | None:
+        """Where this command runs, if that is known and is not the chat's own folder."""
+        folder = self._folders.get(tool_use_id) if tool == "Bash" else None
+        if folder is None or os.path.realpath(folder) == os.path.realpath(self._cwd):
+            return None
+        return folder
+
     async def _after_tool(self, input: dict, tool_use_id: str | None, context: dict) -> dict:
         """The hook after each action: hands Claude what came in while it works."""
+        self._folders.pop(tool_use_id, None)
         if "agent_id" in input:  # a helper, which would keep it to itself
             return {}
         text = self._extra_context()

@@ -200,13 +200,14 @@ function ClosedCard({ question }: { question: Question }) {
 /** All that came with a question, but for the choices that have a place of
  * their own. */
 function About({ question }: { question: Question }) {
-  const { kind, tool, input, why } = question
+  const { kind, tool, input, why, folder } = question
   return (
     <>
       {why && <p className="chat-about">Why this is asked: <span><Visible text={why} /></span></p>}
       {kind === 'permission' && (
         <>
           <p className="chat-about">Tool: <span><Visible text={tool} oneLine /></span></p>
+          {folder && <p className="chat-about">Runs in another folder than the chat: <span><Visible text={folder} oneLine /></span></p>}
           <ActionInput tool={tool} input={input} />
         </>
       )}
