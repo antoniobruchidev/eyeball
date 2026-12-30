@@ -1609,6 +1609,53 @@ def test_a_chat_that_is_over_takes_no_file():
     with_files(run)
 
 
+def test_a_message_with_files_that_does_not_reach_the_program_can_be_sent_again():
+    async def run(chat, agent):
+        file, = attached(chat, "a.png")
+        agent.errors["send"] = RuntimeError("no pipe")
+        sent = await chat.send("Look", files=[file.id])
+        await chat.send("two")
+        await settle()
+        [back, two] = chat.state()["queue"]
+        assert back == {"id": back["id"], "text": "Look", "held": True, "files": shown(file)} and back["id"] != sent
+        assert two["held"] and "below" in items(chat)[-1]["text"]
+        assert chat.take_back(back["id"]).files == (file,)
+        del agent.errors["send"]
+        await chat.send("Look again", files=[file.id])
+        await agent.tell(DONE)
+        assert [taken_apart(text, KEY) for text in agent.sent[1:]] == [("two", []), ("Look again", ["a.png"])]
+    with_files(run)
+
+
+def test_files_that_did_not_reach_a_program_that_died_are_not_shown_as_sent():
+    async def run(chat, agent):
+        file, = attached(chat, "a.png")
+        gate = agent.gates["send"] = asyncio.Event()
+        agent.errors["send"] = RuntimeError("no pipe")
+        await chat.send("Look", files=[file.id])
+        await settle()
+        viewer = chat.view()
+        gate.set()
+        await agent.die("Claude ended by itself.")
+        [back] = chat.state()["queue"]
+        assert (back["text"], back["files"]) == ("Look", shown(file))
+        while not viewer.queue.empty():
+            frame = viewer.queue.get_nowait()
+        assert frame["state"]["queue"] == [back]
+    with_files(run)
+
+
+def test_where_it_is_not_known_whether_the_files_arrived_the_chat_says_so():
+    async def run(chat, agent):
+        agent.gates["send"] = asyncio.Event()
+        await chat.send("Look", files=[attached(chat, "a.png")[0].id])
+        await settle()
+        await agent.die("Claude ended by itself.")
+        assert chat.state()["queue"] == []
+        assert any("not known whether" in item.get("text", "") for item in items(chat))
+    with_files(run)
+
+
 def test_files_stay_with_the_chat_after_clear():
     async def run(chat, agent):
         file, = attached(chat, "a.png")

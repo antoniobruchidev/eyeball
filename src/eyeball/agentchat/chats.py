@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -72,6 +72,10 @@ class _Message:
     text: str
     sender: str
     files: tuple[Attachment, ...] = ()
+
+
+def _message_id() -> str:
+    return f"m_{secrets.token_hex(4)}"
 
 
 class Settings(Protocol):
@@ -264,7 +268,7 @@ class Chat:
         self._check_not_over()
         if not text.strip() and not files:
             raise ValidationError("a message cannot be empty")
-        message = _Message(f"m_{secrets.token_hex(4)}", text, sender, self.files_to_send(text, files))
+        message = _Message(_message_id(), text, sender, self.files_to_send(text, files))
         for file in message.files:
             del self._unsent_files[file.id]
             self._sent_files.add(file.id)
@@ -360,20 +364,28 @@ class Chat:
         files = {"files": [{"name": file.name} for file in message.files]} if message.files else {}
         self._put({"id": message.id, "t": "user", "text": shown, "from": message.sender, **files})
         # In a task of its own: a browser that leaves must not cut a message in half.
-        self._sending = asyncio.create_task(self._hand_over(for_claude(message.text, message.files, self._files_key)))
+        self._sending = asyncio.create_task(self._hand_over(message))
 
-    async def _hand_over(self, text: str) -> bool:
+    async def _hand_over(self, message: _Message) -> bool:
         """Whether the program has got it."""
         arrived = False
         try:
-            await self._agent.send(text)
+            await self._agent.send(for_claude(message.text, message.files, self._files_key))
             arrived = True
         except Exception as error:
             log.warning("A message did not reach the program: %s", type(error).__name__)
+            if message.files:  # by another id: it stays above too, as what was tried
+                self._waiting.insert(0, replace(message, id=_message_id()))
             if not self._over:
                 self._turn_over()
                 self._hold_waiting()
-                self._note("This message could not be sent.")
+            if message.files or not self._over:
+                self._note("This message could not be sent." + (" It is below again, with its files." if message.files else ""))
+                self._tell_state()
+        except asyncio.CancelledError:
+            if message.files and self._reason:  # the program ended by itself
+                self._note("It is not known whether your last message and its files reached Claude.")
+            raise
         finally:
             self._sending = None
         if self._status() == "idle":  # the turn never began, or is over already
