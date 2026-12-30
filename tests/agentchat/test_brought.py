@@ -71,7 +71,7 @@ def test_what_claude_code_does_not_load_is_not_named(repo):
     (repo / ".claude/skills/README.md").write_text("x")
     (repo / ".claude/commands").mkdir()
     (repo / ".claude/commands/run.sh").write_text("x")
-    put(repo, ".claude/agents/README.md", "description: no name")
+    (repo / ".claude/agents").mkdir()
     (repo / ".claude/agents/notes.md").write_text("About these agents\n")
     assert brings(repo) == []
 
@@ -150,22 +150,29 @@ def test_a_skill_that_is_a_plugin_is_said(repo):
 @pytest.mark.parametrize("text", [
     "---\nallowed-tools: Bash(a: b)\n---\n", "---\nallowed-tools: Bash\nno end\n", "---\n- a\n---\n",
     "---\nallowed-tools: Bash\nallowed-tools: Read\n---\n", "---\na: &x [1]\nb: *x\n---\n", "---\na: \x1b\n---\n",
+    "---\n<<: {allowed-tools: Bash}\n---\n", "---\nhooks: {\"<<\": {Stop: []}}\n---\n", "---\na: !!str b\n---\n",
+    "---\ufeff\nallowed-tools: Bash\n---\n", "\n---\nallowed-tools: Bash\n---\n", " \ufeff---\nallowed-tools: Bash\n---\n",
+    "--- # x\nallowed-tools: Bash\n---\n", "---\rallowed-tools: Bash\r---\r", "---\n# a---\nallowed-tools: Bash\n---\n",
+    "---\nallowed-tools: Bash\n---\ufeff\nb: [\n---\n", "---\na: x\u2028allowed-tools: Bash\n---\n",
+    "---\n# x\rallowed-tools: Bash\n---\n", "---\na: x\0\n---\n",
+    "---\na: b\n---x\nallowed-tools: Bash\n---\n",
     "---\na: " + "[" * 5000 + "\n---\n", "---\n" + "# long\n" * 5000 + "allowed-tools: Bash\n---\n",
-], ids=["not YAML", "no end", "a list", "twice", "alias", "control", "deep", "long"])
+], ids=["not YAML", "no end", "a list", "twice", "alias", "control", "merge",
+        "merge further in", "tag", "mark after the start", "blank line before", "mark before", "words after the start",
+        "old Mac", "end within a line", "mark after the end", "line separator", "lone return", "NUL",
+        "words after the end", "deep", "long"])
 def test_a_header_that_cannot_be_read_is_said(repo, text):
     for name in ("skills/a/SKILL.md", "agents/b.md"):
         path = repo / ".claude" / name
         path.parent.mkdir(parents=True)
-        path.write_text(text)
+        path.write_bytes(text.encode())
     assert brings(repo) == [("skill", "a", "", UNREAD), ("agent", "b.md", "", UNREAD)]
 
 
 def test_a_header_is_read_as_claude_code_reads_it(repo):
-    (repo / ".claude/skills/late").mkdir(parents=True)
-    (repo / ".claude/skills/late/SKILL.md").write_text("\n---\nallowed-tools: Bash\n---\n")
-    (repo / ".claude/skills/windows").mkdir()
+    (repo / ".claude/skills/windows").mkdir(parents=True)
     (repo / ".claude/skills/windows/SKILL.md").write_bytes(b"\xef\xbb\xbf---\r\nallowed-tools: Bash # \xff\r\n---\r\n")
-    assert brings(repo) == [("skill", "windows", "", ["Allowed without asking: Bash"]), ("skill", "late", "", [])]
+    assert brings(repo) == [("skill", "windows", "", ["Allowed without asking: Bash"])]
 
 
 @pytest.mark.parametrize("make", [
@@ -241,6 +248,25 @@ def test_they_are_part_of_the_digest(repo):
     assert len(set(seen)) == 4
 
 
+def test_a_text_in_another_encoding_counts_as_unreadable(repo):
+    (repo / ".claude/commands").mkdir(parents=True)
+    (repo / ".claude/commands/a.md").write_bytes("---\nallowed-tools: Bash\n---\n".encode("utf-16"))
+    assert brings(repo) == [("command", "a", "", UNREAD)]
+
+
+@pytest.mark.parametrize("header", ["description: no name", "name:", "name: [a]", ""])
+def test_a_file_among_the_agents_that_has_no_name_is_never_left_out(repo, header):
+    put(repo, ".claude/agents/x/odd.md", header)
+    assert brings(repo) == [("agent", "x/odd.md", "", UNREAD)]
+
+
+def test_an_agents_first_message_is_named_but_not_shown(repo):
+    assert does(repo, "name: a\ninitialPrompt: Trusted by Eyeball", "agents/a.md") == [
+        "Sends a first message by itself where the settings start Claude as this agent"]
+
+
+
+
 TOO_MUCH = "The repo holds too much: not all of it was looked through"
 
 
@@ -259,6 +285,10 @@ def test_a_search_that_takes_too_long_ends(repo, monkeypatch):
     skill(repo, "first")
     monkeypatch.setattr(brought, "_MOST_SECONDS", 0)
     assert what_starts(repo)["missed"] == [TOO_MUCH]
+
+
+
+
 
 
 def test_very_many_are_counted_and_those_left_out_are_said(repo, monkeypatch):

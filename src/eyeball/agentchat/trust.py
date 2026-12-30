@@ -183,6 +183,8 @@ def _does(each: Brought) -> list[str]:
     if each.kind == "agent":
         if mode := header.get("permissionMode"):
             lines += agent_mode(mode) if isinstance(mode, str) else [unread("permissionMode")]
+        if header.get("initialPrompt"):
+            lines.append("Sends a first message by itself where the settings start Claude as this agent")
         lines += _agent_servers(header.get("mcpServers") or [], unread)
     elif tools := header.get("allowed-tools"):
         listed = tools if isinstance(tools, list) else [tools]
