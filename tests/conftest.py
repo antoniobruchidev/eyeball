@@ -30,6 +30,14 @@ def _isolated_config_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _outside_of_a_chat(monkeypatch):
+    """No test talks to the server whose chat or terminal the tests were started in, with that one's token."""
+    for name in ("EYEBALL_CHAT_ID", "EYEBALL_CHAT_TOKEN", "EYEBALL_CHAT_URL",
+                 "EYEBALL_TERMINAL_SESSION", "EYEBALL_REPLY_TOKEN", "EYEBALL_REPLY_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_screen(monkeypatch):
     """No test opens a real browser, nor does a program that it starts. One that
     is about a screen gives itself one, and a stand-in for xdg-open."""
