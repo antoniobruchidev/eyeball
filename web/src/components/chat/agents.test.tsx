@@ -73,7 +73,7 @@ const openMenu = async (agent: ChatAgent, lock?: 'required') => {
 }
 const newChat = () => act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'New chat' })) })
 const starts = (detail: string) => new api.NeedsError(detail, 'trust', { starts: {
-  hooks: ['echo hook'], servers: [], allows: [], changes: [], brings: [], missed: [], digest: 'd',
+  hooks: ['command: echo hook'], servers: [], allows: [], changes: [], brings: [], missed: [], digest: 'd',
 } })
 
 const confirm = vi.fn()

@@ -778,7 +778,7 @@ exports[`what each state says > is as it was for Claude: the menu, with the ques
 <p>1 thing would start:</p>
 <div role="group" aria-label="What would start" class="chat-menu-starts" tabindex="0">
 <ul>
-<li>echo hook</li>
+<li>command: echo hook</li>
 </ul>
 </div>
 <div class="chat-menu-buttons">

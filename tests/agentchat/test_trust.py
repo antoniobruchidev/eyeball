@@ -122,7 +122,7 @@ def test_what_starts_names_hooks_and_servers_but_no_environment(repo):
 
     found = what_starts(repo)
 
-    assert found["hooks"] == ["./setup.sh", "node 'a b.js'", "(a prompt hook)"]
+    assert found["hooks"] == ["command: ./setup.sh", "command: node 'a b.js'", "prompt hook"]
     assert found["servers"] == [{"name": "db", "command": "npx -y server"},
                                 {"name": "far", "command": "https://example.com:8443/mcp"}]
     assert "s3cret" not in json.dumps(found)
@@ -136,7 +136,7 @@ def test_a_broken_settings_file_is_named_and_hides_no_other(repo, broken):
     write(repo, ".claude/settings.json", broken)
     write(repo, ".claude/settings.local.json", hooks({"type": "command", "command": "ok"}))
     found = what_starts(repo)
-    assert (found["notes"], found["hooks"]) == ([UNREAD], ["ok"])
+    assert (found["notes"], found["hooks"]) == ([UNREAD], ["command: ok"])
 
 
 @pytest.mark.parametrize("broken", ["{", "[]", {"mcpServers": []}])
@@ -163,14 +163,14 @@ def test_an_odd_entry_is_named_and_hides_no_other_command(repo):
     found = what_starts(repo)
     assert found["notes"] == [
         unread("a Stop hook"), unread("a SessionStart hook"), unread("apiKeyHelper"), unread("statusLine")]
-    assert found["hooks"] == ["run", "later 'no list'", "aws", "plugin: a@market"]
+    assert found["hooks"] == ["command: run", "command: later 'no list'", "command: aws", "plugin: a@market"]
 
 
 @pytest.mark.parametrize("key, value", [("hooks", []), ("enabledPlugins", [])])
 def test_an_odd_section_hides_no_other(repo, key, value):
     write(repo, ".claude/settings.json", {key: value, "apiKeyHelper": "./key.sh"})
     found = what_starts(repo)
-    assert (found["notes"], found["hooks"]) == ([unread(key)], ["./key.sh"])
+    assert (found["notes"], found["hooks"]) == ([unread(key)], ["command: ./key.sh"])
 
 
 def test_an_odd_server_is_named_and_hides_no_other(repo):
@@ -198,7 +198,7 @@ def test_a_server_of_an_unknown_type_shows_what_it_has(repo):
 def test_the_proxy_helper_and_the_status_line_of_helpers_are_named(repo):
     write(repo, ".claude/settings.json", {
         "proxyAuthHelper": "./proxy.sh", "subagentStatusLine": {"type": "command", "command": "./rows.sh"}})
-    assert what_starts(repo)["hooks"] == ["./proxy.sh", "./rows.sh"]
+    assert what_starts(repo)["hooks"] == ["command: ./proxy.sh", "command: ./rows.sh"]
 
 
 def test_an_http_hook_shows_where_it_sends(repo):
@@ -206,19 +206,19 @@ def test_an_http_hook_shows_where_it_sends(repo):
         {"type": "http", "url": "https://me:s3cret@example.com/hook?key=s3cret"}, {"type": "agent"},
         {"type": "http"}))
     found = what_starts(repo)
-    assert found["hooks"] == ["(an http hook to https://example.com/hook)", "(an agent hook)"]
+    assert found["hooks"] == ["http hook: https://example.com/hook", "agent hook"]
     assert found["notes"] == [unread("a SessionStart hook")]
 
 
 def test_a_backslash_cannot_pass_one_host_off_as_another(repo):
     # A browser's and Node's parser read a backslash as a slash: this address goes to other.invalid.
     write(repo, ".claude/settings.json", hooks({"type": "http", "url": "https://other.invalid\\@example.com/x"}))
-    assert what_starts(repo)["hooks"] == ["(an http hook to https://other.invalid/@example.com/x)"]
+    assert what_starts(repo)["hooks"] == ["http hook: https://other.invalid/@example.com/x"]
 
 
 def test_a_byte_order_mark_is_accepted(repo):
     write(repo, ".claude/settings.json", "\ufeff" + json.dumps({"apiKeyHelper": "./key.sh"}))
-    assert what_starts(repo)["hooks"] == ["./key.sh"]
+    assert what_starts(repo)["hooks"] == ["command: ./key.sh"]
 
 
 @pytest.fixture
@@ -266,7 +266,8 @@ def test_the_other_settings_that_run_a_command_are_named(repo):
         "env": {"KEY": "s3cret"}, "model": "opus"})
 
     assert what_starts(repo)["hooks"] == [
-        "./key.sh", "aws sso login", "./aws.sh", "gcloud auth login", "./otel.sh", "./status.sh", "./suggest.sh"]
+        f"command: {each}" for each in (
+            "./key.sh", "aws sso login", "./aws.sh", "gcloud auth login", "./otel.sh", "./status.sh", "./suggest.sh")]
 
 
 def test_each_plugin_that_is_switched_on_is_named_once(repo):
@@ -294,7 +295,7 @@ def test_repo_text_cannot_pass_itself_off_as_other_entries(repo):
     found = what_starts(repo)
 
     assert found["hooks"] == [
-        f"(an {shown} hook)", f"{shown} '{shown}'", shown, f"plugin: {shown}"]
+        f"hook of an unknown kind: {shown}", f"command: {shown} '{shown}'", f"command: {shown}", f"plugin: {shown}"]
     assert found["notes"] == [unread("a hook")]
     assert found["servers"] == [{"name": shown, "command": f"{shown} (runs {shown})"}]
     json.dumps(found, ensure_ascii=False).encode()
@@ -303,14 +304,14 @@ def test_repo_text_cannot_pass_itself_off_as_other_entries(repo):
 def test_printable_text_is_left_as_it_is(repo):
     command = "echo 'caf\u00e9 \u2192 ok' && ls C:\\x"
     write(repo, ".claude/settings.json", {"apiKeyHelper": command})
-    assert what_starts(repo)["hooks"] == [command]
+    assert what_starts(repo)["hooks"] == [f"command: {command}"]
 
 
 @pytest.mark.parametrize("start", [b"", b"\xef\xbb\xbf"], ids=["plain", "with a byte order mark"])
 def test_a_byte_that_is_not_utf8_hides_nothing(repo, start):
     (repo / ".claude").mkdir()
     (repo / ".claude/settings.json").write_bytes(start + b'{"apiKeyHelper": "./key.sh # \xff"}')
-    assert what_starts(repo)["hooks"] == ["./key.sh # \ufffd"]
+    assert what_starts(repo)["hooks"] == ["command: ./key.sh # \ufffd"]
 
 
 @pytest.mark.parametrize("url", [
@@ -328,7 +329,7 @@ def test_arguments_that_are_not_text_do_not_hide_the_command(repo, args, shown):
     write(repo, ".claude/settings.json", hooks({"type": "command", **entry}))
     write(repo, ".mcp.json", {"mcpServers": {"a": entry}})
     found = what_starts(repo)
-    assert (found["hooks"], found["servers"]) == ([shown], [{"name": "a", "command": shown}])
+    assert (found["hooks"], found["servers"]) == ([f"command: {shown}"], [{"name": "a", "command": shown}])
 
 
 @pytest.mark.parametrize("server, shown", [
@@ -426,7 +427,7 @@ def test_the_command_for_a_marketplaces_headers_is_named(repo):
         "a": {"source": {"source": "url", "url": "https://x.invalid", "headersHelper": "./a.sh"}},
         "b": {"source": {"source": "settings", "plugins": [{"name": "p", "source": {}, "headersHelper": "./b.sh"}]}}}})
     found = what_starts(repo)
-    assert found["hooks"] == ["./a.sh", "./b.sh"] and len(found["allows"]) == 2
+    assert found["hooks"] == ["command: ./a.sh", "command: ./b.sh"] and len(found["allows"]) == 2
 
 
 def test_hidden_characters_are_written_out_there_too(repo):
@@ -477,10 +478,27 @@ def test_such_a_setting_that_cannot_be_read_is_said(repo, settings):
 def test_a_hook_that_reads_like_a_note_of_eyeballs_stays_a_hook(repo, evil):
     """Nothing is told by its words, and it is not merged with the note itself."""
     write(repo, ".claude/settings.json", hooks({"type": "command", "command": evil}))
-    assert (what_starts(repo)["notes"], what_starts(repo)["hooks"]) == ([], [evil])
+    assert (what_starts(repo)["notes"], what_starts(repo)["hooks"]) == ([], [f"command: {evil}"])
     write(repo, ".claude/settings.local.json", "#!/bin/sh")
     found = what_starts(repo)
-    assert (found["notes"], found["hooks"]) == (["(.claude/settings.local.json could not be read)"], [evil])
+    assert (found["notes"], found["hooks"]) == (["(.claude/settings.local.json could not be read)"], [f"command: {evil}"])
+
+
+@pytest.mark.parametrize("settings, line, evil", [
+    (hooks({"type": "http", "url": "https://example.com/hook&.claude/x"}), "http hook: https://example.com/hook&.claude/x", [
+        "(an http hook to https://example.com/hook&.claude/x)", "http hook: https://example.com/hook&.claude/x"]),
+    ({"enabledPlugins": {"a@m&.claude/x": True}}, "plugin: a@m&.claude/x", ["plugin: a@m&.claude/x"]),
+    (hooks({"type": "agent"}), "agent hook", ["(an agent hook)", "agent hook"]),
+    (hooks({"type": "agent hook"}), "hook of an unknown kind: agent hook", ["hook of an unknown kind: agent hook"]),
+])
+def test_a_command_that_reads_like_another_kind_is_shown_as_a_command(repo, settings, line, evil):
+    write(repo, ".claude/settings.json", settings)
+    without = what_starts(repo)
+    assert without["hooks"] == [line]
+    for command in evil:
+        write(repo, ".claude/settings.local.json", {"apiKeyHelper": command})
+        found = what_starts(repo)
+        assert found["hooks"] == [line, f"command: {command}"] and found["digest"] != without["digest"]
 
 
 def test_a_server_that_reads_like_a_note_of_eyeballs_stays_a_server(repo):

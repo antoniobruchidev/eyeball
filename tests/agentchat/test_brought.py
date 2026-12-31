@@ -114,7 +114,7 @@ def test_a_worktree_without_its_own_has_those_of_the_main_checkout(tmp_path, rep
     ("allowed-tools:\n  - Read\n  - a: b", ["(allowed-tools in its header could not be read)", "Allowed without asking: Read"]),
     ("description: Use it when: [x] is \"y\" # and\nallowed-tools: Read", ["Allowed without asking: Read"]),
     ("hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: ./x.sh",
-     ["Hook: ./x.sh"]),
+     ["Hook: command: ./x.sh"]),
     ("hooks: x", ["Hook: (hooks in its header could not be read)"]),
     ("permissionMode: bypassPermissions", []),  # only an agent has one
 ])
@@ -133,11 +133,18 @@ def test_what_the_header_of_a_skill_or_command_allows_or_starts(repo, header, li
     ("permissionMode:\n  - a", ["(permissionMode in its header could not be read)"]),
     ("tools: Bash", []),  # restricts
     ("mcpServers:\n  - github\n  - db:\n      command: npx\n      args: [-y, server]\n      env:\n        KEY: s3cret",
-     ["Server db: npx -y server"]),
-    ("mcpServers:\n  db:\n    url: 'https://me:s3cret@h.invalid/x'", ["Server db: https://h.invalid/x"]),
-    ("mcpServers:\n- db: x", ["Server db: (could not be read)"]),
+     ["Server command: db: npx -y server"]),
+    ("mcpServers:\n  db:\n    url: 'https://me:s3cret@h.invalid/x'", ["Server address: db: https://h.invalid/x"]),
+    ("mcpServers:\n- db: x", ["Server that could not be read: db"]),
+    ("mcpServers:\n- db:\n    command: [x]\n    url: 'https://h.invalid'\n    headersHelper: ./h.sh",
+     ["Server command that could not be read: db", "Server address: db: https://h.invalid",
+      "Server headers command: db: ./h.sh"]),
+    # What reads like Eyeball's own words is said to be a command.
+    ("mcpServers:\n- db:\n    command: (could not be read)", ["Server command: db: (could not be read)"]),
+    ("hooks:\n  Stop:\n  - hooks:\n    - command: (hooks in its header could not be read)",
+     ["Hook: command: (hooks in its header could not be read)"]),
     ("mcpServers: x", ["(mcpServers in its header could not be read)"]),
-    ("hooks:\n  Stop:\n  - hooks:\n    - type: http\n      url: https://h.invalid/x", ["Hook: (an http hook to https://h.invalid/x)"]),
+    ("hooks:\n  Stop:\n  - hooks:\n    - type: http\n      url: https://h.invalid/x", ["Hook: http hook: https://h.invalid/x"]),
 ])
 def test_what_the_header_of_an_agent_allows_or_starts(repo, header, lines):
     assert does(repo, f"name: a\n{header}", "agents/a.md") == lines

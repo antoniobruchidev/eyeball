@@ -175,7 +175,7 @@ def read_text(path: Path) -> str:
     return data.decode("utf-8-sig", errors="replace")
 
 
-def _or(read: Callable[[], str], instead: str) -> str:
+def _or[T, U](read: Callable[[], T], instead: U) -> T | U:
     """One entry, read; `instead` if it is odd, so that it hides no other."""
     try:
         return read()
@@ -229,12 +229,15 @@ def _agent_servers(servers: object, unread: Callable[[str], str]) -> Iterator[st
     for entry in servers if isinstance(servers, list) else [servers]:
         if isinstance(entry, dict):
             for name, server in entry.items():
-                yield f"Server {name}: {_or(partial(_server, server), '(could not be read)')}"
+                for kind, text in _or(partial(_server_parts, server), [("", None)]):
+                    what = f"Server {kind}".strip()
+                    yield f"{what} that could not be read: {name}" if text is None else f"{what}: {name}: {text}"
         elif not isinstance(servers, list) or not isinstance(entry, str):
             yield unread("mcpServers")
 
 
 def _started(settings: dict, unread: Callable[[str], str]) -> list[str]:
+    """Each line begins with its kind, before any text of the repo's, so that none can pass for another kind."""
     found = []
     events = settings.get("hooks", {})
     if not isinstance(events, dict):
@@ -251,10 +254,10 @@ def _started(settings: dict, unread: Callable[[str], str]) -> list[str]:
                 found.append(unread(what))
                 continue
             found += [_or(partial(_hook, hook), unread(what)) for hook in entries]
-    found += [_or(partial(command_line, {"command": settings[key]}), unread(key))
+    found += [_or(partial(_command, {"command": settings[key]}), unread(key))
               for key in _HELPERS if key in settings]
-    found += [_or(partial(command_line, settings[key]), unread(key)) for key in _COMMAND_OBJECTS if key in settings]
-    found += [command if isinstance(command, str) else unread("headersHelper")
+    found += [_or(partial(_command, settings[key]), unread(key)) for key in _COMMAND_OBJECTS if key in settings]
+    found += [_or(partial(_command, {"command": command}), unread("headersHelper"))
               for command in _header_commands(marketplaces(settings))]
     plugins = settings.get("enabledPlugins", {})
     if not isinstance(plugins, dict):
@@ -277,10 +280,16 @@ def _header_commands(config: object) -> Iterator[object]:
 def _hook(hook: dict) -> str:
     kind = hook.get("type", "command")
     if kind == "command":
-        return command_line(hook)
+        return _command(hook)
     if kind == "http":  # it sends what Claude does to that address
-        return f"(an http hook to {bare_address(hook['url'])})"
-    return f"({'an' if kind.startswith(('a', 'mcp')) else 'a'} {kind} hook)"
+        return f"http hook: {bare_address(hook['url'])}"
+    if not isinstance(kind, str):
+        raise TypeError("a kind is text")
+    return f"{kind} hook" if kind in ("agent", "mcp_tool", "prompt") else f"hook of an unknown kind: {kind}"
+
+
+def _command(entry: dict) -> str:
+    return f"command: {command_line(entry)}"
 
 
 def _servers(config: dict) -> list[dict]:
@@ -293,19 +302,30 @@ def _servers(config: dict) -> list[dict]:
 
 def _server(server: dict) -> str:
     """All that the entry holds: which of command and address counts is for Claude Code to say, not for a guess."""
-    parts = []
-    if server.get("command") is not None:
-        parts.append(_or(partial(command_line, server), "(command could not be read)"))
-    if server.get("url") is not None:
-        address = _or(partial(bare_address, server["url"]), "")
-        if not address:
-            parts.append("(address could not be read)")
+    said = ""
+    for kind, text in _server_parts(server):
+        if text is None:
+            part = f"({kind} could not be read)"
+        elif kind == "headers command":
+            part = f"(runs {text})"
         else:
-            parts.append(f"(address {address})" if parts else address)
+            part = f"({kind} {text})" if said else text
+        said += f" {part}" if said else part
+    return said
+
+
+def _server_parts(server: dict) -> list[tuple[str, str | None]]:
+    """Each with its kind. None: it could not be read. Raises if there is neither a command nor an address."""
+    parts: list[tuple[str, str | None]] = []
+    if server.get("command") is not None:
+        parts.append(("command", _or(partial(command_line, server), None)))
+    if server.get("url") is not None:
+        parts.append(("address", _or(partial(bare_address, server["url"]), None) or None))
     if not parts:
         raise KeyError("command")
-    started = " ".join(parts)
-    return f"{started} (runs {server['headersHelper']})" if "headersHelper" in server else started
+    if "headersHelper" in server:
+        parts.append(("headers command", str(server["headersHelper"])))
+    return parts
 
 
 def command_line(entry: dict) -> str:
