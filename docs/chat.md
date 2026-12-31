@@ -184,8 +184,8 @@ what you no longer need in it.
 ### Copying
 
 Every code block has its own **Copy**, and so has every reply. You get exactly
-the text of the block, without line numbers or prompt signs. A reply that a
-restart of Eyeball cut off has its **Copy** only after you resume the chat. It also works on a
+the text of the block, without line numbers or prompt signs. A reply that is still
+being written has its **Copy** once it is done, or once the chat has ended. It also works on a
 plain `http` page from another computer; only there, Windows line ends become
 plain ones.
 
@@ -283,7 +283,8 @@ Two Claudes in one session would lose each other's messages, so Eyeball keeps a
 session open in one place:
 
 - One that is open in a chat or in a terminal of the dashboard is marked in the
-  list. A click takes you there.
+  list. A click takes you there. For Codex only a terminal that you opened from a chat
+  is marked.
 - One that seems to be open elsewhere, such as in a terminal outside Eyeball or in
   a chat of another dashboard, brings a warning first. It is your call then.
 - If Claude runs in a dashboard terminal and Eyeball can't tell which session it
@@ -298,17 +299,19 @@ can also have handed you commands in terminal tabs that are not done. The tabs s
 but Claude would not hear how the commands end, so they are named first.
 
 To come back, leave Claude in the terminal with `/exit`, then choose the session
-under **Resume session**. Nothing is lost in either direction.
+under **Resume session**. Nothing is lost in either direction. Codex is left with
+`/quit`; see [Its commands and sessions](#its-commands-and-sessions).
 
 ### When a chat ends
 
 - A restart of Eyeball ends all chats, as it ends all terminals. Click **Resume**
   in the chat, or find the session in the list. A reply that was cut off may be
-  missing its end. On another device, type the terminal password again: the chat
+  missing its end. Codex keeps no such reply, so copy what you need of it before you
+  click **Resume**. On another device, type the terminal password again: the chat
   still shows what was said and what was not sent, as long as you don't reload the
   page.
 - A question that was open then is a no, and Claude is told that nobody answered it,
-  not that you said no.
+  not that you said no. Codex takes it that you ended its turn.
 - A chat that nobody uses ends after eight hours. If Claude waits for an answer,
   or something runs in the background, it is three days. Looking at a chat
   doesn't count as use. You can resume it.
@@ -335,8 +338,10 @@ apart from Claude's.
 
 Codex has a question of trust of its own: a yes for Claude is none for Codex. It is asked
 before Codex starts in the repo, and lists what the repo brings in `.codex` and `.agents`:
-programs, MCP servers, hooks, settings, rules, skills and agents. To list its sessions,
-Codex is started before that, in an empty folder, where it loads nothing of the repo.
+programs, MCP servers, hooks, settings, rules, skills and agents. A variable that makes
+programs run something each time they start, such as `BASH_ENV`, is among what would start, with
+its value. To list its sessions, Codex is started before that, in an empty folder, where it
+loads nothing of the repo.
 
 - **After your yes, Codex trusts the repo in a terminal too.**
 - The repo's hooks still don't run until you review them with `/hooks` in a terminal.
@@ -378,13 +383,20 @@ A mode that you pick while Codex works counts from your next message. The chat s
 then lists it as background work, with its own **Stop**. Closing the tab ends it too.
 Codex does not keep a reply that was stopped: it is gone once you open the session again.
 
+If a command is stopped, Codex can leave empty folders named `.aws`, `.agents` and `.codex`
+in the repo. git doesn't show them, and you can delete them.
+
 ### Its commands and sessions
 
 - `/compact`, `/clear` (also as `/new` or `/reset`) and your skills as `/name` work here.
   The rest needs a terminal.
 - A session that is open in another program can't be opened a second time, as Codex
   itself refuses it. Close it there first.
-- **Open in terminal** goes on with `codex resume`.
+- **Open in terminal** goes on with `codex resume --no-daemon`. After `/quit` you can go on in
+  the chat at once.
+- If you type `codex` in a terminal without `--no-daemon`, it starts a shared server of Codex's
+  own, which runs on after `/quit` and holds the session for about a minute. Until then the chat
+  is refused.
 
 ## Privacy and other devices
 

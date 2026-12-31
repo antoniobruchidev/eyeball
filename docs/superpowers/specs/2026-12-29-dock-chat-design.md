@@ -112,7 +112,7 @@ Dock:  [ Queue ] [ Files ] [ Terminal ] [ Claude • ] [ Codex ]
 ### One place at a time
 
 - **Open in terminal** ends the chat's program, then opens a dashboard tab with `claude --resume <id>` or
-  `codex resume <id>`. While the agent works or asks, it says to stop or answer first.
+  `codex resume --no-daemon <id>`. While the agent works or asks, it says to stop or answer first.
 - A session open in a dashboard terminal is marked so in the list, and a click goes to that tab. Once Claude has ended
   there, it can be resumed in the chat.
 - Eyeball tells this from Claude's own record of running sessions (`~/.claude/sessions`), whose process it finds among
@@ -202,10 +202,11 @@ With the real Codex 0.180.0 (`codex app-server`), signed in with a ChatGPT plan,
 | "Always"? | Codex offers a rule for commands that begin the same way. From its documentation: it is saved for all repos in `~/.codex/rules/default.rules`, and such a command then runs outside the sandbox. |
 | Choices? | In the normal mode as a message with questions and options, answered by a message; Codex waits about a minute at a time meanwhile. In plan mode as a request that waits. |
 | Plans? | The plan comes as an item and the turn ends. There is no question. A yes is a new turn in the normal mode. |
-| Stop? | The turn ends at once, but a command that runs goes on. It can be listed and stopped by itself. |
+| Stop? | The turn ends at once, but a command that runs goes on. It can be listed and stopped by itself. The reply that was cut off is not stored. A command that is stopped can leave empty `.aws`, `.agents` and `.codex` folders in the repo. |
 | Closing? | Ends the program and all that it runs. |
 | One session in two programs? | The second is refused: "already has an active writer". Reading it still works. |
-| Chat, then command line, then chat? | Yes, same id, nothing lost. Tried with `codex exec resume`, not yet with the full-screen `codex resume`. |
+| Chat, then command line, then chat? | Yes, same id, nothing lost. Tried with `codex exec resume` and with the full-screen `codex resume --no-daemon`: after `/quit` the chat opens at once. |
+| Does the full-screen Codex leave something running? | Without `--no-daemon`, yes: a background server that all full-screen Codexes share. It goes on after `/quit`, holds the session for about a minute, keeps the environment of the terminal it was started in, and puts some 400 MB into `~/.codex/packages`. So "Open in terminal" names `--no-daemon`. |
 | Is a chat in the list? | Yes, from its first message on, as an interactive session. A folder filter matches only that very folder. |
 | Pictures, skills, summing up? | All work. Summing up during a turn ends that turn. `/` commands are not known here: `/status` reaches the model as text. |
 | Eyeball's own tool? | Works. Its key can be given to the tool alone, so commands that Codex runs do not see it. |
