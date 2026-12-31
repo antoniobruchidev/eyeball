@@ -125,7 +125,7 @@ def card_for(method: str, params: dict, items: CodexItems, cwd: Path, thread: st
         case "item/fileChange/requestApproval":
             return _files(params, items)
         case "item/permissions/requestApproval":
-            return _rights_card(params)
+            return _rights_card(params, cwd)
         case "mcpServer/elicitation/request":
             return _tool(params, items, own_server)
         case "item/tool/requestUserInput":
@@ -151,7 +151,8 @@ def message_card(item: dict) -> Card | None:
                 options = each.get("options")
             case _:
                 return None
-        if options is not None and not (isinstance(options, list) and all(isinstance(one, str) for one in options)):
+        if options is not None and not (isinstance(options, list) and all(isinstance(one, str) for one in options)
+                                        and _differ(options)):
             return None
         questions.append({"question": title, "multiSelect": False,
                           **({"options": [{"label": option} for option in options]} if options else {})})
@@ -207,6 +208,10 @@ def _path(value) -> str:
     return value
 
 
+def _is_here(folder: str, cwd: Path) -> bool:
+    return os.path.isabs(folder) and os.path.realpath(folder) == os.path.realpath(cwd)
+
+
 def _list(value) -> list:
     if value is not None and not isinstance(value, list):
         raise Unclear
@@ -243,12 +248,15 @@ def _command(params: dict, items: CodexItems, cwd: Path) -> Card:
         _only(network, {"host", "protocol"})
         input |= {"host": _text(network.get("host")), "protocol": _text(network.get("protocol"))}
         title = f"Codex wants to reach {input['host']}"
+    elsewhere = folder is not None and not _is_here(folder, cwd)
     if more is not None:
+        if elsewhere:  # some may count from there
+            raise Unclear
         input["also asks for"] = _rights(more)
     rule = _rule(params) if network is None and more is None else None
     always = {"rules": [f"Commands that begin with: {shlex.join(_words(rule))}"], "saved": _SAVED} if rule else None
     question = _question("permission", "Bash", title, input, _text_or_none(params.get("reason")), always)
-    if folder is not None and not (os.path.isabs(folder) and os.path.realpath(folder) == os.path.realpath(cwd)):
+    if elsewhere:
         question["folder"] = folder
     return Card(question, {"decision": "accept"}, {"decision": rule} if rule else None)
 
@@ -285,8 +293,10 @@ def _files(params: dict, items: CodexItems) -> Card:
                           {"changes": changes, **_environment(params)}, why), {"decision": "accept"})
 
 
-def _rights_card(params: dict) -> Card:
+def _rights_card(params: dict, cwd: Path) -> Card:
     asked = params.get("permissions")
+    if not _is_here(_text(params.get("cwd")), cwd):  # some rights may count from there
+        raise Unclear
     input = {**_rights(asked), **_environment(params)}
     # In what goes back a right that is not given is left out, where the request has null.
     given = {name: right for name, right in copy.deepcopy(asked).items() if right is not None}
@@ -392,6 +402,8 @@ def _choice(params: dict) -> Card:
         options = [_only(option, {"label", "description"}) for option in _list(each.get("options"))]
         for option in options:
             _text(option.get("label"), _CHOICE_UNREADABLE)
+        if not _differ([option["label"] for option in options]):
+            raise Unclear(_CHOICE_UNREADABLE)
         header = _text_or_none(each.get("header"))
         ids.append(_text(each.get("id"), _CHOICE_UNREADABLE))
         questions.append({"question": _text(each.get("question"), _CHOICE_UNREADABLE),
@@ -402,6 +414,11 @@ def _choice(params: dict) -> Card:
     texts = _apart(questions)
     return Card(_question("choice", "question", "Codex has a question", {"questions": questions}),
                 ids=dict(zip(texts, ids, strict=True)))
+
+
+def _differ(labels: list[str]) -> bool:
+    """Whether the owner, and Codex by the answer, can tell these options apart."""
+    return len({" ".join(label.split()) for label in labels}) == len(labels)
 
 
 def _apart(questions: list[dict]) -> list[str]:

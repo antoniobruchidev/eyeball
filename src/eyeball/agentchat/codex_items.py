@@ -49,6 +49,7 @@ class CodexItems:
         self._ended: set[str] = set()  # ids of replies: a late piece does not open them again
         self._actions: dict[str, dict] = {}  # those not over yet
         self._changes: dict[str, list[dict]] = {}  # of those that change files
+        self._calls: dict[str, tuple[str, str]] = {}  # of those that use a server's tool: both as Codex names them
         self._denied: set[str] = set()  # ids of actions that were not allowed
         self._errors = 0
 
@@ -78,6 +79,7 @@ class CodexItems:
         self._ended.update(self._unfinished)
         self._unfinished.clear()
         self._actions.clear()
+        self._calls.clear()
         self._changes.clear()
         return events
 
@@ -91,10 +93,10 @@ class CodexItems:
         return dict(action["input"]) if action and action["tool"] == "Bash" else None
 
     def input_of(self, server: str, tool: str) -> dict | None:
-        """What the open call of that tool was given. None also if there are several."""
-        name = _tool_name(server, tool)
-        calls = [action["input"] for action in self._actions.values() if action["tool"] == name]
-        return calls[0] if len(calls) == 1 else None
+        """What the open call of that tool was given. `server`: Codex's name for it, not the one that is shown. None also
+        if there are several."""
+        calls = [id for id, call in self._calls.items() if call == (server, tool)]
+        return self._actions[calls[0]]["input"] if len(calls) == 1 else None
 
     def deny(self, item_id: str) -> None:
         """That action was not allowed: if it fails, it is for that."""
@@ -121,6 +123,8 @@ class CodexItems:
         self._actions[id] = action
         if action["tool"] == "Patch":
             self._changes[id] = action["input"]["changes"]
+        if item["type"] == "mcpToolCall":
+            self._calls[id] = item["server"], item["tool"]
         return [ItemEvent(dict(action))]
 
     def _completed(self, item: dict) -> list[Event]:
@@ -141,6 +145,7 @@ class CodexItems:
         outcome = _outcome(item)
         event = ItemEvent({**self._action(item), **outcome, **(self._denial(id) if outcome["failed"] else {})})
         self._actions.pop(id, None)
+        self._calls.pop(id, None)
         self._changes.pop(id, None)
         return [event]
 

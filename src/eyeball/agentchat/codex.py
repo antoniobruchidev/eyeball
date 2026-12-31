@@ -17,33 +17,27 @@ from typing import TYPE_CHECKING
 
 from ..errors import EyeballError, ValidationError
 from .claude import Ask
-from .claude_items import note, reply
+from .claude_items import note
+from .codex_cards import NO_BECAUSE, Codex, OpenCards, own_reason
 from .codex_items import CodexItems, new_server_name
 from .codex_questions import (
     COMMAND,
     FILES,
     INPUT,
     NO,
-    Card,
     Unclear,
     card_for,
     is_eyeballs,
-    message_card,
-    plan_card,
-    says_more,
     still_holds,
     yes_unasked,
 )
 from .codex_rpc import CodexError, CodexServer, codex_env
 from .model import (
-    NOBODY_ANSWERED_AT_END,
-    NOBODY_ANSWERED_AT_STOP,
     AgentInfo,
     Ended,
     Event,
     ItemEvent,
     ModeEvent,
-    PlanModeEvent,
     SessionEvent,
     TaskEvent,
     TurnEnd,
@@ -95,8 +89,6 @@ _BACKGROUND_STOPPED = "What still ran in the background was stopped."
 _BACKGROUND_LEFT = "Something that ran in the background could not be stopped, and is not shown here any more."
 _WENT_WRONG = "Something went wrong in Eyeball, so what Codex asked for was not allowed."
 _NOT_ANSWERED = "Your answer did not reach Codex. Write it as a message."
-_NO_BECAUSE = "The owner said no to that, with this reason: {}"
-_BEGIN_THE_PLAN = "Implement the plan."
 _BEGIN_SECONDS = 60
 _LIST_SECONDS = 20  # for what a chat can do without
 _LET_GO_SECONDS = 5  # for each thing asked of a session that is left
@@ -123,15 +115,6 @@ class _Command:
     text: str
     process: str | None  # Codex's own number for it. None for one that did not run yet as it was told of.
     background: bool = False
-
-
-@dataclass(eq=False)
-class _Open:
-    """A card that no request of Codex's waits for: a plan, or the questions of a message."""
-    card: Card
-    task: asyncio.Task | None = None
-    asks: bool = True  # not answered yet
-    begins: bool = False  # Codex is being asked for the turn that follows from the answer
 
 
 class CodexAgent:
@@ -172,9 +155,11 @@ class CodexAgent:
         self._beginning: asyncio.Future[bool] | None = None  # done once a turn begins, or False: there will be none
         self._stopping = False
         self._turn_ended = asyncio.Event()
-        self._plan: dict | None = None  # the item of this turn
-        self._open_cards: list[_Open] = []
-        self._held_end: TurnEnd | None = None  # of a turn that is over, but for a card that is still open
+        self._cards = OpenCards(Codex(
+            ask=ask, settled=self._events.join, show=self._show, end=self._tell_end,
+            went_wrong=lambda answered: self._say(_NOT_ANSWERED if answered else _WENT_WRONG),
+            turn=lambda: self._turn, steer=self._steer_with, later=lambda text: self._not_handed_in.append(text),
+            begin=self._begin_with, mode_after_plan=self._mode_after_plan))
         self._told: set[str] = set()  # the errors of this turn
         self._late: list[Event] = []  # of items, from between turns: an item would begin one, so they wait for the next
         self._commands: dict[str, _Command] = {}  # by the item's id
@@ -259,12 +244,12 @@ class CodexAgent:
 
     async def stop(self) -> None:
         """Ends the present turn. A command that runs goes on, as background work."""
-        self._close_cards()
+        self._cards.close()
         async with self._sending:  # a turn may just be asked for
             pass
         turn = self._turn
         if turn is None:
-            self._end_held(stopped=True)
+            self._cards.release(stopped=True)
             return
         self._stopping = True
         try:
@@ -291,9 +276,7 @@ class CodexAgent:
                 self._before_plan = self._mode
             self._mode = mode
             self._put(ModeEvent(mode))
-            for pending in self._open_cards:
-                if pending.asks and pending.card.question["kind"] == "plan":
-                    self._put(PlanModeEvent(pending.card.question["id"], self._mode_after_plan()))
+            self._cards.mode_picked()
             if self._running:
                 self._say_mode_is_later()
             self._tell_mode()
@@ -551,8 +534,7 @@ class CodexAgent:
             return
         old, turn, commands = self._thread, self._turn, self._commands
         self._put(TurnStart())
-        self._close_cards()
-        self._held_end = self._plan = None
+        self._cards.forget()
         # The latter if Codex had begun a turn by itself: its end is not heard any more.
         for event in [*self._late, *self._items.cut_off()]:
             self._put(event)
@@ -626,12 +608,13 @@ class CodexAgent:
                     if isinstance(event, ItemEvent) and event.item["t"] == "action":
                         self._follow_action(event.item, params.get("item"))
                 if method == "item/completed":
-                    self._follow_question(params.get("item"))
+                    self._cards.follow(params.get("item"))
 
     def _begin(self, turn: str | None) -> None:
         self._turn = turn or self._turn
         self._name_session()
-        self._running, self._held_end = True, None
+        self._running = True
+        self._cards.begun()
         self._turn_mode, self._next_mode = self._next_mode or self._told_mode, None
         self._put(TurnStart())
         late, self._late = self._late, []
@@ -646,7 +629,7 @@ class CodexAgent:
             self._put(SessionEvent(self._thread))
 
     def _show(self, events: list[Event]) -> None:
-        if self._running or self._held_end:
+        if self._running or self._cards.holding:
             for event in events:
                 self._put(event)
         else:
@@ -672,16 +655,10 @@ class CodexAgent:
                 command.background = True
                 self._put(TaskEvent(item_id, command.text, True))
         stopped = self._stopping and status == "interrupted"
-        plan, self._plan = self._plan, None
-        if plan and (status != "completed" or error or self._stopping):
-            self._put(reply(plan["id"], plan["text"], done=True))
-            plan = None
+        well = status == "completed" and not error and not self._stopping
         self._turn_over()
         self._last_turn = id
-        self._held_end = TurnEnd(self._thread, stopped)
-        if plan:
-            self._open_card(plan_card(plan["text"], self._mode_after_plan()), self._after_plan)
-        self._end_held()
+        self._cards.turn_over(TurnEnd(self._thread, stopped), well)
 
     def _turn_over(self) -> None:
         self._turn = self._turn_mode = None
@@ -689,12 +666,9 @@ class CodexAgent:
         self._told.clear()
         self._turn_ended.set()
 
-    def _end_held(self, stopped: bool = False) -> None:
-        """Tells of the turn's end, unless a card keeps it open or another turn is coming."""
-        if self._held_end and not self._open_cards and self._turn is None:
-            end, self._held_end = self._held_end, None
-            self._put(TurnEnd(end.session_id, end.stopped or stopped))
-            self._hand_in_later()
+    def _tell_end(self, end: TurnEnd) -> None:
+        self._put(end)
+        self._hand_in_later()
 
     def _fail(self, params: dict) -> None:
         """Codex tells of an error by itself and again as the turn ends. The owner sees it once."""
@@ -751,14 +725,14 @@ class CodexAgent:
 
     def _hand_in_later(self) -> None:
         """Gives Codex the results it did not take a turn of their own, unless the owner's next message comes first."""
-        if self._not_handed_in and self._turn is None and not self._held_end and not self._over and (
+        if self._not_handed_in and self._turn is None and not self._cards.holding and not self._over and (
                 self._own_turn is None or self._own_turn.done()):
             self._own_turn = asyncio.create_task(self._hand_in_alone())
 
     async def _hand_in_alone(self) -> None:
         await asyncio.sleep(_OWNER_FIRST_SECONDS)
         async with self._sending:
-            if not self._not_handed_in or self._turn is not None or self._held_end or self._over:
+            if not self._not_handed_in or self._turn is not None or self._cards.holding or self._over:
                 return
             try:
                 await self._start_turn([])
@@ -802,12 +776,12 @@ class CodexAgent:
         await self._events.join()
         card = card_for(method, params, self._items, self._cwd, thread, self._tool_name)
         if method == INPUT:
-            self._close_same(card)
+            self._cards.asks_again(card)
         answer = await self._ask(card.question)
         if self._over or self._thread != thread:
             return None
         if answer["answer"] == "deny":
-            if reason := _own_reason(answer):
+            if reason := own_reason(answer):
                 # Begun at once: Codex gets it before the no, and so reads both together.
                 self._keep(asyncio.Task(self._tell_reason(reason), loop=asyncio.get_running_loop(), eager_start=True))
             return None
@@ -815,7 +789,7 @@ class CodexAgent:
         return card.answered(answer)
 
     async def _tell_reason(self, reason: str) -> None:
-        text = _NO_BECAUSE.format(reason)
+        text = NO_BECAUSE.format(reason)
         if self._turn is not None:
             await self._steer(self._turn, text)
         else:
@@ -829,98 +803,21 @@ class CodexAgent:
     def _say(self, text: str, offer: str | None = None) -> None:
         self._show([ItemEvent({**note(f"note_{uuid.uuid4().hex}", text).item, "offer": offer})])
 
-    # Plans, and messages with questions: Codex does not wait for these, or not for long
-
-    def _follow_question(self, item) -> None:
-        match item:
-            case {"type": "plan", "id": str(), "text": str(text)} if text.strip():
-                if self._plan and self._plan["id"] != item["id"]:  # only the last one is asked about
-                    self._show([reply(self._plan["id"], self._plan["text"], done=True)])
-                self._plan = item
-            case {"type": "agentMessage", "id": str(id), "text": str(text), "questions": [_, *_]}:
-                card = message_card(item)
-                if card is None or says_more(item):
-                    self._show([reply(id, text, done=True)])
-                if card:
-                    self._close_same(card)
-                    self._open_card(card, self._after_choice)
-
-    def _open_card(self, card: Card, then: Callable[[_Open, dict], Awaitable[None]]) -> None:
-        pending = _Open(card)
-        self._open_cards.append(pending)
-        pending.task = asyncio.create_task(self._ask_openly(pending, then))
-
-    async def _ask_openly(self, pending: _Open, then: Callable[[_Open, dict], Awaitable[None]]) -> None:
-        stopped = False
-        try:
-            await self._events.join()
-            question = pending.card.question
-            if question["kind"] == "plan":  # it may have changed just now
-                question["mode_after"] = self._mode_after_plan()
-            answer = await self._ask(question)
-            pending.asks = False
-            stopped = answer.get("reason") == NOBODY_ANSWERED_AT_STOP
-            await then(pending, answer)
-        except Exception as error:
-            log.warning("An answer did not reach Codex: %s", type(error).__name__)
-            self._say(_WENT_WRONG if pending.asks else _NOT_ANSWERED)
-        finally:
-            if pending in self._open_cards:
-                self._open_cards.remove(pending)
-                self._end_held(stopped)
-
-    def _close_same(self, card: Card) -> None:
-        """An older card that asks the same is not needed any more."""
-        for pending in list(self._open_cards):
-            if pending.asks and pending.card.texts & card.texts:
-                pending.task.cancel()
-
-    def _close_cards(self) -> None:
-        """All but one whose turn Codex was asked for already."""
-        for pending in list(self._open_cards):
-            if not pending.begins:
-                self._open_cards.remove(pending)
-                pending.task.cancel()
-
-    async def _after_choice(self, pending: _Open, answer: dict) -> None:
-        if answer["answer"] == "deny":
-            reason = _own_reason(answer)
-            text = reason and (reason if self._turn is None else _NO_BECAUSE.format(reason))
-        else:
-            text = pending.card.message(answer) if pending.card.fits(answer) else None
-        if not text:
-            return
-        if (turn := self._turn) is not None:
-            try:
-                await self._steer_with(turn, text)
-                return
-            except EyeballError:
-                if self._turn == turn:  # it goes on, but does not take it: after its end, then
-                    self._not_handed_in.append(text)
-                    return
-        await self._begin_with(pending, text)
-
-    async def _after_plan(self, pending: _Open, answer: dict) -> None:
-        if answer["answer"] == "allow":
-            try:
-                await self._begin_with(pending, _BEGIN_THE_PLAN, self._mode_after_plan)
-            except EyeballError:
-                if pending.begins:
-                    await self.set_mode("plan")
-                raise
-        elif answer["answer"] == "deny" and (reason := _own_reason(answer)):
-            await self._begin_with(pending, reason, lambda: "plan")
-
-    async def _begin_with(self, pending: _Open, text: str, mode: Callable[[], str] | None = None) -> None:
-        """A turn of its own, also if Codex has begun one by itself meanwhile."""
+    async def _begin_with(self, text: str, mode: Callable[[], str] | None, begins: Callable[[], None]) -> None:
+        """See `codex_cards.Codex.begin`. Codex may have begun a turn by itself meanwhile."""
         async with self._sending:
             while self._turn is not None:
                 self._turn_ended.clear()
                 await self._turn_ended.wait()
             if mode:
                 await self.set_mode(mode())
-            pending.begins = True
-            await self._start_turn([_text_part(text)])
+            begins()
+            try:
+                await self._start_turn([_text_part(text)])
+            except EyeballError:
+                if mode:  # from a plan, which then is not begun
+                    await self.set_mode("plan")
+                raise
 
     # Its end
 
@@ -936,7 +833,7 @@ class CodexAgent:
         for event in [*self._late, *self._items.cut_off(), Ended(reason)]:
             self._put(event)
         self._over = True
-        self._close_cards()
+        self._cards.close()
         if self._own_turn:
             self._own_turn.cancel()
 
@@ -961,12 +858,6 @@ def _is_repos(origins: dict, *path: str) -> bool:
 def _is_owners(origins: dict, *path: str) -> bool:
     """Or an administrator's. False also if it is not known."""
     return _origin(origins, path) not in (None, "project")
-
-
-def _own_reason(answer: dict) -> str | None:
-    """The owner's words for a no. None if there are none, also because nobody answered."""
-    reason = (answer.get("reason") or "").strip()
-    return reason if reason not in ("", NOBODY_ANSWERED_AT_END, NOBODY_ANSWERED_AT_STOP) else None
 
 
 def _text_part(text: str) -> dict:

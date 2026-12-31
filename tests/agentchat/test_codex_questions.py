@@ -264,6 +264,15 @@ def test_the_rights_a_command_also_wants_are_shown(codex):
     assert owner.asked[0]["always"] is None
 
 
+@pytest.mark.parametrize("more", [{"network": {"enabled": True}}, {"fileSystem": {"entries": [
+    {"path": {"type": "special", "value": {"kind": "project_roots"}}, "access": "write"}]}}])
+@pytest.mark.parametrize("over", [{"cwd": "/elsewhere"}, {"cwd": None}])  # the latter: that of its item, /repo
+def test_more_rights_for_a_command_in_another_folder_are_a_no(codex, more, over):
+    owner = Owner()
+    back, told = asks(codex, COMMAND, a_command(additionalPermissions=more, **over), owner, item("started", command()))
+    assert back == {"decision": "decline"} and len(told) == 1 and not owner.asked
+
+
 @pytest.mark.parametrize("item_known", [True, False])
 def test_the_network(codex, item_known):
     owner = Owner(yes())
@@ -434,11 +443,16 @@ def test_rights_that_are_not_asked_for_are_not_given(codex):
     assert back == {"permissions": {"fileSystem": {"read": None, "write": ["/w"]}}, "scope": "turn"}
 
 
+ROOTS = {"entries": [{"path": {"type": "special", "value": {"kind": "project_roots"}}, "access": "write"}]}
+
+
 @pytest.mark.parametrize("network, files, over", [
     (None, None, {}), ({"enabled": None}, None, {}), ({"enabled": True, "hosts": ["*"]}, None, {}),
     ("all", None, {}), (None, {"write": "/w"}, {}), (None, {"write": ["w"]}, {}), (None, {"write": ["/w"], "exec": True}, {}),
     (None, {"entries": [{**ENTRY, "access": "own"}]}, {}), (None, {"entries": [{**ENTRY, "recursive": True}]}, {}),
     (None, {"entries": [{"path": {"type": "special", "value": {"kind": "unknown", "path": "x"}}, "access": "read"}]}, {}),
+    ({"enabled": True}, None, {"cwd": "/elsewhere"}), ({"enabled": True}, None, {"cwd": "sub"}),
+    ({"enabled": True}, None, {"cwd": None}), (None, ROOTS, {"cwd": "/elsewhere"}),
     ({"enabled": True}, None, {"scope": "session"}), ({"enabled": True}, None, {"permissions": None})])
 def test_rights_that_are_not_understood_are_a_no(codex, network, files, over):
     owner = Owner()
@@ -467,6 +481,19 @@ def test_a_tool_without_its_input_takes_that_of_its_item(codex):
             "arguments": {"to": "me"}}
     back, _ = asks(codex, SERVER, a_tool(params=None), owner, item("started", call))
     assert back["action"] == "accept" and owner.asked[0]["input"] == {"to": "me"}
+
+
+def test_a_tool_does_not_take_the_input_of_another_server_that_is_shown_alike(codex):
+    owner = Owner()
+
+    async def test():
+        async with at_work(codex, owner) as chat:
+            call = {"type": "mcpToolCall", "id": "exec-3", "server": "eyeball_00000000", "tool": "send",
+                    "status": "inProgress", "arguments": {"to": "me"}}
+            codex.play(item("started", call),
+                       {"send": request(77, SERVER, **a_tool(chat.agent._tool_name, params=None))})
+            return (await codex.gets(id=77))["result"]
+    assert run(test())["action"] == "decline" and not owner.asked
 
 
 @pytest.mark.parametrize("over", [
@@ -541,6 +568,7 @@ def test_two_questions_with_one_text_do_not_mix(codex):
 
 @pytest.mark.parametrize("questions, over", [
     ([{**TEA, "isSecret": True}], {}), ([TEA, {**TEA, "id": "b", "isSecret": True}], {}), ([TEA, TEA], {}),
+    ([{**TEA, "options": [TEA["options"][0], {**TEA["options"][0], "description": "Another."}]}], {}),
     ([{**TEA, "question": None}], {}), ([{**TEA, "options": ["Tea"]}], {}), ([{**TEA, "sendTo": "x"}], {}),
     ([TEA], {"sharedWith": "all"})])
 def test_a_choice_that_cannot_be_put_is_not_answered(codex, questions, over):
@@ -728,24 +756,97 @@ def test_an_answer_that_cannot_be_sent_is_told_and_ends_the_turn(codex):
     assert told[-1] == TurnEnd("th-1", False)
 
 
-@pytest.mark.parametrize("again, closes", [(["Tea or coffee? "], True), (["Which file?"], False)])
-@pytest.mark.parametrize("by_message", [True, False])
-def test_the_same_question_again_closes_the_older_card(codex, again, closes, by_message):
+def at_once(*played):
+    """All of these lines in one piece, so that nothing else happens between them."""
+    return {"raw": "\n".join(json.dumps(each["send"]) for each in played)}
+
+
+@pytest.mark.parametrize("again, by_message, closes", [
+    ("Tea or coffee? ", True, True), ("Which file?", True, False), ("Tea or coffee? ", False, True),
+    ("Which file?", False, True)])
+def test_a_newer_question_closes_the_older_card(codex, again, by_message, closes):
     owner = Owner()
-    question = [{**TEA, "question": text} for text in again]
 
     async def test():
         async with at_work(codex, owner):
             codex.play(item("completed", asking()))
             await owner.is_asked()
-            codex.play(item("completed", asking(*((text, None) for text in again), id="call-2")) if by_message else
-                       {"send": request(77, INPUT, **an_input(*question))})
+            codex.play(item("completed", asking((again, None), id="call-2")) if by_message else
+                       {"send": request(77, INPUT, **an_input({**TEA, "question": again}))})
             await owner.is_asked(2)
-            return len(owner.taken_back)
-    assert run(test()) == closes
+            await asyncio.sleep(0.02)
+            return [question["id"] for question in owner.taken_back]
+    assert run(test()) == ([owner.asked[0]["id"]] if closes else [])
 
 
-@pytest.mark.parametrize("odd", [{"title": 5}, "Tea?", {"title": "Tea?", "options": [5]}])
+def test_a_request_closes_all_older_choices_of_its_turn_and_nothing_else(codex):
+    owner = Owner()
+
+    async def test():
+        async with at_work(codex, owner):
+            codex.play({"send": request(76, COMMAND, **a_command())}, item("completed", asking(("One?", None))),
+                       item("completed", asking(("Two?", None), id="call-2")))
+            await owner.is_asked(3)
+            codex.play({"send": request(77, INPUT, **an_input())})
+            await owner.is_asked(4)
+            await until(lambda: len(owner.taken_back) == 2)
+            await asyncio.sleep(0.02)
+            return [question["kind"] for question in owner.taken_back]
+    assert run(test()) == ["choice", "choice"]
+
+
+def test_a_request_of_a_later_turn_leaves_the_choice_of_an_earlier_one(codex):
+    owner = Owner()
+
+    async def test():
+        async with at_work(codex, owner) as chat:
+            await left_open(codex, chat, owner, item("completed", asking()))
+            codex.play(begins("tu-own"), {"send": request(77, INPUT, **an_input({**TEA, "question": "Which file?"}))})
+            await owner.is_asked(2)
+            await asyncio.sleep(0.02)
+            return list(owner.taken_back)
+    assert run(test()) == []
+
+
+def test_the_turns_end_comes_after_the_same_question_twice_at_once(codex):
+    owner = Owner()
+
+    async def test():
+        async with at_work(codex, owner) as chat:
+            codex.play(at_once(item("completed", asking()), item("completed", asking(id="call-2")), ends()))
+            await owner.is_asked()
+            await asyncio.sleep(0.02)
+            assert TurnEnd("th-1", False) not in chat.told
+            owner.answers_now(no())
+            return await chat.until(TurnEnd)
+    assert run(test())[-1] == TurnEnd("th-1", False)
+    assert len(owner.asked) == 1 and not owner.taken_back
+
+
+@pytest.mark.parametrize("by_message", [True, False])
+def test_an_answer_just_given_goes_out_although_a_newer_question_comes(codex, by_message):
+    owner = Owner()
+
+    async def test():
+        async with at_work(codex, owner) as chat:
+            codex.play(item("completed", asking()))
+            await owner.is_asked()
+            owner.answers_now(yes(answers={"Tea or coffee?": "Coffee"}))
+            if by_message:
+                chat.agent._on_note("item/completed", item("completed", asking(id="call-2"))["send"]["params"])
+            else:  # begun at once, as CodexServer does
+                task = asyncio.Task(chat.agent._on_request(INPUT, an_input()), loop=asyncio.get_running_loop(),
+                                    eager_start=True)
+            await codex.gets("turn/steer")
+            await owner.is_asked(2)
+            if not by_message:
+                task.cancel()
+    run(test())
+    assert steered(codex) == ["Coffee"]
+
+
+@pytest.mark.parametrize("odd", [{"title": 5}, "Tea?", {"title": "Tea?", "options": [5]},
+                                 {"title": "Tea?", "options": ["Yes", "Yes "]}])
 def test_questions_that_cannot_be_read_are_a_reply(codex, odd):
     owner = Owner()
 
