@@ -67,12 +67,20 @@ export function oldest(view: ChatViewState): string | null {
 }
 
 /** Puts the page that was asked for by `before` on top, unless the view has
- * moved on since. It has all that stood before that one, but for open
- * questions and what has no place in the session's own file. */
+ * moved on since. Of what stood before that one, it can lack open questions,
+ * what has no place in the session's own file, and notes: those stay. The
+ * owner's messages it has under other ids. */
 export function addEarlier(view: ChatViewState, before: string, page: ChatPage): ChatViewState {
   if (oldest(view) !== before) return view
   const place = view.items.findIndex(item => item.id === before)
-  const kept = view.items.filter((item, i) => i >= place || item.t === 'question' && !isOver(item))
+  const ids = new Set(page.items.map(item => item.id))
+  // A note may have another id there.
+  const notes = new Set(page.items.map(item => (item.t === 'note' ? item.text : null)))
+  const kept = view.items.filter((item, i) => {
+    if (i >= place || item.t === 'question' && !isOver(item)) return true
+    if (ids.has(item.id)) return false
+    return item.t === 'note' ? !notes.has(item.text) : 'unplaced' in item && item.unplaced
+  })
   const known = new Set(kept.map(item => item.id))
   return { ...view, items: [...page.items.filter(item => !known.has(item.id)), ...kept], earlier: page.earlier }
 }

@@ -9,6 +9,7 @@ const state = (over: Partial<ChatState> = {}): ChatState => ({
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
 const user = (id: string): ChatItem => ({ id, t: 'user', text: id, from: 'owner' })
+const note = (id: string, text = id): ChatItem => ({ id, t: 'note', text, offer: null })
 const action = (id: string, done = true): ChatItem =>
   ({ id, t: 'action', tool: 'Bash', input: {}, result: done ? '' : null, failed: false, done })
 const question = (id: string, open: boolean): ChatItem => ({
@@ -88,11 +89,17 @@ describe('earlier messages', () => {
     expect(oldest(after)).toBe('r1')
   })
 
-  it('take the place of all before the one they were asked for by, but for open questions', () => {
+  it('take the place of all before the one they were asked for by, but for what they can\'t have', () => {
     const stopped = { ...reply('cut'), unplaced: true } as ChatItem
-    const now = view([user('mine'), stopped, question('old', false), question('q', true), user('mine2'), reply('r1')], true)
+    const now = view([user('mine'), stopped, note('n'), question('old', false), question('q', true), user('mine2'), reply('r1')], true)
     const after = addEarlier(now, 'r1', { items: [reply('r0'), user('stored'), user('stored2')], earlier: true })
-    expect(ids(after)).toEqual(['r0', 'stored', 'stored2', 'q', 'r1'])
+    expect(ids(after)).toEqual(['r0', 'stored', 'stored2', 'cut', 'n', 'q', 'r1'])
+  })
+
+  it('show a note that they have too only once, also if it has another id there', () => {
+    const now = view([note('cleared_s'), note('n_1', 'summed up'), reply('r1')], true)
+    const page = [note('cleared_s'), reply('r0'), note('stored', 'summed up')]
+    expect(ids(addEarlier(now, 'r1', { items: page, earlier: false }))).toEqual(['cleared_s', 'r0', 'stored', 'r1'])
   })
 
   it('go on top, and none is there twice', () => {
