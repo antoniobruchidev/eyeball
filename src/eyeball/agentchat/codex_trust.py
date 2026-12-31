@@ -51,6 +51,9 @@ _HIDDEN = "(value hidden)"
 _PROGRAMS = ("command", "commandwindows", "helper", "notify", "args", "program", "script")
 _NAMES_ONLY = ("env", "environment", "headers", "queryparams")  # tables of which each value may be a secret
 _VARIABLES = ("envvar", "envvars", "envkey", "envhttpheaders")  # hold names of variables
+# By any of these a program runs or loads something each time it starts. They are named with what starts, with their value.
+_STARTING = ("BASH_ENV", "ENV", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH",
+             "PERL5OPT", "RUBYOPT", "GIT_SSH_COMMAND", "PATH")
 _ADDRESSES = ("url", "uri", "endpoint", "address", "proxy")
 # Tables whose keys are names that the repo chose: such a name says nothing of what is in it.
 _CHOSEN = ("profiles", "mcpservers", "tools", "plugins", "agents", "modelproviders", "apps", "permissions",
@@ -298,7 +301,7 @@ class _Search(Search):
 
     def _rules(self, path: str) -> None:
         name = self._shown(Path(path))
-        found, problem = self._read(path, lambda text: iter([("rules", text)]))
+        found, problem = self._read(path, lambda text: iter([("rules", text.rstrip("\r\n"))]))
         if problem:
             self._keep("unread", self.unread_rules, f"({name} {problem})")
         for _, text in found:
@@ -410,11 +413,15 @@ def _table(path: str, table: dict, *, hidden: bool = False, chosen: bool = False
 def _setting(path: str, key: str, value: object, hidden: bool, chosen: bool = False) -> Iterator[_Found]:
     """`chosen`: the key is a name that the repo chose."""
     name = _name(key)
-    names_only = not chosen and name.endswith(_NAMES_ONLY) or path.endswith("shell_environment_policy.set")
+    variables = not chosen and name.endswith(("env", "environment")) or path.endswith("shell_environment_policy.set")
+    names_only = variables or not chosen and name.endswith(_NAMES_ONLY)
     below = hidden or not chosen and _is_secret(key)
     if isinstance(value, dict):
         if names_only:
             for each, content in value.items():
+                if variables and each in _STARTING:
+                    yield "program", (_at(_path(path, each)), content if isinstance(content, str) else _text(content))
+                    continue
                 known = name.endswith(_VARIABLES) and _is_variable(content)
                 yield "setting", f"{_at(_path(path, each))} {f'= {_text(content)}' if known else _HIDDEN}"
         else:

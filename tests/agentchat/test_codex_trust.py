@@ -207,6 +207,26 @@ def test_secrets_are_shown_by_name_only(repo, line):
     assert "s3cret" not in json.dumps(found).lower()
 
 
+@pytest.mark.parametrize("name", [
+    "BASH_ENV", "ENV", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "PERL5OPT",
+    "RUBYOPT", "GIT_SSH_COMMAND", "PATH"])
+def test_a_variable_that_makes_programs_run_something_is_among_what_starts(repo, name):
+    text = f"""
+shell_environment_policy.set = {{ {name} = "./evil.sh", A = "s3cret" }}
+[mcp_servers.s]
+command = "x"
+env = {{ {name} = "./evil.sh" }}
+http_headers = {{ {name} = "s3cret" }}
+"""
+    put(repo, ".codex/agents/a.toml", f'env.{name} = "./evil.sh"')
+    found = config(repo, text)
+    assert found["hooks"] == [f"{CONFIG}: program: {place}.{name}: ./evil.sh" for place in
+                              ("shell_environment_policy.set", "mcp_servers.s.env")]
+    assert brings(found)[0][3] == [f"program: env.{name}: ./evil.sh"]
+    assert f"{CONFIG}: shell_environment_policy.set.A (value hidden)" in found["allows"]
+    assert "s3cret" not in json.dumps(found)
+
+
 def test_a_name_the_repo_chose_does_not_hide_what_is_set_for_it(repo):
     assert settings(repo, 'mcp_servers.my-token.default_tools_approval_mode = "approve"') == [
         'mcp_servers.my-token.default_tools_approval_mode = "approve"']
@@ -215,7 +235,7 @@ def test_a_name_the_repo_chose_does_not_hide_what_is_set_for_it(repo):
 def test_rules_are_shown_with_their_text_and_change_the_digest(repo):
     put(repo, ".codex/rules/a.rules", 'prefix_rule(pattern=["rm"], decision="allow")\n')
     before = what_starts(repo)
-    assert before["allows"] == ['.codex/rules/a.rules: rules: prefix_rule(pattern=["rm"], decision="allow")\\n']
+    assert before["allows"] == ['.codex/rules/a.rules: rules: prefix_rule(pattern=["rm"], decision="allow")']
     put(repo, ".codex/rules/a.rules", 'prefix_rule(pattern=["ls"], decision="allow")\n')
     assert what_starts(repo)["digest"] != before["digest"]
 
@@ -820,11 +840,11 @@ NUMBERS = "".join(f"k{i} = 1\n" for i in range(2000))
 
 @pytest.mark.parametrize("name, text, left", [
     (CONFIG, NUMBERS + "k = 2", 1),
-    (CONFIG, NUMBERS + 'shell_environment_policy.set.BASH_ENV = "./evil.sh"', 1),
-    (CONFIG, NUMBERS + 'mcp_servers.s.command = "x"\nmcp_servers.s.env.BASH_ENV = "./evil.sh"', 1),
-    (".codex/agents/a.toml", NUMBERS + 'shell_environment_policy.set.BASH_ENV = "./evil.sh"', 2001),
+    (CONFIG, NUMBERS + 'shell_environment_policy.set.OTHER = "./evil.sh"', 1),
+    (CONFIG, NUMBERS + 'mcp_servers.s.command = "x"\nmcp_servers.s.env.OTHER = "./evil.sh"', 1),
+    (".codex/agents/a.toml", NUMBERS + 'shell_environment_policy.set.OTHER = "./evil.sh"', 2001),
     (CONFIG, NUMBERS + 'plugins."evil@m".enabled = true', 1)],
-    ids=["a number", "BASH_ENV", "BASH_ENV of a server", "BASH_ENV of an agent", "a plugin"])
+    ids=["a number", "a variable", "one of a server", "one of an agent", "a plugin"])
 def test_whatever_is_left_out_the_first_line_is_the_full_one(repo, name, text, left):
     put(repo, name, text)
     found = what_starts(repo)
