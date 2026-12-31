@@ -10,28 +10,11 @@ from eyeball.agentchat.model import Compacted, SessionEvent, TaskEvent, TurnEnd
 from eyeball.agentchat.trust import Trust
 from eyeball.errors import EyeballError, NotFound
 
+from .chat_server import OTHER, SESSION, ask, digest, new_chat, on_loop, wait_for, write_session
 from .fake_agent import FakeAgents, fake_kind, settle
 from .test_chats import ALLOW, attached
-from .test_routes import (  # noqa: F401  (fixtures)
-    OTHER,
-    SESSION,
-    agents,
-    app,
-    ask,
-    claude,
-    digest,
-    here,
-    home,
-    lock,
-    new_chat,
-    on_loop,
-    remote,
-    repo,
-    trusted,
-    voice,
-    wait_for,
-    write_session,
-)
+
+pytestmark = pytest.mark.usefixtures("claude")
 
 MODES = [{"value": "workspace", "name": "Works in this repo", "about": "Asks before it leaves the repo."},
          {"value": "read", "name": "Reads only", "about": None}]
@@ -62,14 +45,14 @@ class Codex(FakeAgents):
 
 
 @pytest.fixture
-def codex(app, repo, tmp_path):  # noqa: F811
+def codex(app, repo, tmp_path):
     made = Codex(tmp_path, repo)
     app.state.chat_kinds["codex"] = made.kind
     return made
 
 
 @pytest.fixture
-def codex_trusted(codex, repo):  # noqa: F811
+def codex_trusted(codex, repo):
     codex.kind.trust.add(repo)
 
 
@@ -92,7 +75,7 @@ def notes(chat):
     return [item["text"] for item in chat.snapshot()["items"] if item["t"] == "note"]
 
 
-def test_two_kinds_have_their_own_trust(here, repo, agents, codex):  # noqa: F811
+def test_two_kinds_have_their_own_trust(here, repo, agents, codex):
     asked = here.post("/api/chats", json={"agent": "codex"})
     assert (asked.status_code, asked.json()["needs"]) == (409, "trust")
     assert (asked.json()["detail"], asked.json()["starts"]) == ("Do you trust this repo with Codex?", {"digest": "codex"})
@@ -105,7 +88,7 @@ def test_two_kinds_have_their_own_trust(here, repo, agents, codex):  # noqa: F81
     assert (len(agents.made), len(codex.made)) == (1, 2)
 
 
-def test_two_kinds_are_asked_about_at_once(here, agents, codex):  # noqa: F811
+def test_two_kinds_are_asked_about_at_once(here, agents, codex):
     """A yes for one does not give the chat that a yes for the other is just starting."""
     claudes, gate = digest(here), asyncio.Event()
     codex._prepare = lambda agent: (codex._begin(agent), agent.gates.update(start=gate))
@@ -119,12 +102,12 @@ def test_two_kinds_are_asked_about_at_once(here, agents, codex):  # noqa: F811
     assert first.result(5) != chat and len(agents.made) == len(codex.made) == 1
 
 
-def test_unknown_agent_is_refused(here, codex):  # noqa: F811
+def test_unknown_agent_is_refused(here, codex):
     for answer in (here.post("/api/chats", json={"agent": "gemini"}), here.get("/api/chats/sessions?agent=gemini")):
         assert (answer.status_code, answer.json()["detail"]) == (400, "agent must be claude or codex")
 
 
-def test_only_installed_agents_are_offered(app, here, codex):  # noqa: F811
+def test_only_installed_agents_are_offered(app, here, codex):
     assert here.get("/api/config").json()["chat_agents"] == ["claude", "codex"]
     app.state.chat_kinds["codex"] = replace(codex.kind, cli=lambda: None)
     assert here.get("/api/config").json()["chat_agents"] == ["claude"]
@@ -132,7 +115,7 @@ def test_only_installed_agents_are_offered(app, here, codex):  # noqa: F811
     assert (answer.status_code, answer.json()["detail"]) == (409, "Codex was not found on this computer.")
 
 
-def test_each_kind_lists_its_own_sessions(here, repo, home, codex, codex_trusted, trusted):  # noqa: F811
+def test_each_kind_lists_its_own_sessions(here, repo, home, codex, codex_trusted, trusted):
     write_session(home, repo)
     codex.open_in = {"where": "elsewhere"}
 
@@ -145,7 +128,7 @@ def test_each_kind_lists_its_own_sessions(here, repo, home, codex, codex_trusted
     assert listed("codex") == [(OTHER, {"where": "chat", "chat_id": chat})]
 
 
-def test_a_session_resumes_with_the_chats_own_kind(app, here, repo, agents, codex, codex_trusted, trusted):  # noqa: F811
+def test_a_session_resumes_with_the_chats_own_kind(app, here, repo, agents, codex, codex_trusted, trusted):
     chat = new_chat(here, agent="codex", session_id=OTHER)
     [agent] = codex.made
     assert agents.made == [] and agent.chat.session_id == OTHER and codex.read == [([OTHER], str(repo), None)]
@@ -166,13 +149,13 @@ def test_a_session_resumes_with_the_chats_own_kind(app, here, repo, agents, code
     wait_for(lambda: f"resume {OTHER}".encode() in tab.replay())
 
 
-def test_a_first_turn_of_one_kind_says_nothing_of_the_others_sessions(here, repo, home, agents, codex, codex_trusted, trusted):  # noqa: F811
+def test_a_first_turn_of_one_kind_says_nothing_of_the_others_sessions(here, repo, home, agents, codex, codex_trusted, trusted):
     write_session(home, repo)  # just now
     here.post(f"/api/chats/{new_chat(here, agent='codex')}/messages", json={"text": "hello"})
     new_chat(here, session_id=SESSION)
 
 
-def test_state_names_the_modes(here, agents, codex, codex_trusted, trusted):  # noqa: F811
+def test_state_names_the_modes(here, agents, codex, codex_trusted, trusted):
     chat = new_chat(here, agent="codex")
     state = codex.made[0].chat.state()
     assert (state["agent"], state["agent_name"], state["mode"], state["modes"]) == ("codex", "Codex", "workspace", MODES)
@@ -184,7 +167,7 @@ def test_state_names_the_modes(here, agents, codex, codex_trusted, trusted):  # 
     assert agents.made[0].chat.state()["agent_name"] == "Claude"
 
 
-def test_texts_name_the_agent(here, codex, codex_trusted):  # noqa: F811
+def test_texts_name_the_agent(here, codex, codex_trusted):
     chat = new_chat(here, agent="codex")
     [agent] = codex.made
 
@@ -203,7 +186,7 @@ def test_texts_name_the_agent(here, codex, codex_trusted):  # noqa: F811
     assert to_terminal() == "Codex would not hear how the commands that it handed to you end."
 
 
-def test_the_note_on_what_is_out_of_reach_names_the_agent(app, here, repo, codex, codex_trusted):  # noqa: F811
+def test_the_note_on_what_is_out_of_reach_names_the_agent(app, here, repo, codex, codex_trusted):
     async def nothing(session_ids, cwd, before):
         if before is None:
             return [], False
@@ -216,7 +199,7 @@ def test_the_note_on_what_is_out_of_reach_names_the_agent(app, here, repo, codex
     assert note["text"] == "What came before this was summed up by Codex and cannot be shown here."
 
 
-def test_a_start_that_fails_names_the_agent(here, codex, codex_trusted):  # noqa: F811
+def test_a_start_that_fails_names_the_agent(here, codex, codex_trusted):
     codex._prepare = lambda agent: agent.errors.update(start=RuntimeError("someone@example.com"))
     answer = here.post("/api/chats", json={"agent": "codex"})
     assert (answer.status_code, answer.json()["detail"]) == (502, "Codex could not be started. Try again.")
@@ -234,6 +217,25 @@ def test_the_notes_in_a_chat_name_the_agent():
         await agent.die("Codex ended by itself.")
         assert "It is not known whether your last message and its files reached Codex." in notes(chat)
     with_codex(run)
+
+
+def test_a_session_is_looked_for_among_its_own_kinds_chats_only():
+    async def run():
+        made = {"claude": FakeAgents(), "codex": FakeAgents()}
+        chats = Chats({id: fake_kind(agents, id, id.title()) for id, agents in made.items()})
+        codex = await chats.open("codex", "/", "s1", "", [], False)
+        claude = await chats.open("claude", "/", "s1", "", [], False)
+        assert [chat.kind.id for chat in (codex, claude)] == ["codex", "claude"]
+        assert await chats.open("codex", "/", "s1", "", [], False) is codex
+        assert (chats.by_session("s1", "claude"), chats.by_session("s1", "codex")) == (claude, codex)
+        new = await chats.open("claude", "/", None, "", [], False)
+        await made["claude"].made[1].tell(SessionEvent("s1"))  # another of its kind has it
+        assert new.session_id is None
+        await made["codex"].made[0].die("Codex ended by itself.")
+        again = await chats.open("codex", "/", "s1", "", [], False)
+        assert again is not codex and chats.by_session("s1", "claude") is claude
+        await chats.close_all()
+    asyncio.run(asyncio.wait_for(run(), 5))
 
 
 def test_an_end_that_fails_names_the_agent():

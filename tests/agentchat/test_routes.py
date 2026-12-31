@@ -5,38 +5,55 @@ import contextlib
 import json
 import logging
 import os
-import subprocess
 import sys
 import threading
 import time
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 
 import pytest
 from claude_agent_sdk import CLIJSONDecodeError
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from eyeball import api, config, manager_app, store, terminal, termlock
-from eyeball.agentchat import agents as claude_kind
+from eyeball import api, manager_app, terminal, termlock
+from eyeball.agentchat import agents as agents_module
 from eyeball.agentchat import attachments, reading, routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
 from eyeball.agentchat.claude_items import CLEARED
+from eyeball.agentchat.codex_trust import TRUST_QUESTION
 from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, SessionEvent, TaskEvent
 from eyeball.agentchat.trust import Trust
-from eyeball.devices import DeviceGate
 from eyeball.repobook import Repo
-from voice_fakes import FakeTranscribeClient
 
+from .chat_server import (
+    DASHBOARD,
+    HOST,
+    OTHER,
+    PASSWORD,
+    SESSION,
+    Pusher,
+    ask,
+    digest,
+    new_chat,
+    on_loop,
+    open_client,
+    stand_in,
+    wait_for,
+    write_session,
+)
 from .fake_agent import FakeAgents
+from .fake_codex import FakeCodex, with_a_session
+from .fake_codex import command as codex_command
+from .fake_codex import item as codex_item
+from .fake_codex import thread as codex_thread
 from .fake_sdk import FakeClient
 
-DASHBOARD = {api.DASHBOARD_HEADER: "1"}
-HOST = "localhost:7317"
-PASSWORD = "correct horse"
-SESSION = "11111111-2222-4333-8444-555555555555"
-OTHER = "66666666-7777-4888-9999-000000000000"
+pytestmark = pytest.mark.usefixtures("claude")
+
+
 LOCKED = {"detail": "the terminal is locked", "locked": True}
 SECRET = "the owner's own words"
 
@@ -44,7 +61,9 @@ SECRET = "the owner's own words"
 ROUTES = [
     ("GET", "/api/chats", None, False),
     ("GET", "/api/chats/sessions?agent=claude", None, True),
+    ("GET", "/api/chats/sessions?agent=codex", None, True),
     ("POST", "/api/chats", {"agent": "claude", "trust": "x"}, True),
+    ("POST", "/api/chats", {"agent": "codex", "trust": "x"}, True),
     ("DELETE", "/api/chats/{id}", None, True),
     ("POST", "/api/chats/{id}/ticket", None, True),
     ("GET", "/api/chats/{id}/earlier?before=m1:0", None, True),
@@ -63,123 +82,10 @@ GATED = [route[:3] for route in ROUTES if route[3]]
 OF_A_CHAT = [route[:3] for route in ROUTES if "{id}" in route[1]]
 
 
-class Pusher:
-    def notify(self, kind):
-        pass
-
-
-@pytest.fixture
-def repo(tmp_path):
-    root = tmp_path / "repo"
-    root.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
-    (root / ".eyeball").mkdir()
-    store.init_db(config.db_path(root / ".eyeball"))
-    return root
-
-
-@pytest.fixture(autouse=True)
-def claude(tmp_path, monkeypatch):
-    """A stand-in for the program, and a home of its own for its files."""
-    program = tmp_path / "bin" / "claude"
-    program.parent.mkdir()
-    program.write_text('#!/bin/sh\necho "started with $*"\nexec sleep 60\n')
-    program.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
-    return program
-
-
-@pytest.fixture
-def home(tmp_path):
-    return tmp_path / "claude-home"
-
-
-@pytest.fixture
-def lock(tmp_path):
-    built = termlock.TerminalLock(tmp_path / "cfg", "srv")
-    built.password.set(PASSWORD)
-    return built
-
-
-@pytest.fixture
-def agents():
-    return FakeAgents()
-
-
-@pytest.fixture
-def voice():
-    return FakeTranscribeClient(text="run the tests")
-
-
-def stand_in(app, agents):
-    """Claude, but for its program."""
-    kinds = app.state.chat_kinds
-    kinds["claude"] = replace(kinds["claude"], make=agents)
-
-
-@pytest.fixture
-def app(repo, lock, agents, voice):
-    built = api.create_app(
-        repo / ".eyeball", terminal=True, terminal_lock=lock, voice=True, voice_client=voice, push_sender=Pusher(),
-        remote_token="owner-tok", tester_token="tester-tok", probe_token="probe-tok",
-        devices=DeviceGate(config.db_path(repo / ".eyeball")))
-    built.state.terminals.argv = ["/bin/sh"]
-    stand_in(built, agents)
-    return built
-
-
-def open_client(app, **options):
-    client = TestClient(app, base_url=f"http://{HOST}", headers=DASHBOARD, follow_redirects=False, **options)
-    dial = client.websocket_connect
-    client.websocket_connect = lambda url, headers=None: dial(url, headers={"host": HOST, **(headers or {})})
-    return client
-
-
-@pytest.fixture
-def remote(app):
-    """A browser on another device; it has to bring its cookies."""
-    with open_client(app) as client:
-        yield client
-
-
-@pytest.fixture
-def here(remote, app):
-    """A browser on the server's own computer, on the same event loop."""
-    client = open_client(app, client=("127.0.0.1", 50000))
-    client.portal = remote.portal
-    return client
-
-
-@pytest.fixture
-def trusted(repo):
-    Trust(termlock.config_dir() / "trusted_repos.json").add(repo)
-
-
-@pytest.fixture
-def device(app, remote, admit):
-    """The owner's phone, let in but locked."""
-    return admit(remote, app.state.devices, "owner-tok")[0]
-
-
 def unlock(client, device):
     answer = client.post("/api/terminal/unlock", json={"password": PASSWORD}, headers=device)
     assert answer.status_code == 200, answer.text
     return {**device, api.UNLOCK_HEADER: answer.json()["token"]}
-
-
-def write_session(home, cwd, id=SESSION, texts=("hello",), first=0):
-    folder = home / "projects" / "".join(c if c.isalnum() else "-" for c in str(cwd))
-    folder.mkdir(parents=True, exist_ok=True)
-    lines, parent = [], None
-    for number, text in enumerate(texts, first):
-        role = "assistant" if number % 2 else "user"
-        content = [{"type": "text", "text": text}] if number % 2 else text
-        entry = {"type": role, "uuid": f"00000000-0000-4000-8000-{number:012}", "parentUuid": parent, "sessionId": id,
-                 "cwd": str(cwd), "gitBranch": "main", "message": {"role": role, "id": f"m{number}", "content": content}}
-        parent = entry["uuid"]
-        lines.append(json.dumps(entry, separators=(",", ":")))
-    (folder / f"{id}.jsonl").write_text("\n".join(lines) + "\n")
 
 
 def running(home, pid, session=SESSION):
@@ -187,38 +93,6 @@ def running(home, pid, session=SESSION):
     folder = home / "sessions"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": session, "entrypoint": "cli"}))
-
-
-def new_chat(client, **body):
-    answer = client.post("/api/chats", json={"agent": "claude", **body})
-    assert answer.status_code == 201, answer.text
-    return answer.json()["id"]
-
-
-def digest(client):
-    """What a yes to the trust question names: the list that was shown."""
-    return client.post("/api/chats", json={"agent": "claude"}).json()["starts"]["digest"]
-
-
-def on_loop(client, function, *args):
-    """Runs an async function where the server runs."""
-    return client.portal.call(function, *args)
-
-
-def ask(client, agent, **changes):
-    """Claude asks; returns once the question is open. The future holds the answer."""
-    question = {"id": "q1", "kind": "permission", "tool": "Bash", "title": "Claude wants to run a command",
-                "input": {"command": "npm test"}, "why": None, "always": None, "state": "open", "answer": None}
-    future = client.portal.start_task_soon(agent.ask, {**question, **changes})
-    wait_for(lambda: agent.chat.state()["status"] == "asking")
-    return future
-
-
-def wait_for(true, seconds=5):
-    deadline = time.monotonic() + seconds
-    while not true():
-        assert time.monotonic() < deadline, "it never happened"
-        time.sleep(0.01)
 
 
 def ticket(client, chat, headers=None):
@@ -389,7 +263,7 @@ def test_a_yes_to_another_list_is_asked_again(here, repo, home, agents):
 
 @pytest.mark.parametrize("body", [
     {"agent": "claude", "trust": True}, {"agent": "claude", "trust": 1}, {"agent": "claude", "cwd": "/"},
-    {"agent": "codex", "trust": "x"}, {"trust": "x"}, [], "x",
+    {"agent": "gemini", "trust": "x"}, {"trust": "x"}, [], "x",
     {"agent": "claude", "trust": "x", "session_id": "../../x"},
 ])
 def test_a_body_that_is_not_understood_starts_nothing_and_trusts_nothing(here, agents, body):
@@ -472,14 +346,14 @@ def test_a_session_that_a_chat_has_told_meanwhile_gives_that_chat(here, repo, ho
     """The chat learns its session while the request still reads the list."""
     chat = new_chat(here)
     write_session(home, repo)
-    read = claude_kind.list_claude
+    read = agents_module.list_claude
 
     def late(root):
         rows = read(root)
         on_loop(here, agents.made[0].tell, SessionEvent(SESSION))
         return rows
 
-    monkeypatch.setattr(claude_kind, "list_claude", late)
+    monkeypatch.setattr(agents_module, "list_claude", late)
     answer = here.post("/api/chats", json={"agent": "claude", "session_id": SESSION})
     assert (answer.status_code, answer.json()["id"], len(agents.made)) == (200, chat, 1)
 
@@ -568,7 +442,7 @@ def test_the_session_list_says_where_each_is_open(app, here, repo, home, trusted
     assert rows[OTHER]["open"] == {"where": "terminal", "terminal_id": tab}
     assert rows[OTHER.replace("6", "7")]["open"] is None
     assert rows[SESSION]["title"] == "hello" and rows[SESSION]["cwd"] == str(repo)
-    assert here.get("/api/chats/sessions?agent=codex").status_code == 400
+    assert here.get("/api/chats/sessions?agent=gemini").status_code == 400
 
 
 def test_a_start_that_fails_does_not_repeat_what_claude_printed(here, agents, trusted, caplog):
@@ -1064,7 +938,7 @@ def test_a_move_holds_the_session_the_chat_has_after_the_wait(here, repo, home, 
     chat = new_chat(here)
     held, entered = {SESSION: threading.Event(), OTHER: threading.Event()}, []
     check = routes.check_id
-    read = claude_kind.list_claude
+    read = agents_module.list_claude
 
     def hold(root):
         mine = held[entered[-1]]
@@ -1073,7 +947,7 @@ def test_a_move_holds_the_session_the_chat_has_after_the_wait(here, repo, home, 
         return read(root)
 
     monkeypatch.setattr(routes, "check_id", lambda id: entered.append(id) or check(id))
-    monkeypatch.setattr(claude_kind, "list_claude", hold)
+    monkeypatch.setattr(agents_module, "list_claude", hold)
     answers = {}
 
     def call(name, path, body):
@@ -1260,7 +1134,7 @@ def test_a_result_reaches_a_busy_claude_through_its_hook(repo, lock, trusted, mo
         fakes.append(FakeClient().connect_with(options))
         return fakes[-1]
 
-    monkeypatch.setattr(claude_kind, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
+    monkeypatch.setattr(agents_module, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
     built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher())
     with open_client(built, client=("127.0.0.1", 50000)) as client:
         chat = new_chat(client)
@@ -1284,7 +1158,7 @@ def test_no_answer_holds_the_account(repo, home, lock, trusted, monkeypatch):
         fakes.append(FakeClient().connect_with(options))
         return fakes[-1]
 
-    monkeypatch.setattr(claude_kind, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
+    monkeypatch.setattr(agents_module, "ClaudeAgent", partial(ClaudeAgent, client_factory=factory))
     built = api.create_app(repo / ".eyeball", terminal=True, terminal_lock=lock, push_sender=Pusher(),
                            live_ports=(7317, 7318))
     write_session(home, repo)
@@ -1603,3 +1477,181 @@ def test_old_files_go_when_the_server_starts(app, repo):
     os.utime(old, (0, 0))
     with open_client(app):
         wait_for(lambda: not old.exists())
+
+
+# Codex, with the real adapter and reader against a stand-in program
+
+
+def listed(cwd, id=OTHER, **over):
+    return {"id": id, "preview": "hello", "name": None, "updatedAt": 1000, "cwd": str(cwd),
+            "gitInfo": {"branch": "main"}, **over}
+
+
+@pytest.fixture
+def codex(claude, repo, tmp_path):
+    """On the PATH, beside Claude's. It has one session of this repo's."""
+    folder = tmp_path / "codex"
+    folder.mkdir()
+    made = with_a_session(FakeCodex(folder), repo)
+    (claude.parent / "codex").symlink_to(made.cli)
+    made.on("thread/resume", codex_thread(OTHER))
+    made.on("thread/list", {"result": {"data": [listed(repo)], "nextCursor": None}})
+    made.on("thread/items/list", {"result": {"nextCursor": None, "data": [
+        {"turnId": "tu-0", "item": item} for item in (
+            {"type": "agentMessage", "id": "msg-0", "text": "hi there"},
+            {"type": "userMessage", "id": "u-0", "content": [{"type": "text", "text": "hello"}]})]}})
+    return made
+
+
+@pytest.fixture
+def codex_trusted(repo):
+    Trust(termlock.config_dir() / "trusted_repos_codex.json").add(repo)
+
+
+def asked_of(codex, method):
+    return [line["params"] for line in codex.received if line.get("method") == method]
+
+
+def of_codex(client):
+    return client.get("/api/chats/sessions?agent=codex").json()["sessions"]
+
+
+def test_both_agents_are_offered_where_both_are_installed(here, codex, claude):
+    assert here.get("/api/config").json()["chat_agents"] == ["claude", "codex"]
+    (claude.parent / "codex").unlink()
+    assert here.get("/api/config").json()["chat_agents"] == ["claude"]
+    for answer in (here.post("/api/chats", json={"agent": "codex"}), here.get("/api/chats/sessions?agent=codex")):
+        assert (answer.status_code, answer.json()["detail"]) == (409, "Codex was not found on this computer.")
+
+
+def test_codex_is_started_in_the_repo_only_after_a_yes_of_its_own(here, repo, codex, trusted):
+    (repo / ".codex").mkdir()
+    (repo / ".codex" / "config.toml").write_text('[mcp_servers.db]\ncommand = "run-db"\n')
+    for more in ({}, {"session_id": OTHER}, {"trust": "x"}):
+        asked = here.post("/api/chats", json={"agent": "codex", **more})
+        assert (asked.status_code, asked.json()["needs"]) == (409, "trust"), more
+    assert asked.json()["detail"] == TRUST_QUESTION and "run-db" in json.dumps(asked.json()["starts"])
+    # Until then it only read the list, and not in the repo.
+    assert not asked_of(codex, "thread/start") + asked_of(codex, "thread/resume")
+    assert not any(repo in [Path(start["cwd"]), *Path(start["cwd"]).parents] for start in codex.starts)
+    answer = here.post("/api/chats", json={"agent": "codex", "trust": asked.json()["starts"]["digest"]})
+    assert answer.status_code == 201, answer.text
+    assert (answer.json()["agent"], answer.json()["mode"], answer.json()["status"]) == ("codex", "workspace", "idle")
+    new_chat(here, agent="codex")
+    [first, _] = asked_of(codex, "thread/start")
+    assert first["cwd"] == str(repo) == codex.started["cwd"]
+
+
+def test_a_yes_for_codex_is_none_for_claude(here, repo, codex, agents, codex_trusted):
+    new_chat(here, agent="codex")
+    assert here.post("/api/chats", json={"agent": "claude"}).json()["needs"] == "trust" and agents.made == []
+
+
+def test_a_codex_session_goes_on_with_what_was_said(here, repo, codex, codex_trusted):
+    assert of_codex(here) == [{"session_id": OTHER, "title": "hello", "branch": "main", "cwd": str(repo),
+                               "changed": 1000, "open": None}]
+    chat = new_chat(here, agent="codex", session_id=OTHER)
+    [asked] = asked_of(codex, "thread/resume")
+    assert (asked["threadId"], asked["cwd"]) == (OTHER, str(repo)) and not asked_of(codex, "thread/start")
+    with chat_socket(here, ticket(here, chat)) as socket:
+        first = socket.receive_json()
+    assert (first["state"]["title"], [item["text"] for item in first["items"]]) == ("hello", ["hello", "hi there"])
+    assert of_codex(here)[0]["open"] == {"where": "chat", "chat_id": chat}
+    earlier = here.get(f"/api/chats/{chat}/earlier?before=msg-0").json()
+    assert ([item["text"] for item in earlier["items"]], earlier["earlier"]) == (["hello"], False)
+    assert here.get(f"/api/chats/{chat}/earlier?before=no").status_code == 404
+
+
+def test_a_codex_session_open_in_another_program_shows_codexs_refusal(here, codex, codex_trusted):
+    codex.on("thread/resume", {"error": {"code": -32600, "message": f"thread {OTHER} already has an active writer"}})
+    answer = here.post("/api/chats", json={"agent": "codex", "session_id": OTHER})
+    assert (answer.status_code, answer.json()["detail"]) == (
+        502, "This session is open in another program. Close it there first.")
+    assert here.get("/api/chats").json() == {"chats": []}
+
+
+def test_a_codex_session_goes_to_a_terminal_and_back(app, here, repo, codex, claude, codex_trusted):
+    chat = new_chat(here, agent="codex", session_id=OTHER)
+    program = codex.started["pid"]
+    # In a terminal another stand-in runs, until it is told to end.
+    (claude.parent / "codex").unlink()
+    (claude.parent / "codex").write_text('#!/bin/sh\necho "started with $*"\nread end\n')
+    (claude.parent / "codex").chmod(0o755)
+    moved = here.post(f"/api/chats/{chat}/terminal")
+    assert moved.status_code == 200, moved.text
+    with pytest.raises(ProcessLookupError):
+        os.kill(program, 0)
+    tab = app.state.terminals.get(moved.json()["terminal_id"])
+    wait_for(lambda: f"started with resume {OTHER}".encode() in tab.replay())
+    assert tab.label == "Codex"
+
+    (claude.parent / "codex").unlink()
+    (claude.parent / "codex").symlink_to(codex.cli)
+    assert of_codex(here)[0]["open"] == {"where": "terminal", "terminal_id": tab.id}
+    for more in ({}, {"anyway": True}):
+        refused = here.post("/api/chats", json={"agent": "codex", "session_id": OTHER, **more}).json()
+        assert (refused["needs"], refused["terminal_id"]) == ("terminal", tab.id)
+    tab.write(b"\n")  # Codex ends
+    wait_for(lambda: of_codex(here)[0]["open"] is None)
+    new_chat(here, agent="codex", session_id=OTHER)
+
+
+def test_codex_opens_a_command_with_the_token_of_its_chat(app, here, repo, codex, codex_trusted, monkeypatch):
+    chat = new_chat(here, agent="codex")
+    [asked] = asked_of(codex, "thread/start")
+    [tool] = [value for key, value in asked["config"].items() if key.startswith("mcp_servers.")]
+    given = tool["env"]
+    assert given["EYEBALL_CHAT_ID"] == chat and given["EYEBALL_CHAT_URL"].endswith(f"/api/chats/{chat}")
+    assert given["EYEBALL_CHAT_TOKEN"] not in json.dumps(codex.starts)
+    body = {"command": "sudo true", "reason": None, "cwd": str(repo)}
+    for token, status in (("wrong", 403), (given["EYEBALL_CHAT_TOKEN"], 201)):
+        answer = here.post(f"/api/chats/{chat}/handoffs", headers={CHAT_TOKEN: token}, json=body)
+        assert answer.status_code == status
+    here.post(f"/api/chats/{chat}/messages", json={"text": "hi"})
+    wait_for(lambda: app.state.chats.get(chat).state()["session_id"] == "th-1")
+    close_tab(here, app, answer.json()["session_id"])
+    codex.play(codex_item("started", codex_command()), codex_item("completed", codex_command("completed", code=0)))
+    wait_for(lambda: asked_of(codex, "turn/steer"))
+    assert answer.json()["id"] in asked_of(codex, "turn/steer")[0]["input"][0]["text"]
+
+
+def test_codexs_programs_end_with_the_server(app, codex, codex_trusted):
+    with open_client(app, client=("127.0.0.1", 50000)) as client:
+        new_chat(client, agent="codex", session_id=OTHER)
+        assert len(codex.starts) == 2
+    for start in codex.starts:
+        with pytest.raises(ProcessLookupError):
+            os.kill(start["pid"], 0)
+    with open_client(app, client=("127.0.0.1", 50000)) as client:  # an app that is started again reads again
+        assert len(of_codex(client)) == 1
+
+
+def test_a_session_of_one_agent_is_no_session_of_the_other(here, repo, home, agents, codex, codex_trusted, trusted):
+    write_session(home, repo)
+    chat = new_chat(here, agent="codex", session_id=OTHER)
+    assert here.post("/api/chats", json={"agent": "claude", "session_id": OTHER}).status_code == 404
+    assert here.post("/api/chats", json={"agent": "codex", "session_id": SESSION}).status_code == 404
+    # Nor if both should have one of the same name.
+    write_session(home, repo, OTHER)
+    other = new_chat(here, session_id=OTHER)
+    assert other != chat and agents.made[0].chat.kind.id == "claude"
+
+
+def test_refusals_name_no_agent_where_none_is_known(remote, here, device, trusted, monkeypatch):
+    chat = new_chat(here)
+    elsewhere = remote.post(f"/api/chats/{chat}/handoffs", headers={**device, CHAT_TOKEN: "x"})
+    assert elsewhere.json() == {"detail": "a chat's agent asks from this computer only"}
+    monkeypatch.setattr(api.remoteauth, "role_of", lambda scope: "tester")
+    assert here.get("/api/chats").json() == {"detail": "a chat with an agent is for the owner only"}
+
+
+def test_nothing_of_codex_goes_to_a_log(here, codex, codex_trusted, caplog):
+    codex.on("thread/list", {"result": {"data": [{"preview": SECRET}], "nextCursor": None}})
+    codex.then("thread/list", {"error": {"code": 1, "message": SECRET}})
+    with caplog.at_level(logging.DEBUG):
+        assert of_codex(here) == []
+        assert here.get("/api/chats/sessions?agent=codex").status_code == 502
+        chat = new_chat(here, agent="codex")
+        here.post(f"/api/chats/{chat}/messages", json={"text": SECRET})
+        wait_for(lambda: asked_of(codex, "turn/start"))
+    assert SECRET not in caplog.text

@@ -31,13 +31,18 @@ def list_claude(repo_root: Path) -> list[dict]:
         if session.cwd is None:
             continue
         cwd = Path(session.cwd).resolve()
-        inside = [cwd.relative_to(checkout) for checkout in checkouts if cwd.is_relative_to(checkout)]
-        # Under .eyeball are Eyeball's own runs, such as the screener's. A folder that is gone cannot go on.
-        if not inside or any(".eyeball" in path.parts for path in inside) or not cwd.is_dir():
+        if not can_go_on(cwd, checkouts):
             continue
         rows.append({"session_id": session.session_id, "title": without_block(session.summary), "branch": session.git_branch,
                      "cwd": str(cwd), "changed": session.last_modified / 1000})
     return sorted(rows, key=lambda row: row["changed"], reverse=True)
+
+
+def can_go_on(cwd: Path, checkouts: list[Path]) -> bool:
+    """Whether a session of that folder is one of the repo's. `cwd`: resolved."""
+    inside = [cwd.relative_to(checkout) for checkout in checkouts if cwd.is_relative_to(checkout)]
+    # Under .eyeball are Eyeball's own runs, such as the screener's. A folder that is gone cannot go on.
+    return bool(inside) and not any(".eyeball" in path.parts for path in inside) and cwd.is_dir()
 
 
 def claude_history(session_id: str, cwd: str, before: str | None = None,

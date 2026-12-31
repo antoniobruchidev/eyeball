@@ -423,14 +423,8 @@ class CodexAgent:
 
     async def _all_of(self, method: str, params: dict, seconds: float) -> list[dict]:
         """All pages of a list."""
-        found, cursors, cursor = [], set(), None
-        while cursor not in cursors:
-            cursors.add(cursor)
-            page = await self._server.call(method, {**params, "cursor": cursor} if cursor else params, seconds)
-            data = page.get("data")
-            found += [each for each in data if isinstance(each, dict)] if isinstance(data, list) else []
-            cursor = page.get("nextCursor") if isinstance(page.get("nextCursor"), str) else None
-        return found
+        return [each async for page in self._server.pages(method, params, seconds) for each in page
+                if isinstance(each, dict)]
 
     async def _open_thread(self, resume: str | None = None) -> str:
         """Starts a thread, or goes on with one. Its id. Raises `_OtherLimits` if Codex does not keep to what it was

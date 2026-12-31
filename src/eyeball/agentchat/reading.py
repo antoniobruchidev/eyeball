@@ -11,7 +11,7 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 
 from ..errors import EyeballError, NotFound
 
@@ -31,6 +31,21 @@ log = logging.getLogger(__name__)
 Page = tuple[list[dict], bool]
 
 
+async def unless_ending[T](work: Coroutine[None, None, T], stopping: Callable[[], bool]) -> T:
+    """What `work` gives. Raises if the server is ending. If this is cancelled, the work has ended when it returns."""
+    reading = asyncio.create_task(work)
+    try:
+        while not reading.done():
+            if stopping():
+                raise EyeballError(_ENDING)
+            await asyncio.wait([reading], timeout=_LOOK_SECONDS)
+        return reading.result()
+    finally:
+        if not reading.done():
+            reading.cancel()
+            await asyncio.wait([reading])
+
+
 class HistoryReader:
     def __init__(self, stopping: Callable[[], bool] = lambda: False, files_key: bytes = b"") -> None:
         """`stopping`: whether the server is ending, which waits for its requests and so would wait for the child.
@@ -42,17 +57,7 @@ class HistoryReader:
     async def read(self, session_ids: list[str], cwd: str, before: str | None = None) -> Page:
         """The last page of the first session, or the one before the item `before`, which may also be in one of the
         others: see `sessions.earlier_history`. If this is cancelled, the child has ended when it returns."""
-        reading = asyncio.create_task(self._in_turn(session_ids, cwd, before))
-        try:
-            while not reading.done():
-                if self._stopping():
-                    raise EyeballError(_ENDING)
-                await asyncio.wait([reading], timeout=_LOOK_SECONDS)
-            return reading.result()
-        finally:
-            if not reading.done():
-                reading.cancel()
-                await asyncio.wait([reading])
+        return await unless_ending(self._in_turn(session_ids, cwd, before), self._stopping)
 
     async def _in_turn(self, session_ids: list[str], cwd: str, before: str | None) -> Page:
         async with self._lock():

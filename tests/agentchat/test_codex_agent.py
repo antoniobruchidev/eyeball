@@ -31,101 +31,34 @@ from eyeball.agentchat.model import (
 from eyeball.errors import EyeballError, ValidationError
 
 from .fake_agent import fake_kind
-from .fake_codex import FakeCodex, note, request
+from .fake_codex import (
+    HELLO,
+    HERE,
+    MODELS,
+    PROJECT,
+    READ,
+    SMALL,
+    USER,
+    WRITE,
+    begins,
+    command,
+    config,
+    ends,
+    failure,
+    item,
+    message,
+    note,
+    request,
+    thread,
+    turn,
+    writing,
+)
 
 SECRET = "the owner's secret"
 TOOL = {"command": "python", "args": ["-m", "eyeball", "mcp"], "env": {"EYEBALL_CHAT_TOKEN": SECRET}, "cwd": "/repo"}
 OPEN_IN_A_TAB = ("When a command needs the owner's keyboard (sudo, a password, a login) or they should run it "
                  "themselves, open it with the tool open_interactive_command of the MCP server {}. Never print it for "
                  "them to copy.")
-WRITE = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False, "excludeTmpdirEnvVar": False,
-         "excludeSlashTmp": False}
-READ = {"type": "readOnly", "networkAccess": False}
-MODELS = [{"model": "big", "displayName": "Big", "hidden": False, "isDefault": True,
-           "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
-          {"model": "secret", "displayName": "Secret", "hidden": True, "isDefault": False}]
-SMALL = {"model": "small", "displayName": "Small", "hidden": False, "isDefault": False,
-         "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}
-HELLO = {"name": "hello", "description": "Say hello", "path": "/repo/.agents/skills/hello/SKILL.md", "enabled": True}
-
-
-HERE: list[str] = []  # the chat's folder, in the test that runs
-
-
-def thread(id="th-1", **over):
-    return {"result": {"thread": {"id": id}, "model": "big", "reasoningEffort": None, "approvalPolicy": "on-request",
-                       "approvalsReviewer": "user", "sandbox": WRITE, "runtimeWorkspaceRoots": list(HERE), **over}}
-
-
-USER = {"type": "user", "file": "/home/someone/.codex/config.toml", "profile": None}
-PROJECT = {"type": "project", "dotCodexFolder": "/repo/.codex"}
-
-
-def config(origins=(), **settings):
-    """`origins`: the layer of each value that is set, by the value's path."""
-    origins = {path: {"name": layer, "version": "1"} for path, layer in dict(origins).items()}
-    return {"result": {"config": settings, "origins": origins, "layers": None}}
-
-
-def writing(network=None, roots=None, exclude_tmp=None, **over):
-    """A configuration as Codex tells it. Each value comes with its layer: that of each folder, for the folders."""
-    settings, origins = {"writable_roots": [], "network_access": False, "exclude_tmpdir_env_var": False,
-                         "exclude_slash_tmp": False}, {}
-    if network:
-        settings["network_access"], origins["sandbox_workspace_write.network_access"] = network
-    for place, (root, layer) in enumerate(roots or []):
-        settings["writable_roots"].append(root)
-        origins[f"sandbox_workspace_write.writable_roots.{place}"] = layer
-    if exclude_tmp:
-        settings["exclude_slash_tmp"], origins["sandbox_workspace_write.exclude_slash_tmp"] = exclude_tmp
-    return config({path: layer for path, layer in origins.items() if layer}, sandbox_workspace_write=settings)
-
-
-def turn(status="inProgress", id="tu-1", error=None):
-    return {"id": id, "items": [], "status": status, "error": error}
-
-
-def begins(id="tu-1", thread="th-1"):
-    return {"send": note("turn/started", threadId=thread, turn=turn(id=id))}
-
-
-def ends(status="completed", id="tu-1", error=None, thread="th-1"):
-    return {"send": note("turn/completed", threadId=thread, turn=turn(status, id, error))}
-
-
-def item(method, item, thread="th-1", turn="tu-1"):
-    return {"send": note(f"item/{method}", threadId=thread, turnId=turn, item=item)}
-
-
-def message(text, id="msg-1"):
-    return {"type": "agentMessage", "id": id, "text": text, "questions": None}
-
-
-def command(status="inProgress", id="exec-1", process="42", output=None, code=None):
-    return {"type": "commandExecution", "id": id, "command": "/bin/bash -lc 'sleep 300'", "cwd": "/repo",
-            "processId": process, "status": status, "aggregatedOutput": output, "exitCode": code}
-
-
-def failure(message, info=None):
-    return {"message": message, "codexErrorInfo": info, "additionalDetails": None, "misalignment": None}
-
-
-@pytest.fixture
-def codex(tmp_path):
-    HERE[:] = [str(tmp_path)]
-    codex = FakeCodex(tmp_path)
-    codex.on("config/read", config())
-    codex.on("model/list", {"result": {"data": MODELS, "nextCursor": None}})
-    codex.on("skills/list", {"result": {"data": [{"cwd": "/repo", "errors": [], "skills": [HELLO]}]}})
-    codex.on("thread/start", thread())
-    codex.on("thread/resume", thread())
-    codex.on("thread/unsubscribe", {"result": {"status": "unsubscribed"}})
-    codex.on("thread/settings/update", {"result": {}})
-    codex.on("turn/start", {"result": {"turn": turn()}}, begins())
-    codex.on("turn/steer", {"result": {"turnId": "tu-1"}})
-    codex.on("turn/interrupt", {"result": {}}, ends("interrupted"))
-    codex.on("thread/backgroundTerminals/terminate", {"result": {"terminated": True}})
-    return codex
 
 
 async def nobody(question):

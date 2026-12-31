@@ -21,27 +21,9 @@ from eyeball.agentchat.model import (
     TurnStart,
 )
 
-from .fake_codex import note, request
-from .test_codex_agent import (  # noqa: F401  `codex` is a fixture
-    HERE,
-    READ,
-    SECRET,
-    becomes,
-    begins,
-    chatting,
-    codex,
-    command,
-    ends,
-    item,
-    items,
-    message,
-    notes,
-    run,
-    running,
-    sent,
-    turn,
-)
-from .test_codex_agent import thread as thread_answer
+from .fake_codex import HERE, READ, begins, command, ends, item, message, note, request, turn
+from .fake_codex import thread as thread_answer
+from .test_codex_agent import SECRET, becomes, chatting, items, notes, run, running, sent
 
 ALWAYS = {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["touch", "/data/a b"]}}
 DIFF = "@@ -1 +1 @@\n-print(\"hello\")\n+print(\"bye\")\n"

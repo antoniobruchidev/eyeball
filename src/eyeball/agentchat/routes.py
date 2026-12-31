@@ -165,13 +165,9 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
     # The new chat that a yes to the trust question is starting, by the kind's id.
     trusted_starts: dict[str, asyncio.Task[Chat | _Answer]] = {}
 
-    def any_agent() -> str:
-        """For where it is not known which one is meant."""
-        return " or ".join(kind.name for kind in kinds.values())
-
     def owner(request: Request) -> None:
         # The second lock: the middleware refuses a tester already.
-        _owner_only(request, f"a chat with {any_agent()}")
+        _owner_only(request, "a chat with an agent")
 
     router = APIRouter(prefix="/api/chats", route_class=_Route, default_response_class=_Answer,
                        dependencies=[Depends(from_dashboard), Depends(owner)])
@@ -229,8 +225,7 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
 
     def chat_of(kind: AgentKind, session_id: str) -> Chat | None:
         """The chat in which that session of this agent's runs."""
-        chat = chats.by_session(session_id)
-        return chat if chat and chat.kind.id == kind.id else None
+        return chats.by_session(session_id, kind.id)
 
     def where_open(kind: AgentKind, session_id: str) -> dict | None:
         return kind.whereabouts()(session_id)
@@ -371,7 +366,7 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
             chat = find(chat_id)
             check_can_move(chat)
             state = chat.state()
-            other = chats.by_session(chat.session_id)
+            other = chat_of(kind, chat.session_id)
             if other not in (None, chat):
                 return _needs("chat", "This session goes on in another chat.", chat_id=other.id)
             if refusal := elsewhere(found, body.anyway):
@@ -391,6 +386,7 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
                 why = f" {error}" if isinstance(error, EyeballError) else ""
                 raise EyeballError(f"The chat is closed, but no terminal could be opened.{why} "
                                    "The session is still in the list.") from None
+            kind.in_terminal(chat.session_id, session.id)
             return {"terminal_id": session.id}
 
     def check_can_move(chat: Chat) -> None:
@@ -553,7 +549,7 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
     async def from_its_agent(chat_id: str, request: Request, limit: int) -> bytes:
         """The body, once it is known that the chat's own program sent it: the lock of the terminal's hook routes."""
         if remoteauth.is_remote(request.scope):
-            raise PermissionDenied(f"{any_agent()} asks from this computer only")
+            raise PermissionDenied("a chat's agent asks from this computer only")
         chat = find(chat_id)
         if chat.state()["status"] == "ended":
             raise NotFound("This chat has ended.")

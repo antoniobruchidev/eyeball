@@ -66,7 +66,7 @@ from .access import (
     _unlock_required,
 )
 from .agentchat import routes as chat_routes
-from .agentchat.agents import claude_kind
+from .agentchat.agents import claude_kind, codex_kind
 from .agentchat.attachments import DAY, Folder, seal_key
 from .agentchat.chats import Chats
 from .agentchat.settings import SessionSettings, settings_file
@@ -854,7 +854,8 @@ def create_app(
             # brings these down — not uvicorn's shutdown, not the exit of
             # this process. Nor the chats' programs. Together, so that the
             # time they are given to end is waited for once.
-            await asyncio.gather(chats.close_all(), registry.close_all())
+            await asyncio.gather(chats.close_all(), registry.close_all(),
+                                 *(kind.close() for kind in built.state.chat_kinds.values()))
         voice_client_ = getattr(built.state, "voice_client", None)
         if voice_client_ is not None:
             await voice_client_.aclose()
@@ -932,11 +933,12 @@ def create_app(
 
     # Chats run commands as the terminal does, so they exist only where it does.
     app.state.chat_kinds = {
-        "claude": claude_kind(
-            base_url=f"http://127.0.0.1:{live_ports[0]}" if live_ports else "",
-            results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id),
-            terminals=app.state.terminals, trust=Trust(termlock.config_dir() / "trusted_repos.json"),
-            stopping=stopping, files_key=files_key),
+        kind.id: kind for kind in (
+            make(base_url=f"http://127.0.0.1:{live_ports[0]}" if live_ports else "",
+                 results_for=lambda chat_id: app.state.handoffs.for_busy(chat_id),
+                 terminals=app.state.terminals, trust=Trust(termlock.config_dir() / trusted),
+                 stopping=stopping, files_key=files_key)
+            for make, trusted in ((claude_kind, "trusted_repos.json"), (codex_kind, "trusted_repos_codex.json")))
     } if terminal else {}
     app.state.chats = (
         Chats(

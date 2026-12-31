@@ -110,7 +110,7 @@ class Chat:
         self._clearing = False  # the message sent last was /clear
         self._agent: Agent | None = None
         self._clock = clock
-        self._holder = holder  # of a session: the chat that has it
+        self._holder = holder  # of a session: the chat of this kind that has it
         self._settings = settings
         self._unheard = unheard
         self._files_key = files_key
@@ -689,12 +689,13 @@ class Chats:
                    earlier: bool) -> Chat:
         """A new chat, or the running one of the session `resume`. `agent`: a kind's id. Raises EyeballError
         if the program cannot start."""
-        while resume is not None and (chat := self._holder(resume)):
+        while resume is not None and (chat := self._holder(resume, agent)):
             if not chat._over:
                 return await self._opened(chat)
             await self.close(chat.id)  # two programs must not write to one session
         self.check_room()
-        chat = Chat(self._kinds[agent], cwd, resume, title, items, earlier, self._clock, self._holder, self._settings,
+        chat = Chat(self._kinds[agent], cwd, resume, title, items, earlier, self._clock,
+                    lambda session_id: self._holder(session_id, agent), self._settings,
                     lambda chat_id: self.unheard(chat_id), self._files_key)
         try:
             chat._agent = chat.kind.make(chat, chat._ask)
@@ -717,9 +718,9 @@ class Chats:
     def list(self) -> list[dict]:
         return [chat.state() for chat in self._chats.values()]
 
-    def by_session(self, session_id: str) -> Chat | None:
-        """The chat in which that session runs, or is just being started."""
-        chat = self._holder(session_id)
+    def by_session(self, session_id: str, agent: str | None = None) -> Chat | None:
+        """The chat in which that session runs, or is just being started. `agent`: the kind's id; None: of any."""
+        chat = self._holder(session_id, agent)
         return chat if chat and not chat._over else None
 
     async def close(self, chat_id: str, reason: str | None = None) -> None:
@@ -751,10 +752,11 @@ class Chats:
                 with contextlib.suppress(EyeballError):  # tried again the next time
                     await self.close(chat.id, reason)
 
-    def _holder(self, session_id: str) -> Chat | None:
-        """The chat whose program may be writing to that session, also one that is being closed."""
+    def _holder(self, session_id: str, agent: str | None = None) -> Chat | None:
+        """The chat whose program may be writing to that session, also one that is being closed. `agent`: see
+        `by_session`."""
         return next((chat for chat in self._chats.values()
-                     if chat.session_id == session_id and not chat._gone), None)
+                     if chat.session_id == session_id and agent in (None, chat.kind.id) and not chat._gone), None)
 
     async def _opened(self, chat: Chat) -> Chat:
         """Waits for the start, together with whoever else opens the same session."""

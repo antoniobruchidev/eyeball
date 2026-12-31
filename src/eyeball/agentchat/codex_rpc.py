@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import signal
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 from ..errors import EyeballError
@@ -132,6 +132,16 @@ class CodexServer:
         if answer is None:
             raise EyeballError(_ENDED)
         return _result(answer)
+
+    async def pages(self, method: str, params: dict, seconds: float = 60) -> AsyncIterator[list]:
+        """A list, page by page. `seconds`: for each. Raises as `call`."""
+        cursors, cursor = set(), None
+        while cursor not in cursors:
+            cursors.add(cursor)
+            page = await self.call(method, {**params, "cursor": cursor} if cursor else params, seconds)
+            data = page.get("data")
+            yield data if isinstance(data, list) else []
+            cursor = page.get("nextCursor") if isinstance(page.get("nextCursor"), str) else None
 
     async def close(self) -> None:
         """Ends the program and what it runs. Returns when it has ended."""

@@ -9,6 +9,8 @@
 What it can be told to do, one key each:
 
     {"result": {...}}, {"error": {...}}   answers the call that this is for; with "to": the last call of that method
+    {"pages": {"th-1": {...}, "th-1 c2": {...}}}
+                                          answers a call for a list: by the thread and the cursor it names, "" for none
     {"send": {...}}                       a line of its own: a notification, a request
     {"raw": "..."}                        a line that is no JSON
     {"big": 5_000_000}                    a notification "big" with a text that long
@@ -41,6 +43,97 @@ def note(method: str, **params) -> dict:
 
 def request(id, method: str, **params) -> dict:
     return {"id": id, "method": method, "params": params}
+
+
+# What a Codex 0.180.0 answers and tells.
+
+WRITE = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False, "excludeTmpdirEnvVar": False,
+         "excludeSlashTmp": False}
+READ = {"type": "readOnly", "networkAccess": False}
+MODELS = [{"model": "big", "displayName": "Big", "hidden": False, "isDefault": True,
+           "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
+          {"model": "secret", "displayName": "Secret", "hidden": True, "isDefault": False}]
+SMALL = {"model": "small", "displayName": "Small", "hidden": False, "isDefault": False,
+         "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}
+HELLO = {"name": "hello", "description": "Say hello", "path": "/repo/.agents/skills/hello/SKILL.md", "enabled": True}
+
+
+HERE: list[str] = []  # the chat's folder, in the test that runs
+
+
+def thread(id="th-1", **over):
+    return {"result": {"thread": {"id": id}, "model": "big", "reasoningEffort": None, "approvalPolicy": "on-request",
+                       "approvalsReviewer": "user", "sandbox": WRITE, "runtimeWorkspaceRoots": list(HERE), **over}}
+
+
+USER = {"type": "user", "file": "/home/someone/.codex/config.toml", "profile": None}
+PROJECT = {"type": "project", "dotCodexFolder": "/repo/.codex"}
+
+
+def config(origins=(), **settings):
+    """`origins`: the layer of each value that is set, by the value's path."""
+    origins = {path: {"name": layer, "version": "1"} for path, layer in dict(origins).items()}
+    return {"result": {"config": settings, "origins": origins, "layers": None}}
+
+
+def writing(network=None, roots=None, exclude_tmp=None, **over):
+    """A configuration as Codex tells it. Each value comes with its layer: that of each folder, for the folders."""
+    settings, origins = {"writable_roots": [], "network_access": False, "exclude_tmpdir_env_var": False,
+                         "exclude_slash_tmp": False}, {}
+    if network:
+        settings["network_access"], origins["sandbox_workspace_write.network_access"] = network
+    for place, (root, layer) in enumerate(roots or []):
+        settings["writable_roots"].append(root)
+        origins[f"sandbox_workspace_write.writable_roots.{place}"] = layer
+    if exclude_tmp:
+        settings["exclude_slash_tmp"], origins["sandbox_workspace_write.exclude_slash_tmp"] = exclude_tmp
+    return config({path: layer for path, layer in origins.items() if layer}, sandbox_workspace_write=settings)
+
+
+def turn(status="inProgress", id="tu-1", error=None):
+    return {"id": id, "items": [], "status": status, "error": error}
+
+
+def begins(id="tu-1", thread="th-1"):
+    return {"send": note("turn/started", threadId=thread, turn=turn(id=id))}
+
+
+def ends(status="completed", id="tu-1", error=None, thread="th-1"):
+    return {"send": note("turn/completed", threadId=thread, turn=turn(status, id, error))}
+
+
+def item(method, item, thread="th-1", turn="tu-1"):
+    return {"send": note(f"item/{method}", threadId=thread, turnId=turn, item=item)}
+
+
+def message(text, id="msg-1"):
+    return {"type": "agentMessage", "id": id, "text": text, "questions": None}
+
+
+def command(status="inProgress", id="exec-1", process="42", output=None, code=None):
+    return {"type": "commandExecution", "id": id, "command": "/bin/bash -lc 'sleep 300'", "cwd": "/repo",
+            "processId": process, "status": status, "aggregatedOutput": output, "exitCode": code}
+
+
+def failure(message, info=None):
+    return {"message": message, "codexErrorInfo": info, "additionalDetails": None, "misalignment": None}
+
+
+def with_a_session(codex: "FakeCodex", folder: Path) -> "FakeCodex":
+    """It has the answers for a chat in that folder."""
+    HERE[:] = [str(folder)]
+    codex.on("config/read", config())
+    codex.on("model/list", {"result": {"data": MODELS, "nextCursor": None}})
+    codex.on("skills/list", {"result": {"data": [{"cwd": "/repo", "errors": [], "skills": [HELLO]}]}})
+    codex.on("thread/start", thread())
+    codex.on("thread/resume", thread())
+    codex.on("thread/unsubscribe", {"result": {"status": "unsubscribed"}})
+    codex.on("thread/settings/update", {"result": {}})
+    codex.on("turn/start", {"result": {"turn": turn()}}, begins())
+    codex.on("turn/steer", {"result": {"turnId": "tu-1"}})
+    codex.on("turn/interrupt", {"result": {}}, ends("interrupted"))
+    codex.on("thread/backgroundTerminals/terminate", {"result": {"terminated": True}})
+    return codex
 
 
 class FakeCodex:
@@ -87,6 +180,12 @@ class FakeCodex:
         """Its `pid`, `args`, `cwd` and `env`."""
         return json.loads((self._folder / "started").read_text())
 
+    @property
+    def starts(self) -> list[dict]:
+        """`started`, of each time it was."""
+        path = self._folder / "starts"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
     async def gets(self, method: str | None = None, id=None, times: int = 1) -> dict:
         """Waits for a line with that method, or for the answer to its request with that id. The last of so many."""
         async with asyncio.timeout(5):
@@ -107,8 +206,10 @@ class _Program:
         self._lock = threading.RLock()
 
     def run(self) -> None:
-        self._write_whole("started", json.dumps(
-            {"pid": os.getpid(), "args": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}))
+        started = json.dumps({"pid": os.getpid(), "args": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)})
+        self._write_whole("started", started)
+        with (self._folder / "starts").open("a") as starts:
+            starts.write(started + "\n")
         threading.Thread(target=self._play, daemon=True).start()
         with (self._folder / "received").open("a", buffering=1) as received:
             for line in sys.stdin:
@@ -129,7 +230,7 @@ class _Program:
             actions = [{"error": {"code": -32600, "message": f"no rule for {method}"}}]
         with self._lock:
             for action in actions or []:
-                self._do(action, message.get("id"))
+                self._do(action, message.get("id"), message.get("params") or {})
 
     def _play(self) -> None:
         with (self._folder / "played").open() as file:
@@ -143,12 +244,17 @@ class _Program:
                 else:
                     time.sleep(0.01)
 
-    def _do(self, action: dict, id) -> None:
+    def _do(self, action: dict, id, params: dict | None = None) -> None:
         match action:
             case {"result": _} | {"error": _}:
                 if "to" in action:
                     id = self._ids[action.pop("to")]
                 self._write(json.dumps({"id": id, **action}) + "\n")
+            case {"pages": pages}:
+                page = f"{params.get('threadId', '')} {params.get('cursor', '')}".strip()
+                answer = {"result": pages[page]} if page in pages else {
+                    "error": {"code": -32600, "message": f"no page {page}"}}
+                self._write(json.dumps({"id": id, **answer}) + "\n")
             case {"send": message}:
                 self._write(json.dumps(message) + "\n")
             case {"raw": text}:
