@@ -338,7 +338,8 @@ apart from Claude's.
 
 Codex has a question of trust of its own: a yes for Claude is none for Codex. It is asked
 before Codex starts in the repo, and lists what the repo brings in `.codex` and `.agents`:
-programs, MCP servers, hooks, settings, rules, skills and agents. A variable that makes
+programs, MCP servers, hooks, settings, rules, skills and agents. It also lists the plugin
+marketplaces that the repo names, in `.agents`, `.claude-plugin` and `.cursor-plugin`. A variable that makes
 programs run something each time they start, such as `BASH_ENV`, is among what would start, with
 its value. To list its sessions, Codex is started before that, in an empty folder, where it
 loads nothing of the repo.
@@ -390,13 +391,16 @@ in the repo. git doesn't show them, and you can delete them.
 
 - `/compact`, `/clear` (also as `/new` or `/reset`) and your skills as `/name` work here.
   The rest needs a terminal.
+- After `/clear` the new session starts with your next message. Until then **Open in terminal**
+  is off. What was said before stays in the list of sessions.
 - A session that is open in another program can't be opened a second time, as Codex
   itself refuses it. Close it there first.
 - **Open in terminal** goes on with `codex resume --no-daemon`. After `/quit` you can go on in
   the chat at once.
 - If you type `codex` in a terminal without `--no-daemon`, it starts a shared server of Codex's
   own, which runs on after `/quit` and holds the session for about a minute. Until then the chat
-  is refused.
+  is refused. If you typed it in a dashboard terminal, that server keeps the variables of that tab
+  for as long as it runs, and ends when Eyeball is restarted.
 
 ## Privacy and other devices
 

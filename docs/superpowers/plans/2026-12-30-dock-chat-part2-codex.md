@@ -12,10 +12,10 @@
 
 ## Global Constraints
 
-- Work in `/media/dev/eyeball_tracker-chat`, branch `feat/dock-chat`. **Never push it, never merge it into `main`.**
+- Work in the worktree, branch `feat/dock-chat`. **Never push it, never merge it into `main`.**
 - Never restart an `eyeball-*` service, never install over the owner's copy. Tests never touch the real home or start the real `codex`; only Task 9 does that, by hand, in a temporary repo.
 - Heavy runs one at a time, through `systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 <command>`.
-- Tests: `env HOME=$(mktemp -d) UV_CACHE_DIR=/home/carpez/.cache/uv /home/carpez/.pyenv/versions/3.14.4/bin/uv run --python 3.13 pytest -q <files>`; web: `cd web && npx vitest run`, `npm run lint`, `npm run build`.
+- Tests: `env HOME=$(mktemp -d) uv run --python 3.13 pytest -q <files>`; web: `cd web && npx vitest run`, `npm run lint`, `npm run build`.
 - `codex` is the owner's installed one (`shutil.which("codex")`). Oldest version: `0.180.0`.
 - No sign-in is offered and `auth.json` is never read. What `account/*` reports is not asked for, sent on or logged. No chat text, command or protocol line in any log.
 - Every start, resume and turn names the sandbox, `approvalPolicy: "on-request"` and `approvalsReviewer: "user"`. If the answer to a start or resume shows anything else, the chat ends with a reason. `danger-full-access`, `never` and `auto_review` are never sent.
@@ -49,7 +49,7 @@
 | `web/src/components/chat/*`, `App.tsx`, `lib/chatApi.ts`, `lib/windows.ts` | the same window for either agent |
 | `scripts/codex-chat-check.py` | the trial with the real Codex, by hand |
 
-What the real Codex sent is in `/media/storage/claude-tmp/codexreal-mhexN5/*.jsonl` (`<` from Codex, `>` to it). Tests get short excerpts, without paths of this computer, plugin lists or account data. The protocol's types: `codex app-server generate-ts --experimental -o <folder>`, ready in `/media/storage/claude-tmp/codex-N3u2bg/ts`.
+What the real Codex sent is in the recordings (`<` from Codex, `>` to it). Tests get short excerpts, without paths of this computer, plugin lists or account data. The protocol's types: `codex app-server generate-ts --experimental -o <folder>`.
 
 ---
 
