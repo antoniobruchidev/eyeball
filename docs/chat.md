@@ -334,8 +334,9 @@ apart from Claude's.
 ### Trust, for Codex
 
 Codex has a question of trust of its own: a yes for Claude is none for Codex. It is asked
-before Codex starts, and lists what the repo brings in `.codex` and `.agents`: programs,
-MCP servers, hooks, settings, rules, skills and agents.
+before Codex starts in the repo, and lists what the repo brings in `.codex` and `.agents`:
+programs, MCP servers, hooks, settings, rules, skills and agents. To list its sessions,
+Codex is started before that, in an empty folder, where it loads nothing of the repo.
 
 - **After your yes, Codex trusts the repo in a terminal too.**
 - The repo's hooks still don't run until you review them with `/hooks` in a terminal.

@@ -549,6 +549,7 @@ def test_a_long_name_takes_no_command_out_of_the_list(repo, letters):
     assert cut(long).search(hook) and hook.endswith("): h")
     assert cut(long).search(program) and program.endswith("): c")
     assert size(found) < 5000
+    assert found["notes"] == [INCOMPLETE]
 
 
 def test_a_long_place_leaves_the_beginning_of_a_large_command_to_be_seen(repo):
@@ -579,6 +580,20 @@ def test_long_paths_and_places_are_cut_and_what_is_cut_still_counts(repo):
     assert all(len(line) < 1300 and "cut, " in line for line in before["hooks"])
     assert before["hooks"][0].startswith(f'{CONFIG}: program: "q: q: ')
     assert after["digest"] != before["digest"]
+    assert before["notes"] == [INCOMPLETE]
+
+
+@pytest.mark.parametrize("name, text", [
+    (CONFIG, f'{"n" * 201} = 1'), (CONFIG, f'{".".join("k" * 150 for _ in range(9))} = 1'),
+    (f".codex/rules/{'r' * 201}.rules", "x"), (f".agents/skills/{'s' * 201}/SKILL.md", "")])
+def test_one_cut_name_or_place_makes_the_list_incomplete(repo, name, text):
+    put(repo, name, text)
+    assert what_starts(repo)["notes"] == [INCOMPLETE]
+
+
+def test_names_that_just_fit_leave_the_list_complete(repo):
+    put(repo, f".agents/skills/{'s' * 150}/SKILL.md")
+    assert config(repo, f'{"n" * 200} = 1')["notes"] == []
 
 
 def test_what_starts_something_is_counted_as_that_when_left_out(repo, monkeypatch):
@@ -710,6 +725,7 @@ def test_links_that_lead_to_each_other_end_and_are_said(repo):
     found = what_starts(repo)
     assert time.monotonic() - began < 8
     assert any(line.endswith("folders that were listed often enough, and were not looked at again") for line in found["missed"])
+    assert found["notes"] == [INCOMPLETE]
 
 
 def test_a_search_cut_short_is_said_and_apart_from_claudes(repo, monkeypatch):

@@ -58,6 +58,7 @@ _CHOSEN = ("profiles", "mcpservers", "tools", "plugins", "agents", "modelprovide
 _SECRET = re.compile("token|secret|passw|passphrase|passcode|credential|apikey|privatekey|accesskey|bearer|cookie|"
                      "authorization|signature")
 _SECRET_WORDS = {"key", "keys", "auth", "pw", "pwd", "pin", "pass"}
+_CUT_NAME = re.compile(r"[(]name cut, [0-9a-f]{16}[)]")  # as `_sign` has it
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 # A number under a name with one of these is no secret.
 _COUNT = {"timeout", "interval", "limit", "limits", "max", "min", "budget", "window", "threshold", "count", "size"}
@@ -128,7 +129,8 @@ class _Search(Search):
     def first(self) -> list[str]:
         """What has to be known before the list is read. Only here is it told whether the list is complete: it is not
         once anything was left out, cut or not looked at, of whatever kind, as what is harmless cannot be told."""
-        lines = [_INCOMPLETE] if self._cut or self._unread or self._gaps or any(self._left_out.values()) else []
+        lines = [_INCOMPLETE] if (
+            self._cut or self._unread or self._gaps or self._again or any(self._left_out.values())) else []
         if self._cut:
             lines.append(f"({CUT})")
         counts: Counter[str] = Counter()
@@ -157,10 +159,13 @@ class _Search(Search):
             return False
         entry = visible(entry) if isinstance(entry, str) else {
             key: visible(value) if isinstance(value, str) else [*map(visible, value)] for key, value in entry.items()}
-        taken = len(json.dumps(entry, ensure_ascii=False).encode()) + 2
+        text = json.dumps(entry, ensure_ascii=False)
+        taken = len(text.encode()) + 2
         if taken > size:
             return False
         self._room[share] = [size - taken, count - lines]
+        # Seen by its sign, wherever it was cut. A repo that writes that itself has the warning too.
+        self._gaps += bool(_CUT_NAME.search(text))
         into.append(entry)
         return True
 

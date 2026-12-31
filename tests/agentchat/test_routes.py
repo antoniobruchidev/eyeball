@@ -49,6 +49,7 @@ from .fake_codex import FakeCodex, with_a_session
 from .fake_codex import command as codex_command
 from .fake_codex import item as codex_item
 from .fake_codex import thread as codex_thread
+from .fake_codex import turn as codex_turn
 from .fake_sdk import FakeClient
 
 pytestmark = pytest.mark.usefixtures("claude")
@@ -1594,6 +1595,16 @@ def test_a_codex_session_open_in_another_program_shows_codexs_refusal(here, code
     assert (answer.status_code, answer.json()["detail"]) == (
         502, "This Codex session is open in another program. Close it there first.")
     assert here.get("/api/chats").json() == {"chats": []}
+
+
+def test_a_codex_session_that_may_be_open_is_named_as_codexs(here, repo, codex, codex_trusted):
+    codex.on("turn/start", {"result": {"turn": codex_turn()}})  # it does not begin, so the chat knows no session yet
+    chat = new_chat(here, agent="codex")
+    here.post(f"/api/chats/{chat}/messages", json={"text": "hello"})
+    codex.on("thread/list", {"result": {"data": [listed(repo, updatedAt=time.time())], "nextCursor": None}})
+    unsure = here.post("/api/chats", json={"agent": "codex", "session_id": OTHER})
+    assert (unsure.status_code, unsure.json()["needs"], unsure.json()["detail"]) == (409, "anyway", (
+        "This Codex session seems to be open in another terminal or dashboard. Continue here anyway?"))
 
 
 def test_a_codex_session_goes_to_a_terminal_and_back(app, here, repo, codex, claude, codex_trusted):

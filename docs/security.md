@@ -177,9 +177,10 @@ type into a terminal of the dashboard.
   its worktrees. The question shows what starts, what the settings allow, and the
   skills and agents of the folder this dashboard belongs to, not those of each
   worktree. If the list is not complete, the question says so.
-- That question is asked for each agent apart, and for Codex before Codex starts. A yes for
-  Codex also makes Codex trust the repo in a terminal. Hooks of the repo run in Codex only
-  once you have reviewed them there with `/hooks`. See [Trust, for Codex](chat.md#trust-for-codex).
+- That question is asked for each agent apart, and for Codex before Codex starts in the repo.
+  To list its sessions, Codex is started before that, in an empty folder, where it loads
+  nothing of the repo. A yes for Codex also makes Codex trust the repo in a terminal. Hooks
+  of the repo run in Codex only once you have reviewed them there with `/hooks`. See [Trust, for Codex](chat.md#trust-for-codex).
 - Eyeball never reads the credentials of Codex and offers no sign-in for it.
 - Your messages, the agent's replies, session titles, the files you attach with their names, and
   account data are not written to any log of Eyeball.

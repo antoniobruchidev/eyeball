@@ -304,11 +304,11 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
                 return await running(chat, session_id)
             if found is None and may_be_a_first_turns(kind, row):
                 found = {"where": "unknown"}
-            if terminal := elsewhere(found, anyway=True):  # it comes before the question of trust
+            if terminal := elsewhere(kind, found, anyway=True):  # it comes before the question of trust
                 return terminal
             if asks_for_trust and (question := await without_trust(kind, body.trust)):
                 return question
-            return elsewhere(found, body.anyway)
+            return elsewhere(kind, found, body.anyway)
 
         if refused := await refusal(asks_for_trust=not trusted):
             return refused
@@ -322,12 +322,14 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
             return refused
         return (await start(kind, unlock, Path(row["cwd"]), session_id, row["title"], items, earlier)).state()
 
-    def elsewhere(found: dict | None, anyway: bool) -> _Answer | None:
+    def elsewhere(kind: AgentKind, found: dict | None, anyway: bool) -> _Answer | None:
         """The refusal for a session that `where_open` found. One in a dashboard terminal is never opened twice."""
         if found and found["where"] == "terminal":
             return _needs("terminal", "This session is open in a terminal.", terminal_id=found["terminal_id"])
         if found and not anyway:
-            return _needs("anyway", "This seems to be open in another terminal or dashboard. Continue here anyway?",
+            # Codex by its name, as in the window's question before a terminal is opened.
+            what = "This" if kind.id == "claude" else f"This {kind.name} session"
+            return _needs("anyway", f"{what} seems to be open in another terminal or dashboard. Continue here anyway?",
                           where=found["where"])
         return None
 
@@ -371,7 +373,7 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
             other = chat_of(kind, chat.session_id)
             if other not in (None, chat):
                 return _needs("chat", "This session goes on in another chat.", chat_id=other.id)
-            if refusal := elsewhere(found, body.anyway):
+            if refusal := elsewhere(chat.kind, found, body.anyway):
                 return refusal
             background, handoffs = state["background"], state["handoffs"]
             if (background or handoffs) and not body.end_background:
