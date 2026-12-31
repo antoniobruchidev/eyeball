@@ -80,8 +80,8 @@ export function ChatView({
   const onceSeen = useRef<(() => void) | null>(null)
 
   const ended = gone || state?.status === 'ended'
-  // After a restart of Eyeball no note says why it ended, nor offers to go on.
-  const canResume = gone && Boolean(state?.session_id) && !view.items.some(item => item.t === 'note' && item.offer === 'resume')
+  // After a restart of Eyeball no note says why it ended, nor offers to go on, or to start anew where there is no session.
+  const canResume = gone && state !== null && !view.items.some(item => item.t === 'note' && item.offer === 'resume')
   const news = ended ? '' : newsOf(view.items)
   const move = useToTerminal({
     id, state, draft: written(draft), speaking: speech.busy, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
@@ -181,7 +181,7 @@ export function ChatView({
     return (
       <div className="chat-answers">
         {offer === 'sign_in' && button('Sign in from a terminal', () => { void signIn() })}
-        {offer === 'resume' && ended && button('Resume', () => {
+        {offer === 'resume' && ended && button(state?.session_id ? 'Resume' : 'New chat', () => {
           void start.start(state?.session_id ? { session_id: state.session_id } : {})
         }, speech.busy)}
         {(offer === 'terminal' || (offer === 'resume' && ended)) && canMove && button('Open in terminal', move.begin, speech.busy)}

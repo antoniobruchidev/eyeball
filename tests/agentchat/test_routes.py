@@ -1662,6 +1662,18 @@ def test_after_clear_codexs_old_session_does_not_go_to_a_terminal(here, codex, c
     assert new_chat(here, agent="codex", session_id=OTHER) != chat
 
 
+def test_an_ended_chat_without_a_session_does_not_ask_for_a_message(here, codex, codex_trusted):
+    codex.on("thread/start", codex_thread("th-2"))
+    chat = new_chat(here, agent="codex", session_id=OTHER)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "/clear"})
+    wait_for(lambda: here.get("/api/chats").json()["chats"][0]["session_id"] is None)
+    codex.play({"exit": 3})
+    wait_for(lambda: here.get("/api/chats").json()["chats"][0]["status"] == "ended")
+    refused = here.post(f"/api/chats/{chat}/terminal")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, "This chat has ended and has no session to open. Start a new one.")
+
+
 def test_codex_opens_a_command_with_the_token_of_its_chat(app, here, repo, codex, codex_trusted, monkeypatch):
     chat = new_chat(here, agent="codex")
     [asked] = asked_of(codex, "thread/start")

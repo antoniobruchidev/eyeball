@@ -539,7 +539,7 @@ class CodexAgent:
         self._turn_over()
         if self._told_mode != self._mode:
             self._tell_mode()
-        # Chats shows the same note, by the same id, once the new session is named. By then more has been said.
+        # By the id that it has where both sessions are read again. Chats adds none: the chat has no session then.
         self._put(note(cleared_id(thread), cleared("Codex")))
         self._put(SessionEvent(None))  # the old one is not to be gone on with, and the new one is not stored yet
         await self._let_go(old, turn, commands)

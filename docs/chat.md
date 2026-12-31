@@ -392,7 +392,8 @@ in the repo. git doesn't show them, and you can delete them.
 - `/compact`, `/clear` (also as `/new` or `/reset`) and your skills as `/name` work here.
   The rest needs a terminal.
 - After `/clear` the new session starts with your next message. Until then **Open in terminal**
-  is off. What was said before stays in the list of sessions.
+  is off, and if the chat ends, it offers **New chat** instead of **Resume**. What was said before
+  stays in the list of sessions.
 - A session that is open in another program can't be opened a second time, as Codex
   itself refuses it. Close it there first.
 - **Open in terminal** goes on with `codex resume --no-daemon`. After `/quit` you can go on in

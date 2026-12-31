@@ -249,6 +249,17 @@ describe('what a note offers', () => {
     expect(onResumed).toHaveBeenCalledTimes(1)
   })
 
+  it('says why, and starts a new chat, where Eyeball no longer has one without a session, as after /clear', async () => {
+    await show({ session_id: null }, { items: [note('Codex no longer knows what is above.', null)] })
+    vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
+    await act(async () => { socket.onclose?.({ code: 1006 }); await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByText('Eyeball was started anew, or the chat was closed elsewhere.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull()
+    await click('New chat')
+    expect(openChat.mock.calls).toEqual([['claude', {}]])
+    expect(onResumed).toHaveBeenCalledTimes(1)
+  })
+
   it('offers Resume once where a note offers it already', async () => {
     await show(ended, { items })
     vi.mocked(api.chatTicket).mockRejectedValue(new api.GoneError('There is no such chat.'))
@@ -259,12 +270,13 @@ describe('what a note offers', () => {
   it('starts anew where the ended chat had no session yet', async () => {
     await show({ ...ended, session_id: null }, { items })
     expect(screen.queryByRole('button', { name: 'Open in terminal' })).toBeNull()
-    await click('Resume')
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull()
+    await click('New chat')
     expect(openChat.mock.calls).toEqual([['claude', {}]])
   })
 
   it('asks what the menu asks: trust, and anyway', async () => {
-    openChat.mockRejectedValueOnce(needs('trust', { starts: { hooks: ['echo hook'], servers: [], allows: [], changes: [], brings: [], missed: [], digest: 'd1' } }))
+    openChat.mockRejectedValueOnce(needs('trust', { starts: { hooks: ['command: echo hook'], servers: [], allows: [], changes: [], brings: [], missed: [], digest: 'd1' } }))
       .mockRejectedValueOnce(needs('anyway'))
     await show(ended, { items })
     await click('Resume')

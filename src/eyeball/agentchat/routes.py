@@ -397,6 +397,8 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
         status = chat.state()["status"]
         if status in ("working", "asking"):
             raise Conflict(f"Stop {chat.kind.name} or answer it first.")
+        if status == "ended" and chat.session_id is None:
+            raise Conflict("This chat has ended and has no session to open. Start a new one.")
         if status == "starting" or chat.session_id is None:
             raise Conflict(f"There is no session to open yet. Write to {chat.kind.name} first.")
 
