@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { copyOnClick } from '../../lib/clipboard'
+import { CLAUDE } from '../../lib/chatApi'
 import type { ActionItem, ChatItem } from '../../lib/chatApi'
 import { ChatItems } from './ChatItems'
 
@@ -13,7 +14,7 @@ const unfold = () => fireEvent.click(screen.getByRole('button', { expanded: fals
 
 describe('actions', () => {
   it('in a row fold to one line, and open to command, change and result', () => {
-    const { container } = render(<ChatItems showQuestion={() => null} items={[
+    const { container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[
       action('1', 'Read', { file_path: '/a' }), action('2', 'Read', { file_path: '/b' }),
       action('3', 'Read', { file_path: '/c' }),
       action('4', 'Bash', { command: 'npm run build\nnpm test' }, { result: 'built\nin 2 s' }),
@@ -30,7 +31,7 @@ describe('actions', () => {
   })
 
   it('shows a change with a sign on each removed and added line', () => {
-    const { container } = render(<ChatItems showQuestion={() => null} items={[
+    const { container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[
       action('1', 'Edit', { file_path: '/src/a.ts', old_string: 'x\nold', new_string: 'x\nnew', replace_all: true }),
     ]} />)
     unfold()
@@ -40,7 +41,7 @@ describe('actions', () => {
   })
 
   it('shows all else a command was given, and another tool\'s input as text', () => {
-    const { container } = render(<ChatItems showQuestion={() => null} items={[
+    const { container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[
       action('1', 'Bash', { command: 'ls', description: 'List it', run_in_background: true }),
       action('2', 'mcp__x', { deep: { a: 1 } }),
       action('3', 'Edit', { file_path: 7 }),
@@ -53,7 +54,7 @@ describe('actions', () => {
   })
 
   it('says "Denied", not "Failed", of what was not allowed', () => {
-    const { container } = render(<ChatItems showQuestion={() => null} items={[
+    const { container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[
       action('1', 'Bash', { command: 'a' }, { failed: true, denied: true, result: 'The owner said no.' }),
       action('2', 'Bash', { command: 'b' }, { failed: true, denied: true, result: null }),
     ]} />)
@@ -65,7 +66,7 @@ describe('actions', () => {
   })
 
   it('says in words what failed, what runs and what never finished', () => {
-    render(<ChatItems showQuestion={() => null} items={[
+    render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[
       action('1', 'Bash', { command: 'a' }, { failed: true, result: 'boom' }),
       action('2', 'Bash', { command: 'b' }, { done: false, result: null }),
       action('3', 'Bash', { command: 'c' }, { failed: true, result: null }),
@@ -81,9 +82,9 @@ describe('actions', () => {
 
   it('stay open when more join them, before or after', () => {
     const [a, b, c] = ['a', 'b', 'c'].map(id => action(id, 'Bash', { command: `run ${id}` }))
-    const { rerender, container } = render(<ChatItems showQuestion={() => null} items={[b]} />)
+    const { rerender, container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[b]} />)
     unfold()
-    rerender(<ChatItems showQuestion={() => null} items={[a, b, c]} />)
+    rerender(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[a, b, c]} />)
     expect(screen.getByRole('button', { expanded: true }).textContent).toContain('Ran 3 commands')
     expect(container.textContent).toContain('run a')
   })
@@ -92,7 +93,7 @@ describe('actions', () => {
 describe('replies', () => {
   it('are formatted, with a Copy for the whole that gives the text as written', () => {
     const text = '**Hi**\n\n| a |\n|---|\n| 1 |\n\n```ts\nx\n```'
-    const { container } = render(<ChatItems showQuestion={() => null} items={[reply(text)]} />)
+    const { container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[reply(text)]} />)
     expect(container.querySelector('strong')?.textContent).toBe('Hi')
     expect(container.querySelector('table')).not.toBeNull()
     expect(screen.getByRole('button', { name: 'Copy code' })).toBeTruthy()
@@ -101,12 +102,12 @@ describe('replies', () => {
   })
 
   it('have no Copy for what is still being written', () => {
-    render(<ChatItems showQuestion={() => null} items={[reply('```\nhalf', false)]} />)
+    render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[reply('```\nhalf', false)]} />)
     expect(screen.queryByRole('button')).toBeNull()
   })
 
   it('never become HTML, and load nothing', () => {
-    const { container } = render(<ChatItems showQuestion={() => null} items={[
+    const { container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[
       reply('<img src="https://x/a.png"> ![p](https://x/b.png) <iframe src="https://x"></iframe>'),
       { id: 'u', t: 'user', text: '<img src=x>', from: 'eyeball' },
       { id: 'n', t: 'note', text: '<b>n</b>', offer: null },
@@ -120,7 +121,7 @@ describe('replies', () => {
 
 describe('other items', () => {
   it('tells the owner\'s words from Eyeball\'s', () => {
-    render(<ChatItems showQuestion={() => null} items={[
+    render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[
       { id: '1', t: 'user', text: 'mine\n  kept', from: 'owner' },
       { id: '2', t: 'user', text: 'The command ended.', from: 'eyeball' },
     ]} />)
@@ -130,7 +131,7 @@ describe('other items', () => {
   })
 
   it('shows a note, and a question as the caller has it', () => {
-    render(<ChatItems showQuestion={question => <p>{question.title}</p>} items={[
+    render(<ChatItems agent={CLAUDE} showQuestion={question => <p>{question.title}</p>} items={[
       { id: 'n', t: 'note', text: 'Claude ended.', offer: 'resume' },
       { id: 'q', t: 'question', question: {
         id: 'q', kind: 'permission', tool: 'Bash', title: 'Claude wants to run a command', input: {}, why: null,

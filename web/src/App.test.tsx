@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { refusalOf } from './lib/access'
 import * as api from './lib/api'
@@ -47,7 +47,7 @@ it('opens the Claude window from the dock, only where the server has chats', asy
   expect(screen.queryByRole('button', { name: 'Claude' })).toBeNull()
   without.unmount()
 
-  const chat = { id: 'c', status: 'idle', title: 'Started here', background: [], handoffs: [], models: [], queue: [] }
+  const chat = { id: 'c', agent: 'claude', status: 'idle', title: 'Started here', background: [], handoffs: [], models: [], queue: [] }
   vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => {
     if (url === '/api/chats' && how?.method === 'POST') return new Response(JSON.stringify(chat), { status: 201 })
     return new Promise<Response>(() => {})
@@ -92,7 +92,7 @@ it('opens the Terminal window on the tab that a chat was moved to', async () => 
   vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
   localStorage.clear()
   const chat = {
-    id: 'c', status: 'idle', title: 'Moves on', session_id: 's', mode: 'default', model: null, branch: null, reason: null,
+    id: 'c', agent: 'claude', status: 'idle', title: 'Moves on', session_id: 's', mode: 'default', modes: [], model: null, branch: null, reason: null,
     background: [], handoffs: [], models: [], commands: [], queue: [],
   }
   const answer = (body: object) => new Response(JSON.stringify(body))
@@ -125,7 +125,7 @@ it('keeps an open Claude window and its draft while Claude Code is not found for
   vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
   localStorage.clear()
   const chat = {
-    id: 'c', status: 'idle', title: 'Stays', session_id: 's', mode: 'default', model: null, branch: null, reason: null,
+    id: 'c', agent: 'claude', status: 'idle', title: 'Stays', session_id: 's', mode: 'default', modes: [], model: null, branch: null, reason: null,
     background: [], handoffs: [], models: [], commands: [], queue: [],
   }
   vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => new Response(JSON.stringify(
@@ -165,7 +165,7 @@ it('shows on the dock that a chat asks something, with one list request at a tim
   vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: ['claude'] })
   localStorage.clear()  // no window is open
   const fetched = vi.fn(async (_url: string) => new Response(JSON.stringify({ chats: [{
-    id: 'c', status: 'asking', title: 'T', background: [], handoffs: [], models: [],
+    id: 'c', agent: 'claude', status: 'asking', title: 'T', background: [], handoffs: [], models: [],
   }] })))
   vi.stubGlobal('fetch', fetched)
   render(<App />)
@@ -189,4 +189,82 @@ it('a device that has to wait for the owner again is told so, with a button to r
   render(<App />)
   expect(await screen.findByText('Waiting for the owner to let this device in.')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy()
+})
+
+describe('with two agents', () => {
+  const chat = (agent: string, over: object = {}) => ({
+    id: agent, agent, status: 'idle', title: `Of ${agent}`, session_id: agent, mode: null, modes: [], model: null, branch: null,
+    reason: null, background: [], handoffs: [], models: [], ...over,
+  })
+  const asked = vi.fn()
+  const show = async (agents: string[], chats: object[] = []) => {
+    for (const fn of Object.values(api)) {
+      if (vi.isMockFunction(fn)) fn.mockReturnValue(new Promise(() => {}))
+    }
+    vi.mocked(api.subscribe).mockReturnValue(() => {})
+    vi.mocked(api.getConfig).mockResolvedValue({ ...CONFIG, chat_agents: agents })
+    asked.mockReset()
+    vi.stubGlobal('fetch', vi.fn(async (url: string, how?: RequestInit) => {
+      asked(url, how?.method, how?.body && JSON.parse(String(how.body)))
+      const answer = (body: object) => new Response(JSON.stringify(body))
+      if (url === '/api/chats' && how?.method === 'POST') {
+        const { agent } = JSON.parse(String(how.body))
+        return answer(chat(agent, { id: `new_${agent}`, title: `New of ${agent}`, queue: [], commands: [] }))
+      }
+      if (url === '/api/chats') return answer({ chats })
+      const agent = /^\/api\/chats\/sessions\?agent=(.*)$/.exec(url)?.[1]
+      if (agent) return answer({ sessions: [{ session_id: agent, title: `Last of ${agent}`, changed: 1, branch: null, open: null }] })
+      return new Promise<Response>(() => {})
+    }))
+    localStorage.clear()
+    const view = render(<App />)
+    await screen.findByRole('button', { name: 'Terminal' })
+    return view
+  }
+  const chip = (name: string) => screen.queryByRole('button', { name: new RegExp(`^${name}`) })
+  const tabs = () => screen.queryAllByRole('tab').map(tab => tab.textContent)
+
+  it('has a button for each that the server names, Claude first', async () => {
+    for (const [agents, buttons] of [
+      [['claude'], ['Claude']], [['codex'], ['Codex']], [['codex', 'claude'], ['Claude', 'Codex']], [[], []],
+    ]) {
+      const { unmount, container } = await show(agents)
+      const row = [...container.querySelectorAll('.dock-chip')].map(each => each.textContent)
+      expect(row.slice(row.indexOf('Terminal') + 1).filter(name => name === 'Claude' || name === 'Codex')).toEqual(buttons)
+      unmount()
+    }
+  })
+
+  it('keeps the chats of one out of the dot, the menu and the window of the other', async () => {
+    await show(['claude', 'codex'], [chat('claude', { status: 'asking' })])
+    await waitFor(() => expect(chip('Claude')!.querySelector('.chat-dot')).toBeTruthy())
+    expect(chip('Codex')!.querySelector('.chat-dot')).toBeNull()
+
+    fireEvent.click(chip('Codex')!)
+    expect((await screen.findByRole('menuitem', { name: /^Continue last/ })).textContent).toBe('Continue lastLast of codex')
+    expect(screen.queryByRole('menuitem', { name: 'Open window' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New chat' }))
+    await screen.findByRole('tab', { name: 'New of codex' })
+    expect(asked).toHaveBeenCalledWith('/api/chats', 'POST', { agent: 'codex' })
+    expect(tabs()).toEqual(['New of codex'])
+    expect(chip('Claude')!.querySelector('.chat-dot')).toBeTruthy()
+
+    // Both windows at once: each has its own.
+    fireEvent.click(chip('Claude')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open window' }))
+    await waitFor(() => expect(tabs()).toHaveLength(2))
+    const lists = screen.getAllByRole('tablist', { name: 'Chats' }).map(list => list.textContent)
+    expect(lists.filter(text => text!.includes('Of claude'))).toHaveLength(1)
+    expect(lists.filter(text => text!.includes('codex') && text!.includes('claude'))).toEqual([])
+    expect(chip('Codex')!.querySelector('.chat-dot')).toBeNull()
+  })
+
+  it('has one menu open at a time', async () => {
+    await show(['claude', 'codex'])
+    for (const name of ['Claude', 'Codex', 'Claude']) {
+      fireEvent.pointerDown(chip(name)!)
+      fireEvent.click(chip(name)!)
+      expect(screen.getAllByRole('menu').map(menu => menu.getAttribute('aria-label'))).toEqual([name])
+    }
+  })
 })

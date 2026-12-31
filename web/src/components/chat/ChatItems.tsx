@@ -1,14 +1,15 @@
 import { Fragment, memo, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { summary, together } from '../../lib/chatActions'
-import type { ActionItem, ChatItem, ChatQuestion, NoteItem, ReplyItem } from '../../lib/chatApi'
+import type { ActionItem, ChatAgent, ChatItem, ChatQuestion, NoteItem, ReplyItem } from '../../lib/chatApi'
 import { CopyButton } from '../CopyButton'
 import { Markdown } from '../Markdown'
 import { ActionInput } from './ActionInput'
 import { FileNames } from './DraftFiles'
 
 /** What was said and done, from top to bottom. Everything in it is text. */
-export function ChatItems({ items, showQuestion, showOffer, onFold }: {
+export function ChatItems({ agent, items, showQuestion, showOffer, onFold }: {
+  agent: ChatAgent
   items: ChatItem[]
   showQuestion: (question: ChatQuestion) => ReactNode
   /** The buttons for what a note offers. */
@@ -38,7 +39,7 @@ export function ChatItems({ items, showQuestion, showOffer, onFold }: {
           <button type="button" className="chat-fold" aria-expanded={open} onClick={() => fold(entry, !open)}>
             <span aria-hidden="true">{open ? '▾' : '▸'}</span> {summary(entry)}
           </button>
-          {open && entry.map(action => <Action key={action.id} action={action} />)}
+          {open && entry.map(action => <Action key={action.id} agent={agent} action={action} />)}
         </div>
       )
     }
@@ -76,14 +77,14 @@ const Reply = memo(function Reply({ reply }: { reply: ReplyItem }) {
   )
 })
 
-const Action = memo(function Action({ action }: { action: ActionItem }) {
+const Action = memo(function Action({ agent, action }: { agent: ChatAgent; action: ActionItem }) {
   return (
     <div className="chat-action">
       <div className="chat-action-head">
         <span>{action.tool}</span>
         {action.failed && <span className="chat-failed">{action.denied ? 'Denied' : 'Failed'}</span>}
       </div>
-      <ActionInput tool={action.tool} input={action.input} />
+      <ActionInput agent={agent} tool={action.tool} input={action.input} />
       {action.result
         ? <pre className="chat-box chat-result">{action.result}</pre>
         : <p className="chat-about">{withoutResult(action)}</p>}

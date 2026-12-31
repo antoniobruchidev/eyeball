@@ -35,7 +35,7 @@ class AgentKind:
     whereabouts: Callable[[], Callable[[str], dict | None]]  # see `sessions.whereabouts`; off the event loop
     trust: Trust
     what_starts: Callable[[Path], dict]  # see `trust.what_starts`; off the event loop
-    trust_question: str
+    trust_question: str  # the window shows it above the list
     terminal: Callable[[str, str], list[str]]  # the program and a session's id -> what goes on with it in a terminal
     # A session's id and the dashboard terminal that was opened with `terminal` for it.
     in_terminal: Callable[[str, str], None] = lambda session_id, terminal_id: None
@@ -72,7 +72,7 @@ def claude_kind(*, base_url: str, results_for: Callable[[str], str | None], term
         whereabouts=lambda: whereabouts(terminals),
         trust=trust,
         what_starts=what_starts,
-        trust_question="Do you trust the files in this repo? They may start commands and allow things without asking.",
+        trust_question="Claude will start in this repo and can run what the repo sets up.",
         terminal=lambda cli, session_id: [cli, "--resume", session_id],
     )
     return kind

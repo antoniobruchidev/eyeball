@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { listChats, listChatSessions } from '../../lib/chatApi'
-import type { ChatState, SessionRow } from '../../lib/chatApi'
+import type { ChatAgent, ChatState, SessionRow } from '../../lib/chatApi'
 import { relativeTime } from '../../lib/devices'
 import { hasToken, LockedError, subscribe } from '../../lib/terminalLock'
 import { useStartChat } from '../../lib/useStartChat'
@@ -15,15 +15,16 @@ const NO_SESSIONS = 'No sessions in this repo yet.'
 /** How close to the edge of the browser's window the menu may come. */
 const EDGE = 8
 
-/** The menu of the dock's Claude chip: a new chat, the last one, or one of the repo's sessions. It stays mounted while
+/** The menu of an agent's chip in the dock: a new chat, the last one, or one of the repo's sessions. It stays mounted while
  * closed, so that a start on its way still ends in a window, a question or an error. It has to be rendered beside its
  * chip. */
-export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, onTerminal, onWindow }: {
+export function ChatMenu({ agent, open, onOpenChange, terminalLock = 'none', onChat, onTerminal, onWindow }: {
+  agent: ChatAgent
   open: boolean
   onOpenChange: (open: boolean) => void
   /** `/api/config.terminal_lock`: whether this device must unlock first. */
   terminalLock?: 'none' | 'required' | 'no_password'
-  /** Show the Claude window on this chat. */
+  /** Show the agent's window on this chat. */
   onChat: (chat: ChatState) => void
   /** Show the Terminal window on this tab. */
   onTerminal: (terminalId: string) => void
@@ -54,7 +55,7 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
   const show = () => onOpenChange(true)
 
   const { ask, setAsk, starting, setStarting, busy, problem, setProblem, fail, start, sayYes } = useStartChat({
-    terminalLock,
+    agent, terminalLock,
     onChat: chat => { done(); onChat(chat) },
     onTerminal: id => { done(); onTerminal(id) },
     onStopped: show,
@@ -68,7 +69,7 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
   asked.current = ask
 
   const readSessions = async () => {
-    const rows = await listChatSessions()
+    const rows = await listChatSessions(agent.id)
     setSessions(rows)
     setListError(null)
     return rows
@@ -145,21 +146,21 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
     if (!open) return
     let left = false
     // Without the list of chats only "Open window" is missing.
-    listChats().then(chats => { if (!left) setHasChats(chats.length > 0) }, () => {})
+    listChats(agent.id).then(chats => { if (!left) setHasChats(chats.length > 0) }, () => {})
     return () => { left = true }
-  }, [open])
+  }, [open, agent.id])
 
   useEffect(() => {
     if (!open || !unlocked) return
     let left = false
     setListError(null)
-    listChatSessions().then(
+    listChatSessions(agent.id).then(
       rows => { if (!left) setSessions(rows) },
       // When locked, the entries ask for the password.
       e => { if (!left && !(e instanceof LockedError)) setListError(e instanceof Error ? e.message : 'could not list the sessions') },
     )
     return () => { left = true }
-  }, [open, unlocked, reads])
+  }, [open, unlocked, reads, agent.id])
 
   // Into the menu, or into what it asks; but not away from somewhere else the owner has gone meanwhile.
   useLayoutEffect(() => {
@@ -265,10 +266,10 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
   if (!open) return null
   return (
     <div ref={root} className="chat-menu" tabIndex={-1} onKeyDown={onKeyDown}>
-      {starting && <p className="chat-menu-note" role="status">Starting Claude...</p>}
+      {starting && <p className="chat-menu-note" role="status">Starting {agent.name}...</p>}
       {(problem ?? listError) && <p className="terminal-error" role="alert">{problem ?? listError}</p>}
       {ask?.kind === 'unlock' && (
-        <div role="dialog" aria-label="Unlock to use Claude" className="chat-menu-ask">
+        <div role="dialog" aria-label={`Unlock to use ${agent.name}`} className="chat-menu-ask">
           <p>Locked{terminalLock === 'required' ? '. Type the terminal password to continue.' : '.'}</p>
           <UnlockPrompt
             onUnlocked={() => { if (asked.current === ask) ask.then() }} noPassword={terminalLock === 'no_password'}
@@ -278,7 +279,7 @@ export function ChatMenu({ open, onOpenChange, terminalLock = 'none', onChat, on
       )}
       {ask && ask.kind !== 'unlock' && <StartQuestion ask={ask} onYes={sayYes} onCancel={leave} />}
       {!ask && (
-        <div role="menu" aria-label="Claude" className="chat-menu-entries">
+        <div role="menu" aria-label={agent.name} className="chat-menu-entries">
           {entry('New chat', () => choose(() => { void start({}) }))}
           {entry(
             <>

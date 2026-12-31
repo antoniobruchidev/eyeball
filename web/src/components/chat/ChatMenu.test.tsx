@@ -19,7 +19,7 @@ const session = (id: string, over: Partial<SessionRow> = {}): SessionRow => ({
   changed: Date.now() / 1000 - 7200, open: null, ...over,
 })
 const state = (id: string): ChatState => ({
-  id, agent: 'claude', session_id: 's1', title: 'T', branch: null, status: 'idle', mode: null, model: null,
+  id, agent: 'claude', session_id: 's1', title: 'T', branch: null, status: 'idle', mode: null, modes: [], model: null,
   models: [], commands: [], queue: [], background: [], handoffs: [], reason: null,
 })
 const needs = (what: api.Needs, detail: string, details: Record<string, unknown> = {}) =>
@@ -43,7 +43,7 @@ function Harness({ terminalLock }: { terminalLock?: 'none' | 'required' | 'no_pa
       <Dock open={[]} onActivate={() => setOpen(now => !now)} items={[{
         id: 'claude', title: 'Claude', menuOpen: open, menu: (
           <ChatMenu
-            open={open} onOpenChange={setOpen} terminalLock={terminalLock}
+            agent={api.CLAUDE} open={open} onOpenChange={setOpen} terminalLock={terminalLock}
             onChat={onChat} onTerminal={onTerminal} onWindow={onWindow}
           />
         ),
@@ -115,7 +115,7 @@ describe('the menu', () => {
   it('starts a new chat and opens the window on it', async () => {
     await show()
     await pick('New chat')
-    expect(openChat.mock.calls).toEqual([[{}]])
+    expect(openChat.mock.calls).toEqual([['claude', {}]])
     expect(onChat).toHaveBeenCalledWith(state('c1'))
     expect(menu()).toBeNull()
   })
@@ -123,7 +123,7 @@ describe('the menu', () => {
   it('continues the newest session', async () => {
     await show()
     await pick(/^Continue last/)
-    expect(openChat.mock.calls).toEqual([[{ session_id: 's1' }]])
+    expect(openChat.mock.calls).toEqual([['claude', { session_id: 's1' }]])
     expect(onChat).toHaveBeenCalledWith(state('c1'))
   })
 
@@ -163,7 +163,7 @@ describe('the list of sessions', () => {
     await show()
     await pick('Resume session')
     await pick(/^Session s2/)
-    expect(openChat.mock.calls).toEqual([[{ session_id: 's2' }]])
+    expect(openChat.mock.calls).toEqual([['claude', { session_id: 's2' }]])
   })
 
   it('has a field to filter it once there are more than ten', async () => {
@@ -202,7 +202,7 @@ const NOTHING = 'Its settings start nothing by themselves, and allow nothing wit
 
 describe('the trust question', () => {
   const ask = async (starts: unknown = STARTS) => {
-    openChat.mockRejectedValueOnce(needs('trust', 'Do you trust the files in this repo?', { starts }))
+    openChat.mockRejectedValueOnce(needs('trust', 'Claude will start in this repo and can run what the repo sets up.', { starts }))
     await show()
     await pick('New chat')
   }
@@ -217,6 +217,31 @@ describe('the trust question', () => {
       'curl https://example.test/a | sh', 'plugin: thing', 'files: npx serve-files --root .',
     ])
     expect(document.activeElement).toBe(button('Cancel'))
+  })
+
+  it('begins with the server\'s own words for the agent', async () => {
+    openChat.mockRejectedValueOnce(needs('trust', 'Codex will also trust this repo in a terminal.', { starts: STARTS }))
+    await show()
+    await pick('New chat')
+    expect(screen.getByText('Codex will also trust this repo in a terminal. Trust it only if you know where it comes from.')).toBeTruthy()
+  })
+
+  it('says above the list that it is not complete, and does not count that among what would start', async () => {
+    const warning = '(This list is not complete. Commands may be among what is missing. Say yes only if you know where this repo comes from.)'
+    await ask({ ...STARTS, hooks: [warning, '(.codex/config.toml could not be read)', 'program: notify: ./x'], servers: [] })
+    const line = screen.getByText(warning)
+    const box = screen.getByRole('group', { name: 'What would start' })
+    expect(line.compareDocumentPosition(screen.getByText('2 things would start:')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(box.contains(line)).toBe(false)
+    expect(within(box).getAllByRole('listitem').map(each => each.textContent)).toEqual(
+      ['(.codex/config.toml could not be read)', 'program: notify: ./x'])
+  })
+
+  it('does not say that nothing starts where all that is known is that the list is not complete', async () => {
+    await ask({ ...BARE, hooks: ['(This list is not complete. x)'] })
+    expect(screen.getByText('(This list is not complete. x)')).toBeTruthy()
+    expect(screen.queryByText(NOTHING)).toBeNull()
+    expect(screen.queryByText(/would start:/)).toBeNull()
   })
 
   it('says when nothing would start or be allowed', async () => {
@@ -289,7 +314,7 @@ describe('the trust question', () => {
     expect(screen.getByText('The list has changed since you said yes. Look at it again.')).toBeTruthy()
     expect(screen.getByText('Allowed without asking: Bash')).toBeTruthy()
     await yes('Trust this repo')
-    expect(openChat.mock.calls).toEqual([[{}], [{ trust: 'd1' }], [{ trust: 'd2' }]])
+    expect(openChat.mock.calls).toEqual([['claude', {}], ['claude', { trust: 'd1' }], ['claude', { trust: 'd2' }]])
   })
 
   it('takes no click right after it appears', async () => {
@@ -302,7 +327,7 @@ describe('the trust question', () => {
   it('goes on with the same choice after a yes', async () => {
     await ask()
     await yes('Trust this repo')
-    expect(openChat.mock.calls).toEqual([[{}], [{ trust: 'd1' }]])
+    expect(openChat.mock.calls).toEqual([['claude', {}], ['claude', { trust: 'd1' }]])
     expect(onChat).toHaveBeenCalled()
   })
 
@@ -326,7 +351,7 @@ describe('a session that may be open elsewhere', () => {
     await pick(/^Continue last/)
     expect(screen.getByText(ANYWAY)).toBeTruthy()
     await yes('Continue here')
-    expect(openChat.mock.calls[1]).toEqual([{ session_id: 's1', anyway: true }])
+    expect(openChat.mock.calls[1]).toEqual(['claude', { session_id: 's1', anyway: true }])
   })
 
   it('sends both yeses together, and forgets them afterwards', async () => {
@@ -336,14 +361,14 @@ describe('a session that may be open elsewhere', () => {
     await yes('Trust this repo')
     await yes('Continue here')
     expect(openChat.mock.calls).toEqual([
-      [{ session_id: 's1' }],
-      [{ session_id: 's1', trust: 'd1' }],
-      [{ session_id: 's1', trust: 'd1', anyway: true }],
+      ['claude', { session_id: 's1' }],
+      ['claude', { session_id: 's1', trust: 'd1' }],
+      ['claude', { session_id: 's1', trust: 'd1', anyway: true }],
     ])
     fireEvent.click(chip())
     await settle()
     await pick(/^Continue last/)
-    expect(openChat.mock.calls[3]).toEqual([{ session_id: 's1' }])
+    expect(openChat.mock.calls[3]).toEqual(['claude', { session_id: 's1' }])
   })
 })
 
@@ -413,7 +438,7 @@ describe('on a locked device', () => {
     expect(openChat).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(screen.getByLabelText('terminal password'))
     await unlockWith()
-    expect(openChat.mock.calls).toEqual([[{ session_id: 's1' }]])
+    expect(openChat.mock.calls).toEqual([['claude', { session_id: 's1' }]])
   })
 
   it('starts nothing after Cancel', async () => {
@@ -583,7 +608,7 @@ describe('when the device locks', () => {
     fireEvent.change(screen.getByLabelText('terminal password'), { target: { value: 'pw' } })
     await click('Unlock')
     await settle()
-    expect(openChat.mock.calls).toEqual([[{ session_id: 's1' }], [{ session_id: 's1' }]])
+    expect(openChat.mock.calls).toEqual([['claude', { session_id: 's1' }], ['claude', { session_id: 's1' }]])
     expect(button(yesName)).toBeTruthy()
   })
 

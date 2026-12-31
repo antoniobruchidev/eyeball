@@ -1,3 +1,4 @@
+import type { ChatAgent } from '../../lib/chatApi'
 import type { MoveAsk } from '../../lib/useToTerminal'
 import { Question } from './Question'
 import { Visible } from './Visible'
@@ -5,7 +6,7 @@ import { Visible } from './Visible'
 const LABEL = 'Open in terminal?'
 
 /** What has to be answered before a chat moves to a terminal. */
-export function MoveQuestion({ ask, onYes, onStay }: { ask: MoveAsk; onYes: () => void; onStay: () => void }) {
+export function MoveQuestion({ agent, ask, onYes, onStay }: { agent: ChatAgent; ask: MoveAsk; onYes: () => void; onStay: () => void }) {
   const common = { label: LABEL, no: 'Stay', onYes, onCancel: onStay }
   switch (ask.kind) {
     case 'unsent':
@@ -21,8 +22,8 @@ export function MoveQuestion({ ask, onYes, onStay }: { ask: MoveAsk; onYes: () =
           key={[...ask.tasks, ...ask.handoffs].map(each => each.id).join()}
           yes={ask.tasks.length === 0 && ask.handoffs.length > 0 ? 'Open anyway' : 'End and open'} {...common}
         >
-          <Named about="This ends what Claude still runs in the background:" each={ask.tasks} />
-          <Named about="Claude would not hear how these commands end:" each={ask.handoffs} />
+          <Named about={`This ends what ${agent.name} still runs in the background:`} each={ask.tasks} />
+          <Named about={`${agent.name} would not hear how these commands end:`} each={ask.handoffs} />
         </Question>
       )
     case 'anyway':

@@ -24,8 +24,7 @@ import { BuzzSwitch } from './components/BuzzSwitch'
 import { RolesField } from './components/RolesField'
 import { ServiceLogWindow } from './components/ServiceLogWindow'
 import { ServicesStrip } from './components/ServicesStrip'
-import { ChatMenu } from './components/chat/ChatMenu'
-import { ChatPanel } from './components/chat/ChatPanel'
+import { useChatWindow } from './components/chat/useChatWindow'
 import { TerminalPanel } from './components/TerminalPanel'
 import { useGatedAction } from './components/useGatedAction'
 import { useHandoffWatch } from './lib/useHandoffWatch'
@@ -43,8 +42,7 @@ import { activeRoutes, loadRoutes, saveRoutes } from './lib/queuePrefs'
 import { countsOf, keepOrFirst } from './lib/roles'
 import { useWindowLayout } from './lib/useWindowLayout'
 import { useFileSends } from './lib/useFileSends'
-import { watchChats } from './lib/watchChats'
-import type { ChatState } from './lib/chatApi'
+import { CLAUDE, CODEX } from './lib/chatApi'
 import {
   PANEL_TITLES, clampRect, contentScale, isLogId, isPanel, isViewId, logId, logName, viewId, viewTarget,
   zIndexOf,
@@ -445,27 +443,19 @@ export default function App() {
   const badges = dockBadges(shown)
   const selectedHasPreview = selected !== null && hasPreview(selected)
   const terminalOn = config?.terminal === true
-  const claudeListed = config?.chat_agents?.includes('claude') === true
-  // While Claude Code is updated it is not found for a moment. That must not
-  // take an open window away, with the drafts in it.
-  const [claudeWasListed, setClaudeWasListed] = useState(false)
-  if (claudeListed && !claudeWasListed) setClaudeWasListed(true)
   const isTester = config?.role === 'tester' || config?.role === 'probe'
-  const claudeOn = claudeListed
-    || (claudeWasListed && terminalOn && !isTester && windows.mounted.includes('claude'))
-  // The Claude window reads the list of chats itself once it has been open.
-  const [claudeAsks, setClaudeAsks] = useState(false)
-  const claudeUnseen = claudeOn && !windows.mounted.includes('claude')
-  useEffect(() => {
-    if (claudeUnseen) return watchChats(chats => setClaudeAsks(chats.some(chat => chat.status === 'asking')))
-  }, [claudeUnseen])
-  // The Claude chip's menu, and what it asked the two windows to show.
-  const [claudeMenu, setClaudeMenu] = useState(false)
-  const [startedChat, setStartedChat] = useState<ChatState | null>(null)
+  // What a chat, or the menu of one, asked the Terminal window to show.
   const [wantedTerminal, setWantedTerminal] = useState<string | null>(null)
   const showTerminal = (id: string) => { setWantedTerminal(id); openWindow('terminal') }
-  const forgetStartedChat = useCallback(() => setStartedChat(null), [])
   const forgetWantedTerminal = useCallback(() => setWantedTerminal(null), [])
+  const chatWindows = {
+    claude: useChatWindow(CLAUDE, {
+      config, mounted: windows.mounted.includes('claude'), openWindow: () => openWindow('claude'), showTerminal,
+    }),
+    codex: useChatWindow(CODEX, {
+      config, mounted: windows.mounted.includes('codex'), openWindow: () => openWindow('codex'), showTerminal,
+    }),
+  }
   // A handoff tab Claude opened must be seen without anyone going looking.
   const { tick: terminalTick, onEvent: onTerminalsEvent } = useHandoffWatch(terminalOn, () => openWindow('terminal'))
   terminalsRef.current = onTerminalsEvent
@@ -515,7 +505,7 @@ export default function App() {
   })
   const ctx = {
     hasPreview: selectedHasPreview, terminal: terminalOn, devices: devicesOn, files: filesOn,
-    claude: claudeOn,
+    claude: chatWindows.claude.on, codex: chatWindows.codex.on,
   }
   const rendered = visiblePanels(windows.mounted, ctx)
   const openPanels = windows.layout.open.filter(isPanel)
@@ -534,25 +524,17 @@ export default function App() {
     },
     { id: 'services' as const },
     ...(terminalOn ? [{ id: 'terminal' as const }] : []),
-    ...(claudeOn ? [{
-      id: 'claude' as const, waiting: claudeAsks, menuOpen: claudeMenu,
-      menu: (
-        <ChatMenu
-          open={claudeMenu} onOpenChange={setClaudeMenu} terminalLock={config?.terminal_lock}
-          onChat={chat => { setStartedChat(chat); openWindow('claude') }}
-          onTerminal={showTerminal}
-          onWindow={() => openWindow('claude')}
-        />
-      ),
-    }] : []),
+    ...Object.values(chatWindows).filter(each => each.on).map(each => each.chip),
     ...(devicesOn ? [{ id: 'devices' as const, badge: waiting(deviceList.devices).length }] : []),
     ...(filesOn ? [{ id: 'files' as const }] : []),
     // Owner and testers alike; the badge is a count, never a preview of text.
     ...(configLoaded ? [{ id: 'room' as const, badge: roomUnread }] : []),
   ].map(item => ({ title: PANEL_TITLES[item.id], ...item }))
 
-  /** A dock chip: the Claude one opens its menu, the others their window. */
-  const activateChip = (id: PanelId) => (id === 'claude' ? setClaudeMenu(open => !open) : openWindow(id))
+  /** A dock chip: one of an agent opens its menu, the others their window. */
+  const activateChip = (id: PanelId) => (
+    id === 'claude' || id === 'codex' ? chatWindows[id].toggleMenu() : openWindow(id)
+  )
 
   const nothingToEyeball = (
     <span>
@@ -632,12 +614,8 @@ export default function App() {
           />
         )
       case 'claude':
-        return (
-          <ChatPanel
-            terminalLock={config?.terminal_lock} voice={config?.voice === true} onAsking={setClaudeAsks}
-            started={startedChat} onShown={forgetStartedChat} onTerminal={showTerminal}
-          />
-        )
+      case 'codex':
+        return chatWindows[id].panel
       case 'terminal':
         return (
           <TerminalPanel

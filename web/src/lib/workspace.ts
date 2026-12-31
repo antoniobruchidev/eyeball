@@ -6,12 +6,12 @@ import type { PanelId } from './windows'
  * place for the next preview task instead of re-opening at its default. */
 export function visiblePanels(
   open: PanelId[],
-  ctx: { hasPreview: boolean; terminal: boolean; devices?: boolean; files?: boolean; claude?: boolean },
+  ctx: { hasPreview: boolean; terminal: boolean; devices?: boolean; files?: boolean; claude?: boolean; codex?: boolean },
 ): PanelId[] {
   return open.filter(id =>
     (id !== 'preview' || ctx.hasPreview) && (id !== 'terminal' || ctx.terminal) &&
     (id !== 'devices' || ctx.devices === true) && (id !== 'files' || ctx.files === true) &&
-    (id !== 'claude' || ctx.claude === true))
+    (id !== 'claude' || ctx.claude === true) && (id !== 'codex' || ctx.codex === true))
 }
 
 /** The repo's files, and everything Claude sends, are the owner's. The server

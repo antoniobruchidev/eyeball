@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
-import { answerQuestion, MODES, NoAnswerError } from '../../lib/chatApi'
-import type { ChatAnswer, ChatQuestion as Question } from '../../lib/chatApi'
+import { answerQuestion, NoAnswerError } from '../../lib/chatApi'
+import type { ChatAgent, ChatAnswer, ChatState, ChatQuestion as Question } from '../../lib/chatApi'
 import { answersOf, choicesOf, lacksWords, outcomeOf, unsentOf } from '../../lib/chatQuestion'
 import type { CardDraft } from '../../lib/chatQuestion'
 import { formattingHides } from '../../lib/formattingHides'
@@ -9,11 +9,13 @@ import { LockedError } from '../../lib/terminalLock'
 import { useStandsStill } from '../../lib/useStandsStill'
 import { visible } from '../../lib/visible'
 import { Markdown } from '../Markdown'
-import { ActionInput, Rest, TextBox } from './ActionInput'
+import { ActionInput, OtherFolder, Rest, TextBox } from './ActionInput'
 import { ChatChoices } from './ChatChoices'
 import { Visible } from './Visible'
 
 interface Props {
+  agent: ChatAgent
+  modes: ChatState['modes']
   chatId: string
   question: Question
   /** The chat is over, so nothing in it is asked any more. */
@@ -27,10 +29,10 @@ interface Props {
 const TOO_SOON = 'That click came too soon after this card moved or came into view, so nothing was sent. Click again.'
 const MAY_HAVE_ARRIVED = ' If your answer arrived, this card will show it. If not, answer again.'
 
-/** Something Claude wants to do or to know. What is allowed here runs on the
+/** Something the agent wants to do or to know. What is allowed here runs on the
  * owner's computer, so the card shows all of it, and only the question's own
  * state says what was answered. */
-export function ChatQuestion({ chatId, question, over, card, onCard, onFold }: Props) {
+export function ChatQuestion({ agent, modes, chatId, question, over, card, onCard, onFold }: Props) {
   const titleId = useId()
   const group = useRef<HTMLDivElement>(null)
   const [unfolded, setUnfolded] = useState(false)
@@ -67,8 +69,8 @@ export function ChatQuestion({ chatId, question, over, card, onCard, onFold }: P
           <span className="chat-outcome"><Visible text={outcomeOf({ ...question, state })} /></span>
         </button>
       )}
-      {open && <OpenCard chatId={chatId} question={question} card={card} onCard={onCard} onSend={keepFocus} />}
-      {!open && unfolded && <ClosedCard question={question} />}
+      {open && <OpenCard agent={agent} modes={modes} chatId={chatId} question={question} card={card} onCard={onCard} onSend={keepFocus} />}
+      {!open && unfolded && <ClosedCard agent={agent} question={question} />}
       {!open && unsentOf(question, card).map((text, i) => (
         <p key={i} className="chat-about chat-text">Not sent: {text}</p>
       ))}
@@ -76,7 +78,7 @@ export function ChatQuestion({ chatId, question, over, card, onCard, onFold }: P
   )
 }
 
-function OpenCard({ chatId, question, card, onCard, onSend }: Omit<Props, 'over' | 'onFold'> & { onSend: () => void }) {
+function OpenCard({ agent, modes, chatId, question, card, onCard, onSend }: Omit<Props, 'over' | 'onFold'> & { onSend: () => void }) {
   const { kind, always } = question
   const [sending, setSending] = useState(false)
   const busy = useRef(false)  // the same, for a second click before the next render
@@ -125,7 +127,7 @@ function OpenCard({ chatId, question, card, onCard, onSend }: Omit<Props, 'over'
   const reasonLabel = kind === 'plan' ? 'What to change, if you keep planning' : 'Reason, if you deny'
   return (
     <>
-      <About question={question} />
+      <About agent={agent} question={question} />
       {choices && (
         <ChatChoices
           choices={choices} picks={card.picks} disabled={sending}
@@ -144,7 +146,7 @@ function OpenCard({ chatId, question, card, onCard, onSend }: Omit<Props, 'over'
       )}
       {planOf(question) !== null && question.mode_after && (
         <p className="chat-about">
-          After you approve, the chat goes back to "{MODES[question.mode_after] ?? question.mode_after}".
+          After you approve, the chat goes back to "{modes.find(each => each.value === question.mode_after)?.name ?? question.mode_after}".
         </p>
       )}
       <div ref={foot}>
@@ -178,12 +180,12 @@ function OpenCard({ chatId, question, card, onCard, onSend }: Omit<Props, 'over'
   )
 }
 
-function ClosedCard({ question }: { question: Question }) {
+function ClosedCard({ agent, question }: { agent: ChatAgent; question: Question }) {
   const { answer, always, kind, input } = question
   const choices = kind === 'choice' ? choicesOf(input) : null
   return (
     <>
-      <About question={question} />
+      <About agent={agent} question={question} />
       {choices?.map(choice => (
         <div key={choice.question}>
           <ChatChoices choices={[choice]} picks={[]} />
@@ -199,7 +201,7 @@ function ClosedCard({ question }: { question: Question }) {
 
 /** All that came with a question, but for the choices that have a place of
  * their own. */
-function About({ question }: { question: Question }) {
+function About({ agent, question }: { agent: ChatAgent; question: Question }) {
   const { kind, tool, input, why, folder } = question
   return (
     <>
@@ -207,22 +209,22 @@ function About({ question }: { question: Question }) {
       {kind === 'permission' && (
         <>
           <p className="chat-about">Tool: <span><Visible text={tool} oneLine /></span></p>
-          {folder && <p className="chat-about">Runs in another folder than the chat: <span><Visible text={folder} oneLine /></span></p>}
-          <ActionInput tool={tool} input={input} />
+          {folder && <OtherFolder folder={folder} />}
+          <ActionInput agent={agent} tool={tool} input={input} />
         </>
       )}
       {kind === 'plan' && <Plan question={question} />}
-      {kind === 'choice' && <ChoiceRest input={input} />}
+      {kind === 'choice' && <ChoiceRest agent={agent} input={input} />}
     </>
   )
 }
 
-function ChoiceRest({ input }: { input: Question['input'] }) {
+function ChoiceRest({ agent, input }: { agent: ChatAgent; input: Question['input'] }) {
   if (!choicesOf(input)) {
     return (
       <>
         <Rest input={input} />
-        <p className="chat-about">This cannot be answered here. Deny it, and Claude can ask in another way.</p>
+        <p className="chat-about">This cannot be answered here. Deny it, and {agent.name} can ask in another way.</p>
       </>
     )
   }

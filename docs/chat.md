@@ -1,8 +1,11 @@
-# Chat with Claude
+# Chat with Claude or Codex
 
-Talk to Claude in a window of the dashboard, without a terminal: start or
+Talk to Claude or Codex in a window of the dashboard, without a terminal: start or
 resume a session from the dock, copy any code block with one click, and answer
-Claude's questions with buttons. Back to the [README](../README.md).
+its questions with buttons. Back to the [README](../README.md).
+
+This guide speaks of Claude. A chat with Codex works the same way, but for what
+[Codex](#codex) lists.
 
 ## Contents
 
@@ -27,6 +30,13 @@ Claude's questions with buttons. Back to the [README](../README.md).
   - [One place at a time](#one-place-at-a-time)
   - [To a terminal and back](#to-a-terminal-and-back)
   - [When a chat ends](#when-a-chat-ends)
+- [Codex](#codex)
+  - [What Codex needs](#what-codex-needs)
+  - [Trust, for Codex](#trust-for-codex)
+  - [Its modes](#its-modes)
+  - [Its questions, and always](#its-questions-and-always)
+  - [Stop, and what goes on](#stop-and-what-goes-on)
+  - [Its commands and sessions](#its-commands-and-sessions)
 - [Privacy and other devices](#privacy-and-other-devices)
   - [What is kept](#what-is-kept)
   - [From another device](#from-another-device)
@@ -41,7 +51,7 @@ Claude's questions with buttons. Back to the [README](../README.md).
   [the repo manager](manager.md#settings). A chat can run commands just as a
   terminal can, so the two are turned on together.
 - Claude Code installed on the computer. Without it the dock has no **Claude**
-  button.
+  button. For Codex see [What Codex needs](#what-codex-needs).
 
 Only you, the owner, can use it. [Testers](sharing.md) never see it.
 
@@ -307,6 +317,72 @@ under **Resume session**. Nothing is lost in either direction.
 A resumed chat shows the last 200 messages. **Earlier messages** brings the ones
 before, back to the last summary Claude went on from: what is older can't be shown.
 
+## Codex
+
+**Codex** in the dock has a menu and a window of its own. Its chats, tabs and drafts are
+apart from Claude's.
+
+### What Codex needs
+
+- Codex 0.180.0 or newer, installed on the computer. Without Codex the dock has no
+  **Codex** button. An older one is refused, and the chat names the version it needs.
+- Your own sign-in. Eyeball offers none and never reads your credentials. If Codex isn't
+  signed in, **Sign in from a terminal** opens a terminal tab with
+  `codex login --device-auth`, which gives you a code to type in a browser, also one on
+  another device.
+
+### Trust, for Codex
+
+Codex has a question of trust of its own: a yes for Claude is none for Codex. It is asked
+before Codex starts, and lists what the repo brings in `.codex` and `.agents`: programs,
+MCP servers, hooks, settings, rules, skills and agents.
+
+- **After your yes, Codex trusts the repo in a terminal too.**
+- The repo's hooks still don't run until you review them with `/hooks` in a terminal.
+- If anything is missing from the list, a line above it says so. Commands may be among
+  what is missing, so say yes only if you know where the repo comes from.
+- To take a yes back, remove the repo's folder from `trusted_repos_codex.json` in
+  `~/.config/eyeball`. Codex keeps its own note of it in `~/.codex/config.toml`.
+
+### Its modes
+
+| Mode | What it means |
+|---|---|
+| Works in this repo | Codex changes files here and runs commands in its sandbox without asking. It asks before it leaves that. |
+| Reads only | Codex asks before each change. |
+| Plans | Codex changes nothing and makes a plan for you to approve. |
+
+A new chat starts in **Works in this repo**, or in **Reads only** if your own Codex
+configuration says so. Full access and never asking are not offered, whatever a
+configuration says. If Codex reports other limits than the chat asked for, the chat ends.
+
+A mode that you pick while Codex works counts from your next message. The chat says so.
+
+### Its questions, and always
+
+- A change of files is shown with each file and its lines.
+- If Codex asks for more, such as a host on the network or another folder to write in, the
+  card names it. Look at that before you say yes.
+- **Always allow...** covers commands that begin the same way. The rule is saved in
+  Codex's own rules and counts **for all repos**, and such commands then run **outside its
+  sandbox**. The card shows the rule and says this before you set it.
+- What Eyeball can't show in full gets a no by itself, and the chat says so. If it is
+  needed, do it in a terminal.
+- A plan or a choice stays open after Codex has stopped working, until you answer it or
+  press **Stop**.
+
+### Stop, and what goes on
+
+**Stop** ends what Codex says and does, but a command that already runs goes on. The bar
+then lists it as background work, with its own **Stop**. Closing the tab ends it too.
+
+### Its commands and sessions
+
+- `/compact`, `/clear` and your skills as `/name` work here. The rest needs a terminal.
+- A session that is open in another program can't be opened a second time, as Codex
+  itself refuses it. Close it there first.
+- **Open in terminal** goes on with `codex resume`.
+
 ## Privacy and other devices
 
 ### What is kept
@@ -332,7 +408,6 @@ title, no text, no files and nothing of what runs in the background. On the comp
 
 ## What is not there yet
 
-- **Codex.** Only Claude for now.
 - **The phone app.** It doesn't show these chats, and their questions don't buzz
   your phone. Its own [chat with Claude](phone-and-claude.md) works as before,
   with a Claude that runs in a terminal.

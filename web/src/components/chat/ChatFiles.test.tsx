@@ -15,7 +15,7 @@ const send = vi.mocked(api.sendMessage)
 const remove = vi.mocked(api.removeFile)
 
 const row = (id: string, over: Partial<ChatRow> = {}): ChatRow => ({
-  id, agent: 'claude', session_id: null, title: `Chat ${id}`, branch: null, status: 'idle', mode: null, model: null,
+  id, agent: 'claude', session_id: null, title: `Chat ${id}`, branch: null, status: 'idle', mode: null, modes: [], model: null,
   models: [], background: [], handoffs: [], reason: null, ...over,
 })
 const full = (id: string, over: Partial<ChatState> = {}): ChatState => ({
@@ -78,7 +78,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 const show = async () => {
-  render(<ChatPanel terminalLock="required" />)
+  render(<ChatPanel agent={api.CLAUDE} terminalLock="required" />)
   await act(async () => {})
   fireEvent.click(tab('Chat a'))
   gives('a', { session_id: 's' })
@@ -308,7 +308,7 @@ describe('files that were not sent', () => {
 
 describe('a message with files', () => {
   it('lists them by name, with what hides in one written out', () => {
-    const { container } = render(<ChatItems showQuestion={() => null} items={[
+    const { container } = render(<ChatItems agent={api.CLAUDE} showQuestion={() => null} items={[
       { id: '1', t: 'user', text: '', from: 'owner', files: [{ name: 'a\u202eb.png' }, { name: 'c.txt' }] },
     ]} />)
     expect(screen.getAllByRole('listitem').map(each => each.textContent)).toEqual(['a\\u202eb.png', 'c.txt'])

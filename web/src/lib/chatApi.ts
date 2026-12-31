@@ -2,13 +2,13 @@ import { DASHBOARD_HEADERS, gatedJson } from './api'
 import { wsUrl } from './terminal'
 import { unlockHeaders } from './terminalLock'
 
-/** The chats with Claude: what the server's `agentchat/model.py` and
+/** The chats with an agent: what the server's `agentchat/model.py` and
  * `chats.py` send, and one function for each of its routes. */
 
-/** The modes' names: `MODES` in the server's `agentchat/claude.py`. */
-export const MODES: Record<string, string> = {
-  default: 'Asks first', acceptEdits: 'Accepts edits', plan: 'Plans', auto: 'Automatic',
-}
+/** Whom a chat is with. `name` is for people. */
+export interface ChatAgent { id: 'claude' | 'codex'; name: string }
+export const CLAUDE: ChatAgent = { id: 'claude', name: 'Claude' }
+export const CODEX: ChatAgent = { id: 'codex', name: 'Codex' }
 
 export interface ChatAnswer {
   answer: 'allow' | 'always' | 'deny'
@@ -62,13 +62,15 @@ export interface ChatState {
   branch: string | null
   status: 'starting' | 'idle' | 'working' | 'asking' | 'ended'
   mode: string | null
+  /** Those the owner can pick; empty until it has started. `about`: what one means, if its name does not say it. */
+  modes: { value: string; name: string; about: string | null }[]
   model: string | null
   models: { value: string; name: string }[]
   commands: { name: string; description: string }[]
   /** Messages that wait to be sent. `held`: until the owner sends another. */
   queue: { id: string; text: string; held: boolean; files?: SentFile[] }[]
   background: { id: string; text: string }[]
-  /** The commands Claude handed to the owner and does not know the end of. */
+  /** The commands the agent handed to the owner and does not know the end of. */
   handoffs: { id: string; text: string }[]
   /** Why it ended, if not on purpose. */
   reason: string | null
@@ -153,18 +155,21 @@ async function answered<T>(request: Promise<Response>): Promise<T> {
 
 const at = (id: string, rest = '') => `/${encodeURIComponent(id)}${rest}`
 
-export async function listChats(): Promise<ChatRow[]> {
-  return (await call<{ chats: ChatRow[] }>('GET', '')).chats
+/** The chats with that agent. The server lists those of all. */
+export async function listChats(agent: ChatAgent['id']): Promise<ChatRow[]> {
+  return (await call<{ chats: ChatRow[] }>('GET', '')).chats.filter(chat => chat.agent === agent)
 }
 
-export async function listChatSessions(): Promise<SessionRow[]> {
-  return (await call<{ sessions: SessionRow[] }>('GET', '/sessions?agent=claude')).sessions
+export async function listChatSessions(agent: ChatAgent['id']): Promise<SessionRow[]> {
+  return (await call<{ sessions: SessionRow[] }>('GET', `/sessions?agent=${agent}`)).sessions
 }
 
 /** A new chat, or the one of a session. `trust` and `anyway` are the owner's
  * yes to what a NeedsError asked, the first with the digest of the list. */
-export function openChat(how: { session_id?: string; trust?: string; anyway?: true } = {}): Promise<ChatState> {
-  return call('POST', '', { agent: 'claude', ...how })
+export function openChat(
+  agent: ChatAgent['id'], how: { session_id?: string; trust?: string; anyway?: true } = {},
+): Promise<ChatState> {
+  return call('POST', '', { agent, ...how })
 }
 
 export async function closeChat(id: string): Promise<void> {
@@ -237,7 +242,7 @@ export async function toTerminal(id: string, how: { end_background?: true; anywa
   return (await call<{ terminal_id: string }>('POST', at(id, '/terminal'), how)).terminal_id
 }
 
-/** The words of a clip. Nothing is sent to Claude. */
+/** The words of a clip. Nothing is sent to the agent. */
 export async function speak(id: string, clip: Blob): Promise<string> {
   return (await answered<{ text: string }>(fetch(`/api/chats${at(id, '/voice')}`, {
     method: 'POST',

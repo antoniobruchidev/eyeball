@@ -183,7 +183,7 @@ describe('persistence', () => {
     expect(l.open).toEqual(['queue'])
     expect(l.rects).toEqual({})
     expect(PANELS).toEqual([
-      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files', 'claude',
+      'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files', 'claude', 'codex',
     ])
   })
 
@@ -204,11 +204,26 @@ describe('persistence', () => {
   it('still loads a layout saved before there was a Claude window', () => {
     const rects = { terminal: { x: 5, y: 6, w: 700, h: 300 } }
     window.localStorage.setItem('eyeball.layout', JSON.stringify({
-      open: ['terminal'], order: PANELS.filter(id => id !== 'claude'), rects, v: 2,
+      open: ['terminal'], order: PANELS.filter(id => id !== 'claude' && id !== 'codex'), rects, v: 2,
     }))
     const l = readLayout()
     expect(l).toEqual({ open: ['terminal'], order: PANELS, rects })
     expect(openPanel(l, 'claude', B).rects.claude).toMatchObject({ w: 640, h: 640 })
+  })
+
+  it('still loads a layout saved before there was a Codex window, and opens that beside the one of Claude', () => {
+    const rects = { claude: { x: 5, y: 6, w: 700, h: 300 } }
+    window.localStorage.setItem('eyeball.layout', JSON.stringify({
+      open: ['claude'], order: PANELS.filter(id => id !== 'codex'), rects, v: 2,
+    }))
+    const l = readLayout()
+    expect(l).toEqual({ open: ['claude'], order: PANELS, rects })
+    const both = openPanel(l, 'codex', B)
+    expect(both.rects.claude).toEqual(rects.claude)
+    expect(both.rects.codex).toMatchObject({ w: 640, h: 640 })
+    const fresh = openPanel(openPanel(EMPTY_LAYOUT, 'claude', B), 'codex', B).rects
+    expect([fresh.codex!.x, fresh.codex!.y]).not.toEqual([fresh.claude!.x, fresh.claude!.y])
+    expect(openPanel(EMPTY_LAYOUT, 'codex', { w: 390, h: 600 }).rects.codex).toMatchObject({ x: 0, w: 390 })
   })
 
   it('sizes the Queue for its list and its pane', () => {

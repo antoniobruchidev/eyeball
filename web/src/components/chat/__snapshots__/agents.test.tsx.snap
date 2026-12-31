@@ -1,0 +1,935 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`what each state says > is as it was for Claude: an action 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+<div class="chat-item chat-actions">
+<button type="button" class="chat-fold" aria-expanded="true">
+<span aria-hidden="true">▾</span> Ran 1 command</button>
+<div class="chat-action">
+<div class="chat-action-head">
+<span>Bash</span>
+</div>
+<p class="chat-about">Claude's description: Lists</p>
+<pre class="chat-box">ls</pre>
+<pre class="chat-box chat-result">x</pre>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">
+</p>
+<div class="chat-composer">
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: an unknown command 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button" disabled="" title="Write to Claude first.">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+</div>
+<p class="chat-status" role="status" aria-label="Chat">
+</p>
+<div class="chat-composer">
+<div class="chat-unknown">
+<p class="chat-about" role="status">/what works only in a terminal.</p>
+<div class="chat-answers">
+<button type="button" class="button" disabled="">Open in terminal</button>
+<button type="button" class="button">Send anyway</button>
+</div>
+<p class="chat-about">Write to Claude first.</p>
+</div>
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">/what</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: asking about a plan 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+<span class="chat-dot" role="img" aria-label="waits for your answer">
+</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">A question</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button" disabled="" title="Stop Claude or answer it first.">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+<div role="group" aria-labelledby="ID" tabindex="-1" class="chat-item chat-question is-open">
+<p id="ID" class="chat-question-title">A question</p>
+<button type="button" class="chat-fold">Show as written</button>
+<div class="md">
+<h1 class="md-h">Do it</h1>
+</div>
+<label class="chat-reason">What to change, if you keep planning<textarea rows="1">
+</textarea>
+</label>
+<p class="chat-about">After you approve, the chat goes back to "Asks first".</p>
+<div>
+<div>
+<div class="chat-answers">
+<button type="button" class="button">Approve</button>
+<button type="button" class="button">Keep planning</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">Claude is waiting for your answer.</p>
+<div class="chat-composer">
+<div class="chat-write has-voice has-stop">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-stop">Stop</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: asking for permission 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+<span class="chat-dot" role="img" aria-label="waits for your answer">
+</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">Claude wants to run a command</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button" disabled="" title="Stop Claude or answer it first.">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+<div role="group" aria-labelledby="ID" tabindex="-1" class="chat-item chat-question is-open">
+<p id="ID" class="chat-question-title">Claude wants to run a command</p>
+<p class="chat-about">Why this is asked: <span>A reason.</span>
+</p>
+<p class="chat-about">Tool: <span>Bash</span>
+</p>
+<p class="chat-about">Claude's description: Lists</p>
+<pre class="chat-box">ls</pre>
+<label class="chat-reason">Reason, if you deny<textarea rows="1">
+</textarea>
+</label>
+<div>
+<div>
+<div class="chat-answers">
+<button type="button" class="button">Allow once</button>
+<button type="button" class="button" aria-expanded="true">Always allow...</button>
+<button type="button" class="button">Deny</button>
+</div>
+<div class="chat-rules">
+<p class="chat-about">Allows this, and from now on without a question:</p>
+<pre class="chat-box">ls</pre>
+<p class="chat-about">Saved for this repo.</p>
+<button type="button" class="button">Set this rule</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">Claude is waiting for your answer.</p>
+<div class="chat-composer">
+<div class="chat-write has-voice has-stop">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-stop">Stop</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: asking what cannot be answered 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+<span class="chat-dot" role="img" aria-label="waits for your answer">
+</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">A question</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button" disabled="" title="Stop Claude or answer it first.">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+<div role="group" aria-labelledby="ID" tabindex="-1" class="chat-item chat-question is-open">
+<p id="ID" class="chat-question-title">A question</p>
+<pre class="chat-box">{
+  "odd": 1
+}</pre>
+<p class="chat-about">This cannot be answered here. Deny it, and Claude can ask in another way.</p>
+<label class="chat-reason">Reason, if you deny<textarea rows="1">
+</textarea>
+</label>
+<div>
+<div>
+<div class="chat-answers">
+<button type="button" class="button">Deny</button>
+</div>
+</div>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">Claude is waiting for your answer.</p>
+<div class="chat-composer">
+<div class="chat-write has-voice has-stop">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-stop">Stop</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: could not resume 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-list">
+<div class="chat-item chat-note">
+<p>A note.</p>
+<div class="chat-answers">
+<button type="button" class="button">Resume</button>
+<button type="button" class="button">Open in terminal</button>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">This chat has ended.</p>
+<p class="terminal-error" role="alert">could not start Claude</p>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: ended 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-list">
+<div class="chat-item chat-note">
+<p>A note.</p>
+<div class="chat-answers">
+<button type="button" class="button">Resume</button>
+<button type="button" class="button">Open in terminal</button>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">This chat has ended. It ended.</p>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: idle 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+<div class="chat-item chat-user chat-user--owner">
+<div class="chat-who">You</div>
+<div class="chat-text">hello</div>
+</div>
+<div class="chat-item chat-reply">
+<div class="md">
+<p>
+<strong>hi</strong>
+</p>
+</div>
+<div class="chat-reply-foot">
+<span role="status" class="sr-only">
+</span>
+<button type="button" class="copy-button" aria-label="Copy reply">Copy</button>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">
+</p>
+<div class="chat-composer">
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: in its last mode 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button">Open in terminal</button>
+</div>
+<p class="chat-about">Claude decides by itself what needs asking.</p>
+</div>
+<div class="chat-list">
+</div>
+<p class="chat-status" role="status" aria-label="Chat">
+</p>
+<div class="chat-composer">
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: locked 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="Claude">
+<span class="chat-tab-label">Claude</span>
+</button>
+</span>
+</div>
+</div>
+<div class="terminal-locked">
+<p>Locked. Type the terminal password to continue.</p>
+<form class="terminal-unlock">
+<input autocomplete="off" aria-label="terminal password" placeholder="terminal password" type="password" value="">
+<button type="submit" disabled="">Unlock</button>
+</form>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: signed out, and no terminal took the command 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+<div class="chat-item chat-note">
+<p>A note.</p>
+<div class="chat-answers">
+<button type="button" class="button">Sign in from a terminal</button>
+</div>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">
+</p>
+<p class="terminal-error" role="alert">A terminal is open, but Claude was not started in it. Type claude there.</p>
+<div class="chat-composer">
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: starting 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="New chat">
+<span class="chat-tab-label">New chat</span>
+</button>
+<button type="button" aria-label="Close New chat">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<button type="button" class="link-button" disabled="" title="Write to Claude first.">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+</div>
+<p class="chat-status" role="status" aria-label="Chat">Claude is starting…</p>
+<div class="chat-composer">
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: starting, with a command 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<button type="button" class="link-button" disabled="" title="Write to Claude first.">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+</div>
+<p class="chat-status" role="status" aria-label="Chat">Claude is starting…</p>
+<div class="chat-composer">
+<p class="chat-about chat-unknown" role="status">Claude is still starting.</p>
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">/what</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: the menu 1`] = `
+"<div>
+<nav class="dock" aria-label="Panels">
+<span class="dock-menu">
+<button type="button" class="dock-chip" aria-haspopup="menu" aria-expanded="true">Claude</button>
+<div class="chat-menu" tabindex="-1" style="left: 8px; bottom: 774px; max-height: 0px;">
+<div role="menu" aria-label="Claude" class="chat-menu-entries">
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item">New chat</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item">Continue last<span class="chat-menu-about">Last one</span>
+</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item" aria-expanded="false">Resume session</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item">Open window</button>
+</div>
+</div>
+</span>
+</nav>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: the menu, after a start that failed 1`] = `
+"<div>
+<nav class="dock" aria-label="Panels">
+<span class="dock-menu">
+<button type="button" class="dock-chip" aria-haspopup="menu" aria-expanded="true">Claude</button>
+<div class="chat-menu" tabindex="-1" style="left: 8px; bottom: 774px; max-height: 0px;">
+<p class="terminal-error" role="alert">could not start Claude</p>
+<div role="menu" aria-label="Claude" class="chat-menu-entries">
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item">New chat</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item">Continue last<span class="chat-menu-about">Last one</span>
+</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item" aria-expanded="false">Resume session</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item">Open window</button>
+</div>
+</div>
+</span>
+</nav>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: the menu, locked 1`] = `
+"<div>
+<nav class="dock" aria-label="Panels">
+<span class="dock-menu">
+<button type="button" class="dock-chip" aria-haspopup="menu" aria-expanded="true">Claude</button>
+<div class="chat-menu" tabindex="-1" style="left: 8px; bottom: 774px; max-height: 0px;">
+<div role="dialog" aria-label="Unlock to use Claude" class="chat-menu-ask">
+<p>Locked. Type the terminal password to continue.</p>
+<form class="terminal-unlock">
+<input autocomplete="off" aria-label="terminal password" placeholder="terminal password" type="password" value="">
+<button type="submit" disabled="">Unlock</button>
+</form>
+<button type="button" class="button" data-cancel="true">Cancel</button>
+</div>
+</div>
+</span>
+</nav>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: the menu, starting 1`] = `
+"<div>
+<nav class="dock" aria-label="Panels">
+<span class="dock-menu">
+<button type="button" class="dock-chip" aria-haspopup="menu" aria-expanded="true">Claude</button>
+<div class="chat-menu" tabindex="-1" style="left: 8px; bottom: 774px; max-height: 0px;">
+<p class="chat-menu-note" role="status">Starting Claude...</p>
+<div role="menu" aria-label="Claude" class="chat-menu-entries">
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item" aria-disabled="true">New chat</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item" aria-disabled="true">Continue last<span class="chat-menu-about">Last one</span>
+</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item" aria-expanded="false" aria-disabled="true">Resume session</button>
+<button type="button" role="menuitem" tabindex="-1" class="chat-menu-item" aria-disabled="true">Open window</button>
+</div>
+</div>
+</span>
+</nav>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: the menu, with the question of trust 1`] = `
+"<div>
+<nav class="dock" aria-label="Panels">
+<span class="dock-menu">
+<button type="button" class="dock-chip" aria-haspopup="menu" aria-expanded="true">Claude</button>
+<div class="chat-menu" tabindex="-1" style="left: 8px; bottom: 774px; max-height: 0px;">
+<div role="dialog" aria-label="Trust this repo?" class="chat-menu-ask">
+<p>Claude will start in this repo and can run what the repo sets up. Trust it only if you know where it comes from.</p>
+<p>1 thing would start:</p>
+<div role="group" aria-label="What would start" class="chat-menu-starts" tabindex="0">
+<ul>
+<li>echo hook</li>
+</ul>
+</div>
+<div class="chat-menu-buttons">
+<button type="button" class="button" data-cancel="true">Cancel</button>
+<button type="button" class="button">Trust this repo</button>
+</div>
+</div>
+</div>
+</span>
+</nav>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: to a terminal, with something lost 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button" disabled="">Open in terminal</button>
+</div>
+</div>
+<div class="chat-list">
+</div>
+<p class="chat-status" role="status" aria-label="Chat">
+</p>
+<div class="chat-ask">
+<div role="dialog" aria-label="Open in terminal?" class="chat-menu-ask">
+<p>This ends what Claude still runs in the background:</p>
+<ul class="chat-background">
+<li>
+<span>npm run dev</span>
+</li>
+</ul>
+<p>Claude would not hear how these commands end:</p>
+<ul class="chat-background">
+<li>
+<span>sudo true</span>
+</li>
+</ul>
+<div class="chat-menu-buttons">
+<button type="button" class="button" data-cancel="true">Stay</button>
+<button type="button" class="button">End and open</button>
+</div>
+</div>
+</div>
+<div class="chat-composer" inert="">
+<div class="chat-write has-voice">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;
+
+exports[`what each state says > is as it was for Claude: working 1`] = `
+"<div>
+<section class="chat-panel" tabindex="-1">
+<input multiple="" hidden="" aria-label="Files for Claude" type="file">
+<div class="terminal-bar">
+<div class="terminal-tabs" role="tablist" aria-label="Chats">
+<span role="presentation" class="chat-tab is-active">
+<button type="button" role="tab" aria-selected="true" title="A title">
+<span class="chat-tab-label">A title</span>
+</button>
+<button type="button" aria-label="Close A title">×</button>
+</span>
+</div>
+</div>
+<p class="sr-only" role="status" aria-label="Questions">
+</p>
+<div class="chat-view" role="tabpanel" tabindex="-1" style="">
+<div class="chat-head">
+<div class="chat-bar">
+<span class="chat-branch" title="main">main</span>
+<select aria-label="Mode" title="Mode">
+<option value="default">Asks first</option>
+<option value="acceptEdits">Accepts edits</option>
+<option value="plan">Plans</option>
+<option value="auto">Automatic</option>
+</select>
+<select aria-label="Model" title="Model">
+<option value="">Default model</option>
+<option value="m">Model M</option>
+</select>
+<button type="button" class="link-button" disabled="" title="Stop Claude or answer it first.">Open in terminal</button>
+</div>
+<p class="chat-about">Running in the background:</p>
+<ul class="chat-background" aria-label="Running in the background">
+<li>
+<span>npm run dev</span>
+<button type="button" class="link-button" aria-label="Stop npm run dev">Stop</button>
+</li>
+</ul>
+</div>
+<div class="chat-list">
+<div class="chat-item chat-actions">
+<button type="button" class="chat-fold" aria-expanded="false">
+<span aria-hidden="true">▸</span> 1 action not done yet</button>
+</div>
+</div>
+<p class="chat-status" role="status" aria-label="Chat">Claude is working…</p>
+<div class="chat-composer">
+<div class="chat-queue">
+<div class="chat-waiting">
+<div class="chat-who">
+<span>Waits for its turn.</span>
+<button type="button" class="link-button">Take back</button>
+</div>
+<div class="chat-text">later</div>
+</div>
+</div>
+<div class="chat-write has-voice has-stop">
+<textarea rows="2" aria-label="Write to Claude" placeholder="Write to Claude..." aria-autocomplete="list">
+</textarea>
+<button type="button" class="chat-attach" aria-label="Attach files" title="Attach files">📎</button>
+<button class="terminal-tab terminal-mic" disabled="" title="voice needs HTTPS — see README" aria-label="voice unavailable">🎤</button>
+<button type="button" class="button chat-stop">Stop</button>
+<button type="button" class="button chat-send" disabled="">Send</button>
+</div>
+</div>
+</div>
+</section>
+</div>"
+`;

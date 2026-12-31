@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, KeyboardEvent } from 'react'
 import { NeedsError, NoAnswerError, sendMessage, stopChat, takeBack } from '../../lib/chatApi'
-import type { ChatState, SentFile } from '../../lib/chatApi'
+import type { ChatAgent, ChatState, SentFile } from '../../lib/chatApi'
 import { commandsFor, unknownCommand } from '../../lib/chatCommands'
 import { added, isWritten, whyFilesHold, withWords, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
@@ -16,6 +16,7 @@ import { DraftFiles, FileNames } from './DraftFiles'
 import { Visible } from './Visible'
 
 interface Props {
+  agent: ChatAgent
   id: string
   state: ChatState
   draft: Draft
@@ -35,7 +36,7 @@ interface Props {
 }
 
 /** Where the owner writes, with the messages that wait to be sent. */
-export function ChatComposer({ id, state, draft, onDraft, voice, speech, uploads, hidden, starts, moving, onToTerminal }: Props) {
+export function ChatComposer({ agent, id, state, draft, onDraft, voice, speech, uploads, hidden, starts, moving, onToTerminal }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const busy = useRef(false)  // the same, for a second Enter before the next render
@@ -64,9 +65,9 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, uploads
     cursor.current = null
   }, [draft.text])
 
-  // Where nothing in the window has the focus but the window itself, writing comes next.
+  // Where nothing in this window has the focus but the window itself, writing comes next.
   useEffect(() => {
-    if (!hidden && document.activeElement?.classList.contains(CHAT_CLASS)) field.current?.focus()
+    if (!hidden && document.activeElement === field.current?.closest(`.${CHAT_CLASS}`)) field.current?.focus()
   }, [hidden, starts])
 
   const offer = useRef<HTMLDivElement>(null)
@@ -202,7 +203,7 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, uploads
   }, [draft.files.length])
 
   const canStop = state.status === 'working' || state.status === 'asking'
-  const whyNot = whyNotToTerminal(state, speech.busy)
+  const whyNot = whyNotToTerminal(agent, state, speech.busy)
   return (
     <div className="chat-composer" inert={moving}>
       {state.queue.length > 0 && (
@@ -224,7 +225,7 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, uploads
         </div>
       )}
       {error && <p className="terminal-error" role="alert">{error}</p>}
-      {unknown && starting && <p className="chat-about chat-unknown" role="status">Claude is still starting.</p>}
+      {unknown && starting && <p className="chat-about chat-unknown" role="status">{agent.name} is still starting.</p>}
       {unknown && !starting && (
         <div ref={offer} className="chat-unknown">
           <p className="chat-about" role="status">{unknown} works only in a terminal.</p>
@@ -254,7 +255,7 @@ export function ChatComposer({ id, state, draft, onDraft, voice, speech, uploads
           </div>
         )}
         <textarea
-          ref={field} rows={2} aria-label="Write to Claude" placeholder="Write to Claude..." value={draft.text}
+          ref={field} rows={2} aria-label={`Write to ${agent.name}`} placeholder={`Write to ${agent.name}...`} value={draft.text}
           aria-autocomplete="list" aria-controls={commands.length > 0 ? listId : undefined}
           aria-activedescendant={commands.length > 0 ? `${listId}-${at}` : undefined}
           onChange={event => { const text = event.target.value; setChosen(0); onDraft(now => ({ ...now, text })) }}

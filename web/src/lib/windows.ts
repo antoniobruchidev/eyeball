@@ -6,10 +6,10 @@
  */
 
 export type PanelId =
-  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'files' | 'claude'
+  | 'queue' | 'preview' | 'services' | 'terminal' | 'devices' | 'room' | 'files' | 'claude' | 'codex'
 
 export const PANELS: PanelId[] = [
-  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files', 'claude',
+  'queue', 'preview', 'services', 'terminal', 'devices', 'room', 'files', 'claude', 'codex',
 ]
 
 /** A service's log, detached from the Services panel into its own window.
@@ -55,6 +55,7 @@ export const PANEL_TITLES: Record<PanelId, string> = {
   room: 'Room',
   files: 'Files',
   claude: 'Claude',
+  codex: 'Codex',
 }
 
 /** The size at which a panel's content renders at scale 1. Fixed numbers
@@ -70,6 +71,7 @@ export const BASE_SIZE: Record<PanelId, { w: number; h: number }> = {
   room: { w: 520, h: 600 },
   files: { w: 430, h: 600 },
   claude: { w: 640, h: 640 },
+  codex: { w: 640, h: 640 },
 }
 
 export const LOG_SIZE = { w: 640, h: 360 }
@@ -127,6 +129,8 @@ export function defaultRect(id: WindowId, b: Bounds, stagger = 0): Rect {
     case 'room': return at(b.w - w - 16, 16)
     case 'files': return at(16, 16)
     case 'claude': return at(b.w - w - 16, 16)
+    // Not exactly on top of Claude's, and in sight on a small screen.
+    case 'codex': return at(Math.max(0, b.w - w - 44), 44)
   }
 }
 

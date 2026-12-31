@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { DragEvent, KeyboardEvent, RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import type { ChatItem, ChatState, NoteItem } from '../../lib/chatApi'
+import type { ChatAgent, ChatItem, ChatState, NoteItem } from '../../lib/chatApi'
 import { settled, written } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import { NO_CARD } from '../../lib/chatQuestion'
@@ -32,7 +32,11 @@ export interface ChatLive {
   news: string
 }
 
+/** What is typed into a terminal to sign in. */
+const SIGN_IN: Record<ChatAgent['id'], string> = { claude: 'claude', codex: 'codex login --device-auth' }
+
 interface Props {
+  agent: ChatAgent
   id: string
   /** What each chat showed last, which outlives this view. */
   views: Map<string, ChatViewState>
@@ -64,7 +68,7 @@ const NEAR_END = 24
 
 /** One chat: what was said, and the field to go on. */
 export function ChatView({
-  id, views, draft, onDraft, hidden, starts = 0, onLive, terminalLock, voice, speech, uploads, onTerminal, onChat, onMoved, onResumed,
+  agent, id, views, draft, onDraft, hidden, starts = 0, onLive, terminalLock, voice, speech, uploads, onTerminal, onChat, onMoved, onResumed,
 }: Props) {
   const { view, connected, gone, loadEarlier } = useChat(id, views)
   const { state } = view
@@ -82,7 +86,7 @@ export function ChatView({
   const move = useToTerminal({
     id, state, draft: written(draft), speaking: speech.busy, onTerminal, onChat, onMoved: terminalId => onMoved(id, terminalId),
   })
-  const start = useStartChat({ terminalLock, onTerminal, onChat: chat => onResumed(id, chat) })
+  const start = useStartChat({ agent, terminalLock, onTerminal, onChat: chat => onResumed(id, chat) })
   const [signingIn, setSigningIn] = useState(false)
   const [signInProblem, setSignInProblem] = useState<string | null>(null)
   const startAsk = start.ask?.kind === 'unlock' ? null : start.ask  // the window itself asks for the password
@@ -105,8 +109,8 @@ export function ChatView({
   const signIn = async () => {
     setSigningIn(true)
     try {
-      const { id: terminalId, typed } = await openSessionWith('claude')
-      if (!typed) setSignInProblem('A terminal is open, but Claude was not started in it. Type claude there.')
+      const { id: terminalId, typed } = await openSessionWith(SIGN_IN[agent.id])
+      if (!typed) setSignInProblem(`A terminal is open, but ${agent.name} was not started in it. Type ${SIGN_IN[agent.id]} there.`)
       onTerminal(terminalId)
     } catch (e) {
       if (!(e instanceof LockedError)) setSignInProblem(e instanceof Error ? e.message : 'That did not work.')
@@ -173,7 +177,7 @@ export function ChatView({
     const button = (words: string, what: () => void, off = false) => (
       <button type="button" className="button" disabled={busy || ask !== null || off} onClick={() => begin(what)}>{words}</button>
     )
-    const canMove = state !== null && !gone && whyNotToTerminal(state, false) === null
+    const canMove = state !== null && !gone && whyNotToTerminal(agent, state, false) === null
     return (
       <div className="chat-answers">
         {offer === 'sign_in' && button('Sign in from a terminal', () => { void signIn() })}
@@ -212,7 +216,7 @@ export function ChatView({
     >
       {state && !ended && (
         <ChatBar
-          id={id} state={state} connected={connected} moving={busy || ask !== null} speaking={speech.busy}
+          agent={agent} id={id} state={state} connected={connected} moving={busy || ask !== null} speaking={speech.busy}
           onToTerminal={() => begin(move.begin)}
         />
       )}
@@ -224,10 +228,10 @@ export function ChatView({
         )}
         {error && <p className="terminal-error" role="alert">{error}</p>}
         <ChatItems
-          items={view.items} onFold={measure} showOffer={showOffer}
+          agent={agent} items={view.items} onFold={measure} showOffer={showOffer}
           showQuestion={question => (
             <ChatQuestion
-              chatId={id} question={question} over={ended} onFold={measure} card={draft.cards[question.id] ?? NO_CARD}
+              agent={agent} modes={state?.modes ?? []} chatId={id} question={question} over={ended} onFold={measure} card={draft.cards[question.id] ?? NO_CARD}
               onCard={change => onDraft(id, now => (
                 { ...now, cards: { ...now.cards, [question.id]: change(now.cards[question.id] ?? NO_CARD) } }
               ))}
@@ -241,12 +245,12 @@ export function ChatView({
           </div>
         )}
       </div>
-      <p className="chat-status" role="status" aria-label="Chat">{statusText(state, connected, ended)}</p>
+      <p className="chat-status" role="status" aria-label="Chat">{statusText(agent, state, connected, ended)}</p>
       {ended && speech.busy && <p className="chat-about chat-hearing" role="status">Your recording is being written down.</p>}
       {problem && <p className="terminal-error" role="alert">{problem}</p>}
       {ask && (
         <div className="chat-ask" onKeyDown={event => stayOnEscape(event, stay)}>
-          {move.ask && <MoveQuestion ask={move.ask} onYes={move.sayYes} onStay={stay} />}
+          {move.ask && <MoveQuestion agent={agent} ask={move.ask} onYes={move.sayYes} onStay={stay} />}
           {startAsk && <StartQuestion ask={startAsk} onYes={start.sayYes} onCancel={stay} />}
         </div>
       )}
@@ -254,7 +258,7 @@ export function ChatView({
         ? <Unsent messages={[...(state?.queue ?? []), draft]} />
         : state && (
           <ChatComposer
-            id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} voice={voice}
+            agent={agent} id={id} state={state} draft={draft} onDraft={change => onDraft(id, change)} voice={voice}
             speech={speech} uploads={uploads} hidden={hidden} starts={starts} moving={move.moving || ask !== null} onToTerminal={() => begin(move.begin)}
           />
         )}
@@ -294,13 +298,13 @@ function useFocusInside(root: RefObject<HTMLElement | null>, ask: object | null,
   })
 }
 
-function statusText(state: ChatState | null, connected: boolean, ended: boolean): string {
+function statusText({ name }: ChatAgent, state: ChatState | null, connected: boolean, ended: boolean): string {
   if (ended) return `This chat has ended.${state?.reason ? ` ${state.reason}` : ''}`
   if (!connected) return state ? 'Connection lost. Trying again…' : 'Connecting…'
   switch (state?.status) {
-    case 'starting': return 'Claude is starting…'
-    case 'working': return 'Claude is working…'
-    case 'asking': return 'Claude is waiting for your answer.'
+    case 'starting': return `${name} is starting…`
+    case 'working': return `${name} is working…`
+    case 'asking': return `${name} is waiting for your answer.`
     default: return ''
   }
 }

@@ -20,6 +20,12 @@ describe('the Claude window', () => {
     expect(visiblePanels(['claude', 'queue'], ctx)).toEqual(['queue'])
     expect(visiblePanels(['claude', 'queue'], { ...ctx, claude: true })).toEqual(['claude', 'queue'])
   })
+
+  it('and that of Codex go each by its own agent', () => {
+    const ctx = { hasPreview: false, terminal: true }
+    expect(visiblePanels(['claude', 'codex'], { ...ctx, codex: true })).toEqual(['codex'])
+    expect(visiblePanels(['claude', 'codex'], { ...ctx, claude: true })).toEqual(['claude'])
+  })
 })
 
 describe('applyNoteIntent', () => {

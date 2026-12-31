@@ -1,16 +1,24 @@
+import { Fragment } from 'react'
 import { changedLines, patchLines, patchOf } from '../../lib/chatActions'
 import type { ChangedLine, FileChange } from '../../lib/chatActions'
+import type { ChatAgent } from '../../lib/chatApi'
 import { Visible } from './Visible'
 
 /** All of what a tool was given, as text: a command, a change, or its input. */
-export function ActionInput({ tool, input }: { tool: string; input: Record<string, unknown> }) {
+export function ActionInput({ agent, tool, input }: { agent: ChatAgent; tool: string; input: Record<string, unknown> }) {
+  // For Codex, all that stands beside a command or a change is put there by Eyeball, and so are the rights it asks for.
+  const isCodex = agent.id === 'codex'
+  const Others = isCodex ? Named : Rest
   if (tool === 'Bash' && typeof input.command === 'string') {
     const { command, description, ...rest } = input
+    const folder = isCodex && typeof rest.folder === 'string' ? rest.folder : null
+    if (folder !== null) delete rest.folder
     return (
       <>
-        {description !== undefined && <p className="chat-about">Claude's description: <Visible text={asText(description)} /></p>}
+        {folder !== null && <OtherFolder folder={folder} />}
+        {description !== undefined && <p className="chat-about">{agent.name}'s description: <Visible text={asText(description)} /></p>}
         <TextBox text={command as string} />
-        <Rest input={rest} />
+        <Others input={rest} />
       </>
     )
   }
@@ -20,10 +28,11 @@ export function ActionInput({ tool, input }: { tool: string; input: Record<strin
     return (
       <>
         {patch.map((change, i) => <PatchedFile key={i} change={change} />)}
-        <Rest input={rest} />
+        <Others input={rest} />
       </>
     )
   }
+  if (isCodex && tool === 'Permissions') return <Named input={input} />
   const change = changeOf(tool, input)
   if (!change) return <Rest input={input} />
   return (
@@ -82,6 +91,32 @@ function changeOf(tool: string, input: Record<string, unknown>) {
   }
   const { content: after, ...rest } = others
   return tool === 'Write' && typeof after === 'string' ? { path, before: '', after, rest } : null
+}
+
+export function OtherFolder({ folder }: { folder: string }) {
+  return <p className="chat-about">Runs in another folder than the chat: <span><Visible text={folder} oneLine /></span></p>
+}
+
+/** Fields whose names are words for people. */
+function Named({ input }: { input: Record<string, unknown> }) {
+  return Object.entries(input).map(([name, value]) => {
+    if (typeof value === 'string' || typeof value === 'boolean') {
+      const said = typeof value === 'string' ? value : value ? 'yes' : 'no'
+      return <p key={name} className="chat-about">{name}: <span><Visible text={said} oneLine /></span></p>
+    }
+    const isList = Array.isArray(value) && value.every(each => typeof each === 'string')
+    if (!isList && (typeof value !== 'object' || value === null || Array.isArray(value))) {
+      return <Rest key={name} input={{ [name]: value }} />
+    }
+    return (
+      <Fragment key={name}>
+        <p className="chat-about">{name}:</p>
+        {isList
+          ? <ul className="chat-named">{value.map((each, i) => <li key={i}><Visible text={each} oneLine /></li>)}</ul>
+          : <div className="chat-named"><Named input={value as Record<string, unknown>} /></div>}
+      </Fragment>
+    )
+  })
 }
 
 /** The fields that have no place of their own. */

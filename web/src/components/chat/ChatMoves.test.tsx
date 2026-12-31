@@ -18,7 +18,7 @@ const openChat = vi.mocked(api.openChat)
 const openSessionWith = vi.mocked(terminal.openSessionWith)
 
 const state = (over: Partial<ChatState> = {}): ChatState => ({
-  id: 'c_1', agent: 'claude', session_id: 's_1', title: '', branch: null, status: 'idle', mode: 'default', model: null,
+  id: 'c_1', agent: 'claude', session_id: 's_1', title: '', branch: null, status: 'idle', mode: 'default', modes: [], model: null,
   models: [], commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const note = (text: string, offer: 'sign_in' | 'resume' | 'terminal' | null): ChatItem => ({ id: text, t: 'note', text, offer })
@@ -42,7 +42,7 @@ function Held({ text, speech = SPEECH }: { text: string; speech?: Speech }) {
   write = words => setDraft(now => ({ ...now, text: words }))
   return (
     <ChatView
-      id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech} uploads={UPLOADS}
+      agent={api.CLAUDE} id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech} uploads={UPLOADS}
       terminalLock="none" onTerminal={onTerminal} onChat={onChat} onMoved={onMoved} onResumed={onResumed}
     />
   )
@@ -225,7 +225,7 @@ describe('what a note offers', () => {
   it('resumes the session of an ended chat', async () => {
     await show(ended, { items })
     await click('Resume')
-    expect(openChat.mock.calls).toEqual([[{ session_id: 's_1' }]])
+    expect(openChat.mock.calls).toEqual([['claude', { session_id: 's_1' }]])
     expect(onResumed.mock.calls).toEqual([['c_1', state({ id: 'c_2' })]])
   })
 
@@ -235,7 +235,7 @@ describe('what a note offers', () => {
     await act(async () => { socket.onclose?.({ code: 1006 }); await vi.advanceTimersByTimeAsync(1000) })
     expect(screen.getByRole('status', { name: 'Chat' }).textContent).toBe('This chat has ended.')
     await click('Resume')
-    expect(openChat.mock.calls).toEqual([[{ session_id: 's_1' }]])
+    expect(openChat.mock.calls).toEqual([['claude', { session_id: 's_1' }]])
     expect(onResumed).toHaveBeenCalledTimes(1)
   })
 
@@ -250,7 +250,7 @@ describe('what a note offers', () => {
     await show({ ...ended, session_id: null }, { items })
     expect(screen.queryByRole('button', { name: 'Open in terminal' })).toBeNull()
     await click('Resume')
-    expect(openChat.mock.calls).toEqual([[{}]])
+    expect(openChat.mock.calls).toEqual([['claude', {}]])
   })
 
   it('asks what the menu asks: trust, and anyway', async () => {
@@ -261,7 +261,7 @@ describe('what a note offers', () => {
     expect(question()!.textContent).toContain('echo hook')
     await yes('Trust this repo')
     await yes('Continue here')
-    expect(openChat).toHaveBeenLastCalledWith({ session_id: 's_1', trust: 'd1', anyway: true })
+    expect(openChat).toHaveBeenLastCalledWith('claude', { session_id: 's_1', trust: 'd1', anyway: true })
     expect(onResumed).toHaveBeenCalledTimes(1)
   })
 

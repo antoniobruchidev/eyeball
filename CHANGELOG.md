@@ -14,6 +14,8 @@ own store version numbers; each release says which app versions it pairs with.
 - Talk to Claude in a window of the dashboard, without a terminal: start, continue
   or resume a session from the dock, copy any code block with one click, and
   answer Claude's questions with buttons.
+- Chat with Codex from the dock, as with Claude: start or resume a session, answer its
+  questions with buttons, copy any code block and give it files.
 - Give Claude files in its chat, also from another device: pick them with the paper clip, paste
   them into the field or drop them on the chat.
 - When Claude asks to run a command in another folder than the chat's, the question says in which.

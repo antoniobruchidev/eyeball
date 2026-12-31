@@ -25,7 +25,7 @@ const ticket = vi.mocked(api.chatTicket)
 const snapshot = (id = 'r', earlier = false): ChatFrame => ({
   f: 'snapshot', earlier, items: [{ id, t: 'reply', text: 'hi', done: true }],
   state: {
-    id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, model: null,
+    id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, modes: [], model: null,
     models: [], commands: [], queue: [], background: [], handoffs: [], reason: null,
   },
 })

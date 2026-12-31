@@ -1,11 +1,35 @@
 import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { CLAUDE, CODEX } from '../../lib/chatApi'
 import { ActionInput } from './ActionInput'
 
 const show = (changes: unknown, more: Record<string, unknown> = {}) =>
-  render(<ActionInput tool="Patch" input={{ changes, ...more }} />).container
+  render(<ActionInput agent={CODEX} tool="Patch" input={{ changes, ...more }} />).container
 const abouts = (container: HTMLElement) => [...container.querySelectorAll('p')].map(line => line.textContent)
 const lines = (container: HTMLElement, kind = '') => [...container.querySelectorAll(`.chat-line${kind}`)].map(line => line.textContent)
+
+describe('what Eyeball adds to an input of Codex', () => {
+  const said = (tool: string, input: Record<string, unknown>) =>
+    [...render(<ActionInput agent={CODEX} tool={tool} input={input} />).container.querySelectorAll('p, li, pre')].map(each => each.textContent)
+
+  it('is in plain lines: a host, more rights, another folder', () => {
+    expect(said('Bash', { command: 'curl x', host: 'example.test\u202e', protocol: 'https' }))
+      .toEqual(['curl x', 'host: example.test\\u202e', 'protocol: https'])
+    expect(said('Bash', { command: 'ls', 'also asks for': { 'may write in': ['/a', '/b\n'], 'may use the network': true } }))
+      .toEqual(['ls', 'also asks for:', 'may write in:', '/a', '/b\\n', 'may use the network: yes'])
+    expect(said('Bash', { command: 'ls', folder: '/repo/sub' })).toEqual(['Runs in another folder than the chat: /repo/sub', 'ls'])
+    expect(said('Permissions', { 'may read in': ['/ (everything on this computer)'], 'may use the network': false, 'depth of the search for patterns': 3 }))
+      .toEqual(['may read in:', '/ (everything on this computer)', 'may use the network: no', '{\n  "depth of the search for patterns": 3\n}'])
+    expect(said('Patch', { changes: [{ path: '/a', kind: 'add', diff: '' }], environment: 'far' }))
+      .toEqual(['/a', 'new file', 'An empty file.', 'environment: far'])
+  })
+
+  it('is not taken from what a server\'s tool was given, nor from what Claude gives', () => {
+    expect(said('mcp__x__y', { host: 'a' })).toEqual(['{\n  "host": "a"\n}'])
+    const { container } = render(<ActionInput agent={CLAUDE} tool="Bash" input={{ command: 'ls', folder: '/repo/sub' }} />)
+    expect(container.textContent).toBe('ls{\n  "folder": "/repo/sub"\n}')
+  })
+})
 
 describe('a Patch', () => {
   it('shows each file, what becomes of it, and the lines', () => {

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { changeSettings, MODES, stopTask } from '../../lib/chatApi'
-import type { ChatState } from '../../lib/chatApi'
+import { changeSettings, stopTask } from '../../lib/chatApi'
+import type { ChatAgent, ChatState } from '../../lib/chatApi'
 import { LockedError } from '../../lib/terminalLock'
 import { whyNotToTerminal } from '../../lib/useToTerminal'
 import { visible } from '../../lib/visible'
@@ -11,7 +11,8 @@ type Attempt = (what: () => Promise<void>) => Promise<void>
 
 /** Above a running chat: its branch, mode and model, the way to a terminal, and what runs in the background. It has
  * to be in an element that can hold the focus. */
-export function ChatBar({ id, state, connected, moving, speaking, onToTerminal }: {
+export function ChatBar({ agent, id, state, connected, moving, speaking, onToTerminal }: {
+  agent: ChatAgent
   id: string
   state: ChatState
   /** Without a connection a change would not show here. */
@@ -27,7 +28,10 @@ export function ChatBar({ id, state, connected, moving, speaking, onToTerminal }
   const models = state.models.map(each => ({ value: each.value, name: visible(each.name, true) }))
   if (model === null) models.unshift({ value: '', name: 'Default model' })
   else if (!models.some(each => each.value === model)) models.unshift({ value: model, name: visible(model, true) })
-  const why = whyNotToTerminal(state, speaking)
+  const modes = state.modes.map(({ value, name }) => ({ value, name }))
+  if (mode !== null && !modes.some(each => each.value === mode)) modes.unshift({ value: mode, name: visible(mode, true) })
+  const about = state.modes.find(each => each.value === mode)?.about
+  const why = whyNotToTerminal(agent, state, speaking)
 
   const attempt: Attempt = async what => {
     try {
@@ -47,7 +51,7 @@ export function ChatBar({ id, state, connected, moving, speaking, onToTerminal }
         {mode !== null && (
           <Setting
             label="Mode" value={mode} off={!connected} attempt={attempt} onPick={value => changeSettings(id, { mode: value })}
-            options={Object.entries(MODES).map(([value, name]) => ({ value, name }))}
+            options={modes}
           />
         )}
         {state.models.length > 0 && (
@@ -61,7 +65,7 @@ export function ChatBar({ id, state, connected, moving, speaking, onToTerminal }
           onClick={onToTerminal}
         >Open in terminal</button>
       </div>
-      {mode === 'auto' && <p className="chat-about">Claude decides by itself what needs asking.</p>}
+      {about && <p className="chat-about">{about}</p>}
       {problem && <p className="terminal-error" role="alert">{problem}</p>}
       {background.length > 0 && (
         <>

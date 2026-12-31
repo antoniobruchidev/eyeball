@@ -515,6 +515,8 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-action-head { display: flex; gap: 8px; font-size: 12px; }
 .chat-failed { color: var(--fail-strong); font-weight: 600; }
 .chat-about { white-space: pre-wrap; margin: 4px 0; color: var(--muted); font-size: 12px; }
+.chat-named { margin: 0 0 4px; padding: 0 0 0 16px; font-size: 12px; }
+ul.chat-named { list-style: none; font-family: var(--mono); overflow-wrap: anywhere; }
 .chat-box { max-height: 300px; overflow: auto; margin: 4px 0; padding: 6px 8px; background: var(--bg-rail);
   border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 12px;
   white-space: pre-wrap; }
@@ -652,7 +654,7 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .window-edge--nw { top: -3px; left: -3px; cursor: nwse-resize; }
 .window-edge--se { bottom: -3px; right: -3px; cursor: nwse-resize; }
 
-.dock { flex: none; display: flex; gap: 6px; padding: 6px 12px;
+.dock { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 12px;
   border-top: 1px solid var(--line); background: var(--bg-rail); }
 .dock-chip { display: flex; align-items: center; gap: 6px; background: none;
   border: 1px solid var(--line); border-radius: 4px; color: var(--muted);
@@ -690,6 +692,7 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-menu .terminal-error { margin: 4px 8px; }
 .chat-menu-ask { padding: 4px 8px; }
 .chat-menu-ask p { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.chat-menu-ask .chat-menu-warning { color: var(--fail-strong); font-weight: 600; }
 .chat-menu-starts { max-height: 30vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px;
   margin-bottom: 8px; font-family: var(--mono); font-size: 12px; }
 .chat-menu-starts ul { margin: 0; padding: 6px 8px 6px 24px; }

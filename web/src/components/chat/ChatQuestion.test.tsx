@@ -21,11 +21,12 @@ const FRUIT = { question: 'Which fruit?', header: 'Fruit', multiSelect: true, op
 const choice = (...questions: object[]) => bash({ kind: 'choice', tool: 'AskUserQuestion', title: 'Claude asks', input: { questions } })
 const plan = (input: Record<string, unknown>) => bash({ kind: 'plan', tool: 'ExitPlanMode', title: 'Claude has a plan', input })
 
+const MODES = [{ value: 'default', name: 'Asks first', about: null }, { value: 'acceptEdits', name: 'Accepts edits', about: null }]
 function Cards({ questions, over = false }: { questions: Question[]; over?: boolean }) {
   const [cards, setCards] = useState<Record<string, CardDraft>>({})
   return questions.map(question => (
     <ChatQuestion
-      key={question.id} chatId="c_1" question={question} over={over} card={cards[question.id] ?? NO_CARD}
+      key={question.id} agent={api.CLAUDE} modes={MODES} chatId="c_1" question={question} over={over} card={cards[question.id] ?? NO_CARD}
       onCard={change => setCards(all => ({ ...all, [question.id]: change(all[question.id] ?? NO_CARD) }))}
     />
   ))
@@ -125,6 +126,32 @@ describe('what a card shows', () => {
     const text = container.textContent!
     for (const hidden of ['\u202e', '\u200b', '\x1b']) expect(text).not.toContain(hidden)
     for (const code of ['Run\\u202e it', 'ls \\u202e\\x1b[8m\tx', '\\u200bz', '/a\\n\\u202eb', 'Bash(a\\u200b)']) expect(text).toContain(code)
+  })
+
+  it('is each file of a patch with its lines, and what else a yes allows', async () => {
+    const { container } = await show(bash({
+      tool: 'Patch', title: 'Codex wants to change files',
+      why: 'With a yes, Codex may also write anywhere in /else for the rest of this session.',
+      input: { changes: [
+        { path: '/repo/a.py', kind: 'update', diff: '@@ -1 +1 @@\n-old\n+<b>new</b>\n', moved_to: '/repo/b.py' }, { path: '/repo/c.py', kind: 'delete', diff: 'x' },
+      ] },
+    }))
+    const text = container.textContent!
+    for (const part of ['/repo/a.py', 'moved to /repo/b.py', '- old', '+ <b>new</b>', '/repo/c.py', 'deleted', 'write anywhere in /else']) {
+      expect(text).toContain(part)
+    }
+    expect(text).not.toContain('"changes"')
+  })
+
+  it('is where a rule of Codex counts, before it can be set', async () => {
+    await show(bash({ always: {
+      rules: ['Commands that begin with: npm run'], saved: 'for all repos, in Codex\'s own rules. They then run outside its sandbox',
+    } }))
+    expect(screen.queryByRole('button', { name: 'Set this rule' })).toBeNull()
+    await click('Always allow...')
+    const saved = screen.getByText('Saved for all repos, in Codex\'s own rules. They then run outside its sandbox.')
+    expect(saved.compareDocumentPosition(button('Set this rule')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(answer).not.toHaveBeenCalled()
   })
 
   it('never becomes HTML, and loads nothing', async () => {

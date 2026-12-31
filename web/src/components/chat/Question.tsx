@@ -41,7 +41,7 @@ export function StartQuestion({ ask, onYes, onCancel }: {
     return (
       <Question key={ask.starts.digest} label="Trust this repo?" yes="Trust this repo" onCancel={onCancel} onYes={onYes}>
         {ask.how.trust && <p>The list has changed since you said yes. Look at it again.</p>}
-        <p>Claude will start in this repo and can run what the repo sets up. Trust it only if you know where it comes from.</p>
+        <p>{ask.text} Trust it only if you know where it comes from.</p>
         <WhatStarts starts={ask.starts} />
       </Question>
     )
@@ -53,14 +53,20 @@ export function StartQuestion({ ask, onYes, onCancel }: {
   )
 }
 
+/** How the first line begins if something is missing from the list: `_INCOMPLETE` in the server's `codex_trust.py`. */
+const NOT_COMPLETE = '(This list is not complete.'
+
 /** All that the repo would run or allow, whole, and the skills and agents it brings. */
-function WhatStarts({ starts: { hooks, servers, allows, changes, brings, missed } }: { starts: Starts }) {
+function WhatStarts({ starts: { hooks: listed, servers, allows, changes, brings, missed } }: { starts: Starts }) {
+  const incomplete = listed[0]?.startsWith(NOT_COMPLETE) ? listed[0] : null
+  const hooks = incomplete === null ? listed : listed.slice(1)
   const started = [...hooks, ...servers.map(server => `${server.name}: ${server.command}`)]
   // A skill that is only there starts nothing: what counts is its header, and whether everything was read.
-  const nothing = started.length + allows.length + missed.length === 0 && brings.every(each => each.does.length === 0)
+  const nothing = incomplete === null && started.length + allows.length + missed.length === 0 && brings.every(each => each.does.length === 0)
   const changed = [...allows, ...changes]
   return (
     <>
+      {incomplete !== null && <p className="chat-menu-warning"><Visible text={incomplete} /></p>}
       {nothing && <p>Its settings start nothing by themselves, and allow nothing without asking.</p>}
       <Entries
         about={started.length === 1 ? '1 thing would start:' : `${started.length} things would start:`}

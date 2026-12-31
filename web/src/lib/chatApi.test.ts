@@ -23,10 +23,10 @@ describe('chatApi', () => {
       expect(new Headers(init.headers).get('x-eyeball-dashboard')).toBe('1')
       return [init.method, url, init.body === undefined ? undefined : JSON.parse(init.body as string)]
     }
-    expect(await said(listChats())).toEqual(['GET', '/api/chats', undefined])
-    expect(await said(listChatSessions())).toEqual(['GET', '/api/chats/sessions?agent=claude', undefined])
-    expect(await said(openChat())).toEqual(['POST', '/api/chats', { agent: 'claude' }])
-    expect(await said(openChat({ session_id: 'u', trust: 'd1', anyway: true }))).toEqual(
+    expect(await said(listChats('claude'))).toEqual(['GET', '/api/chats', undefined])
+    expect(await said(listChatSessions('codex'))).toEqual(['GET', '/api/chats/sessions?agent=codex', undefined])
+    expect(await said(openChat('claude'))).toEqual(['POST', '/api/chats', { agent: 'claude' }])
+    expect(await said(openChat('claude', { session_id: 'u', trust: 'd1', anyway: true }))).toEqual(
       ['POST', '/api/chats', { agent: 'claude', session_id: 'u', trust: 'd1', anyway: true }])
     expect(await said(closeChat('c_1'))).toEqual(['DELETE', '/api/chats/c_1', undefined])
     expect(await said(chatTicket('c_1'))).toEqual(['POST', '/api/chats/c_1/ticket', undefined])
@@ -43,6 +43,12 @@ describe('chatApi', () => {
       ['PUT', '/api/chats/c_1/settings', { mode: 'plan' }])
     expect(await said(toTerminal('c_1', { end_background: true }))).toEqual(
       ['POST', '/api/chats/c_1/terminal', { end_background: true }])
+  })
+
+  it('lists the chats of one agent only', async () => {
+    answers(200, { chats: [{ id: 'a', agent: 'claude' }, { id: 'b', agent: 'codex' }, { id: 'c', agent: 'claude' }] })
+    expect((await listChats('claude')).map(chat => chat.id)).toEqual(['a', 'c'])
+    expect((await listChats('codex')).map(chat => chat.id)).toEqual(['b'])
   })
 
   it('sends a clip as it is and gives its words', async () => {
@@ -108,7 +114,7 @@ describe('chatApi', () => {
 
   it('a refusal that needs something says what, with the rest of the answer', async () => {
     answers(409, { detail: 'Do you trust it?', needs: 'trust', starts: { hooks: ['x'], servers: [] } })
-    const error = await failure(openChat())
+    const error = await failure(openChat('claude'))
     expect(error).toBeInstanceOf(NeedsError)
     expect(error).toMatchObject({
       message: 'Do you trust it?', needs: 'trust', details: { starts: { hooks: ['x'], servers: [] } },

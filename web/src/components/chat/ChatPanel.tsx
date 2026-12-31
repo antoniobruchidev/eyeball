@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { closeChat, GoneError, listChats } from '../../lib/chatApi'
-import type { ChatRow, ChatState } from '../../lib/chatApi'
+import type { ChatAgent, ChatRow, ChatState } from '../../lib/chatApi'
 import { added, isWritten, NO_DRAFT, unsentFact, withWordsAtEnd } from '../../lib/chatDraft'
 import type { Draft } from '../../lib/chatDraft'
 import type { ChatViewState } from '../../lib/chatState'
@@ -15,9 +15,10 @@ import { UnlockPrompt } from '../UnlockPrompt'
 import { ChatView } from './ChatView'
 import type { ChatLive } from './ChatView'
 
-/** The Claude window: each running chat is a tab. All of them stay connected,
+/** The window of one agent: each of its running chats is a tab. All of them stay connected,
  * so a tab shows at once that its chat asks something. */
-export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, started, onShown, onTerminal }: {
+export function ChatPanel({ agent, terminalLock = 'none', voice = false, onAsking, started, onShown, onTerminal }: {
+  agent: ChatAgent
   /** `/api/config.terminal_lock`: whether this device must unlock first. */
   terminalLock?: 'none' | 'required' | 'no_password'
   /** Whether the server can turn speech into text. */
@@ -54,11 +55,11 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   }, [])
 
   // At once when the lock changes too: a locked device gets no titles.
-  useEffect(() => watchChats(fresh => {
+  useEffect(() => watchChats(agent.id, fresh => {
     setListError(null)
     setListed(true)
     adopt(fresh)
-  }, e => setListError(e instanceof Error ? e.message : 'could not list the chats')), [unlocked, adopt])
+  }, e => setListError(e instanceof Error ? e.message : 'could not list the chats')), [unlocked, adopt, agent.id])
 
   useEffect(() => {
     setActiveId(current => (chats.some(chat => chat.id === current) ? current : chats.at(-1)?.id ?? null))
@@ -104,7 +105,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   })
 
   const tabs = chats.map(chat => ({
-    ...tabOf(chat, unlocked ? live[chat.id] : undefined, unlocked),
+    ...tabOf(agent, chat, unlocked ? live[chat.id] : undefined, unlocked),
     writing: isWritten(drafts[chat.id] ?? NO_DRAFT),
     speaking: speech.of(chat.id).busy,
   }))
@@ -119,7 +120,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   useEffect(() => { if (listed) onAsking?.(asking) }, [listed, asking, onAsking])
 
   const close = async (tab: Tab) => {
-    const question = closingQuestion(tab)
+    const question = closingQuestion(agent, tab)
     if (question && !window.confirm(question)) return
     try {
       await closeChat(tab.id)
@@ -171,7 +172,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
   const goTo = async (id: string) => {
     if (!chats.some(chat => chat.id === id)) {
       try {
-        adopt(await listChats())
+        adopt(await listChats(agent.id))
       } catch (e) {
         if (!(e instanceof LockedError)) setListError(e instanceof Error ? e.message : 'could not list the chats')
         return
@@ -193,7 +194,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
       onDrop={event => { if (hasFiles(event.dataTransfer)) event.preventDefault() }}
     >
       <input
-        ref={picker} type="file" multiple hidden aria-label="Files for Claude"
+        ref={picker} type="file" multiple hidden aria-label={`Files for ${agent.name}`}
         onChange={event => {
           const files = [...event.target.files ?? []]
           event.target.value = ''  // or the same file could not be picked twice
@@ -231,7 +232,7 @@ export function ChatPanel({ terminalLock = 'none', voice = false, onAsking, star
       {unlocked && listed && chats.length === 0 && <p className="window-empty">No chat is open.</p>}
       {unlocked && chats.map(chat => (
         <ChatView
-          key={chat.id} id={chat.id} views={views} hidden={chat.id !== activeId} starts={starts}
+          key={chat.id} agent={agent} id={chat.id} views={views} hidden={chat.id !== activeId} starts={starts}
           draft={drafts[chat.id] ?? NO_DRAFT} onDraft={onDraft} onLive={onLive} terminalLock={terminalLock}
           voice={voice} speech={speech.of(chat.id)} uploads={uploads.of(chat.id)}
           onTerminal={terminalId => onTerminal?.(terminalId)} onChat={chatId => { void goTo(chatId) }}
@@ -267,12 +268,12 @@ interface Tab {
 }
 
 /** By the socket while there is one, else by the list. */
-function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Omit<Tab, 'writing' | 'speaking'> {
+function tabOf(agent: ChatAgent, chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Omit<Tab, 'writing' | 'speaking'> {
   const now = live?.connected && live.state ? live.state : chat
   const title = now.title ?? live?.state?.title ?? null  // a chat that ended meanwhile was last listed without one
   return {
     id: chat.id,
-    label: !unlocked || title === null ? 'Claude' : title || 'New chat',
+    label: !unlocked || title === null ? agent.name : title || 'New chat',
     status: live?.gone ? 'ended' : now.status,
     background: now.background.map(task => visible(task.text, true)),
     handoffs: now.handoffs.map(command => visible(command.text, true)),
@@ -281,14 +282,14 @@ function tabOf(chat: ChatRow, live: ChatLive | undefined, unlocked: boolean): Om
 }
 
 /** What to ask before a chat is ended; null if nothing would be lost. */
-function closingQuestion({ status, background, handoffs, waiting, writing, speaking }: Tab): string | null {
+function closingQuestion({ name }: ChatAgent, { status, background, handoffs, waiting, writing, speaking }: Tab): string | null {
   const recording = 'Your recording is not in the field yet.'
   const ended = status === 'ended'
   const facts: string[] = []
-  if (status === 'working') facts.push('Claude is still working.')
-  if (status === 'asking') facts.push('Claude is waiting for your answer.')
+  if (status === 'working') facts.push(`${name} is still working.`)
+  if (status === 'asking') facts.push(`${name} is waiting for your answer.`)
   if (!ended && background.length > 0) facts.push(`Still running in the background: ${background.join(', ')}.`)
-  if (!ended && handoffs.length > 0) facts.push(`Claude would not hear how these commands end: ${handoffs.join(', ')}.`)
+  if (!ended && handoffs.length > 0) facts.push(`${name} would not hear how these commands end: ${handoffs.join(', ')}.`)
   const unsent = unsentFact(waiting, writing)
   if (unsent) facts.push(unsent)
   if (speaking) facts.push(recording)

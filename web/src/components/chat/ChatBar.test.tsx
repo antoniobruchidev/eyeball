@@ -10,15 +10,20 @@ vi.mock('../../lib/chatApi', async original => ({
 const change = vi.mocked(api.changeSettings)
 const stopTask = vi.mocked(api.stopTask)
 
+const MODES = [
+  { value: 'default', name: 'Asks first', about: null }, { value: 'acceptEdits', name: 'Accepts edits', about: null },
+  { value: 'plan', name: 'Plans', about: null },
+  { value: 'auto', name: 'Automatic', about: 'Claude decides by itself what needs asking.' },
+]
 const state = (over: Partial<ChatState> = {}): ChatState => ({
-  id: 'c_1', agent: 'claude', session_id: 's_1', title: '', branch: 'main', status: 'idle', mode: 'default', model: null,
+  id: 'c_1', agent: 'claude', session_id: 's_1', title: '', branch: 'main', status: 'idle', mode: 'default', modes: MODES, model: null,
   models: [{ value: 'opus', name: 'Opus' }, { value: 'haiku', name: 'Haiku' }],
   commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const onToTerminal = vi.fn()
 const bar = (over: Partial<ChatState> = {}, { moving = false, speaking = false, connected = true } = {}) => (
   <div tabIndex={-1} data-testid="view">
-    <ChatBar id="c_1" state={state(over)} moving={moving} speaking={speaking} connected={connected} onToTerminal={onToTerminal} />
+    <ChatBar agent={api.CLAUDE} id="c_1" state={state(over)} moving={moving} speaking={speaking} connected={connected} onToTerminal={onToTerminal} />
   </div>
 )
 const select = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name })
@@ -84,6 +89,18 @@ describe('the bar', () => {
     expect(line()).toBeNull()
     rerender(bar({ mode: 'auto' }))
     expect(line()).toBeTruthy()
+  })
+
+  it('has the modes of its own agent, with what the one in effect means', async () => {
+    const modes = [{ value: 'workspace', name: 'Works in this repo', about: 'Changes files here.' }, { value: 'plan', name: 'Plans', about: null }]
+    const { container, rerender } = render(bar({ modes, mode: 'workspace' }))
+    expect([...select('Mode').options].map(option => option.textContent)).toEqual(['Works in this repo', 'Plans'])
+    expect(screen.getByText('Changes files here.')).toBeTruthy()
+    rerender(bar({ modes, mode: 'plan' }))
+    expect(container.querySelector('.chat-about')).toBeNull()
+    // One that the list lacks is shown, and not another in its place.
+    rerender(bar({ modes, mode: 'odd' }))
+    expect(shown('Mode')).toBe('odd')
   })
 
   it('has no settings while Claude is starting', () => {

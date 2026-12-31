@@ -20,7 +20,7 @@ const send = vi.mocked(api.sendMessage)
 const takeBack = vi.mocked(api.takeBack)
 
 const state = (over: Partial<ChatState> = {}): ChatState => ({
-  id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, model: null,
+  id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, modes: [], model: null,
   models: [], commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const onToTerminal = vi.fn()
@@ -31,7 +31,7 @@ function Held({ state, start = '' }: { state: ChatState; start?: string }) {
   return (
     <>
       <ChatComposer
-        id="c_1" state={state} draft={draft} onDraft={setDraft} voice speech={SPEECH} uploads={UPLOADS} moving={false} hidden={false} starts={0} onToTerminal={onToTerminal}
+        agent={api.CLAUDE} id="c_1" state={state} draft={draft} onDraft={setDraft} voice speech={SPEECH} uploads={UPLOADS} moving={false} hidden={false} starts={0} onToTerminal={onToTerminal}
       />
       <output>{draft.asked.map(message => message.id).join()}</output>
     </>

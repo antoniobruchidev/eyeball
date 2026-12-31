@@ -44,8 +44,8 @@ next session.
   what to look at, and why.
 - You pass or fail each check in a browser dashboard, or in the phone app.
   Your note stays on the task.
-- With the terminal on, you talk to Claude in a window of the dashboard, copy its
-  code with one click and answer its questions with buttons.
+- With the terminal on, you talk to Claude or Codex in a window of the dashboard, copy
+  code with one click and answer their questions with buttons.
 - In the phone app you also chat with Claude, by text or voice, and answer its
   permission questions. It has your terminal, files and services, and starts and
   stops your repos.
@@ -357,7 +357,7 @@ Each flag is covered in [Serving the dashboard](docs/serving.md),
 
 - [The terminal](docs/terminal.md): a real shell in the dashboard, locked
   behind a separate password on remote devices (which also guards services)
-- [Chat with Claude](docs/chat.md): sessions, questions and code blocks in a
+- [Chat with Claude or Codex](docs/chat.md): sessions, questions and code blocks in a
   window of the dashboard, without a terminal
 - [Interactive commands](docs/interactive-commands.md): commands Claude
   hands to you to run

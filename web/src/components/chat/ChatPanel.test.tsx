@@ -13,7 +13,7 @@ const list = vi.mocked(api.listChats)
 const close = vi.mocked(api.closeChat)
 
 const row = (id: string, over: Partial<ChatRow> = {}): ChatRow => ({
-  id, agent: 'claude', session_id: null, title: `Chat ${id}`, branch: null, status: 'idle', mode: null, model: null,
+  id, agent: 'claude', session_id: null, title: `Chat ${id}`, branch: null, status: 'idle', mode: null, modes: [], model: null,
   models: [], background: [], handoffs: [], reason: null, ...over,
 })
 type Socket = { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
@@ -25,7 +25,7 @@ const gives = (id: string, over: Partial<ChatState> = {}, items: ChatItem[] = []
   }),
 }))
 const show = async (props: Partial<Parameters<typeof ChatPanel>[0]> = {}) => {
-  const view = render(<ChatPanel {...props} />)
+  const view = render(<ChatPanel agent={api.CLAUDE} {...props} />)
   await act(async () => {})
   return view
 }
@@ -232,7 +232,7 @@ describe('a chat that is gone when the device is unlocked again', () => {
     expect(tab('Chat a')).toBeTruthy()
     vi.mocked(api.openChat).mockResolvedValue({ ...row('n'), title: 'Chat n', queue: [], commands: [] })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Resume' })) })
-    expect(api.openChat).toHaveBeenCalledWith({ session_id: 's_1' })
+    expect(api.openChat).toHaveBeenCalledWith('claude', { session_id: 's_1' })
     gives('n')
     expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Waiting words')
     expect(screen.queryByText('What was said')).toBeNull()
@@ -391,7 +391,7 @@ describe('a chat started from the dock', () => {
     const onShown = vi.fn()
     const view = await show()
     fireEvent.click(tab('Chat a'))
-    view.rerender(<ChatPanel started={chat('c')} onShown={onShown} />)
+    view.rerender(<ChatPanel agent={api.CLAUDE} started={chat('c')} onShown={onShown} />)
     await act(async () => {})
     expect(tab('Chat c').getAttribute('aria-selected')).toBe('true')
     expect(onShown).toHaveBeenCalledTimes(1)
@@ -432,7 +432,7 @@ describe('the field of a chat started from the dock', () => {
     gives('a')
     expect(inField()).toBe(false)
     inDock()
-    view.rerender(<ChatPanel started={chat('a')} />)
+    view.rerender(<ChatPanel agent={api.CLAUDE} started={chat('a')} />)
     await act(async () => {})
     expect(inField()).toBe(true)
   })
@@ -443,7 +443,7 @@ describe('the field of a chat started from the dock', () => {
     gives('a')
     const field = screen.getByRole('textbox', { name: 'Write to Claude' })
     field.focus()
-    view.rerender(<ChatPanel started={chat('b')} />)
+    view.rerender(<ChatPanel agent={api.CLAUDE} started={chat('b')} />)
     await act(async () => {})
     expect(document.activeElement).toBe(document.querySelector('.chat-panel'))
     gives('b')
@@ -459,7 +459,7 @@ describe('the field of a chat started from the dock', () => {
     field.focus()
     const moved = vi.fn()
     field.addEventListener('blur', moved)
-    view.rerender(<ChatPanel started={chat('a')} />)
+    view.rerender(<ChatPanel agent={api.CLAUDE} started={chat('a')} />)
     await act(async () => {})
     expect(document.activeElement).toBe(field)
     expect(moved).not.toHaveBeenCalled()

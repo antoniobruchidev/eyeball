@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { NeedsError, NoAnswerError, toTerminal } from './chatApi'
-import type { ChatState } from './chatApi'
+import type { ChatAgent, ChatState } from './chatApi'
 import { unsentFact } from './chatDraft'
 import { LockedError } from './terminalLock'
 
@@ -26,9 +26,9 @@ export type MoveAsk = { said: Said } & (
 const NOTHING_SAID: Said = { how: {}, draft: '', queue: [], lost: [] }
 
 /** Why a chat cannot move to a terminal now; null if it can. `speaking`: a recording's words are not in the draft yet. */
-export function whyNotToTerminal({ status, session_id }: ChatState, speaking: boolean): string | null {
-  if (status === 'working' || status === 'asking') return 'Stop Claude or answer it first.'
-  return status === 'starting' || session_id === null ? 'Write to Claude first.'
+export function whyNotToTerminal(agent: ChatAgent, { status, session_id }: ChatState, speaking: boolean): string | null {
+  if (status === 'working' || status === 'asking') return `Stop ${agent.name} or answer it first.`
+  return status === 'starting' || session_id === null ? `Write to ${agent.name} first.`
     : speaking ? 'Your recording is not in the field yet.' : null
 }
 

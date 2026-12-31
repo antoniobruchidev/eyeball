@@ -17,7 +17,7 @@ let views: Map<string, ChatViewState>
 let socket: { onmessage?: (event: { data: string }) => void; onclose?: (event: { code: number }) => void; close(): void }
 const gives = (frame: ChatFrame) => act(() => socket.onmessage?.({ data: JSON.stringify(frame) }))
 const state = (over: Partial<ChatState> = {}): ChatState => ({
-  id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, model: null,
+  id: 'c_1', agent: 'claude', session_id: null, title: '', branch: null, status: 'idle', mode: null, modes: [], model: null,
   models: [], commands: [], queue: [], background: [], handoffs: [], reason: null, ...over,
 })
 const reply = (id: string, text = id, done = true): ChatItem => ({ id, t: 'reply', text, done })
@@ -28,7 +28,7 @@ const REST = {
   onMoved: () => {}, onResumed: () => {},
 } as const
 const show = async (props: Partial<Parameters<typeof ChatView>[0]> = {}) => {
-  const view = render(<ChatView id="c_1" views={views} draft={NO_DRAFT} onDraft={() => {}} {...REST} {...props} />)
+  const view = render(<ChatView agent={api.CLAUDE} id="c_1" views={views} draft={NO_DRAFT} onDraft={() => {}} {...REST} {...props} />)
   await act(async () => {})
   return view
 }
@@ -183,7 +183,7 @@ describe('ChatView', () => {
     const lost = { id: 'm_1', text: 'waited' }
     function Held() {
       const [draft, setDraft] = useState<Draft>({ text: 'draft', asked: [lost], cards: {}, files: [] })
-      return <ChatView id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} {...REST} />
+      return <ChatView agent={api.CLAUDE} id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} {...REST} />
     }
     render(<Held />)
     await act(async () => {})

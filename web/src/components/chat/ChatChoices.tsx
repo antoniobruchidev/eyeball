@@ -7,7 +7,7 @@ import { Visible } from './Visible'
 
 const OWN = 'Your own words'
 
-/** Claude's questions with their options. */
+/** The agent's questions with their options. */
 export function ChatChoices({ choices, picks, onPicks, disabled }: {
   choices: Choice[]
   picks: Pick[]
