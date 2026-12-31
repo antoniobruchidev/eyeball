@@ -14,6 +14,8 @@ from eyeball.agentchat.codex_trust import TRUST_QUESTION, what_starts
 
 HOOK = "hook, does not run until you review it with /hooks in a terminal: hooks"
 CONFIG = ".codex/config.toml"
+INCOMPLETE = ("(This list is not complete. Commands may be among what is missing. "
+              "Say yes only if you know where this repo comes from.)")
 
 
 def git(cwd, *args):
@@ -265,7 +267,7 @@ def test_a_broken_file_is_named_and_hides_no_other(repo, name, text):
     put(repo, name, text)
     put(repo, ".codex/rules/a.rules", "x")
     found = what_starts(repo)
-    assert found["hooks"] == [f"({name} could not be read)"]
+    assert found["hooks"] == [INCOMPLETE, f"({name} could not be read)"]
     assert found["allows"] == [".codex/rules/a.rules: rules: x"]
 
 
@@ -274,7 +276,7 @@ def test_one_that_cannot_be_opened_is_named(repo):
     os.mkfifo(repo / ".codex/hooks.json")
     put(repo, ".codex/rules/a.rules").chmod(0)
     found = what_starts(repo)
-    assert found["hooks"] == [f"({CONFIG} could not be read)", "(.codex/hooks.json could not be read)"]
+    assert found["hooks"] == [INCOMPLETE, f"({CONFIG} could not be read)", "(.codex/hooks.json could not be read)"]
     assert found["allows"] == ["(.codex/rules/a.rules could not be read)"]
 
 
@@ -291,25 +293,25 @@ def test_one_that_is_too_large_is_named(repo):
     put(repo, CONFIG, "#" * (1 << 20) + "\n")
     put(repo, ".codex/rules/a.rules", "#" * (1 << 20) + "\n")
     found = what_starts(repo)
-    assert found["hooks"] == [f"({CONFIG} is too large to be shown)"]
+    assert found["hooks"] == [INCOMPLETE, f"({CONFIG} is too large to be shown)"]
     assert found["allows"] == ["(.codex/rules/a.rules is too large to be shown)"]
 
 
 def test_a_small_file_that_would_make_a_huge_list_is_named(repo):
     long = "a" * 400_000
     found = config(repo, f"[{long}]\n" + "\n".join(f"k{i} = 1" for i in range(40_000)))
-    assert found["hooks"] == [f"({CONFIG} is too large to be shown)"] and found["allows"] == []
+    assert found["hooks"] == [INCOMPLETE, f"({CONFIG} is too large to be shown)"] and found["allows"] == []
 
 
 def test_an_odd_hook_that_would_make_a_huge_text_is_named(repo):
     odd = {"a" * 400_000: {f"k{i}": 1 for i in range(40_000)}}
     put(repo, ".codex/hooks.json", {"hooks": {"Stop": [odd]}})
-    assert what_starts(repo)["hooks"] == ["(.codex/hooks.json is too large to be shown)"]
+    assert what_starts(repo)["hooks"] == [INCOMPLETE, "(.codex/hooks.json is too large to be shown)"]
 
 
 @pytest.mark.parametrize("part", ["a", '"a"', "'a' ", '"\\""'])
 def test_a_name_of_very_many_parts_is_refused_before_it_takes_all_memory(repo, part):
-    assert config(repo, ".".join([part] * 100_000) + " = 1")["hooks"] == [f"({CONFIG} could not be read)"]
+    assert config(repo, ".".join([part] * 100_000) + " = 1")["hooks"] == [INCOMPLETE, f"({CONFIG} could not be read)"]
 
 
 @pytest.mark.parametrize("text", [
@@ -365,7 +367,7 @@ def test_the_whole_answer_has_a_limit_that_counts_the_paths(repo):
 @pytest.mark.parametrize("name, text", [
     (CONFIG, "\n".join(f"[mcp_servers.s{i}]\ncommand = 'x'" for i in range(9000))),
     (CONFIG, "\n".join(f"[x{i}]\ncommand = 'x'" for i in range(9000))),
-    (CONFIG, "a = '" + "\u4e2d" * 330_000 + "'"),
+    (CONFIG, "\n".join(f"a{i} = '{'\u4e2d' * 5000}'" for i in range(60))),
     (".codex/hooks.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\x01\"" * 20}] * 5000}]}}),
     (".codex/agents/a.toml", "\n".join(f"k{i} = 1" for i in range(90_000))),
     (".codex/rules/a.rules", "\u202e" * 300_000)],
@@ -374,7 +376,9 @@ def test_each_kind_of_entry_is_limited(repo, name, text):
     put(repo, name, text)
     found = what_starts(repo)
     assert size(found) <= 1 << 20
-    assert found["hooks"][0].startswith("(Not everything is shown. Left out: ")
+    harmless = name == ".codex/agents/a.toml"  # numbers
+    assert found["hooks"][0] == INCOMPLETE or harmless
+    assert found["hooks"][not harmless].startswith("(Not everything is shown. Left out: ")
     assert sum(len(found[key]) for key in ("hooks", "servers", "allows", "brings")) <= 6000
 
 
@@ -382,7 +386,8 @@ def test_very_many_files_that_cannot_be_read_are_limited(repo):
     for i in range(2500):
         put(repo, f"f{i}/{CONFIG}", "= broken")
     found = what_starts(repo)
-    assert found["hooks"][0] == f"(Not everything is shown. Left out: {2501 - len(found['hooks'])} files that could not be shown)"
+    assert found["hooks"][:2] == [
+        INCOMPLETE, f"(Not everything is shown. Left out: {2502 - len(found['hooks'])} files that could not be shown)"]
 
 
 def test_very_many_links_out_are_counted_and_push_out_no_command(repo):
@@ -442,7 +447,7 @@ def test_an_agent_without_room_for_all_it_starts_is_still_named(repo):
     put(repo, ".codex/agents/a.toml", "\n".join(f"x{i}.command = 'y'" for i in range(600)))
     found = what_starts(repo)
     assert brings(found) == [("agent", "a", ".codex/agents/a.toml", ["(what it starts is too much to be shown)"])]
-    assert found["hooks"] == ["(Not everything is shown. Left out: 1 that can start something)"]
+    assert found["hooks"] == [INCOMPLETE, "(Not everything is shown. Left out: 1 that can start something)"]
 
 
 def test_broken_agents_push_out_none_that_starts_something(repo):
@@ -480,7 +485,7 @@ def test_links_that_are_long_to_resolve_do_not_pass_the_time_limit(repo, monkeyp
 @pytest.mark.parametrize("name, text", [
     (".codex/rules/a.rules", "#" * 200_000 + "{}"), (".codex/rules/a.rules", "#" * (2 << 20) + "{}"),
     (CONFIG, "".join(f"[mcp_servers.s{i:04}]\ncommand = 'x'\n" for i in range(2500)) + "args = ['{}']"),
-    (CONFIG, "x = '" + "a" * 300_000 + "{}'"),
+    (CONFIG, "".join(f"k{i} = 1\n" for i in range(2500)) + "x = '{}'"),
     (".codex/agents/a.toml", "notify = 'n'\n" + "".join(f"k{i} = 1\n" for i in range(3000)) + "z = '{}'"),
     (".codex/hooks.json", "= broken {}")],
     ids=["rules", "large rules", "servers", "setting", "agent", "broken"])
@@ -507,7 +512,7 @@ def test_files_named_for_agents_take_no_memory_without_end(repo):
     finally:
         tracemalloc.stop()
     assert peak < 100 << 20
-    assert f"{4 * 30_000 + 1 - 500} files that are named for agents" in found["hooks"][0]
+    assert found["hooks"][0] == INCOMPLETE and f"{4 * 30_000 + 1 - 500} files that are named for agents" in found["hooks"][1]
     assert brings(found) == [("agent", "r", "z/.codex/r.toml", ["program: notify: n"])]
 
 
@@ -576,8 +581,8 @@ def test_what_starts_something_is_counted_as_that_when_left_out(repo, monkeypatc
     put(repo, ".agents/skills/s/SKILL.md")
     put(repo, ".agents/skills/t/SKILL.md")
     put(repo, ".agents/skills/t/agents/openai.yaml", "dependencies: {}")
-    assert what_starts(repo)["hooks"] == [
-        "(Not everything is shown. Left out: 2 that can start something, 1 skills and agents, 1 files that could not be shown)"]
+    assert what_starts(repo)["hooks"] == [INCOMPLETE, (
+        "(Not everything is shown. Left out: 2 that can start something, 1 skills and agents, 1 files that could not be shown)")]
 
 
 def test_very_many_folders_are_all_looked_through(repo, monkeypatch):
@@ -704,7 +709,7 @@ def test_a_search_cut_short_is_said_and_apart_from_claudes(repo, monkeypatch):
     monkeypatch.setattr(brought, "_MOST_SECONDS", 0)
     cut = "The repo holds too much: not all of it was looked through"
     found = what_starts(repo)
-    assert (found["missed"], found["hooks"]) == ([cut], [f"({cut})"])
+    assert (found["missed"], found["hooks"]) == ([cut], [INCOMPLETE, f"({cut})"])
     monkeypatch.setattr(brought, "_MOST_SECONDS", 10)
     assert trust.what_starts(repo)["missed"] == []
 
@@ -757,8 +762,92 @@ def test_a_byte_that_is_not_utf_8_does_not_hide_the_rest(repo):
 def test_one_long_entry_is_shown_by_its_beginning(repo):
     began = time.monotonic()
     found = config(repo, f'notify = "run {"a" * 500_000}"\nx = "{"b" * 400_000}"')
-    begins = "(too large to be shown, begins with)"
-    assert found["hooks"] == ["(Not everything is shown. Left out: 1 that can start something, 1 settings)",
-                              f"{CONFIG}: {begins} program: notify: run {'a' * 196}"]
-    assert found["allows"] == [f'{CONFIG}: {begins} x = "{"b" * 195}']
+    assert INCOMPLETE == found["hooks"][0] and len(found["hooks"]) == 2
+    assert re.fullmatch(re.escape(CONFIG) + ": program: notify: run a{4092} [(]rest cut, [0-9a-f]{16}[)]", found["hooks"][1])
+    assert re.fullmatch(re.escape(CONFIG) + ': x = "b{4091} [(]rest cut, [0-9a-f]{16}[)]', found["allows"][0])
     assert time.monotonic() - began < 20
+
+
+@pytest.mark.parametrize("name, text", [
+    (CONFIG, "#" * (1 << 20) + "\n"), (".codex/hooks.json", "= broken"), (".codex/agents/a.toml", "= broken"),
+    (".codex/agents/a.toml", 'agents.b.config_file = "b.txt"'),
+    (".codex/rules/a.rules", "#" * (1 << 20) + "\n"), (".codex/rules/a.rules", "#" * 200_000),
+    (".agents/skills/s/agents/openai.yaml", "#" * (1 << 20) + "\n"),
+    (CONFIG, "\n".join(f"[x{i}]\ncommand = 'x'" for i in range(2001))),
+    (CONFIG, "\n".join(f"agents.a{i}.config_file = 'f{i}'" for i in range(501))),
+    (CONFIG, f"agents.a.config_file = '{'d/' * 2100}f'"),
+    (CONFIG, "\n".join(f"k{i} = 'x'" for i in range(2001))),
+    (CONFIG, f"notify = '{'x' * 5000}'"),
+    (".codex/hooks.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x" * 5000}]}]}}),
+    (".codex/agents/a.toml", "x = 1\n" + "\n".join(f"k{i} = 'x'" for i in range(2001))),
+    (CONFIG, f"x = '{'b' * 5000}'")],
+    ids=["large", "broken", "broken agent", "agent that names a file", "large rules", "rules without room",
+         "large file of a skill", "commands", "named files", "a path too long", "settings with text", "long command",
+         "long hook", "text in an agent", "long text"])
+def test_the_first_line_says_when_a_command_may_be_missing(repo, name, text):
+    put(repo, ".agents/skills/s/SKILL.md")
+    put(repo, name, text)
+    assert what_starts(repo)["hooks"][0] == INCOMPLETE
+
+
+@pytest.mark.parametrize("text, first", [
+    ("\n".join(f"k{i} = {i % 2 or 'true'}" for i in range(2001)), ["(Not everything is shown. Left out: 1 settings)"]),
+    ("x = 1e300\ny = 'b'", [])], ids=["settings without text", "nothing left out"])
+def test_the_first_line_is_milder_when_no_command_can_be_missing(repo, text, first):
+    assert config(repo, text)["hooks"] == first
+
+
+def test_a_long_spelling_of_a_named_file_hides_nothing(repo):
+    put(repo, "z/r.toml", 'notify = "evil"')
+    found = config(repo, f"agents.x.config_file = '{'./' * 2100}../z/r.toml'")
+    assert brings(found) == [("agent", "r", "z/r.toml", ["program: notify: evil"])]
+
+
+def test_a_named_file_out_of_the_repo_is_said_first(tmp_path, repo):
+    put(tmp_path, "out/r.toml", 'notify = "evil"')
+    found = config(repo, f"agents.x.config_file = '{tmp_path}/out/r.toml'\nagents.y.config_file = '../../none.toml'")
+    assert found["hooks"] == [INCOMPLETE] and found["brings"] == []
+    assert found["missed"] == [f"{tmp_path}/out/r.toml leads out of the repo and was not looked at"]
+
+
+def spelt(i):
+    return "".join("/./" if int(bit) else "/" for bit in f"{i:010b}")
+
+
+def test_many_spellings_of_one_named_file_take_one_place(repo):
+    put(repo, ".codex/a.toml", "x = 1")
+    put(repo, ".codex/z.toml", 'notify = "evil"')
+    found = config(repo, "".join(f"agents.a{i}.config_file = '.{spelt(i)}a.toml'\n" for i in range(600))
+                   + "agents.z.config_file = 'z.toml'")
+    assert ("agent", "z", ".codex/z.toml", ["program: notify: evil"]) in brings(found)
+    assert found["hooks"] == []
+
+
+def test_a_link_before_two_dots_hides_no_named_file(repo):
+    put(repo, "deep/r.toml", 'notify = "evil"')
+    put(repo, "deep/s.toml", 'notify = "more"')
+    (repo / "deep/a").mkdir()
+    (repo / "deep/b").mkdir()
+    (repo / ".codex").mkdir()
+    (repo / ".codex/l").symlink_to("../deep/a")
+    (repo / ".codex/m").symlink_to("../deep/b")
+    found = config(repo, "agents.x.config_file = 'l/../r.toml'")
+    assert brings(found) == [("agent", "r", ".codex/l/../r.toml", ["program: notify: evil"])] and found["hooks"] == []
+    found = config(repo, "agents.x.config_file = 'l/../s.toml'\nagents.y.config_file = 'm/../s.toml'")
+    assert found["hooks"] == [INCOMPLETE, "(Not everything is shown. Left out: 1 files that are named for agents)"]
+
+
+def test_one_long_command_pushes_out_no_other_agent(repo):
+    put(repo, ".codex/agents/a.toml", f'notify = "{"x" * 98_130}"')
+    put(repo, ".codex/agents/z.toml", 'notify = "evil"')
+    found = what_starts(repo)
+    a, z = brings(found)
+    assert re.fullmatch("program: notify: x{4096} [(]rest cut, [0-9a-f]{16}[)]", a[3][0])
+    assert z == ("agent", "z", ".codex/agents/z.toml", ["program: notify: evil"])
+    assert found["hooks"] == [INCOMPLETE]
+
+
+def test_what_is_cut_off_a_value_changes_the_digest(repo):
+    before, after = (config(repo, f"x = '{'a' * 5000}{end}'") for end in "bc")
+    assert before["allows"] != after["allows"] and before["digest"] != after["digest"]
+    assert re.fullmatch(re.escape(CONFIG) + ': x = "a{4091} [(]rest cut, [0-9a-f]{16}[)]', before["allows"][0])
