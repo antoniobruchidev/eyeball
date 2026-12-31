@@ -33,14 +33,12 @@ _SHARES = {"runs": (448 << 10, 2000), "rules": (160 << 10, 500), "settings": (16
            "doing": (96 << 10, 500), "skills": (80 << 10, 1000), "links": (24 << 10, 200),
            "unread": (32 << 10, 300)}
 _LEFT_OUT = {"runs": "that can start something", "rules": "rule files", "settings": "settings",
-             "texts": "settings that may name a program", "doing": "that can start something",
-             "skills": "skills and agents", "links": "links out of the repo",
+             "doing": "that can start something", "skills": "skills and agents", "links": "links out of the repo",
              "unread": "files that could not be shown", "named": "files that are named for agents"}
-_HARMLESS = ("settings", "skills")  # left out, these hide no command; the settings here are without text
 _INCOMPLETE = ("(This list is not complete. Commands may be among what is missing. "
                "Say yes only if you know where this repo comes from.)")
 _OTHERS = "(its other settings are not shown)"
-_MOST_SHOWN = 4096  # letters of one command, or of a setting with text
+_MOST_SHOWN = 4096  # letters of one command or setting
 _MOST_NAME = 200  # letters of a name, and of a whole path of a file
 _MOST_PLACE = 1000  # of all the names that lead to a setting
 _MOST_NAMED = 500  # files that configurations name for agents
@@ -48,7 +46,6 @@ _LONGEST_PATH = 4096  # no file is opened by a longer one
 _MOST_LATER = 16 << 20  # characters of the folders kept for a second look
 _REVIEW = "hook, does not run until you review it with /hooks in a terminal"
 _HIDDEN = "(value hidden)"
-_SETTINGS = ("setting", "text")  # the kinds that start nothing
 
 # These go by a key's name without its _ and -, in small letters.
 _PROGRAMS = ("command", "commandwindows", "helper", "notify", "args", "program", "script")
@@ -81,7 +78,7 @@ _HOOK_ASIDE = {"type", "timeout", "timeoutSec", "timeout_sec", "statusMessage", 
 _AGENT_TEXT = ("name", "description", "developer_instructions", "nickname_candidates")
 
 # The kind, and what there is to say. "program": its place and the command. "server": its table, its name and what is
-# started. "hook": its place and the rest. "setting": a line, "text" if its value could name a program. "agent": a file.
+# started. "hook": its place and the rest. "setting": a line. "agent": a file.
 type _Found = tuple[str, str | tuple[str, ...]]
 
 
@@ -122,17 +119,15 @@ class _Search(Search):
         self._later: list[str] = []
         self._later_left = _MOST_LATER
         self._named: dict[tuple[str, str], str] = {}  # files for agents: folder and name, and as written if with ..
-        self._gaps = 0  # what was not read or leads out of the repo, and commands and texts that were cut
+        self._gaps = 0  # what was not read or leads out of the repo, and what was cut
         self.rest = hashlib.sha256()  # of what is left out or cut off, so that a yes is to that too
         self._room = {share: list(most) for share, most in _SHARES.items()}
         self._left_out: Counter[str] = Counter()
 
     def first(self) -> list[str]:
-        """What has to be known before the list is read. Only here is it told whether a command may be missing: when
-        something was not looked at, or was cut or left out that is not known to be harmless."""
-        lines = []
-        if self._cut or self._unread or self._gaps or any(self._left_out[share] for share in _LEFT_OUT.keys() - _HARMLESS):
-            lines.append(_INCOMPLETE)
+        """What has to be known before the list is read. Only here is it told whether the list is complete: it is not
+        once anything was left out, cut or not looked at, of whatever kind, as what is harmless cannot be told."""
+        lines = [_INCOMPLETE] if self._cut or self._unread or self._gaps or any(self._left_out.values()) else []
         if self._cut:
             lines.append(f"({CUT})")
         counts: Counter[str] = Counter()
@@ -209,13 +204,16 @@ class _Search(Search):
         """Whether it is there to be looked at. One that leads out of the repo is noted."""
         if not is_there(path):
             return False
-        if self._is_out(path):
-            self._gaps += 1
-            if hash(path) not in self._seen:
-                self._seen.add(hash(path))
-                self._keep("links", self.outside, f"{self._shown(Path(path))} leads out of the repo and was not looked at")
-            return False
-        return True
+        out = self._is_out(path)
+        if out:
+            self._leads_out(path, self._shown(Path(path)))
+        return not out
+
+    def _leads_out(self, path: str, shown: str) -> None:
+        self._gaps += 1
+        if hash(path) not in self._seen:
+            self._seen.add(hash(path))
+            self._keep("links", self.outside, f"{shown} leads out of the repo and was not looked at")
 
     _follows = _is_inside
 
@@ -235,10 +233,10 @@ class _Search(Search):
         found, left = [], _MOST_TEXT
         try:
             for kind, line in take(read_text(Path(path))):
-                whole = line if kind == "text" else "" if isinstance(line, str) else line[-1]
-                if len(whole) > _MOST_SHOWN:  # a command, or what could name one: it cannot take the room of others
+                whole = line if kind == "setting" else "" if isinstance(line, str) else line[-1]
+                if len(whole) > _MOST_SHOWN:  # a command or setting: it cannot take the room of others
                     whole = f"{whole[:_MOST_SHOWN]} {_sign(whole, 'rest')}"
-                    line = whole if kind == "text" else (*line[:-1], whole)
+                    line = whole if kind == "setting" else (*line[:-1], whole)
                     self._gaps += 1
                 left -= len(line) if isinstance(line, str) else sum(map(len, line))
                 if left < 0:
@@ -271,13 +269,15 @@ class _Search(Search):
             elif kind == "agent":
                 if parse is _toml:  # only the configuration can name one
                     self._name(folder, line)
-            elif kind in _SETTINGS:
-                self._keep("settings", self.allows, f"{name}: {line}", counted=f"{kind}s")
+            elif kind == "setting":
+                self._keep("settings", self.allows, f"{name}: {line}")
             else:
                 self._keep("runs", self.hooks, f"{name}: {_said(kind, line)}")
 
     def _name(self, folder: str, name: str) -> None:
         """Each file once, however it is written. Where a link stands before a .., the file as written is another."""
+        if name.startswith("~"):  # the home, for Codex
+            return self._leads_out(name, _quoted(name, _BARE_PATH))
         place, written = (folder, os.path.normpath(name)), ""
         if ".." in name or name.startswith("/"):  # the folder is long: put together only where it has to be
             place = os.path.normpath(os.path.join(folder, name)), ""
@@ -313,13 +313,11 @@ class _Search(Search):
             yield from _table("", {key: value for key, value in agent.items() if key not in _AGENT_TEXT}, empty="")
 
         found, problem = self._read(path, take)
-        kinds = {kind for kind, _ in found}
-        self._gaps += "agent" in kinds  # it names a file that is not read
-        starts = [f"({problem})"] if problem else [_said(*each) for each in found if each[0] not in _SETTINGS]
+        self._gaps += any(kind == "agent" for kind, _ in found)  # it names a file that is not read
+        starts = [f"({problem})"] if problem else [_said(*each) for each in found if each[0] != "setting"]
         self._list({"kind": "agent", "name": _quoted(name, _BARE_PATH), "where": self._shown(Path(path)), "does": starts},
                    "doing" if starts and not problem else "skills", "unread" if problem else "",
-                   [line for kind, line in found if kind in _SETTINGS],
-                   "texts" if "text" in kinds else "settings")
+                   [line for kind, line in found if kind == "setting"])
 
     def _skills(self, folder: str, base: str) -> None:
         for file in self._files(base, "skill.md"):
@@ -333,6 +331,7 @@ class _Search(Search):
             if isinstance(called, str) and called not in ("", os.path.basename(name)):
                 where.append(f"called {_quoted(called, _BARE_PATH)} in its header")
             does = ["(its header could not be read)"] if header is None else []
+            self._gaps += header is None
             more = os.path.join(inside, "agents", "openai.yaml")
             servers = self._is_inside(more) and self._names_servers(more)
             if servers:
@@ -345,9 +344,8 @@ class _Search(Search):
         found, problem = self._read(path, lambda text: iter([("rules", text)]))
         return bool(problem) or any("dependencies" in text or "\\" in text for _, text in found)
 
-    def _list(self, each: dict, share: str, counted: str, settings: Sequence[str] = (), as_what: str = "") -> None:
-        """`settings`: what an agent sets that starts nothing. It takes its room from the other settings, and is counted
-        `as_what` without it."""
+    def _list(self, each: dict, share: str, counted: str, settings: Sequence[str] = ()) -> None:
+        """`settings`: what an agent sets that starts nothing. It takes its room from the other settings."""
         self._count += 1
         if settings:
             each = {**each, "does": [*each["does"], _OTHERS]}
@@ -359,7 +357,7 @@ class _Search(Search):
         if kept and self._found[-1]["does"][-1] == _OTHERS and self._fits("settings", lines, {"does": settings}):
             self._found[-1]["does"][-1:] = lines[0]["does"]
         else:
-            self._leave_out(as_what, *settings)
+            self._leave_out("settings", *settings)
 
 
 def _toml(text: str) -> dict:
@@ -424,8 +422,7 @@ def _setting(path: str, key: str, value: object, hidden: bool, chosen: bool = Fa
     elif name.endswith(_PROGRAMS) and _is_command(value):
         yield "program", (_at(path), value if isinstance(value, str) else shlex.join(value))
     else:
-        text = any(isinstance(each, str) for each in (value if isinstance(value, list) else [value]))
-        yield "text" if text else "setting", f"{_at(path)} {_value(key, name, value, hidden)}"
+        yield "setting", f"{_at(path)} {_value(key, name, value, hidden)}"
         if name == "configfile" and isinstance(value, str) and "\0" not in value:
             yield "agent", value
 
@@ -548,7 +545,7 @@ def _raw_lines(table: dict) -> Iterator[str]:
             yield f"{place}: {json.dumps(line[-1], ensure_ascii=False)}"
         elif kind == "hook":
             yield "".join(line)
-        elif kind in _SETTINGS:
+        elif kind == "setting":
             yield line
 
 

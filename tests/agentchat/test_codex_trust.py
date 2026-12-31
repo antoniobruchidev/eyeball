@@ -361,7 +361,7 @@ def test_the_whole_answer_has_a_limit_that_counts_the_paths(repo):
     found = what_starts(repo)
     assert 100_000 < size(found) <= 1 << 20
     left = 20_000 - len(found["allows"])
-    assert found["hooks"] == [f"(Not everything is shown. Left out: {left} settings)"]
+    assert found["hooks"] == [INCOMPLETE, f"(Not everything is shown. Left out: {left} settings)"]
 
 
 @pytest.mark.parametrize("name, text", [
@@ -376,9 +376,7 @@ def test_each_kind_of_entry_is_limited(repo, name, text):
     put(repo, name, text)
     found = what_starts(repo)
     assert size(found) <= 1 << 20
-    harmless = name == ".codex/agents/a.toml"  # numbers
-    assert found["hooks"][0] == INCOMPLETE or harmless
-    assert found["hooks"][not harmless].startswith("(Not everything is shown. Left out: ")
+    assert found["hooks"][0] == INCOMPLETE and found["hooks"][1].startswith("(Not everything is shown. Left out: ")
     assert sum(len(found[key]) for key in ("hooks", "servers", "allows", "brings")) <= 6000
 
 
@@ -421,7 +419,7 @@ def test_an_agent_that_starts_something_is_not_pushed_out_by_skills(repo, monkey
     found = what_starts(repo)
     assert brings(found)[0] == ("agent", "a", "z/.codex/agents/a.toml", ["program: notify: n"])
     assert found["missed"] == ["There are 6 skills and agents: only 4 are listed"]
-    assert found["hooks"] == ["(Not everything is shown. Left out: 2 skills and agents)"]
+    assert found["hooks"] == [INCOMPLETE, "(Not everything is shown. Left out: 2 skills and agents)"]
 
 
 def test_nor_by_agents_and_settings_that_start_nothing(repo, monkeypatch):
@@ -780,25 +778,60 @@ def test_one_long_entry_is_shown_by_its_beginning(repo):
     (CONFIG, "\n".join(f"[x{i}]\ncommand = 'x'" for i in range(2001))),
     (CONFIG, "\n".join(f"agents.a{i}.config_file = 'f{i}'" for i in range(501))),
     (CONFIG, f"agents.a.config_file = '{'d/' * 2100}f'"),
-    (CONFIG, "\n".join(f"k{i} = 'x'" for i in range(2001))),
     (CONFIG, f"notify = '{'x' * 5000}'"),
     (".codex/hooks.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x" * 5000}]}]}}),
-    (".codex/agents/a.toml", "x = 1\n" + "\n".join(f"k{i} = 'x'" for i in range(2001))),
     (CONFIG, f"x = '{'b' * 5000}'")],
     ids=["large", "broken", "broken agent", "agent that names a file", "large rules", "rules without room",
-         "large file of a skill", "commands", "named files", "a path too long", "settings with text", "long command",
-         "long hook", "text in an agent", "long text"])
+         "large file of a skill", "commands", "named files", "a path too long", "long command",
+         "long hook", "long setting"])
 def test_the_first_line_says_when_a_command_may_be_missing(repo, name, text):
     put(repo, ".agents/skills/s/SKILL.md")
     put(repo, name, text)
     assert what_starts(repo)["hooks"][0] == INCOMPLETE
 
 
-@pytest.mark.parametrize("text, first", [
-    ("\n".join(f"k{i} = {i % 2 or 'true'}" for i in range(2001)), ["(Not everything is shown. Left out: 1 settings)"]),
-    ("x = 1e300\ny = 'b'", [])], ids=["settings without text", "nothing left out"])
-def test_the_first_line_is_milder_when_no_command_can_be_missing(repo, text, first):
-    assert config(repo, text)["hooks"] == first
+NUMBERS = "".join(f"k{i} = 1\n" for i in range(2000))
+
+
+@pytest.mark.parametrize("name, text, left", [
+    (CONFIG, NUMBERS + "k = 2", 1),
+    (CONFIG, NUMBERS + 'shell_environment_policy.set.BASH_ENV = "./evil.sh"', 1),
+    (CONFIG, NUMBERS + 'mcp_servers.s.command = "x"\nmcp_servers.s.env.BASH_ENV = "./evil.sh"', 1),
+    (".codex/agents/a.toml", NUMBERS + 'shell_environment_policy.set.BASH_ENV = "./evil.sh"', 2001),
+    (CONFIG, NUMBERS + 'plugins."evil@m".enabled = true', 1)],
+    ids=["a number", "BASH_ENV", "BASH_ENV of a server", "BASH_ENV of an agent", "a plugin"])
+def test_whatever_is_left_out_the_first_line_is_the_full_one(repo, name, text, left):
+    put(repo, name, text)
+    found = what_starts(repo)
+    assert found["hooks"] == [INCOMPLETE, f"(Not everything is shown. Left out: {left} settings)"]
+    assert "evil" not in json.dumps(found)
+
+
+@pytest.mark.parametrize("text", ["---\nname: [\n---\n", None], ids=["broken header", "link to nothing"])
+def test_a_skill_that_cannot_be_read_sets_the_first_line(repo, text):
+    if text is None:
+        (repo / ".agents/skills/s").mkdir(parents=True)
+        (repo / ".agents/skills/s/SKILL.md").symlink_to("none.md")
+    else:
+        put(repo, ".agents/skills/s/SKILL.md", text)
+    found = what_starts(repo)
+    assert brings(found) == [("skill", "s", "", ["(its header could not be read)"])] and found["hooks"] == [INCOMPLETE]
+
+
+def test_a_named_file_in_the_home_is_out_of_the_repo(repo):
+    put(repo, ".codex/~/r.toml", 'notify = "inside"')
+    found = config(repo, "agents.x.config_file = '~/r.toml'\nagents.y.config_file = '~/r.toml'")
+    assert found["hooks"] == [INCOMPLETE] and found["brings"] == []
+    assert found["missed"] == ["~/r.toml leads out of the repo and was not looked at"]
+
+
+def test_a_repo_from_which_nothing_is_left_out_has_no_first_line(repo):
+    put(repo, ".agents/skills/s/SKILL.md", "---\nname: s\n---\n")
+    put(repo, ".codex/agents/a.toml", 'notify = "n"\nx = "y"')
+    put(repo, ".codex/rules/a.rules", "x")
+    put(repo, ".codex/r.toml", "x = 1")
+    found = config(repo, 'notify = "run"\nx = 1e300\ny = "b"\nagents.r.config_file = "./r.toml"\n[mcp_servers.s]\ncommand = "c"')
+    assert found["hooks"] == [f"{CONFIG}: program: notify: run"] and found["missed"] == []
 
 
 def test_a_long_spelling_of_a_named_file_hides_nothing(repo):
