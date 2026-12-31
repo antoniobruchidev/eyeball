@@ -36,11 +36,18 @@ _ODD = (AttributeError, KeyError, TypeError, ValueError)
 _WEB_SCHEME = re.compile(r"^(https?|wss?):/*", re.IGNORECASE)
 _BEFORE_AN_ADDRESS = "".join(map(chr, range(33)))  # the parser passes over these at the ends
 
+# A hook's event that a note may name: anything else could pass for words of Eyeball's.
+_EVENT = re.compile(r"[A-Za-z]{1,40}")
+
 log = logging.getLogger(__name__)
 
 
 class TooLarge(ValueError):
     pass
+
+
+class _Unread(str):
+    """Eyeball's own line, not the repo's: that something could not be read. A repo's line may read just the same."""
 
 
 class Trust:
@@ -99,19 +106,24 @@ def what_starts(repo_root: Path) -> dict:
     "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
     "allows": what its settings let Claude do without asking. "changes": what they change otherwise. "brings": its
     skills, commands, agents and workflows, first those whose header allows or starts something, which "does" says. "missed": what
-    was not looked at for them. "notes": what Eyeball itself says of the list; none here.
+    was not looked at for them. "notes": what Eyeball itself says of the list: here, what could not be read.
     "digest": names this list, for a yes to it.
     """
     hooks, allows, changed = [], [], []
     for name in _SETTINGS:
         started, allowed, others = _from(
-            repo_root, name, partial(_settings, name), ([f"({name} could not be read)"], [], []))
+            repo_root, name, partial(_settings, name), ([_Unread(f"({name} could not be read)")], [], []))
         hooks += started
         allows += allowed
         changed += others
-    servers = _from(repo_root, _SERVERS, _servers, [{"name": f"({_SERVERS} could not be read)", "command": ""}])
+    servers = _from(repo_root, _SERVERS, _servers, None)
+    notes = [line for line in (*hooks, *allows, *changed) if isinstance(line, _Unread)]
+    if servers is None:
+        notes.append(_Unread(f"({_SERVERS} could not be read)"))
+    hooks, allows, changed = ([line for line in lines if not isinstance(line, _Unread)]
+                              for lines in (hooks, allows, changed))
     brings, missed = _brings(repo_root)
-    return as_shown(hooks, servers, allows, changed, brings, missed)
+    return as_shown(hooks, servers or [], allows, changed, brings, missed, notes=notes)
 
 
 def as_shown(hooks: list[str], servers: list[dict], allows: list[str], changed: list[str], brings: list[dict],
@@ -174,7 +186,7 @@ def _or(read: Callable[[], str], instead: str) -> str:
 def _settings(name: str, settings: dict) -> tuple[list[str], list[str], list[str]]:
     """What the settings of the file `name` start, what they allow and what else they change."""
     def unread(what: str) -> str:
-        return f"({name}: {what} could not be read)"
+        return _Unread(f"({name}: {what} could not be read)")
 
     return _started(settings, unread), grants(settings, unread), changes(settings, unread)
 
@@ -229,7 +241,7 @@ def _started(settings: dict, unread: Callable[[str], str]) -> list[str]:
         found.append(unread("hooks"))
         events = {}
     for event, matchers in events.items():
-        what = f"a {event} hook"
+        what = f"a {event} hook" if _EVENT.fullmatch(event) else "a hook"
         if not isinstance(matchers, list):
             found.append(unread(what))
             continue

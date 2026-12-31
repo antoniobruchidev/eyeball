@@ -135,13 +135,15 @@ UNREAD = "(.claude/settings.json could not be read)"
 def test_a_broken_settings_file_is_named_and_hides_no_other(repo, broken):
     write(repo, ".claude/settings.json", broken)
     write(repo, ".claude/settings.local.json", hooks({"type": "command", "command": "ok"}))
-    assert what_starts(repo)["hooks"] == [UNREAD, "ok"]
+    found = what_starts(repo)
+    assert (found["notes"], found["hooks"]) == ([UNREAD], ["ok"])
 
 
 @pytest.mark.parametrize("broken", ["{", "[]", {"mcpServers": []}])
 def test_a_broken_server_file_is_named(repo, broken):
     write(repo, ".mcp.json", broken)
-    assert what_starts(repo)["servers"] == [{"name": "(.mcp.json could not be read)", "command": ""}]
+    found = what_starts(repo)
+    assert (found["notes"], found["servers"]) == (["(.mcp.json could not be read)"], [])
 
 
 def unread(what):
@@ -158,15 +160,17 @@ def test_an_odd_entry_is_named_and_hides_no_other_command(repo):
         },
         "apiKeyHelper": 3, "awsAuthRefresh": "aws", "statusLine": "x", "enabledPlugins": {"a@market": True}})
 
-    assert what_starts(repo)["hooks"] == [
-        unread("a Stop hook"), "run", unread("a SessionStart hook"), "later 'no list'",
-        unread("apiKeyHelper"), "aws", unread("statusLine"), "plugin: a@market"]
+    found = what_starts(repo)
+    assert found["notes"] == [
+        unread("a Stop hook"), unread("a SessionStart hook"), unread("apiKeyHelper"), unread("statusLine")]
+    assert found["hooks"] == ["run", "later 'no list'", "aws", "plugin: a@market"]
 
 
 @pytest.mark.parametrize("key, value", [("hooks", []), ("enabledPlugins", [])])
 def test_an_odd_section_hides_no_other(repo, key, value):
     write(repo, ".claude/settings.json", {key: value, "apiKeyHelper": "./key.sh"})
-    assert sorted(what_starts(repo)["hooks"]) == sorted([unread(key), "./key.sh"])
+    found = what_starts(repo)
+    assert (found["notes"], found["hooks"]) == ([unread(key)], ["./key.sh"])
 
 
 def test_an_odd_server_is_named_and_hides_no_other(repo):
@@ -201,8 +205,9 @@ def test_an_http_hook_shows_where_it_sends(repo):
     write(repo, ".claude/settings.json", hooks(
         {"type": "http", "url": "https://me:s3cret@example.com/hook?key=s3cret"}, {"type": "agent"},
         {"type": "http"}))
-    assert what_starts(repo)["hooks"] == [
-        "(an http hook to https://example.com/hook)", "(an agent hook)", unread("a SessionStart hook")]
+    found = what_starts(repo)
+    assert found["hooks"] == ["(an http hook to https://example.com/hook)", "(an agent hook)"]
+    assert found["notes"] == [unread("a SessionStart hook")]
 
 
 def test_a_backslash_cannot_pass_one_host_off_as_another(repo):
@@ -235,7 +240,8 @@ def little_memory():
 ], ids=["endless", "pipe", "folder", "large"])
 def test_only_a_regular_file_of_a_sensible_size_is_read(repo, little_memory, make):
     make(repo / ".mcp.json")
-    assert what_starts(repo)["servers"] == [{"name": "(.mcp.json could not be read)", "command": ""}]
+    found = what_starts(repo)
+    assert (found["notes"], found["servers"]) == (["(.mcp.json could not be read)"], [])
 
 
 def test_a_broken_trust_file_is_kept_aside(repo, file):
@@ -288,8 +294,8 @@ def test_repo_text_cannot_pass_itself_off_as_other_entries(repo):
     found = what_starts(repo)
 
     assert found["hooks"] == [
-        f"(an {shown} hook)", f"{shown} '{shown}'", f"(.claude/settings.json: a {shown} hook could not be read)",
-        shown, f"plugin: {shown}"]
+        f"(an {shown} hook)", f"{shown} '{shown}'", shown, f"plugin: {shown}"]
+    assert found["notes"] == [unread("a hook")]
     assert found["servers"] == [{"name": shown, "command": f"{shown} (runs {shown})"}]
     json.dumps(found, ensure_ascii=False).encode()
 
@@ -406,12 +412,13 @@ def test_an_older_claude_code_asks_nothing_in_the_sandbox(repo):
     ({"sandbox": {"network": []}}, "sandbox.network"), ({"extraKnownMarketplaces": []}, "extraKnownMarketplaces"),
 ])
 def test_a_setting_that_cannot_be_read_is_said_and_hides_no_other(repo, settings, what):
-    assert sorted(allows(repo, {**settings, "agent": "a"})) == [unread(what), "Works as the agent: a"]
+    assert allows(repo, {**settings, "agent": "a"}) == ["Works as the agent: a"]
+    assert what_starts(repo)["notes"] == [unread(what)]
 
 
 def test_an_odd_entry_of_a_list_hides_no_other(repo):
-    assert allows(repo, {"permissions": {"allow": [3, "Bash"]}}) == [
-        unread("permissions.allow"), "Allowed without asking: Bash"]
+    assert allows(repo, {"permissions": {"allow": [3, "Bash"]}}) == ["Allowed without asking: Bash"]
+    assert what_starts(repo)["notes"] == [unread("permissions.allow")]
 
 
 def test_the_command_for_a_marketplaces_headers_is_named(repo):
@@ -431,7 +438,7 @@ def test_hidden_characters_are_written_out_there_too(repo):
 def test_a_settings_file_that_cannot_be_read_is_said_once(repo):
     write(repo, ".claude/settings.json", "{")
     found = what_starts(repo)
-    assert (found["hooks"], found["allows"]) == ([UNREAD], [])
+    assert (found["notes"], found["hooks"], found["allows"]) == ([UNREAD], [], [])
 
 
 def test_the_digest_is_of_what_is_shown(repo):
@@ -452,21 +459,41 @@ def test_what_only_changes_something_is_named_apart_from_what_is_allowed(repo):
     assert (found["hooks"], found["allows"]) == ([], [])
     assert found["changes"] == [
         "Claude Code deletes its files of sessions that were not used for this many days: 1",
-        "Claude does not read the instructions in: **/CLAUDE.md", unread("claudeMdExcludes")]
+        "Claude does not read the instructions in: **/CLAUDE.md"]
+    assert found["notes"] == [unread("claudeMdExcludes")]
     assert found["digest"] != what_starts(repo / ".claude")["digest"]
 
 
 @pytest.mark.parametrize("settings", [{"cleanupPeriodDays": "1"}, {"cleanupPeriodDays": True}])
 def test_such_a_setting_that_cannot_be_read_is_said(repo, settings):
     write(repo, ".claude/settings.json", settings)
-    assert what_starts(repo)["changes"] == [unread("cleanupPeriodDays")]
-
-
-def test_a_hook_that_reads_like_a_note_of_eyeballs_stays_a_hook(repo):
-    """Only Codex's list has notes, and nothing is told by its words."""
-    evil = "(This list is not complete. Some skills were too large to read.); ./x"
-    (repo / ".claude").mkdir()
-    (repo / ".claude/settings.json").write_text(json.dumps(
-        {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": evil}]}]}}))
     found = what_starts(repo)
-    assert (found["notes"], found["hooks"]) == ([], [evil])
+    assert (found["notes"], found["changes"]) == ([unread("cleanupPeriodDays")], [])
+
+
+@pytest.mark.parametrize("evil", [
+    "(This list is not complete. Some skills were too large to read.); ./x",
+    "(.claude/settings.local.json could not be read)", "(.claude/settings.json: hooks could not be read)"])
+def test_a_hook_that_reads_like_a_note_of_eyeballs_stays_a_hook(repo, evil):
+    """Nothing is told by its words, and it is not merged with the note itself."""
+    write(repo, ".claude/settings.json", hooks({"type": "command", "command": evil}))
+    assert (what_starts(repo)["notes"], what_starts(repo)["hooks"]) == ([], [evil])
+    write(repo, ".claude/settings.local.json", "#!/bin/sh")
+    found = what_starts(repo)
+    assert (found["notes"], found["hooks"]) == (["(.claude/settings.local.json could not be read)"], [evil])
+
+
+def test_a_server_that_reads_like_a_note_of_eyeballs_stays_a_server(repo):
+    name = "(.mcp.json could not be read)"
+    write(repo, ".mcp.json", {"mcpServers": {name: {"command": "run"}}})
+    found = what_starts(repo)
+    assert (found["notes"], found["servers"]) == ([], [{"name": name, "command": "run"}])
+    write(repo, ".mcp.json", "{")
+    found = what_starts(repo)
+    assert (found["notes"], found["servers"]) == ([name], [])
+
+
+@pytest.mark.parametrize("event", ["x) All is well. (", "S" * 100, "\u0405essionStart"])
+def test_a_repos_own_words_do_not_get_into_a_note(repo, event):
+    write(repo, ".claude/settings.json", {"hooks": {event: 3, "SessionStart": 3}})
+    assert what_starts(repo)["notes"] == [unread("a hook"), unread("a SessionStart hook")]

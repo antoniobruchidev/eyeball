@@ -296,8 +296,9 @@ def test_one_that_cannot_be_opened_is_named(repo):
     os.mkfifo(repo / ".codex/hooks.json")
     put(repo, ".codex/rules/a.rules").chmod(0)
     found = what_starts(repo)
-    assert found["notes"] == [INCOMPLETE, f"({CONFIG} could not be read)", "(.codex/hooks.json could not be read)"]
-    assert found["allows"] == ["(.codex/rules/a.rules could not be read)"]
+    assert found["notes"] == [INCOMPLETE, f"({CONFIG} could not be read)", "(.codex/hooks.json could not be read)",
+                              "(.codex/rules/a.rules could not be read)"]
+    assert found["allows"] == []
 
 
 def test_a_folder_that_cannot_be_read_is_said(repo):
@@ -313,8 +314,9 @@ def test_one_that_is_too_large_is_named(repo):
     put(repo, CONFIG, "#" * (1 << 20) + "\n")
     put(repo, ".codex/rules/a.rules", "#" * (1 << 20) + "\n")
     found = what_starts(repo)
-    assert found["notes"] == [INCOMPLETE, f"({CONFIG} is too large to be shown)"]
-    assert found["allows"] == ["(.codex/rules/a.rules is too large to be shown)"]
+    assert found["notes"] == [INCOMPLETE, f"({CONFIG} is too large to be shown)",
+                              "(.codex/rules/a.rules is too large to be shown)"]
+    assert found["allows"] == []
 
 
 def test_a_small_file_that_would_make_a_huge_list_is_named(repo):

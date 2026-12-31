@@ -101,7 +101,7 @@ def what_starts(repo_root: Path) -> dict:
         missed.append(f"{search._again} links lead to folders that were listed often enough, "
                       "and were not looked at again")
     return as_shown(search.hooks, search.servers,
-                    [*search.unread_rules, *search.allows], [],
+                    search.allows, [],
                     sorted(brings, key=lambda each: not each["does"]), [*missed, *search.outside],
                     search.rest.hexdigest(), notes=[*search.first(), *search.unread])
 
@@ -117,7 +117,6 @@ class _Search(Search):
         self.unread: list[str] = []
         self.hooks: list[str] = []
         self.servers: list[dict] = []
-        self.unread_rules: list[str] = []
         self.allows: list[str] = []
         self.outside: list[str] = []
         self._seen: set[int] = set()  # links out and files of agents, as hashes: the paths would take much memory
@@ -303,7 +302,7 @@ class _Search(Search):
         name = self._shown(Path(path))
         found, problem = self._read(path, lambda text: iter([("rules", text.rstrip("\r\n"))]))
         if problem:
-            self._keep("unread", self.unread_rules, f"({name} {problem})")
+            self._keep("unread", self.unread, f"({name} {problem})")
         for _, text in found:
             self._keep("rules", self.allows, f"{name}: rules: {text}")
 
