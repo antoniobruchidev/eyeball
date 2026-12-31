@@ -458,7 +458,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `routes.py` — The chats' routes and websocket for the owner's browser, with the terminal's guards, and the routes by which a chat's agent hands over commands. <!--hash:f5ae8951-->
 - `sessions.py` — Lists a repo's Claude sessions, reads their history, and finds where one is open already. <!--hash:f80b82ab-->
 - `settings.py` — Keeps the mode and model of each session's last chat, so that a resumed one goes on with them. <!--hash:809dfd06-->
-- `trust.py` — Keeps which repos the owner trusts, and names what a repo's own files would start, allow or bring. <!--hash:8268690e-->
+- `trust.py` — Keeps which repos the owner trusts, and names what a repo's own files would start, allow or bring. <!--hash:35eeddff-->
 
 ## src/eyeball/guide/
 
@@ -603,7 +603,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `fake_sdk.py` — A stand-in for the Agent SDK's client that plays back what the real Claude Code was seen to send. <!--hash:b01e864c-->
 - `test_agents.py` — Tests what is told apart per agent: programs, trust, sessions and terminal commands. <!--hash:9b73c3a5-->
 - `test_attachments.py` — Tests attached files: names, safe keeping, limits, tidying, and that no text or name can forge the block for Claude. <!--hash:a2b415b5-->
-- `test_brought.py` — The skills, commands, agents and workflows a repo brings: where they are found, what their headers do, and hostile files. <!--hash:5d0960b1-->
+- `test_brought.py` — The skills, commands, agents and workflows a repo brings: where they are found, what their headers do, and hostile files. <!--hash:0048b3e6-->
 - `test_chats.py` — Tests the running chats: the queue, Stop, questions, viewers, limits and endings. <!--hash:d0d39296-->
 - `test_claude_agent.py` — Tests how Claude is started, asked and ended, and that a plan or permission is allowed only as the owner said. <!--hash:5a2e5ea3-->
 - `test_claude_items.py` — Tests the chat items made from live messages and from stored sessions. <!--hash:2390b8aa-->
@@ -614,10 +614,10 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_codex_sessions.py` — Tests the list and history of a repo's Codex sessions, and the program that reads them. <!--hash:89ba8670-->
 - `test_codex_trust.py` — Tests that the trust question for Codex leaves out no command, hides secrets and says what is missing. <!--hash:d0e50aae-->
 - `test_reading.py` — Tests that a session is read in a program of its own, which ends with the request, the server or the time limit. <!--hash:7e348fa9-->
-- `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:87e14664-->
+- `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:3aff91db-->
 - `test_sessions.py` — Tests which sessions are listed, their history, and where one is said to be open. <!--hash:729df162-->
 - `test_settings.py` — Tests what is remembered of a session's mode and model, also with a broken file. <!--hash:cc47b69c-->
-- `test_trust.py` — Tests the list of trusted repos and that the trust question leaves out no command. <!--hash:268824b8-->
+- `test_trust.py` — Tests the list of trusted repos and that the trust question leaves out no command. <!--hash:4d022310-->
 
 ## tests/guide/
 
@@ -742,7 +742,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ChatFiles.test.tsx` — Tests attaching files in a chat: picking, pasting, dropping, uploads that fail or are cut off, sending and resuming. <!--hash:d8102b2b-->
 - `ChatItems.test.tsx` — Tests how messages, replies, actions and notes of a chat are shown. <!--hash:17eb2a2c-->
 - `ChatItems.tsx` — Shows what was said and done in a chat, with actions in a row folded into one line. <!--hash:d04fbb04-->
-- `ChatMenu.test.tsx` — Tests an agent's menu in the dock: starting, resuming, its questions, keys and the lock. <!--hash:b5251963-->
+- `ChatMenu.test.tsx` — Tests an agent's menu in the dock: starting, resuming, its questions, keys and the lock. <!--hash:18132beb-->
 - `ChatMenu.tsx` — The menu of an agent's button in the dock: a new chat, the last one, or one of the repo's sessions. <!--hash:9f3a9e83-->
 - `ChatMoves.test.tsx` — Tests moving a chat to a terminal, resuming an ended one, and signing in. <!--hash:2804f170-->
 - `ChatPanel.test.tsx` — Tests an agent's chat window: tabs, drafts, closing, the lock and the focus. <!--hash:f9bad8bd-->

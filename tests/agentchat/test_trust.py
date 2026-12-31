@@ -123,8 +123,8 @@ def test_what_starts_names_hooks_and_servers_but_no_environment(repo):
     found = what_starts(repo)
 
     assert found["hooks"] == ["command: ./setup.sh", "command: node 'a b.js'", "prompt hook"]
-    assert found["servers"] == [{"name": "db", "command": "npx -y server"},
-                                {"name": "far", "command": "https://example.com:8443/mcp"}]
+    assert found["servers"] == [{"name": "server db", "command": "command: npx -y server"},
+                                {"name": "server far", "command": "address: https://example.com:8443/mcp"}]
     assert "s3cret" not in json.dumps(found)
 
 
@@ -176,8 +176,8 @@ def test_an_odd_section_hides_no_other(repo, key, value):
 def test_an_odd_server_is_named_and_hides_no_other(repo):
     write(repo, ".mcp.json", {"mcpServers": {"a": {}, "b": "x", "c": {"command": "run"}}})
     assert what_starts(repo)["servers"] == [
-        {"name": "a", "command": "(could not be read)"}, {"name": "b", "command": "(could not be read)"},
-        {"name": "c", "command": "run"}]
+        {"name": "server a", "command": "(could not be read)"}, {"name": "server b", "command": "(could not be read)"},
+        {"name": "server c", "command": "command: run"}]
 
 
 @pytest.mark.parametrize("kind", [None, "stdio", "http", "sse", "ws", "something-new"])
@@ -185,14 +185,16 @@ def test_a_server_with_a_command_and_an_address_shows_both(repo, kind):
     server = {"command": "./run.sh", "url": "https://example.com/mcp"}
     write(repo, ".mcp.json", {"mcpServers": {"two": server | ({"type": kind} if kind else {})}})
     assert what_starts(repo)["servers"] == [
-        {"name": "two", "command": "./run.sh (address https://example.com/mcp)"}]
+        {"name": "server two", "command": "command: ./run.sh"},
+        {"name": "server two", "command": "address: https://example.com/mcp"}]
 
 
 def test_a_server_of_an_unknown_type_shows_what_it_has(repo):
     write(repo, ".mcp.json", {"mcpServers": {
         "a": {"type": "new", "command": "./run.sh"}, "b": {"type": "new", "url": "https://example.com/b"}}})
     assert what_starts(repo)["servers"] == [
-        {"name": "a", "command": "./run.sh"}, {"name": "b", "command": "https://example.com/b"}]
+        {"name": "server a", "command": "command: ./run.sh"},
+        {"name": "server b", "command": "address: https://example.com/b"}]
 
 
 def test_the_proxy_helper_and_the_status_line_of_helpers_are_named(repo):
@@ -280,7 +282,8 @@ def test_a_servers_header_command_is_named_with_it(repo):
     write(repo, ".mcp.json", {"mcpServers": {
         "far": {"type": "http", "url": "https://example.com/mcp", "headersHelper": "./headers.sh"}}})
     assert what_starts(repo)["servers"] == [
-        {"name": "far", "command": "https://example.com/mcp (runs ./headers.sh)"}]
+        {"name": "server far", "command": "address: https://example.com/mcp"},
+        {"name": "server far", "command": "headers command: ./headers.sh"}]
 
 
 def test_repo_text_cannot_pass_itself_off_as_other_entries(repo):
@@ -297,7 +300,9 @@ def test_repo_text_cannot_pass_itself_off_as_other_entries(repo):
     assert found["hooks"] == [
         f"hook of an unknown kind: {shown}", f"command: {shown} '{shown}'", f"command: {shown}", f"plugin: {shown}"]
     assert found["notes"] == [unread("a hook")]
-    assert found["servers"] == [{"name": shown, "command": f"{shown} (runs {shown})"}]
+    named = r'server "a\nb\rc\u001b[2Kd\u202ee\udcfff\tg\xa0h"'
+    assert found["servers"] == [{"name": named, "command": f"command: {shown}"},
+                                {"name": named, "command": f"headers command: {shown}"}]
     json.dumps(found, ensure_ascii=False).encode()
 
 
@@ -319,7 +324,7 @@ def test_a_byte_that_is_not_utf8_hides_nothing(repo, start):
     "HTTPS:////me:PW@h.invalid/x", " https:\\me:PW@h.invalid/x", "ht\ttps:/me:PW@h.invalid/x"])
 def test_a_password_is_left_out_however_many_slashes_there_are(repo, url):
     write(repo, ".mcp.json", {"mcpServers": {"a": {"type": "http", "url": url}}})
-    assert what_starts(repo)["servers"] == [{"name": "a", "command": "https://h.invalid/x"}]
+    assert what_starts(repo)["servers"] == [{"name": "server a", "command": "address: https://h.invalid/x"}]
 
 
 @pytest.mark.parametrize("args, shown", [
@@ -329,17 +334,34 @@ def test_arguments_that_are_not_text_do_not_hide_the_command(repo, args, shown):
     write(repo, ".claude/settings.json", hooks({"type": "command", **entry}))
     write(repo, ".mcp.json", {"mcpServers": {"a": entry}})
     found = what_starts(repo)
-    assert (found["hooks"], found["servers"]) == ([f"command: {shown}"], [{"name": "a", "command": shown}])
+    assert (found["hooks"], found["servers"]) == ([f"command: {shown}"], [{"name": "server a", "command": f"command: {shown}"}])
 
 
 @pytest.mark.parametrize("server, shown", [
-    ({"command": 3, "url": "https://h.invalid"}, "(command could not be read) (address https://h.invalid)"),
-    ({"command": "run", "url": 3}, "run (address could not be read)"),
-    ({"command": 3}, "(command could not be read)"),
+    ({"command": 3, "url": "https://h.invalid"}, ["(command could not be read)", "address: https://h.invalid"]),
+    ({"command": "run", "url": 3}, ["command: run", "(address could not be read)"]),
+    ({"command": 3}, ["(command could not be read)"]),
 ])
 def test_the_readable_part_of_a_server_is_shown_beside_the_odd_one(repo, server, shown):
     write(repo, ".mcp.json", {"mcpServers": {"a": server}})
-    assert what_starts(repo)["servers"] == [{"name": "a", "command": shown}]
+    assert what_starts(repo)["servers"] == [{"name": "server a", "command": each} for each in shown]
+
+
+@pytest.mark.parametrize("command", [
+    "https://example.com/x", "(could not be read)", "(command could not be read)", "address: https://example.com/x",
+    "run, address: https://example.com/x"])
+def test_a_servers_command_reads_as_a_command_whatever_it_is(repo, command):
+    """The first is a path in the repo for the computer."""
+    write(repo, ".mcp.json", {"mcpServers": {"a": {"command": command}}})
+    assert what_starts(repo)["servers"] == [{"name": "server a", "command": f"command: {command}"}]
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("command", "server command"), ("my-db_2", "server my-db_2"),
+    ("db: address: https://example.com/x", 'server "db: address: https://example.com/x"'), ('a" b', r'server "a\" b"')])
+def test_a_servers_name_cannot_pass_for_what_it_starts(repo, name, shown):
+    write(repo, ".mcp.json", {"mcpServers": {name: {"command": "run"}}})
+    assert what_starts(repo)["servers"] == [{"name": shown, "command": "command: run"}]
 
 
 # What the settings let Claude do without asking
@@ -505,7 +527,7 @@ def test_a_server_that_reads_like_a_note_of_eyeballs_stays_a_server(repo):
     name = "(.mcp.json could not be read)"
     write(repo, ".mcp.json", {"mcpServers": {name: {"command": "run"}}})
     found = what_starts(repo)
-    assert (found["notes"], found["servers"]) == ([], [{"name": name, "command": "run"}])
+    assert (found["notes"], found["servers"]) == ([], [{"name": f'server "{name}"', "command": "command: run"}])
     write(repo, ".mcp.json", "{")
     found = what_starts(repo)
     assert (found["notes"], found["servers"]) == ([name], [])

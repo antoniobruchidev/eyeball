@@ -139,6 +139,7 @@ def test_what_the_header_of_a_skill_or_command_allows_or_starts(repo, header, li
     ("mcpServers:\n- db:\n    command: [x]\n    url: 'https://h.invalid'\n    headersHelper: ./h.sh",
      ["Server command that could not be read: db", "Server address: db: https://h.invalid",
       "Server headers command: db: ./h.sh"]),
+    ("mcpServers:\n- db.x:\n    command: run", ['Server command: "db.x": run']),
     # What reads like Eyeball's own words is said to be a command.
     ("mcpServers:\n- db:\n    command: (could not be read)", ["Server command: db: (could not be read)"]),
     ("hooks:\n  Stop:\n  - hooks:\n    - command: (hooks in its header could not be read)",

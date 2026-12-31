@@ -234,7 +234,7 @@ def test_the_first_chat_asks_for_trust_and_starts_nothing(here, repo, agents):
     assert asked.json()["needs"] == "trust"
     assert asked.json()["detail"] == "Claude will start in this repo and can run what the repo sets up."
     starts = asked.json()["starts"]
-    assert (starts["hooks"], starts["servers"]) == ([], [{"name": "db", "command": "run-db"}])
+    assert (starts["hooks"], starts["servers"]) == ([], [{"name": "server db", "command": "command: run-db"}])
 
     given = here.post("/api/chats", json={"agent": "claude", "trust": starts["digest"]})
     assert given.status_code == 201 and given.json()["status"] == "idle"

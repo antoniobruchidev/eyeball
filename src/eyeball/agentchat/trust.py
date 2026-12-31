@@ -38,6 +38,7 @@ _BEFORE_AN_ADDRESS = "".join(map(chr, range(33)))  # the parser passes over thes
 
 # A hook's event that a note may name: anything else could pass for words of Eyeball's.
 _EVENT = re.compile(r"[A-Za-z]{1,40}")
+_BARE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 log = logging.getLogger(__name__)
 
@@ -103,7 +104,8 @@ def _repo(repo_root: Path) -> str:
 def what_starts(repo_root: Path) -> dict:
     """What the repo's own files would have run or allowed. A file that cannot be read is named instead.
 
-    "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
+    "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers,
+    an entry for each command and address of one.
     "allows": what its settings let Claude do without asking. "changes": what they change otherwise. "brings": its
     skills, commands, agents and workflows, first those whose header allows or starts something, which "does" says. "missed": what
     was not looked at for them. "notes": what Eyeball itself says of the list: here, what could not be read.
@@ -230,8 +232,8 @@ def _agent_servers(servers: object, unread: Callable[[str], str]) -> Iterator[st
         if isinstance(entry, dict):
             for name, server in entry.items():
                 for kind, text in _or(partial(_server_parts, server), [("", None)]):
-                    what = f"Server {kind}".strip()
-                    yield f"{what} that could not be read: {name}" if text is None else f"{what}: {name}: {text}"
+                    what, named = f"Server {kind}".strip(), _quoted(name)
+                    yield f"{what} that could not be read: {named}" if text is None else f"{what}: {named}: {text}"
         elif not isinstance(servers, list) or not isinstance(entry, str):
             yield unread("mcpServers")
 
@@ -293,29 +295,24 @@ def _command(entry: dict) -> str:
 
 
 def _servers(config: dict) -> list[dict]:
+    """An entry for each part of a server. What stands before the first colon, and in brackets alone, is Eyeball's."""
     servers = config.get("mcpServers", {})
     if not isinstance(servers, dict):
         raise ValueError("not a list of servers")
-    return [{"name": name, "command": _or(partial(_server, server), "(could not be read)")}
-            for name, server in servers.items()]
+    return [{"name": f"server {_quoted(name)}",
+             "command": f"({f'{kind} could'.strip()} not be read)" if text is None else f"{kind}: {text}"}
+            for name, server in servers.items()
+            for kind, text in _or(partial(_server_parts, server), [("", None)])]
 
 
-def _server(server: dict) -> str:
-    """All that the entry holds: which of command and address counts is for Claude Code to say, not for a guess."""
-    said = ""
-    for kind, text in _server_parts(server):
-        if text is None:
-            part = f"({kind} could not be read)"
-        elif kind == "headers command":
-            part = f"(runs {text})"
-        else:
-            part = f"({kind} {text})" if said else text
-        said += f" {part}" if said else part
-    return said
+def _quoted(name: str) -> str:
+    """A name of the repo's, in quotes if it could pass for more than that."""
+    return name if _BARE_NAME.fullmatch(name) else json.dumps(name, ensure_ascii=False)
 
 
 def _server_parts(server: dict) -> list[tuple[str, str | None]]:
-    """Each with its kind. None: it could not be read. Raises if there is neither a command nor an address."""
+    """Each with its kind, both the command and the address: which counts is for Claude Code to say, not for a guess.
+    None: it could not be read. Raises if there is neither."""
     parts: list[tuple[str, str | None]] = []
     if server.get("command") is not None:
         parts.append(("command", _or(partial(command_line, server), None)))
