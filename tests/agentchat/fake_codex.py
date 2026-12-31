@@ -76,7 +76,7 @@ def config(origins=(), **settings):
     return {"result": {"config": settings, "origins": origins, "layers": None}}
 
 
-def writing(network=None, roots=None, exclude_tmp=None, **over):
+def writing(network=None, roots=None, exclude_tmp=None, exclude_tmpdir=None):
     """A configuration as Codex tells it. Each value comes with its layer: that of each folder, for the folders."""
     settings, origins = {"writable_roots": [], "network_access": False, "exclude_tmpdir_env_var": False,
                          "exclude_slash_tmp": False}, {}
@@ -87,6 +87,9 @@ def writing(network=None, roots=None, exclude_tmp=None, **over):
         origins[f"sandbox_workspace_write.writable_roots.{place}"] = layer
     if exclude_tmp:
         settings["exclude_slash_tmp"], origins["sandbox_workspace_write.exclude_slash_tmp"] = exclude_tmp
+    if exclude_tmpdir:
+        name = "exclude_tmpdir_env_var"
+        settings[name], origins[f"sandbox_workspace_write.{name}"] = exclude_tmpdir
     return config({path: layer for path, layer in origins.items() if layer}, sandbox_workspace_write=settings)
 
 

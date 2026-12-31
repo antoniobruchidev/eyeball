@@ -20,6 +20,7 @@ from eyeball.agentchat.model import (
     TurnEnd,
     TurnStart,
 )
+from eyeball.errors import Conflict
 
 from .fake_codex import HERE, READ, begins, command, ends, item, message, note, request, turn
 from .fake_codex import thread as thread_answer
@@ -1122,3 +1123,46 @@ def test_a_yes_after_another_session_began_is_a_no(codex):
             await chat.until(TurnEnd)
             return (await codex.gets(id=77))["result"], len(owner.taken_back)
     assert run(test()) == ({"decision": "decline"}, 1)
+
+
+def test_the_owners_yes_reaches_only_the_card_it_was_given_to(codex):
+    """Through the chat, with two cards open at once, one that Codex takes back and one that it ends with."""
+    def wants(id, text):
+        return {"send": request(id, COMMAND, **a_command(itemId=f"exec-{id}", command=f"/bin/bash -lc '{text}'"))}
+
+    def answers():
+        return [line for line in codex.received if "method" not in line]
+
+    async def test():
+        async with chatting(codex) as chat:
+            def cards():
+                return [each["question"] for each in chat.snapshot()["items"] if each["t"] == "question"]
+
+            async def refused(place):
+                with pytest.raises(Conflict):
+                    chat.answer(cards()[place]["id"], {"answer": "allow"})
+                await asyncio.sleep(0.05)
+
+            await chat.send("hi")
+            await codex.gets("turn/start")
+            codex.play(wants(7, "touch a"), wants(8, "touch b"))
+            await until(lambda: len(cards()) == 2)
+            assert [card["input"] for card in cards()] == [{"command": "touch a"}, {"command": "touch b"}]
+            chat.answer(cards()[1]["id"], {"answer": "allow"})
+            await codex.gets(id=8)
+            await refused(1)
+            yes_to_second = [{"id": 8, "result": {"decision": "accept"}}]
+            assert answers() == yes_to_second and [card["state"] for card in cards()] == ["open", "answered"]
+
+            codex.play({"send": note("serverRequest/resolved", threadId="th-1", requestId=7)})
+            await until(lambda: cards()[0]["state"] == "gone")
+            await refused(0)
+            assert answers() == yes_to_second
+
+            codex.play(wants(9, "touch c"))
+            await until(lambda: len(cards()) == 3)
+            codex.play({"exit": 3})
+            await becomes(chat, "ended")
+            await refused(2)
+            assert answers() == yes_to_second and cards()[2]["state"] == "gone"
+    run(test())

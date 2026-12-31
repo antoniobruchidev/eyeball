@@ -186,11 +186,13 @@ def test_another_sandbox_than_asked_for_ends_the_start(codex, other, resume):
 @pytest.mark.parametrize("resume", [None, "th-1"])
 @pytest.mark.parametrize("wider", [{"networkAccess": True}, {"networkAccess": None}, {"writableRoots": ["/data", "/"]},
                                    {"writableRoots": None}, {"writableRoots": [["/"]]}, {"excludeSlashTmp": False},
-                                   {"excludeSlashTmp": None}, {"excludeTmpdirEnvVar": None}])
+                                   {"excludeSlashTmp": None}, {"excludeTmpdirEnvVar": None},
+                                   {"excludeTmpdirEnvVar": False}])
 def test_a_wider_sandbox_than_asked_for_ends_the_start(codex, wider, resume):
-    codex.on("config/read", writing(roots=[("/data", USER), ("/more", USER)], exclude_tmp=(True, USER)))
+    codex.on("config/read", writing(roots=[("/data", USER), ("/more", USER)], exclude_tmp=(True, USER),
+                                    exclude_tmpdir=(True, USER)))
     codex.on("thread/resume" if resume else "thread/start",
-             thread(sandbox={**WRITE, "excludeSlashTmp": True, **wider}))
+             thread(sandbox={**WRITE, "excludeSlashTmp": True, "excludeTmpdirEnvVar": True, **wider}))
     assert refused_start(codex, resume=resume) == (
         "Codex reported another sandbox than this chat asked for, so the chat was ended.")
 
