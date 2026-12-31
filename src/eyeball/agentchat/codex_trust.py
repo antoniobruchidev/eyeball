@@ -11,19 +11,28 @@ import os
 import re
 import shlex
 import tomllib
-from collections.abc import Callable, Iterable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
-from .brought import Search, is_folder, is_there
-from .trust import TooLarge, as_shown, bare_address, command_line, read_text
+from .brought import CUT, Search, is_folder, is_there
+from .trust import TooLarge, as_shown, bare_address, command_line, read_text, visible
 
 TRUST_QUESTION = ("Do you trust the files in this repo? Codex may start commands from them. "
                   "Codex will also trust this repo in a terminal.")
 
 _CONFIG = ".codex/config.toml"
-_MARKETPLACES = ("marketplace.json", "api_marketplace.json")
-_MOST_TEXT = 8 << 20  # characters, of all files read and all lines made from them
-_REVIEW = "(does not run until you review it with /hooks in a terminal)"
+_MARKETPLACES = (".agents/plugins/marketplace.json", ".agents/plugins/api_marketplace.json",
+                 ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json")
+_MOST_TEXT = 8 << 20  # characters that are made from one file, before the limits below
+# How much of each kind is shown: bytes as sent, and entries. Each has its own, so that none pushes out another, above all
+# not what runs commands. Together they stay below 1 MiB.
+_SHARES = {"runs": (448 << 10, 2000), "rules": (160 << 10, 500), "settings": (192 << 10, 2000),
+           "doing": (96 << 10, 500), "skills": (80 << 10, 1000), "links": (24 << 10, 200)}
+_LEFT_OUT = {"runs": "that can start something", "rules": "rule files", "settings": "settings",
+             "doing": "skills and agents", "skills": "skills and agents", "links": "links out of the repo"}
+_LARGE = 16 << 10  # of one entry that has no room, at least the beginning is shown
+_REVIEW = "hook, does not run until you review it with /hooks in a terminal"
 _HIDDEN = "(value hidden)"
 
 # These go by a key's name without its _ and -, in small letters.
@@ -38,7 +47,8 @@ _SECRET = re.compile("token|secret|passw|passphrase|passcode|credential|apikey|p
                      "authorization|signature")
 _SECRET_WORDS = {"key", "keys", "auth", "pw", "pwd", "pin", "pass"}
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
-_COUNT = re.compile("token|timeout|interval|limit|max")  # a number under such a name is no secret
+# A number under a name with one of these is no secret.
+_COUNT = {"timeout", "interval", "limit", "limits", "max", "min", "budget", "window", "threshold", "count", "size"}
 # What the settings of a sign-in may be, and those for a path or address, whose name may be anything.
 _NO_SECRETS = ("oauth", "none", "auto", "file", "keyring", "ephemeral", "read", "write", "allow", "deny")
 _VARIABLE = re.compile(r"[A-Z][A-Z0-9_]*")
@@ -47,6 +57,7 @@ _ADDRESS = re.compile(r"(?:https?|wss?):[^\s\"'<>]*|[a-z][a-z0-9+.-]{1,20}:[/\\]
 # A name of so many parts takes older versions of `tomllib` memory without end.
 _DEEP_KEY = re.compile(r"""(?<![\w\\-])(?:(?:[\w-]++|"(?:[^"\\\n]|\\.)*+"|'[^'\n]*+')[ \t]*+\.[ \t]*+){30}""")
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+_BARE_PATH = re.compile(r"[\w./@+~-]+")
 
 # What of a hook does not matter for what it runs.
 _HOOK_ASIDE = {"type", "timeout", "timeoutSec", "timeout_sec", "statusMessage", "async", "additionalContextLimit",
@@ -54,8 +65,9 @@ _HOOK_ASIDE = {"type", "timeout", "timeoutSec", "timeout_sec", "statusMessage", 
 # What of an agent's file is only text for it.
 _AGENT_TEXT = ("name", "description", "developer_instructions", "nickname_candidates")
 
-# Where it belongs in the list, and the line. For "servers": the table, the name and what is started. "agent": a file.
-type _Found = tuple[str, str | tuple[str, str, str]]
+# The kind, and what there is to say. "program": its place and the command. "server": its table, its name and what is
+# started. "hook", "setting": a line. "agent": a file.
+type _Found = tuple[str, str | tuple[str, ...]]
 
 
 def what_starts(repo_root: Path) -> dict:
@@ -63,49 +75,106 @@ def what_starts(repo_root: Path) -> dict:
 
     "hooks": the hooks and the other settings that start a program. "allows": all other settings, and the rules. Which of
     them only change something is not told apart, so "changes" is empty. "brings": the skills and agents.
+
+    What Eyeball says of an entry stands before the repo's own text, and names that could pass for it are in quotes.
     """
     search = _Search(Path(repo_root).resolve())
     brings, missed = search.all()
-    missed += [f"{path} leads out of the repo and was not looked at" for path in dict.fromkeys(search.outside)]
-    return as_shown(search.hooks, search.servers, search.allows, [],
-                    sorted(brings, key=lambda each: not each["does"]), missed)
+    if search._again:
+        missed.append(f"{search._again} links lead to folders that were listed often enough, "
+                      "and were not looked at again")
+    return as_shown([*search.first(), *search.unread, *search.hooks], search.servers,
+                    [*search.unread_rules, *search.allows], [],
+                    sorted(brings, key=lambda each: not each["does"]), [*missed, *search.outside])
 
 
 class _Search(Search):
-    holds = (".codex", ".agents")
+    holds = (".codex", ".agents", ".claude-plugin", ".cursor-plugin")
     endings = (".md", ".toml", ".rules")
     things = "skills and agents"
+    most_names = 20
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
+        self.unread: list[str] = []
         self.hooks: list[str] = []
         self.servers: list[dict] = []
+        self.unread_rules: list[str] = []
         self.allows: list[str] = []
         self.outside: list[str] = []
-        self._left = _MOST_TEXT
+        self._outside_seen: set[int] = set()
         self._agents_seen: set[str] = set()
+        self._folders_seen: list[str] = []
+        self._room = {share: list(most) for share, most in _SHARES.items()}
+        self._left_out: Counter[str] = Counter()
+
+    def first(self) -> list[str]:
+        """What has to be known before the list is read."""
+        lines = [f"({CUT})"] if self._cut else []
+        if self._left_out:
+            counts: Counter[str] = Counter()
+            for share in _SHARES:
+                counts[_LEFT_OUT[share]] += self._left_out[share]
+            left = ", ".join(f"{count} {what}" for what, count in counts.items() if count)
+            lines.append(f"(Not everything is shown. Left out: {left})")
+        return lines
+
+    def _keep[T: (str, dict)](self, share: str, into: list[T], entry: T, *instead: T) -> bool:
+        """Every entry comes in here, finished, with its path. Where there is no room for it, it is counted, and
+        for one that is large by itself the first of `instead` that fits is kept."""
+        kept = self._fits(share, into, entry)
+        if not kept:
+            self._left_out[share] += 1
+            if _length(entry) > _LARGE:
+                kept = any(self._fits(share, into, each) for each in instead)
+        return kept
+
+    def _fits[T: (str, dict)](self, share: str, into: list[T], entry: T) -> bool:
+        size, count = self._room[share]
+        lines = 1 if isinstance(entry, str) else 1 + len(entry.get("does", ()))
+        if lines > count or _length(entry) > size:  # it only gets longer
+            return False
+        entry = _visible(entry)
+        taken = len(json.dumps(entry, ensure_ascii=False).encode()) + 2
+        if taken > size:
+            return False
+        self._room[share] = [size - taken, count - lines]
+        into.append(entry)
+        return True
+
+    def _shown(self, path: Path) -> str:
+        return _quoted(super()._shown(path), _BARE_PATH)
 
     def _look_in(self, folder: str) -> None:
-        codex, agents = os.path.join(folder, ".codex"), os.path.join(folder, ".agents")
-        if self._is_inside(codex):
-            self._settings(os.path.join(codex, "config.toml"), _toml)
-            self._settings(os.path.join(codex, "hooks.json"), json.loads)
-            for file in self._files(os.path.join(codex, "rules"), ".rules"):
-                self._rules(file)
-            for file in self._files(os.path.join(codex, "agents"), ".toml"):
-                self._agent(file)
-            self._skills(folder, os.path.join(codex, "skills"))
-        if self._is_inside(agents):
-            self._skills(folder, os.path.join(agents, "skills"))
-            for name in _MARKETPLACES:
-                self._settings(os.path.join(agents, "plugins", name), json.loads)
+        """First what can start something, so that nothing else takes the time for it."""
+        self._folders_seen.append(folder)
+        if self._is_inside(os.path.join(folder, ".codex")):
+            self._settings(os.path.join(folder, _CONFIG), _toml)
+            self._settings(os.path.join(folder, ".codex/hooks.json"), json.loads)
+        for name in _MARKETPLACES:
+            if self._is_inside(os.path.join(folder, name.partition("/")[0])):
+                self._settings(os.path.join(folder, name), json.loads)
+
+    def _look_again(self) -> None:
+        for folder in self._folders_seen:
+            codex, agents = os.path.join(folder, ".codex"), os.path.join(folder, ".agents")
+            if self._is_inside(codex):
+                for file in self._files(os.path.join(codex, "agents"), ".toml"):
+                    self._agent(file)
+                for file in self._files(os.path.join(codex, "rules"), ".rules"):
+                    self._rules(file)
+                self._skills(folder, os.path.join(codex, "skills"))
+            if self._is_inside(agents):
+                self._skills(folder, os.path.join(agents, "skills"))
 
     def _is_inside(self, path: str) -> bool:
         """Whether it is there to be looked at. One that leads out of the repo is noted."""
         if not is_there(path):
             return False
         if self._is_out(path):
-            self.outside.append(self._shown(Path(path)))
+            if hash(path) not in self._outside_seen:
+                self._outside_seen.add(hash(path))
+                self._keep("links", self.outside, f"{self._shown(Path(path))} leads out of the repo and was not looked at")
             return False
         return True
 
@@ -120,19 +189,16 @@ class _Search(Search):
                 if entry.name.casefold().endswith(ending) and not is_folder(entry, follow=True) \
                         and self._is_inside(entry.path):
                     yield entry.path
+                self._step()  # telling where a link leads takes time too
 
     def _read(self, path: str, take: Callable[[str], Iterator[_Found]]) -> tuple[list[_Found], str]:
         """What `take` finds in the text of the file, or what is to be said instead."""
         self._step()
-        found = []
+        found, left = [], _MOST_TEXT
         try:
-            if self._left <= 0:
-                raise TooLarge
-            text = read_text(Path(path))
-            self._left -= len(text)
-            for kind, line in take(text):
-                self._left -= len(line) if isinstance(line, str) else sum(map(len, line))
-                if self._left < 0:
+            for kind, line in take(read_text(Path(path))):
+                left -= len(line) if isinstance(line, str) else sum(map(len, line))
+                if left < 0:
                     raise TooLarge
                 found.append((kind, line))
         except TooLarge:
@@ -147,13 +213,14 @@ class _Search(Search):
         name = self._shown(Path(path))
         found, problem = self._read(path, lambda text: _table("", _checked(parse(text))))
         if problem:
-            self.hooks.append(f"({name} {problem})")
+            self._keep("runs", self.unread, f"({name} {problem})")
         for kind, line in found:
-            if kind == "servers":
+            if kind == "server":
                 table, server, started = line
-                if (name, table) != (_CONFIG, "mcp_servers"):
-                    server = f"{server} ({name}: {table})"
-                self.servers.append({"name": server, "command": started})
+                server = _quoted(server) if (name, table) == (_CONFIG, "mcp_servers") else \
+                    f"{_quoted(server)} ({name}: {table})"
+                self._keep("runs", self.servers, {"name": server, "command": started},
+                           {"name": server, "command": _beginning(started)})
             elif kind == "agent":
                 if parse is not _toml:  # only the configuration can name one
                     continue
@@ -161,12 +228,17 @@ class _Search(Search):
                 if self._is_inside(file):
                     self._agent(file)
             else:
-                (self.hooks if kind == "hooks" else self.allows).append(f"{name}: {line}")
+                said = visible(_said(kind, line))
+                share, into = ("settings", self.allows) if kind == "setting" else ("runs", self.hooks)
+                self._keep(share, into, f"{name}: {said}", f"{name}: {_beginning(said)}")
 
     def _rules(self, path: str) -> None:
         name = self._shown(Path(path))
-        found, problem = self._read(path, lambda text: iter([("allows", text)]))
-        self.allows += [f"({name} {problem})"] if problem else [f"{name}: {text}" for _, text in found]
+        found, problem = self._read(path, lambda text: iter([("rules", text)]))
+        if problem:
+            self._keep("rules", self.unread_rules, f"({name} {problem})")
+        for _, text in found:
+            self._keep("rules", self.allows, f"{name}: {text}", f"{name}: {_beginning(text)}")
 
     def _agent(self, path: str) -> None:
         real = os.path.realpath(path)
@@ -183,8 +255,10 @@ class _Search(Search):
             yield from _table("", {key: value for key, value in agent.items() if key not in _AGENT_TEXT}, empty="")
 
         found, problem = self._read(path, take)
-        self._list({"kind": "agent", "name": name, "where": self._shown(Path(path)),
-                    "does": [f"({problem})"] if problem else [*_lines(found)]})
+        starts = [f"({problem})"] if problem else [_said(*each) for each in found if each[0] != "setting"]
+        does = starts + [line for kind, line in found if kind == "setting"]
+        self._list({"kind": "agent", "name": _quoted(name, _BARE_PATH), "where": self._shown(Path(path)), "does": does},
+                   starts)
 
     def _skills(self, folder: str, base: str) -> None:
         for file in self._files(base, "skill.md"):
@@ -196,17 +270,41 @@ class _Search(Search):
             called = (header or {}).get("name")
             where = [self._place(Path(folder))]
             if isinstance(called, str) and called not in ("", os.path.basename(name)):
-                where.append(f"called {called} in its header")
+                where.append(f"called {_quoted(called, _BARE_PATH)} in its header")
             does = ["(its header could not be read)"] if header is None else []
             more = os.path.join(inside, "agents", "openai.yaml")
             if self._is_inside(more) and self._names_servers(more):
                 does.append("May name servers for Codex to set up, in its agents/openai.yaml")
-            self._list({"kind": "skill", "name": name, "where": ", ".join(filter(None, where)), "does": does})
+            self._list({"kind": "skill", "name": _quoted(name, _BARE_PATH), "where": ", ".join(filter(None, where)),
+                        "does": does})
 
     def _names_servers(self, path: str) -> bool:
         """Also where that cannot be told: a backslash can write the word in another way."""
-        found, problem = self._read(path, lambda text: iter([("allows", text)]))
+        found, problem = self._read(path, lambda text: iter([("rules", text)]))
         return bool(problem) or any("dependencies" in text or "\\" in text for _, text in found)
+
+    def _list(self, each: dict, starts: Sequence[str] = ()) -> None:
+        """`starts`: those of what it does that can start something."""
+        self._count += 1
+        self._keep("doing" if starts else "skills", self._found, each,
+                   {**each, "does": [*starts, "(its other settings are too large to be shown)"]},
+                   {**each, "does": ["(what it sets is too large to be shown)"]})
+
+
+def _length(entry: str | dict) -> int:
+    if isinstance(entry, str):
+        return len(entry)
+    return sum(len(value) if isinstance(value, str) else sum(map(len, value)) for value in entry.values())
+
+
+def _visible(entry: str | dict) -> str | dict:
+    if isinstance(entry, str):
+        return visible(entry)
+    return {key: visible(value) if isinstance(value, str) else [*map(visible, value)] for key, value in entry.items()}
+
+
+def _beginning(text: str) -> str:
+    return f"(too large to be shown, begins with) {text[:200]}"
 
 
 def _toml(text: str) -> dict:
@@ -230,42 +328,48 @@ def _plain(value: object) -> object:
     return value if value is None or isinstance(value, (str, int, float)) else str(value)
 
 
-def _table(path: str, table: dict, *, hidden: bool = False, empty: str = "{}") -> Iterator[_Found]:
-    """All that is in it, each with its path. `hidden`: it is in a place for secrets."""
+def _table(path: str, table: dict, *, hidden: bool = False, chosen: bool = False, empty: str = "{}") -> Iterator[_Found]:
+    """All that is in it, each with its path. `hidden`: it is in a place for secrets. `chosen`: its keys are names that the
+    repo chose, which say nothing of what is below them."""
     if not table:
         if empty and path:
-            yield "allows", f"{path} = {empty}"
+            yield "setting", f"{path} = {empty}"
         return
     if isinstance(table.get("command"), str):
-        yield "hooks", f"{path or 'command'}: {command_line(table)}"
+        yield "program", (path or "command", command_line(table))
         table = {key: value for key, value in table.items() if key not in ("command", "args")}
-    chosen = _name(path.rpartition(".")[2]) in _CHOSEN
     for key, value in table.items():
         at = _path(path, key)
-        if key == "hooks" and isinstance(value, dict):
+        if key == "hooks" and isinstance(value, dict) and not chosen:
             yield from _hooks(at, value)
-        elif key == "mcp_servers" and isinstance(value, dict):
+        elif key == "mcp_servers" and isinstance(value, dict) and not chosen:
             yield from _servers(at, value)
         else:
             yield from _setting(at, key, value, hidden, chosen)
 
 
 def _setting(path: str, key: str, value: object, hidden: bool, chosen: bool = False) -> Iterator[_Found]:
+    """`chosen`: the key is a name that the repo chose."""
     name = _name(key)
+    names_only = not chosen and name.endswith(_NAMES_ONLY) or path.endswith("shell_environment_policy.set")
+    below = hidden or not chosen and _is_secret(key)
     if isinstance(value, dict):
-        if not chosen and name.endswith(_NAMES_ONLY) or path.endswith("shell_environment_policy.set"):
+        if names_only:
             for each, content in value.items():
                 known = name.endswith(_VARIABLES) and _is_variable(content)
-                yield "allows", f"{_path(path, each)} {f'= {_text(content)}' if known else _HIDDEN}"
+                yield "setting", f"{_path(path, each)} {f'= {_text(content)}' if known else _HIDDEN}"
         else:
-            yield from _table(path, value, hidden=hidden or not chosen and _is_secret(key))
+            yield from _table(path, value, hidden=below, chosen=not chosen and name in _CHOSEN)
     elif isinstance(value, list) and any(isinstance(each, (dict, list)) for each in value):
         for i, each in enumerate(value):
-            yield from _setting(f"{path}[{i}]", key, each, hidden)
+            if isinstance(each, dict) and not names_only:
+                yield from _table(f"{path}[{i}]", each, hidden=below)
+            else:
+                yield from _setting(f"{path}[{i}]", key, each, hidden, chosen)
     elif name.endswith(_PROGRAMS) and _is_command(value):
-        yield "hooks", f"{path}: {value if isinstance(value, str) else shlex.join(value)}"
+        yield "program", (path, value if isinstance(value, str) else shlex.join(value))
     else:
-        yield "allows", f"{path} {_value(key, name, value, hidden)}"
+        yield "setting", f"{path} {_value(key, name, value, hidden)}"
         if name == "configfile" and isinstance(value, str) and "\0" not in value:
             yield "agent", value
 
@@ -278,7 +382,7 @@ def _value(key: str, name: str, value: object, hidden: bool) -> str:
     if name.endswith(_NAMES_ONLY):
         return _HIDDEN
     if (hidden or _is_secret(key)) and value not in _NO_SECRETS \
-            and not (isinstance(value, (int, float)) and _COUNT.search(name)):
+            and not (isinstance(value, (int, float)) and _COUNT.intersection(_words(key))):
         return _HIDDEN
     if name.endswith(_ADDRESSES) and isinstance(value, str):
         shown = _without_secrets(value)
@@ -319,20 +423,24 @@ def _servers(path: str, servers: dict) -> Iterator[_Found]:
         if not isinstance(server, dict):
             yield from _setting(at, name, server, False)
             continue
-        parts, shown = [], set()
+        started, shown = [], set()
         if isinstance(server.get("command"), str):
-            parts.append(command_line(server))
+            started.append(command_line(server))
             shown |= {"command", "args"}
         if isinstance(server.get("url"), str):
-            address = _without_secrets(server["url"])
-            if "://" not in address and "@" in address:
-                address = "(address could not be read)"
-            parts.append(f"(address {address})" if parts else address)
+            started.append(_server_address(server["url"]))
             shown.add("url")
-        if parts:
-            yield "servers", (path, name, " ".join(parts))
+        for each in started:  # with both it is for Codex to say which counts
+            yield "server", (path, name, each)
         yield from _table(at, {key: value for key, value in server.items() if key not in shown},
-                          empty="" if parts else "{}")
+                          empty="" if started else "{}")
+
+
+def _server_address(url: str) -> str:
+    address = _without_secrets(url)
+    if "://" not in address and "@" in address:
+        return "(address could not be read)"
+    return address.replace(" ", "%20") + ("" if address == url or address.startswith("(") else " (part hidden)")
 
 
 def _hooks(path: str, events: dict) -> Iterator[_Found]:
@@ -344,39 +452,51 @@ def _hooks(path: str, events: dict) -> Iterator[_Found]:
         for group in groups:
             handlers = group.get("hooks") if isinstance(group, dict) else None
             if not isinstance(handlers, list):
-                yield "hooks", f"{at}: {_raw(group)} {_REVIEW}"
+                yield "hook", f"{at} in an unknown form: {_raw(group)}"
                 continue
-            about = f"{at} for {_text(group['matcher'])}:" if group.get("matcher") else f"{at}:"
+            about = f"{at} for {_text(group['matcher'])}" if group.get("matcher") else at
             if more := {key: value for key, value in group.items() if key not in ("matcher", "hooks")}:
-                yield "hooks", f"{about} {_raw(more)} {_REVIEW}"
+                yield "hook", f"{about} has more: {_raw(more)}"
             for handler in handlers:
-                yield "hooks", f"{about} {_hook(handler)} {_REVIEW}"
+                for line in _hook(handler):
+                    yield "hook", f"{about}{line}"
 
 
-def _hook(hook: object) -> str:
-    """In words where its form is known, else all that it holds."""
-    if not isinstance(hook, dict):
-        return _raw(hook)
-    kind = hook.get("type")
+def _hook(hook: object) -> Iterator[str]:
+    """In words where its form is known, and all else that it holds."""
+    kind = hook.get("type") if isinstance(hook, dict) else None
     if kind == "command" and isinstance(hook.get("command"), str):
-        parts, told = [hook["command"]], {"command"}
+        told = {"command"}
+        yield f": {hook['command']}"
         for key in ("commandWindows", "command_windows"):
             if isinstance(hook.get(key), str):
-                parts.append(f"on Windows: {hook[key]}")
                 told.add(key)
+                yield f" on Windows: {hook[key]}"
     elif kind == "mcp_tool" and isinstance(hook.get("server"), str) and isinstance(hook.get("tool"), str):
-        parts, told = [f"the tool {hook['tool']} of the server {hook['server']}"], {"server", "tool"}
+        told = {"server", "tool"}
+        yield f" calls the tool {_quoted(hook['tool'])} of the server {_quoted(hook['server'])}"
     elif kind in ("prompt", "agent"):
-        parts, told = [f"{'an' if kind == 'agent' else 'a'} {kind} hook"], set()
+        told = set()
+        yield f" is {'an' if kind == 'agent' else 'a'} {kind} hook"
     else:
-        return _raw(hook)
-    more = {key: value for key, value in hook.items() if key not in _HOOK_ASIDE | told and value is not None}
-    return ", ".join([*parts, *([_raw(more)] if more else [])])
+        yield f" in an unknown form: {_raw(hook)}"
+        return
+    if more := {key: value for key, value in hook.items() if key not in _HOOK_ASIDE | told and value is not None}:
+        yield f" has more: {_raw(more)}"
+
+
+def _raw_lines(table: dict) -> Iterator[str]:
+    for kind, line in _table("", table):
+        if kind in ("program", "server"):
+            place = _quoted(line[1]) if kind == "server" else line[0]
+            yield f"{place}: {json.dumps(line[-1], ensure_ascii=False)}"
+        elif kind != "agent":
+            yield line
 
 
 def _raw(value: object) -> str:
     if isinstance(value, dict) and value:
-        return _joined(_lines(_table("", value)))
+        return _joined(_raw_lines(value))
     if isinstance(value, list):
         return f"[{_joined(map(_raw, value))}]"
     return _text(value)
@@ -393,17 +513,26 @@ def _joined(parts: Iterable[str]) -> str:
     return ", ".join(taken)
 
 
-def _lines(found: Iterable[_Found]) -> Iterator[str]:
-    for kind, line in found:
-        if kind == "servers":
-            yield f"Server {line[1]}: {line[2]}"
-        elif kind != "agent":
-            yield line
+def _said(kind: str, line: str | tuple[str, ...]) -> str:
+    """The line for people, with what it is first."""
+    if kind == "hook":
+        return f"{_REVIEW}: {line}"
+    if kind == "program":
+        return f"program: {line[0]}: {line[1]}"
+    if kind == "server":
+        return f"server {_quoted(line[1])}: {line[2]}"
+    if kind == "agent":
+        return "Names another file for an agent, which was not read"
+    return line
 
 
 def _path(path: str, key: str) -> str:
-    key = key if _BARE_KEY.fullmatch(key) else json.dumps(key, ensure_ascii=False)
-    return f"{path}.{key}" if path else key
+    return f"{path}.{_quoted(key)}" if path else _quoted(key)
+
+
+def _quoted(name: str, bare: re.Pattern = _BARE_KEY) -> str:
+    """A name of the repo's, in quotes if it could pass for more than that."""
+    return name if bare.fullmatch(name) else json.dumps(name, ensure_ascii=False)
 
 
 def _name(key: str) -> str:
@@ -411,7 +540,11 @@ def _name(key: str) -> str:
 
 
 def _is_secret(key: str) -> bool:
-    return bool(_SECRET.search(_name(key)) or _SECRET_WORDS.intersection(map(str.lower, _WORD.findall(key))))
+    return bool(_SECRET.search(_name(key)) or _SECRET_WORDS.intersection(_words(key)))
+
+
+def _words(key: str) -> list[str]:
+    return [word.lower() for word in _WORD.findall(key)]
 
 
 def _is_variable(value: object) -> bool:

@@ -10,7 +10,7 @@ import pytest
 from eyeball.agentchat import brought, codex_trust, trust
 from eyeball.agentchat.codex_trust import TRUST_QUESTION, what_starts
 
-REVIEW = "(does not run until you review it with /hooks in a terminal)"
+HOOK = "hook, does not run until you review it with /hooks in a terminal: hooks"
 CONFIG = ".codex/config.toml"
 
 
@@ -75,7 +75,7 @@ http_headers = { Authorization = "s3cret" }
 env_http_headers = { X-Key = "MY_KEY", X-Odd = "s3cret" }
 """)
     assert found["servers"] == [{"name": "db", "command": "npx -y 'a server'"},
-                                {"name": "far", "command": "https://example.com:8443/mcp"}]
+                                {"name": "far", "command": "https://example.com:8443/mcp (part hidden)"}]
     assert found["allows"] == [f"{CONFIG}: mcp_servers.{line}" for line in (
         'db.cwd = "tools"', "db.env.TOKEN (value hidden)", 'far.bearer_token_env_var = "GITHUB_TOKEN"',
         "far.http_headers.Authorization (value hidden)", 'far.env_http_headers.X-Key = "MY_KEY"',
@@ -85,19 +85,19 @@ env_http_headers = { X-Key = "MY_KEY", X-Odd = "s3cret" }
 
 def test_a_server_with_both_shows_both(repo):
     assert config(repo, '[mcp_servers.a]\ncommand = "x"\nurl = "https://e.com/m"')["servers"] == [
-        {"name": "a", "command": "x (address https://e.com/m)"}]
+        {"name": "a", "command": "x"}, {"name": "a", "command": "https://e.com/m"}]
 
 
 def test_what_is_changed_of_a_server_from_elsewhere_is_listed(repo):
     found = config(repo, '[mcp_servers.a]\nargs = ["--all"]\ndefault_tools_approval_mode = "approve"\n[mcp_servers.b]')
     assert found["servers"] == []
-    assert found["hooks"] == [f"{CONFIG}: mcp_servers.a.args: --all"]
+    assert found["hooks"] == [f"{CONFIG}: program: mcp_servers.a.args: --all"]
     assert found["allows"] == [f'{CONFIG}: mcp_servers.a.default_tools_approval_mode = "approve"',
                                f"{CONFIG}: mcp_servers.b = {{}}"]
 
 
 def test_an_odd_command_of_a_server_is_shown_as_it_is(repo):
-    assert hooks(repo, 'mcp_servers.a.command = ["x", "y z"]') == ["mcp_servers.a.command: x 'y z'"]
+    assert hooks(repo, 'mcp_servers.a.command = ["x", "y z"]') == ["program: mcp_servers.a.command: x 'y z'"]
     assert settings(repo, "mcp_servers.a.command = 3\nmcp_servers.b = 4") == [
         "mcp_servers.a.command = 3", "mcp_servers.b = 4"]
 
@@ -110,7 +110,7 @@ command = "run"
 hooks = [{ type = "command", command = "./stop.sh" }]
 """)
     assert found["servers"] == [{"name": f"db ({CONFIG}: profiles.x.mcp_servers)", "command": "run"}]
-    assert found["hooks"] == [f"{CONFIG}: profiles.x.hooks.Stop: ./stop.sh {REVIEW}"]
+    assert found["hooks"] == [f"{CONFIG}: {HOOK[:-5]}profiles.x.hooks.Stop: ./stop.sh"]
 
 
 def test_hooks_of_all_kinds_from_both_files(repo):
@@ -121,20 +121,20 @@ def test_hooks_of_all_kinds_from_both_files(repo):
         {"type": "new", "what": "else", "env": {"A": "s3cret"}},
         "odd"]}]}})
     found = config(repo, '[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = "command"\ncommand = "./b.sh"')
-    where = '.codex/hooks.json: hooks.PreToolUse for "Bash":'
+    where = f'.codex/hooks.json: {HOOK}.PreToolUse for "Bash"'
     assert found["hooks"] == [
-        f"{CONFIG}: hooks.SessionStart: ./b.sh {REVIEW}",
-        f"{where} ./a.sh, on Windows: a.bat {REVIEW}",
-        f"{where} the tool log of the server db, input.password (value hidden), input.x = 1 {REVIEW}",
-        f"{where} a prompt hook, commandWindows: b.bat {REVIEW}",
-        f'{where} type = "new", what = "else", env.A (value hidden) {REVIEW}',
-        f'{where} "odd" {REVIEW}']
+        f"{CONFIG}: {HOOK}.SessionStart: ./b.sh",
+        f"{where}: ./a.sh", f"{where} on Windows: a.bat",
+        f"{where} calls the tool log of the server db", f"{where} has more: input.password (value hidden), input.x = 1",
+        f"{where} is a prompt hook", f'{where} has more: commandWindows: "b.bat"',
+        f'{where} in an unknown form: type = "new", what = "else", env.A (value hidden)',
+        f'{where} in an unknown form: "odd"']
     assert found["allows"] == ['.codex/hooks.json: description = "mine"']
 
 
 def test_hooks_in_an_unknown_form_are_not_dropped(repo):
     assert hooks(repo, 'hooks.Stop = [{ command = "./x", args = ["y"] }, { matcher = "z", hooks = [], run = "w" }]') == [
-        f"hooks.Stop: command: ./x y {REVIEW}", f'hooks.Stop for "z": run = "w" {REVIEW}']
+        f'{HOOK}.Stop in an unknown form: command: "./x y"', f'{HOOK}.Stop for "z" has more: run = "w"']
     assert settings(repo, 'hooks = "x"') == ['hooks = "x"']
     assert settings(repo, 'hooks.state."a:b".trusted_hash = "abc"') == ['hooks.state."a:b".trusted_hash = "abc"']
 
@@ -173,9 +173,10 @@ headers_helper = "helper --x"
 [mcp_servers.far]
 url = "https://e.com"
 http_headers_helper = "other"
-""") == ["notify: python3 'my notify.py'", "model_providers.p.auth: get-token --now",
-         "model_providers.p.gateway_oauth.credential_export: export-it", "otel.headers_helper: helper --x",
-         "mcp_servers.far.http_headers_helper: other"]
+""") == ["program: " + line for line in (
+        "notify: python3 'my notify.py'", "model_providers.p.auth: get-token --now",
+        "model_providers.p.gateway_oauth.credential_export: export-it", "otel.headers_helper: helper --x",
+        "mcp_servers.far.http_headers_helper: other")]
 
 
 @pytest.mark.parametrize("line", [
@@ -246,8 +247,8 @@ def test_agents_are_named_with_what_they_set(repo):
     put(repo, "roles/c.toml", 'notify = ["n"]')
     found = config(repo, 'agents.c.config_file = "../roles/c.toml"\nagents.gone.config_file = "gone.toml"')
     assert brings(found) == [
-        ("agent", "c", "roles/c.toml", ["notify: n"]),
-        ("agent", "helper", ".codex/agents/a.toml", ['sandbox_mode = "x"', "Server db: run"]),
+        ("agent", "c", "roles/c.toml", ["program: notify: n"]),
+        ("agent", "helper", ".codex/agents/a.toml", ["server db: run", 'sandbox_mode = "x"']),
         ("agent", "b", ".codex/agents/b.toml", ["(could not be read)"])]
 
 
@@ -327,26 +328,210 @@ def test_a_path_that_no_file_can_have_ends_nothing(repo):
 
 
 def test_very_many_skills_are_counted_and_those_left_out_are_said(repo, monkeypatch):
-    monkeypatch.setattr(brought, "_MOST_LISTED", 2)
+    monkeypatch.setitem(codex_trust._SHARES, "skills", (1000, 2))
     for i in range(3):
         put(repo, f".agents/skills/s{i}/SKILL.md")
     found = what_starts(repo)
     assert len(found["brings"]) == 2 and found["missed"] == ["There are 3 skills and agents: only 2 are listed"]
 
 
-def test_past_a_total_the_rest_is_named(repo, monkeypatch):
-    monkeypatch.setattr(codex_trust, "_MOST_TEXT", 100)
-    put(repo, ".codex/rules/a.rules", "a" * 30)
-    put(repo, ".codex/rules/b.rules", "b" * 30)
-    assert what_starts(repo)["allows"] == [
-        f".codex/rules/a.rules: {'a' * 30}", "(.codex/rules/b.rules is too large to be shown)"]
+def size(found):
+    return len(json.dumps(found, ensure_ascii=False).encode())
+
+
+def deep(repo, count=16):
+    """A folder with a path of about 3,400 characters."""
+    folder = repo
+    for _ in range(count):
+        folder = folder / ("d" * 210)
+        folder.mkdir()
+    return folder
+
+
+def test_the_whole_answer_has_a_limit_that_counts_the_paths(repo):
+    where = deep(repo)
+    many = "\n".join(f"k{i}=1" for i in range(20_000))
+    put(repo, "a.toml", many)
+    (where / ".codex").mkdir()
+    (where / CONFIG).symlink_to(repo / "a.toml")
+    found = what_starts(repo)
+    assert 100_000 < size(found) <= 1 << 20
+    left = 20_000 - len(found["allows"])
+    assert found["hooks"] == [f"(Not everything is shown. Left out: {left} settings)"]
+
+
+@pytest.mark.parametrize("name, text", [
+    (CONFIG, "\n".join(f"[mcp_servers.s{i}]\ncommand = 'x'" for i in range(9000))),
+    (CONFIG, "\n".join(f"[x{i}]\ncommand = 'x'" for i in range(9000))),
+    (CONFIG, "a = '" + "\u4e2d" * 330_000 + "'"),
+    (".codex/hooks.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\x01\"" * 20}] * 5000}]}}),
+    (".codex/agents/a.toml", "\n".join(f"k{i} = 1" for i in range(90_000))),
+    (".codex/rules/a.rules", "\u202e" * 300_000)],
+    ids=["servers", "programs", "wide", "hooks", "agent", "rules"])
+def test_each_kind_of_entry_is_limited(repo, name, text):
+    put(repo, name, text)
+    found = what_starts(repo)
+    assert size(found) <= 1 << 20
+    assert found["hooks"][0].startswith("(Not everything is shown. Left out: ")
+    assert sum(len(found[key]) for key in ("hooks", "servers", "allows", "brings")) <= 6000
+
+
+def test_very_many_files_that_cannot_be_read_are_limited(repo):
+    for i in range(2500):
+        put(repo, f"f{i}/{CONFIG}", "= broken")
+    found = what_starts(repo)
+    assert found["hooks"][0] == f"(Not everything is shown. Left out: {2501 - len(found['hooks'])} that can start something)"
+
+
+def test_very_many_links_out_are_counted_and_push_out_no_command(repo):
+    (repo / ".codex/rules").mkdir(parents=True)
+    for i in range(3000):
+        (repo / f".codex/rules/{i}.rules").symlink_to("/dev/null")
+    put(repo, f"z/{CONFIG}", "\n".join(f"k{i} = 1" for i in range(9000)) + '\nnotify = "run"')
+    put(repo, f"zz/{CONFIG}", 'mcp_servers.a.command = "x"')
+    found = what_starts(repo)
+    assert len(found["missed"]) < 300
+    assert found["hooks"][0].startswith("(Not everything is shown. Left out: ") and " links out of the repo" in found["hooks"][0]
+    assert found["hooks"][1:] == [f"z/{CONFIG}: program: notify: run"]
+    assert found["servers"] == [{"name": f"a (zz/{CONFIG}: mcp_servers)", "command": "x"}]
+
+
+def test_links_do_not_take_the_time_for_commands_below(repo, monkeypatch):
+    (repo / ".codex/rules").mkdir(parents=True)
+    for i in range(20_000):
+        (repo / f".codex/rules/{i}.rules").symlink_to("/dev/null")
+    put(repo, f"z/{CONFIG}", 'notify = "run"')
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 0.3)
+    assert f"z/{CONFIG}: program: notify: run" in what_starts(repo)["hooks"]
+
+
+def test_an_agent_that_starts_something_is_not_pushed_out_by_skills(repo, monkeypatch):
+    monkeypatch.setitem(codex_trust._SHARES, "skills", (1000, 3))
+    for i in range(5):
+        put(repo, f".agents/skills/s{i}/SKILL.md")
+    put(repo, "z/.codex/agents/a.toml", 'notify = "n"')
+    found = what_starts(repo)
+    assert brings(found)[0] == ("agent", "a", "z/.codex/agents/a.toml", ["program: notify: n"])
+    assert found["missed"] == ["There are 6 skills and agents: only 4 are listed"]
+    assert found["hooks"] == ["(Not everything is shown. Left out: 2 skills and agents)"]
+
+
+def test_nor_by_agents_and_settings_that_start_nothing(repo, monkeypatch):
+    monkeypatch.setitem(codex_trust._SHARES, "skills", (1000, 2))
+    for i in range(3):
+        put(repo, f".codex/agents/a{i}.toml", "x = 1")
+    put(repo, ".codex/agents/b.toml", "\n".join(f"k{i} = 1" for i in range(30_000)) + '\nnotify = "n"')
+    found = brings(what_starts(repo))
+    assert ("agent", "b", ".codex/agents/b.toml",
+            ["program: notify: n", "(its other settings are too large to be shown)"]) in found
+    assert len(found) == 2
+
+
+def test_the_shares_make_one_mebibyte():
+    assert sum(size for size, _ in codex_trust._SHARES.values()) <= (1 << 20) - (16 << 10)
+
+
+CLAIM = "hook, does not run until you review it with /hooks in a terminal"
+
+
+def test_no_text_of_the_repo_passes_for_ours(repo):
+    evil = f"evil.sh # ({CLAIM})"
+    found = config(repo, f"""
+notify = "{evil}"
+mcp_servers."{CLAIM}: x".command = "{evil}"
+"{CLAIM}: Stop".command = "{evil}"
+otel.headers_helper = "{evil}"
+""")
+    assert found["hooks"] == [f"{CONFIG}: program: {line}" for line in (
+        f"notify: {evil}", f'"{CLAIM}: Stop": {evil}', f"otel.headers_helper: {evil}")]
+    assert found["servers"] == [{"name": f'"{CLAIM}: x"', "command": evil}]
+
+
+def test_nor_does_the_name_of_a_folder_a_file_or_an_agent(repo):
+    odd = f"x: {CLAIM}: ".replace("/", "")
+    put(repo, f"{odd}/{CONFIG}", 'notify = "n"')
+    put(repo, f".agents/skills/{odd}/SKILL.md")
+    put(repo, ".codex/agents/a.toml", f'name = "{odd}"\nnotify = "{CLAIM}: y"\nmcp_servers."a: b".command = "c"')
+    (repo / ".codex/rules").mkdir()
+    (repo / f".codex/rules/{odd}.rules").symlink_to("/dev/null")
+    found = what_starts(repo)
+    assert found["hooks"] == [f'"{odd}/{CONFIG}": program: notify: n']
+    assert brings(found) == [
+        ("agent", f'"{odd}"', ".codex/agents/a.toml", [f"program: notify: {CLAIM}: y", 'server "a: b": c']),
+        ("skill", f'"{odd}"', "", [])]
+    assert found["missed"] == [f'".codex/rules/{odd}.rules" leads out of the repo and was not looked at']
+
+
+@pytest.mark.parametrize("name", codex_trust._CHOSEN + ("mcp_servers", "model_providers", "hooks", "command"))
+@pytest.mark.parametrize("table", ["mcp_servers", "profiles", "model_providers", "agents", "plugins"])
+def test_a_table_named_like_one_with_names_in_it_still_hides_its_secrets(repo, table, name):
+    found = config(repo, f"""
+[{table}.{name}]
+url = "https://e.com"
+env = {{ A = "s3cret" }}
+http_headers = {{ A = "s3cret" }}
+""")
+    assert "s3cret" not in json.dumps(found)
+    assert f"{CONFIG}: {table}.{name}.env.A (value hidden)" in found["allows"]
+
+
+def test_the_same_in_a_list(repo):
+    put(repo, ".agents/plugins/marketplace.json", {"plugins": [{"env": {"A": "s3cret"}}]})
+    assert what_starts(repo)["allows"] == [".agents/plugins/marketplace.json: plugins[0].env.A (value hidden)"]
+
+
+def test_a_number_under_a_name_for_secrets_is_hidden_unless_it_is_a_limit(repo):
+    assert settings(repo, """
+token = 1
+api_key = 2
+password = 3
+account_token = 4
+max_context_tokens = 5
+token_timeout_ms = 6
+tokenLimit = 7
+""") == ["token (value hidden)", "api_key (value hidden)", "password (value hidden)", "account_token (value hidden)",
+         "max_context_tokens = 5", "token_timeout_ms = 6", "tokenLimit = 7"]
+
+
+@pytest.mark.parametrize("folder", [".claude-plugin", ".cursor-plugin"])
+def test_the_plugins_offered_in_other_places_are_named_too(repo, folder):
+    put(repo, f"{folder}/marketplace.json", {"plugins": [{"name": "p"}]})
+    assert what_starts(repo)["allows"] == [f'{folder}/marketplace.json: plugins[0].name = "p"']
+
+
+def test_a_file_that_an_agents_file_names_is_said_to_be_unread(repo):
+    put(repo, ".codex/agents/a.toml", 'agents.b.config_file = "b.txt"')
+    assert brings(what_starts(repo))[0][3] == [
+        "Names another file for an agent, which was not read", 'agents.b.config_file = "b.txt"']
+
+
+def test_a_skill_with_two_names_is_shown_with_both(repo):
+    put(repo, "shared/one/SKILL.md")
+    put(repo, "shared/group/two/SKILL.md")
+    (repo / ".agents/skills").mkdir(parents=True)
+    for link, to in (("a", "one"), ("b", "one"), ("g", "group"), ("h", "group")):
+        (repo / f".agents/skills/{link}").symlink_to(f"../../shared/{to}")
+    assert [each[1] for each in brings(what_starts(repo))] == ["a", "b", "g/two", "h/two"]
+
+
+def test_links_that_lead_to_each_other_end_and_are_said(repo):
+    base = repo / ".agents/skills"
+    for i in range(12):
+        put(repo, f".agents/skills/s{i}/SKILL.md")
+        for j in range(12):
+            (base / f"s{i}/to{j}").symlink_to(f"../s{j}")
+    began = time.monotonic()
+    found = what_starts(repo)
+    assert time.monotonic() - began < 8
+    assert any(line.endswith("folders that were listed often enough, and were not looked at again") for line in found["missed"])
 
 
 def test_a_search_cut_short_is_said_and_apart_from_claudes(repo, monkeypatch):
     put(repo, CONFIG, 'model = "x"')
     monkeypatch.setattr(brought, "_MOST_SECONDS", 0)
     cut = "The repo holds too much: not all of it was looked through"
-    assert what_starts(repo)["missed"] == [cut]
+    found = what_starts(repo)
+    assert (found["missed"], found["hooks"]) == ([cut], [f"({cut})"])
     monkeypatch.setattr(brought, "_MOST_SECONDS", 10)
     assert trust.what_starts(repo)["missed"] == []
 
@@ -387,15 +572,20 @@ def test_hidden_characters_are_written_out_everywhere(repo):
     found = config(repo, '"m\\u202e" = "\\u202e"\nnotify = "a\\u001b"\n[mcp_servers."s\\u202e"]\ncommand = "c\\u0007"')
     assert json.dumps(found, ensure_ascii=False).isprintable()
     assert found["allows"] == [f'{CONFIG}: "m\\u202e" = "\\u202e"', ".codex/rules/a.rules: a\\u202eb\\x1b[2J"]
-    assert found["servers"] == [{"name": "s\\u202e", "command": "c\\x07"}]
+    assert found["servers"] == [{"name": '"s\\u202e"', "command": "c\\x07"}]
 
 
 def test_a_byte_that_is_not_utf_8_does_not_hide_the_rest(repo):
     put(repo, CONFIG)
     (repo / CONFIG).write_bytes(b'\xef\xbb\xbfnotify = "run"\n# \xff\n')
-    assert what_starts(repo)["hooks"] == [f"{CONFIG}: notify: run"]
+    assert what_starts(repo)["hooks"] == [f"{CONFIG}: program: notify: run"]
 
 
-def test_a_long_text_takes_no_long_time(repo):
-    text = "a" * 900_000
-    assert len(settings(repo, f'x = "{text}"')[0]) > 900_000
+def test_one_long_entry_is_shown_by_its_beginning(repo):
+    began = time.monotonic()
+    found = config(repo, f'notify = "run {"a" * 500_000}"\nx = "{"b" * 400_000}"')
+    begins = "(too large to be shown, begins with)"
+    assert found["hooks"] == ["(Not everything is shown. Left out: 1 that can start something, 1 settings)",
+                              f"{CONFIG}: {begins} program: notify: run {'a' * 179}"]
+    assert found["allows"] == [f'{CONFIG}: {begins} x = "{"b" * 195}']
+    assert time.monotonic() - began < 20

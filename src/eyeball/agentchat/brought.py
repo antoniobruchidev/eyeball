@@ -33,6 +33,9 @@ _KINDS = {"skill": "skills", "command": "commands", "agent": "agents", "workflow
 _stopped: dict[tuple[tuple[str, ...], Path], tuple[int, float]] = {}
 
 
+CUT = "The repo holds too much: not all of it was looked through"
+
+
 @dataclass(frozen=True)
 class Brought:
     kind: str
@@ -57,6 +60,7 @@ class Search:
     holds: tuple[str, ...] = (".claude",)  # the folders in which the things are
     endings: tuple[str, ...] = (".md", ".js")  # of the files that matter
     things = "skills, commands, agents and workflows"
+    most_names = 1  # under how many of its names a folder is looked at that links lead to
 
     def __init__(self, root: Path) -> None:
         self._root = root
@@ -69,7 +73,8 @@ class Search:
             self._most_steps = None
         # One that has its end gets more time to reach it.
         self._until = self._began + _MOST_SECONDS * (1 if self._most_steps is None else 3)
-        self._steps = self._looked_at = self._header_bytes = self._out = self._count = 0
+        self._steps = self._looked_at = self._header_bytes = self._out = self._count = self._again = 0
+        self._cut = False
         self._unread: set[str] = set()
         self._found: list = []
 
@@ -78,8 +83,10 @@ class Search:
         try:
             for folder in self._folders():
                 self._look_in(folder)
+            self._look_again()
         except _TooMuch:
-            missed.append("The repo holds too much: not all of it was looked through")
+            self._cut = True
+            missed.append(CUT)
         least = "at least " if missed else ""
         if self._count > len(self._found):
             missed.append(f"There are {least}{self._count} {self.things}: only {len(self._found)} are listed")
@@ -97,6 +104,9 @@ class Search:
             if kind != "workflow" and folder == str(self._top) and not os.path.lexists(base):
                 base = os.path.join(self._main, ".claude", name)
             self._look(kind, base)
+
+    def _look_again(self) -> None:
+        """For what can wait until all folders were looked at."""
 
     def _step(self) -> None:
         """Before each file or folder that is looked at, and each header that is read."""
@@ -117,18 +127,24 @@ class Search:
 
     def _walk(self, start: str, through_links: bool) -> Iterator[tuple[str, list[os.DirEntry]]]:
         """Each folder with what may matter in it, the near ones first. Not .git, nor the repo's other checkouts."""
-        waiting, seen = deque([start]), set()
+        waiting, seen = deque([(start, None)]), {}  # each with those it is in, the nearest first
         while waiting:
-            folder = waiting.popleft()
+            folder, inside = waiting.popleft()
             entries = self._entries(folder)
             if through_links:
                 try:
                     now = os.stat(folder)
                 except OSError:
                     continue
-                if (now.st_dev, now.st_ino) in seen:
+                this = now.st_dev, now.st_ino
+                times = seen.get(this, 0)
+                if times and _is_in(this, inside):  # a circle
                     continue
-                seen.add((now.st_dev, now.st_ino))
+                if times >= self.most_names:
+                    self._again += 1
+                    continue
+                seen[this] = times + 1
+                inside = this, inside
             yield folder, entries
             for entry in entries:
                 if entry.name == ".git" or entry.path in self._trees:
@@ -136,7 +152,7 @@ class Search:
                 if is_folder(entry, follow=through_links):
                     if through_links and entry.is_symlink() and not self._follows(entry.path):
                         continue
-                    waiting.append(entry.path)
+                    waiting.append((entry.path, inside))
                 elif not through_links and entry.is_symlink() and entry.name not in self.holds \
                         and not any(f"/{name}/" in entry.path[len(start):] for name in self.holds) \
                         and is_folder(entry, follow=True) and self._is_out(entry.path):
@@ -240,6 +256,14 @@ class Search:
         if header is not NO_HEADER:
             self._header_bytes += len(text.partition("\n---")[0])
         return header
+
+
+def _is_in(folder: tuple, inside: tuple | None) -> bool:
+    while inside:
+        if inside[0] == folder:
+            return True
+        inside = inside[1]
+    return False
 
 
 def read_start(path: str) -> str:

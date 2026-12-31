@@ -129,6 +129,8 @@ def as_shown(hooks: list[str], servers: list[dict], allows: list[str], changed: 
 
 def visible(text: str) -> str:
     """`text` with what does not print written out: a new line as \\n, a turn of the writing direction as \\u202e."""
+    if text.isprintable():
+        return text
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
