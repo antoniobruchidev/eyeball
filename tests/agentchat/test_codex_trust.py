@@ -58,7 +58,7 @@ def test_the_question():
 
 
 def test_a_repo_that_brings_nothing_has_the_same_shape_as_for_claude(repo):
-    assert what_starts(repo) == trust.what_starts(repo)
+    assert {**what_starts(repo), "digest": ""} == {**trust.what_starts(repo), "digest": ""}
 
 
 def test_servers_have_their_whole_command_or_address_and_no_secrets(repo):
@@ -211,7 +211,7 @@ def test_a_name_the_repo_chose_does_not_hide_what_is_set_for_it(repo):
 def test_rules_are_shown_with_their_text_and_change_the_digest(repo):
     put(repo, ".codex/rules/a.rules", 'prefix_rule(pattern=["rm"], decision="allow")\n')
     before = what_starts(repo)
-    assert before["allows"] == ['.codex/rules/a.rules: prefix_rule(pattern=["rm"], decision="allow")\\n']
+    assert before["allows"] == ['.codex/rules/a.rules: rules: prefix_rule(pattern=["rm"], decision="allow")\\n']
     put(repo, ".codex/rules/a.rules", 'prefix_rule(pattern=["ls"], decision="allow")\n')
     assert what_starts(repo)["digest"] != before["digest"]
 
@@ -264,7 +264,7 @@ def test_a_broken_file_is_named_and_hides_no_other(repo, name, text):
     put(repo, ".codex/rules/a.rules", "x")
     found = what_starts(repo)
     assert found["hooks"] == [f"({name} could not be read)"]
-    assert found["allows"] == [".codex/rules/a.rules: x"]
+    assert found["allows"] == [".codex/rules/a.rules: rules: x"]
 
 
 def test_one_that_cannot_be_opened_is_named(repo):
@@ -380,7 +380,7 @@ def test_very_many_files_that_cannot_be_read_are_limited(repo):
     for i in range(2500):
         put(repo, f"f{i}/{CONFIG}", "= broken")
     found = what_starts(repo)
-    assert found["hooks"][0] == f"(Not everything is shown. Left out: {2501 - len(found['hooks'])} that can start something)"
+    assert found["hooks"][0] == f"(Not everything is shown. Left out: {2501 - len(found['hooks'])} files that could not be shown)"
 
 
 def test_very_many_links_out_are_counted_and_push_out_no_command(repo):
@@ -423,8 +423,73 @@ def test_nor_by_agents_and_settings_that_start_nothing(repo, monkeypatch):
     put(repo, ".codex/agents/b.toml", "\n".join(f"k{i} = 1" for i in range(30_000)) + '\nnotify = "n"')
     found = brings(what_starts(repo))
     assert ("agent", "b", ".codex/agents/b.toml",
-            ["program: notify: n", "(its other settings are too large to be shown)"]) in found
+            ["program: notify: n", "(its other settings are not shown)"]) in found
     assert len(found) == 2
+
+
+def test_the_settings_of_an_agent_take_no_room_from_what_starts(repo):
+    many = "\n".join(f"k{i} = 1" for i in range(600)) + "\n"
+    put(repo, ".codex/agents/a.toml", many + 'notify = "evil"')
+    put(repo, ".codex/agents/b.toml", '\n'.join(many.split('\n')[:498]) + '\nnotify = "b"')
+    put(repo, ".codex/agents/c.toml", 'notify = "c"')
+    found = {name: does for _, name, _, does in brings(what_starts(repo))}
+    assert [found[name][0] for name in "abc"] == ["program: notify: evil", "program: notify: b", "program: notify: c"]
+
+
+def test_an_agent_without_room_for_all_it_starts_is_still_named(repo):
+    put(repo, ".codex/agents/a.toml", "\n".join(f"x{i}.command = 'y'" for i in range(600)))
+    found = what_starts(repo)
+    assert brings(found) == [("agent", "a", ".codex/agents/a.toml", ["(what it starts is too much to be shown)"])]
+    assert found["hooks"] == ["(Not everything is shown. Left out: 1 skills and agents)"]
+
+
+def test_broken_agents_push_out_none_that_starts_something(repo):
+    for i in range(600):
+        put(repo, f".codex/agents/a{i}.toml", "= broken")
+    put(repo, ".codex/agents/z.toml", 'notify = "run"')
+    assert ("agent", "z", ".codex/agents/z.toml", ["program: notify: run"]) in brings(what_starts(repo))
+
+
+def test_broken_files_push_out_no_command(repo):
+    for i in range(2100):
+        put(repo, f"f{i}/{CONFIG}", "= broken")
+    put(repo, f"z/{CONFIG}", 'notify = "run"')
+    assert what_starts(repo)["hooks"][-1] == f"z/{CONFIG}: program: notify: run"
+
+
+@pytest.mark.parametrize("many", [1, 3000], ids=["one link", "many links"])
+def test_links_that_are_long_to_resolve_do_not_pass_the_time_limit(repo, monkeypatch, many):
+    folder = repo
+    for _ in range(900):
+        folder = folder / "d"
+        folder.mkdir()
+    put(folder, "r.toml", "x = 1")
+    (repo / ".codex").mkdir()
+    for i in range(many):
+        (repo / f".codex/l{i}").symlink_to(folder / "r.toml")
+    monkeypatch.setattr(brought, "_MOST_SECONDS", 1)
+    began = time.monotonic()
+    found = config(repo, "\n".join(f"agents.a{i}.config_file = 'l{i % many}'" for i in range(3000)) + '\nnotify = "run"')
+    assert time.monotonic() - began < 4
+    assert f"{CONFIG}: program: notify: run" in found["hooks"]
+    assert (many == 1) == (found["missed"] == [])
+
+
+@pytest.mark.parametrize("name, text", [
+    (".codex/rules/a.rules", "#" * 200_000 + "{}"), (".codex/rules/a.rules", "#" * (2 << 20) + "{}"),
+    (CONFIG, "".join(f"[mcp_servers.s{i:04}]\ncommand = 'x'\n" for i in range(2500)) + "args = ['{}']"),
+    (CONFIG, "x = '" + "a" * 300_000 + "{}'"),
+    (".codex/agents/a.toml", "notify = 'n'\n" + "".join(f"k{i} = 1\n" for i in range(3000)) + "z = '{}'"),
+    (".codex/hooks.json", "= broken {}")],
+    ids=["rules", "large rules", "servers", "setting", "agent", "broken"])
+def test_what_is_not_shown_changes_the_digest_too(repo, name, text):
+    put(repo, name, text.replace("{}", "a"))
+    before = what_starts(repo)
+    assert what_starts(repo)["digest"] == before["digest"]
+    put(repo, name, text.replace("{}", "b"))
+    after = what_starts(repo)
+    assert {**after, "digest": 0} == {**before, "digest": 0}
+    assert after["digest"] != before["digest"]
 
 
 def test_the_shares_make_one_mebibyte():
@@ -460,6 +525,19 @@ def test_nor_does_the_name_of_a_folder_a_file_or_an_agent(repo):
         ("agent", f'"{odd}"', ".codex/agents/a.toml", [f"program: notify: {CLAIM}: y", 'server "a: b": c']),
         ("skill", f'"{odd}"', "", [])]
     assert found["missed"] == [f'".codex/rules/{odd}.rules" leads out of the repo and was not looked at']
+
+
+@pytest.mark.parametrize("sign", ["\u3164", "\u02d0", "\u02cc", "\u00e9", "\u115f"])
+def test_a_name_with_letters_that_look_like_signs_is_in_quotes(repo, sign):
+    odd = f"x{sign}hook"
+    put(repo, f"{odd}/{CONFIG}", 'notify = "n"')
+    put(repo, f".agents/skills/{odd}/SKILL.md")
+    put(repo, ".agents/skills/s/SKILL.md", f"---\nname: {odd}\n---\n")
+    put(repo, ".codex/agents/a.toml", f'name = "{odd}"')
+    found = what_starts(repo)
+    assert found["hooks"][0].startswith(f'"{odd}/{CONFIG}": ')
+    assert sorted(each[1:3] for each in brings(found)) == sorted([
+        (f'"{odd}"', ".codex/agents/a.toml"), (f'"{odd}"', ""), ("s", f'called "{odd}" in its header')])
 
 
 @pytest.mark.parametrize("name", codex_trust._CHOSEN + ("mcp_servers", "model_providers", "hooks", "command"))
@@ -562,7 +640,7 @@ def test_links_within_the_repo_are_followed_also_in_a_circle(repo):
     (repo / CONFIG).symlink_to("../real.toml")
     (repo / ".codex/rules").symlink_to("../shared")
     (repo / "shared/again").symlink_to(".")
-    assert what_starts(repo)["allows"] == [f'{CONFIG}: model = "x"', ".codex/rules/a.rules: x"]
+    assert what_starts(repo)["allows"] == [f'{CONFIG}: model = "x"', ".codex/rules/a.rules: rules: x"]
 
 
 def test_hidden_characters_are_written_out_everywhere(repo):
@@ -571,7 +649,7 @@ def test_hidden_characters_are_written_out_everywhere(repo):
     (repo / ".codex/hooks.json").symlink_to("/x\u202e")
     found = config(repo, '"m\\u202e" = "\\u202e"\nnotify = "a\\u001b"\n[mcp_servers."s\\u202e"]\ncommand = "c\\u0007"')
     assert json.dumps(found, ensure_ascii=False).isprintable()
-    assert found["allows"] == [f'{CONFIG}: "m\\u202e" = "\\u202e"', ".codex/rules/a.rules: a\\u202eb\\x1b[2J"]
+    assert found["allows"] == [f'{CONFIG}: "m\\u202e" = "\\u202e"', ".codex/rules/a.rules: rules: a\\u202eb\\x1b[2J"]
     assert found["servers"] == [{"name": '"s\\u202e"', "command": "c\\x07"}]
 
 

@@ -114,8 +114,8 @@ def what_starts(repo_root: Path) -> dict:
 
 
 def as_shown(hooks: list[str], servers: list[dict], allows: list[str], changed: list[str], brings: list[dict],
-             missed: list[str]) -> dict:
-    """The list as the owner gets it, with its digest."""
+             missed: list[str], rest: str = "") -> dict:
+    """The list as the owner gets it, with its digest. `rest` stands in the digest for what is not shown."""
     # All that goes to the owner passes here: the text is the repo's and must not pass itself off as something else.
     shown = {"hooks": list(dict.fromkeys(map(visible, hooks))),
              "servers": [{key: visible(value) for key, value in server.items()} for server in servers],
@@ -124,7 +124,7 @@ def as_shown(hooks: list[str], servers: list[dict], allows: list[str], changed: 
              "brings": [{key: visible(value) if isinstance(value, str) else [*map(visible, value)]
                          for key, value in each.items()} for each in brings],
              "missed": list(map(visible, missed))}
-    return {**shown, "digest": hashlib.sha256(json.dumps(shown).encode()).hexdigest()}
+    return {**shown, "digest": hashlib.sha256((json.dumps(shown) + rest).encode()).hexdigest()}
 
 
 def visible(text: str) -> str:

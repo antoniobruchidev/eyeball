@@ -6,6 +6,7 @@ the repo's top. A chat may work in any folder inside too, so those are listed as
 a repo; which ones changes with its version, so all are shown.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -27,10 +28,13 @@ _MARKETPLACES = (".agents/plugins/marketplace.json", ".agents/plugins/api_market
 _MOST_TEXT = 8 << 20  # characters that are made from one file, before the limits below
 # How much of each kind is shown: bytes as sent, and entries. Each has its own, so that none pushes out another, above all
 # not what runs commands. Together they stay below 1 MiB.
-_SHARES = {"runs": (448 << 10, 2000), "rules": (160 << 10, 500), "settings": (192 << 10, 2000),
-           "doing": (96 << 10, 500), "skills": (80 << 10, 1000), "links": (24 << 10, 200)}
+_SHARES = {"runs": (448 << 10, 2000), "rules": (160 << 10, 500), "settings": (160 << 10, 2000),
+           "doing": (96 << 10, 500), "skills": (80 << 10, 1000), "links": (24 << 10, 200),
+           "unread": (32 << 10, 300)}
 _LEFT_OUT = {"runs": "that can start something", "rules": "rule files", "settings": "settings",
-             "doing": "skills and agents", "skills": "skills and agents", "links": "links out of the repo"}
+             "doing": "skills and agents", "skills": "skills and agents", "links": "links out of the repo",
+             "unread": "files that could not be shown"}
+_OTHERS = "(its other settings are not shown)"
 _LARGE = 16 << 10  # of one entry that has no room, at least the beginning is shown
 _REVIEW = "hook, does not run until you review it with /hooks in a terminal"
 _HIDDEN = "(value hidden)"
@@ -57,7 +61,7 @@ _ADDRESS = re.compile(r"(?:https?|wss?):[^\s\"'<>]*|[a-z][a-z0-9+.-]{1,20}:[/\\]
 # A name of so many parts takes older versions of `tomllib` memory without end.
 _DEEP_KEY = re.compile(r"""(?<![\w\\-])(?:(?:[\w-]++|"(?:[^"\\\n]|\\.)*+"|'[^'\n]*+')[ \t]*+\.[ \t]*+){30}""")
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
-_BARE_PATH = re.compile(r"[\w./@+~-]+")
+_BARE_PATH = re.compile(r"[A-Za-z0-9_./@+~-]+")  # no other letters: some look like a blank or a colon
 
 # What of a hook does not matter for what it runs.
 _HOOK_ASIDE = {"type", "timeout", "timeoutSec", "timeout_sec", "statusMessage", "async", "additionalContextLimit",
@@ -85,7 +89,8 @@ def what_starts(repo_root: Path) -> dict:
                       "and were not looked at again")
     return as_shown([*search.first(), *search.unread, *search.hooks], search.servers,
                     [*search.unread_rules, *search.allows], [],
-                    sorted(brings, key=lambda each: not each["does"]), [*missed, *search.outside])
+                    sorted(brings, key=lambda each: not each["does"]), [*missed, *search.outside],
+                    search.rest.hexdigest())
 
 
 class _Search(Search):
@@ -105,6 +110,8 @@ class _Search(Search):
         self._outside_seen: set[int] = set()
         self._agents_seen: set[str] = set()
         self._folders_seen: list[str] = []
+        self._named: dict[tuple[str, str], None] = {}  # files for agents: the folder they are named from, and how
+        self.rest = hashlib.sha256()  # of what is left out or cut off, so that a yes is to that too
         self._room = {share: list(most) for share, most in _SHARES.items()}
         self._left_out: Counter[str] = Counter()
 
@@ -120,14 +127,19 @@ class _Search(Search):
         return lines
 
     def _keep[T: (str, dict)](self, share: str, into: list[T], entry: T, *instead: T) -> bool:
-        """Every entry comes in here, finished, with its path. Where there is no room for it, it is counted, and
-        for one that is large by itself the first of `instead` that fits is kept."""
+        """Every entry comes in here, finished, with its path. Where there is no room for it, it is counted, and for one
+        that is large by itself, or an agent that starts something, the first of `instead` that fits is kept."""
         kept = self._fits(share, into, entry)
         if not kept:
-            self._left_out[share] += 1
-            if _length(entry) > _LARGE:
+            self._leave_out(share, entry)
+            if _length(entry) > _LARGE or share == "doing":
                 kept = any(self._fits(share, into, each) for each in instead)
         return kept
+
+    def _leave_out(self, share: str, *entries: str | dict) -> None:
+        self._left_out[share] += len(entries)
+        for entry in entries:
+            self.rest.update(json.dumps(entry).encode())
 
     def _fits[T: (str, dict)](self, share: str, into: list[T], entry: T) -> bool:
         size, count = self._room[share]
@@ -156,6 +168,14 @@ class _Search(Search):
                 self._settings(os.path.join(folder, name), json.loads)
 
     def _look_again(self) -> None:
+        seen = set()
+        for folder, name in self._named:
+            file = os.path.normpath(os.path.join(folder, name))
+            if hash(file) not in seen:
+                seen.add(hash(file))
+                self._step()  # telling where a link leads takes time too
+                if self._is_inside(file):
+                    self._agent(file)
         for folder in self._folders_seen:
             codex, agents = os.path.join(folder, ".codex"), os.path.join(folder, ".agents")
             if self._is_inside(codex):
@@ -201,11 +221,17 @@ class _Search(Search):
                 if left < 0:
                     raise TooLarge
                 found.append((kind, line))
+            return found, ""
         except TooLarge:
-            return [], "is too large to be shown"
+            problem = "is too large to be shown"
         except (OSError, ValueError, TypeError, RecursionError):
-            return [], "could not be read"
-        return found, ""
+            problem = "could not be read"
+        try:
+            now = os.stat(path)
+            self.rest.update(f"{now.st_size} {now.st_mtime_ns} {now.st_ctime_ns}\n".encode())
+        except OSError:
+            pass
+        return [], problem
 
     def _settings(self, path: str, parse: Callable[[str], object]) -> None:
         if not self._is_inside(path):
@@ -213,7 +239,7 @@ class _Search(Search):
         name = self._shown(Path(path))
         found, problem = self._read(path, lambda text: _table("", _checked(parse(text))))
         if problem:
-            self._keep("runs", self.unread, f"({name} {problem})")
+            self._keep("unread", self.unread, f"({name} {problem})")
         for kind, line in found:
             if kind == "server":
                 table, server, started = line
@@ -222,11 +248,8 @@ class _Search(Search):
                 self._keep("runs", self.servers, {"name": server, "command": started},
                            {"name": server, "command": _beginning(started)})
             elif kind == "agent":
-                if parse is not _toml:  # only the configuration can name one
-                    continue
-                file = os.path.normpath(os.path.join(os.path.dirname(path), line))
-                if self._is_inside(file):
-                    self._agent(file)
+                if parse is _toml:  # only the configuration can name one
+                    self._named[os.path.dirname(path), line] = None
             else:
                 said = visible(_said(kind, line))
                 share, into = ("settings", self.allows) if kind == "setting" else ("runs", self.hooks)
@@ -236,9 +259,9 @@ class _Search(Search):
         name = self._shown(Path(path))
         found, problem = self._read(path, lambda text: iter([("rules", text)]))
         if problem:
-            self._keep("rules", self.unread_rules, f"({name} {problem})")
+            self._keep("unread", self.unread_rules, f"({name} {problem})")
         for _, text in found:
-            self._keep("rules", self.allows, f"{name}: {text}", f"{name}: {_beginning(text)}")
+            self._keep("rules", self.allows, f"{name}: rules: {text}", f"{name}: {_beginning(f'rules: {text}')}")
 
     def _agent(self, path: str) -> None:
         real = os.path.realpath(path)
@@ -256,9 +279,8 @@ class _Search(Search):
 
         found, problem = self._read(path, take)
         starts = [f"({problem})"] if problem else [_said(*each) for each in found if each[0] != "setting"]
-        does = starts + [line for kind, line in found if kind == "setting"]
-        self._list({"kind": "agent", "name": _quoted(name, _BARE_PATH), "where": self._shown(Path(path)), "does": does},
-                   starts)
+        self._list({"kind": "agent", "name": _quoted(name, _BARE_PATH), "where": self._shown(Path(path)), "does": starts},
+                   "doing" if starts and not problem else "skills", [line for kind, line in found if kind == "setting"])
 
     def _skills(self, folder: str, base: str) -> None:
         for file in self._files(base, "skill.md"):
@@ -276,19 +298,26 @@ class _Search(Search):
             if self._is_inside(more) and self._names_servers(more):
                 does.append("May name servers for Codex to set up, in its agents/openai.yaml")
             self._list({"kind": "skill", "name": _quoted(name, _BARE_PATH), "where": ", ".join(filter(None, where)),
-                        "does": does})
+                        "does": does}, "skills")
 
     def _names_servers(self, path: str) -> bool:
         """Also where that cannot be told: a backslash can write the word in another way."""
         found, problem = self._read(path, lambda text: iter([("rules", text)]))
         return bool(problem) or any("dependencies" in text or "\\" in text for _, text in found)
 
-    def _list(self, each: dict, starts: Sequence[str] = ()) -> None:
-        """`starts`: those of what it does that can start something."""
+    def _list(self, each: dict, share: str, settings: Sequence[str] = ()) -> None:
+        """`settings`: what an agent sets that starts nothing. It takes its room from the other settings."""
         self._count += 1
-        self._keep("doing" if starts else "skills", self._found, each,
-                   {**each, "does": [*starts, "(its other settings are too large to be shown)"]},
-                   {**each, "does": ["(what it sets is too large to be shown)"]})
+        if settings:
+            each = {**each, "does": [*each["does"], _OTHERS]}
+        kept = self._keep(share, self._found, each, {**each, "does": ["(what it starts is too much to be shown)"]})
+        if not settings:
+            return
+        lines: list[dict] = []
+        if kept and self._found[-1]["does"][-1] == _OTHERS and self._fits("settings", lines, {"does": settings}):
+            self._found[-1]["does"][-1:] = lines[0]["does"]
+        else:
+            self._leave_out("settings", *settings)
 
 
 def _length(entry: str | dict) -> int:
