@@ -80,6 +80,18 @@ describe('actions', () => {
     expect(screen.getByText('No output.')).toBeTruthy()
   })
 
+  it('says of a command that goes on after Stop that it does', () => {
+    const stopped = action('1', 'Bash', { command: 'a' }, { result: null })
+    const props = { agent: CLAUDE, showQuestion: () => null, items: [stopped, action('2', 'Bash', { command: 'b' })] }
+    const { rerender } = render(<ChatItems {...props} background={[{ id: '1' }]} />)
+    expect(screen.getByRole('button', { name: 'Ran 1 command, 1 action goes on in the background' })).toBeTruthy()
+    unfold()
+    expect(screen.getByText('Goes on in the background.')).toBeTruthy()
+    rerender(<ChatItems {...props} background={[]} />)
+    expect(screen.getByRole('button', { name: 'Ran 2 commands' })).toBeTruthy()
+    expect(screen.getByText('Did not finish.')).toBeTruthy()
+  })
+
   it('stay open when more join them, before or after', () => {
     const [a, b, c] = ['a', 'b', 'c'].map(id => action(id, 'Bash', { command: `run ${id}` }))
     const { rerender, container } = render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[b]} />)
@@ -104,6 +116,12 @@ describe('replies', () => {
   it('have no Copy for what is still being written', () => {
     render(<ChatItems agent={CLAUDE} showQuestion={() => null} items={[reply('```\nhalf', false)]} />)
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('that will not go on, since the chat has ended, have their Copy', () => {
+    render(<ChatItems agent={CLAUDE} over showQuestion={() => null} items={[reply('```\nhalf', false)]} />)
+    expect(screen.getByRole('button', { name: 'Copy reply' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy code' })).toBeTruthy()
   })
 
   it('never become HTML, and load nothing', () => {

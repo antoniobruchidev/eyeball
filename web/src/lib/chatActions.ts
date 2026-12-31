@@ -26,10 +26,10 @@ const KINDS = new Map<string, Kind>([
 ])
 
 /** "Read 3 files, ran 1 command, 1 failed". An action that is not done may still wait for the owner to allow it: it is
- * not said to have been carried out, nor is one that was denied. */
-export function summary(actions: ActionItem[]): string {
+ * not said to have been carried out, nor is one that was denied. `background`: what the chat runs there. */
+export function summary(actions: ActionItem[], background: Background = []): string {
   const counts = new Map<Kind | string, Set<unknown>>()
-  for (const action of actions.filter(each => each.done && !each.denied)) {
+  for (const action of actions.filter(each => each.done && !each.denied && !goesOn(each, background))) {
     const kind = KINDS.get(action.tool) ?? action.tool
     const files = typeof kind === 'object' && kind.files ? filesOf(action) : []
     const seen = counts.get(kind) ?? new Set()
@@ -44,9 +44,18 @@ export function summary(actions: ActionItem[]): string {
   const open = actions.filter(action => !action.done).length
   if (failed) parts.push(`${failed} failed`)
   if (denied) parts.push(`${plural(denied, 'action')} denied`)
+  const going = actions.filter(action => goesOn(action, background)).length
+  if (going) parts.push(`${plural(going, 'action')} ${going === 1 ? 'goes' : 'go'} on in the background`)
   if (open) parts.push(`${plural(open, 'action')} not done yet`)
   const text = parts.join(', ')
   return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+export type Background = { id: string }[]
+
+/** Whether it outlived its turn, as a command of Codex's does after Stop. Background work of Claude's has other ids. */
+export function goesOn(action: ActionItem, background: Background): boolean {
+  return action.done && action.result === null && background.some(each => each.id === action.id)
 }
 
 function filesOf({ tool, input }: ActionItem): unknown[] {
@@ -72,9 +81,9 @@ function isChange(value: unknown): value is FileChange {
 
 /** All lines of a file's change. */
 export function patchLines({ kind, diff }: FileChange): ChangedLine[] {
-  if (kind === 'add') return changedLines('', diff)
-  if (kind === 'delete') return changedLines(diff, '')
-  return diff === '' ? [] : diff.replace(/\n$/, '').split('\n').map(line => {
+  const lines = diff === '' ? [] : diff.replace(/\n$/, '').split('\n')
+  if (kind === 'add' || kind === 'delete') return lines.map(text => ({ sign: kind === 'add' ? '+' : '-', text }))
+  return lines.map(line => {
     const sign = line.charAt(0)
     return sign === ' ' || sign === '-' || sign === '+' ? { sign, text: line.slice(1) } : { sign: '', text: line }
   })

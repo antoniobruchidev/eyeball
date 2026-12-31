@@ -133,7 +133,7 @@ export function ChatView({
     const isNew = card !== undefined && card !== lastCard.current && isSeen()
     if (isNew) lastCard.current = card
     // A question that does not fit is read from its top, not from its buttons.
-    el.scrollTop = isNew && card.offsetHeight > el.clientHeight ? card.offsetTop - el.offsetTop : el.scrollHeight
+    el.scrollTop = isNew && card.offsetHeight > el.clientHeight ? card.offsetTop : el.scrollHeight
   }
   useLayoutEffect(follow, [view, canResume])
   // The list also gets smaller, and has no size at all in a hidden tab or a
@@ -228,7 +228,7 @@ export function ChatView({
         )}
         {error && <p className="terminal-error" role="alert">{error}</p>}
         <ChatItems
-          agent={agent} items={view.items} onFold={measure} showOffer={showOffer}
+          agent={agent} items={view.items} over={ended} background={state?.background} onFold={measure} showOffer={showOffer}
           showQuestion={question => (
             <ChatQuestion
               agent={agent} modes={state?.modes ?? []} chatId={id} question={question} over={ended} onFold={measure} card={draft.cards[question.id] ?? NO_CARD}

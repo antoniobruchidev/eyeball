@@ -159,7 +159,7 @@ describe('ChatView', () => {
     layOut(list)
     const size = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(900)
     const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
-      return this === list ? 40 : 340
+      return this === list ? 40 : 300  // the card's is from the list's top, since the list is positioned
     })
     gives({ f: 'snapshot', state: state(), earlier: false, items: [reply('1'), reply('2'), reply('3'), { id: 'q', t: 'question', question: {
       id: 'q', kind: 'plan', tool: 'ExitPlanMode', title: 'Plan', input: { plan: 'x' }, why: null, always: null, mode_after: null, state: 'open', answer: null,

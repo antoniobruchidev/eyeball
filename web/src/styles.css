@@ -471,8 +471,9 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 /* Nothing can be written before the answer. */
 .chat-ask + .chat-composer { display: none; }
 .chat-head .terminal-error { margin: 0 0 4px; }
-/* No anchoring by the browser: ChatView holds the position itself. */
-.chat-list { flex: 1 0 60px; min-height: 60px; overflow-y: auto; overflow-anchor: none; padding: 8px 14px; }
+/* No anchoring by the browser: ChatView holds the position itself. Positioned, or the hidden texts of the Copy buttons
+   would make the whole view scroll. */
+.chat-list { position: relative; flex: 1 0 60px; min-height: 60px; overflow-y: auto; overflow-anchor: none; padding: 8px 14px; }
 .chat-earlier { display: block; margin: 0 auto 10px; background: none; border: 0; color: var(--muted);
   font: inherit; font-size: 13px; cursor: pointer; }
 .chat-earlier:hover:not(:disabled) { color: var(--text); }

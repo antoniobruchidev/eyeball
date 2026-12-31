@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedLines, summary, together } from './chatActions'
+import { changedLines, patchLines, summary, together } from './chatActions'
 import type { ActionItem, ChatItem } from './chatApi'
 
 let count = 0
@@ -74,5 +74,14 @@ describe('changedLines', () => {
   it('knows an empty side as no line, and a repeated line as one more', () => {
     expect(changedLines('', 'a\n')).toEqual([{ sign: '+', text: 'a' }, { sign: '+', text: '' }])
     expect(changedLines('a', 'a\na')).toEqual([{ sign: ' ', text: 'a' }, { sign: '+', text: 'a' }])
+  })
+})
+
+describe('the lines of a new or deleted file', () => {
+  it('have none for the line end at its end', () => {
+    expect(patchLines({ path: 'a', kind: 'add', diff: 'fresh\n' })).toEqual([{ sign: '+', text: 'fresh' }])
+    expect(patchLines({ path: 'a', kind: 'delete', diff: 'a\n\n' })).toEqual([{ sign: '-', text: 'a' }, { sign: '-', text: '' }])
+    expect(patchLines({ path: 'a', kind: 'add', diff: '\n' })).toEqual([{ sign: '+', text: '' }])
+    expect(patchLines({ path: 'a', kind: 'add', diff: '' })).toEqual([])
   })
 })

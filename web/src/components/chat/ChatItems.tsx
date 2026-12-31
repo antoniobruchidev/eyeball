@@ -1,6 +1,7 @@
 import { Fragment, memo, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { summary, together } from '../../lib/chatActions'
+import { goesOn, summary, together } from '../../lib/chatActions'
+import type { Background } from '../../lib/chatActions'
 import type { ActionItem, ChatAgent, ChatItem, ChatQuestion, NoteItem, ReplyItem } from '../../lib/chatApi'
 import { CopyButton } from '../CopyButton'
 import { Markdown } from '../Markdown'
@@ -8,9 +9,13 @@ import { ActionInput } from './ActionInput'
 import { FileNames } from './DraftFiles'
 
 /** What was said and done, from top to bottom. Everything in it is text. */
-export function ChatItems({ agent, items, showQuestion, showOffer, onFold }: {
+export function ChatItems({ agent, items, over = false, background = [], showQuestion, showOffer, onFold }: {
   agent: ChatAgent
   items: ChatItem[]
+  /** The chat has ended: a reply that is not done will not be. */
+  over?: boolean
+  /** What runs in the background. */
+  background?: Background
   showQuestion: (question: ChatQuestion) => ReactNode
   /** The buttons for what a note offers. */
   showOffer?: (offer: NonNullable<NoteItem['offer']>) => ReactNode
@@ -37,9 +42,11 @@ export function ChatItems({ agent, items, showQuestion, showOffer, onFold }: {
       return (
         <div key={entry[0].id} className="chat-item chat-actions">
           <button type="button" className="chat-fold" aria-expanded={open} onClick={() => fold(entry, !open)}>
-            <span aria-hidden="true">{open ? '▾' : '▸'}</span> {summary(entry)}
+            <span aria-hidden="true">{open ? '▾' : '▸'}</span> {summary(entry, background)}
           </button>
-          {open && entry.map(action => <Action key={action.id} agent={agent} action={action} />)}
+          {open && entry.map(action => (
+            <Action key={action.id} agent={agent} action={action} goingOn={goesOn(action, background)} />
+          ))}
         </div>
       )
     }
@@ -53,7 +60,7 @@ export function ChatItems({ agent, items, showQuestion, showOffer, onFold }: {
           </div>
         )
       case 'reply':
-        return <Reply key={entry.id} reply={entry} />
+        return <Reply key={entry.id} reply={entry} written={entry.done || over} />
       case 'question':
         return <Fragment key={entry.id}>{showQuestion(entry.question)}</Fragment>
       case 'note':
@@ -68,16 +75,20 @@ export function ChatItems({ agent, items, showQuestion, showOffer, onFold }: {
 }
 
 // Both memoized: a piece of one reply must not parse all the others again.
-const Reply = memo(function Reply({ reply }: { reply: ReplyItem }) {
+const Reply = memo(function Reply({ reply, written }: { reply: ReplyItem; written: boolean }) {
   return (
     <div className="chat-item chat-reply">
-      <Markdown text={reply.text} document copy writing={!reply.done} />
-      {reply.done && <div className="chat-reply-foot"><CopyButton text={reply.text} what="reply" /></div>}
+      <Markdown text={reply.text} document copy writing={!written} />
+      {written && <div className="chat-reply-foot"><CopyButton text={reply.text} what="reply" /></div>}
     </div>
   )
 })
 
-const Action = memo(function Action({ agent, action }: { agent: ChatAgent; action: ActionItem }) {
+const Action = memo(function Action({ agent, action, goingOn }: {
+  agent: ChatAgent
+  action: ActionItem
+  goingOn: boolean
+}) {
   return (
     <div className="chat-action">
       <div className="chat-action-head">
@@ -87,7 +98,7 @@ const Action = memo(function Action({ agent, action }: { agent: ChatAgent; actio
       <ActionInput agent={agent} tool={action.tool} input={action.input} />
       {action.result
         ? <pre className="chat-box chat-result">{action.result}</pre>
-        : <p className="chat-about">{withoutResult(action)}</p>}
+        : <p className="chat-about">{goingOn ? 'Goes on in the background.' : withoutResult(action)}</p>}
     </div>
   )
 })
