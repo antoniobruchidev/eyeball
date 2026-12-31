@@ -405,7 +405,7 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
     @router.get("/{chat_id}/earlier")
     async def earlier_items(chat_id: str, request: Request, unlock: Unlock, before: str = ""):
         chat = find(chat_id)
-        if chat.session_id is None:
+        if not chat.sessions():
             raise NotFound("That message is not in this session.")
         try:
             items, earlier = await _unless_left(request, chat.kind.history(chat.sessions(), str(chat.cwd), before))

@@ -64,8 +64,9 @@ class TaskEvent:
 
 @dataclass
 class SessionEvent:
-    """Which session the program has from now on. Begins and ends no turn."""
-    session_id: str
+    """Which session the program has from now on. Begins and ends no turn. None, as after /clear: a new one that has no
+    name yet, and the one before is left."""
+    session_id: str | None
 
 
 @dataclass

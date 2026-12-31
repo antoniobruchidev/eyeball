@@ -22,7 +22,7 @@ from eyeball.agentchat import agents as agents_module
 from eyeball.agentchat import attachments, reading, routes
 from eyeball.agentchat.chats import MAX_CHATS
 from eyeball.agentchat.claude import ClaudeAgent
-from eyeball.agentchat.claude_items import CLEARED
+from eyeball.agentchat.claude_items import CLEARED, Items
 from eyeball.agentchat.codex_trust import TRUST_QUESTION
 from eyeball.agentchat.model import Compacted, ItemEvent, ModeEvent, SessionEvent, TaskEvent
 from eyeball.agentchat.trust import Trust
@@ -50,7 +50,7 @@ from .fake_codex import command as codex_command
 from .fake_codex import item as codex_item
 from .fake_codex import thread as codex_thread
 from .fake_codex import turn as codex_turn
-from .fake_sdk import FakeClient
+from .fake_sdk import FakeClient, result
 
 pytestmark = pytest.mark.usefixtures("claude")
 
@@ -797,6 +797,16 @@ def test_open_in_terminal_ends_the_program_first(app, here, repo, home, claude, 
     tab = app.state.terminals.get(answer.json()["terminal_id"])
     wait_for(lambda: f"started with --resume {SESSION}".encode() in tab.replay())
     assert here.get("/api/chats").json() == {"chats": []}
+
+
+def test_after_clear_claudes_new_session_goes_to_the_terminal(app, here, repo, home, claude, agents, trusted):
+    """Claude names it by the end of the very turn of /clear."""
+    write_session(home, repo)
+    chat = new_chat(here, session_id=SESSION)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "/clear"})
+    on_loop(here, agents.made[0].tell, *Items().feed(result(OTHER)))
+    tab = app.state.terminals.get(here.post(f"/api/chats/{chat}/terminal").json()["terminal_id"])
+    wait_for(lambda: f"started with --resume {OTHER}".encode() in tab.replay())
 
 
 def test_open_in_terminal_waits_for_stop_or_an_answer(here, repo, home, agents, trusted):
@@ -1632,6 +1642,24 @@ def test_a_codex_session_goes_to_a_terminal_and_back(app, here, repo, codex, cla
     tab.write(b"\n")  # Codex ends
     wait_for(lambda: of_codex(here)[0]["open"] is None)
     new_chat(here, agent="codex", session_id=OTHER)
+
+
+def test_after_clear_codexs_old_session_does_not_go_to_a_terminal(here, codex, codex_trusted):
+    codex.on("thread/start", codex_thread("th-2"))
+    codex.on("thread/items/list", {"result": {"data": [
+        {"item": {"type": "agentMessage", "id": id, "text": id}} for id in ("r2", "r1")], "nextCursor": None}})
+    chat = new_chat(here, agent="codex", session_id=OTHER)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "/clear"})
+    wait_for(lambda: asked_of(codex, "thread/unsubscribe"))
+    wait_for(lambda: here.get("/api/chats").json()["chats"][0]["status"] == "idle")
+    refused = here.post(f"/api/chats/{chat}/terminal")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, "There is no session to open yet. Write to Codex first.")
+    assert here.get("/api/chats").json()["chats"][0]["session_id"] is None
+    # What stands above can still be asked for, and the old session opened by itself.
+    earlier = here.get(f"/api/chats/{chat}/earlier?before=r2").json()
+    assert [item["text"] for item in earlier["items"]] == ["r1"]
+    assert new_chat(here, agent="codex", session_id=OTHER) != chat
 
 
 def test_codex_opens_a_command_with_the_token_of_its_chat(app, here, repo, codex, codex_trusted, monkeypatch):

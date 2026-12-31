@@ -622,6 +622,11 @@ class Chat:
             case Compacted():
                 self.compacted = True
                 self._note(summed_up(self.kind.name))
+            case SessionEvent(session_id=None):
+                if self.session_id:
+                    self._cleared.append(self.session_id)
+                    self.session_id = None
+                    self._tell_state()
             case SessionEvent():
                 if self._take_session(event.session_id):
                     self._tell_state()

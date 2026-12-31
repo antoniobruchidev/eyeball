@@ -1066,7 +1066,8 @@ def test_clear_gives_a_new_session(codex):
     cleared, after = run(test())
     # The new session is not in Codex's list before its first turn.
     assert cleared == [TurnStart(), ItemEvent({"id": "cleared_th-2", "t": "note", "offer": None,
-                                               "text": "Codex no longer knows what is above."}), TurnEnd(None, False)]
+                                               "text": "Codex no longer knows what is above."}), SessionEvent(None),
+                       TurnEnd(None, False)]
     assert after == [SessionEvent("th-2"), TurnStart()]
     (first, second), names = started_with(codex, "thread/start")
     assert second == {**first, "model": "big", "developerInstructions": OPEN_IN_A_TAB.format(names[1])}
@@ -1390,6 +1391,20 @@ def test_a_chat_shows_where_it_was_cleared(codex):
     sessions, texts = run(test())
     assert sessions == ["th-2", "th-1"]
     assert texts == ["hi", "/clear", "Codex no longer knows what is above.", "hello"]
+
+
+def test_a_cleared_chat_has_no_session_until_the_next_message(codex):
+    """Codex knows the new one only from then on, and the one before must not be gone on with."""
+    codex.on("turn/start", {"result": {"turn": turn()}}, begins(), ends())
+    codex.then("thread/start", thread("th-2"))
+
+    async def test():
+        async with chatting(codex, resume="th-1") as chat:
+            await chat.send("/clear")
+            await chat.handed_over()
+            await becomes(chat, "idle")
+            return chat.session_id, chat.sessions()
+    assert run(test()) == (None, ["th-1"])
 
 
 def test_a_command_that_ends_between_turns_leaves_the_chat_idle(codex):
