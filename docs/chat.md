@@ -378,7 +378,8 @@ then lists it as background work, with its own **Stop**. Closing the tab ends it
 
 ### Its commands and sessions
 
-- `/compact`, `/clear` and your skills as `/name` work here. The rest needs a terminal.
+- `/compact`, `/clear` (also as `/new` or `/reset`) and your skills as `/name` work here.
+  The rest needs a terminal.
 - A session that is open in another program can't be opened a second time, as Codex
   itself refuses it. Close it there first.
 - **Open in terminal** goes on with `codex resume`.

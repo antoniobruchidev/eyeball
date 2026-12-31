@@ -35,7 +35,6 @@ _SHARES = {"runs": (448 << 10, 2000), "rules": (160 << 10, 500), "settings": (16
 _LEFT_OUT = {"runs": "that can start something", "rules": "rule files", "settings": "settings",
              "doing": "that can start something", "skills": "skills and agents", "links": "links out of the repo",
              "unread": "files that could not be shown", "named": "files that are named for agents"}
-# The window knows this line by how it begins: `NOT_COMPLETE` in Question.tsx.
 _INCOMPLETE = ("(This list is not complete. Commands may be among what is missing. "
                "Say yes only if you know where this repo comes from.)")
 _OTHERS = "(its other settings are not shown)"
@@ -87,7 +86,8 @@ def what_starts(repo_root: Path) -> dict:
     """What the repo's own files would start, allow or change once Codex trusts it, in the form of `trust.what_starts`.
 
     "hooks": the hooks and the other settings that start a program. "allows": all other settings, and the rules. Which of
-    them only change something is not told apart, so "changes" is empty. "brings": the skills and agents.
+    them only change something is not told apart, so "changes" is empty. "brings": the skills and agents. "notes": whether
+    the list is complete, how much is left out, and what could not be read.
 
     What Eyeball says of an entry stands before the repo's own text, and names that could pass for it are in quotes.
     """
@@ -96,10 +96,10 @@ def what_starts(repo_root: Path) -> dict:
     if search._again:
         missed.append(f"{search._again} links lead to folders that were listed often enough, "
                       "and were not looked at again")
-    return as_shown([*search.first(), *search.unread, *search.hooks], search.servers,
+    return as_shown(search.hooks, search.servers,
                     [*search.unread_rules, *search.allows], [],
                     sorted(brings, key=lambda each: not each["does"]), [*missed, *search.outside],
-                    search.rest.hexdigest())
+                    search.rest.hexdigest(), notes=[*search.first(), *search.unread])
 
 
 class _Search(Search):

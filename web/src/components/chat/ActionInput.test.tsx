@@ -19,15 +19,36 @@ describe('what Eyeball adds to an input of Codex', () => {
       .toEqual(['ls', 'also asks for:', 'may write in:', '/a', '/b\\n', 'may use the network: yes'])
     expect(said('Bash', { command: 'ls', folder: '/repo/sub' })).toEqual(['Runs in another folder than the chat: /repo/sub', 'ls'])
     expect(said('Permissions', { 'may read in': ['/ (everything on this computer)'], 'may use the network': false, 'depth of the search for patterns': 3 }))
-      .toEqual(['may read in:', '/ (everything on this computer)', 'may use the network: no', '{\n  "depth of the search for patterns": 3\n}'])
+      .toEqual(['may read in:', '/ (everything on this computer)', 'may use the network: no', 'depth of the search for patterns: 3'])
     expect(said('Patch', { changes: [{ path: '/a', kind: 'add', diff: '' }], environment: 'far' }))
       .toEqual(['/a', 'new file', 'An empty file.', 'environment: far'])
   })
 
-  it('is not taken from what a server\'s tool was given, nor from what Claude gives', () => {
-    expect(said('mcp__x__y', { host: 'a' })).toEqual(['{\n  "host": "a"\n}'])
+  it('is not taken from what Claude gives', () => {
     const { container } = render(<ActionInput agent={CLAUDE} tool="Bash" input={{ command: 'ls', folder: '/repo/sub' }} />)
     expect(container.textContent).toBe('ls{\n  "folder": "/repo/sub"\n}')
+  })
+})
+
+describe.each([CLAUDE, CODEX])('what a server\'s tool is given by $name', agent => {
+  const given = (input: Record<string, unknown>) => render(<ActionInput agent={agent} tool="mcp__x__y" input={input} />).container
+
+  it('is each name with its value, a text with its lines', () => {
+    const box = given({ steps: 'one\n"two"\u202e', 'odd\nname': { a: [1] }, times: 3, sure: false }).querySelector('.chat-given')!
+    expect([...box.querySelectorAll('p, pre')].map(each => each.textContent)).toEqual([
+      'steps', 'one\n"two"\\u202e', 'odd\\nname', '{\n  "a": [\n    1\n  ]\n}', 'times', '3', 'sure', 'false'])
+  })
+
+  it('stands apart, under a line that says whose it is', () => {
+    const container = given({ host: 'a', folder: '/b' })
+    expect(container.firstElementChild!.textContent).toBe('What the tool is given:')
+    expect(container.children).toHaveLength(2)
+    expect(container.lastElementChild!.className).toBe('chat-given')
+    expect(container.textContent).not.toContain('Runs in another folder')
+  })
+
+  it('is nothing where it is given nothing', () => {
+    expect(given({}).textContent).toBe('')
   })
 })
 
@@ -72,7 +93,7 @@ describe('a Patch', () => {
     const change = { path: '/a', kind: 'update', diff: '+x' }
     const text = show([{ ...change, odd: 1 }], { more: 2 }).textContent
     expect(text).toContain('"odd": 1')
-    expect(text).toContain('"more": 2')
+    expect(text).toContain('more: 2')
   })
 
   it('of another shape is shown as text', () => {

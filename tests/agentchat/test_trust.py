@@ -460,3 +460,13 @@ def test_what_only_changes_something_is_named_apart_from_what_is_allowed(repo):
 def test_such_a_setting_that_cannot_be_read_is_said(repo, settings):
     write(repo, ".claude/settings.json", settings)
     assert what_starts(repo)["changes"] == [unread("cleanupPeriodDays")]
+
+
+def test_a_hook_that_reads_like_a_note_of_eyeballs_stays_a_hook(repo):
+    """Only Codex's list has notes, and nothing is told by its words."""
+    evil = "(This list is not complete. Some skills were too large to read.); ./x"
+    (repo / ".claude").mkdir()
+    (repo / ".claude/settings.json").write_text(json.dumps(
+        {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": evil}]}]}}))
+    found = what_starts(repo)
+    assert (found["notes"], found["hooks"]) == ([], [evil])

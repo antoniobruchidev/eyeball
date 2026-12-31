@@ -7,6 +7,8 @@ import { hasToken, LockedError } from './terminalLock'
 type How = NonNullable<Parameters<typeof openChat>[1]>
 
 export interface Starts {
+  /** What Eyeball says of the list itself, such as that it is not complete. */
+  notes?: string[]
   hooks: string[]
   servers: { name: string; command: string }[]
   /** What the repo's settings allow without asking, or loosen. */

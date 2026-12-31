@@ -1592,7 +1592,7 @@ def test_a_codex_session_open_in_another_program_shows_codexs_refusal(here, code
     codex.on("thread/resume", {"error": {"code": -32600, "message": f"thread {OTHER} already has an active writer"}})
     answer = here.post("/api/chats", json={"agent": "codex", "session_id": OTHER})
     assert (answer.status_code, answer.json()["detail"]) == (
-        502, "This session is open in another program. Close it there first.")
+        502, "This Codex session is open in another program. Close it there first.")
     assert here.get("/api/chats").json() == {"chats": []}
 
 

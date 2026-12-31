@@ -99,7 +99,8 @@ def what_starts(repo_root: Path) -> dict:
     "hooks": the commands of hooks and of other settings, and the plugins switched on. "servers": the MCP servers.
     "allows": what its settings let Claude do without asking. "changes": what they change otherwise. "brings": its
     skills, commands, agents and workflows, first those whose header allows or starts something, which "does" says. "missed": what
-    was not looked at for them. "digest": names this list, for a yes to it.
+    was not looked at for them. "notes": what Eyeball itself says of the list; none here.
+    "digest": names this list, for a yes to it.
     """
     hooks, allows, changed = [], [], []
     for name in _SETTINGS:
@@ -114,10 +115,11 @@ def what_starts(repo_root: Path) -> dict:
 
 
 def as_shown(hooks: list[str], servers: list[dict], allows: list[str], changed: list[str], brings: list[dict],
-             missed: list[str], rest: str = "") -> dict:
+             missed: list[str], rest: str = "", notes: list[str] | None = None) -> dict:
     """The list as the owner gets it, with its digest. `rest` stands in the digest for what is not shown."""
     # All that goes to the owner passes here: the text is the repo's and must not pass itself off as something else.
-    shown = {"hooks": list(dict.fromkeys(map(visible, hooks))),
+    shown = {"notes": list(dict.fromkeys(map(visible, notes or []))),
+             "hooks": list(dict.fromkeys(map(visible, hooks))),
              "servers": [{key: visible(value) for key, value in server.items()} for server in servers],
              "allows": list(dict.fromkeys(map(visible, allows))),
              "changes": list(dict.fromkeys(map(visible, changed))),

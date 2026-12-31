@@ -73,12 +73,13 @@ _INSTRUCTIONS = (  # with the very name of our server: a repo may have one that 
     "with the tool open_interactive_command of the MCP server {}. Never print it for them to copy.")
 _CLEAR = ("clear", "new", "reset")  # one command by its three names
 _COMMANDS = [{"name": "compact", "description": "Go on from a summary of what was said so far"},
-             {"name": "clear", "description": "Start anew. What was said so far stays in the list of sessions"}]
+             {"name": "clear", "description": "Start anew. What was said so far stays in the list of sessions"},
+             *({"name": name, "description": "The same as /clear"} for name in _CLEAR[1:])]
 _COMMAND = re.compile(r"\s*/(\S+)")
 
 _CLOSED_MEANWHILE = "The chat was closed while it started."
 _ENDED = "Codex ended by itself."
-_OPEN_ELSEWHERE = "This session is open in another program. Close it there first."
+_OPEN_ELSEWHERE = "This Codex session is open in another program. Close it there first."
 _NO_REASON = "Codex could not go on, and did not say why."
 _ODD_START = "Codex gave an answer that could not be read, so the chat was ended."
 _NOT_NOW = "Codex is working. That can be done only between its turns."

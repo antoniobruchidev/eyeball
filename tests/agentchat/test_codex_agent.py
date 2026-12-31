@@ -294,8 +294,8 @@ def test_what_the_owner_can_pick(codex):
     info = run(test())
     assert info.models == [{"value": "big", "name": "Big"}, {"value": "small", "name": "Small"}]
     assert [params.get("cursor") for params in sent(codex, "model/list")] == [None, "2"]
-    assert [each["name"] for each in info.commands] == ["compact", "clear", "hello"]
-    assert info.commands[2] == {"name": "hello", "description": "Say hello"}
+    assert [each["name"] for each in info.commands] == ["compact", "clear", "new", "reset", "hello"]
+    assert info.commands[4] == {"name": "hello", "description": "Say hello"}
     assert info.modes == [
         {"value": "workspace", "name": "Works in this repo",
          "about": "Changes files here and runs commands in Codex's sandbox without asking. Asks before it leaves that."},
@@ -311,7 +311,7 @@ def test_a_chat_starts_without_lists_that_cannot_be_read(codex):
         async with running(codex) as chat:
             return chat.info
     info = run(test())
-    assert info.models == [] and [each["name"] for each in info.commands] == ["compact", "clear"]
+    assert info.models == [] and [each["name"] for each in info.commands] == ["compact", "clear", "new", "reset"]
 
 
 @pytest.mark.parametrize("layer", [USER, PROJECT])
@@ -449,7 +449,7 @@ def refused_start(codex, mode=None, **changes):
 
 def test_active_writer(codex):
     codex.on("thread/resume", {"error": {"code": -32600, "message": "thread th-1 already has an active writer"}})
-    assert refused_start(codex, resume="th-1") == "This session is open in another program. Close it there first."
+    assert refused_start(codex, resume="th-1") == "This Codex session is open in another program. Close it there first."
 
 
 def test_a_refused_start_says_why(codex):

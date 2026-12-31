@@ -285,12 +285,12 @@ def _files(params: dict, items: CodexItems) -> Card:
     changes = items.change_of(_text(params.get("itemId"), _CHANGE_UNKNOWN))
     if not changes:
         raise Unclear(_CHANGE_UNKNOWN)
-    why = _text_or_none(params.get("reason"))
-    if (root := params.get("grantRoot")) is not None:
-        also = f"With a yes, Codex may also write anywhere in {_text(root)} for the rest of this session."
-        why = f"{why} {also}" if why else also
+    # Not among the reasons, which are Codex's words: a yes gives this right too.
+    root = params.get("grantRoot")
+    also = {} if root is None else {"also asks for, until this session ends": {"may write in": [_text(root)]}}
     return Card(_question("permission", "Patch", "Codex wants to change files",
-                          {"changes": changes, **_environment(params)}, why), {"decision": "accept"})
+                          {"changes": changes, **also, **_environment(params)},
+                          _text_or_none(params.get("reason"))), {"decision": "accept"})
 
 
 def _rights_card(params: dict, cwd: Path) -> Card:

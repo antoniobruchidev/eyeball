@@ -368,8 +368,9 @@ def test_a_file_change(codex, answer, back):
 def test_a_folder_for_the_whole_session_is_named(codex):
     owner = Owner(no())
     asks(codex, FILES, a_change(reason="More.", grantRoot="/data"), owner, item("started", file_item()))
-    assert owner.asked[0]["why"] == (
-        "More. With a yes, Codex may also write anywhere in /data for the rest of this session.")
+    asked = owner.asked[0]
+    assert asked["why"] == "More."
+    assert asked["input"]["also asks for, until this session ends"] == {"may write in": ["/data"]}
 
 
 @pytest.mark.parametrize("over", [{"itemId": "exec-9"}, {"grantRoot": 5}, {"grantRoots": ["/"]}])

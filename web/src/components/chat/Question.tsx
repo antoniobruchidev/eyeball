@@ -53,20 +53,16 @@ export function StartQuestion({ ask, onYes, onCancel }: {
   )
 }
 
-/** How the first line begins if something is missing from the list: `_INCOMPLETE` in the server's `codex_trust.py`. */
-const NOT_COMPLETE = '(This list is not complete.'
-
 /** All that the repo would run or allow, whole, and the skills and agents it brings. */
-function WhatStarts({ starts: { hooks: listed, servers, allows, changes, brings, missed } }: { starts: Starts }) {
-  const incomplete = listed[0]?.startsWith(NOT_COMPLETE) ? listed[0] : null
-  const hooks = incomplete === null ? listed : listed.slice(1)
+function WhatStarts({ starts: { notes = [], hooks, servers, allows, changes, brings, missed } }: { starts: Starts }) {
   const started = [...hooks, ...servers.map(server => `${server.name}: ${server.command}`)]
   // A skill that is only there starts nothing: what counts is its header, and whether everything was read.
-  const nothing = incomplete === null && started.length + allows.length + missed.length === 0 && brings.every(each => each.does.length === 0)
+  const nothing = notes.length + started.length + allows.length + missed.length === 0 && brings.every(each => each.does.length === 0)
   const changed = [...allows, ...changes]
   return (
     <>
-      {incomplete !== null && <p className="chat-menu-warning"><Visible text={incomplete} /></p>}
+      {notes.length > 0 && <p className="chat-menu-warning"><Visible text={notes[0]} /></p>}
+      <Entries about="What is missing from the list:" label="What is missing from the list" entries={notes.slice(1)} />
       {nothing && <p>Its settings start nothing by themselves, and allow nothing without asking.</p>}
       <Entries
         about={started.length === 1 ? '1 thing would start:' : `${started.length} things would start:`}

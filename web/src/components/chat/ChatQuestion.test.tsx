@@ -22,22 +22,23 @@ const choice = (...questions: object[]) => bash({ kind: 'choice', tool: 'AskUser
 const plan = (input: Record<string, unknown>) => bash({ kind: 'plan', tool: 'ExitPlanMode', title: 'Claude has a plan', input })
 
 const MODES = [{ value: 'default', name: 'Asks first', about: null }, { value: 'acceptEdits', name: 'Accepts edits', about: null }]
-function Cards({ questions, over = false }: { questions: Question[]; over?: boolean }) {
+function Cards({ questions, over = false, agent = api.CLAUDE }: { questions: Question[]; over?: boolean; agent?: api.ChatAgent }) {
   const [cards, setCards] = useState<Record<string, CardDraft>>({})
   return questions.map(question => (
     <ChatQuestion
-      key={question.id} agent={api.CLAUDE} modes={MODES} chatId="c_1" question={question} over={over} card={cards[question.id] ?? NO_CARD}
+      key={question.id} agent={agent} modes={MODES} chatId="c_1" question={question} over={over} card={cards[question.id] ?? NO_CARD}
       onCard={change => setCards(all => ({ ...all, [question.id]: change(all[question.id] ?? NO_CARD) }))}
     />
   ))
 }
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 /** The cards, after they have stood still long enough to be answered. */
-const show = async (...questions: Question[]) => {
-  const view = render(<Cards questions={questions} />)
+const showOf = async (agent: api.ChatAgent, ...questions: Question[]) => {
+  const view = render(<Cards agent={agent} questions={questions} />)
   await wait(600)
-  return { ...view, now: (...next: Question[]) => view.rerender(<Cards questions={next} />) }
+  return { ...view, now: (...next: Question[]) => view.rerender(<Cards agent={agent} questions={next} />) }
 }
+const show = (...questions: Question[]) => showOf(api.CLAUDE, ...questions)
 const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
 const click = (name: string) => act(async () => { fireEvent.click(button(name)) })
 const said = (over: Partial<ChatAnswer>): ChatAnswer => ({ answer: 'allow', reason: null, answers: null, ...over })
@@ -86,7 +87,7 @@ describe('what a card shows', () => {
     now(bash({ tool: 'Edit', input: { ...change, replace_all: 'false' } }))
     expect(container.textContent).toContain('"replace_all": "false"')
     now(bash({ tool: 'mcp__x', input: { replace_all: false } }))
-    expect(container.textContent).toContain('"replace_all": false')
+    expect(container.textContent).toContain('replace_allfalse')
   })
 
   it('names the file of a plan in a plain line, and shows all else that came with it', async () => {
@@ -129,17 +130,19 @@ describe('what a card shows', () => {
   })
 
   it('is each file of a patch with its lines, and what else a yes allows', async () => {
-    const { container } = await show(bash({
+    const { container } = await showOf(api.CODEX, bash({
       tool: 'Patch', title: 'Codex wants to change files',
-      why: 'With a yes, Codex may also write anywhere in /else for the rest of this session.',
       input: { changes: [
         { path: '/repo/a.py', kind: 'update', diff: '@@ -1 +1 @@\n-old\n+<b>new</b>\n', moved_to: '/repo/b.py' }, { path: '/repo/c.py', kind: 'delete', diff: 'x' },
-      ] },
+      ], 'also asks for, until this session ends': { 'may write in': ['/else'] } },
     }))
     const text = container.textContent!
-    for (const part of ['/repo/a.py', 'moved to /repo/b.py', '- old', '+ <b>new</b>', '/repo/c.py', 'deleted', 'write anywhere in /else']) {
+    for (const part of ['/repo/a.py', 'moved to /repo/b.py', '- old', '+ <b>new</b>', '/repo/c.py', 'deleted']) {
       expect(text).toContain(part)
     }
+    const right = screen.getByText('also asks for, until this session ends:')
+    expect(right.className).toBe('chat-right')
+    expect(right.nextElementSibling!.textContent).toBe('may write in:/else')
     expect(text).not.toContain('"changes"')
   })
 

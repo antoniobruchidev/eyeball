@@ -42,7 +42,7 @@ It is a real PTY, so Claude's TUI, Ctrl-C and job control all work.
 
 These build on it: [interactive commands](interactive-commands.md) that
 Claude hands to you, [voice input](voice-input.md), and the
-[chat with Claude](chat.md), a window to talk to Claude without a terminal. A
+[chat with Claude or Codex](chat.md), a window to talk to them without a terminal. A
 chat moves into a terminal tab with **Open in terminal**, and back.
 
 ### Window size and text size
@@ -204,7 +204,8 @@ For a remote device, these need an unlock:
   [permission question](phone-and-claude.md#permission-questions) is about or
   answering it
 - [voice input](voice-input.md)
-- everything in the [chat with Claude](chat.md#from-another-device), its titles too
+- everything in the dashboard's [chat with Claude or Codex](chat.md#from-another-device),
+  its titles too
 - Connect phone, Allow on a pending device, and Rotate
 - [Services](services.md): Start, Stop, and reading, writing or deleting a
   key in the env file

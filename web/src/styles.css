@@ -515,7 +515,10 @@ a.docs-chip { font-size: 12px; text-decoration: none; }  /* a link in the header
 .chat-action-head { display: flex; gap: 8px; font-size: 12px; }
 .chat-failed { color: var(--fail-strong); font-weight: 600; }
 .chat-about { white-space: pre-wrap; margin: 4px 0; color: var(--muted); font-size: 12px; }
-.chat-named { margin: 0 0 4px; padding: 0 0 0 16px; font-size: 12px; }
+.chat-right { white-space: pre-wrap; margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+.chat-given { margin: 4px 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); }
+.chat-given-name { margin: 4px 0 0; color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.chat-named { margin: 0 0 4px; padding: 0 0 0 16px; font-size: 13px; }
 ul.chat-named { list-style: none; font-family: var(--mono); overflow-wrap: anywhere; }
 .chat-box { max-height: 300px; overflow: auto; margin: 4px 0; padding: 6px 8px; background: var(--bg-rail);
   border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 12px;

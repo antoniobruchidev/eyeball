@@ -9,6 +9,7 @@ export function ActionInput({ agent, tool, input }: { agent: ChatAgent; tool: st
   // For Codex, all that stands beside a command or a change is put there by Eyeball, and so are the rights it asks for.
   const isCodex = agent.id === 'codex'
   const Others = isCodex ? Named : Rest
+  if (tool.startsWith('mcp__')) return <Given input={input} />
   if (tool === 'Bash' && typeof input.command === 'string') {
     const { command, description, ...rest } = input
     const folder = isCodex && typeof rest.folder === 'string' ? rest.folder : null
@@ -100,9 +101,9 @@ export function OtherFolder({ folder }: { folder: string }) {
 /** Fields whose names are words for people. */
 function Named({ input }: { input: Record<string, unknown> }) {
   return Object.entries(input).map(([name, value]) => {
-    if (typeof value === 'string' || typeof value === 'boolean') {
-      const said = typeof value === 'string' ? value : value ? 'yes' : 'no'
-      return <p key={name} className="chat-about">{name}: <span><Visible text={said} oneLine /></span></p>
+    if (['string', 'number', 'boolean'].includes(typeof value)) {
+      const said = typeof value === 'boolean' ? (value ? 'yes' : 'no') : String(value)
+      return <p key={name} className="chat-right">{name}: <span><Visible text={said} oneLine /></span></p>
     }
     const isList = Array.isArray(value) && value.every(each => typeof each === 'string')
     if (!isList && (typeof value !== 'object' || value === null || Array.isArray(value))) {
@@ -110,13 +111,32 @@ function Named({ input }: { input: Record<string, unknown> }) {
     }
     return (
       <Fragment key={name}>
-        <p className="chat-about">{name}:</p>
+        <p className="chat-right">{name}:</p>
         {isList
           ? <ul className="chat-named">{value.map((each, i) => <li key={i}><Visible text={each} oneLine /></li>)}</ul>
           : <div className="chat-named"><Named input={value as Record<string, unknown>} /></div>}
       </Fragment>
     )
   })
+}
+
+/** What the tool of a server was given: each name with its value, in a place of its own, so that none passes for a line of
+ * Eyeball. */
+function Given({ input }: { input: Record<string, unknown> }) {
+  if (Object.keys(input).length === 0) return null
+  return (
+    <>
+      <p className="chat-about">What the tool is given:</p>
+      <div className="chat-given">
+        {Object.entries(input).map(([name, value]) => (
+          <Fragment key={name}>
+            <p className="chat-given-name"><Visible text={name} oneLine /></p>
+            <TextBox text={asText(value)} />
+          </Fragment>
+        ))}
+      </div>
+    </>
+  )
 }
 
 /** The fields that have no place of their own. */

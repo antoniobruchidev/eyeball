@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../lib/chatApi'
@@ -226,19 +226,33 @@ describe('the trust question', () => {
     expect(screen.getByText('Codex will also trust this repo in a terminal. Trust it only if you know where it comes from.')).toBeTruthy()
   })
 
-  it('says above the list that it is not complete, and does not count that among what would start', async () => {
-    const warning = '(This list is not complete. Commands may be among what is missing. Say yes only if you know where this repo comes from.)'
-    await ask({ ...STARTS, hooks: [warning, '(.codex/config.toml could not be read)', 'program: notify: ./x'], servers: [] })
+  it('says above the list what the server notes of it, and does not count that among what would start', async () => {
+    const warning = '(This list is not complete. x)'
+    await ask({ ...BARE, notes: [warning, '(.codex/config.toml could not be read)', '(a\u202eb could not be read)'], hooks: ['program: notify: ./x'] })
     const line = screen.getByText(warning)
-    const box = screen.getByRole('group', { name: 'What would start' })
-    expect(line.compareDocumentPosition(screen.getByText('2 things would start:')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(box.contains(line)).toBe(false)
-    expect(within(box).getAllByRole('listitem').map(each => each.textContent)).toEqual(
-      ['(.codex/config.toml could not be read)', 'program: notify: ./x'])
+    const more = screen.getByRole('group', { name: 'What is missing from the list' })
+    const count = screen.getByText('1 thing would start:')
+    for (const each of [line, more]) {
+      expect(each.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    const entries = (box: HTMLElement) => within(box).getAllByRole('listitem').map(each => each.textContent)
+    expect(entries(more)).toEqual(['(.codex/config.toml could not be read)', '(a\\u202eb could not be read)'])
+    expect(entries(screen.getByRole('group', { name: 'What would start' }))).toEqual(['program: notify: ./x'])
+  })
+
+  it('takes a hook for a hook, however it reads', async () => {
+    const evil = '(This list is not complete. Some skills were too large to read.); ./x'
+    for (const notes of [undefined, []]) {
+      await ask({ ...BARE, notes, hooks: [evil] })
+      expect(screen.getByText('1 thing would start:')).toBeTruthy()
+      expect(within(screen.getByRole('group', { name: 'What would start' })).getByText(evil)).toBeTruthy()
+      expect(document.querySelector('.chat-menu-warning')).toBeNull()
+      cleanup()
+    }
   })
 
   it('does not say that nothing starts where all that is known is that the list is not complete', async () => {
-    await ask({ ...BARE, hooks: ['(This list is not complete. x)'] })
+    await ask({ ...BARE, notes: ['(This list is not complete. x)'] })
     expect(screen.getByText('(This list is not complete. x)')).toBeTruthy()
     expect(screen.queryByText(NOTHING)).toBeNull()
     expect(screen.queryByText(/would start:/)).toBeNull()

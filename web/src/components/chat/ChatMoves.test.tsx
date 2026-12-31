@@ -37,12 +37,12 @@ let write: (text: string) => void
 let views: Map<string, ChatViewState>
 const UPLOADS = { pick: () => {}, attach: () => {}, again: () => {}, remove: () => {}, lost: () => {}, known: () => false }
 const SPEECH = { busy: false, lost: null, onBusy: () => {}, onKeep: () => {}, onLost: () => {} }
-function Held({ text, speech = SPEECH }: { text: string; speech?: Speech }) {
+function Held({ text, speech = SPEECH, agent = api.CLAUDE }: { text: string; speech?: Speech; agent?: api.ChatAgent }) {
   const [draft, setDraft] = useState({ ...NO_DRAFT, text })
   write = words => setDraft(now => ({ ...now, text: words }))
   return (
     <ChatView
-      agent={api.CLAUDE} id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech} uploads={UPLOADS}
+      agent={agent} id="c_1" views={views} draft={draft} onDraft={(_, change) => setDraft(change)} hidden={false} onLive={() => {}} voice={false} speech={speech} uploads={UPLOADS}
       terminalLock="none" onTerminal={onTerminal} onChat={onChat} onMoved={onMoved} onResumed={onResumed}
     />
   )
@@ -120,6 +120,16 @@ describe('moving a chat to a terminal', () => {
     expect(question()!.textContent).toContain('sudo true')
     await yes('Open anyway')
     expect(toTerminal).toHaveBeenLastCalledWith('c_1', { end_background: true })
+  })
+
+  it('names Codex where its session may be open elsewhere', async () => {
+    toTerminal.mockRejectedValueOnce(needs('anyway', { where: 'elsewhere' }))
+    render(<Held text="" agent={api.CODEX} />)
+    await act(async () => {})
+    gives({ agent: 'codex' })
+    await click('Open in terminal')
+    expect(question()!.textContent).toContain(
+      'This Codex session seems to be open in another terminal or dashboard. Open it in a new terminal anyway?')
   })
 
   it('sends both yeses together, and none of them with the next attempt', async () => {

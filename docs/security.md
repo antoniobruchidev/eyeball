@@ -151,10 +151,10 @@ This is about a Claude in a terminal. The next part is about the other kind.
 
 ### The chat in the dashboard
 
-A [chat with Claude](chat.md) can run commands, so it has the locks of the
+A [chat with Claude or Codex](chat.md) can run commands, so it has the locks of the
 terminal: it exists only where the terminal is on, it is for you alone, and another
 device needs the terminal password. Until then that device sees that a chat is
-there, whether Claude works or waits for an answer, and the chat's branch, mode,
+there, whether the agent works or waits for an answer, and the chat's branch, mode,
 model and session id. It gets no title, no text, no question and nothing of
 what runs in the background, and can upload no file.
 
@@ -166,23 +166,34 @@ type into a terminal of the dashboard.
   question and counts once.
 - The modes of Claude Code that ask nothing are not offered. If Claude Code
   switches to one by itself, Eyeball switches it back, or ends the chat.
+- For Codex, full access, never asking and its automatic reviewer are not offered. If Codex
+  reports other limits than the chat asked for, the chat ends. In **Works in this repo** it
+  changes files of the repo and runs commands without asking, inside its own sandbox, and
+  asks before it leaves that. An "always" for a command is saved in Codex's own rules: it
+  counts for all repos, and such commands then run outside the sandbox. The card says so
+  first.
 - A repo's own hooks and servers start only after you said that you
   [trust it](chat.md#do-you-trust-this-repo). One yes counts for the repo and all
   its worktrees. The question shows what starts, what the settings allow, and the
   skills and agents of the folder this dashboard belongs to, not those of each
-  worktree.
-- Your messages, Claude's replies, session titles, the files you attach with their names, and
+  worktree. If the list is not complete, the question says so.
+- That question is asked for each agent apart, and for Codex before Codex starts. A yes for
+  Codex also makes Codex trust the repo in a terminal. Hooks of the repo run in Codex only
+  once you have reviewed them there with `/hooks`. See [Trust, for Codex](chat.md#trust-for-codex).
+- Eyeball never reads the credentials of Codex and offers no sign-in for it.
+- Your messages, the agent's replies, session titles, the files you attach with their names, and
   account data are not written to any log of Eyeball.
 - [Files you attach](chat.md#giving-claude-files) are saved in the repo's
   `.eyeball/attachments`, which only you can enter, and are never executable. Each has a folder of its
   own, so none replaces another, and no link is followed there. Only the chat a file was given
   to can send it.
-- Claude is told of the files in a block with a seal, made with a key in
+- The agent is told of the files in a block with a seal, made with a key in
   `~/.config/eyeball/attachments_key`. A resumed chat takes only a block with a right seal for
   files, and shows any other as the text it is. This does not protect against a program that runs
   as you: it can read that key and make such a block.
-- What is in a file is not checked. Claude reads it, and it can hold words that are meant to
-  lead Claude astray, as a web page can. Attach a file you don't trust only in a mode that asks.
+- What is in a file is not checked. The agent reads it, and it can hold words that are meant to
+  lead it astray, as a web page can. Attach a file you don't trust only in a mode that asks,
+  which for Codex is **Reads only**.
 - Pictures and links in a reply load nothing by themselves, since that could send
   something out.
 

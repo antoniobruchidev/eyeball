@@ -29,7 +29,7 @@ export function MoveQuestion({ agent, ask, onYes, onStay }: { agent: ChatAgent; 
     case 'anyway':
       return (
         <Question key="anyway" yes="Open anyway" {...common}>
-          <p>This session seems to be open in another terminal or dashboard. Open it in a new terminal anyway?</p>
+          <p>This {agent.id === 'codex' ? 'Codex session' : 'session'} seems to be open in another terminal or dashboard. Open it in a new terminal anyway?</p>
         </Question>
       )
   }
