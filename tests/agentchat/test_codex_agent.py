@@ -449,7 +449,9 @@ def refused_start(codex, mode=None, **changes):
 
 def test_active_writer(codex):
     codex.on("thread/resume", {"error": {"code": -32600, "message": "thread th-1 already has an active writer"}})
-    assert refused_start(codex, resume="th-1") == "This Codex session is open in another program. Close it there first."
+    assert refused_start(codex, resume="th-1") == (
+        "This Codex session is open in another program. Close it there first. After it was closed in a terminal, Codex can "
+        "hold it for about a minute more.")
 
 
 def test_a_refused_start_says_why(codex):

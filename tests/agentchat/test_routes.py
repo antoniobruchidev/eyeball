@@ -1593,7 +1593,8 @@ def test_a_codex_session_open_in_another_program_shows_codexs_refusal(here, code
     codex.on("thread/resume", {"error": {"code": -32600, "message": f"thread {OTHER} already has an active writer"}})
     answer = here.post("/api/chats", json={"agent": "codex", "session_id": OTHER})
     assert (answer.status_code, answer.json()["detail"]) == (
-        502, "This Codex session is open in another program. Close it there first.")
+        502, "This Codex session is open in another program. Close it there first. After it was "
+             "closed in a terminal, Codex can hold it for about a minute more.")
     assert here.get("/api/chats").json() == {"chats": []}
 
 
@@ -1619,7 +1620,7 @@ def test_a_codex_session_goes_to_a_terminal_and_back(app, here, repo, codex, cla
     with pytest.raises(ProcessLookupError):
         os.kill(program, 0)
     tab = app.state.terminals.get(moved.json()["terminal_id"])
-    wait_for(lambda: f"started with resume {OTHER}".encode() in tab.replay())
+    wait_for(lambda: f"started with resume --no-daemon {OTHER}".encode() in tab.replay())
     assert tab.label == "Codex"
 
     (claude.parent / "codex").unlink()

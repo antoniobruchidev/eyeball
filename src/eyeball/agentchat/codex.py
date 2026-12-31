@@ -79,7 +79,8 @@ _COMMAND = re.compile(r"\s*/(\S+)")
 
 _CLOSED_MEANWHILE = "The chat was closed while it started."
 _ENDED = "Codex ended by itself."
-_OPEN_ELSEWHERE = "This Codex session is open in another program. Close it there first."
+_OPEN_ELSEWHERE = ("This Codex session is open in another program. Close it there first. After it "
+                   "was closed in a terminal, Codex can hold it for about a minute more.")
 _NO_REASON = "Codex could not go on, and did not say why."
 _ODD_START = "Codex gave an answer that could not be read, so the chat was ended."
 _NOT_NOW = "Codex is working. That can be done only between its turns."

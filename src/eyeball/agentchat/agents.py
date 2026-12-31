@@ -108,7 +108,8 @@ def codex_kind(*, base_url: str, results_for: Callable[[str], str | None], termi
         trust=trust,
         what_starts=codex_trust.what_starts,
         trust_question=codex_trust.TRUST_QUESTION,
-        terminal=lambda cli, session_id: [cli, "resume", session_id],
+        # Without its shared server, which would run on afterwards, hold the session for a minute and keep the tab's keys.
+        terminal=lambda cli, session_id: [cli, "resume", "--no-daemon", session_id],
         in_terminal=moved.__setitem__,
         close=reader.close,
     )
