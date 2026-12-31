@@ -150,9 +150,11 @@ def test_a_version_that_cannot_be_read_is_refused(codex, answer):
     assert refused(codex) == "The version of Codex could not be read. The chat needs 0.180.0 or newer."
 
 
-def test_a_program_that_ends_at_once_is_said(codex):
+def test_a_program_that_ends_at_once_may_be_too_old(codex):
+    """As one from before `app-server` does, which has not said its version."""
     codex.on("initialize", {"exit": 2})
-    assert refused(codex) == "Codex has ended."
+    assert refused(codex) == (
+        "Codex ended as soon as it was started. It may be too old: the chat needs 0.180.0 or newer.")
 
 
 def test_a_program_that_is_not_there_is_said(codex):

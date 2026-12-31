@@ -23,6 +23,8 @@ _NEEDS = "needs {}.{}.{} or newer.".format(*OLDEST)
 _UNREADABLE_VERSION = f"The version of Codex could not be read. The chat {_NEEDS}"
 _NOT_STARTED = "Codex could not be started."
 _ENDED = "Codex has ended."
+# As a version from before `app-server` does, which has no way to say its number.
+_ENDED_AT_ONCE = f"Codex ended as soon as it was started. It may be too old: the chat {_NEEDS}"
 _NO_ANSWER = "Codex did not answer in time."
 _ODD_ANSWER = "Codex gave an answer that could not be read."
 _REFUSED = "Codex refused, and did not say why."
@@ -104,10 +106,17 @@ class CodexServer:
                 raise EyeballError(_NOT_STARTED) from error
             self._watcher = asyncio.create_task(self._watch())
         try:
-            answer = await self.call("initialize", {
-                "clientInfo": {"name": "eyeball", "title": "Eyeball", "version": eyeball_version()},
-                "capabilities": {"experimentalApi": True},
-            })
+            try:
+                answer = await self.call("initialize", {
+                    "clientInfo": {"name": "eyeball", "title": "Eyeball", "version": eyeball_version()},
+                    "capabilities": {"experimentalApi": True},
+                })
+            except CodexError:
+                raise
+            except EyeballError as error:
+                if self._over and not self._closing.is_set():
+                    raise EyeballError(_ENDED_AT_ONCE) from error
+                raise
             _check_version(answer.get("userAgent"))
             self._send({"method": "initialized"})
         except BaseException:
