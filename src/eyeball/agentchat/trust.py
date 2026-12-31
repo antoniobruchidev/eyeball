@@ -39,6 +39,10 @@ _BEFORE_AN_ADDRESS = "".join(map(chr, range(33)))  # the parser passes over thes
 log = logging.getLogger(__name__)
 
 
+class TooLarge(ValueError):
+    pass
+
+
 class Trust:
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -106,18 +110,24 @@ def what_starts(repo_root: Path) -> dict:
         changed += others
     servers = _from(repo_root, _SERVERS, _servers, [{"name": f"({_SERVERS} could not be read)", "command": ""}])
     brings, missed = _brings(repo_root)
+    return as_shown(hooks, servers, allows, changed, brings, missed)
+
+
+def as_shown(hooks: list[str], servers: list[dict], allows: list[str], changed: list[str], brings: list[dict],
+             missed: list[str]) -> dict:
+    """The list as the owner gets it, with its digest."""
     # All that goes to the owner passes here: the text is the repo's and must not pass itself off as something else.
-    shown = {"hooks": list(dict.fromkeys(map(_visible, hooks))),
-             "servers": [{key: _visible(value) for key, value in server.items()} for server in servers],
-             "allows": list(dict.fromkeys(map(_visible, allows))),
-             "changes": list(dict.fromkeys(map(_visible, changed))),
-             "brings": [{key: _visible(value) if isinstance(value, str) else [*map(_visible, value)]
+    shown = {"hooks": list(dict.fromkeys(map(visible, hooks))),
+             "servers": [{key: visible(value) for key, value in server.items()} for server in servers],
+             "allows": list(dict.fromkeys(map(visible, allows))),
+             "changes": list(dict.fromkeys(map(visible, changed))),
+             "brings": [{key: visible(value) if isinstance(value, str) else [*map(visible, value)]
                          for key, value in each.items()} for each in brings],
-             "missed": missed}
+             "missed": list(map(visible, missed))}
     return {**shown, "digest": hashlib.sha256(json.dumps(shown).encode()).hexdigest()}
 
 
-def _visible(text: str) -> str:
+def visible(text: str) -> str:
     """`text` with what does not print written out: a new line as \\n, a turn of the writing direction as \\u202e."""
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
@@ -125,7 +135,7 @@ def _visible(text: str) -> str:
 def _from[T](repo_root: Path, name: str, take: Callable[[dict], T], unread: T) -> T:
     """What `take` finds in that file of the repo; `unread` if the file as a whole cannot be read."""
     try:
-        data = _load(Path(repo_root) / name)
+        data = json.loads(read_text(Path(repo_root) / name))
         return take(data) if isinstance(data, dict) else unread
     except FileNotFoundError:
         return take({})
@@ -133,8 +143,8 @@ def _from[T](repo_root: Path, name: str, take: Callable[[dict], T], unread: T) -
         return unread
 
 
-def _load(path: Path) -> object:
-    """The JSON of a regular file, or of a link to one, that is not too large. A byte order mark is let pass."""
+def read_text(path: Path) -> str:
+    """The text of a regular file, or of a link to one, that is not too large. A byte order mark is let pass."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # without the second, opening a fifo waits for a writer
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -144,9 +154,9 @@ def _load(path: Path) -> object:
     finally:
         os.close(fd)
     if len(data) > _MOST_BYTES:
-        raise ValueError("too large")
+        raise TooLarge("too large")
     # A byte that is not UTF-8 is replaced, not refused: one must not hide all the file would run.
-    return json.loads(data.decode("utf-8-sig", errors="replace"))
+    return data.decode("utf-8-sig", errors="replace")
 
 
 def _or(read: Callable[[], str], instead: str) -> str:
@@ -225,9 +235,9 @@ def _started(settings: dict, unread: Callable[[str], str]) -> list[str]:
                 found.append(unread(what))
                 continue
             found += [_or(partial(_hook, hook), unread(what)) for hook in entries]
-    found += [_or(partial(_command_line, {"command": settings[key]}), unread(key))
+    found += [_or(partial(command_line, {"command": settings[key]}), unread(key))
               for key in _HELPERS if key in settings]
-    found += [_or(partial(_command_line, settings[key]), unread(key)) for key in _COMMAND_OBJECTS if key in settings]
+    found += [_or(partial(command_line, settings[key]), unread(key)) for key in _COMMAND_OBJECTS if key in settings]
     found += [command if isinstance(command, str) else unread("headersHelper")
               for command in _header_commands(marketplaces(settings))]
     plugins = settings.get("enabledPlugins", {})
@@ -251,9 +261,9 @@ def _header_commands(config: object) -> Iterator[object]:
 def _hook(hook: dict) -> str:
     kind = hook.get("type", "command")
     if kind == "command":
-        return _command_line(hook)
+        return command_line(hook)
     if kind == "http":  # it sends what Claude does to that address
-        return f"(an http hook to {_address(hook['url'])})"
+        return f"(an http hook to {bare_address(hook['url'])})"
     return f"({'an' if kind.startswith(('a', 'mcp')) else 'a'} {kind} hook)"
 
 
@@ -269,9 +279,9 @@ def _server(server: dict) -> str:
     """All that the entry holds: which of command and address counts is for Claude Code to say, not for a guess."""
     parts = []
     if server.get("command") is not None:
-        parts.append(_or(partial(_command_line, server), "(command could not be read)"))
+        parts.append(_or(partial(command_line, server), "(command could not be read)"))
     if server.get("url") is not None:
-        address = _or(partial(_address, server["url"]), "")
+        address = _or(partial(bare_address, server["url"]), "")
         if not address:
             parts.append("(address could not be read)")
         else:
@@ -282,7 +292,7 @@ def _server(server: dict) -> str:
     return f"{started} (runs {server['headersHelper']})" if "headersHelper" in server else started
 
 
-def _command_line(entry: dict) -> str:
+def command_line(entry: dict) -> str:
     command, args = entry["command"], entry.get("args", [])
     if not isinstance(command, str):
         raise TypeError("a command is text")
@@ -293,7 +303,7 @@ def _command_line(entry: dict) -> str:
     return f"{command} {shlex.join(words)}" if words else command
 
 
-def _address(url: str) -> str:
+def bare_address(url: str) -> str:
     """An address without the places a password or key is put: before the host and after the path."""
     # Claude Code reads a backslash as a slash, as a browser does; Python would take what is before it for a name.
     url = re.sub(r"[\t\r\n]", "", url.replace("\\", "/")).strip(_BEFORE_AN_ADDRESS)

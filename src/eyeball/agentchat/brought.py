@@ -28,9 +28,9 @@ _MOST_HEADERS = 1 << 20  # and of all
 _KINDS = {"skill": "skills", "command": "commands", "agent": "agents", "workflow": "workflows"}
 
 
-# By folder: after how many steps its search ran out of time, and when that was. The next one stops there too, as it finds
-# the same list then, and a yes has to be to the same one.
-_stopped: dict[Path, tuple[int, float]] = {}
+# By what is looked for and folder: after how many steps its search ran out of time, and when that was. The next one stops
+# there too, as it finds the same list then, and a yes has to be to the same one.
+_stopped: dict[tuple[tuple[str, ...], Path], tuple[int, float]] = {}
 
 
 @dataclass(frozen=True)
@@ -48,39 +48,41 @@ class _TooMuch(Exception):
 
 def brought(repo_root: Path) -> tuple[list[Brought], list[str]]:
     """Those found, and what is to be said of the places that were not looked at."""
-    return _Search(Path(repo_root).resolve()).all()
+    return Search(Path(repo_root).resolve()).all()
 
 
-class _Search:
+class Search:
+    """The one for Claude. `codex_trust` has one for Codex, which shares the walk and its limits."""
+
+    holds: tuple[str, ...] = (".claude",)  # the folders in which the things are
+    endings: tuple[str, ...] = (".md", ".js")  # of the files that matter
+    things = "skills, commands, agents and workflows"
+
     def __init__(self, root: Path) -> None:
         self._root = root
         self._top = next((folder for folder in (root, *root.parents) if os.path.lexists(folder / ".git")), root)
         self._main = files.main_checkout(self._top)
         self._trees = {str(tree) for tree in files.checkouts(root)} - {str(root)}
         self._began = time.monotonic()
-        self._most_steps, since = _stopped.get(root, (None, 0.0))
+        self._most_steps, since = _stopped.get((self.holds, root), (None, 0.0))
         if self._began - since >= _KEPT_SECONDS:
             self._most_steps = None
         # One that has its end gets more time to reach it.
         self._until = self._began + _MOST_SECONDS * (1 if self._most_steps is None else 3)
         self._steps = self._looked_at = self._header_bytes = self._out = self._count = 0
         self._unread: set[str] = set()
-        self._found: list[Brought] = []
+        self._found: list = []
 
     def all(self) -> tuple[list[Brought], list[str]]:
         missed = []
         try:
             for folder in self._folders():
-                for kind, name in _KINDS.items():
-                    base = os.path.join(folder, ".claude", name)
-                    if kind != "workflow" and folder == str(self._top) and not os.path.lexists(base):
-                        base = os.path.join(self._main, ".claude", name)
-                    self._look(kind, base)
+                self._look_in(folder)
         except _TooMuch:
             missed.append("The repo holds too much: not all of it was looked through")
         least = "at least " if missed else ""
         if self._count > len(self._found):
-            missed.append(f"There are {least}{self._count} skills, commands, agents and workflows: only {len(self._found)} are listed")
+            missed.append(f"There are {least}{self._count} {self.things}: only {len(self._found)} are listed")
         if self._unread:
             missed.append("1 folder could not be read" if len(self._unread) == 1 else
                           f"{len(self._unread)} folders could not be read")
@@ -89,21 +91,28 @@ class _Search:
                           else f"{self._out} links lead to folders outside the repo, which were not looked through")
         return self._found, missed
 
+    def _look_in(self, folder: str) -> None:
+        for kind, name in _KINDS.items():
+            base = os.path.join(folder, ".claude", name)
+            if kind != "workflow" and folder == str(self._top) and not os.path.lexists(base):
+                base = os.path.join(self._main, ".claude", name)
+            self._look(kind, base)
+
     def _step(self) -> None:
         """Before each file or folder that is looked at, and each header that is read."""
         if self._steps == self._most_steps:
             raise _TooMuch
         if time.monotonic() >= self._until:
-            _stopped[self._root] = self._steps, self._began
+            _stopped[self.holds, self._root] = self._steps, self._began
             raise _TooMuch
         self._steps += 1
 
     def _folders(self) -> Iterator[str]:
-        """Those that may have a .claude: from the top of the repo down to the root, then all inside it that do."""
+        """Those that may have one of `holds`: from the top of the repo down to the root, then all inside it that do."""
         above = [folder for folder in self._root.parents if folder.is_relative_to(self._top)]
         yield from map(str, [*reversed(above), self._root])
         for folder, entries in self._walk(str(self._root), through_links=False):
-            if folder != str(self._root) and any(entry.name.casefold() == ".claude" for entry in entries):
+            if folder != str(self._root) and any(entry.name.casefold() in self.holds for entry in entries):
                 yield folder
 
     def _walk(self, start: str, through_links: bool) -> Iterator[tuple[str, list[os.DirEntry]]]:
@@ -124,11 +133,18 @@ class _Search:
             for entry in entries:
                 if entry.name == ".git" or entry.path in self._trees:
                     continue
-                if _is_folder(entry, follow=through_links):
+                if is_folder(entry, follow=through_links):
+                    if through_links and entry.is_symlink() and not self._follows(entry.path):
+                        continue
                     waiting.append(entry.path)
-                elif not through_links and "/.claude/" not in entry.path[len(start):] and entry.is_symlink() \
-                        and entry.name != ".claude" and _is_folder(entry, follow=True) and self._is_out(entry.path):
+                elif not through_links and entry.is_symlink() and entry.name not in self.holds \
+                        and not any(f"/{name}/" in entry.path[len(start):] for name in self.holds) \
+                        and is_folder(entry, follow=True) and self._is_out(entry.path):
                     self._out += 1
+
+    def _follows(self, link: str) -> bool:
+        """Whether a link to a folder, among the things looked for, is gone through."""
+        return True
 
     def _entries(self, folder: str) -> list[os.DirEntry]:
         """The folders and links in it, and the files of the kinds looked for, by name."""
@@ -140,7 +156,7 @@ class _Search:
                     self._looked_at += 1
                     if self._looked_at > _MOST_LOOKED_AT:
                         raise _TooMuch
-                    if entry.is_symlink() or _is_folder(entry) or entry.name.casefold().endswith((".md", ".js")):
+                    if entry.is_symlink() or is_folder(entry) or entry.name.casefold().endswith(self.endings):
                         found.append(entry)
         except (FileNotFoundError, NotADirectoryError):
             pass
@@ -153,18 +169,18 @@ class _Search:
             return
         if kind == "skill":
             for entry in self._entries(base):
-                if entry.is_symlink() or _is_folder(entry):
+                if entry.is_symlink() or is_folder(entry):
                     self._skill(base, entry)
             return
         for folder, entries in self._walk(base, through_links=True):
             for entry in entries:
-                if entry.name.casefold().endswith(".js" if kind == "workflow" else ".md") and not _is_folder(entry, follow=True):
+                if entry.name.casefold().endswith(".js" if kind == "workflow" else ".md") and not is_folder(entry, follow=True):
                     self._file(kind, base, os.path.relpath(entry.path, base))
 
     def _skill(self, base: str, entry: os.DirEntry) -> None:
         file = os.path.join(entry.path, "SKILL.md")
-        plugin = _is_there(os.path.join(entry.path, ".claude-plugin", "plugin.json"))
-        if _is_there(file) or not os.path.exists(entry.path):  # the second: a link to nothing yet
+        plugin = is_there(os.path.join(entry.path, ".claude-plugin", "plugin.json"))
+        if is_there(file) or not os.path.exists(entry.path):  # the second: a link to nothing yet
             header = self._header(file)
         elif plugin:
             header = {}
@@ -192,14 +208,21 @@ class _Search:
 
     def _add(self, kind: str, name: str, base: str, file: str, header: dict | None, other: str = "",
              plugin: bool = False) -> None:
-        self._count += 1
-        if len(self._found) >= _MOST_LISTED:
-            return
-        folder = Path(base).parent.parent
-        place = "" if folder == self._root else \
-            f"in {folder.relative_to(self._root) if folder.is_relative_to(self._root) else folder}"
+        place = self._place(Path(base).parent.parent)
         out = "through a link that leads out of the repo" if self._is_out(file) else ""
-        self._found.append(Brought(kind, name, ", ".join(filter(None, (place, out, other))), header, plugin))
+        self._list(Brought(kind, name, ", ".join(filter(None, (place, out, other))), header, plugin))
+
+    def _list(self, each: object) -> None:
+        self._count += 1
+        if len(self._found) < _MOST_LISTED:
+            self._found.append(each)
+
+    def _place(self, folder: Path) -> str:
+        return "" if folder == self._root else f"in {self._shown(folder)}"
+
+    def _shown(self, path: Path) -> str:
+        """The path from the root of the repo; the whole one for what is above."""
+        return str(path.relative_to(self._root) if path.is_relative_to(self._root) else path)
 
     def _is_out(self, path: str) -> bool:
         real = Path(os.path.realpath(path))
@@ -210,7 +233,7 @@ class _Search:
             return None
         self._step()
         try:
-            text = _start(path)
+            text = read_start(path)
         except (OSError, ValueError):
             return None
         header = read_header(text)
@@ -219,7 +242,7 @@ class _Search:
         return header
 
 
-def _start(path: str) -> str:
+def read_start(path: str) -> str:
     """The first part of a regular file, with plain line ends. A byte order mark is let pass."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # without the second, opening a fifo waits for a writer
     with os.fdopen(fd, "rb") as file:
@@ -231,14 +254,14 @@ def _start(path: str) -> str:
     return data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
 
 
-def _is_folder(entry: os.DirEntry, follow: bool = False) -> bool:
+def is_folder(entry: os.DirEntry, follow: bool = False) -> bool:
     try:
         return entry.is_dir(follow_symlinks=follow)
     except OSError:
         return False
 
 
-def _is_there(path: str) -> bool:
+def is_there(path: str) -> bool:
     """Also where that cannot be told."""
     try:
         os.lstat(path)
