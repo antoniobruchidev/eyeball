@@ -36,7 +36,7 @@ _LEFT_OUT = {"runs": "that can start something", "rules": "rule files", "setting
              "texts": "settings that may name a program", "doing": "that can start something",
              "skills": "skills and agents", "links": "links out of the repo",
              "unread": "files that could not be shown", "named": "files that are named for agents"}
-_HARMLESS = ("settings", "skills", "links")  # left out, these hide no command; the settings here are without text
+_HARMLESS = ("settings", "skills")  # left out, these hide no command; the settings here are without text
 _INCOMPLETE = ("(This list is not complete. Commands may be among what is missing. "
                "Say yes only if you know where this repo comes from.)")
 _OTHERS = "(its other settings are not shown)"
@@ -122,7 +122,7 @@ class _Search(Search):
         self._later: list[str] = []
         self._later_left = _MOST_LATER
         self._named: dict[tuple[str, str], str] = {}  # files for agents: folder and name, and as written if with ..
-        self._gaps = 0  # files that were not read, and commands and texts that were cut
+        self._gaps = 0  # what was not read or leads out of the repo, and commands and texts that were cut
         self.rest = hashlib.sha256()  # of what is left out or cut off, so that a yes is to that too
         self._room = {share: list(most) for share, most in _SHARES.items()}
         self._left_out: Counter[str] = Counter()
@@ -191,8 +191,6 @@ class _Search(Search):
                 self._step()  # telling where a link leads takes time too
                 if self._is_inside(file):
                     self._agent(file)
-                elif is_there(file):  # a file out of the repo, which is not looked at
-                    self._gaps += 1
         for folder in self._later:
             self._look_at_rest(folder)
 
@@ -212,6 +210,7 @@ class _Search(Search):
         if not is_there(path):
             return False
         if self._is_out(path):
+            self._gaps += 1
             if hash(path) not in self._seen:
                 self._seen.add(hash(path))
                 self._keep("links", self.outside, f"{self._shown(Path(path))} leads out of the repo and was not looked at")

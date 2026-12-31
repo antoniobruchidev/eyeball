@@ -398,8 +398,9 @@ def test_very_many_links_out_are_counted_and_push_out_no_command(repo):
     put(repo, f"zz/{CONFIG}", 'mcp_servers.a.command = "x"')
     found = what_starts(repo)
     assert len(found["missed"]) < 300
-    assert found["hooks"][0].startswith("(Not everything is shown. Left out: ") and " links out of the repo" in found["hooks"][0]
-    assert found["hooks"][1:] == [f"z/{CONFIG}: program: notify: run"]
+    assert found["hooks"][0] == INCOMPLETE
+    assert found["hooks"][1].startswith("(Not everything is shown. Left out: ") and " links out of the repo" in found["hooks"][1]
+    assert found["hooks"][2:] == [f"z/{CONFIG}: program: notify: run"]
     assert found["servers"] == [{"name": f"a (zz/{CONFIG}: mcp_servers)", "command": "x"}]
 
 
@@ -620,7 +621,7 @@ def test_nor_does_the_name_of_a_folder_a_file_or_an_agent(repo):
     (repo / ".codex/rules").mkdir()
     (repo / f".codex/rules/{odd}.rules").symlink_to("/dev/null")
     found = what_starts(repo)
-    assert found["hooks"] == [f'"{odd}/{CONFIG}": program: notify: n']
+    assert found["hooks"] == [INCOMPLETE, f'"{odd}/{CONFIG}": program: notify: n']
     assert brings(found) == [
         ("agent", f'"{odd}"', ".codex/agents/a.toml", [f"program: notify: {CLAIM}: y", 'server "a: b": c']),
         ("skill", f'"{odd}"', "", [])]
@@ -716,10 +717,13 @@ def test_a_search_cut_short_is_said_and_apart_from_claudes(repo, monkeypatch):
 
 @pytest.mark.parametrize("link", [
     ".codex", CONFIG, ".codex/hooks.json", ".codex/rules", ".codex/rules/a.rules", ".codex/rules/more", ".codex/agents",
-    ".agents", ".agents/skills", ".agents/skills/s", ".agents/skills/s/SKILL.md", ".agents/skills/s/agents/openai.yaml"])
+    ".agents", ".agents/skills", ".agents/skills/s", ".agents/skills/s/SKILL.md", ".agents/skills/s/agents/openai.yaml",
+    "below/.codex", "below/.agents", ".agents/plugins/marketplace.json", ".codex/agents/a.toml",
+    ".claude-plugin"])
 def test_a_link_out_of_the_repo_is_named_and_not_followed(tmp_path, repo, link):
     out = tmp_path / "out"
-    for name in ("config.toml", "hooks.json", "a.rules", "rules/a.rules", "SKILL.md", "s/SKILL.md", "skills/s/SKILL.md"):
+    for name in ("config.toml", "hooks.json", "a.rules", "rules/a.rules", "SKILL.md", "s/SKILL.md", "skills/s/SKILL.md",
+                 "marketplace.json", "a.toml"):
         put(out, name, 'model = "s3cret"')
     if link.endswith("openai.yaml"):
         put(repo, ".agents/skills/s/SKILL.md")
@@ -729,7 +733,7 @@ def test_a_link_out_of_the_repo_is_named_and_not_followed(tmp_path, repo, link):
     found = what_starts(repo)
     assert found["missed"] == [f"{link} leads out of the repo and was not looked at"]
     assert "s3cret" not in json.dumps(found)
-    assert (found["hooks"], found["allows"]) == ([], [])
+    assert (found["hooks"], found["allows"]) == ([INCOMPLETE], [])
     assert len(found["brings"]) == link.endswith("openai.yaml")
 
 
