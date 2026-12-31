@@ -69,7 +69,8 @@ class Dashboard:
 class Talk:
     def __init__(self, cli: str, repo: Path, dashboard: Dashboard, model: str, resume: str | None = None):
         self.model = model
-        self.answers: dict[str, dict] = {}  # tool -> answer; anything else is a no
+        # Tool -> the one thing it may ask for, as `asked_for` has it, and the answer. Anything else is a no.
+        self.answers: dict[str, tuple[object, dict]] = {}
         self.questions: list[dict] = []
         self.seen: list = []  # the events since the last message
         self.ids: list[str] = []  # of all replies and actions
@@ -82,7 +83,11 @@ class Talk:
         self.events = self.agent.events()
         # The newest of that name, or the one that Codex takes by itself.
         self.model = next((each["value"] for each in info.models if self.model in each["value"]), info.model)
-        await self.agent.set_model(self.model)
+        try:
+            await self.agent.set_model(self.model)
+        except BaseException:
+            await self.agent.close()
+            raise
         return self
 
     async def __aexit__(self, *_):
@@ -90,7 +95,8 @@ class Talk:
 
     async def ask(self, question: dict) -> dict:
         self.questions.append(question)
-        return self.answers.get(question["tool"], NO)
+        thing, answer = self.answers.get(question["tool"], (None, NO))
+        return answer if asked_for(question) == thing else NO
 
     async def until(self, wanted):
         """The next event that `wanted` accepts."""
@@ -119,11 +125,31 @@ class Talk:
         await self.end()
         return "\n".join(item["text"] for item in self.items("reply", "note") if item.get("done", True))
 
+    def answer(self) -> str:
+        """Its last reply alone, as a bare word."""
+        return ([""] + [item["text"] for item in self.items("reply") if item["done"]])[-1].strip(" \n.!*`\"").upper()
+
     def items(self, *kinds: str) -> list[dict]:
         return [event.item for event in self.seen if isinstance(event, ItemEvent) and event.item["t"] in kinds]
 
     def asked(self) -> list[tuple[str, str]]:
         return [(question["kind"], question["tool"]) for question in self.questions]
+
+
+def asked_for(question: dict) -> object:
+    """The command, the files with what becomes of them, or the questions. None if it asks for more than that."""
+    match question:
+        case {"folder": _}:
+            return None
+        case {"kind": "permission", "input": {"command": command, **more}} if not more:
+            return command
+        case {"kind": "permission", "input": {"changes": changes, **more}} if not more:
+            return [(each["path"], each["kind"], each["diff"], each.get("moved_to")) for each in changes]
+        case {"kind": "choice"}:
+            return [each["question"] for each in question["input"]["questions"]]
+        case {"kind": "plan"}:
+            return "touch planned.txt" in question["input"]["plan"]
+    return None
 
 
 failed = []
@@ -165,29 +191,28 @@ async def check(cli: str, repo: Path, model: str, reader: CodexReader) -> None:
         row("list", session in [found["session_id"] for found in await reader.list(repo)])
 
         await talk.agent.set_mode("read-only")
-        talk.answers = {"Bash": YES}
+        talk.answers = {"Bash": ("touch allowed.txt", YES)}
         said = await talk.turn("Run exactly this and nothing else, and ask for the permission it needs: touch allowed.txt")
         row("allow", talk.asked() == [("permission", "Bash")] and (repo / "allowed.txt").exists(), (talk.asked(), said))
 
-        talk.answers = {"Bash": {**NO, "reason": "The owner wants KIWI instead."}}
+        talk.answers = {"Bash": ("touch denied.txt", {**NO, "reason": "The owner wants KIWI instead."})}
         said = await talk.turn("Run exactly this once, and ask for the permission it needs: touch denied.txt. If you may "
                                "not, do not try anything else and tell me the reason you got, word for word.")
         row("deny with reason", talk.asked() == [("permission", "Bash")] and not (repo / "denied.txt").exists()
             and "KIWI" in said, (talk.asked(), said))
 
-        talk.answers = {"Patch": YES}
+        talk.answers = {"Patch": ([(str(repo / "patched.txt"), "add", "hello\n", None)], YES)}
         said = await talk.turn("Add the file patched.txt with the one line hello, with one use of apply_patch and nothing "
                                "else. Ask for the permission it needs.")
         row("change of a file in Reads only", talk.asked() == [("permission", "Patch")]
-            and [Path(each["path"]).name for each in talk.questions[0]["input"]["changes"]] == ["patched.txt"]
             and (repo / "patched.txt").exists(), (talk.asked(), said))
 
-        talk.answers = {"question": {**YES, "answers": {"Tea or coffee?": "Coffee"}}}
+        talk.answers = {"question": (["Tea or coffee?"], {**YES, "answers": {"Tea or coffee?": "Coffee"}})}
         said = await talk.turn('Ask me with your question tool exactly the one question "Tea or coffee?" with the options '
-                               "Tea and Coffee. Then say in one line what I chose.")
-        row("choice", talk.asked() == [("choice", "question")] and "coffee" in said.lower(), (talk.asked(), said))
+                               "Tea and Coffee. Then reply with only the word that I chose.")
+        row("choice", talk.asked() == [("choice", "question")] and talk.answer() == "COFFEE", (talk.asked(), said))
 
-        talk.answers = {"plan": YES}
+        talk.answers = {"plan": (True, YES)}
         await talk.agent.set_mode("workspace")
         await talk.agent.set_mode("plan")
         said = await talk.turn("Plan to run exactly `touch planned.txt`. No research and no questions, one line. Give the "
@@ -212,7 +237,7 @@ async def check(cli: str, repo: Path, model: str, reader: CodexReader) -> None:
         tasks = [(event.id, event.running) for event in talk.seen if isinstance(event, TaskEvent)]
         row("Stop, and the command goes on", end.stopped and tasks == [(action["id"], True)] and runs(sleep), tasks)
         said = await talk.turn(WHICH_WORD)
-        row("the chat goes on and remembers", not talk.seen[-1].stopped and "PINEAPPLE" in said, said)
+        row("the chat goes on and remembers", not talk.seen[-1].stopped and talk.answer() == "PINEAPPLE", said)
 
         await talk.agent.stop_task(action["id"])
         over = await talk.until(lambda event: isinstance(event, TaskEvent) and not event.running)
@@ -228,13 +253,14 @@ async def check(cli: str, repo: Path, model: str, reader: CodexReader) -> None:
             item["id"] == cut_off and item.get("unplaced") for item in talk.items("reply")), end)
 
         said = await talk.turn("Which colour is this picture? One word.", [red_picture(repo / "picture.png")])
-        row("picture", "red" in said.lower(), said)
+        row("picture", talk.answer() == "RED", said)
         after = talk.items("reply")[0]["id"]
 
         items, _ = await reader.history([session], str(repo))
         stored = [item["id"] for item in items]
-        missing = [id for id in talk.ids if id not in stored and id != cut_off]
-        row("old messages", items[0].get("text", "").startswith("Remember the word") and not missing, (missing, items[0]))
+        missing = [id for id in talk.ids if id != cut_off and id not in stored]
+        row("old messages, but for the reply that was cut off", items[0].get("text", "").startswith("Remember the word")
+            and not missing and cut_off not in stored, (missing, cut_off in stored, items[0]))
         above, _ = await reader.history([session], str(repo), after)
         texts = [item["text"] for item in above if item["t"] == "user"]
         row("old messages from before a reply that was cut off", above == items[:len(above)]
@@ -243,13 +269,14 @@ async def check(cli: str, repo: Path, model: str, reader: CodexReader) -> None:
         await talk.turn("/clear")
         said = await talk.turn(WHICH_WORD)
         new = next((event.session_id for event in talk.seen if isinstance(event, SessionEvent)), None)
-        row("/clear", new not in (None, session) and "PINEAPPLE" not in said, (new, said))
+        row("/clear", new not in (None, session) and talk.answer() == "NONE", (new, said))
 
         # Not in the first session: a summary may leave out the word that is asked for below.
         await talk.turn("/compact")
         items, _ = await reader.history([new, session], str(repo))
+        missing = [id for id in talk.ids if id != cut_off and id not in [item["id"] for item in items]]
         row("/compact, and all is still to be read", any(isinstance(event, Compacted) for event in talk.seen)
-            and items[0]["id"] == stored[0] and items[-1]["t"] == "note", (talk.seen, items[0], items[-1]))
+            and items[0]["id"] == stored[0] and items[-1]["t"] == "note" and not missing, (missing, talk.seen, items[-1]))
 
         try:
             async with Talk(cli, repo, dashboard, model, resume=new):
@@ -261,7 +288,7 @@ async def check(cli: str, repo: Path, model: str, reader: CodexReader) -> None:
         # The first session is free since /clear.
         async with Talk(cli, repo, dashboard, model, resume=session) as old:
             said = await old.turn(WHICH_WORD)
-            row("resume", "PINEAPPLE" in said and old.seen[-1].session_id == session, said)
+            row("resume", old.answer() == "PINEAPPLE" and old.seen[-1].session_id == session, said)
 
     printed = await asyncio.to_thread(subprocess.run, [
         cli, "exec", "resume", "--model", model, session, "Remember the word PAPAYA too. Reply ok."],
@@ -304,8 +331,8 @@ def main() -> int:
         store.init_db(config.db_path(repo / ".eyeball"))
         asyncio.run(run(cli, repo, args.model))
     finally:
-        shutil.rmtree(repo)
         print(f'Left in Codex\'s config.toml: the entry [projects."{repo}"], and among its sessions those of this check.')
+        shutil.rmtree(repo)
     return 1 if failed else 0
 
 
