@@ -32,10 +32,16 @@ _SHARES = {"runs": (448 << 10, 2000), "rules": (160 << 10, 500), "settings": (16
            "doing": (96 << 10, 500), "skills": (80 << 10, 1000), "links": (24 << 10, 200),
            "unread": (32 << 10, 300)}
 _LEFT_OUT = {"runs": "that can start something", "rules": "rule files", "settings": "settings",
-             "doing": "skills and agents", "skills": "skills and agents", "links": "links out of the repo",
-             "unread": "files that could not be shown"}
+             "doing": "that can start something", "skills": "skills and agents", "links": "links out of the repo",
+             "unread": "files that could not be shown", "named": "files that are named for agents"}
 _OTHERS = "(its other settings are not shown)"
+_LARGE_SIGN = "(too large to be shown, begins with)"
 _LARGE = 16 << 10  # of one entry that has no room, at least the beginning is shown
+_MOST_NAME = 200  # letters of a name, and of a whole path of a file
+_MOST_PLACE = 1000  # of all the names that lead to a setting
+_MOST_NAMED = 500  # files that configurations name for agents
+_LONGEST_PATH = 4096  # no file has a longer one
+_MOST_LATER = 16 << 20  # characters of the folders kept for a second look
 _REVIEW = "hook, does not run until you review it with /hooks in a terminal"
 _HIDDEN = "(value hidden)"
 
@@ -70,7 +76,7 @@ _HOOK_ASIDE = {"type", "timeout", "timeoutSec", "timeout_sec", "statusMessage", 
 _AGENT_TEXT = ("name", "description", "developer_instructions", "nickname_candidates")
 
 # The kind, and what there is to say. "program": its place and the command. "server": its table, its name and what is
-# started. "hook", "setting": a line. "agent": a file.
+# started. "hook": its place and the rest. "setting": a line. "agent": a file.
 type _Found = tuple[str, str | tuple[str, ...]]
 
 
@@ -107,9 +113,10 @@ class _Search(Search):
         self.unread_rules: list[str] = []
         self.allows: list[str] = []
         self.outside: list[str] = []
-        self._outside_seen: set[int] = set()
-        self._agents_seen: set[str] = set()
-        self._folders_seen: list[str] = []
+        self._outside_seen: set[int] = set()  # hashes: the paths would take much memory
+        self._agents_seen: set[int] = set()
+        self._later: list[str] = []
+        self._later_left = _MOST_LATER
         self._named: dict[tuple[str, str], None] = {}  # files for agents: the folder they are named from, and how
         self.rest = hashlib.sha256()  # of what is left out or cut off, so that a yes is to that too
         self._room = {share: list(most) for share, most in _SHARES.items()}
@@ -120,18 +127,19 @@ class _Search(Search):
         lines = [f"({CUT})"] if self._cut else []
         if self._left_out:
             counts: Counter[str] = Counter()
-            for share in _SHARES:
-                counts[_LEFT_OUT[share]] += self._left_out[share]
+            for share, what in _LEFT_OUT.items():
+                counts[what] += self._left_out[share]
             left = ", ".join(f"{count} {what}" for what, count in counts.items() if count)
             lines.append(f"(Not everything is shown. Left out: {left})")
         return lines
 
-    def _keep[T: (str, dict)](self, share: str, into: list[T], entry: T, *instead: T) -> bool:
+    def _keep[T: (str, dict)](self, share: str, into: list[T], entry: T, *instead: T, counted: str = "") -> bool:
         """Every entry comes in here, finished, with its path. Where there is no room for it, it is counted, and for one
-        that is large by itself, or an agent that starts something, the first of `instead` that fits is kept."""
+        that is large by itself, or an agent that starts something, the first of `instead` that fits is kept.
+        `counted`: as what, if not as one of its share."""
         kept = self._fits(share, into, entry)
         if not kept:
-            self._leave_out(share, entry)
+            self._leave_out(counted or share, entry)
             if _length(entry) > _LARGE or share == "doing":
                 kept = any(self._fits(share, into, each) for each in instead)
         return kept
@@ -159,13 +167,17 @@ class _Search(Search):
 
     def _look_in(self, folder: str) -> None:
         """First what can start something, so that nothing else takes the time for it."""
-        self._folders_seen.append(folder)
         if self._is_inside(os.path.join(folder, ".codex")):
             self._settings(os.path.join(folder, _CONFIG), _toml)
             self._settings(os.path.join(folder, ".codex/hooks.json"), json.loads)
         for name in _MARKETPLACES:
             if self._is_inside(os.path.join(folder, name.partition("/")[0])):
                 self._settings(os.path.join(folder, name), json.loads)
+        self._later_left -= len(folder)
+        if self._later_left >= 0:
+            self._later.append(folder)
+        else:
+            self._look_at_rest(folder)
 
     def _look_again(self) -> None:
         seen = set()
@@ -176,16 +188,19 @@ class _Search(Search):
                 self._step()  # telling where a link leads takes time too
                 if self._is_inside(file):
                     self._agent(file)
-        for folder in self._folders_seen:
-            codex, agents = os.path.join(folder, ".codex"), os.path.join(folder, ".agents")
-            if self._is_inside(codex):
-                for file in self._files(os.path.join(codex, "agents"), ".toml"):
-                    self._agent(file)
-                for file in self._files(os.path.join(codex, "rules"), ".rules"):
-                    self._rules(file)
-                self._skills(folder, os.path.join(codex, "skills"))
-            if self._is_inside(agents):
-                self._skills(folder, os.path.join(agents, "skills"))
+        for folder in self._later:
+            self._look_at_rest(folder)
+
+    def _look_at_rest(self, folder: str) -> None:
+        codex, agents = os.path.join(folder, ".codex"), os.path.join(folder, ".agents")
+        if self._is_inside(codex):
+            for file in self._files(os.path.join(codex, "agents"), ".toml"):
+                self._agent(file)
+            for file in self._files(os.path.join(codex, "rules"), ".rules"):
+                self._rules(file)
+            self._skills(folder, os.path.join(codex, "skills"))
+        if self._is_inside(agents):
+            self._skills(folder, os.path.join(agents, "skills"))
 
     def _is_inside(self, path: str) -> bool:
         """Whether it is there to be looked at. One that leads out of the repo is noted."""
@@ -236,7 +251,7 @@ class _Search(Search):
     def _settings(self, path: str, parse: Callable[[str], object]) -> None:
         if not self._is_inside(path):
             return
-        name = self._shown(Path(path))
+        name, folder = self._shown(Path(path)), os.path.dirname(path)
         found, problem = self._read(path, lambda text: _table("", _checked(parse(text))))
         if problem:
             self._keep("unread", self.unread, f"({name} {problem})")
@@ -244,16 +259,24 @@ class _Search(Search):
             if kind == "server":
                 table, server, started = line
                 server = _quoted(server) if (name, table) == (_CONFIG, "mcp_servers") else \
-                    f"{_quoted(server)} ({name}: {table})"
+                    f"{_quoted(server)} ({name}: {_at(table)})"
                 self._keep("runs", self.servers, {"name": server, "command": started},
                            {"name": server, "command": _beginning(started)})
             elif kind == "agent":
                 if parse is _toml:  # only the configuration can name one
-                    self._named[os.path.dirname(path), line] = None
+                    self._name(folder, line)
             else:
                 said = visible(_said(kind, line))
                 share, into = ("settings", self.allows) if kind == "setting" else ("runs", self.hooks)
-                self._keep(share, into, f"{name}: {said}", f"{name}: {_beginning(said)}")
+                self._keep(share, into, f"{name}: {said}", f"{name}: {_LARGE_SIGN} {_said(kind, line, _MOST_NAME)}")
+
+    def _name(self, folder: str, name: str) -> None:
+        if (folder, name) in self._named:
+            return
+        if len(self._named) < _MOST_NAMED and len(name) <= _LONGEST_PATH:
+            self._named[folder, name] = None
+        else:
+            self._leave_out("named", name)
 
     def _rules(self, path: str) -> None:
         name = self._shown(Path(path))
@@ -264,7 +287,7 @@ class _Search(Search):
             self._keep("rules", self.allows, f"{name}: rules: {text}", f"{name}: {_beginning(f'rules: {text}')}")
 
     def _agent(self, path: str) -> None:
-        real = os.path.realpath(path)
+        real = hash(os.path.realpath(path))
         if real in self._agents_seen:
             return
         self._agents_seen.add(real)
@@ -280,7 +303,8 @@ class _Search(Search):
         found, problem = self._read(path, take)
         starts = [f"({problem})"] if problem else [_said(*each) for each in found if each[0] != "setting"]
         self._list({"kind": "agent", "name": _quoted(name, _BARE_PATH), "where": self._shown(Path(path)), "does": starts},
-                   "doing" if starts and not problem else "skills", [line for kind, line in found if kind == "setting"])
+                   "doing" if starts and not problem else "skills", "unread" if problem else "",
+                   [line for kind, line in found if kind == "setting"])
 
     def _skills(self, folder: str, base: str) -> None:
         for file in self._files(base, "skill.md"):
@@ -295,22 +319,24 @@ class _Search(Search):
                 where.append(f"called {_quoted(called, _BARE_PATH)} in its header")
             does = ["(its header could not be read)"] if header is None else []
             more = os.path.join(inside, "agents", "openai.yaml")
-            if self._is_inside(more) and self._names_servers(more):
+            servers = self._is_inside(more) and self._names_servers(more)
+            if servers:
                 does.append("May name servers for Codex to set up, in its agents/openai.yaml")
             self._list({"kind": "skill", "name": _quoted(name, _BARE_PATH), "where": ", ".join(filter(None, where)),
-                        "does": does}, "skills")
+                        "does": does}, "skills", "doing" if servers else "")
 
     def _names_servers(self, path: str) -> bool:
         """Also where that cannot be told: a backslash can write the word in another way."""
         found, problem = self._read(path, lambda text: iter([("rules", text)]))
         return bool(problem) or any("dependencies" in text or "\\" in text for _, text in found)
 
-    def _list(self, each: dict, share: str, settings: Sequence[str] = ()) -> None:
+    def _list(self, each: dict, share: str, counted: str, settings: Sequence[str] = ()) -> None:
         """`settings`: what an agent sets that starts nothing. It takes its room from the other settings."""
         self._count += 1
         if settings:
             each = {**each, "does": [*each["does"], _OTHERS]}
-        kept = self._keep(share, self._found, each, {**each, "does": ["(what it starts is too much to be shown)"]})
+        kept = self._keep(share, self._found, each, {**each, "does": ["(what it starts is too much to be shown)"]},
+                          counted=counted)
         if not settings:
             return
         lines: list[dict] = []
@@ -333,7 +359,7 @@ def _visible(entry: str | dict) -> str | dict:
 
 
 def _beginning(text: str) -> str:
-    return f"(too large to be shown, begins with) {text[:200]}"
+    return f"{_LARGE_SIGN} {text[:_MOST_NAME]}"
 
 
 def _toml(text: str) -> dict:
@@ -362,10 +388,10 @@ def _table(path: str, table: dict, *, hidden: bool = False, chosen: bool = False
     repo chose, which say nothing of what is below them."""
     if not table:
         if empty and path:
-            yield "setting", f"{path} = {empty}"
+            yield "setting", f"{_at(path)} = {empty}"
         return
     if isinstance(table.get("command"), str):
-        yield "program", (path or "command", command_line(table))
+        yield "program", (_at(path) or "command", command_line(table))
         table = {key: value for key, value in table.items() if key not in ("command", "args")}
     for key, value in table.items():
         at = _path(path, key)
@@ -386,7 +412,7 @@ def _setting(path: str, key: str, value: object, hidden: bool, chosen: bool = Fa
         if names_only:
             for each, content in value.items():
                 known = name.endswith(_VARIABLES) and _is_variable(content)
-                yield "setting", f"{_path(path, each)} {f'= {_text(content)}' if known else _HIDDEN}"
+                yield "setting", f"{_at(_path(path, each))} {f'= {_text(content)}' if known else _HIDDEN}"
         else:
             yield from _table(path, value, hidden=below, chosen=not chosen and name in _CHOSEN)
     elif isinstance(value, list) and any(isinstance(each, (dict, list)) for each in value):
@@ -396,9 +422,9 @@ def _setting(path: str, key: str, value: object, hidden: bool, chosen: bool = Fa
             else:
                 yield from _setting(f"{path}[{i}]", key, each, hidden, chosen)
     elif name.endswith(_PROGRAMS) and _is_command(value):
-        yield "program", (path, value if isinstance(value, str) else shlex.join(value))
+        yield "program", (_at(path), value if isinstance(value, str) else shlex.join(value))
     else:
-        yield "setting", f"{path} {_value(key, name, value, hidden)}"
+        yield "setting", f"{_at(path)} {_value(key, name, value, hidden)}"
         if name == "configfile" and isinstance(value, str) and "\0" not in value:
             yield "agent", value
 
@@ -481,14 +507,14 @@ def _hooks(path: str, events: dict) -> Iterator[_Found]:
         for group in groups:
             handlers = group.get("hooks") if isinstance(group, dict) else None
             if not isinstance(handlers, list):
-                yield "hook", f"{at} in an unknown form: {_raw(group)}"
+                yield "hook", (_at(at), f" in an unknown form: {_raw(group)}")
                 continue
-            about = f"{at} for {_text(group['matcher'])}" if group.get("matcher") else at
+            about = f"{_at(at)} for {_at(_text(group['matcher']))}" if group.get("matcher") else _at(at)
             if more := {key: value for key, value in group.items() if key not in ("matcher", "hooks")}:
-                yield "hook", f"{about} has more: {_raw(more)}"
+                yield "hook", (about, f" has more: {_raw(more)}")
             for handler in handlers:
                 for line in _hook(handler):
-                    yield "hook", f"{about}{line}"
+                    yield "hook", (about, line)
 
 
 def _hook(hook: object) -> Iterator[str]:
@@ -519,6 +545,8 @@ def _raw_lines(table: dict) -> Iterator[str]:
         if kind in ("program", "server"):
             place = _quoted(line[1]) if kind == "server" else line[0]
             yield f"{place}: {json.dumps(line[-1], ensure_ascii=False)}"
+        elif kind == "hook":
+            yield "".join(line)
         elif kind != "agent":
             yield line
 
@@ -542,26 +570,37 @@ def _joined(parts: Iterable[str]) -> str:
     return ", ".join(taken)
 
 
-def _said(kind: str, line: str | tuple[str, ...]) -> str:
-    """The line for people, with what it is first."""
+def _said(kind: str, line: str | tuple[str, ...], most: int | None = None) -> str:
+    """The line for people, with what it is first. `most`: how much of the command or value."""
     if kind == "hook":
-        return f"{_REVIEW}: {line}"
+        return f"{_REVIEW}: {line[0]}{line[1][:most]}"
     if kind == "program":
-        return f"program: {line[0]}: {line[1]}"
+        return f"program: {line[0]}: {line[1][:most]}"
     if kind == "server":
-        return f"server {_quoted(line[1])}: {line[2]}"
+        return f"server {_quoted(line[1])}: {line[2][:most]}"
     if kind == "agent":
         return "Names another file for an agent, which was not read"
-    return line
+    return line[:most]
 
 
 def _path(path: str, key: str) -> str:
     return f"{path}.{_quoted(key)}" if path else _quoted(key)
 
 
+def _at(place: str) -> str:
+    return place if len(place) <= _MOST_PLACE else f"{place[:_MOST_PLACE]} {_sign(place)}"
+
+
 def _quoted(name: str, bare: re.Pattern = _BARE_KEY) -> str:
-    """A name of the repo's, in quotes if it could pass for more than that."""
+    """A name of the repo's, in quotes if it could pass for more than that, and cut if it is long."""
+    if len(name) > _MOST_NAME:
+        return f"{_quoted(name[:_MOST_NAME], bare)} {_sign(name)}"
     return name if bare.fullmatch(name) else json.dumps(name, ensure_ascii=False)
+
+
+def _sign(name: str) -> str:
+    """Says that it was cut, and tells apart those that begin the same, also in the digest of the list."""
+    return f"(name cut, {hashlib.sha256(name.encode(errors='surrogatepass')).hexdigest()[:16]})"
 
 
 def _name(key: str) -> str:

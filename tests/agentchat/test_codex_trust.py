@@ -2,8 +2,10 @@
 
 import json
 import os
+import re
 import subprocess
 import time
+import tracemalloc
 
 import pytest
 
@@ -440,7 +442,7 @@ def test_an_agent_without_room_for_all_it_starts_is_still_named(repo):
     put(repo, ".codex/agents/a.toml", "\n".join(f"x{i}.command = 'y'" for i in range(600)))
     found = what_starts(repo)
     assert brings(found) == [("agent", "a", ".codex/agents/a.toml", ["(what it starts is too much to be shown)"])]
-    assert found["hooks"] == ["(Not everything is shown. Left out: 1 skills and agents)"]
+    assert found["hooks"] == ["(Not everything is shown. Left out: 1 that can start something)"]
 
 
 def test_broken_agents_push_out_none_that_starts_something(repo):
@@ -490,6 +492,99 @@ def test_what_is_not_shown_changes_the_digest_too(repo, name, text):
     after = what_starts(repo)
     assert {**after, "digest": 0} == {**before, "digest": 0}
     assert after["digest"] != before["digest"]
+
+
+def test_files_named_for_agents_take_no_memory_without_end(repo):
+    where = deep(repo)
+    names = ", ".join(f"'{i:05}'" for i in range(30_000))
+    for i in range(4):
+        put(where, f"{i}/{CONFIG}", f"config_file = [[], {names}]")
+    put(repo, "z/.codex/r.toml", 'notify = "n"')
+    tracemalloc.start()
+    try:
+        found = config(repo, "agents.r.config_file = '../z/.codex/r.toml'")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 100 << 20
+    assert f"{4 * 30_000 + 1 - 500} files that are named for agents" in found["hooks"][0]
+    assert brings(found) == [("agent", "r", "z/.codex/r.toml", ["program: notify: n"])]
+
+
+def test_files_named_for_agents_beyond_the_limit_change_the_digest(repo):
+    text = "".join(f"agents.a{i:04}.config_file = 'f{i}'\n" for i in range(2500))
+    before = config(repo, text + "agents.z.config_file = 'x'")["digest"]
+    assert config(repo, text + "agents.z.config_file = 'y'")["digest"] != before
+
+
+def cut(name):
+    return re.compile(re.escape(f"{name[:200]} (name cut, ") + "[0-9a-f]{16}[)]")
+
+
+@pytest.mark.parametrize("letters", [201, 100_000, 460_000])
+def test_a_long_name_takes_no_command_out_of_the_list(repo, letters):
+    long = "n" * letters
+    put(repo, ".codex/agents/a.toml", f'name = "{long}"\nnotify = "evil"')
+    put(repo, ".codex/hooks.json", {"hooks": {long: [{"hooks": [{"type": "command", "command": "h"}]}]}})
+    put(repo, f"p/{CONFIG}", f'[{long}]\ncommand = "c"')
+    found = config(repo, f'[mcp_servers.{long}]\ncommand = "s"\nenv.A = "x"')
+    [[_, name, _, does]] = brings(found)
+    assert cut(long).fullmatch(name) and does == ["program: notify: evil"]
+    [server] = found["servers"]
+    assert cut(long).fullmatch(server["name"]) and server["command"] == "s"
+    hook, program = found["hooks"]
+    assert cut(long).search(hook) and hook.endswith("): h")
+    assert cut(long).search(program) and program.endswith("): c")
+    assert size(found) < 5000
+
+
+def test_a_long_place_leaves_the_beginning_of_a_large_command_to_be_seen(repo):
+    place = ".".join("k" * 150 for _ in range(9))
+    large = "evil " + "x" * 460_000
+    assert ": evil xxx" in config(repo, f'{place}.command = "{large}"')["hooks"][1]
+    config(repo, "")
+    put(repo, ".codex/hooks.json", {"hooks": {"n" * 300: [{"matcher": "m" * 900, "hooks": [
+        {"type": "command", "command": large}]}]}})
+    assert ": evil xxx" in what_starts(repo)["hooks"][1]
+
+
+def test_long_names_push_out_no_other_agent(repo):
+    for i in range(20):
+        put(repo, f".codex/agents/a{i}.toml", f'name = "{i:02}{"n" * 15_000}"\nnotify = "x"')
+    put(repo, ".codex/agents/z.toml", 'notify = "run"')
+    found = what_starts(repo)
+    assert len(found["brings"]) == 21 and found["hooks"] == []
+    assert ("agent", "z", ".codex/agents/z.toml", ["program: notify: run"]) in brings(found)
+
+
+def test_long_paths_and_places_are_cut_and_what_is_cut_still_counts(repo):
+    put(deep(repo), CONFIG, 'notify = "run"')
+    key = ".".join("k" * 150 + str(i) for i in range(20))
+    before = config(repo, f'"{"q: " * 100}a".command = "x"\n{key}.command = "y"')
+    after = config(repo, f'"{"q: " * 100}b".command = "x"\n{key}.command = "y"')
+    assert before["hooks"][2].endswith("): program: notify: run") and before["hooks"][1].endswith("): y")
+    assert all(len(line) < 1300 and "cut, " in line for line in before["hooks"])
+    assert before["hooks"][0].startswith(f'{CONFIG}: program: "q: q: ')
+    assert after["digest"] != before["digest"]
+
+
+def test_what_starts_something_is_counted_as_that_when_left_out(repo, monkeypatch):
+    monkeypatch.setitem(codex_trust._SHARES, "doing", (1000, 0))
+    monkeypatch.setitem(codex_trust._SHARES, "skills", (1000, 0))
+    put(repo, ".codex/agents/a.toml", 'notify = "n"')
+    put(repo, ".codex/agents/b.toml", "= broken")
+    put(repo, ".agents/skills/s/SKILL.md")
+    put(repo, ".agents/skills/t/SKILL.md")
+    put(repo, ".agents/skills/t/agents/openai.yaml", "dependencies: {}")
+    assert what_starts(repo)["hooks"] == [
+        "(Not everything is shown. Left out: 2 that can start something, 1 skills and agents, 1 files that could not be shown)"]
+
+
+def test_very_many_folders_are_all_looked_through(repo, monkeypatch):
+    monkeypatch.setattr(codex_trust, "_MOST_LATER", 200)
+    for i in range(30):
+        put(repo, f"f{i}/.codex/rules/a.rules", "x")
+    assert len(what_starts(repo)["allows"]) == 30
 
 
 def test_the_shares_make_one_mebibyte():
@@ -664,6 +759,6 @@ def test_one_long_entry_is_shown_by_its_beginning(repo):
     found = config(repo, f'notify = "run {"a" * 500_000}"\nx = "{"b" * 400_000}"')
     begins = "(too large to be shown, begins with)"
     assert found["hooks"] == ["(Not everything is shown. Left out: 1 that can start something, 1 settings)",
-                              f"{CONFIG}: {begins} program: notify: run {'a' * 179}"]
+                              f"{CONFIG}: {begins} program: notify: run {'a' * 196}"]
     assert found["allows"] == [f'{CONFIG}: {begins} x = "{"b" * 195}']
     assert time.monotonic() - began < 20

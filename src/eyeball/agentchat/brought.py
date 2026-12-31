@@ -75,7 +75,7 @@ class Search:
         self._until = self._began + _MOST_SECONDS * (1 if self._most_steps is None else 3)
         self._steps = self._looked_at = self._header_bytes = self._out = self._count = self._again = 0
         self._cut = False
-        self._unread: set[str] = set()
+        self._unread: set[int] = set()  # the hashes of folders: their paths would take much memory
         self._found: list = []
 
     def all(self) -> tuple[list[Brought], list[str]]:
@@ -177,7 +177,7 @@ class Search:
         except (FileNotFoundError, NotADirectoryError):
             pass
         except OSError:
-            self._unread.add(folder)
+            self._unread.add(hash(folder))
         return sorted(found, key=lambda entry: entry.name)
 
     def _look(self, kind: str, base: str) -> None:
