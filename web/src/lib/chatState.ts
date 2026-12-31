@@ -63,15 +63,16 @@ function firstLasting(items: ChatItem[]): string | null {
 
 /** What to ask for earlier items by. */
 export function oldest(view: ChatViewState): string | null {
-  return firstLasting(view.items)
+  return firstLasting(view.items.filter(item => !('unplaced' in item && item.unplaced)))
 }
 
 /** Puts the page that was asked for by `before` on top, unless the view has
- * moved on since. */
+ * moved on since. It has all that stood before that one, but for open
+ * questions and what has no place in the session's own file. */
 export function addEarlier(view: ChatViewState, before: string, page: ChatPage): ChatViewState {
   if (oldest(view) !== before) return view
-  const known = new Set(view.items.map(item => item.id))
-  return {
-    ...view, items: [...page.items.filter(item => !known.has(item.id)), ...view.items], earlier: page.earlier,
-  }
+  const place = view.items.findIndex(item => item.id === before)
+  const kept = view.items.filter((item, i) => i >= place || item.t === 'question' && !isOver(item))
+  const known = new Set(kept.map(item => item.id))
+  return { ...view, items: [...page.items.filter(item => !known.has(item.id)), ...kept], earlier: page.earlier }
 }

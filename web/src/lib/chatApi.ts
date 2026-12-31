@@ -37,7 +37,14 @@ export interface ChatQuestion {
 export interface SentFile { id: string; name: string; size: number }
 
 export interface UserItem { id: string; t: 'user'; text: string; from: 'owner' | 'eyeball'; files?: { name: string }[] }
-export interface ReplyItem { id: string; t: 'reply'; text: string; done: boolean }
+export interface ReplyItem {
+  id: string
+  t: 'reply'
+  text: string
+  done: boolean
+  /** The session's own file has it not, or at another place: what came before cannot be asked for by it. */
+  unplaced?: boolean
+}
 export interface ActionItem {
   id: string
   t: 'action'
@@ -47,6 +54,8 @@ export interface ActionItem {
   failed: boolean
   /** It was not allowed, so it did not run. `failed` is true then too. */
   denied?: boolean
+  /** As a reply's. */
+  unplaced?: boolean
   done: boolean
 }
 export interface QuestionItem { id: string; t: 'question'; question: ChatQuestion }

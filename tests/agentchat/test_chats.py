@@ -713,6 +713,23 @@ def test_what_the_agents_own_file_has_not_there_is_never_the_oldest():
     with_chat(run)
 
 
+def test_an_unplaced_one_that_was_the_oldest_goes_also_from_a_chat_that_is_not_too_long():
+    async def run(chat, agent, chats):
+        cut = ItemEvent({**action("cmd").item, "unplaced": True})
+        await agent.tell(action("cmd", done=False), *(reply(f"s{number}") for number in range(KEEP_ITEMS - 1)))
+        await agent.tell(cut)
+        kept = items(chat)
+        assert (len(kept), kept[0]["id"], chat.snapshot()["earlier"]) == (KEEP_ITEMS - 1, "s0", True)
+    with_chat(run, items=[reply("r0").item], earlier=True, resume="s0")
+
+
+def test_an_unplaced_one_stays_where_all_is_there():
+    async def run(chat, agent, chats):
+        await agent.tell(ItemEvent({**reply("cut").item, "unplaced": True}), reply("r1"))
+        assert [item["id"] for item in items(chat)] == ["cut", "r1"] and not chat.snapshot()["earlier"]
+    with_chat(run)
+
+
 def test_an_open_question_and_an_unfinished_action_are_never_cut():
     async def run(chat, agent, chats):
         call = await asking(agent, question())
@@ -1429,6 +1446,22 @@ def test_after_clear_the_chat_says_what_claude_no_longer_knows():
         await agent.tell(SessionEvent("s2"), TurnEnd("s2", False))
         assert note_texts(chat) == [CLEARED] and items(chat)[-1]["t"] == "note"
         assert chat.sessions() == ["s2", "s1"]
+    with_chat(test)
+
+
+def test_after_clear_the_owners_next_message_is_the_title():
+    async def test(chat, agent, chats):
+        for text, title in (("hi", "hi"), ("/clear", "hi"), ("/new", "hi")):
+            await chat.send(text)
+            await agent.tell(DONE)
+            assert chat.state()["title"] == title
+        await chat.send("a result", sender="eyeball")
+        await agent.tell(DONE)
+        assert chat.state()["title"] == "hi"
+        for text in ("Something else", "more"):
+            await chat.send(text)
+            await agent.tell(DONE)
+            assert chat.state()["title"] == "Something else"
     with_chat(test)
 
 

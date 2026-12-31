@@ -121,6 +121,7 @@ class Chat:
         self._save_failed = False
         self._last_used = clock()
         self._title = title
+        self._new_title = False  # after /clear: the owner's next message gives one
         self._branch: str | None = None
         self._info: AgentInfo | None = None  # None: still starting
         self._mode: str | None = None
@@ -260,7 +261,9 @@ class Chat:
         items = list(self._items.values())
         too_many = len(items) - KEEP_ITEMS
         if too_many <= 0:
-            return
+            oldest = next((item for item in items if item["t"] in ("reply", "action")), {})
+            if not (self._earlier and oldest.get("unplaced")):  # else the earlier ones could not be asked for
+                return
         start = next((place for place, item in enumerate(items)
                       if item["t"] in ("reply", "action") and (
                           place >= too_many and not item.get("unplaced") or not item["done"])), 0)
@@ -368,9 +371,13 @@ class Chat:
             return
         self._waiting.remove(message)
         words = message.text.split() or [", ".join(file.name for file in message.files)]
+        clears = words[0] in _CLEAR
+        if self._new_title and message.sender == "owner" and not clears:
+            self._title, self._new_title = "", False
+        self._new_title = self._new_title or clears
         self._title = self._title or " ".join(words)[:_TITLE_LENGTH]
         self._turn_runs = True
-        self._clearing = words[0] in _CLEAR
+        self._clearing = clears
         shown = message.text.removeprefix(FROM_EYEBALL) if message.sender == "eyeball" else message.text
         files = {"files": [{"name": file.name} for file in message.files]} if message.files else {}
         self._put({"id": message.id, "t": "user", "text": shown, "from": message.sender, **files})

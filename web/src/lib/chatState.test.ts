@@ -82,6 +82,19 @@ describe('earlier messages', () => {
     expect(oldest(view([user('u')]))).toBeNull()
   })
 
+  it('are never asked for by one that the session\'s own file has not at that place', () => {
+    const long = view([action('cmd', false), reply('r1'), reply('r2')], true)
+    const after = reduce(long, { f: 'item', item: { ...action('cmd'), unplaced: true } as ChatItem })
+    expect(oldest(after)).toBe('r1')
+  })
+
+  it('take the place of all before the one they were asked for by, but for open questions', () => {
+    const stopped = { ...reply('cut'), unplaced: true } as ChatItem
+    const now = view([user('mine'), stopped, question('old', false), question('q', true), user('mine2'), reply('r1')], true)
+    const after = addEarlier(now, 'r1', { items: [reply('r0'), user('stored'), user('stored2')], earlier: true })
+    expect(ids(after)).toEqual(['r0', 'stored', 'stored2', 'q', 'r1'])
+  })
+
   it('go on top, and none is there twice', () => {
     const after = addEarlier(view([reply('r1'), reply('r2')], true), 'r1',
       { items: [reply('r0'), reply('r2')], earlier: false })
