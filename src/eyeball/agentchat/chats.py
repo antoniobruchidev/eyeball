@@ -718,8 +718,8 @@ class Chats:
     def list(self) -> list[dict]:
         return [chat.state() for chat in self._chats.values()]
 
-    def by_session(self, session_id: str, agent: str | None = None) -> Chat | None:
-        """The chat in which that session runs, or is just being started. `agent`: the kind's id; None: of any."""
+    def by_session(self, session_id: str, agent: str) -> Chat | None:
+        """The chat in which that session runs, or is just being started. `agent`: the kind's id."""
         chat = self._holder(session_id, agent)
         return chat if chat and not chat._over else None
 
@@ -752,11 +752,10 @@ class Chats:
                 with contextlib.suppress(EyeballError):  # tried again the next time
                     await self.close(chat.id, reason)
 
-    def _holder(self, session_id: str, agent: str | None = None) -> Chat | None:
-        """The chat whose program may be writing to that session, also one that is being closed. `agent`: see
-        `by_session`."""
+    def _holder(self, session_id: str, agent: str) -> Chat | None:
+        """The chat whose program may be writing to that session, also one that is being closed."""
         return next((chat for chat in self._chats.values()
-                     if chat.session_id == session_id and agent in (None, chat.kind.id) and not chat._gone), None)
+                     if chat.session_id == session_id and chat.kind.id == agent and not chat._gone), None)
 
     async def _opened(self, chat: Chat) -> Chat:
         """Waits for the start, together with whoever else opens the same session."""

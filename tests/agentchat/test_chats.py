@@ -785,10 +785,10 @@ def test_mode_model_and_background_work():
 
 def test_the_session_is_the_one_of_the_latest_turn():
     async def run(chat, agent, chats):
-        assert chats.by_session("s0") is chat
+        assert chats.by_session("s0", "claude") is chat
         await agent.tell(TurnEnd("s1", False))
-        assert chats.by_session("s0") is None
-        assert chats.by_session("s1") is chat
+        assert chats.by_session("s0", "claude") is None
+        assert chats.by_session("s1", "claude") is chat
         assert chat.state()["session_id"] == "s1"
         await agent.tell(TurnEnd(None, False))
         assert chat.session_id == "s1"
@@ -801,14 +801,14 @@ def test_a_new_chat_has_its_session_in_the_first_turn():
         viewer = chat.view()
         viewer.queue.get_nowait()
         await agent.tell(SessionEvent("s1"))
-        assert chats.by_session("s1") is chat and chat.state()["status"] == "working"
+        assert chats.by_session("s1", "claude") is chat and chat.state()["status"] == "working"
         assert viewer.queue.get_nowait() == {"f": "state", "state": chat.state()}
         assert await start(chats, resume="s1") is chat
         await agent.tell(SessionEvent("s1"))
         assert viewer.queue.empty()  # nothing new
         await agent.tell(DONE)
         await agent.tell(SessionEvent("s2"))  # after /clear
-        assert (chats.by_session("s1"), chats.by_session("s2")) == (None, chat)
+        assert (chats.by_session("s1", "claude"), chats.by_session("s2", "claude")) == (None, chat)
         assert chat.state()["status"] == "idle"  # it begins no turn, as it ended none
     with_chat(run)
 
@@ -817,10 +817,10 @@ def test_two_chats_never_have_one_session():
     async def run(first, agent, chats):
         second = await start(chats, resume="s1")
         await agent.tell(SessionEvent("s1"), TurnEnd("s1", False))
-        assert first.session_id is None and chats.by_session("s1") is second
+        assert first.session_id is None and chats.by_session("s1", "claude") is second
         await chats.close(second.id)
         await agent.tell(TurnEnd("s1", False))  # the next turn asks again
-        assert chats.by_session("s1") is first
+        assert chats.by_session("s1", "claude") is first
     with_chat(run)
 
 
@@ -905,7 +905,7 @@ def test_a_failed_start_is_told_to_all_and_leaves_nothing(error, text):
         outcomes = await asyncio.gather(*opens, return_exceptions=True)
         assert [(type(each), str(each)) for each in outcomes] == [(EyeballError, text)] * 2
         assert chats.list() == []
-        assert chats.by_session("s0") is None
+        assert chats.by_session("s0", "claude") is None
         assert frames(viewer)[-1] is None
         assert asyncio.all_tasks() == {asyncio.current_task()}
     asyncio.run(run())
@@ -981,13 +981,13 @@ def test_a_session_is_opened_again_only_once_its_program_is_gone():
         await asyncio.sleep(0.05)
         assert not opening.done()
         assert len(chats.list()) == 1
-        assert chats.by_session("s0") is None
+        assert chats.by_session("s0", "claude") is None
         agent.gates["close"].set()
         new = await opening
         await asyncio.gather(*closing)
         assert agent.calls.count(("close",)) == 1
         assert new is not chat
-        assert chats.by_session("s0") is new
+        assert chats.by_session("s0", "claude") is new
     with_chat(run, resume="s0")
 
 
@@ -1137,7 +1137,7 @@ def test_a_dead_program_leaves_the_reason_and_no_open_question():
             await chat.set_mode("plan")
         await chat.stop()
         assert ("stop",) not in agent.calls
-        assert chats.by_session("s0") is None
+        assert chats.by_session("s0", "claude") is None
         assert await start(chats, "s0") is not chat
     with_chat(run, resume="s0")
 
@@ -1465,7 +1465,7 @@ def test_an_event_that_cannot_be_taken_ends_the_chat_and_its_program(monkeypatch
         assert items(chat)[-1]["offer"] == "resume" and card(chat)["state"] == "gone"
         assert ("close",) in agent.calls and agent.running == close_fails
         # A program that may still run holds its place, and closing the chat tries again.
-        assert (chats._holder("s1") is None) != close_fails
+        assert (chats._holder("s1", "claude") is None) != close_fails
         agent.errors.clear()
         await chats.close(chat.id)
         assert chats.list() == [] and not agent.running

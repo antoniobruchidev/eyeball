@@ -89,7 +89,9 @@ def _denied(session_id: str) -> set[str]:
 
 def earlier_history(session_ids: list[str], cwd: str, before: str | None,
                     files_key: bytes = b"") -> tuple[list[dict], bool]:
-    """As `claude_history`, for a chat that went from session to session by /clear. `session_ids`: the newest first."""
+    """As `claude_history`, for a chat that went from session to session by /clear. `session_ids`: the newest first.
+
+    `codex_sessions.CodexReader._history` does the same for Codex: a change here may be needed there too."""
     for place, session_id in enumerate(session_ids):
         try:
             items, earlier = claude_history(session_id, cwd, before, files_key)

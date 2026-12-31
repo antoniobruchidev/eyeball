@@ -126,9 +126,11 @@ def test_two_pages_are_joined_newest_first(codex, repo):
 
 
 @pytest.mark.parametrize("broken", [
-    "odd", {}, {"id": None}, {"id": "../x"}, {"cwd": None}, {"cwd": "\0"}, {"updatedAt": None}, {"updatedAt": "1"},
+    "odd", {}, {"id": None}, {"id": "../x"}, {"cwd": None}, {"cwd": "\0"}, {"cwd": ""}, {"cwd": "sub"}, {"updatedAt": None}, {"updatedAt": "1"},
     {"preview": None}])
-def test_a_broken_row_is_left_out(codex, repo, broken, caplog):
+def test_a_broken_row_is_left_out(codex, repo, broken, caplog, monkeypatch):
+    (repo / "sub").mkdir()
+    monkeypatch.chdir(repo)  # as the server's own folder may be
     row = {**session(repo, 2, name=None), "note": SECRET, **broken} if broken and broken != "odd" else broken
     codex.on("thread/list", {"pages": {"": page(row, session(repo, 1))}})
     assert [row["session_id"] for row in reading(codex, lambda reader: reader.list(repo))] == [A]
@@ -144,7 +146,7 @@ def test_titles(codex, repo):
     codex.on("thread/list", {"pages": {"": page(*rows)}})
     listed = reading(codex, lambda reader: reader.list(repo))[::-1]
     assert [row["title"] for row in listed] == [
-        "Release notes", "Look at it", "Attached files", "one two " + "x" * 192 + "…", "Untitled", "question 6"]
+        "Release notes", "Look at it", "Attached files", "one two " + "x" * 192 + "…", "", "question 6"]
     assert listed[5]["branch"] is None
 
 
@@ -211,6 +213,14 @@ def test_history_is_the_items_of_the_chat_from_the_oldest_on(codex, repo):
     assert items[1]["input"] == {"command": "cat a.py"} and items[1]["result"] == "x = 1\n"  # in the session's folder
     assert all(params["sortDirection"] == "desc" and params["threadId"] == A
                for params in sent(codex, "thread/items/list"))
+
+
+def test_output_that_was_not_loaded_is_said_to_be_missing(codex, repo):
+    left_out, whole = runs(1, repo), runs(2, repo)
+    left_out["outputDeferred"], left_out["item"]["aggregatedOutput"] = True, None
+    codex.on("thread/items/list", {"pages": stored([left_out, whole])})
+    items, _ = reading(codex, lambda reader: reader.history([A], str(repo), None))
+    assert [item["result"] for item in items] == ["(The output was not loaded.)", "x = 1\n"]
 
 
 def test_earlier_items_neither_repeat_nor_skip(codex, repo):

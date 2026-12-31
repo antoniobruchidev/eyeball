@@ -1562,6 +1562,31 @@ def test_a_codex_session_goes_on_with_what_was_said(here, repo, codex, codex_tru
     assert here.get(f"/api/chats/{chat}/earlier?before=no").status_code == 404
 
 
+def test_a_session_without_a_title_takes_it_from_the_first_message(app, here, repo, codex, codex_trusted):
+    codex.on("thread/list", {"result": {"data": [listed(repo, preview="")], "nextCursor": None}})
+    assert of_codex(here)[0]["title"] == "Untitled"
+    chat = new_chat(here, agent="codex", session_id=OTHER)
+    here.post(f"/api/chats/{chat}/messages", json={"text": "Fix the tests"})
+    assert app.state.chats.get(chat).state()["title"] == "Fix the tests"
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_device_locked_while_the_list_is_read_gets_none(app, remote, here, device, repo, home, codex, agent):
+    write_session(home, repo)
+    headers = unlock(remote, device)
+    kinds = app.state.chat_kinds
+    read = kinds[agent].sessions
+
+    async def locked_meanwhile(root):
+        rows = await read(root)
+        app.state.terminal_lock.book.revoke_all()
+        return rows
+
+    kinds[agent] = replace(kinds[agent], sessions=locked_meanwhile)
+    answer = remote.get(f"/api/chats/sessions?agent={agent}", headers=headers)
+    assert (answer.status_code, answer.json()) == (403, LOCKED)
+
+
 def test_a_codex_session_open_in_another_program_shows_codexs_refusal(here, codex, codex_trusted):
     codex.on("thread/resume", {"error": {"code": -32600, "message": f"thread {OTHER} already has an active writer"}})
     answer = here.post("/api/chats", json={"agent": "codex", "session_id": OTHER})

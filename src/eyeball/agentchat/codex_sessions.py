@@ -28,6 +28,7 @@ LIMIT_SECONDS = 60  # for one list, or one page of a session
 _CALL_SECONDS = 30
 _PAGE = 100
 _TITLE_LENGTH = 200
+_NOT_LOADED = "(The output was not loaded.)"
 _TOO_LONG = "Reading Codex's sessions took too long. Try again."
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,8 @@ class CodexReader:
         return await unless_ending(limited(), self._stopping)
 
     async def _history(self, session_ids: list[str], cwd: str, before: str | None) -> Page:
-        """See `sessions.earlier_history`. A session of Codex's does not tell that it began with /clear."""
+        """Goes from session to session as `sessions.earlier_history` does for Claude: a change there may be needed here
+        too. But a session of Codex's does not tell that it began with /clear."""
         async with self._codex() as codex:
             for place, session_id in enumerate(session_ids):
                 try:
@@ -88,11 +90,16 @@ class CodexReader:
         found = before is None
         params = {"threadId": session_id, "sortDirection": "desc", "limit": _PAGE}
         async for page in codex.pages("thread/items/list", params, _CALL_SECONDS):
-            items = [entry.get("item") for entry in reversed(page) if isinstance(entry, dict)]
+            entries = [entry for entry in reversed(page) if isinstance(entry, dict)]
+            items = [entry.get("item") for entry in entries]
+            without_output = [entry["item"].get("id") for entry in entries
+                              if entry.get("outputDeferred") is True and isinstance(entry.get("item"), dict)]
             for item in reversed(await asyncio.to_thread(codex_items.history, items, self._files_key, cwd)):
                 if item["id"] in seen:
                     continue
                 seen.add(item["id"])
+                if item["t"] == "action" and item["id"] in without_output:
+                    item = {**item, "result": _NOT_LOADED}
                 if found:
                     newest_first.append(item)
                 elif item["id"] == before and _can_be_asked_for(item):
@@ -221,13 +228,16 @@ def _rows(threads: list, repo_root: Path) -> list[dict]:
 
 
 def _row(thread: dict) -> dict:
+    """The title is empty if there is neither a name nor a text."""
     name, git, changed = thread.get("name"), thread.get("gitInfo"), thread["updatedAt"]
     if not isinstance(changed, int | float):
         raise TypeError
+    if not os.path.isabs(thread["cwd"]):  # it would be taken for one in the server's own folder
+        raise ValueError
     said = name if isinstance(name, str) and name.strip() else without_block(thread["preview"])
     title = " ".join(said.split())
     branch = git.get("branch") if isinstance(git, dict) else None
     return {"session_id": check_id(thread["id"]),
-            "title": (title if len(title) <= _TITLE_LENGTH else f"{title[:_TITLE_LENGTH]}…") or "Untitled",
+            "title": title if len(title) <= _TITLE_LENGTH else f"{title[:_TITLE_LENGTH]}…",
             "branch": branch if isinstance(branch, str) else None,
             "cwd": str(Path(thread["cwd"]).resolve()), "changed": changed}

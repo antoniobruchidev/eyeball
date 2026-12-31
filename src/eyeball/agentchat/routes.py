@@ -211,12 +211,14 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
         kind = find_kind(agent)
         rows = await kind.sessions(repo_root)
         find_open = await asyncio.to_thread(kind.whereabouts)
+        still_unlocked(unlock)
 
         def is_open(session_id: str) -> dict | None:
             chat = chat_of(kind, session_id)
             return {"where": "chat", "chat_id": chat.id} if chat else find_open(session_id)
 
-        return {"sessions": [{**row, "open": is_open(row["session_id"])} for row in rows]}
+        return {"sessions": [{**row, "title": row["title"] or "Untitled", "open": is_open(row["session_id"])}
+                             for row in rows]}
 
     def find_kind(agent: str) -> AgentKind:
         if agent not in kinds:
