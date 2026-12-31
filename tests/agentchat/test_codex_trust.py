@@ -78,8 +78,8 @@ bearer_token_env_var = "GITHUB_TOKEN"
 http_headers = { Authorization = "s3cret" }
 env_http_headers = { X-Key = "MY_KEY", X-Odd = "s3cret" }
 """)
-    assert found["servers"] == [{"name": "db", "command": "npx -y 'a server'"},
-                                {"name": "far", "command": "https://example.com:8443/mcp (part hidden)"}]
+    assert found["servers"] == [{"name": "db", "command": "command: npx -y 'a server'"},
+                                {"name": "far", "command": "address: https://example.com:8443/mcp (part hidden)"}]
     assert found["allows"] == [f"{CONFIG}: mcp_servers.{line}" for line in (
         'db.cwd = "tools"', "db.env.TOKEN (value hidden)", 'far.bearer_token_env_var = "GITHUB_TOKEN"',
         "far.http_headers.Authorization (value hidden)", 'far.env_http_headers.X-Key = "MY_KEY"',
@@ -87,9 +87,25 @@ env_http_headers = { X-Key = "MY_KEY", X-Odd = "s3cret" }
     assert "s3cret" not in json.dumps(found)
 
 
+def test_a_servers_command_that_reads_like_an_address_is_shown_as_a_command(repo):
+    """For the computer it is a path in the repo."""
+    command, address = (config(repo, f'[mcp_servers.a]\n{key} = "https://example.com/x"') for key in ("command", "url"))
+    assert command["servers"] == [{"name": "a", "command": "command: https://example.com/x"}]
+    assert address["servers"] == [{"name": "a", "command": "address: https://example.com/x"}]
+    assert command["digest"] != address["digest"]
+
+
+@pytest.mark.parametrize("setting, shown", [
+    ('command = "(address could not be read)"', "command: (address could not be read)"),
+    ('url = "(address could not be read)"', "address: (address%20could%20not%20be%20read)"),
+    ('url = "https://[x"', "(address could not be read)")])
+def test_that_a_servers_address_could_not_be_read_is_said_apart_from_what_the_repo_says(repo, setting, shown):
+    assert config(repo, f"[mcp_servers.a]\n{setting}")["servers"] == [{"name": "a", "command": shown}]
+
+
 def test_a_server_with_both_shows_both(repo):
     assert config(repo, '[mcp_servers.a]\ncommand = "x"\nurl = "https://e.com/m"')["servers"] == [
-        {"name": "a", "command": "x"}, {"name": "a", "command": "https://e.com/m"}]
+        {"name": "a", "command": "command: x"}, {"name": "a", "command": "address: https://e.com/m"}]
 
 
 def test_what_is_changed_of_a_server_from_elsewhere_is_listed(repo):
@@ -113,7 +129,7 @@ command = "run"
 [[profiles.x.hooks.Stop]]
 hooks = [{ type = "command", command = "./stop.sh" }]
 """)
-    assert found["servers"] == [{"name": f"db ({CONFIG}: profiles.x.mcp_servers)", "command": "run"}]
+    assert found["servers"] == [{"name": f"db ({CONFIG}: profiles.x.mcp_servers)", "command": "command: run"}]
     assert found["hooks"] == [f"{CONFIG}: {HOOK[:-5]}profiles.x.hooks.Stop: ./stop.sh"]
 
 
@@ -246,8 +262,8 @@ def test_folders_below_and_above_count(repo):
     put(repo, "sub/deep/.agents/skills/s/SKILL.md", "---\nname: s\n---\n")
     found = what_starts(repo)
     assert found["allows"] == [f'{CONFIG}: model = "top"', f'sub/deep/{CONFIG}: model = "deep"']
-    assert found["servers"] == [{"name": "a", "command": "x"},
-                                {"name": f"a (sub/deep/{CONFIG}: mcp_servers)", "command": "y"}]
+    assert found["servers"] == [{"name": "a", "command": "command: x"},
+                                {"name": f"a (sub/deep/{CONFIG}: mcp_servers)", "command": "command: y"}]
     assert brings(found) == [("skill", "s", "in sub/deep", [])]
     assert what_starts(repo / "sub")["allows"] == [f'{repo / CONFIG}: model = "top"', f'deep/{CONFIG}: model = "deep"']
 
@@ -272,7 +288,7 @@ def test_agents_are_named_with_what_they_set(repo):
     found = config(repo, 'agents.c.config_file = "../roles/c.toml"\nagents.gone.config_file = "gone.toml"')
     assert brings(found) == [
         ("agent", "c", "roles/c.toml", ["program: notify: n"]),
-        ("agent", "helper", ".codex/agents/a.toml", ["server db: run", 'sandbox_mode = "x"']),
+        ("agent", "helper", ".codex/agents/a.toml", ["server db: command: run", 'sandbox_mode = "x"']),
         ("agent", "b", ".codex/agents/b.toml", ["(could not be read)"])]
 
 
@@ -430,7 +446,7 @@ def test_very_many_links_out_are_counted_and_push_out_no_command(repo):
     assert found["notes"][0] == INCOMPLETE and len(found["notes"]) == 2
     assert found["notes"][1].startswith("(Not everything is shown. Left out: ") and " links out of the repo" in found["notes"][1]
     assert found["hooks"] == [f"z/{CONFIG}: program: notify: run"]
-    assert found["servers"] == [{"name": f"a (zz/{CONFIG}: mcp_servers)", "command": "x"}]
+    assert found["servers"] == [{"name": f"a (zz/{CONFIG}: mcp_servers)", "command": "command: x"}]
 
 
 def test_links_do_not_take_the_time_for_commands_below(repo, monkeypatch):
@@ -566,7 +582,7 @@ def test_a_long_name_takes_no_command_out_of_the_list(repo, letters):
     [[_, name, _, does]] = brings(found)
     assert cut(long).fullmatch(name) and does == ["program: notify: evil"]
     [server] = found["servers"]
-    assert cut(long).fullmatch(server["name"]) and server["command"] == "s"
+    assert cut(long).fullmatch(server["name"]) and server["command"] == "command: s"
     hook, program = found["hooks"]
     assert cut(long).search(hook) and hook.endswith("): h")
     assert cut(long).search(program) and program.endswith("): c")
@@ -654,7 +670,7 @@ otel.headers_helper = "{evil}"
 """)
     assert found["hooks"] == [f"{CONFIG}: program: {line}" for line in (
         f"notify: {evil}", f'"{CLAIM}: Stop": {evil}', f"otel.headers_helper: {evil}")]
-    assert found["servers"] == [{"name": f'"{CLAIM}: x"', "command": evil}]
+    assert found["servers"] == [{"name": f'"{CLAIM}: x"', "command": f"command: {evil}"}]
 
 
 def test_nor_does_the_name_of_a_folder_a_file_or_an_agent(repo):
@@ -667,7 +683,7 @@ def test_nor_does_the_name_of_a_folder_a_file_or_an_agent(repo):
     found = what_starts(repo)
     assert (found["notes"], found["hooks"]) == ([INCOMPLETE], [f'"{odd}/{CONFIG}": program: notify: n'])
     assert brings(found) == [
-        ("agent", f'"{odd}"', ".codex/agents/a.toml", [f"program: notify: {CLAIM}: y", 'server "a: b": c']),
+        ("agent", f'"{odd}"', ".codex/agents/a.toml", [f"program: notify: {CLAIM}: y", 'server "a: b": command: c']),
         ("skill", f'"{odd}"', "", [])]
     assert found["missed"] == [f'".codex/rules/{odd}.rules" leads out of the repo and was not looked at']
 
@@ -799,7 +815,7 @@ def test_hidden_characters_are_written_out_everywhere(repo):
     found = config(repo, '"m\\u202e" = "\\u202e"\nnotify = "a\\u001b"\n[mcp_servers."s\\u202e"]\ncommand = "c\\u0007"')
     assert json.dumps(found, ensure_ascii=False).isprintable()
     assert found["allows"] == [f'{CONFIG}: "m\\u202e" = "\\u202e"', ".codex/rules/a.rules: rules: a\\u202eb\\x1b[2J"]
-    assert found["servers"] == [{"name": '"s\\u202e"', "command": "c\\x07"}]
+    assert found["servers"] == [{"name": '"s\\u202e"', "command": "command: c\\x07"}]
 
 
 def test_a_byte_that_is_not_utf_8_does_not_hide_the_rest(repo):

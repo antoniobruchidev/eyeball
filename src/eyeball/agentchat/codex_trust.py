@@ -482,7 +482,8 @@ def _without_secrets(address: str) -> str:
 
 
 def _servers(path: str, servers: dict) -> Iterator[_Found]:
-    """What starts or is connected to, then all else that is set. One without either changes a server from elsewhere."""
+    """What starts or is connected to, each with its kind, then all else that is set. One without either changes a server
+    from elsewhere."""
     for name, server in servers.items():
         at = _path(path, name)
         if not isinstance(server, dict):
@@ -490,7 +491,7 @@ def _servers(path: str, servers: dict) -> Iterator[_Found]:
             continue
         started, shown = [], set()
         if isinstance(server.get("command"), str):
-            started.append(command_line(server))
+            started.append(f"command: {command_line(server)}")
             shown |= {"command", "args"}
         if isinstance(server.get("url"), str):
             started.append(_server_address(server["url"]))
@@ -502,10 +503,13 @@ def _servers(path: str, servers: dict) -> Iterator[_Found]:
 
 
 def _server_address(url: str) -> str:
-    address = _without_secrets(url)
+    try:
+        address = bare_address(url)
+    except ValueError:
+        return "(address could not be read)"
     if "://" not in address and "@" in address:
         return "(address could not be read)"
-    return address.replace(" ", "%20") + ("" if address == url or address.startswith("(") else " (part hidden)")
+    return f"address: {address.replace(' ', '%20')}" + ("" if address == url else " (part hidden)")
 
 
 def _hooks(path: str, events: dict) -> Iterator[_Found]:

@@ -450,7 +450,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `codex_questions.py` — Turns what Codex asks into cards for the owner and the answers back; what is not fully understood is a no. <!--hash:712effa5-->
 - `codex_rpc.py` — The only place that starts codex: speaks to its app-server line by line, checks its version and ends it. <!--hash:8e921ef3-->
 - `codex_sessions.py` — Lists a repo's Codex sessions and reads their history through an app-server that opens none. <!--hash:79573e64-->
-- `codex_trust.py` — Lists what a repo would start, allow or bring for Codex, for the question before Codex is started. <!--hash:8df1c880-->
+- `codex_trust.py` — Lists what a repo would start, allow or bring for Codex, for the question before Codex is started. <!--hash:9cbf34cb-->
 - `grants.py` — Names what a repo's settings let Claude do without asking, or change for it, for the trust question. <!--hash:1a608af9-->
 - `header.py` — Reads the header of a skill, command or agent if it keeps to a small plain form that all YAML readers read alike. <!--hash:7da4a6a2-->
 - `model.py` — What a chat window knows of any agent: the events, the items' shapes and the interface an agent's adapter has. <!--hash:0cedf066-->
@@ -612,7 +612,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_codex_questions.py` — Tests Codex's questions as cards, what goes back for each answer, and that nobody's silence is a yes. <!--hash:df6c5066-->
 - `test_codex_rpc.py` — Tests the talk with codex app-server: versions, calls, requests, long lines and every way it can end. <!--hash:7f2f8a78-->
 - `test_codex_sessions.py` — Tests the list and history of a repo's Codex sessions, and the program that reads them. <!--hash:89ba8670-->
-- `test_codex_trust.py` — Tests that the trust question for Codex leaves out no command, hides secrets and says what is missing. <!--hash:d0e50aae-->
+- `test_codex_trust.py` — Tests that the trust question for Codex leaves out no command, hides secrets and says what is missing. <!--hash:7a93a623-->
 - `test_reading.py` — Tests that a session is read in a program of its own, which ends with the request, the server or the time limit. <!--hash:7e348fa9-->
 - `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:3aff91db-->
 - `test_sessions.py` — Tests which sessions are listed, their history, and where one is said to be open. <!--hash:729df162-->
