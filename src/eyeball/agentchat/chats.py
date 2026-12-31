@@ -262,7 +262,8 @@ class Chat:
         if too_many <= 0:
             return
         start = next((place for place, item in enumerate(items)
-                      if item["t"] in ("reply", "action") and (place >= too_many or not item["done"])), 0)
+                      if item["t"] in ("reply", "action") and (
+                          place >= too_many and not item.get("unplaced") or not item["done"])), 0)
         kept = [item for item in items[:start] if item["id"] in self._open] + items[start:]
         if len(kept) < len(items):
             self._items = {item["id"]: item for item in kept}

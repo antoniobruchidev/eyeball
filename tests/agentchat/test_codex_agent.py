@@ -925,7 +925,8 @@ def test_stop_ends_the_turn(codex):
             return await chat.until(TurnEnd)
     told = run(test())
     assert sent(codex, "turn/interrupt") == [{"threadId": "th-1", "turnId": "tu-1"}]
-    assert told[-2:] == [ItemEvent({"id": "msg-1", "t": "reply", "text": "So", "done": True}), TurnEnd("th-1", True)]
+    assert told[-2:] == [
+        ItemEvent({"id": "msg-1", "t": "reply", "text": "So", "done": True, "unplaced": True}), TurnEnd("th-1", True)]
 
 
 def test_stop_that_comes_too_late_is_no_error(codex):
@@ -1500,7 +1501,8 @@ def test_closing_during_a_turn_closes_what_is_open(codex):
             await asyncio.gather(chat.agent.close(), chat.agent.close())
             return await chat.end()
     told = run(test())
-    assert told[-2:] == [ItemEvent({"id": "msg-1", "t": "reply", "text": "So", "done": True}), Ended(None)]
+    assert told[-2:] == [
+        ItemEvent({"id": "msg-1", "t": "reply", "text": "So", "done": True, "unplaced": True}), Ended(None)]
 
 
 def test_closing_a_codex_that_does_not_end(tmp_path, codex, monkeypatch):

@@ -333,11 +333,17 @@ def test_an_unclosed_action_is_over_after_cut_off():
     items = CodexItems("/repo")
     for notification in (delta("m1", "Hel"), delta("m1", "lo"), started(command("inProgress"))):
         items.feed(*notification)
-    assert items.cut_off() == [reply("m1", "Hello"), action("exec-1", "Bash", {"command": "cat a.py"}, failed=True)]
+    # Codex stores no reply that was cut off, and a command only where it ended.
+    assert items.cut_off() == [unplaced(reply("m1", "Hello")),
+                               unplaced(action("exec-1", "Bash", {"command": "cat a.py"}, failed=True))]
     assert items.cut_off() == []
     # A command goes on after Stop: how it ended is told later.
     assert items.feed(*completed(command("completed", aggregatedOutput="x", exitCode=0))) == [
-        action("exec-1", "Bash", {"command": "cat a.py"}, "x")]
+        unplaced(action("exec-1", "Bash", {"command": "cat a.py"}, "x"))]
+
+
+def unplaced(event):
+    return ItemEvent({**event.item, "unplaced": True})
 
 
 def test_history_is_what_was_shown_live():

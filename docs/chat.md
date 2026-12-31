@@ -376,6 +376,7 @@ A mode that you pick while Codex works counts from your next message. The chat s
 
 **Stop** ends what Codex says and does, but a command that already runs goes on. The bar
 then lists it as background work, with its own **Stop**. Closing the tab ends it too.
+Codex does not keep a reply that was stopped: it is gone once you open the session again.
 
 ### Its commands and sessions
 

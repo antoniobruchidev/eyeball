@@ -51,6 +51,7 @@ class CodexItems:
         self._changes: dict[str, list[dict]] = {}  # of those that change files
         self._calls: dict[str, tuple[str, str]] = {}  # of those that use a server's tool: both as Codex names them
         self._denied: set[str] = set()  # ids of actions that were not allowed
+        self._unplaced: set[str] = set()  # ids of what was cut off
         self._errors = 0
 
     def feed(self, method: str, params: dict) -> list[Event]:
@@ -72,9 +73,13 @@ class CodexItems:
         return []
 
     def cut_off(self) -> list[Event]:
-        """Closes what is still open. A command may go on after that: its end is then told as any other."""
-        events: list[Event] = [reply(id, "".join(pieces), done=True) for id, pieces in self._unfinished.items()]
-        events += [ItemEvent({**action, "failed": True, "done": True, **self._denial(id)})
+        """Closes what is still open. A command may go on after that: its end is then told as any other.
+
+        Codex never stores such a reply, and stores the command where it ended, after what was said meanwhile."""
+        self._unplaced.update(self._unfinished, self._actions)
+        events: list[Event] = [ItemEvent({**reply(id, "".join(pieces), done=True).item, **self._place(id)})
+                               for id, pieces in self._unfinished.items()]
+        events += [ItemEvent({**action, "failed": True, "done": True, **self._denial(id), **self._place(id)})
                    for id, action in self._actions.items()]
         self._ended.update(self._unfinished)
         self._unfinished.clear()
@@ -104,6 +109,9 @@ class CodexItems:
 
     def _denial(self, id: str) -> dict:
         return {"denied": True} if id in self._denied else {}
+
+    def _place(self, id: str) -> dict:
+        return {"unplaced": True} if id in self._unplaced else {}
 
     def _started(self, item: dict) -> list[Event]:
         id = _text(item["id"])
@@ -143,7 +151,8 @@ class CodexItems:
             case kind if kind in _NOT_SHOWN:
                 return []
         outcome = _outcome(item)
-        event = ItemEvent({**self._action(item), **outcome, **(self._denial(id) if outcome["failed"] else {})})
+        event = ItemEvent({**self._action(item), **outcome, **(self._denial(id) if outcome["failed"] else {}),
+                           **self._place(id)})
         self._actions.pop(id, None)
         self._calls.pop(id, None)
         self._changes.pop(id, None)

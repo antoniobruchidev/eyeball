@@ -9,6 +9,8 @@ Items, questions and answers are plain dicts because they go to the browser as J
            "failed": bool, "done": bool}  # and "denied": True for one that was not allowed
           {"id": str, "t": "question", "question": Question}
           {"id": str, "t": "note", "text": str, "offer": "sign_in" | "resume" | "terminal" | None}
+          # A reply or an action has "unplaced": True if the agent's own file has it not, or not at that place. So
+          # nobody can ask for what came before it.
     Question: {"id": str, "kind": "permission" | "choice" | "plan", "tool": str, "title": str,
                "input": dict, "why": str | None, "always": {"rules": [str], "saved": str} | None,
                "mode_after": str | None,  # for a plan: the mode that approving it sets

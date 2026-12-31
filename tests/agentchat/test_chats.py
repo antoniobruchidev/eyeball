@@ -703,6 +703,16 @@ def test_a_long_chat_keeps_200_items_and_says_there_are_earlier_ones():
     with_chat(run)
 
 
+def test_what_the_agents_own_file_has_not_there_is_never_the_oldest():
+    """Earlier ones are asked for by the oldest, which then would not be found."""
+    async def run(chat, agent, chats):
+        await agent.tell(reply("r0"), ItemEvent({**reply("cut").item, "unplaced": True}),
+                         *(reply(f"s{number}") for number in range(KEEP_ITEMS - 1)))
+        kept = items(chat)
+        assert (len(kept), kept[0]["id"], chat.snapshot()["earlier"]) == (KEEP_ITEMS - 1, "s0", True)
+    with_chat(run)
+
+
 def test_an_open_question_and_an_unfinished_action_are_never_cut():
     async def run(chat, agent, chats):
         call = await asking(agent, question())
