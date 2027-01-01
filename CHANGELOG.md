@@ -26,6 +26,8 @@ own store version numbers; each release says which app versions it pairs with.
 
 - In a chat with Claude, "Always allow" is no longer offered where Claude would ask
   again anyway, as for files outside the repo. The card says why.
+- When a phone stays silent because the notification service refuses it, Eyeball's log
+  now says so and why.
 
 ## [0.3.0] - 2027-01-01
 

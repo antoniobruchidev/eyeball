@@ -13,6 +13,7 @@ import asyncio
 import http.client
 import json
 import logging
+import re
 import socket
 import threading
 import urllib.error
@@ -72,20 +73,34 @@ def _post_json(url: str, payload: list[dict]) -> dict:
 
 
 def send(msgs: list[dict], post=_post_json) -> list[str]:
-    """Post to Expo in chunks; return the tokens Expo says are no longer registered."""
+    """Post to Expo in chunks; return the tokens Expo says are no longer registered.
+
+    Any other refusal is logged, each reason once: the phone stays silent and nothing else would say why.
+    """
     dead: list[str] = []
+    refused: set[str] = set()
     for start in range(0, len(msgs), _CHUNK):
         chunk = msgs[start : start + _CHUNK]
         tickets = post(EXPO_URL, chunk).get("data") or []
         # Tickets come back in the order the messages went out.
         for msg, ticket in zip(chunk, tickets):
-            if (
-                isinstance(ticket, dict)
-                and ticket.get("status") == "error"
-                and (ticket.get("details") or {}).get("error") == "DeviceNotRegistered"
-            ):
+            if not isinstance(ticket, dict) or ticket.get("status") != "error":
+                continue
+            error = _refusal(ticket)
+            if error == "DeviceNotRegistered":
                 dead.append(msg["to"])
+            else:
+                refused.add(error)
+    for error in sorted(refused):
+        logger.warning("Expo refused to buzz a phone: %s", error)
     return dead
+
+
+def _refusal(ticket: dict) -> str:
+    """Expo's one-word reason. Its message is left out: it can hold the phone's token."""
+    details = ticket.get("details")
+    error = details.get("error") if isinstance(details, dict) else None
+    return error if isinstance(error, str) and re.fullmatch(r"[A-Za-z]{1,60}", error) else "no reason given"
 
 
 class Pusher:

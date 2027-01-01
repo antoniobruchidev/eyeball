@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.gitignore` — Git ignore rules for Python caches, virtualenvs, eyeball state, built dashboard assets and generated agent skills. <!--hash:c1fd2541-->
 - `.mcp.json` — Project MCP config; registers the eyeball MCP server, launched through the eyeball mcp command. <!--hash:bd1fb24d-->
 - `.python-version` — Pins the Python version (3.14.4) used by this project's tooling. <!--hash:0104088a-->
-- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:bd45ee60-->
+- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:abb813b3-->
 - `CLAUDE.md` — Instructions for agents working in this repo: every user-visible change adds one plain line to CHANGELOG.md under Unreleased, in the same commit. <!--hash:ab563511-->
 - `LICENSE` — GNU Affero General Public License version 3 text, covering the server, the dashboard and everything outside mobile/. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — AGPL section 7(b) additional term: every copy with a user interface keeps a visible "Built on Eyeball by Antonio Bruchi" link. <!--hash:4fdf0ff4-->
@@ -446,7 +446,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `network.py` — Checks a server's address settings before they are saved and used, and words every refusal for the owner. <!--hash:77c63adf-->
 - `pairall.py` — Builds the links that pair a phone: one for the whole computer through the repo manager, or one with every running repo, with skipped repos and reasons. <!--hash:d77a97cc-->
 - `preview_app.py` — Separate-origin app serving agent-authored HTML previews under a strict CSP, with no API routes reachable from them. <!--hash:ec121384-->
-- `push.py` — Sends content-free push buzzes through Expo to the phones of a repo and of the whole computer, each once, naming only the project or computer and the event kind. <!--hash:070c09eb-->
+- `push.py` — Sends content-free push buzzes through Expo to the phones of a repo and of the whole computer, each once, naming only the project or computer and the event kind. <!--hash:b5a68c13-->
 - `questions.py` — Book of Claude's open permission questions: what the phone may answer, and whether text may be typed into a terminal without pressing Yes. <!--hash:70bc6cef-->
 - `remoteauth.py` — Raw ASGI token authentication for non-loopback binds, covering HTTP and websockets while loopback stays trusted. <!--hash:0f4a2730-->
 - `replies.py` — Splits Claude's finished reply markdown into ordered speak and stop segments the phone app reads aloud. <!--hash:04eb6659-->
@@ -580,7 +580,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_preview_app.py` — Tests the preview app: serves stored task documents and picks the latest version when none is specified. <!--hash:0bfa5661-->
 - `test_preview_docs.py` — Tests that repository documents render through the hardened preview app with the expected security headers. <!--hash:09bc27d5-->
 - `test_probe_visibility.py` — Tests the rules for which probe tasks and checks a viewer may see through the API and preview app. <!--hash:e0932a34-->
-- `test_push.py` — Tests push notification content and delivery, including titles, bodies, token registration and failure logging. <!--hash:575f1c79-->
+- `test_push.py` — Tests push notification content and delivery, including titles, bodies, token registration and failure logging. <!--hash:4ca58819-->
 - `test_questions.py` — Tests Claude's permission questions: when one is open or over, who may answer, when typing is held back, and the eyeball ask hook. <!--hash:aa0d0e93-->
 - `test_release.py` — Tests the release build script on a made-up repository, and that every file names the same version. <!--hash:d0fe39bb-->
 - `test_remoteauth.py` — Tests remote dashboard authentication: token file creation and reuse, rotation on deletion, and request and WebSocket checks. <!--hash:aeede842-->

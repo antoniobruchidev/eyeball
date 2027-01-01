@@ -96,6 +96,42 @@ def test_other_errors_do_not_drop_the_token():
     assert push.send(push.messages([TOKEN_A], "reply", "p", "s"), post=post) == []
 
 
+def _refused(error):
+    return {"status": "error", "message": f'"{TOKEN_A}" refused', "details": {"error": error}}
+
+
+def test_a_refused_push_is_one_warning_line_without_the_token(caplog):
+    msgs = push.messages([TOKEN_A, TOKEN_B], "reply", "p", "s")
+    with caplog.at_level(logging.WARNING, logger="eyeball"):
+        push.send(msgs, post=lambda *_: {"data": [_refused("InvalidCredentials")] * 2})
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "InvalidCredentials" in record.getMessage()
+    assert "ExponentPushToken" not in caplog.text
+
+
+@pytest.mark.parametrize("ticket", [
+    {"status": "error"},
+    {"status": "error", "details": "no"},
+    _refused(f"bad {TOKEN_A}"),
+    _refused(["x"]),
+])
+def test_a_refusal_without_a_plain_reason_is_still_logged(caplog, ticket):
+    msgs = push.messages([TOKEN_A], "reply", "p", "s")
+    with caplog.at_level(logging.WARNING, logger="eyeball"):
+        assert push.send(msgs, post=lambda *_: {"data": [ticket]}) == []
+    [record] = caplog.records
+    assert "no reason given" in record.getMessage()
+    assert "ExponentPushToken" not in caplog.text
+
+
+def test_a_phone_that_is_gone_is_no_warning(caplog):
+    msgs = push.messages([TOKEN_A], "reply", "p", "s")
+    with caplog.at_level(logging.WARNING, logger="eyeball"):
+        assert push.send(msgs, post=lambda *_: {"data": [_refused("DeviceNotRegistered")]}) == [TOKEN_A]
+    assert caplog.records == []
+
+
 def test_send_chunks_at_a_hundred_messages():
     sizes = []
 
