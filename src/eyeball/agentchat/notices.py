@@ -5,8 +5,8 @@ The inbox is read without the unlock, so a question's notice names the agent and
 
 import contextlib
 import secrets
-import sqlite3
 from collections.abc import Callable, Iterator
+from typing import Any
 
 from .. import replies, store
 from ..errors import NotFound
@@ -15,9 +15,9 @@ _TOOL_LENGTH = 60
 
 
 class Notices:
-    """`buzz`: called with the notice's kind; it follows the "Buzz my phone" setting."""
+    """`connect`: opens the store. `buzz`: called with the notice's kind; it follows the "Buzz my phone" setting."""
 
-    def __init__(self, connect: Callable[[], sqlite3.Connection], buzz: Callable[[str], None]) -> None:
+    def __init__(self, connect: Callable[[], Any], buzz: Callable[[str], None]) -> None:
         self._connect = connect
         self._buzz = buzz
         self._questions: dict[str, tuple[str, str]] = {}  # id of an open question -> its chat and inbox item
@@ -55,7 +55,7 @@ class Notices:
         return {item for chat, item in self._questions.values() if chat == chat_id}
 
     @contextlib.contextmanager
-    def _inbox(self) -> Iterator[sqlite3.Connection]:
+    def _inbox(self) -> Iterator[Any]:
         conn = self._connect()
         try:
             yield conn
