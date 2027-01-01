@@ -62,6 +62,11 @@ your sign-in, your settings, your plugins and skills, and what you write counts
 toward your own plan, as in a terminal. Eyeball brings no Claude of its own,
 offers no sign-in and never reads your credentials.
 
+The chat runs `claude` through Anthropic's Agent SDK. Anthropic's terms say what
+your plan covers; see its page on
+[legal and compliance](https://code.claude.com/docs/en/legal-and-compliance). With
+an API key set up in Claude Code, the chat uses that instead.
+
 If Claude isn't signed in, the chat says so and offers **Sign in from a
 terminal**. That opens a terminal tab with `claude`, where you sign in once.
 Then write your message again.

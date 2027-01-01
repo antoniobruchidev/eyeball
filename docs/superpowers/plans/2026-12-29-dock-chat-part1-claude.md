@@ -12,9 +12,9 @@
 
 ## Global Constraints
 
-- Work in `/media/dev/eyeball_tracker-chat`, branch `feat/dock-chat`. **Never push it, never merge it into `main`**: the repo is public and the owner waits for Anthropic's answer.
+- Work in the worktree, branch `feat/dock-chat`. Don't push it or merge it into `main` while building.
 - Never restart an `eyeball-*` service, never install over the owner's copy, never touch the real home. Try things with a temporary home and `scratchpad` repos.
-- Tests: `env HOME=$(mktemp -d) UV_CACHE_DIR=/home/carpez/.cache/uv /home/carpez/.pyenv/versions/3.14.4/bin/uv run --python 3.13 pytest -q <files>`; web: `cd web && npx vitest run`, `npm run lint`, `npm run build`.
+- Tests: `env HOME=$(mktemp -d) uv run --python 3.13 pytest -q <files>`; web: `cd web && npx vitest run`, `npm run lint`, `npm run build`.
 - `claude` is always the owner's installed one (`shutil.which("claude")`, passed as `cli_path`). The SDK's bundled copy (312 MB) is never installed.
 - No sign-in is offered and no credential is read. The account data the SDK reports (`email`, `organization`) never leaves the server and is never logged. No chat text in any log.
 - Owner only; exists only where the terminal is on; another device needs the terminal password (`_unlock_required`).

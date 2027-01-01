@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work in the worktree, branch `feat/dock-chat`. **Never push it, never merge it into `main`.**
+- Work in the worktree, branch `feat/dock-chat`. Don't push it or merge it into `main` while building.
 - Never restart an `eyeball-*` service, never install over the owner's copy. Tests never touch the real home or start the real `codex`; only Task 9 does that, by hand, in a temporary repo.
 - Heavy runs one at a time, through `systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 <command>`.
 - Tests: `env HOME=$(mktemp -d) uv run --python 3.13 pytest -q <files>`; web: `cd web && npx vitest run`, `npm run lint`, `npm run build`.
