@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { Fragment, useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ChatRow } from './agentChatApi';
 import { AgentChatPage } from './AgentChatPage';
@@ -42,7 +42,7 @@ export function ClaudeHome({ repo, all }: { repo: OpenRepo; all: boolean }) {
     return isChatId(place.session) ? <AgentChatPage key={place.session} repo={repo} id={place.session} />
       : <ChatPage key={place.session} repo={repo} session={place.session} onStarted={started} />;
   }
-  return <Overview repo={repo} chats={chats ?? []} live={terminals ?? []} loading={place.kind === 'loading'} onStarted={started} />;
+  return <Overview repo={repo} chats={chats ?? []} live={terminals ?? []} loading={!chats || !terminals} onStarted={started} />;
 }
 
 function Overview({ repo, chats, live, loading, onStarted }: {
@@ -62,6 +62,11 @@ function Overview({ repo, chats, live, loading, onStarted }: {
   // What no row stands for: its terminal or chat has gone, or it never had one.
   const all = [...items, ...cards.kept.filter((k) => !items.some((i) => i.id === k.id))];
   const left = all.filter((i) => !isChatId(i.session_id) && !has(i.session_id));
+  // Only a notice of a terminal that is known to have gone is said to be of one that ended.
+  const ended = left.filter((i) => i.session_id !== null && (status.sessions || off));
+  const other = left.filter((i) => !ended.includes(i));
+  const failing = status.status === 'ok' ? status.failing ?? [] : [];
+  const known = chats.length + live.length;
   // A notice of a chat is not one of a terminal. Until the chats are read it is not known whether its chat has ended.
   const over = repo.status.chats ? all.filter((i) => isChatId(i.session_id) && !chats.some((c) => c.id === i.session_id)) : [];
   const of = (id: string) => items.filter((i) => i.session_id === id);
@@ -78,21 +83,26 @@ function Overview({ repo, chats, live, loading, onStarted }: {
     <View style={styles.fill}>
       <ScrollView contentContainerStyle={styles.page}>
         {status.status !== 'ok' && text(stateLine(status), 'error')}
-        {off ? text('The terminal is off here. On the computer, start this repo with --terminal to talk to Claude.')
-          : loading ? text('Loading…')
-          : chats.length + live.length === 0 ? (
-            <View style={styles.none}>
-              {text(`Claude is not running in ${name}.`)}
-              {starting.error && text(starting.error, 'error')}
-              <Button title="Start Claude" tone="go" busy={starting.busy} onPress={() => void starting.start()} />
-            </View>
-          ) : (
-            <>
-              {chats.map((c) => row(c.id, visible(chatTitle(c)), [c.agent_name, news(of(c.id), chatLine(c))]))}
-              {live.map((s) => row(s.id, tabLabel(s), [s.label, news(of(s.id), 'Nothing new')]))}
-            </>
-          )}
-        {left.length > 0 && <View style={styles.part}><Heading>From terminals that have ended</Heading>{left.map(cards.card)}</View>}
+        {off ? text('The terminal is off here. On the computer, start this repo with --terminal to talk to Claude.') : (
+          <>
+            {failing.map((list) => <Fragment key={list}>{text(`The ${list} could not be read from the computer.`, 'error')}</Fragment>)}
+            {/* What is known stands, although the other list is not read yet. */}
+            {known > 0 ? (
+              <>
+                {chats.map((c) => row(c.id, visible(chatTitle(c)), [c.agent_name, news(of(c.id), chatLine(c))]))}
+                {live.map((s) => row(s.id, tabLabel(s), [s.label, news(of(s.id), 'Nothing new')]))}
+              </>
+            ) : loading ? failing.length === 0 && text('Loading…') : (
+              <View style={styles.none}>
+                {text(`Claude is not running in ${name}.`)}
+                {starting.error && text(starting.error, 'error')}
+                <Button title="Start Claude" tone="go" busy={starting.busy} onPress={() => void starting.start()} />
+              </View>
+            )}
+          </>
+        )}
+        {ended.length > 0 && <View style={styles.part}><Heading>From terminals that have ended</Heading>{ended.map(cards.card)}</View>}
+        {other.length > 0 && <View style={styles.part}><Heading>Other notices</Heading>{other.map(cards.card)}</View>}
         {over.length > 0 && <View style={styles.part}><Heading>From chats that have ended</Heading>{over.map(cards.card)}</View>}
         {cards.error && text(cards.error, 'error')}
       </ScrollView>

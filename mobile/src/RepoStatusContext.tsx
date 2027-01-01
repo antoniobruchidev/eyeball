@@ -16,6 +16,8 @@ import type { Connection } from './types';
 const POLL_MS = 5000;
 /** An Eyeball may be updated under a terminal that stays. */
 const MUTE_MS = 300_000;
+/** Reads of a list that failed in a row until the pages say so. */
+const FAILING_AFTER = 3;
 
 interface RepoStatusState {
   /** Every repo with an address, in the order of the Repos page. */
@@ -46,6 +48,20 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
   const watchers = useRef(new Set<{ key: string | null }>());
   const [watched, setWatched] = useState('');
   const asking = useRef(new Set<string>());
+  const fails = useRef(new Map<string, number>());
+  const [failing, setFailing] = useState<Record<string, string[]>>({});
+  /** Reads a list of a repo, and keeps count of the times it could not. */
+  const counted = useCallback(async (key: string, list: 'chats' | 'terminals', read: () => Promise<void>) => {
+    const at = `${key} ${list}`;
+    let n = 0;
+    try { await read(); } catch { n = (fails.current.get(at) ?? 0) + 1; }
+    fails.current.set(at, n);
+    setFailing((prev) => {
+      const had = prev[key] ?? [];
+      const says = n >= FAILING_AFTER;
+      return had.includes(list) === says ? prev : { ...prev, [key]: says ? [...had, list].sort() : had.filter((x) => x !== list) };
+    });
+  }, []);
   /** The unlock of a repo as it is now. */
   const tokenOf = useCallback((key: string) => {
     const s = now.current.servers.find((x) => serverKey(x) === key);
@@ -65,20 +81,20 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
         asking.current.add(what);
         lanesTo(s.conn.host)(run).catch(() => {}).finally(() => asking.current.delete(what));
       };
-      once(key, async () => {
+      once(key, () => counted(key, 'terminals', async () => {
         const list = await listTerminalSessions(s.conn);
         setSessions((prev) => ({ ...prev, [key]: list }));
-      });
+      }));
       // One begun before the unlock does not stand in the way of one with it.
       const token = now.current.lock.tokenFor(s.conn);
-      once(`${key} chats ${token ?? ''}`, async () => {
+      once(`${key} chats ${token ?? ''}`, () => counted(key, 'chats', async () => {
         const rows = await listChats(s.conn, token);
         // The lock, or another unlock, came while it was on its way.
         if (now.current.lock.tokenFor(s.conn) !== token) return;
         setChats((prev) => ({ ...prev, [key]: { rows, token } }));
-      });
+      }));
     }
-  }, []);
+  }, [counted]);
 
   const watch = useCallback((key: string | null) => {
     const w = { key };
@@ -113,8 +129,8 @@ export function RepoStatusProvider({ children }: { children: ReactNode }) {
 
   const statuses = useMemo(() => {
     const rows = Object.fromEntries(Object.entries(keptChats).map(([key, read]) => [key, read.rows]));
-    return repoStatuses({ servers, computers, summaries, roles, sessions, chats: rows });
-  }, [servers, computers, summaries, roles, sessions, keptChats]);
+    return repoStatuses({ servers, computers, summaries, roles, sessions, chats: rows, failing });
+  }, [servers, computers, summaries, roles, sessions, keptChats, failing]);
   // The terminals and chats with a notice in the inbox: only their questions are read, and only while a list shows them.
   const askers = statuses.flatMap((r): Asker[] => {
     const conn = servers.find((s) => serverKey(s) === r.key)?.conn;

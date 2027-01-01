@@ -318,3 +318,21 @@ describe('the lock and what the chats showed', () => {
     expect(mockChats).toHaveBeenCalledTimes(2);
   });
 });
+
+it('says of a list that keeps failing that it does, until it is read again', async () => {
+  const of = () => state.statuses.find((s) => s.key === 'a')!.failing ?? [];
+  mockChats.mockRejectedValue(new Error('no'));
+  act(() => { state.watch('a'); });
+  await pass(0);
+  await pass(5000);
+  expect(of()).toEqual([]);
+  await pass(5000);
+  expect(of()).toEqual(['chats']);
+  mockList.mockRejectedValue(new Error('no'));
+  await pass(15_000);
+  expect(of()).toEqual(['chats', 'terminals']);
+  mockChats.mockResolvedValue([]);
+  mockList.mockResolvedValue([claude]);
+  await pass(5000);
+  expect(of()).toEqual([]);
+});

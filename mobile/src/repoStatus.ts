@@ -31,18 +31,21 @@ export interface RepoStatus {
   sessions: AgentSession[] | null;
   /** The chats of its dashboard; null where they were never read. */
   chats: ChatRow[] | null;
+  /** The lists, of 'chats' and 'terminals', that could not be read several times in a row. */
+  failing?: string[];
 }
 
 export const nameOf = (s: Server): string => s.project ?? s.conn.host;
 
 /** The repos in the order of the Repos page. */
-export function repoStatuses({ servers, computers, summaries, roles, sessions, chats }: {
+export function repoStatuses({ servers, computers, summaries, roles, sessions, chats, failing = {} }: {
   servers: Server[];
   computers: ComputerView[];
   summaries: Record<string, ServerSummary>;
   roles: Record<string, Role>;
   sessions: Record<string, AgentSession[]>;
   chats: Record<string, ChatRow[]>;
+  failing?: Record<string, string[]>;
 }): RepoStatus[] {
   const ordered = [
     ...computers.flatMap((c) => c.repos.flatMap((r) => servers.find((s) => s.computer === c.id && s.slug === r.slug) ?? [])),
@@ -69,6 +72,7 @@ export function repoStatuses({ servers, computers, summaries, roles, sessions, c
       room: known?.room ?? 0,
       sessions: sessions[key] ?? null,
       chats: chats[key] ?? null,
+      failing: failing[key],
     };
   });
 }

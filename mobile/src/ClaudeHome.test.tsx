@@ -91,7 +91,30 @@ it('notices of chats that have ended do not stand under the terminals', async ()
   expect(text.indexOf('line of left')).toBeGreaterThan(text.indexOf('From terminals that have ended'));
   expect(text.indexOf('line of left')).toBeLessThan(text.indexOf('From chats that have ended'));
 });
-it('waits for both lists before it opens one', async () => {
-  await show(repo([s('a')], [], null));
+it.each<[string, object[] | null, object[] | null, string]>([
+  ['terminals', [s('aaaa1')], null, 'Claude · aaaa'], ['chats', null, [c('c_1')], 'Fix the queue'],
+])('shows the %s although the other list is not read, and opens none by itself', async (_what, sessions, chats, shown) => {
+  await show(repo(sessions, [], chats));
+  expect(words()).toContain(shown);
+  expect(words()).not.toContain('agent c_1');
+  expect(words()).not.toContain('chat aaaa1');
+});
+it('with nothing known yet it loads, and does not say that nothing runs', async () => {
+  await show(repo([], [], null));
   expect(words()).toContain('Loading…');
+  expect(words()).not.toContain('not running');
+});
+it.each([['chats', 'The chats could not be read from the computer.'], ['terminals', 'The terminals could not be read from the computer.']])(
+  'says that the %s can not be read', async (list, says) => {
+    const r = repo(list === 'chats' ? [s('a')] : null, [item('left', 'gone')], list === 'chats' ? null : []);
+    (r.status as { failing?: string[] }).failing = [list];
+    await show(r);
+    expect(words()).toContain(says);
+    expect(words()).not.toContain('Loading…');
+  });
+it('a notice of no terminal does not stand as one of a terminal that ended', async () => {
+  await show(repo([], [item('f', '', { session_id: null, kind: 'file', path: 'a.txt' }), item('left', 'gone')]));
+  const text = words();
+  expect(text.indexOf('Other notices')).toBeGreaterThan(text.indexOf('line of left'));
+  expect(text.indexOf('a.txt')).toBeGreaterThan(text.indexOf('Other notices'));
 });
