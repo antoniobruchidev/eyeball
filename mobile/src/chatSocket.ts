@@ -23,7 +23,7 @@ export interface ChatLinkDeps {
 
 const RETRY_MS = [1000, 2000, 5000];
 /** The close of a socket whose unlock ended. */
-const LOCKED_CLOSE_CODE = 4002;
+export const LOCKED_CLOSE_CODE = 4002;
 
 /** One chat's connection: at most one socket, and back after each loss but that of the unlock or of the chat. */
 export class ChatLink {
@@ -101,15 +101,19 @@ export class ChatLink {
     this.deps.ticket().then(
       (ticket) => {
         if (gen !== this.gen) return;
-        this.current = this.deps.socket(ticket, {
-          onMessage: (data) => { if (gen === this.gen) this.received(data); },
-          onClose: (code) => {
-            if (gen !== this.gen) return;
-            this.current = null;
-            if (code === LOCKED_CLOSE_CODE) this.refused(used);
-            else this.lost();
-          },
-        });
+        try {
+          this.current = this.deps.socket(ticket, {
+            onMessage: (data) => { if (gen === this.gen) this.received(data); },
+            onClose: (code) => {
+              if (gen !== this.gen) return;
+              this.current = null;
+              if (code === LOCKED_CLOSE_CODE) this.refused(used);
+              else this.lost();
+            },
+          });
+        } catch {
+          this.lost();
+        }
       },
       (e: unknown) => {
         if (gen !== this.gen) return;
@@ -156,6 +160,10 @@ export class ChatLink {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Whether the view can hold it. A newer server may have other kinds. */
+const isItem = (item: unknown): boolean =>
+  isObject(item) && typeof item.id === 'string' && typeof item.t === 'string' && (item.t !== 'question' || isObject(item.question));
+
 /** The frame in a message, or null for what is not one that is known here. */
 function frameOf(data: unknown): ChatFrame | null {
   if (typeof data !== 'string') return null;
@@ -166,9 +174,9 @@ function frameOf(data: unknown): ChatFrame | null {
     return null;
   }
   if (!isObject(frame)) return null;
-  const whole = frame.f === 'snapshot' ? isObject(frame.state) && Array.isArray(frame.items)
+  const whole = frame.f === 'snapshot' ? isObject(frame.state) && Array.isArray(frame.items) && frame.items.every(isItem)
     : frame.f === 'state' ? isObject(frame.state)
-      : frame.f === 'item' ? isObject(frame.item)
+      : frame.f === 'item' ? isItem(frame.item)
         : frame.f === 'piece' && typeof frame.id === 'string' && typeof frame.text === 'string';
   return whole ? (frame as unknown as ChatFrame) : null;
 }

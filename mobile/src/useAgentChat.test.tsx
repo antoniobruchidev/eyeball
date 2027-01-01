@@ -16,12 +16,24 @@ jest.mock('./agentChatApi', () => ({
 
 class Wire {
   static all: Wire[] = [];
+  /** Whether the computer's side is closed. */
   closed = false;
+  readyState = 0;
+  onopen: (() => void) | null = null;
   onmessage: ((e: { data: unknown }) => void) | null = null;
   onclose: ((e: { code: number }) => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(readonly url: string, _p: undefined, readonly options: { headers: Record<string, string> }) { Wire.all.push(this); }
-  close() { this.closed = true; }
+  /** As on Android: before the handshake is over there is no socket to close, and it opens all the same. */
+  close() {
+    if (this.readyState >= 2) return;
+    if (this.readyState === 1) this.closed = true;
+    this.readyState = 2;
+  }
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
 }
 
 const reply = (id: string) => ({ id, t: 'reply', text: `text of ${id}`, done: true });
@@ -36,11 +48,17 @@ const app = (state: string) => act(async () => {
 });
 
 let got: ReturnType<typeof useAgentChat>;
-function Probe({ id }: { id: string }) { got = useAgentChat(repo, id); return null; }
+function Probe({ id, of }: { id: string; of: OpenRepo }) { got = useAgentChat(of, id); return null; }
 let tree: ReactTestRenderer | undefined;
-const draw = (id = 'c_1') => act(async () => { if (tree) tree.update(<Probe id={id} />); else tree = create(<Probe id={id} />); });
+const draw = (id = 'c_1', of = repo) => act(async () => {
+  if (tree) tree.update(<Probe id={id} of={of} />); else tree = create(<Probe id={id} of={of} />);
+});
 const wire = () => Wire.all[Wire.all.length - 1];
-const frame = (f: object) => act(async () => wire().onmessage?.({ data: JSON.stringify(f) }));
+const open = () => act(async () => wire().open());
+const frame = (f: object) => act(async () => {
+  if (wire().readyState === 0) wire().open();
+  wire().onmessage?.({ data: JSON.stringify(f) });
+});
 const ids = () => got.view.items.map((item) => item.id);
 /** What `loadEarlier` asks for, answered by hand. */
 function pending() {
@@ -84,6 +102,8 @@ it('follows the chat over a socket with the headers of the terminal', async () =
   expect(mockTicket).toHaveBeenCalledWith('c_1', undefined);
   expect(wire().url).toBe('ws://h:1/api/chats/ws?ticket=tick');
   expect(wire().options.headers).toEqual(terminalSocketHeaders(repo.conn));
+  await open();
+  expect(wire().closed).toBe(false);
   await frame(snapshot('r1'));
   await frame({ f: 'piece', id: 'r1', text: ' more' });
   expect(got.phase).toBe('live');
@@ -125,6 +145,9 @@ it('without an unlock there is none to forget', async () => {
   await draw();
   expect(got.phase).toBe('locked');
   expect(mockLock.forget).not.toHaveBeenCalled();
+  mockLock.token = 'a';
+  await draw();
+  expect(mockLock.forget.mock.calls).toEqual([[repo.conn, 'a']]);
 });
 
 it('closes the socket in the background and opens one in front, keeping what was shown', async () => {
@@ -165,10 +188,40 @@ it('another id starts empty', async () => {
 
 it('stops with the page', async () => {
   await draw();
+  await open();
   act(() => tree!.unmount());
   tree = undefined;
   expect(wire().closed).toBe(true);
   expect(listeners.size).toBe(0);
+});
+
+it.each<[string, () => Promise<void>]>([
+  ['the page goes', async () => { act(() => tree!.unmount()); tree = undefined; }],
+  ['the app goes to the background', () => app('background')],
+])('closes a socket that opens after %s', async (_, leave) => {
+  await draw();
+  const first = wire();
+  await leave();
+  expect(first.closed).toBe(false);
+  await act(async () => first.open());
+  expect(first.closed).toBe(true);
+});
+
+it.each(['no_password', 'locked_out'] as const)('a refusal for %s keeps the unlock', async (reason) => {
+  mockLock.token = 'a';
+  mockTicket.mockRejectedValue(new ApiError('locked', reason, reason));
+  await draw();
+  expect(got.phase).toBe('locked');
+  expect(mockLock.forget).not.toHaveBeenCalled();
+});
+
+it('the unlock of the next repo does not wake the chat of the one that was left', async () => {
+  mockTicket.mockRejectedValueOnce(new ApiError('locked', 'locked', 'locked'));
+  await draw();
+  expect(got.phase).toBe('locked');
+  mockLock.token = 'b';
+  await draw('c_2', { conn: { host: 'h2', port: 1, token: 't' } } as OpenRepo);
+  expect(mockTicket.mock.calls).toEqual([['c_1', undefined], ['c_2', 'b']]);
 });
 
 it('again connects at once', async () => {

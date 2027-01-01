@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AppState } from 'react-native';
 import { chatSocketUrl, chatTicket, earlierItems } from './agentChatApi';
 import { isApiError, terminalSocketHeaders } from './api';
-import { ChatLink, type ChatPhase } from './chatSocket';
+import { ChatLink, LOCKED_CLOSE_CODE, type ChatPhase } from './chatSocket';
 import { addEarlier, EMPTY_VIEW, oldest, reduce, type ChatViewState } from './chatView';
 import type { OpenRepo } from './RepoScreen';
 import type { WebSocketCtor } from './shellSocket';
@@ -24,7 +24,7 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
   const mine = got.key === key ? got : empty;
   const latest = useRef({ conn, view: mine.view });
   latest.current = { conn, view: mine.view };
-  const link = useRef<ChatLink | null>(null);
+  const link = useRef<{ key: string; link: ChatLink } | null>(null);
   /** Bumped when the view is left or emptied: what was asked for before that is not added. */
   const era = useRef(0);
 
@@ -36,19 +36,31 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
   useEffect(() => {
     // The unlock that the latest ticket was asked for with: a refusal forgets that one only, never a fresher one.
     let used: string | undefined;
+    const forget = (c: OpenRepo['conn'], token: string | undefined) => { if (token !== undefined) lock.forget(c, token); };
     const l = new ChatLink({
       ticket: () => {
         const c = latest.current.conn;
-        used = lock.tokenFor(c);
-        return chatTicket(c, id, used);
+        const token = (used = lock.tokenFor(c));
+        return chatTicket(c, id, token).catch((e: unknown) => {
+          // Not for `no_password` or `locked_out`, which no unlock mends.
+          if (isApiError(e, 'locked') && e.lockReason === 'locked') forget(c, token);
+          throw e;
+        });
       },
       socket: (ticket, events) => {
         const c = latest.current.conn;
+        const token = used;
         const ws = new (WebSocket as unknown as WebSocketCtor)(chatSocketUrl(c, ticket), undefined, { headers: terminalSocketHeaders(c) });
+        let closed = false;
+        // Android has no socket to close before this, and opens it all the same.
+        ws.onopen = () => { if (closed) ws.close(); };
         ws.onmessage = (e) => events.onMessage(e.data);
-        ws.onclose = (e) => events.onClose(e.code);
+        ws.onclose = (e) => {
+          events.onClose(e.code);
+          if (e.code === LOCKED_CLOSE_CODE) forget(c, token);
+        };
         ws.onerror = () => {}; // a close always follows
-        return { close: () => ws.close() };
+        return { close: () => { closed = true; ws.close(); } };
       },
       later: (ms, run) => {
         const timer = setTimeout(run, ms);
@@ -62,10 +74,9 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
         }
         era.current += 1;
         put(() => ({ phase, view: EMPTY_VIEW }));
-        if (used !== undefined) lock.forget(latest.current.conn, used);
       },
     }, lock.tokenFor(latest.current.conn));
-    link.current = l;
+    link.current = { key, link: l };
     const app = AppState.addEventListener('change', (state) => {
       if (state === 'background') l.pause();
       else if (state === 'active') l.resume();
@@ -77,11 +88,12 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
       app.remove();
       l.dispose();
     };
-  }, [id, lock, put]);
+  }, [key, id, lock, put]);
 
   // Before the paint, so that what a lost unlock hides is not drawn once more.
   const token = lock.tokenFor(conn);
-  useLayoutEffect(() => { link.current?.unlockChanged(token); }, [token]);
+  // On a switch of repo or chat the old link is still there: this unlock is not its own.
+  useLayoutEffect(() => { if (link.current?.key === key) link.current.link.unlockChanged(token); }, [key, token]);
 
   const loadEarlier = useCallback(async () => {
     const before = oldest(latest.current.view);
@@ -100,7 +112,7 @@ export function useAgentChat({ conn }: Pick<OpenRepo, 'conn'>, id: string): {
     }
   }, [id, lock, put]);
 
-  const again = useCallback(() => link.current?.start(), []);
+  const again = useCallback(() => link.current?.link.start(), []);
 
   return { view: mine.view, phase: mine.phase, loadEarlier, again };
 }

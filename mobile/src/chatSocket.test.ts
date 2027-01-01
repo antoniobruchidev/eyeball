@@ -9,9 +9,11 @@ function setup(unlock?: string) {
   const sockets: { ticket: string; events: SocketEvents; closed: boolean }[] = [];
   const timers: { ms: number; run(): void; cancelled: boolean }[] = [];
   const tickets: { give(ticket: string): void; fail(e: unknown): void }[] = [];
+  const broken = { socket: false };
   const link = new ChatLink({
     ticket: () => new Promise<string>((give, fail) => { tickets.push({ give, fail }); }),
     socket: (ticket, events) => {
+      if (broken.socket) throw new Error('no socket');
       const socket = { ticket, events, closed: false };
       sockets.push(socket);
       return { close: () => { socket.closed = true; } };
@@ -31,7 +33,7 @@ function setup(unlock?: string) {
   const send = (frame: unknown) => socket().events.onMessage(typeof frame === 'string' ? frame : JSON.stringify(frame));
   const timer = () => timers[timers.length - 1];
   const phase = () => phases[phases.length - 1];
-  return { link, phases, phase, frames, sockets, socket, tickets, timers, timer, give, fail, send };
+  return { broken, link, phases, phase, frames, sockets, socket, tickets, timers, timer, give, fail, send };
 }
 
 async function live(unlock?: string) {
@@ -210,6 +212,34 @@ it('a frame that is no JSON or of an unknown kind or shape changes nothing', asy
   s.socket().events.onMessage(new ArrayBuffer(2));
   expect(s.frames).toEqual([]);
   expect(s.phases).toEqual(['connecting']);
+});
+
+it('items that could not be drawn change nothing', async () => {
+  const s = await live();
+  const item = { id: 'r', t: 'reply' };
+  const bad = [null, 'x', {}, { id: 1, t: 'reply' }, { id: 'r' }, { id: 'q', t: 'question' }, { id: 'q', t: 'question', question: null }];
+  for (const one of bad) {
+    s.send({ f: 'snapshot', state: {}, items: [item, one], earlier: false });
+    s.send({ f: 'item', item: one });
+  }
+  expect(s.frames).toEqual([snapshot]);
+  // A kind that a newer server may have, and a question, pass.
+  s.send({ f: 'item', item: { id: 'x', t: 'picture' } });
+  s.send({ f: 'item', item: { id: 'q', t: 'question', question: { state: 'open' } } });
+  expect(s.frames).toHaveLength(3);
+});
+
+it('a socket that can not be made is a lost connection', async () => {
+  const s = setup();
+  s.broken.socket = true;
+  s.link.start();
+  await s.give();
+  expect(s.phase()).toBe('away');
+  expect(s.timer().ms).toBe(1000);
+  s.broken.socket = false;
+  s.timer().run();
+  await s.give();
+  expect(s.sockets).toHaveLength(1);
 });
 
 it('after dispose nothing starts', async () => {
