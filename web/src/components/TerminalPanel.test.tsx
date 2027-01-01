@@ -243,6 +243,18 @@ describe('TerminalPanel lock', () => {
     expect(lockLib.hasToken()).toBe(false)
   })
 
+  it('comes back when the password is typed elsewhere on the page', async () => {
+    await unlockWith()
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
+    vi.mocked(terminalLib.openSocket).mockClear()
+    render(<TerminalPanel fontSize={14} terminalLock="required" refreshTick={0} />)
+    await waitFor(() => expect(terminalLib.openSocket).toHaveBeenCalledTimes(1))
+    act(() => lockLib.lock())
+    await screen.findByLabelText('terminal password')
+    await act(unlockWith)
+    await waitFor(() => expect(terminalLib.openSocket).toHaveBeenCalledTimes(2))
+  })
+
   it('none behaves as before: no prompt', async () => {
     vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' })])
     vi.mocked(terminalLib.openSocket).mockClear()
@@ -390,6 +402,55 @@ describe('TerminalPanel after a lost connection', () => {
     await drop()
     await wait(20_000)
     expect(sockets).toHaveLength(2)
+  })
+
+  it('goes on trying when the computer wakes before its network', async () => {
+    await show()
+    vi.mocked(terminalLib.listSessions).mockRejectedValue(new TypeError('no network'))
+    await wait(9_500)
+    await drop()
+    vi.setSystemTime(Date.now() + 3_600_000)
+    await wait(30_000)
+    expect(sockets).toHaveLength(1)
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([handoffRow('h1')])
+    await wait(6000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('does not wait for ever for a tab that is chosen, nor use its late answer', async () => {
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' }), row({ id: 's2' })])
+    await show()
+    let late!: (ticket: string) => void
+    vi.mocked(terminalLib.ticketFor).mockReturnValueOnce(new Promise(r => { late = r }))
+    fireEvent.click(screen.getByText('s1'))
+    await wait(15_100)
+    expect(screen.getByText(LOST)).toBeTruthy()
+    await act(async () => late('late'))
+    expect(sockets).toHaveLength(1)
+    await wait(2000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('gives up on a connection that never opens', async () => {
+    await show()
+    await drop()
+    await wait(1000)
+    expect(sockets).toHaveLength(2)
+    last().readyState = 0
+    await wait(20_500)
+    expect(sockets).toHaveLength(3)
+  })
+
+  it('opens nothing once it is closed', async () => {
+    const shown = await show()
+    let late!: (ticket: string) => void
+    vi.mocked(terminalLib.ticketFor).mockReturnValueOnce(new Promise(r => { late = r }))
+    await drop()
+    await wait(1000)
+    shown.unmount()
+    late('late')
+    await wait(30_000)
+    expect(sockets).toHaveLength(1)
   })
 
   it('comes back after the computer slept, though nobody said that the connection is gone', async () => {

@@ -599,7 +599,9 @@ def add_routes(app: FastAPI, *, chats: Chats, kinds: dict[str, AgentKind], termi
     @router.post("/{chat_id}/ticket")
     async def issue_ticket(chat_id: str, unlock: Unlock):
         find(chat_id)
-        still_unlocked(unlock)
+        # No activity: a window that lost its connection asks for one by itself.
+        if unlock is not None and not lock.book.live(unlock):
+            raise TerminalLocked("locked")
         # The ticket carries the unlock it was issued under, so the socket it opens closes when that unlock ends.
         return {"ticket": tickets.issue(chat_id, holder=unlock), "expires_in": tickets.ttl}
 

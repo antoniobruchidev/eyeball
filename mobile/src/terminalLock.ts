@@ -40,6 +40,9 @@ const messageOf = (e: unknown) => (e instanceof Error && !(e instanceof UnlockRe
 
 const connKey = (c: Connection) => `${c.host}:${c.port}`;
 
+/** A background that a prompt itself brings is no longer than this. */
+const PROMPT_MS = 60_000;
+
 /** Unlock tokens and the typed password live here, in memory, and nowhere else.
  * Only a ticked "Remember" writes the password to the secure store. */
 export class TerminalLockState {
@@ -228,10 +231,10 @@ export class TerminalLockState {
   }
 
   /** Locks what may not stay open after `away` ms in the background. A typed password stays only as long as its host.
-   * `returned`: what locks at once has done so, unless that background was only a prompt's. */
+   * `returned`: what locks at once has done so, unless a prompt was open, which takes a moment and no longer. */
   private lockAfter(away: number, returned = false): void {
-    const over = [...this.tokens].filter(([, held]) => away >= held.backgroundMs && !(returned && held.backgroundMs === 0));
-    if (returned && !over.length) return;
+    const over = [...this.tokens].filter(([, held]) => away >= (returned && held.backgroundMs === 0 ? PROMPT_MS : held.backgroundMs));
+    if (returned && !over.length && away < PROMPT_MS) return;
     for (const [key, { conn, token }] of over) {
       this.tokens.delete(key);
       this.deps.lockServer(conn, token).catch(() => {});

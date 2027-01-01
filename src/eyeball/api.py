@@ -2246,13 +2246,14 @@ def create_app(
                             break
                         continue
                     if holder is not None and (message.get("bytes") or message.get("text")):
-                        # Input is terminal activity (a resize is not, it comes
-                        # with every attach), and only a live unlock
+                        # Input is terminal activity (a resize or the terminal's
+                        # own answer is not, they come with every attach), and only a live unlock
                         # may type: checked before every write, because an
                         # idle-expired or stale token is otherwise only
                         # dropped at the next sweep. The device binding was
                         # checked at attach.
-                        use = lock.book.touch if message.get("bytes") else lock.book.live
+                        typed = message.get("bytes")
+                        use = lock.book.touch if typed and termlock.typed_by_someone(typed) else lock.book.live
                         if not use(holder):
                             lock.book.revoke(holder)  # fires the closers, ours too
                             close_locked_soon()  # in case it had already gone

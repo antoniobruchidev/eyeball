@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -52,6 +53,18 @@ def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     return hashlib.scrypt(
         password.encode("utf-8"), salt=salt, n=n, r=r, p=p, maxmem=_MAXMEM
     )
+
+
+# What a terminal says by itself when a program asks it something (its kind,
+# the cursor's place, a mode, a colour), or when its window gains or loses focus.
+_TERMINAL_ANSWERS = re.compile(
+    rb"(?:\x1b\[[?>=]?[\d;]*(?:[cRnt]|\$y)|\x1b\[\?\d+u|\x1b\[[IO]|\x1b[\]P][^\x07\x1b]*(?:\x07|\x1b\\))+")
+
+
+def typed_by_someone(data: bytes) -> bool:
+    """False for what the terminal answered by itself, as when it connects again with nobody there."""
+    return _TERMINAL_ANSWERS.fullmatch(data) is None
+
 
 
 class NotAccepted(Exception):

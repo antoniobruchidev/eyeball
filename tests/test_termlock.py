@@ -394,3 +394,20 @@ def test_live_says_whether_a_token_holds_and_counts_as_no_use(tmp_path):
     assert book.live(tok) and not book.live("nope")
     clock.now = 601
     assert not book.live(tok)
+
+
+@pytest.mark.parametrize("answer", [
+    b"\x1b[?1;2c", b"\x1b[>0;276;0c", b"\x1b[24;80R", b"\x1b[0n", b"\x1b[?2026;2$y", b"\x1b[?0u", b"\x1b[8;24;80t",
+    b"\x1b[I", b"\x1b[O", b"\x1b]11;rgb:1212/1414/1a1a\x1b\\", b"\x1b]10;rgb:0/0/0\x07", b"\x1bP1$r0m\x1b\\",
+    b"\x1b[?1;2c\x1b[24;80R",
+])
+def test_what_a_terminal_answers_by_itself_is_not_typing(answer):
+    assert not termlock.typed_by_someone(answer)
+
+
+@pytest.mark.parametrize("keys", [
+    b"a", b"\r", b"\x1b", b"\x1b[A", b"\x1bOA", b"\x1b[1;5C", b"\x1b[3~", b"\x1b[97u", b"\x1b[<0;3;4M", b"ls\x1b[24;80R",
+    b"\x1b[200~c\x1b[201~", b"\x1bc", b"\x1b[Z",
+])
+def test_keys_are_typing(keys):
+    assert termlock.typed_by_someone(keys)

@@ -836,6 +836,18 @@ def test_the_socket_closes_when_the_chat_is_gone(here, trusted):
     assert here.post(f"/api/chats/{chat}/ticket").status_code == 404
 
 
+def test_a_window_that_connects_again_by_itself_is_no_activity(app, remote, here, device, agents, trusted, monkeypatch):
+    chat, headers = new_chat(here), unlock(remote, device)
+    touched, book = [], app.state.terminal_lock.book
+    touch = book.touch
+    monkeypatch.setattr(book, "touch", lambda token: touched.append(token) or touch(token))
+    with chat_socket(remote, ticket(remote, chat, headers), device):
+        pass
+    assert touched == []
+    remote.post(f"/api/chats/{chat}/messages", json={"text": "hi"}, headers=headers)
+    assert touched and set(touched) == {headers[api.UNLOCK_HEADER]}
+
+
 def test_the_socket_closes_when_the_unlock_ends(app, remote, here, device, agents, trusted):
     chat = new_chat(here)
     opened = unlock(remote, device)

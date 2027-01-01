@@ -1,5 +1,5 @@
 import type { TerminalSession } from '../types'
-import { isLockedResponse, lock, LockedError, unlockHeaders } from './terminalLock'
+import { hasToken, isLockedResponse, lock, LockedError, UNLOCK_HEADER, unlockHeaders } from './terminalLock'
 
 const DASHBOARD_HEADERS = {
   'content-type': 'application/json',
@@ -10,11 +10,17 @@ const DASHBOARD_HEADERS = {
 export class RefusedError extends Error {}
 
 async function json<T>(responsePromise: Promise<Response>): Promise<T> {
+  const held = unlockHeaders()[UNLOCK_HEADER]  // as the request was just sent with
   const response = await responsePromise
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: response.statusText }))
     // The server says this client is locked: whatever token we hold is dead.
-    if (isLockedResponse(body)) { lock(); throw new LockedError(body.detail) }
+    if (isLockedResponse(body)) {
+      // A late answer about an old token says nothing about the one typed for since.
+      if (held !== unlockHeaders()[UNLOCK_HEADER] && hasToken()) throw new Error(body.detail)
+      lock()
+      throw new LockedError(body.detail)
+    }
     const detail = body.detail ?? 'request failed'
     throw response.status < 500 ? new RefusedError(detail) : new Error(detail)
   }

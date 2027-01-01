@@ -186,7 +186,7 @@ export function TerminalPanel({
     // Superseded while the ticket round-trip was in flight (a later click
     // bumped attachSeq) — no socket exists yet for this attach, so there
     // is nothing to close, just nothing left to do.
-    if (seq !== attachSeq.current) return
+    if (seq !== attachSeq.current || termRef.current !== term) return
     if (!unlockedRef.current) return
     // openSocket, never `new WebSocket(wsUrl(...))` — it is the one place
     // that sets binaryType to 'arraybuffer'. A raw socket defaults to
@@ -194,12 +194,19 @@ export function TerminalPanel({
     // frame: a terminal that renders nothing, with no error anywhere.
     const socket = openSocket(ticket)
     socketRef.current = socket
+    // One that never opens has no close to tell of it, for minutes.
+    const opening = setTimeout(() => {
+      if (seq !== attachSeq.current || socket.readyState !== WebSocket.CONNECTING) return
+      attachSeq.current += 1
+      socket.close()
+      comeBackRef.current(id)
+    }, ANSWER_MS)
     socket.onopen = () => {
+      clearTimeout(opening)
       // Superseded between opening and this event firing — close rather
       // than merely return, since nothing else will close this socket now
       // that socketRef.current has already moved on to a newer one.
-      if (seq !== attachSeq.current) { socket.close(); return }
-      if (termRef.current !== term) return // the panel unmounted underneath this
+      if (seq !== attachSeq.current || termRef.current !== term) { socket.close(); return }
       setDropped(false)
       fitRef.current?.fit()
       sendIfOpen(socket, encodeResize(term.cols, term.rows))
@@ -237,6 +244,7 @@ export function TerminalPanel({
       if (seq !== attachSeq.current) socket.close()
     }
     socket.onclose = event => {
+      clearTimeout(opening)
       // A stale handler from an attach this component has already moved
       // on from — either a newer attach() (the sequence number) or the
       // panel unmounting (termRef, which the counter does not cover). The
@@ -265,11 +273,12 @@ export function TerminalPanel({
   // session goes on, so the window goes back to it. Without this a tab that
   // had waited long looked alive and took no key.
   comeBackRef.current = id => {
+    forgetRetry()
     let mine = attachSeq.current
     const isCurrent = () => mine === attachSeq.current && termRef.current !== null
     const go = async () => {
+      if (!isCurrent()) return  // and the retry that is due is another's
       forgetRetry()
-      if (!isCurrent()) return
       try {
         const list = await inTime(listSessions())
         if (!isCurrent()) return
@@ -299,9 +308,14 @@ export function TerminalPanel({
       setDropped(false)
       setError(e.message)
     } else {
+      attachSeq.current += 1  // an answer that comes late after all is not used
       comeBackRef.current(id)
     }
   }
+  const attachOrRetry = useCallback((id: string) => {
+    const mine = attachSeq.current + 1  // as the attach takes it
+    inTime(attach(id)).catch(e => { if (mine === attachSeq.current) notAttachedRef.current(id, e) })
+  }, [attach])
 
   // A computer that slept may not hear for minutes that its connection is
   // gone, and the tab takes no key meanwhile. A clock that jumped tells.
@@ -367,6 +381,7 @@ export function TerminalPanel({
     termRef.current = term
     fitRef.current = fit
     return () => {
+      attachSeq.current += 1  // a ticket still on its way opens nothing
       socketRef.current?.close()
       term.dispose()
       termRef.current = null
@@ -454,25 +469,31 @@ export function TerminalPanel({
     activeIdRef.current = activeId
     setUncopied(null)
     setDropped(false)
-    if (!activeId) return
-    const mine = attachSeq.current + 1  // as the attach takes it
-    attach(activeId).catch(e => { if (mine === attachSeq.current) notAttachedRef.current(activeId, e) })
-  }, [activeId, attach])
+    if (activeId) attachOrRetry(activeId)
+  }, [activeId, attachOrRetry])
 
   useEffect(() => { onActiveChange?.(activeId) }, [activeId, onActiveChange])
 
   // A local lock (hidden page, a locked refusal) must stop the terminal at
   // once, not wait for the server's 4002: close the socket and bump the
-  // sequence so its onclose is treated as stale.
+  // sequence so its onclose is treated as stale. An unlock, typed here or
+  // anywhere else on the page, reattaches what was on screen; before the first
+  // boot the effect above does the work.
+  const wasUnlocked = useRef(unlocked)
   useEffect(() => {
-    if (unlocked) return
+    const before = wasUnlocked.current
+    wasUnlocked.current = unlocked
+    if (unlocked) {
+      if (!before && booted && activeIdRef.current) attachOrRetry(activeIdRef.current)
+      return
+    }
     setUncopied(null)
     attachSeq.current += 1
     forgetRetry()
     setDropped(false)
     socketRef.current?.close()
     socketRef.current = null
-  }, [unlocked])
+  }, [unlocked, booted, attachOrRetry])
 
   // The window, not the browser, decides the terminal's size now: a
   // ResizeObserver on the host sees both a window resize and a browser
@@ -520,14 +541,6 @@ export function TerminalPanel({
   }
   const active = sessions.find(s => s.id === activeId)
   const activeFinished = active?.exited === true
-  // Reattach what was on screen; before the first boot the effect above
-  // does the work as soon as `unlocked` flips.
-  const afterUnlock = () => {
-    const id = activeIdRef.current
-    if (!booted || !id) return
-    const mine = attachSeq.current + 1
-    attach(id).catch(e => { if (mine === attachSeq.current) notAttachedRef.current(id, e) })
-  }
 
   return (
     <section className={TERMINAL_CLASS}>
@@ -597,7 +610,7 @@ export function TerminalPanel({
           }}
         >+</button>
         {voice && !activeFinished && (
-          <VoiceButton sessionId={activeId} locked={!unlocked} onLockedClip={setVoiceWaiting} onUnlocked={afterUnlock} />
+          <VoiceButton sessionId={activeId} locked={!unlocked} onLockedClip={setVoiceWaiting} />
         )}
         {!voice && voiceStatus && voiceStatus !== 'ready' && !activeFinished && (
           <VoiceOff status={voiceStatus} help={voiceHelp} reason={voiceReason} />
@@ -607,7 +620,7 @@ export function TerminalPanel({
       {!unlocked && (
         <div className="terminal-locked">
           <p>Locked{terminalLock === 'required' ? ' — type the terminal password to continue.' : ''}</p>
-          {!voiceWaiting && <UnlockPrompt onUnlocked={afterUnlock} noPassword={terminalLock === 'no_password'} />}
+          {!voiceWaiting && <UnlockPrompt onUnlocked={() => {}} noPassword={terminalLock === 'no_password'} />}
         </div>
       )}
       {dropped && (

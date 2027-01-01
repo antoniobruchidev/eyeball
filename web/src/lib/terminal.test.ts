@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hasToken, lock, unlock } from './terminalLock'
 import {
   closeSession,
   debounce,
@@ -252,5 +253,32 @@ describe('openSessionWith', () => {
     await wait(10_000)
     await expect(opened).resolves.toEqual({ id: 'abc123', typed: false })
     expect(FakeSocket.last.sent).toEqual([])
+  })
+})
+
+describe('a late answer that the terminal is locked', () => {
+  afterEach(() => { lock(); vi.unstubAllGlobals() })
+  const says = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+
+  it('does not take away a newer unlock', async () => {
+    let answer!: (r: Response) => void
+    let n = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/unlock')) return says({ token: `t${n += 1}` })
+      if (url.endsWith('/ticket')) return new Promise<Response>(r => { answer = r })
+      return says({})
+    }))
+    await unlock('pw')
+    const late = ticketFor('s1').catch(e => e)
+    lock()
+    await unlock('pw')
+    answer(says({ locked: true, detail: 'locked' }, 403))
+    expect(await late).toBeInstanceOf(Error)
+    expect(hasToken()).toBe(true)
+
+    const now = ticketFor('s1').catch(e => e)
+    answer(says({ locked: true, detail: 'locked' }, 403))
+    await now
+    expect(hasToken()).toBe(false)
   })
 })

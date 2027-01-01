@@ -357,8 +357,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `tapRoute.ts` — Opens a page from a tapped buzz or an old address so that Back leads to For you. <!--hash:fbe618d3-->
 - `terminalHtml.generated.ts` — Generated self-contained terminal page (xterm bundled) loaded by shell views; rebuilt by npm run build:terminal. <!--hash:12e496a0-->
 - `terminalHtml.test.ts` — Tests the generated terminal page is up to date with its sources. <!--hash:7930afaa-->
-- `terminalLock.test.ts` — Tests the phone's terminal unlock logic: a computer or a host at once, rejected passwords, lockout and the no-screen-lock refusal. <!--hash:786f53bc-->
-- `terminalLock.ts` — Phone-side terminal unlock logic: one password for a computer's manager and running repos or a single repo's host, with the tokens in memory only. <!--hash:c993c406-->
+- `terminalLock.test.ts` — Tests the phone's terminal unlock logic: a computer or a host at once, rejected passwords, lockout and the no-screen-lock refusal. <!--hash:9a8c266a-->
+- `terminalLock.ts` — Phone-side terminal unlock logic: one password for a computer's manager and running repos or a single repo's host, with the tokens in memory only. <!--hash:4b1e5132-->
 - `terminalSessions.test.ts` — Tests selection of live agent terminal sessions and their tab labels. <!--hash:7a9587a3-->
 - `terminalSessions.ts` — Filters live agent terminal sessions, says whether Claude runs in one, and builds their labels. <!--hash:3e7a74fc-->
 - `theme.test.ts` — Tests the contrast of the app's colours, light and dark. <!--hash:729fabb3-->
@@ -416,7 +416,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `__main__.py` — Entry point of the package: runs the chat and ask hooks straight away without loading the command line, and everything else through it. <!--hash:bb88f27e-->
 - `access.py` — Access routes and gates shared by repo dashboards and the manager: devices, token rotation, pairing links, and the terminal lock's unlock and lock. <!--hash:f7369c8a-->
 - `adoption.py` — Reads user units that run eyeball serve, plans how the repo manager would run the same repo, and moves it there or back. <!--hash:47f83cca-->
-- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints: checks, files, room, inbox, terminals, the chat with Claude and its permission questions, handoff routes and wake-up loop, remote access checks and static assets; voice clips go to transcribe and /api/config reports voice_status, voice_help and, for an error, voice_reason. <!--hash:d409c811-->
+- `api.py` — FastAPI application that serves the dashboard's REST and WebSocket endpoints: checks, files, room, inbox, terminals, the chat with Claude and its permission questions, handoff routes and wake-up loop, remote access checks and static assets; voice clips go to transcribe and /api/config reports voice_status, voice_help and, for an error, voice_reason. <!--hash:d37e0914-->
 - `ask_hook.py` — The eyeball ask hook: reports a permission question of Claude's and waits for the owner's answer from the phone; any failure ends in silence, which decides nothing. <!--hash:c81d40a1-->
 - `atomic.py` — Replaces a file in one step, synced to disk, and holds the lock files that writers take turns with. <!--hash:ef9f0d81-->
 - `bodies.py` — Reads a request's body up to a limit. <!--hash:02674937-->
@@ -463,7 +463,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `store.py` — SQLite store and migrations for eyeball tasks, verdicts, screenings and statuses; the only module touching sqlite3. <!--hash:8e960ed4-->
 - `supervisor.py` — Starts, stops, probes and logs declared services, tracks owned processes across restarts, and autostarts flagged services when serve starts. <!--hash:3ac6c9c4-->
 - `terminal.py` — Owns interactive PTY sessions for the dashboard terminal window: spawning, I/O and cleanup, the ten-session cap, and kept read-only handoff sessions with oldest-finished eviction, and a reattach replay without past clipboard writes. <!--hash:32997cf8-->
-- `termlock.py` — Terminal lock core: scrypt password file, in-memory unlock tokens with idle expiry, and the shared failure ledger for per-device and global lockouts. <!--hash:03694449-->
+- `termlock.py` — Terminal lock core: scrypt password file, in-memory unlock tokens with idle expiry, and the shared failure ledger for per-device and global lockouts. <!--hash:f27f8770-->
 - `transcribe_client.py` — Client for the local transcribe service: sends a clip from memory without proxies, probes its health and whether eyeball's token is accepted, and maps failures to the voice statuses with a reason. <!--hash:cdb48d16-->
 - `userunits.py` — Read-only view of the user's systemd: units over D-Bus, and how to read unit files and command lines. <!--hash:df80b4d3-->
 - `voice.py` — Voice input helpers: the clip size cap, transcript cleaning, the bracketed-paste bytes and the transcription error type. <!--hash:b28772a2-->
@@ -490,7 +490,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `model.py` — What a chat window knows of any agent: the events, the items' shapes and the interface an agent's adapter has. <!--hash:0cedf066-->
 - `notices.py` — The notices that chats leave in the phone's inbox, a reply and each open question, and the buzzes for them. <!--hash:ac17046d-->
 - `reading.py` — Reads what was said in a session in a short-lived program of its own, one at a time, with a time limit. <!--hash:7b9f6349-->
-- `routes.py` — The chats' routes and websocket for the owner's browser and phone, with the terminal's guards, and the routes by which a chat's agent hands over commands. <!--hash:4ed81fa3-->
+- `routes.py` — The chats' routes and websocket for the owner's browser and phone, with the terminal's guards, and the routes by which a chat's agent hands over commands. <!--hash:5492f9c8-->
 - `sessions.py` — Lists a repo's Claude sessions, reads their history, and finds where one is open already. <!--hash:b74cda03-->
 - `settings.py` — Keeps the mode and model of each session's last chat, so that a resumed one goes on with them. <!--hash:809dfd06-->
 - `trust.py` — Keeps which repos the owner trusts, and names what a repo's own files would start, allow or bring. <!--hash:35eeddff-->
@@ -618,8 +618,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_supervisor.py` — Tests the service supervisor: starting multi-step services, tracking step processes, and managing their lifecycle. <!--hash:d27b8e1d-->
 - `test_terminal.py` — Tests the terminal session layer: PTY reads and writes, client eviction, the ten-session cap, kept sessions and eviction, and a replay that does not repeat a clipboard write. <!--hash:2ecdf254-->
 - `test_terminal_api.py` — Tests the terminal HTTP and WebSocket API against a real shell, including host guarding and session input and output. <!--hash:faf33fd6-->
-- `test_terminal_lock_api.py` — Tests the terminal lock over HTTP: every gated route for remote callers, loopback exemption, lockouts and revocation. <!--hash:f46410d5-->
-- `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:5c500b7a-->
+- `test_terminal_lock_api.py` — Tests the terminal lock over HTTP: every gated route for remote callers, loopback exemption, lockouts and revocation. <!--hash:a5ed5216-->
+- `test_termlock.py` — Tests the terminal lock core: password hashing, unlock expiry and revocation, and the failure ledger including corrupt files. <!--hash:85f0096d-->
 - `test_tester_access.py` — Tests tester access control: every API route must be classified as allowed or refused for tester tokens. <!--hash:c91e1e22-->
 - `test_transcribe_client.py` — Tests the transcribe client against a fake service: requests, errors, health and token probing, statuses and reasons, and ignoring proxy settings. <!--hash:9974e1ae-->
 - `test_vm_test_driver.py` — Tests the terminal driver of the virtual machine test: questions and answers, Ctrl-C, passwords kept out of the results, printed commands and listeners. <!--hash:4bc300a1-->
@@ -650,7 +650,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `test_codex_trust.py` — Tests that the trust question for Codex leaves out no command, hides secrets and says what is missing. <!--hash:7a93a623-->
 - `test_notices.py` — Tests the chats' notices: when one is left, when it goes, what it says, and the buzz. <!--hash:ccad06c9-->
 - `test_reading.py` — Tests that a session is read in a program of its own, which ends with the request, the server or the time limit. <!--hash:ddeff8ed-->
-- `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:58e284dd-->
+- `test_routes.py` — Tests the chats' routes: guards, trust, one place per session, moving to a terminal, and handed-over commands. <!--hash:12cef474-->
 - `test_sessions.py` — Tests which sessions are listed, their history, and where one is said to be open. <!--hash:729df162-->
 - `test_settings.py` — Tests what is remembered of a session's mode and model, also with a broken file. <!--hash:cc47b69c-->
 - `test_trust.py` — Tests the list of trusted repos and that the trust question leaves out no command. <!--hash:4d022310-->
@@ -756,8 +756,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TaskFiles.tsx` — Web list of the files behind a check, declared and undeclared, for the owner only. <!--hash:f5e6e7a1-->
 - `TaskPane.test.tsx` — Tests the dev-server task pane: no iframe, a real new-tab link to the page under review, and the files the agent named. <!--hash:755b5a59-->
 - `TaskPane.tsx` — Dev-server task pane with an Open link to the page under review plus commit and file details, framing nothing. <!--hash:057d6f3b-->
-- `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:bc6330f2-->
-- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input, the reason when voice is off, and copy from programs that use OSC 52. <!--hash:2a6d7c2b-->
+- `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:6b0998f7-->
+- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input, the reason when voice is off, and copy from programs that use OSC 52. <!--hash:70304d91-->
 - `TerminalPanelVoice.test.tsx` — Tests the terminal panel voice button: recording, and the refusal shown when Claude is not the program in front. <!--hash:f931e379-->
 - `UnlockPrompt.test.tsx` — Tests the dashboard unlock prompt: submitting the password, error and lockout messages. <!--hash:6b9791f4-->
 - `UnlockPrompt.tsx` — Password prompt the dashboard shows inside locked remote windows such as the terminal, Connect phone and Devices. <!--hash:07efb435-->
@@ -860,8 +860,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `services.ts` — Service row types and the start-or-stop decision, filling tester status-only rows out to one shape. <!--hash:425a2d74-->
 - `sharing.test.ts` — Tests computing whether none, some or all of a task set is shared with testers. <!--hash:91c174b7-->
 - `sharing.ts` — Computes how much of a task set the owner has shared with testers: all, some or none. <!--hash:210ad35e-->
-- `terminal.test.ts` — Tests the terminal session client: opening, listing and closing sessions with the dashboard header. <!--hash:72130e83-->
-- `terminal.ts` — Terminal session client: open, list and close sessions, and fetch single-use socket tickets just before connecting. <!--hash:10eb2150-->
+- `terminal.test.ts` — Tests the terminal session client: opening, listing and closing sessions with the dashboard header. <!--hash:4d575da4-->
+- `terminal.ts` — Terminal session client: open, list and close sessions, and fetch single-use socket tickets just before connecting. <!--hash:6c20d686-->
 - `terminalLock.test.ts` — Tests the browser terminal lock state: memory-only token, hidden-page relock and lock on reload. <!--hash:d0a3817c-->
 - `terminalLock.ts` — Browser terminal unlock state held in page memory only; drops the token after the page is hidden for 30 seconds unless the longer unlock is on, reads and saves that setting, and calls the lock route. <!--hash:1b058f36-->
 - `terminalTabs.test.ts` — Tests tab visibility, handoff labels and badges, and new-tab detection. <!--hash:874d88c3-->

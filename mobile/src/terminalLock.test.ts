@@ -434,6 +434,21 @@ describe('a while in the background', () => {
     expect(state.tokenFor(a1)).toBeUndefined();
   });
 
+  it('a prompt does not keep open what locks at once, when the app is left behind it', async () => {
+    let answered!: (v: boolean) => void;
+    const { deps, state } = long();
+    await state.unlockHost(b.host, [b], 'pw', false);
+    (deps.authenticate as jest.Mock).mockImplementation(() => new Promise<boolean>((r) => { answered = r; }));
+    const pending = state.unlockHost(a1.host, [a1], 'pw', false);
+    await new Promise((r) => setImmediate(r));
+    away(state, 20_000);
+    expect(state.tokenFor(b)).toBe(`tok-${b.port}`);
+    away(state, 2 * MIN);
+    expect(state.tokenFor(b)).toBeUndefined();
+    answered(false);
+    await pending;
+  });
+
   it('a clock that was set back locks', async () => {
     const { state } = long();
     await state.unlockHost(a1.host, [a1], 'pw', false);

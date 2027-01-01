@@ -1,5 +1,6 @@
 """The remote terminal lock: unlock routes and the gate on terminal routes."""
 
+import json
 import logging
 import threading
 import time
@@ -203,9 +204,11 @@ def test_unlock_then_ticket_and_attach_work(client, gate, lock, admit):
     assert touched == []  # attaching is no activity
     ticket = r.json()["ticket"]
     with client.websocket_connect(f"/api/terminal/ws?ticket={ticket}", headers=owner) as socket:
-        socket.send_bytes(b"echo remote-ok\n")
+        socket.send_bytes(b"\x1b[?1;2c")
+        socket.send_text(json.dumps({"resize": {"cols": 90, "rows": 30}}))
+        socket.send_bytes(b"\x15echo remote-ok\n")
         _read_until(socket, b"remote-ok")
-    assert touched and set(touched) == {body["token"]}  # input is
+    assert len(touched) == 1 and set(touched) == {body["token"]}  # input is
 
 
 def test_a_ticket_dies_with_its_unlock(client, gate, lock, admit):
