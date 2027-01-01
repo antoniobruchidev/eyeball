@@ -173,6 +173,13 @@ describe('what a card shows', () => {
 })
 
 describe('a permission', () => {
+  it('says so on its button when a yes lasts until the turn ends', async () => {
+    await show(bash({ tool: 'Permissions', input: { 'may use': 'the network' } }))
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    await click('Allow until this turn ends')
+    expect(answer.mock.calls).toEqual([['c_1', 'q_1', said({})]])
+  })
+
   it('is allowed once', async () => {
     await show(bash())
     expect(screen.queryByRole('button', { name: 'Always allow...' })).toBeNull()

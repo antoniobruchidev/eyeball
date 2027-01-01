@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { answerQuestion, NoAnswerError } from '../../lib/chatApi'
 import type { ChatAgent, ChatAnswer, ChatState, ChatQuestion as Question } from '../../lib/chatApi'
-import { answersOf, choicesOf, lacksWords, outcomeOf, unsentOf } from '../../lib/chatQuestion'
+import { allowWords, answersOf, choicesOf, lacksWords, outcomeOf, unsentOf } from '../../lib/chatQuestion'
 import type { CardDraft } from '../../lib/chatQuestion'
 import { formattingHides } from '../../lib/formattingHides'
 import { LockedError } from '../../lib/terminalLock'
@@ -152,7 +152,7 @@ function OpenCard({ agent, modes, chatId, question, card, onCard, onSend }: Omit
       <div ref={foot}>
         <div ref={buttons} onPointerDown={still.press}>
           <div className="chat-answers">
-            {kind === 'permission' && button('Allow once', { answer: 'allow' })}
+            {kind === 'permission' && button(allowWords(question), { answer: 'allow' })}
             {kind === 'permission' && always && (
               <button
                 type="button" className="button" disabled={sending} aria-expanded={rulesShown}

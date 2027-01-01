@@ -20,6 +20,9 @@ const PHONE_WIDTH = 700
 // viewer's own; any other (a replay on attach, another viewer's) is not.
 const OWN_COPY_MS = 10_000
 
+/** How long to wait before each try to come back; the last one goes on. */
+const RETRY_SECONDS = [1, 2, 5]
+
 export function TerminalPanel({
   fontSize, voice = false, voiceStatus, voiceHelp, voiceReason, terminalLock = 'none', refreshTick, onActiveChange,
   show, onShown,
@@ -68,6 +71,12 @@ export function TerminalPanel({
   // exited" and must not be worded like it. Cleared as soon as a fresh
   // attach starts, whether from the Reattach button or a tab switch.
   const [evicted, setEvicted] = useState(false)
+  // The connection dropped while the session goes on: shown until it is back.
+  const [dropped, setDropped] = useState(false)
+  // The try that is due, so that it can be made at once.
+  const retryRef = useRef<{ timer: ReturnType<typeof setTimeout>; now: () => void } | null>(null)
+  const triesRef = useRef(0)
+  const comeBackRef = useRef<(id: string) => void>(() => {})
   // What a program copied and the browser refused to: behind a Copy button,
   // whose click the browser does accept.
   const [uncopied, setUncopied] = useState<{ text: string; failed: boolean } | null>(null)
@@ -138,6 +147,11 @@ export function TerminalPanel({
     exitFrameRef.current
     || sessionsRef.current.find(s => s.id === activeIdRef.current)?.exited === true
 
+  const forgetRetry = () => {
+    clearTimeout(retryRef.current?.timer)
+    retryRef.current = null
+  }
+
   const attach = useCallback(async (id: string) => {
     attachSeq.current += 1
     const seq = attachSeq.current
@@ -147,6 +161,7 @@ export function TerminalPanel({
     const term = termRef.current
     if (!term) return
     term.reset()
+    forgetRetry()
     setEvicted(false)
     exitFrameRef.current = false
     // Local to this attach, not a ref: every call opens a fresh socket
@@ -174,12 +189,14 @@ export function TerminalPanel({
       // that socketRef.current has already moved on to a newer one.
       if (seq !== attachSeq.current) { socket.close(); return }
       if (termRef.current !== term) return // the panel unmounted underneath this
+      setDropped(false)
       fitRef.current?.fit()
       sendIfOpen(socket, encodeResize(term.cols, term.rows))
     }
     socket.onmessage = event => {
       if (seq !== attachSeq.current) { socket.close(); return }
       if (termRef.current !== term) return
+      triesRef.current = 0
       const frame = decodeDown(event)
       if (frame.kind === 'bytes') term.write(new Uint8Array(frame.data))
       else if (frame.kind === 'exit') {
@@ -204,9 +221,9 @@ export function TerminalPanel({
           })
       }
     }
+    // An error is always followed by a close, which says what comes next.
     socket.onerror = () => {
-      if (seq !== attachSeq.current) { socket.close(); return }
-      setError('terminal connection failed')
+      if (seq !== attachSeq.current) socket.close()
     }
     socket.onclose = event => {
       // A stale handler from an attach this component has already moved
@@ -228,10 +245,53 @@ export function TerminalPanel({
         // reattach rather than presenting this as the shell exiting.
         setEvicted(true)
       } else {
-        term.write('\r\n[disconnected]\r\n')
+        comeBackRef.current(id)
       }
     }
   }, [adopt])
+
+  // A computer that slept, another network, a server away for a moment: the
+  // session goes on, so the window goes back to it. Without this a tab that
+  // had waited long looked alive and took no key.
+  comeBackRef.current = id => {
+    let mine = attachSeq.current
+    const isCurrent = () => mine === attachSeq.current && termRef.current !== null
+    const go = async () => {
+      forgetRetry()
+      if (!isCurrent()) return
+      try {
+        const list = await listSessions()
+        if (!isCurrent()) return
+        if (!list.some(s => s.id === id)) {
+          termRef.current?.write('\r\n[this session is over]\r\n')
+          setDropped(false)
+          adopt(list)
+          return
+        }
+        mine += 1  // the attach takes the next number
+        await attach(id)
+      } catch (e) {
+        if (!isCurrent()) return
+        if (e instanceof LockedError) lock()
+        else comeBackRef.current(id)
+      }
+    }
+    setDropped(true)
+    const seconds = RETRY_SECONDS[Math.min(triesRef.current, RETRY_SECONDS.length - 1)]
+    triesRef.current += 1
+    retryRef.current = { timer: setTimeout(() => void go(), seconds * 1000), now: () => void go() }
+  }
+
+  useEffect(() => {
+    const now = () => { if (!document.hidden) retryRef.current?.now() }
+    window.addEventListener('online', now)
+    document.addEventListener('visibilitychange', now)
+    return () => {
+      window.removeEventListener('online', now)
+      document.removeEventListener('visibilitychange', now)
+      forgetRetry()
+    }
+  }, [])
 
   // One terminal instance for the panel, reused across sessions: xterm
   // owns a canvas and a hidden textarea, and rebuilding it per tab would
@@ -354,6 +414,7 @@ export function TerminalPanel({
   useEffect(() => {
     activeIdRef.current = activeId
     setUncopied(null)
+    setDropped(false)
     if (activeId) attach(activeId).catch(e => {
       if (e instanceof LockedError) lock()
       else setError('could not attach')
@@ -369,6 +430,8 @@ export function TerminalPanel({
     if (unlocked) return
     setUncopied(null)
     attachSeq.current += 1
+    forgetRetry()
+    setDropped(false)
     socketRef.current?.close()
     socketRef.current = null
   }, [unlocked])
@@ -506,6 +569,11 @@ export function TerminalPanel({
           <p>Locked{terminalLock === 'required' ? ' — type the terminal password to continue.' : ''}</p>
           {!voiceWaiting && <UnlockPrompt onUnlocked={afterUnlock} noPassword={terminalLock === 'no_password'} />}
         </div>
+      )}
+      {dropped && (
+        <p className="terminal-evicted" role="status">
+          Connection lost. Connecting again… The session goes on, but what you type now is not sent.
+        </p>
       )}
       {evicted && (
         <p className="terminal-evicted">

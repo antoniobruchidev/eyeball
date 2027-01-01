@@ -26,6 +26,10 @@ own store version numbers; each release says which app versions it pairs with.
 
 - In a chat with Claude, "Always allow" is no longer offered where Claude would ask
   again anyway, as for files outside the repo. The card says why.
+- A terminal tab whose connection dropped, as after your computer slept, connects
+  again by itself. Before, it stayed on screen and took no key, not even Enter.
+- The dashboard says how long a permission for Codex lasts when that is longer than
+  once: "Allow until this turn ends" or "Allow until this session ends".
 - When a phone stays silent because the notification service refuses it, Eyeball's log
   now says so and why.
 

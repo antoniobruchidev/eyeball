@@ -89,6 +89,13 @@ Its socket is closed with code 1013, the session keeps running, and the
 terminal window shows a **Reattach** button. The window tells this apart
 from the session ending and never shows a dropped viewer as a dead shell.
 
+### A lost connection
+
+If the connection drops, as when your computer slept or changed networks, the
+terminal window says **Connection lost** and connects again by itself. The session
+goes on meanwhile. What you type before it is back is not sent. On another device
+it asks for the terminal password first if the unlock has ended.
+
 ### The ten-session limit
 
 At most ten sessions exist at once. An eleventh is refused with 409 and the

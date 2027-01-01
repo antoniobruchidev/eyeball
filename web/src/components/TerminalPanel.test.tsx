@@ -284,6 +284,107 @@ describe('TerminalPanel lock', () => {
   })
 })
 
+describe('TerminalPanel after a lost connection', () => {
+  type Dropping = FakeSocket & { onclose?: (e: { code: number }) => void; onopen?: () => void }
+  const last = () => sockets[sockets.length - 1] as Dropping
+  const LOST = /Connection lost/
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  const drop = async () => { last().readyState = 3; await act(async () => { last().onclose?.({ code: 1006 }) }) }
+
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    vi.mocked(terminalLib.ticketFor).mockReset().mockResolvedValue('t')
+    vi.mocked(terminalLib.listSessions).mockReset().mockResolvedValue([handoffRow('h1')])
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    lockLib.lock()
+    vi.mocked(terminalLib.ticketFor).mockReset().mockResolvedValue('t')
+  })
+  const show = async () => {
+    const shown = render(<TerminalPanel fontSize={14} refreshTick={0} />)
+    await wait(0)
+    await act(async () => { last().onopen?.() })
+    return shown
+  }
+
+  it('says so, comes back by itself, and then takes Enter', async () => {
+    await show()
+    expect(sockets).toHaveLength(1)
+    await drop()
+    expect(screen.getByText(LOST)).toBeTruthy()
+    await wait(1000)
+    expect(sockets).toHaveLength(2)
+    await act(async () => { last().onopen?.() })
+    expect(screen.queryByText(LOST)).toBeNull()
+    last().send.mockClear()
+    act(() => xterm.onData?.('\r'))
+    expect(last().send).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps trying while the server is away', async () => {
+    await show()
+    vi.mocked(terminalLib.listSessions).mockRejectedValue(new Error('away'))
+    await drop()
+    await wait(20_000)
+    expect(sockets).toHaveLength(1)
+    expect(screen.getByText(LOST)).toBeTruthy()
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([handoffRow('h1')])
+    await wait(5000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('tries at once when the network is back', async () => {
+    await show()
+    await drop()
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    await wait(0)
+    expect(sockets).toHaveLength(2)
+    await wait(10_000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('asks for the password when the unlock ended meanwhile', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ token: 'tok', expires_in: 600 }), { status: 200 })))
+    await lockLib.unlock('correct horse')
+    render(<TerminalPanel fontSize={14} terminalLock="required" refreshTick={0} />)
+    await wait(0)
+    vi.mocked(terminalLib.ticketFor).mockRejectedValue(new lockLib.LockedError())
+    await drop()
+    await wait(1000)
+    expect(screen.getByLabelText('terminal password')).toBeTruthy()
+    expect(screen.queryByText(LOST)).toBeNull()
+    await wait(20_000)
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('stops when the session is gone, as after a restart of the server', async () => {
+    await show()
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([])
+    await drop()
+    await wait(20_000)
+    expect(sockets).toHaveLength(1)
+    expect(screen.queryByText(LOST)).toBeNull()
+    expect(xterm.written.join('')).toContain('[this session is over]')
+  })
+
+  it('leaves it once another tab is shown, or the window is closed', async () => {
+    vi.mocked(terminalLib.listSessions).mockResolvedValue([row({ id: 's1' }), row({ id: 's2' })])
+    const { unmount } = await show()
+    await drop()
+    fireEvent.click(screen.getByText('s1'))
+    await wait(0)
+    expect(vi.mocked(terminalLib.ticketFor).mock.lastCall).toEqual(['s1'])
+    await wait(20_000)
+    expect(sockets).toHaveLength(2)
+    await drop()
+    unmount()
+    await wait(20_000)
+    expect(sockets).toHaveLength(2)
+  })
+})
+
 describe('TerminalPanel copying', () => {
   const setClipboard = (value: unknown) =>
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value })

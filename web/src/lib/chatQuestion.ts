@@ -76,8 +76,16 @@ export function answersOf(choices: Choice[], picks: Pick[]): Record<string, stri
 /** Whether own words are chosen for a question, and not written. */
 export const lacksWords = (picks: Pick[]) => picks.some(({ own, text }) => own && !text.trim())
 
+/** What a yes to a permission is called: it says so where it lasts longer than this once. */
+export function allowWords({ tool, input }: ChatQuestion): string {
+  // As the server's `codex_questions.py` makes these, and as the phone's `chatAsk.ts` says it: change them together.
+  if (tool === 'Permissions') return 'Allow until this turn ends'
+  return 'also asks for, until this session ends' in input ? 'Allow until this session ends' : 'Allow once'
+}
+
 /** What became of a question that is over, in short. */
-export function outcomeOf({ kind, state, answer }: ChatQuestion): string {
+export function outcomeOf(question: ChatQuestion): string {
+  const { kind, state, answer } = question
   if (state === 'answered' && answer) {
     const plan = kind === 'plan'
     switch (answer.answer) {
@@ -85,7 +93,7 @@ export function outcomeOf({ kind, state, answer }: ChatQuestion): string {
       case 'always': return 'Always allowed'
       case 'allow':
         if (answer.answers) return Object.values(answer.answers).join('; ')
-        return plan ? 'Approved' : 'Allowed once'
+        return plan ? 'Approved' : allowWords(question).replace('Allow', 'Allowed')
     }
   }
   return 'No longer asked'

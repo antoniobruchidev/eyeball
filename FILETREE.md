@@ -7,7 +7,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `.gitignore` — Git ignore rules for Python caches, virtualenvs, eyeball state, built dashboard assets and generated agent skills. <!--hash:c1fd2541-->
 - `.mcp.json` — Project MCP config; registers the eyeball MCP server, launched through the eyeball mcp command. <!--hash:bd1fb24d-->
 - `.python-version` — Pins the Python version (3.14.4) used by this project's tooling. <!--hash:0104088a-->
-- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:abb813b3-->
+- `CHANGELOG.md` — Plain-language changelog for people using Eyeball: an Unreleased section on top, then a section per release from 0.1.0 on, with the phone app versions each release pairs with. <!--hash:172cade2-->
 - `CLAUDE.md` — Instructions for agents working in this repo: every user-visible change adds one plain line to CHANGELOG.md under Unreleased, in the same commit. <!--hash:ab563511-->
 - `LICENSE` — GNU Affero General Public License version 3 text, covering the server, the dashboard and everything outside mobile/. <!--hash:be3f7b28-->
 - `LICENSE-ADDITIONAL-TERMS.md` — AGPL section 7(b) additional term: every copy with a user interface keeps a visible "Built on Eyeball by Antonio Bruchi" link. <!--hash:4fdf0ff4-->
@@ -37,7 +37,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `services.md` — Guide to declaring the repo's services in services.json, including Docker containers, and starting or stopping them from the dashboard services strip. <!--hash:47bd759b-->
 - `serving.md` — Guide to eyeball serve: ports, busy-port handling, the owned browser window, every flag, and running it at boot as a systemd user unit. <!--hash:f3596388-->
 - `sharing.md` — Guide to sharing with testers via restricted tester and probe tokens, what each can do and read, and how to turn them on. <!--hash:52d62d93-->
-- `terminal.md` — Guide to the optional owner-only dashboard terminal enabled by eyeball serve with the terminal flag, covering sessions, the remote password lock, logs and safety. <!--hash:85d23228-->
+- `terminal.md` — Guide to the optional owner-only dashboard terminal enabled by eyeball serve with the terminal flag, covering sessions, the remote password lock, logs and safety. <!--hash:ca98d1a1-->
 - `tiers-roles-duties.md` — Guide to how a repo declares check variations by role or by plan tier and duty, and how tasks are filed against those dimensions. <!--hash:35e90dd7-->
 - `tls.md` — Guide to TLS mode, which serves the dashboard and previews over https, built for a Tailscale certificate and needed for the microphone in other devices' browsers. <!--hash:3c8f4938-->
 - `voice-input.md` — Guide to voice input: the terminal's microphone button records speech, has the local transcribe service turn it into text, and pastes it into the session. <!--hash:688e0d7f-->
@@ -753,8 +753,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `TaskFiles.tsx` — Web list of the files behind a check, declared and undeclared, for the owner only. <!--hash:f5e6e7a1-->
 - `TaskPane.test.tsx` — Tests the dev-server task pane: no iframe, a real new-tab link to the page under review, and the files the agent named. <!--hash:755b5a59-->
 - `TaskPane.tsx` — Dev-server task pane with an Open link to the page under review plus commit and file details, framing nothing. <!--hash:057d6f3b-->
-- `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:45c3f40e-->
-- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input, the reason when voice is off, and copy from programs that use OSC 52. <!--hash:eb3384f0-->
+- `TerminalPanel.test.tsx` — Tests the terminal panel's mic button decision, with xterm stubbed and an active session present. <!--hash:452d37f4-->
+- `TerminalPanel.tsx` — Terminal panel with session tabs, xterm rendering, handoff tabs that go read-only with a marker when finished, a phone key bar, voice input, the reason when voice is off, and copy from programs that use OSC 52. <!--hash:0870613f-->
 - `TerminalPanelVoice.test.tsx` — Tests the terminal panel voice button: recording, and the refusal shown when Claude is not the program in front. <!--hash:f931e379-->
 - `UnlockPrompt.test.tsx` — Tests the dashboard unlock prompt: submitting the password, error and lockout messages. <!--hash:6b9791f4-->
 - `UnlockPrompt.tsx` — Password prompt the dashboard shows inside locked remote windows such as the terminal, Connect phone and Devices. <!--hash:07efb435-->
@@ -782,8 +782,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `ChatMoves.test.tsx` — Tests moving a chat to a terminal, resuming an ended one, and signing in. <!--hash:2804f170-->
 - `ChatPanel.test.tsx` — Tests an agent's chat window: tabs, drafts, closing, the lock and the focus. <!--hash:f9bad8bd-->
 - `ChatPanel.tsx` — An agent's chat window, with a tab for each running chat, their drafts and recordings. <!--hash:d04a2dc9-->
-- `ChatQuestion.test.tsx` — Tests the cards for permissions, choices and plans, and which clicks count. <!--hash:9a4ada49-->
-- `ChatQuestion.tsx` — The card of an agent's question, with everything it wants to do and the buttons to answer. <!--hash:b9080958-->
+- `ChatQuestion.test.tsx` — Tests the cards for permissions, choices and plans, and which clicks count. <!--hash:a7ef12f2-->
+- `ChatQuestion.tsx` — The card of an agent's question, with everything it wants to do and the buttons to answer. <!--hash:3b8a05ad-->
 - `ChatView.test.tsx` — Tests one chat's view: scrolling, earlier messages, lost connections and endings. <!--hash:7d95b8a9-->
 - `ChatView.tsx` — One chat: what was said, its state, what a note offers, and the field to go on. <!--hash:5c8c2678-->
 - `DraftFiles.tsx` — The files of a message being written, with progress, problems and removal, and the names of those already sent. <!--hash:b2183ba0-->
@@ -810,8 +810,8 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `chatCommands.ts` — Finds the commands for what was typed after a slash, and tells an unknown one. <!--hash:dc7ec1a4-->
 - `chatDraft.test.ts` — Tests that nothing typed, taken back or spoken gets lost from a draft. <!--hash:7e28aaaa-->
 - `chatDraft.ts` — A chat's unsent text and what was typed on its cards, as plain data. <!--hash:8f175384-->
-- `chatQuestion.test.ts` — Tests what a question's card shows and sends. <!--hash:5461e83e-->
-- `chatQuestion.ts` — Works out what a question's card shows, may answer, and says once it is answered. <!--hash:c8ae93fe-->
+- `chatQuestion.test.ts` — Tests what a question's card shows and sends. <!--hash:103ed26b-->
+- `chatQuestion.ts` — Works out what a question's card shows, may answer, and says once it is answered. <!--hash:34efd0b3-->
 - `chatState.test.ts` — Tests how a chat's frames change what is shown. <!--hash:67bf8d98-->
 - `chatState.ts` — Applies the frames of a chat's socket, and earlier messages, to what is shown. <!--hash:b96e9fc4-->
 - `config.test.ts` — Tests the base-URL edit check that stops blur and focus refreshes from overwriting newer values. <!--hash:fa507144-->
