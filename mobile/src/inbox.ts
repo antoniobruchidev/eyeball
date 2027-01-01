@@ -1,6 +1,7 @@
+import { isChatId } from './agentChats';
 import type { InboxItem } from './api';
 import { filesRoute } from './files';
-import { repoHref } from './serverRoutes';
+import { chatHref, repoHref } from './serverRoutes';
 
 const time = (i: InboxItem): number => Date.parse(i.created_at) || 0;
 
@@ -24,11 +25,11 @@ export function kindLabel(item: InboxItem): string {
   return item.kind === 'permission' ? 'needs permission' : item.kind === 'file' ? 'file' : 'reply';
 }
 
-/** Where tapping a row goes: a file, the tree under a folder, or the terminal where Claude asks. Replies play, so they have no route. */
+/** Where tapping a row goes: a file, the tree under a folder, or the terminal or chat where an agent asks. Replies play, so they have no route. */
 export function itemRoute(key: string, item: InboxItem): string | null {
   switch (item.kind) {
     case 'reply': return null;
-    case 'permission': return repoHref(key, 'terminal', { session: item.session_id });
+    case 'permission': return isChatId(item.session_id) ? chatHref(key, item.session_id!) : repoHref(key, 'terminal', { session: item.session_id });
     case 'file': return item.is_dir && item.path
       ? filesRoute(key, { prefix: item.path, checkout: item.checkout })
       : repoHref(key, 'file', { item: item.id });

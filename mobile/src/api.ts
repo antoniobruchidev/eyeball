@@ -12,7 +12,8 @@ export interface TaskList {
 
 /** `pending` and `denied`: the server knows this phone but the owner has not (or will not) let it in. */
 /** `locked`: a gated action was refused because the terminal is locked (unlock first); never a rejected token. */
-export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server' | 'pending' | 'denied' | 'locked';
+/** `gone`: a chat, or what was asked for in it, is not there any more. */
+export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'server' | 'pending' | 'denied' | 'locked' | 'gone';
 
 /** Why a `locked` error was raised: `locked` an unlock would help; `no_password` (no terminal password is set on the
  * computer) and `locked_out` (too many wrong passwords) an unlock cannot fix, so they are shown, not asked about. */
@@ -657,7 +658,7 @@ export async function getChat(conn: Connection, id: string, after: number, unloc
 }
 
 /** What a tap sends is waited for longer: a train is slow, and not to know is worse. */
-const TAP_TIMEOUT_MS = 15_000;
+export const TAP_TIMEOUT_MS = 15_000;
 
 async function tap(conn: Connection, path: string, body: object, unlock: string | undefined): Promise<void> {
   await expectOk(await send(conn, path, {

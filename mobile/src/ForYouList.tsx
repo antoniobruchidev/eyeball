@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { isChatId } from './agentChats';
 import { deviceNotices, lineLabel, quiet, troubles, type Line } from './forYou';
 import { NoticeCard } from './NoticeCard';
 import { isOpen, useOpenPath } from './PaneContext';
@@ -61,7 +62,7 @@ export function ForYouList({ onOpen }: { onOpen: (route: string) => void }) {
         }
         return (
           <NoticeCard key={l.id} title={l.title} detail={l.detail} seen={l.lastSeen ? lastSeen(l.lastSeen) : ''} says={lineLabel(l)}
-            button="Open" label={`Open the terminal: ${l.title}`} onOpen={() => onOpen(l.route)}
+            button="Open" label={`Open the ${isChatId(l.session) ? 'chat' : 'terminal'}: ${l.title}`} onOpen={() => onOpen(l.route)}
             dismissLabel={`Dismiss: ${l.title}`} onDismiss={() => { if (l.item) dismiss(l.key, l.item); }} />
         );
       })}

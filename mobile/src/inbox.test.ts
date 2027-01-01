@@ -171,3 +171,7 @@ describe('useReplyPlayer', () => {
     expect(onFinished).not.toHaveBeenCalled();
   });
 });
+
+it('a chat\u2019s question leads to the chat', () => {
+  expect(itemRoute('a', { ...item('p', 'permission', '2027-01-01T10:00:00+00:00'), session_id: 'c_1a2b3c4d' })).toBe('/repo/a/chat/c_1a2b3c4d');
+});

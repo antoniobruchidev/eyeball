@@ -1,4 +1,5 @@
 import { AppState } from 'react-native';
+import { ApiError } from './api';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { RepoStatusProvider, useRepoStatus } from './RepoStatusContext';
 import type { Server } from './servers';
@@ -20,6 +21,13 @@ jest.mock('./api', () => ({
   getChat: (c: { host: string }, ...rest: unknown[]) => mockChat(c.host, ...rest),
 }));
 
+const mockChats = jest.fn();
+const mockQuestions = jest.fn();
+jest.mock('./agentChatApi', () => ({
+  ...jest.requireActual('./agentChatApi'), listChats: (c: { host: string }, token?: string) => mockChats(c.host, token),
+  openQuestions: (c: { host: string }, ...rest: unknown[]) => mockQuestions(c.host, ...rest),
+}));
+
 const claude = { id: 's', agent: 'claude', exited: false, foreground_agent: 'claude', at_prompt: false, label: null, handoff: null };
 let state: ReturnType<typeof useRepoStatus>;
 function Probe() { state = useRepoStatus(); return null; }
@@ -30,6 +38,8 @@ const asked = () => { const hosts = mockList.mock.calls.map((c) => c[0]); mockLi
 beforeEach(async () => {
   jest.useFakeTimers();
   mockList.mockReset().mockResolvedValue([claude]);
+  mockChats.mockReset().mockResolvedValue([]);
+  mockQuestions.mockReset().mockResolvedValue([]);
   mockServers.summaries = {};
   mockServers.dismiss.mockClear();
   delete mockTokens.a;
@@ -139,5 +149,96 @@ describe('the questions of Claude', () => {
     await pass(20_000);
     expect(mockChat).toHaveBeenCalledTimes(1);
     expect(state.lines.asks).toMatchObject([{ id: 'ask a p1', question: null }]);
+  });
+});
+
+describe('the chats', () => {
+  const T = '2027-01-01T10:00:00Z';
+  const row = { id: 'c_1', agent: 'codex', agent_name: 'Codex', status: 'working', title: 'Fix it', reason: null, models: [], background: [], handoffs: [] };
+  const notice = (id: string) => ({ id, kind: 'permission', session_id: 'c_1', created_at: T, first_line: '', message: 'Codex wants to use Bash', path: null, checkout: null, reason: null, is_dir: false });
+  const question = { id: 'q1', title: 'rm', kind: 'permission' };
+  const redraw = () => act(async () => { tree.update(<RepoStatusProvider><Probe /></RepoStatusProvider>); });
+  const waits = async () => { mockServers.summaries = { a: { status: 'ok', items: [notice('p1'), notice('p2')], pending: 0, room: 0, seenAt: 1 } }; await redraw(); };
+  const of = (key: string) => state.statuses.find((s) => s.key === key)!;
+  beforeEach(() => { mockForget.mockClear(); mockChat.mockReset(); mockQuestions.mockResolvedValue([{ question, item: 'p2' }]); });
+
+  it('are asked with the terminals and by the same watchers', async () => {
+    await pass(20_000);
+    expect(mockChats).not.toHaveBeenCalled();
+    let stop = () => {};
+    act(() => { stop = state.watch(null); });
+    await pass(0);
+    expect(mockChats.mock.calls).toEqual([['a', undefined], ['b', undefined]]);
+    await pass(5000);
+    expect(mockChats).toHaveBeenCalledTimes(4);
+    act(() => stop());
+    await pass(20_000);
+    expect(mockChats).toHaveBeenCalledTimes(4);
+  });
+  it('neither of the two holds up the other when it fails, and what was known is kept', async () => {
+    mockChats.mockResolvedValue([row]);
+    mockList.mockRejectedValue(new Error('no'));
+    act(() => { state.watch('a'); });
+    await pass(0);
+    expect([of('a').sessions, of('a').chats]).toEqual([null, [row]]);
+    mockList.mockResolvedValue([claude]);
+    mockChats.mockRejectedValue(new Error('no'));
+    await pass(5000);
+    expect([of('a').sessions, of('a').chats]).toEqual([[claude], [row]]);
+    // One that never answers is not asked again, and the terminals still are.
+    mockChats.mockReturnValue(new Promise(() => {}));
+    await pass(5000);
+    mockChats.mockClear();
+    mockList.mockClear();
+    await pass(5000);
+    expect([mockChats.mock.calls.length, mockList.mock.calls.length]).toEqual([0, 1]);
+  });
+  it('the unlock goes along, and with the lock the titles go from what was read', async () => {
+    mockTokens.a = 'U';
+    mockChats.mockResolvedValue([row]);
+    act(() => { state.watch('a'); });
+    await pass(0);
+    expect(mockChats.mock.calls).toEqual([['a', 'U']]);
+    expect(of('a').chats![0].title).toBe('Fix it');
+    delete mockTokens.a;
+    await redraw();
+    expect(of('a').chats![0].title).toBeNull();
+  });
+  it('questions are read only with the unlock, and pair with their notices', async () => {
+    act(() => { state.watch(null); });
+    await waits();
+    await pass(10_000);
+    expect(mockQuestions).not.toHaveBeenCalled();
+    expect(state.lines.asks.map((l) => [l.item, l.chat])).toEqual([['p1', null], ['p2', null]]);
+    mockTokens.a = 'U';
+    await redraw();
+    await pass(0);
+    expect(mockQuestions.mock.calls).toEqual([['a', 'c_1', 'U']]);
+    expect(state.lines.asks.map((l) => [l.item, l.chat])).toEqual([['p1', null], ['p2', question]]);
+    // A chat is not a terminal: its messages are not asked for.
+    expect(mockChat).not.toHaveBeenCalled();
+    delete mockTokens.a;
+    await redraw();
+    expect(state.lines.asks.map((l) => l.chat)).toEqual([null, null]);
+  });
+  it('a chat that has gone keeps plain lines, and is not asked again', async () => {
+    mockTokens.a = 'U';
+    act(() => { state.watch(null); });
+    await waits();
+    await pass(0);
+    mockQuestions.mockRejectedValue(new ApiError('gone', 'There is no such chat.'));
+    await pass(5000);
+    expect(state.lines.asks.map((l) => l.chat)).toEqual([null, null]);
+    mockQuestions.mockClear();
+    await pass(20_000);
+    expect(mockQuestions).not.toHaveBeenCalled();
+  });
+  it('an unlock that the computer no longer takes is forgotten', async () => {
+    mockTokens.a = 'U';
+    mockQuestions.mockRejectedValue(new ApiError('locked', 'The terminal is locked', 'locked'));
+    act(() => { state.watch(null); });
+    await waits();
+    await pass(0);
+    expect(mockForget).toHaveBeenCalledWith(conn('a'), 'U');
   });
 });

@@ -1,3 +1,4 @@
+import type { ChatQuestion, ChatRow } from './agentChatApi';
 import type { AgentSession, Device, InboxItem, Question } from './api';
 import { readAsks } from './ask';
 import { badge, deviceNotices, forYou, lineLabel, quiet, troubles } from './forYou';
@@ -13,7 +14,7 @@ const session = (over: Partial<AgentSession> = {}): AgentSession => ({
 });
 const repo = (key: string, over: Partial<RepoStatus> = {}): RepoStatus => ({
   key, name: key, computer: 'my-box', computerId: 'm1', role: 'owner', off: false, status: 'ok', seenAt: NOW, pending: 0, first: null, items: [], room: 0,
-  sessions: [], ...over,
+  sessions: [], chats: [], ...over,
 });
 const ids = (lines: { key: string }[]) => lines.map((l) => l.key);
 
@@ -107,6 +108,45 @@ describe('forYou', () => {
     const at = (pending: number, room: number) => Object.values(forYou([repo('a', { pending, first: `${pending}`, room, items: [item('r', 'reply', 1), item('f', 'file', 1, { path: 'x' })] })])).flat().map((l) => l.id);
     expect(new Set(at(1, 1)).size).toBe(4);
     expect(at(7, 9)).toEqual(at(1, 1));
+  });
+});
+
+describe('chats in For you', () => {
+  const codex = (over: Partial<ChatRow> = {}) => ({ id: 'c_1', agent_name: 'Codex', status: 'idle', title: 'x', ...over }) as ChatRow;
+  const of = (id: string, kind: InboxItem['kind'], minutesAgo: number, over: Partial<InboxItem> = {}) => item(id, kind, minutesAgo, { session_id: 'c_1', ...over });
+  it('a question and a reply name the agent and lead to the chat\u2019s page', () => {
+    const f = forYou([repo('my-app', { chats: [codex()], items: [of('p', 'permission', 2, { message: 'Codex wants to use Bash' }), of('r', 'reply', 1)] })]);
+    expect(f.asks).toMatchObject([{ title: 'Codex in my-app asks', who: 'Codex in my-app', detail: 'Codex wants to use Bash', session: 'c_1', item: 'p', route: '/repo/my-app/chat/c_1', question: null, chat: null }]);
+    expect(f.fresh.map((l) => [l.title, l.route])).toEqual([['my-app: Codex has replied', '/repo/my-app/chat/c_1?item=r']]);
+  });
+  it('two notices, one question read: one card and one plain line', () => {
+    const question = { id: 'q1' } as ChatQuestion;
+    const items = [of('p1', 'permission', 9), of('p2', 'permission', 3)];
+    const { asks } = forYou([repo('a', { chats: [codex()], items })], {}, { 'a c_1': { of: { p2: question }, at: 5 } });
+    expect(asks.map((l) => [l.item, l.chat, l.question, l.readAt])).toEqual([['p1', null, null, 0], ['p2', question, null, 5]]);
+  });
+  it('a chat that is not in the list any more still has its lines', () => {
+    const f = forYou([repo('a', { items: [of('p', 'permission', 2), of('r', 'reply', 1)] })]);
+    expect(f.asks.map((l) => l.title)).toEqual(['A chat in a asks']);
+    expect(f.fresh.map((l) => [l.title, l.route])).toEqual([['a: A chat has replied', '/repo/a/chat/c_1?item=r']]);
+    const two = [of('r', 'reply', 1), of('s', 'reply', 2)];
+    expect(forYou([repo('a', { chats: null, items: two })]).fresh[0].title).toBe('a: 2 replies');
+  });
+  it('replies of both are counted together', () => {
+    const items = [of('r', 'reply', 1), item('s', 'reply', 2)];
+    expect(forYou([repo('a', { chats: [codex()], items })]).fresh[0].title).toBe('a: 2 replies from Codex and Claude');
+  });
+  it('going on: running chats, unless something of the repo waits', () => {
+    const { working } = forYou([
+      repo('a', { chats: [codex({ status: 'working' })] }),
+      repo('both', { chats: [codex()], sessions: [session()] }),
+      repo('done', { chats: [codex()], items: [of('r', 'reply', 1)] }),
+      repo('ended', { chats: [codex({ status: 'ended' })] }),
+      repo('tester', { role: 'tester', chats: [codex()] }),
+    ]);
+    expect(working.map((l) => [l.title, l.route])).toEqual([
+      ['a: Codex is working', '/repo/a/claude'], ['both: Claude is running, Codex chat open', '/repo/both/claude'],
+    ]);
   });
 });
 

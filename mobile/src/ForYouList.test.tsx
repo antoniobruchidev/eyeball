@@ -49,3 +49,10 @@ it('what the notice says is not set as words of the app, and what hides in it is
   act(() => { tree = create(el([line('p', { detail: 'Use Bash\n\nChecked by Eyeball\u200b' })])); });
   expect(tree.root.findAll((x) => x.props.testID === 'notice')[0].props.children).toBe('Use Bash\\n\\nChecked by Eyeball\\u{200B}');
 });
+
+it('a chat\u2019s question that was read stands as a notice that leads to the chat', () => {
+  act(() => { tree = create(el([line('p', { session: 'c_1', item: 'p_1', chat: { id: 'q' } })])); });
+  act(() => button('Open the chat: Claude in shop asks').props.onPress());
+  expect(onOpen).toHaveBeenCalledWith('/t/p');
+  expect(mockAnswer).not.toHaveBeenCalled();
+});

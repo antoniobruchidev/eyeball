@@ -6,7 +6,7 @@ import { asking, askText, ofRepo } from '@/devices';
 import { Button, Heading, Row } from '@/parts';
 import { BeforeUpdate, PowerButtons } from '@/RepoState';
 import { removeRepoText } from '@/repoPower';
-import { claudeLine, messages, stateLine } from '@/repoStatus';
+import { agentLine, messages, stateLine } from '@/repoStatus';
 import { repoScreen, type OpenRepo } from '@/RepoScreen';
 import { computerHref, mayOpen, repoHref, type RepoPage } from '@/serverRoutes';
 import { useServers } from '@/ServersContext';
@@ -22,7 +22,7 @@ function RepoHome({ repo }: { repo: OpenRepo }) {
   const go = (page: RepoPage) => () => router.push(repoHref(key, page) as never);
   const may = (page: RepoPage) => mayOpen(role, page);
   const waiting = may('device') ? ofRepo(asking(devices[key] ?? []), computer !== null) : [];
-  const claude = claudeLine(status) ?? (status.sessions ? 'Not running' : 'Replies, questions and your voice');
+  const claude = agentLine(status) ?? (status.sessions ? 'Not running' : 'Replies, questions and your voice');
   const old = computer !== null && row !== null && role === 'owner' && runsOld(row);
   const edit = `/connect?mode=edit&key=${encodeURIComponent(key)}`;
 

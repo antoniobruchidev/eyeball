@@ -1,8 +1,8 @@
 import {
-  checkHref, computerHref, gate, keyFromParam, mayOpen, movedTo, pagesFor, repoHref, type RepoPage,
+  chatHref, checkHref, computerHref, gate, keyFromParam, mayOpen, movedTo, pagesFor, repoHref, type RepoPage,
 } from './serverRoutes';
 
-const ALL: RepoPage[] = ['claude', 'checks', 'check', 'room', 'terminal', 'files', 'file', 'services', 'device'];
+const ALL: RepoPage[] = ['claude', 'chat', 'checks', 'check', 'room', 'terminal', 'files', 'file', 'services', 'device'];
 const ODD = 'aaaa@m1.my-app~';
 
 describe('who may open what', () => {
@@ -21,6 +21,11 @@ describe('addresses', () => {
     expect(repoHref('aaaa', 'terminal', { session: 'a b', none: undefined })).toBe('/repo/aaaa/terminal?session=a%20b');
     expect(checkHref('aaaa', 41)).toBe('/repo/aaaa/check/41');
     expect(computerHref('waiting.my-box.example.ts.net.7307')).toBe('/computer/waiting.my-box.example.ts.net.7307');
+  });
+  it('a chat has its own page, a terminal keeps its chat', () => {
+    expect(chatHref('a', 'c_1a2b3c4d')).toBe('/repo/a/chat/c_1a2b3c4d');
+    expect(chatHref('a', 'c_1', 'p 1')).toBe('/repo/a/chat/c_1?item=p%201');
+    expect(chatHref('a', 'ba49ae64424c', 'r')).toBe('/repo/a/claude/ba49ae64424c?item=r');
   });
   it.each([ODD, 'fd7a::1:7317', 'box.example.ts.net:7317', '100.64.0.7:7317'])('carry the key %s there and back', (key) => {
     const segment = repoHref(key, 'checks').split('/')[2];

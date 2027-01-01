@@ -1,6 +1,7 @@
+import type { ChatRow } from './agentChatApi';
 import { offLine } from './computerText';
 import type { ComputerView, RepoRow } from './computers';
-import { repoList, repoStatuses, stateLine, waits, type RepoStatus } from './repoStatus';
+import { agentLine, repoList, repoStatuses, stateLine, waits, type RepoStatus } from './repoStatus';
 import type { Server } from './servers';
 import type { ServerSummary } from './serverStatus';
 
@@ -20,16 +21,16 @@ describe('repoStatuses', () => {
   it('goes by the order of the Repos page: each computer as it lists them, then the single ones', () => {
     const servers = [single('alone'), of('m1', 'a'), of('m1', 'b'), of('m2', 'c')];
     const computers = [computer('m1', [row('b'), row('gone', { server_id: null }), row('a')]), computer('m2', [row('c')])];
-    const all = repoStatuses({ servers, computers, summaries: { 'b@m1': up }, roles: { 'b@m1': 'owner' }, sessions: {} });
+    const all = repoStatuses({ servers, computers, summaries: { 'b@m1': up }, roles: { 'b@m1': 'owner' }, sessions: {}, chats: { 'b@m1': [] } });
     expect(all.map((r) => r.key)).toEqual(['b@m1', 'a@m1', 'c@m2', 'alone']);
-    expect(all[0]).toMatchObject({ name: 'b', computer: 'm1', role: 'owner', off: false, status: 'ok', seenAt: 9, pending: 2, first: 'x', room: 1, sessions: null });
+    expect(all[0]).toMatchObject({ name: 'b', computer: 'm1', role: 'owner', off: false, status: 'ok', seenAt: 9, pending: 2, first: 'x', room: 1, sessions: null, chats: [] });
     expect(all[1]).toMatchObject({ role: undefined, status: undefined, seenAt: 0, pending: 0, items: [] });
     expect(all[3].computer).toBeNull();
   });
   it('two repos of one name say where they are', () => {
     const all = repoStatuses({
       servers: [single('shop'), of('m1', 'shop'), of('m2', 'shop'), of('m1', 'b')],
-      computers: [computer('m1', [row('shop'), row('b')]), computer('m2', [row('shop')])], summaries: {}, roles: {}, sessions: {},
+      computers: [computer('m1', [row('shop'), row('b')]), computer('m2', [row('shop')])], summaries: {}, roles: {}, sessions: {}, chats: {},
     });
     expect(all.map((r) => r.name)).toEqual(['shop on m1', 'b', 'shop on m2', `shop on ${conn.host}`]);
   });
@@ -66,7 +67,7 @@ describe('repoList', () => {
 
 describe('the state of a repo in words', () => {
   const r = (over: Partial<RepoStatus> = {}): RepoStatus => ({
-    key: 'a', name: 'a', computer: 'm1', computerId: 'm1', role: 'owner', off: false, status: 'ok', seenAt: 0, pending: 0, first: null, items: [], room: 0, sessions: [], ...over,
+    key: 'a', name: 'a', computer: 'm1', computerId: 'm1', role: 'owner', off: false, status: 'ok', seenAt: 0, pending: 0, first: null, items: [], room: 0, sessions: [], chats: [], ...over,
   });
   const item = (kind: 'reply' | 'permission') => ({ id: kind, kind, session_id: null, created_at: '', first_line: '', message: null, path: null, checkout: null, reason: null, is_dir: false });
   const claude = { id: 's', agent: 'claude', exited: false, foreground_agent: 'claude', at_prompt: false, label: null, handoff: null };
@@ -94,5 +95,31 @@ describe('the state of a repo in words', () => {
     expect(offLine('starting', 'offline')).toBe('Starting…');
     expect(offLine('running', undefined)).toBe('Connecting…');
     expect(offLine('running', 'rejected')).toMatch(/Scan/);
+  });
+});
+
+describe('the chats in that line', () => {
+  const r = (over: Partial<RepoStatus> = {}): RepoStatus => ({
+    key: 'a', name: 'a', computer: 'm1', computerId: 'm1', role: 'owner', off: false, status: 'ok', seenAt: 0, pending: 0, first: null, items: [], room: 0, sessions: [], chats: [], ...over,
+  });
+  const codex = (status: string, id = 'c_1') => ({ id, agent_name: 'Codex', status }) as ChatRow;
+  const claude = { id: 's', agent: 'claude', exited: false, foreground_agent: 'claude', at_prompt: false, label: null, handoff: null };
+  const item = (kind: 'reply' | 'permission', session_id: string) => ({ id: kind + session_id, kind, session_id, created_at: '', first_line: '', message: null, path: null, checkout: null, reason: null, is_dir: false });
+  it('a chat with no terminal', () => {
+    expect(stateLine(r({ chats: [codex('working')], sessions: [] }), 0)).toBe('Codex is working');
+    expect(stateLine(r({ chats: [codex('starting')] }), 0)).toBe('Codex is starting');
+    expect(stateLine(r({ chats: [codex('idle')], sessions: null }), 0)).toBe('Codex chat open');
+    expect(stateLine(r({ chats: [codex('asking')] }), 0)).toBe('Codex asks you something');
+    expect(stateLine(r({ chats: [codex('ended')] }), 0)).toBe('Running');
+    expect(stateLine(r({ chats: null }), 0)).toBe('Running');
+  });
+  it('names both when Claude and Codex run, the most urgent first, and each once', () => {
+    expect(agentLine(r({ sessions: [claude], chats: [codex('working')] }))).toBe('Codex is working, Claude is running');
+    expect(agentLine(r({ sessions: [claude], chats: [codex('idle'), codex('working', 'c_2')] }))).toBe('Codex is working, Claude is running');
+  });
+  it('the notices of a chat name its agent, also when the chat has gone', () => {
+    expect(agentLine(r({ items: [item('permission', 'c_1')], sessions: [claude], chats: [codex('asking')] }))).toBe('Codex asks you something, Claude is running');
+    expect(agentLine(r({ items: [item('reply', 'c_1')], chats: [codex('idle')] }))).toBe('Codex has replied');
+    expect(agentLine(r({ items: [item('reply', 'c_9')] }))).toBe('A chat has replied');
   });
 });

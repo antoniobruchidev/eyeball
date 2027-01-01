@@ -1,3 +1,5 @@
+import type { ChatRow } from './agentChatApi';
+import { agentOf, runningChats } from './agentChats';
 import type { AgentSession, InboxItem } from './api';
 import { computerLine, noAddress } from './computerText';
 import type { ComputerView, RepoRow, RepoState } from './computers';
@@ -27,17 +29,20 @@ export interface RepoStatus {
   room: number;
   /** Null where they were never read. */
   sessions: AgentSession[] | null;
+  /** The chats of its dashboard; null where they were never read. */
+  chats: ChatRow[] | null;
 }
 
 export const nameOf = (s: Server): string => s.project ?? s.conn.host;
 
 /** The repos in the order of the Repos page. */
-export function repoStatuses({ servers, computers, summaries, roles, sessions }: {
+export function repoStatuses({ servers, computers, summaries, roles, sessions, chats }: {
   servers: Server[];
   computers: ComputerView[];
   summaries: Record<string, ServerSummary>;
   roles: Record<string, Role>;
   sessions: Record<string, AgentSession[]>;
+  chats: Record<string, ChatRow[]>;
 }): RepoStatus[] {
   const ordered = [
     ...computers.flatMap((c) => c.repos.flatMap((r) => servers.find((s) => s.computer === c.id && s.slug === r.slug) ?? [])),
@@ -63,6 +68,7 @@ export function repoStatuses({ servers, computers, summaries, roles, sessions }:
       items: known?.items ?? [],
       room: known?.room ?? 0,
       sessions: sessions[key] ?? null,
+      chats: chats[key] ?? null,
     };
   });
 }
@@ -96,11 +102,26 @@ export function lastSeen(at: number, now: number = Date.now()): string {
   return `last seen ${relativeTime(new Date(at).toISOString(), now)}`;
 }
 
-/** What Claude does in a repo, the most urgent of it; null when it is not there. */
-export function claudeLine(r: RepoStatus): string | null {
-  if (r.items.some((i) => i.kind === 'permission')) return 'Claude asks you something';
-  if (r.items.some((i) => i.kind === 'reply')) return 'Claude has replied';
-  return claudeRunning(r.sessions ?? []) ? 'Claude is running' : null;
+/** What the agents do in a repo, the most urgent first and each agent once; null when none is there. */
+export function agentLine(r: RepoStatus): string | null {
+  const said = new Map<string, { rank: number; words: string }>();
+  const say = (who: string | null, rank: number, words: string) => {
+    const name = who ?? 'A chat';
+    if (rank < (said.get(name)?.rank ?? Infinity)) said.set(name, { rank, words });
+  };
+  const chats = runningChats(r.chats ?? []);
+  for (const i of r.items) {
+    if (i.kind === 'permission') say(agentOf(r.chats, i), 0, 'asks you something');
+    if (i.kind === 'reply') say(agentOf(r.chats, i), 1, 'has replied');
+  }
+  for (const c of chats) {
+    if (c.status === 'asking') say(c.agent_name, 0, 'asks you something');
+    else if (c.status === 'idle') say(c.agent_name, 4, 'chat open');
+    else say(c.agent_name, 2, c.status === 'starting' ? 'is starting' : 'is working');
+  }
+  if (claudeRunning(r.sessions ?? [])) say('Claude', 3, 'is running');
+  const parts = [...said].sort(([, a], [, b]) => a.rank - b.rank).map(([who, { words }]) => `${who} ${words}`);
+  return parts.join(', ') || null;
 }
 
 /** A repo that is contacted, in words. */
@@ -112,7 +133,7 @@ export function stateLine(r: RepoStatus, now: number = Date.now()): string {
     case 'waiting': return 'Waiting for approval';
     case 'denied': return 'This phone is not allowed';
   }
-  const parts = [claudeLine(r), r.pending > 0 ? `${r.pending} to check` : null, r.room > 0 ? messages(r.room) : null];
+  const parts = [agentLine(r), r.pending > 0 ? `${r.pending} to check` : null, r.room > 0 ? messages(r.room) : null];
   return parts.filter(Boolean).join(', ') || 'Running';
 }
 

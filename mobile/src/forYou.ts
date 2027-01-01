@@ -1,9 +1,11 @@
+import type { ChatQuestion } from './agentChatApi';
+import { agentOf, isChatId, runningChats } from './agentChats';
 import type { Device, InboxItem, Question } from './api';
 import type { AskRead } from './ask';
 import type { ComputerView } from './computers';
 import { askText, relativeTime } from './devices';
 import { itemRoute } from './inbox';
-import { lastSeen, messages, nameOf, type RepoStatus } from './repoStatus';
+import { agentLine, lastSeen, messages, nameOf, type RepoStatus } from './repoStatus';
 import { chatHref, computerHref, repoHref } from './serverRoutes';
 import { serverKey, type Server } from './servers';
 import { claudeRunning } from './terminalSessions';
@@ -21,8 +23,14 @@ export interface Line {
   lastSeen: number | null;
 }
 
-/** `question`: what the card asks; null where only the notice of it is known, which is the inbox's `item`. */
-export interface AskLine extends Line { who: string; session: string | null; item: string | null; question: Question | null; readAt: number }
+/** `question`: what the card of a terminal asks, `chat`: that of a chat; both null where only the notice of it is known,
+ * which is the inbox's `item`. */
+export interface AskLine extends Line {
+  who: string; session: string | null; item: string | null; question: Question | null; chat: ChatQuestion | null; readAt: number;
+}
+
+/** The open questions of a chat, each by its notice, and when they were read. */
+export interface ChatRead { of: Record<string, ChatQuestion>; at: number }
 
 /** The lines of For you, by part. */
 export interface ForYou { asks: AskLine[]; checks: Line[]; fresh: Line[]; working: Line[] }
@@ -31,8 +39,8 @@ const time = (i: InboxItem) => Date.parse(i.created_at) || 0;
 
 /** What waits for the person, from what is known of each repo. `repos` come in the order of the Repos page, and the
  * lines of a part keep it, so that they do not change places; only the questions go by age. `reads`: the questions of
- * the terminals that have a notice, by repo and session. */
-export function forYou(repos: RepoStatus[], reads: Record<string, AskRead> = {}): ForYou {
+ * the terminals that have a notice, by repo and session; `chats`: those of the chats, likewise. */
+export function forYou(repos: RepoStatus[], reads: Record<string, AskRead> = {}, chats: Record<string, ChatRead> = {}): ForYou {
   const out: ForYou = { asks: [], checks: [], fresh: [], working: [] };
   const asked: { at: number; line: AskLine }[] = [];
   for (const r of repos) {
@@ -44,24 +52,34 @@ export function forYou(repos: RepoStatus[], reads: Record<string, AskRead> = {})
     });
     const of = (kind: InboxItem['kind']) => (r.role === 'owner' ? r.items.filter((i) => i.kind === kind).sort((a, b) => time(b) - time(a)) : []);
     const [questions, replies, files] = [of('permission'), of('reply'), of('file')];
-    const ask = (id: string, at: number, what: string, session: string | null, item: string | null, question: Question | null, readAt: number) => {
-      const l = line('ask', `Claude in ${name} asks`, what, repoHref(key, 'terminal', { session }));
-      asked.push({ at, line: { ...l, id: `${l.id} ${id}`, who: `Claude in ${name}`, session, item, question, readAt } });
+    const ask = (id: string, at: number, what: string, agent: string | null, session: string | null, item: string | null, card: Partial<AskLine>) => {
+      const who = `${agent ?? 'A chat'} in ${name}`;
+      const route = session !== null && isChatId(session) ? chatHref(key, session) : repoHref(key, 'terminal', { session });
+      const l = line('ask', `${who} asks`, what, route);
+      asked.push({ at, line: { ...l, id: `${l.id} ${id}`, who, session, item, question: null, chat: null, readAt: 0, ...card } });
     };
+    const noticed = (i: InboxItem, card: Partial<AskLine> = {}) =>
+      ask(i.id, time(i), i.message || i.first_line || 'It needs your permission', agentOf(r.chats, i), i.session_id, i.id, card);
     for (const session of new Set(questions.map((i) => i.session_id))) {
-      const read = reads[`${key} ${session}`];
-      for (const q of read?.questions ?? []) if (!q.hidden) ask(q.id, Date.parse(q.at) || 0, '', session, null, q, read.at);
-      for (const i of questions) {
-        // One whose question is known stands there as the question, or is over.
-        if (i.session_id === session && !read?.of[i.id]) ask(i.id, time(i), i.message || i.first_line || 'It needs your permission', session, i.id, null, 0);
+      const notices = questions.filter((i) => i.session_id === session);
+      if (isChatId(session)) {
+        const read = chats[`${key} ${session}`];
+        for (const i of notices) noticed(i, read?.of[i.id] ? { chat: read.of[i.id], readAt: read.at } : {});
+        continue;
       }
+      const read = reads[`${key} ${session}`];
+      for (const q of read?.questions ?? []) if (!q.hidden) ask(q.id, Date.parse(q.at) || 0, '', 'Claude', session, null, { question: q, readAt: read.at });
+      // One whose question is known stands there as the question, or is over.
+      for (const i of notices) if (!read?.of[i.id]) noticed(i);
     }
     if (r.pending > 0) {
       const first = r.first ?? '';
       out.checks.push(line('checks', name, r.pending === 1 ? first : `${r.pending} checks, first: ${first}`, repoHref(key, 'checks'), r.pending));
     }
     if (replies.length > 0) {
-      const title = replies.length === 1 ? 'Claude has replied' : `${replies.length} replies from Claude`;
+      const names = [...new Set(replies.map((i) => agentOf(r.chats, i)))];
+      const from = names.includes(null) ? '' : ` from ${names.join(' and ')}`;
+      const title = replies.length === 1 ? `${names[0] ?? 'A chat'} has replied` : `${replies.length} replies${from}`;
       out.fresh.push(line('reply', `${name}: ${title}`, replies[0].first_line,
         replies[0].session_id ? chatHref(key, replies[0].session_id, replies[0].id) : repoHref(key, 'claude', { all: '1' })));
     }
@@ -71,8 +89,9 @@ export function forYou(repos: RepoStatus[], reads: Record<string, AskRead> = {})
       out.fresh.push(line('file', `${name}: ${title}`, f.path ?? f.first_line, (files.length === 1 && itemRoute(key, f)) || repoHref(key, 'claude', { all: '1' })));
     }
     if (r.room > 0) out.fresh.push(line('room', `${name}: ${messages(r.room)}`, 'In the room', repoHref(key, 'room')));
-    if (r.role === 'owner' && questions.length === 0 && replies.length === 0 && claudeRunning(r.sessions ?? [])) {
-      out.working.push(line('claude', `${name}: Claude is running`, '', repoHref(key, 'claude')));
+    const runs = claudeRunning(r.sessions ?? []) || runningChats(r.chats ?? []).length > 0;
+    if (r.role === 'owner' && questions.length === 0 && replies.length === 0 && runs) {
+      out.working.push(line('claude', `${name}: ${agentLine(r)}`, '', repoHref(key, 'claude')));
     }
   }
   out.asks = asked.sort((a, b) => a.at - b.at).map((a) => a.line);

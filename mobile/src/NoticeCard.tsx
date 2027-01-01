@@ -4,7 +4,7 @@ import { Button, Card } from './parts';
 import { Framed } from './QuestionCard';
 import { useColors } from './theme';
 
-/** A notice that Claude asks something which only its terminal can show. */
+/** A notice that an agent asks something which is not shown here. */
 export function NoticeCard({ title, detail, seen = '', says, button, label, onOpen, dismissLabel, onDismiss }: {
   title: string;
   /** What the notice says. The name of a tool is in it. */
