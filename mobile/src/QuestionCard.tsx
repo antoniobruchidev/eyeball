@@ -25,7 +25,7 @@ export interface Answers<B> { yes: string; no: string; yesBody: B | null; noBody
 
 /** The card of one question, whoever asks it: what is shown and allowed is decided by `view` (`cardOf`), and a tap
  * counts only for what has stood still. `moved` changes whenever what holds the card moves it. */
-export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = false, unknown = false, changed = [], moved, answers, send, field, always = null, onUnlock, onTerminal, onPutAway, onPlaced }: {
+export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = false, unknown = false, changed = [], moved, answers, send, field, always = null, onUnlock, onTerminal, onPutAway, onPlaced, onRules }: {
   /** The repo's key. */
   repo: string;
   /** The question's. */
@@ -53,15 +53,19 @@ export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = fal
   onPutAway?: () => void;
   /** The card has another place, or another width. */
   onPlaced?: () => void;
+  /** The rules of `always` have opened, this far down in what holds the card. */
+  onRules?: (y: number) => void;
 }) {
   const colors = useColors();
   const [picked, setPicked] = useDraft<Picked[]>(repo, `answer ${id}`, NONE);
   const [seen, setSeen] = useState('');
-  /** For which question, at which place, the rules are open. */
+  /** For which question the rules are open. `moved` does not close them: they make the card higher, which moves what
+   * holds it. A tap there has to wait until it stands still, as any other. */
   const [opened, setOpened] = useState('');
-  const rulesOpen = opened === `${id} ${moved}`;
-  // Also on the way to another question or place and back.
-  useLayoutEffect(() => { setOpened(''); }, [id, moved]);
+  const rulesOpen = opened === id;
+  const justOpened = useRef(false);
+  // Also on the way to another question and back.
+  useLayoutEffect(() => { setOpened(''); }, [id]);
   useLayoutEffect(() => { if (view.kind !== 'open') setOpened(''); }, [view.kind]);
 
   const loading = view.kind === 'loading';
@@ -77,7 +81,7 @@ export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = fal
   const key = [id, view.kind, ...(view.kind === 'open' ? [view.allow, view.deny, view.note] : []), ...changed].join(' ');
   const still = useRef({ key: '', stillSince: 0 });
   const down = useRef<{ key: string; at: number } | null>(null);
-  const place = useRef({ size: '', at: '' });
+  const place = useRef({ size: '', at: '', y: 0 });
   useLayoutEffect(() => { still.current = { key, stillSince: Date.now() }; }, [key, moved]);
   const moves = () => { still.current = { ...still.current, stillSince: Date.now() }; };
   const onPressIn = () => { down.current = { key: still.current.key, at: Date.now() }; };
@@ -100,7 +104,7 @@ export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = fal
   return (
     <View testID="question" style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
       onLayout={({ nativeEvent: { layout: { x, y, width, height } } }) => {
-        const now = { at: `${x} ${y} ${width}`, size: `${x} ${y} ${width} ${height}` };
+        const now = { at: `${x} ${y} ${width}`, size: `${x} ${y} ${width} ${height}`, y };
         if (place.current.size !== '' && place.current.size !== now.size) moves();
         // It grows with its own rules, which does not close them.
         if (place.current.at !== '' && place.current.at !== now.at) {
@@ -132,9 +136,14 @@ export function AskCard<B>({ repo, id, title, tool: name = null, view, cut = fal
                 {button(no, noBody, 'plain', deny)}
               </View>
             )}
-            {offers && always && <Button title="Always allow..." disabled={!allow} onPress={() => { moves(); setOpened(rulesOpen ? '' : `${id} ${moved}`); }} />}
+            {offers && always && <Button title="Always allow..." disabled={!allow} onPress={() => { moves(); justOpened.current = !rulesOpen; setOpened(rulesOpen ? '' : id); }} />}
             {offers && always && rulesOpen && (
-              <Rules rules={always}>{button('Always allow this', always.body, 'go', ready)}</Rules>
+              <Rules rules={always} onPlaced={(y) => {
+                if (!justOpened.current) return;
+                justOpened.current = false;
+                moves();
+                onRules?.(place.current.y + y);
+              }}>{button('Always allow this', always.body, 'go', ready)}</Rules>
             )}
             {(onTerminal || onPutAway) && (
               <View style={styles.ways}>
@@ -249,10 +258,10 @@ function Outside({ name, parts }: { name: string; parts: Part[] }) {
 }
 
 /** The exact rules of "always", and where they are kept, above the button that sets them. */
-function Rules({ rules: { rules, saved, whole }, children }: { rules: DrawnRules; children: ReactNode }) {
+function Rules({ rules: { rules, saved, whole }, onPlaced, children }: { rules: DrawnRules; onPlaced: (y: number) => void; children: ReactNode }) {
   const colors = useColors();
   return (
-    <View style={styles.choice}>
+    <View testID="rules" style={styles.choice} onLayout={({ nativeEvent: { layout } }) => onPlaced(layout.y)}>
       <Text style={[styles.text, { color: colors.text }]}>Allows this, and from now on without a question:</Text>
       {rules.map((r, i) => <View key={i} style={[styles.framed, { backgroundColor: colors.page, borderColor: colors.border }]}><Raw parts={r} /></View>)}
       <Text style={[styles.label, { color: colors.muted }]}>Saved</Text>

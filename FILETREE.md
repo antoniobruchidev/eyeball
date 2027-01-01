@@ -184,13 +184,13 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 ## mobile/src/
 
 - `AgentChatPage.real.test.tsx` — Tests a chat's page with its real list: following the end, and holding still while someone reads. <!--hash:2d5e612e-->
-- `AgentChatPage.test.tsx` — Tests the page of a dashboard chat: its rows, writing, stopping, the unlock, notices, and a chat that ended or is gone. <!--hash:d46548e0-->
-- `AgentChatPage.tsx` — The page of one dashboard chat, followed live: its rows, notices, question cards and composer. <!--hash:1e635886-->
+- `AgentChatPage.test.tsx` — Tests the page of a dashboard chat: its rows, writing, stopping, the unlock, notices, and a chat that ended or is gone. <!--hash:e96a8947-->
+- `AgentChatPage.tsx` — The page of one dashboard chat, followed live: its rows, notices, question cards and composer. <!--hash:2741ee88-->
 - `ChatComposer.tsx` — The foot of a dashboard chat's page: writing, speaking, Stop, waiting messages and what was not sent. <!--hash:954c79a2-->
 - `ChatPage.test.tsx` — Tests the chat page: messages and state, sending once, refusals that keep the text, and the unlock. <!--hash:78811459-->
 - `ChatPage.tsx` — The chat with a Claude in one terminal: messages, questions, writing, speaking, reading aloud and Start Claude. <!--hash:7018093a-->
-- `ChatQuestionCard.test.tsx` — Tests answering a chat's questions: what is shown, Always allow, lost answers, and the lock. <!--hash:209c00a6-->
-- `ChatQuestionCard.tsx` — The card of one question of a chat, and the line of one that is over. <!--hash:1d5e40be-->
+- `ChatQuestionCard.test.tsx` — Tests answering a chat's questions: what is shown, Always allow, lost answers, and the lock. <!--hash:ba36993e-->
+- `ChatQuestionCard.tsx` — The card of one question of a chat, and the line of one that is over. <!--hash:3b002c1e-->
 - `ChatRows.tsx` — Draws the rows of a dashboard chat: the owner's words, replies, notes, closed questions and folded steps. <!--hash:84f1329a-->
 - `CheckPane.tsx` — Review pane for one check: shows its content and sends pass or fail verdicts with an optional note. <!--hash:d1588503-->
 - `ClaudeBeforeChat.tsx` — The Claude page for a repo whose Eyeball has no chat yet: questions, a voice message, replies and sent files. <!--hash:02608353-->
@@ -216,7 +216,7 @@ _Auto-maintained by `/filetree:update`. Each entry carries a content hash; misma
 - `PaneContext.tsx` — Says whether the list stands beside the page, which list is shown, and how a list opens a page. <!--hash:473fb380-->
 - `PlayerPanel.tsx` — Panel at the foot of a page for the reply being read aloud; keeps the screen on meanwhile. <!--hash:51350690-->
 - `QuestionCard.test.tsx` — Tests the question card: what a locked one shows, one answer per question, and taps that don't count. <!--hash:faf3d7ec-->
-- `QuestionCard.tsx` — The card of a permission question, a choice or a plan with its answers, for terminals and chats; ask.ts and drawing.ts decide what is shown and allowed. <!--hash:1b5f7f81-->
+- `QuestionCard.tsx` — The card of a permission question, a choice or a plan with its answers, for terminals and chats; ask.ts and drawing.ts decide what is shown and allowed. <!--hash:bc6cbb93-->
 - `QueueContext.test.tsx` — Tests polling the checks of the open repo: failures, the background, and never showing another repo's. <!--hash:459c4e39-->
 - `QueueContext.tsx` — Context provider that polls the checks and config of the open repo and exposes them with access status and refresh. <!--hash:ae601519-->
 - `ReplyControls.tsx` — Player controls for a spoken Claude reply: shows the current segment, with Copy, Continue, Replay, Skip and Close actions. <!--hash:3945e909-->

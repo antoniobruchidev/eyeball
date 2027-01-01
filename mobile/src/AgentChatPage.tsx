@@ -156,6 +156,7 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
   // The cards stand between the list and the field, so that what is written meanwhile does not move them.
   const [moved, setMoved] = useState(0);
   const dock = useRef('');
+  const cardsBox = useRef<ScrollView>(null);
 
   const line = (text: string, tone: 'muted' | 'error' | 'text' = 'muted') => <Text accessibilityLiveRegion="polite" style={[styles.line, { color: colors[tone] }]}>{text}</Text>;
   const between = (text: string, tone?: 'muted' | 'error' | 'text') => <View style={styles.between}>{line(text, tone)}</View>;
@@ -191,8 +192,9 @@ function Conversation({ repo, id, item: wanted, name, chat: { view, phase, loadE
           dock.current = `${y} ${h}`;
         }}>
         {open.length > 0 && (
-          <ScrollView contentContainerStyle={styles.dock} keyboardShouldPersistTaps="handled">
-            {open.map((q) => <ChatQuestionCard key={q.id} repo={key} conn={conn} chat={id} agentName={name} question={q} moved={moved} onUnlock={() => void unlock()} />)}
+          <ScrollView ref={cardsBox} contentContainerStyle={styles.dock} keyboardShouldPersistTaps="handled">
+            {open.map((q) => <ChatQuestionCard key={q.id} repo={key} conn={conn} chat={id} agentName={name} question={q} moved={moved} onUnlock={() => void unlock()}
+              onRules={(y) => cardsBox.current?.scrollTo({ y, animated: true })} />)}
           </ScrollView>
         )}
       </View>

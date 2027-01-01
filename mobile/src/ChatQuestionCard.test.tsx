@@ -184,13 +184,24 @@ describe('always', () => {
     place(10, 420);
     expect(button('Always allow this')).toBeDefined();
   });
-  it.each(['another question', 'moved', 'placed elsewhere', 'locked'])('starts over when %s', (what) => {
+  it('what holds the card moving with it does not close them, but a finger has to wait again', async () => {
+    const q = question({ always: ALWAYS });
+    show(q);
+    press('Always allow...');
+    pass(500);
+    change(q, 1);
+    await tap('Always allow this');
+    expect(mockAnswer).not.toHaveBeenCalled();
+    pass(500);
+    await tap('Always allow this');
+    expect(mockAnswer.mock.calls).toEqual([['c_1', q.id, { answer: 'always', reason: null, answers: null }, 'U']]);
+  });
+  it.each(['another question', 'placed elsewhere', 'locked'])('starts over when %s', (what) => {
     const q = question({ always: ALWAYS });
     show(q);
     place(10);
     press('Always allow...');
     if (what === 'another question') change(question({ always: ALWAYS }));
-    if (what === 'moved') change(q, 1);
     if (what === 'placed elsewhere') place(80);
     if (what === 'locked') { mockLock.token = undefined; change(q); mockLock.token = 'U'; change(q); }
     expect(button('Always allow this')).toBeUndefined();
@@ -421,11 +432,12 @@ describe('what has to be seen before a yes', () => {
   });
 });
 
-it.each(['another question', 'moved'])('the rules do not open by themselves again after %s and back', (what) => {
+it('the rules do not open by themselves again after another question and back', () => {
   const q = question({ always: ALWAYS });
   show(q);
   press('Always allow...');
-  if (what === 'moved') { change(q, 1); change(q, 0); } else { change(question({ always: ALWAYS })); change(q); }
+  change(question({ always: ALWAYS }));
+  change(q);
   expect(button('Always allow this')).toBeUndefined();
 });
 

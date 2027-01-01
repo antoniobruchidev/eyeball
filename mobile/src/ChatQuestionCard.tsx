@@ -34,7 +34,7 @@ const OWN_MOVE_MS = 1000;
 const ASKS: Record<ChatQuestion['kind'], string> = { permission: 'wants to use', choice: 'asks you something', plan: 'has a plan' };
 
 /** One question of a chat's, with its answers. It can not be put away: it is answered here or on the computer. */
-export function ChatQuestionCard({ repo, conn, chat, agentName, question: q, moved = 0, onUnlock }: {
+export function ChatQuestionCard({ repo, conn, chat, agentName, question: q, moved = 0, onUnlock, onRules }: {
   /** The repo's key. */
   repo: string;
   conn: Connection;
@@ -44,6 +44,8 @@ export function ChatQuestionCard({ repo, conn, chat, agentName, question: q, mov
   question: ChatQuestion;
   moved?: number;
   onUnlock: () => void;
+  /** The rules of "Always allow..." have opened, this far down in what holds the card. */
+  onRules?: (y: number) => void;
 }) {
   const colors = useColors();
   const { state: lock } = useTerminalLock();
@@ -138,7 +140,7 @@ export function ChatQuestionCard({ repo, conn, chat, agentName, question: q, mov
           noBody: { answer: 'deny', reason: reason.trim() || null, answers: null },
         };
       }}
-      send={send} onUnlock={onUnlock} onPlaced={age} always={rules && { ...rules, body: { answer: 'always', reason: null, answers: null } }}
+      send={send} onUnlock={onUnlock} onPlaced={age} onRules={onRules} always={rules && { ...rules, body: { answer: 'always', reason: null, answers: null } }}
       field={(busy) => (
         <TextInput value={reason} onChangeText={setReason} editable={!busy} multiline maxLength={MAX_REASON} placeholderTextColor={colors.muted}
           placeholder={q.kind === 'plan' ? 'What to change, if you keep planning' : 'Reason, if you deny'}

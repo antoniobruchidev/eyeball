@@ -770,3 +770,21 @@ describe('beside the field', () => {
     expect(words()).toContain('git push');
   });
 });
+
+it('the rules of "Always allow..." stay open though they make the cards higher, and are scrolled to', async () => {
+  const always = { rules: ['Bash(npm test)'], saved: 'for this repo' };
+  mockChat.view = view([reply('r1'), question('q1', { always })], { status: 'asking' });
+  await show();
+  const dock = () => tree.root.findAll((x) => x.props.testID === 'dock')[0];
+  const lies = (y: number, height: number) => act(async () => { dock().props.onLayout({ nativeEvent: { layout: { x: 0, y, width: 390, height } } }); });
+  const scroll = dock().findAllByType(ScrollView)[0];
+  const scrollTo = jest.spyOn(scroll.instance, 'scrollTo').mockImplementation(() => {});
+  await act(async () => { dock().findAll((x) => x.props.testID === 'question')[0].props.onLayout({ nativeEvent: { layout: { x: 0, y: 30, width: 366, height: 250 } } }); });
+  await lies(500, 250);
+  await press('Always allow...');
+  const rules = () => dock().findAll((x) => x.props.testID === 'rules')[0];
+  await act(async () => { rules().props.onLayout({ nativeEvent: { layout: { x: 0, y: 240, width: 340, height: 160 } } }); });
+  await lies(340, 410);
+  expect(button('Always allow this')).toBeDefined();
+  expect(scrollTo.mock.calls).toEqual([[{ y: 270, animated: true }]]);
+});
