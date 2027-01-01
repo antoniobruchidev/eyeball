@@ -1,5 +1,5 @@
-import type { ChatRow } from './agentChatApi';
-import { agentOf, chatLine, chatTitle, isChatId, runningChats } from './agentChats';
+import type { ChatQuestion, ChatRow } from './agentChatApi';
+import { agentOf, chatLine, chatTitle, forgetQuestions, forgetRows, isChatId, runningChats } from './agentChats';
 import type { InboxItem } from './api';
 
 const row = (over: Partial<ChatRow> = {}) => ({ id: 'c_1', agent_name: 'Codex', title: 'Fix the login', status: 'idle', ...over }) as ChatRow;
@@ -32,4 +32,30 @@ it('whose notice it is: a terminal is Claude\u2019s, a chat\u2019s by its row, e
     expect(agentOf([], notice('c_9', message))).toBe('Codex');
   }
   expect(agentOf(null, notice('c_9'))).toBeNull();
+});
+
+it('a status that is not known is not taken for work', () => {
+  expect(chatLine(row({ status: 'resting' as ChatRow['status'] }))).toBe('Running');
+});
+
+describe('what of the chats stays in memory', () => {
+  const full = row({ title: 'secret', reason: 'why', models: [{ value: 'm', name: 'M' }], background: [{ id: 'b', text: 'npm run dev' }], handoffs: [{ id: 'h', text: 'sudo x' }] });
+  const bare = { ...full, title: null, reason: null, models: [], background: [], handoffs: [] };
+  const rows = { a: { rows: [full], token: 'U' }, b: { rows: [full], token: undefined } };
+  const question = { id: 'q' } as ChatQuestion;
+  const reads = { 'a c_1': { key: 'a', of: { p1: question, p2: question }, at: 1, token: 'U' } };
+  const all = () => true;
+
+  it('all of it while its unlock holds, and the very same objects', () => {
+    expect(forgetRows(rows, () => 'U')).toBe(rows);
+    expect(forgetQuestions(reads, () => 'U', all)).toBe(reads);
+  });
+  it.each([undefined, 'V'])('with the unlock gone or replaced (%s) the words are no longer there', (token) => {
+    expect(forgetRows(rows, () => token)).toEqual({ a: { rows: [bare], token: undefined }, b: rows.b });
+    expect(forgetQuestions(reads, () => token, all)).toEqual({});
+  });
+  it('a question without its notice goes, and a chat without any', () => {
+    expect(forgetQuestions(reads, () => 'U', (_key, item) => item === 'p2')['a c_1'].of).toEqual({ p2: question });
+    expect(forgetQuestions(reads, () => 'U', () => false)).toEqual({});
+  });
 });

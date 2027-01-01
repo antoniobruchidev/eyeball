@@ -28,6 +28,10 @@ jest.mock('./agentChatApi', () => ({
   openQuestions: (c: { host: string }, ...rest: unknown[]) => mockQuestions(c.host, ...rest),
 }));
 
+// Reads that do not answer until the test is over: the lanes to a computer outlive it.
+const held: ((v: unknown) => void)[] = [];
+const never = () => new Promise<unknown>((resolve) => { held.push(resolve); });
+
 const claude = { id: 's', agent: 'claude', exited: false, foreground_agent: 'claude', at_prompt: false, label: null, handoff: null };
 let state: ReturnType<typeof useRepoStatus>;
 function Probe() { state = useRepoStatus(); return null; }
@@ -46,7 +50,11 @@ beforeEach(async () => {
   Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true });
   await act(async () => { tree = create(<RepoStatusProvider><Probe /></RepoStatusProvider>); });
 });
-afterEach(async () => { await act(async () => tree.unmount()); jest.useRealTimers(); });
+afterEach(async () => {
+  await act(async () => tree.unmount());
+  await act(async () => { held.splice(0).forEach((resolve) => resolve([])); });
+  jest.useRealTimers();
+});
 
 it('asks for terminals only while a screen that shows them is in front, and only where this phone is the owner', async () => {
   await pass(20_000);
@@ -186,7 +194,7 @@ describe('the chats', () => {
     await pass(5000);
     expect([of('a').sessions, of('a').chats]).toEqual([[claude], [row]]);
     // One that never answers is not asked again, and the terminals still are.
-    mockChats.mockReturnValue(new Promise(() => {}));
+    mockChats.mockImplementation(never);
     await pass(5000);
     mockChats.mockClear();
     mockList.mockClear();
@@ -200,6 +208,7 @@ describe('the chats', () => {
     await pass(0);
     expect(mockChats.mock.calls).toEqual([['a', 'U']]);
     expect(of('a').chats![0].title).toBe('Fix it');
+    mockChats.mockImplementation(never);
     delete mockTokens.a;
     await redraw();
     expect(of('a').chats![0].title).toBeNull();
@@ -240,5 +249,72 @@ describe('the chats', () => {
     await waits();
     await pass(0);
     expect(mockForget).toHaveBeenCalledWith(conn('a'), 'U');
+  });
+});
+
+describe('the lock and what the chats showed', () => {
+  const row = { id: 'c_1', agent: 'codex', agent_name: 'Codex', status: 'asking', title: 'secret', reason: null, models: [], background: [], handoffs: [] };
+  const notice = { id: 'p1', kind: 'permission', session_id: 'c_1', created_at: '', first_line: '', message: 'Codex wants to use Bash', path: null, checkout: null, reason: null, is_dir: false };
+  const question = { id: 'q1', title: 'rm', kind: 'permission' };
+  const redraw = () => act(async () => { tree.update(<RepoStatusProvider><Probe /></RepoStatusProvider>); });
+  const inbox = async (items: object[]) => { mockServers.summaries = { a: { status: 'ok', items, pending: 0, room: 0, seenAt: 1 } }; await redraw(); };
+  const token = async (t?: string) => { if (t) mockTokens.a = t; else delete mockTokens.a; await redraw(); await pass(0); };
+  const shown = () => [state.statuses.find((s) => s.key === 'a')!.chats?.[0].title ?? null, state.lines.asks[0]?.chat ?? null];
+  const later = () => { let resolve: (v: unknown) => void = () => {}; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+  const open = async () => {
+    mockTokens.a = 'U';
+    mockChats.mockResolvedValue([row]);
+    mockQuestions.mockResolvedValue([{ question, item: 'p1' }]);
+    act(() => { state.watch(null); });
+    await inbox([notice]);
+    await pass(0);
+    expect(shown()).toEqual(['secret', question]);
+    mockChats.mockImplementation(never);
+    mockQuestions.mockImplementation(never);
+  };
+
+  it('is forgotten, not only hidden: the same unlock again shows nothing that was not read again', async () => {
+    await open();
+    await token();
+    await token('U');
+    expect(shown()).toEqual([null, null]);
+  });
+  it('an answer that arrives after the lock is dropped', async () => {
+    const chats = later();
+    const questions = later();
+    mockChats.mockReturnValue(chats.promise);
+    mockQuestions.mockReturnValue(questions.promise);
+    mockTokens.a = 'U';
+    act(() => { state.watch(null); });
+    await inbox([notice]);
+    await pass(0);
+    mockChats.mockImplementation(never);
+    mockQuestions.mockImplementation(never);
+    await token();
+    await act(async () => { chats.resolve([row]); questions.resolve([{ question, item: 'p1' }]); });
+    await token('U');
+    expect(shown()).toEqual([null, null]);
+  });
+  it('a question whose notice has gone is forgotten', async () => {
+    await open();
+    await inbox([]);
+    await inbox([notice]);
+    expect(shown()[1]).toBeNull();
+  });
+  it('the titles are asked for at once when the phone is unlocked, also past a read from before', async () => {
+    mockChats.mockImplementation(never);
+    act(() => { state.watch('a'); });
+    await pass(1000);
+    mockChats.mockReset().mockResolvedValue([row]);
+    await token('U');
+    expect(mockChats.mock.calls).toEqual([['a', 'U']]);
+    expect(shown()[0]).toBe('secret');
+    // The polling goes on as it was, and a lock asks nothing.
+    await pass(3999);
+    expect(mockChats).toHaveBeenCalledTimes(1);
+    await pass(1);
+    expect(mockChats).toHaveBeenCalledTimes(2);
+    await token();
+    expect(mockChats).toHaveBeenCalledTimes(2);
   });
 });

@@ -64,6 +64,7 @@ class Notices:
 
 
 def _message(agent_name: str, question: dict) -> str:
+    # The phone reads the agent's name from these words (`agentOf` in mobile/src/agentChats.ts): change the two together.
     if question["kind"] == "choice":
         return f"{agent_name} asks you something"
     if question["kind"] == "plan":

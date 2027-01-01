@@ -87,3 +87,29 @@ describe('one chat', () => {
     expect(chatSocketUrl({ ...conn, secure: true }, 'T')).toBe('wss://10.0.0.2:7317/api/chats/ws?ticket=T');
   });
 });
+
+it('what came before is waited for as long as the computer reads it', async () => {
+  jest.useFakeTimers();
+  fetchMock.mockImplementation((_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))));
+  let failed: unknown = null;
+  earlierItems(conn, 'c_1', 'r', 'U').catch((e) => { failed = e; });
+  await jest.advanceTimersByTimeAsync(61_000);
+  expect(failed).toBeNull();
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(failed).toMatchObject({ kind: 'unreachable', timedOut: true });
+  jest.useRealTimers();
+});
+
+it.each([
+  ['the list', () => listChats(conn), { chats: {} }],
+  ['the list, empty', () => listChats(conn), null],
+  ['the questions', () => openQuestions(conn, 'c_1'), {}],
+  ['earlier items', () => earlierItems(conn, 'c_1', 'r'), { earlier: true }],
+  ['a sent message', () => sendMessage(conn, 'c_1', 'x'), {}],
+  ['a message taken back', () => takeBack(conn, 'c_1', 'm'), { text: 7 }],
+  ['a reply', () => spokenReply(conn, 'c_1', 'r'), { id: 'r', markdown: 'x' }],
+  ['a clip', () => hearClip(conn, 'c_1', {} as Blob), {}],
+] as const)('an answer of an unknown shape is an error: %s', async (_name, call_, body) => {
+  fetchMock.mockResolvedValue(respond(200, body));
+  await expect(call_()).rejects.toMatchObject({ kind: 'server' });
+});

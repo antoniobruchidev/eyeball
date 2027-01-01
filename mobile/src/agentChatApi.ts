@@ -1,4 +1,4 @@
-import { ApiError, apiHeaders, baseUrl, parse, send, TAP_TIMEOUT_MS, VOICE_TIMEOUT_MS, withUnlock, type Reply } from './api';
+import { ApiError, apiHeaders, baseUrl, parse, send, TAP_TIMEOUT_MS, TIMEOUT_MS, VOICE_TIMEOUT_MS, withUnlock, type Reply } from './api';
 import type { Connection } from './types';
 
 /** The chats of the dashboard with an agent: what the server's `agentchat` sends, as in `web/src/lib/chatApi.ts`, and
@@ -94,6 +94,22 @@ export interface ChatPage { items: ChatItem[]; earlier: boolean }
 
 const at = (id: string, rest = '') => `/api/chats/${encodeURIComponent(id)}${rest}`;
 
+/** The server reads a session for up to 60 s (`agentchat/reading.py`). */
+const EARLIER_TIMEOUT_MS = 65_000;
+
+const unknown = () => new ApiError('server', 'The computer sent an answer that the app does not know');
+
+/** What is used as a list, or as a text, has to be one. */
+function list<T>(value: T[] | undefined): T[] {
+  if (!Array.isArray(value)) throw unknown();
+  return value;
+}
+
+function text(value: string | undefined): string {
+  if (typeof value !== 'string') throw unknown();
+  return value;
+}
+
 /** As `parse`, but a 404 says that the chat, or what was asked for in it, is not there. */
 async function answered<T>(res: Response): Promise<T> {
   if (res.status !== 404) return parse<T>(res);
@@ -101,8 +117,8 @@ async function answered<T>(res: Response): Promise<T> {
   throw new ApiError('gone', typeof body?.detail === 'string' ? body.detail : 'That is not there any more');
 }
 
-async function read<T>(conn: Connection, path: string, unlock?: string): Promise<T> {
-  return answered<T>(await send(conn, path, { headers: withUnlock(apiHeaders(conn, false), unlock) }));
+async function read<T>(conn: Connection, path: string, unlock?: string, timeoutMs: number = TIMEOUT_MS): Promise<T> {
+  return answered<T>(await send(conn, path, { headers: withUnlock(apiHeaders(conn, false), unlock) }, timeoutMs));
 }
 
 /** What changes something is never sent twice, and is waited for longer. */
@@ -118,7 +134,7 @@ async function act<T>(conn: Connection, method: 'POST' | 'DELETE', path: string,
 export async function listChats(conn: Connection, unlock?: string): Promise<ChatRow[]> {
   const res = await send(conn, '/api/chats', { headers: withUnlock(apiHeaders(conn, false), unlock) });
   if (res.status === 404) return [];
-  return (await parse<{ chats: ChatRow[] }>(res)).chats;
+  return list((await parse<{ chats: ChatRow[] } | null>(res))?.chats);
 }
 
 /** For one socket, within seconds: fetch it right before opening that. */
@@ -135,18 +151,19 @@ export function chatSocketUrl(conn: Connection, ticket: string): string {
 }
 
 /** The items before the reply or action `before`. */
-export function earlierItems(conn: Connection, id: string, before: string, unlock?: string): Promise<ChatPage> {
-  return read(conn, at(id, `/earlier?before=${encodeURIComponent(before)}`), unlock);
+export async function earlierItems(conn: Connection, id: string, before: string, unlock?: string): Promise<ChatPage> {
+  const page = await read<ChatPage | null>(conn, at(id, `/earlier?before=${encodeURIComponent(before)}`), unlock, EARLIER_TIMEOUT_MS);
+  return { items: list(page?.items), earlier: page?.earlier === true };
 }
 
 /** Sends it, or lets it wait its turn. Its id. */
-export async function sendMessage(conn: Connection, id: string, text: string, unlock?: string): Promise<string> {
-  return (await act<{ id: string }>(conn, 'POST', at(id, '/messages'), unlock, { text })).id;
+export async function sendMessage(conn: Connection, id: string, message: string, unlock?: string): Promise<string> {
+  return text((await act<{ id: string } | null>(conn, 'POST', at(id, '/messages'), unlock, { text: message }))?.id);
 }
 
 /** The text of a message that was still waiting, and now is not. */
 export async function takeBack(conn: Connection, id: string, message: string, unlock?: string): Promise<string> {
-  return (await act<{ text: string }>(conn, 'DELETE', at(id, `/messages/${encodeURIComponent(message)}`), unlock)).text;
+  return text((await act<{ text: string } | null>(conn, 'DELETE', at(id, `/messages/${encodeURIComponent(message)}`), unlock))?.text);
 }
 
 export async function stopChat(conn: Connection, id: string, unlock?: string): Promise<void> {
@@ -159,13 +176,13 @@ export async function answerChat(conn: Connection, id: string, question: string,
 
 /** The oldest first. `item`: its notice in the inbox. */
 export async function openQuestions(conn: Connection, id: string, unlock?: string): Promise<{ question: ChatQuestion; item: string | null }[]> {
-  return (await read<{ questions: { question: ChatQuestion; item: string | null }[] }>(conn, at(id, '/questions'), unlock)).questions;
+  return list((await read<{ questions: { question: ChatQuestion; item: string | null }[] } | null>(conn, at(id, '/questions'), unlock))?.questions);
 }
 
 /** A reply in spoken parts, for the player. */
 export async function spokenReply(conn: Connection, id: string, item: string, unlock?: string): Promise<Reply> {
-  const reply = await read<Omit<Reply, 'created_at'>>(conn, at(id, `/replies/${encodeURIComponent(item)}/spoken`), unlock);
-  return { ...reply, created_at: new Date().toISOString() };
+  const reply = await read<Omit<Reply, 'created_at'> | null>(conn, at(id, `/replies/${encodeURIComponent(item)}/spoken`), unlock);
+  return { id: item, markdown: text(reply?.markdown), segments: list(reply?.segments), created_at: new Date().toISOString() };
 }
 
 /** The words of a clip. Nothing is sent to the agent. */
@@ -175,5 +192,5 @@ export async function hearClip(conn: Connection, id: string, clip: Blob, unlock?
     headers: withUnlock({ ...apiHeaders(conn, false), 'content-type': 'application/octet-stream' }, unlock),
     body: clip,
   }, VOICE_TIMEOUT_MS, true);
-  return (await answered<{ text: string }>(res)).text;
+  return text((await answered<{ text: string } | null>(res))?.text);
 }

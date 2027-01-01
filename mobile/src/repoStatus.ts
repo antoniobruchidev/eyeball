@@ -116,8 +116,10 @@ export function agentLine(r: RepoStatus): string | null {
   }
   for (const c of chats) {
     if (c.status === 'asking') say(c.agent_name, 0, 'asks you something');
-    else if (c.status === 'idle') say(c.agent_name, 4, 'chat open');
-    else say(c.agent_name, 2, c.status === 'starting' ? 'is starting' : 'is working');
+    else if (c.status === 'working') say(c.agent_name, 2, 'is working');
+    else if (c.status === 'starting') say(c.agent_name, 2, 'is starting');
+    // Resting, or a status that is not known here.
+    else say(c.agent_name, 4, 'chat open');
   }
   if (claudeRunning(r.sessions ?? [])) say('Claude', 3, 'is running');
   const parts = [...said].sort(([, a], [, b]) => a.rank - b.rank).map(([who, { words }]) => `${who} ${words}`);

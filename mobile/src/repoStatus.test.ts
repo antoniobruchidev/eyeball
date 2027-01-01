@@ -113,6 +113,9 @@ describe('the chats in that line', () => {
     expect(stateLine(r({ chats: [codex('ended')] }), 0)).toBe('Running');
     expect(stateLine(r({ chats: null }), 0)).toBe('Running');
   });
+  it('a status that is not known is not taken for work', () => {
+    expect(stateLine(r({ chats: [codex('resting')] }), 0)).toBe('Codex chat open');
+  });
   it('names both when Claude and Codex run, the most urgent first, and each once', () => {
     expect(agentLine(r({ sessions: [claude], chats: [codex('working')] }))).toBe('Codex is working, Claude is running');
     expect(agentLine(r({ sessions: [claude], chats: [codex('idle'), codex('working', 'c_2')] }))).toBe('Codex is working, Claude is running');
