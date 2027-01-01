@@ -205,7 +205,8 @@ For a remote device, these need an unlock:
   answering it
 - [voice input](voice-input.md)
 - everything in the dashboard's [chat with Claude or Codex](chat.md#from-another-device),
-  its titles too
+  its titles too. The one exception is the
+  [notices for the phone](chat.md#from-another-device)
 - Connect phone, Allow on a pending device, and Rotate
 - [Services](services.md): Start, Stop, and reading, writing or deleting a
   key in the env file

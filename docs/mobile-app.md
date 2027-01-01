@@ -1,7 +1,7 @@
 # Mobile app
 
-With the phone app you clear your checks, talk to Claude and answer its
-questions away from the computer. It also gives you a terminal, your files and
+With the phone app you clear your checks, talk to Claude and Codex and answer
+their questions away from the computer. It also gives you a terminal, your files and
 your services, and it can start and stop your repos. Back to the
 [README](../README.md).
 
@@ -14,8 +14,8 @@ use Eyeball in. A **computer** is the machine your repos are on, where
 [the repo manager](manager.md) runs. The repo manager is the page on which you
 add, start and open your repos.
 
-Chatting with Claude, answering its questions, and the buzzes on your phone are
-in [Phone and Claude](phone-and-claude.md).
+Chatting with Claude or Codex, answering their questions, and the buzzes on your
+phone are in [Phone and Claude](phone-and-claude.md).
 
 ## Contents
 
@@ -133,12 +133,13 @@ another computer or repo.
 
 What waits for you, from all repos together:
 
-- **Claude's questions** come first, each on a card you can
-  [answer](phone-and-claude.md#permission-questions)
+- **Questions of Claude and Codex** come first, each on a card you can
+  [answer](phone-and-claude.md#its-questions)
 - **To check**: one line for each repo with [checks](tiers-roles-duties.md) to
   do
-- **New**: replies from Claude, files it sent you, and messages in the room
-- **Going on**: the repos where Claude is working now
+- **New**: replies from Claude and Codex, files Claude sent you, and messages in
+  the room
+- **Going on**: the repos where Claude runs or a chat is open
 - **Your computers**: a device that asks to be let in, and a computer or repo
   that doesn't answer or needs a new scan
 
@@ -155,8 +156,8 @@ its address and **Remove from this phone**.
 
 A repo of a connected computer has **Start**, or **Restart** and **Stop**, on its
 page. They need the [terminal password](#unlocking-the-terminal). Before it stops
-or restarts a repo, the app says what ends: open terminals, and Claude if it runs
-in them. If a repo could not start, its page shows the end of its log.
+or restarts a repo, the app asks first: its terminals and chats end. If a repo
+could not start, its page shows the end of its log.
 
 A repo that was started outside the repo manager, such as with `eyeball serve`,
 can only be stopped where it was started.
@@ -165,7 +166,7 @@ can only be stopped where it was started.
 
 | Row | What is there |
 |---|---|
-| **Claude** | The [chat with Claude](phone-and-claude.md#the-chat), to read, write, speak and answer |
+| **Chats** | The [chats of the dashboard](phone-and-claude.md#chats-of-the-dashboard) with Claude or Codex, and [a Claude in a terminal](phone-and-claude.md#a-claude-in-a-terminal), to read, write, speak and answer |
 | **Checks** | What waits for your eyes. Open one, read what to check, and pass or fail it. A fail needs a note, as in the dashboard. [The groups](tiers-roles-duties.md#the-grouped-queue) are the same too. |
 | **Room** | Messages with your [testers](sharing.md#the-room) |
 | **Terminal** | [Below](#terminal) |
@@ -223,8 +224,9 @@ as a [single repo](#a-single-repo). Such a repo has **Checks** and **Room** only
 
 The [terminal password](terminal.md#setting-the-password) is a second lock, for
 everything that can run something on your computer: the terminal, writing and
-speaking to Claude, answering its questions, and starting and stopping repos and
-services. The app asks for it when it is needed.
+speaking to Claude or Codex, answering their questions, and starting and stopping
+repos and services. Reading a chat of the dashboard needs it too. The app asks
+for it when it is needed.
 
 - First the phone asks for your fingerprint, your face or the phone's passcode,
   then for the password. A phone without a screen lock can't unlock: set one in
@@ -253,12 +255,14 @@ Install it over the old one: your connected repos stay.
 Version 1.0.0 of the app keeps working with the new Eyeball, as before: checks,
 room, files, services, terminal, voice messages, spoken replies and buzzes. What
 it doesn't get: one scan for the whole computer, repos that appear by themselves,
-starting and stopping repos, the chat, and answering Claude's questions. It can't
-read the code on the repo manager's page: use **Connect phone** in a repo's
+starting and stopping repos, the chat, and answering Claude's questions. Of the
+[chats of the dashboard](chat.md) it buzzes, reads out replies and says that one
+asks, and no more. It can't read the code on the repo manager's page: use **Connect phone** in a repo's
 dashboard instead.
 
 The new app also works with an Eyeball that is not updated yet, repo by repo,
-without the chat and the questions.
+without the chat and the questions. The chats of the dashboard need an Eyeball
+newer than 0.3.0.
 
 ## Building and updating
 

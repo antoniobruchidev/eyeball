@@ -9,6 +9,15 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+### Added
+
+- The phone app shows your running chats with Claude and Codex, live, with their
+  questions, and buzzes when one replies or asks. It needs version 1.1.0 of the app.
+
+### Fixed
+
+- A session in a chat window of the dashboard is no longer missing on the phone.
+
 ## [0.3.0] - 2027-01-01
 
 Works with the phone app 1.0.0. What needs version 1.1.0 of the app, below, works

@@ -73,7 +73,8 @@ address and keeps `127.0.0.1` too, and it still works when the address changes.
 A specific address unbinds `127.0.0.1` entirely, and these need something
 listening there:
 
-- the [phone app's chat](phone-and-claude.md#the-chat), Claude's replies and its
+- the [phone app's chat with a Claude in a
+  terminal](phone-and-claude.md#a-claude-in-a-terminal), Claude's replies and its
   permission questions: Claude reports them to `127.0.0.1`. Without it the phone
   shows none of them. The same goes for `--host ::`, all IPv6 addresses.
 - the [screener's](screener.md) browser, which loads preview URLs over

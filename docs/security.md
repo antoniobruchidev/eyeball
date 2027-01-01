@@ -158,6 +158,11 @@ there, whether the agent works or waits for an answer, and the chat's branch, mo
 model and session id. It gets no title, no text, no question and nothing of
 what runs in the background, and can upload no file.
 
+The notices for the phone are the exception: an approved device reads them without
+the password, as it does those of a Claude in a terminal. The notice of a reply
+holds the reply's text. The notice of a question names the agent and the tool,
+never what is asked about. No push carries either.
+
 On the computer itself nothing is asked, as with the terminal. So a program that
 runs as you could answer a question there. That is no new way in: it can already
 type into a terminal of the dashboard.
@@ -219,8 +224,9 @@ use the app, and any browser on the phone in which you signed in.
 **They can read:**
 
 - your checks, with their pages, pictures and history
-- the chat with Claude, its replies, the files it sent you, and the
-  [commands it handed to you](interactive-commands.md)
+- the chat with a Claude in a terminal, the replies in your notices, also those
+  of [dashboard chats](#the-chat-in-the-dashboard), the files Claude sent you,
+  and the [commands it handed to you](interactive-commands.md)
 - the files git tracks in your repos, except `.env`, keys and the like
 - the `CLAUDE.md` files and Claude's memory files that the
   [docs strip](docs-strip.md) shows

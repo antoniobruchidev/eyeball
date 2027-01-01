@@ -2,7 +2,8 @@
 
 Talk to Claude or Codex in a window of the dashboard, without a terminal: start or
 resume a session from the dock, copy any code block with one click, and answer
-its questions with buttons. Back to the [README](../README.md).
+its questions with buttons. The [phone app](#on-the-phone) follows the chats that
+are running. Back to the [README](../README.md).
 
 This guide speaks of Claude. A chat with Codex works the same way, but for what
 [Codex](#codex) lists.
@@ -37,6 +38,7 @@ This guide speaks of Claude. A chat with Codex works the same way, but for what
   - [Its questions, and always](#its-questions-and-always)
   - [Stop, and what goes on](#stop-and-what-goes-on)
   - [Its commands and sessions](#its-commands-and-sessions)
+- [On the phone](#on-the-phone)
 - [Privacy and other devices](#privacy-and-other-devices)
   - [What is kept](#what-is-kept)
   - [From another device](#from-another-device)
@@ -408,14 +410,25 @@ in the repo. git doesn't show them, and you can delete them.
   is refused. If you typed it in a dashboard terminal, that server keeps the variables of that tab
   for as long as it runs, and ends when Eyeball is restarted.
 
+## On the phone
+
+Start a chat in the dashboard, then go on with it from anywhere. The
+[phone app](phone-and-claude.md#chats-of-the-dashboard) lists the running chats,
+shows one as it is written, sends your words, typed or spoken, stops the agent and
+answers its questions. The phone buzzes when a chat has replied or asks. It is
+the same chat in both places, and the first answer to a question counts.
+
+This needs version 1.1.0 of the app and an Eyeball newer than 0.3.0.
+
 ## Privacy and other devices
 
 ### What is kept
 
-Eyeball keeps no copy of what is said in your chats: Claude Code's own files on your computer are
-the only record. Of each session it notes only the mode and the model, in
-`~/.config/eyeball/chat_settings`. [Files you attach](#giving-claude-files) are kept for about
-30 days. Your messages, the files and their names, Claude's replies, the titles of
+The record of what is said in your chats is Claude Code's own files on your computer. Eyeball copies
+one thing of it: a finished reply, as a notice for your phone. The repo's history keeps up to 20
+unseen replies, and one that you have seen for about a week more. Of each session it notes only the
+mode and the model, in `~/.config/eyeball/chat_settings`.
+[Files you attach](#giving-claude-files) are kept for about 30 days. Your messages, the files and their names, Claude's replies, the titles of
 sessions and the data of your account are never written to Eyeball's logs. Once a
 session is in a terminal, the [log of that terminal](terminal.md#session-logs) holds what was on
 its screen.
@@ -428,12 +441,17 @@ In a browser on another device the chat needs the
 [terminal password](terminal.md#the-remote-lock), with the same lock as the
 terminal. Until you enter it, that device sees that a chat is there, whether Claude
 works or waits for you, and the chat's branch, mode, model and session id. It sees no
-title, no text, no files and nothing of what runs in the background. On the computer itself nothing is asked. See
+title, no text, no files and nothing of what runs in the background.
+
+The exception is the notices for your phone, which are read without the password. The notice of a
+reply holds the reply's text. The notice of a question names the agent and the tool, never the
+command.
+
+On the computer itself nothing is asked. See
 [Security](security.md#the-chat-in-the-dashboard).
 
 ## What is not there yet
 
-- **The phone app.** It doesn't show these chats, and their questions don't buzz
-  your phone. Its own [chat with Claude](phone-and-claude.md) works as before,
-  with a Claude that runs in a terminal.
+- **On the phone**, you can't start, continue or resume a chat, attach files, or
+  change the mode or the model. Do that in the dashboard.
 - **Pictures in the chat.** One that you attach is listed by its name, and not shown.

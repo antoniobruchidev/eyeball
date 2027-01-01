@@ -95,8 +95,8 @@ copy with the same version number, there is no such button: use **Stop** and
 A repo you set up with an older version may also have a button **Update for the
 phone chat**. Click it once, then start Claude again in that repo. It adds to
 `.claude/settings.json` what the
-[chat and the questions on your phone](phone-and-claude.md#after-updating-eyeball)
-need. `eyeball init` in the repo does the same.
+[phone needs for a Claude in a terminal](phone-and-claude.md#after-updating-eyeball),
+its chat and its questions. `eyeball init` in the repo does the same.
 
 ### Uninstall
 

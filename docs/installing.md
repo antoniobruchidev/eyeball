@@ -258,7 +258,7 @@ run. **Do restart them:** until then the old version runs on without its files,
 and parts of it can fail. A restart closes the terminals that are open in it.
 
 If you use the phone app, two more things make its
-[chat with Claude](phone-and-claude.md#after-updating-eyeball) work: click
+[chat with a Claude in a terminal](phone-and-claude.md#after-updating-eyeball) work: click
 **Update for the phone chat** on the manager's page for each repo that offers it,
 then start Claude again there.
 
