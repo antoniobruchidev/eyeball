@@ -9,6 +9,11 @@ own store version numbers; each release says which app versions it pairs with.
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+Works with the phone app 1.0.0. What needs version 1.1.0 of the app, below, works
+once that version is out.
+
 ### Added
 
 - Talk to Claude in a window of the dashboard, without a terminal: start, continue
