@@ -57,6 +57,7 @@ async function appModules(): Promise<any> {
         export { agentOf, runningChats, isChatId } from './agentChats';
         export { noticesOf } from './chatItems';
         export { chatCardOf, chatDrawing } from './chatAsk';
+        export { textOf } from './drawing';
         export { itemRoute } from './inbox';
         export { TerminalLockState } from './terminalLock';
         export { AppState } from 'react-native';
@@ -132,7 +133,11 @@ async function stopServer(): Promise<void> {
   clearTimeout(force);
 }
 
-process.on('exit', () => { server?.kill('SIGKILL'); });
+// Also what a signal ends, which skips the `finally` below.
+process.on('exit', () => {
+  server?.kill('SIGKILL');
+  rmSync(box, { recursive: true, force: true, maxRetries: 3 });
+});
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => process.exit(1));
 
 // --- points --------------------------------------------------------------------------------------------------------
@@ -328,6 +333,8 @@ async function trial(): Promise<void> {
     const drawing = app.chatDrawing(question, 'Claude');
     const card = app.chatCardOf(question, { unlocked: true, given: undefined, readAt: Date.now(), drawing, agentName: 'Claude' });
     check(card.kind === 'open' && drawing.ask.allow && drawing.whole, `the card: ${JSON.stringify(card)}`);
+    const drawn = drawing.blocks.map((b: any) => app.textOf(b.text)).join('\n');
+    check(drawn.includes('echo secret-one'), `the command is not on the card: ${drawn}`);
     await chats.answerChat(conn, id, 'q-one', { answer: 'allow', reason: null, answers: null }, token());
     await page.reply('The answer for one was allow');
     await until(() => page.items().find((i: any) => i.id === 'q-one').question.state === 'answered', 'the question is answered');
@@ -404,13 +411,22 @@ async function trial(): Promise<void> {
     await until(async () => (await viewers(left)) === 1, 'an opened chat has its viewer');
     first.close();
     await until(async () => (await viewers(left)) === 0, 'and loses it');
-    for (const ms of [0, 0, 1, 2, 3, 5, 8, 12, 20, 40]) {
+    // So that it is known that each of them did begin to connect.
+    const plain = globalThis.fetch;
+    let tickets = 0;
+    globalThis.fetch = ((url: any, init: any) => {
+      if (String(url).endsWith(`/api/chats/${left}/ticket`)) tickets += 1;
+      return plain(url, init);
+    }) as typeof fetch;
+    const pages = [0, 0, 1, 2, 3, 5, 8, 12, 20, 40];
+    const links = [0, 5, 15];
+    for (const ms of pages) {
       const brief = open(left);
       if (ms) await wait(ms);
       brief.close();
     }
     // The link by itself, closed in the same tick, and between its ticket and its socket.
-    for (const ms of [0, 5, 15]) {
+    for (const ms of links) {
       const link = new app.ChatLink({
         ticket: () => chats.chatTicket(conn, left, token()),
         socket: (ticket: string) => {
@@ -424,6 +440,10 @@ async function trial(): Promise<void> {
       link.dispose();
     }
     await wait(1000);
+    globalThis.fetch = plain;
+    // One left in the same tick need not have asked for its ticket; each of the others has.
+    const waited = [...pages, ...links].filter((ms) => ms > 0).length;
+    check(tickets >= waited, `only ${tickets} tickets were asked for, of at least ${waited}`);
     same(await viewers(left), 0, 'viewers');
     await computer('DELETE', `/api/chats/${left}`);
   });
@@ -443,6 +463,9 @@ async function trial(): Promise<void> {
         check(++pages < 10, 'it never ends');
       }
       same(reading.items().map((i: any) => i.text), wanted, `all ${LONG_MESSAGES} after ${pages} pages`);
+      // Far older than what the server's chat lists: it is read out of the session.
+      const old = reading.items().find((i: any) => i.t === 'reply');
+      same((await chats.spokenReply(conn, long, old.id, token())).markdown, 'message 1', 'an old reply to speak');
       AppState.to('background');
       await reading.phase('away');
       await computer('POST', `/api/chats/${long}/messages`, { text: 'say one more' });
@@ -537,6 +560,5 @@ try {
 } finally {
   await stopServer();
   if (failed) console.log(`\n--- the server said ---\n${serverLog.join('').slice(-4000)}`);
-  rmSync(box, { recursive: true, force: true });
 }
 process.exit(failed ? 1 : 0);
